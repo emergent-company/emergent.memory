@@ -219,6 +219,18 @@ func RegisterTasks(p TaskParams) error {
 			slog.String("error", err.Error()))
 	}
 
+	// Register the branch row GC (every 6 hours by default). It deletes the
+	// graph rows left behind by closed extraction branches past the project's
+	// merge.branch_retention_days, so merged staging data cannot accumulate on
+	// closed branches forever. Conservative: a branch with any unmerged residue
+	// is skipped entirely.
+	branchRowGC := NewBranchRowGCTask(p.DB, p.Log, p.Cfg.BranchRowGCBatchSize)
+	if err := addScheduledTask(p.Scheduler, p.Log, "branch_row_gc",
+		p.Cfg.BranchRowGCSchedule, p.Cfg.BranchRowGCInterval, branchRowGC.Run); err != nil {
+		p.Log.Error("failed to register branch row gc task",
+			slog.String("error", err.Error()))
+	}
+
 	p.Log.Info("registered scheduled tasks",
 		slog.Any("tasks", p.Scheduler.ListTasks()))
 
