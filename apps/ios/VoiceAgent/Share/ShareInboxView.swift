@@ -43,8 +43,13 @@ struct ShareInboxView: View {
                                 Label("share.inbox.remove", systemImage: "trash")
                             }
                         }
-                        .swipeActions(edge: .leading) {
-                            if capture.state == .failed {
+                        // Retry starts a network drain, so it is a deliberate
+                        // tap and never a full swipe.
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            // Only a failure that waiting could fix gets a
+                            // Retry: a 4xx refusal would fail identically
+                            // forever (`CaptureClientError.isRetryable`).
+                            if capture.canRetry {
                                 Button {
                                     Task { await inbox.drain() }
                                 } label: {
@@ -106,9 +111,19 @@ struct ShareInboxView: View {
             .foregroundStyle(.fg3)
         case .failed:
             VStack(alignment: .leading, spacing: 0.25 * .grid) {
-                Text("share.inbox.failed")
-                    .font(MemoryFont.metaEmphasis)
-                    .foregroundStyle(.orange)
+                HStack(spacing: 0.5 * .grid) {
+                    Text("share.inbox.failed")
+                        .font(MemoryFont.metaEmphasis)
+                        .foregroundStyle(.orange)
+                    // A capture that has failed on every launch must not look
+                    // like one that failed once (`attempts` is persisted).
+                    if capture.showsAttemptCount {
+                        Text("·")
+                        Text("share.inbox.attempts \(capture.attempts)")
+                    }
+                }
+                .font(MemoryFont.meta)
+                .foregroundStyle(.fg3)
                 if let error = capture.lastError {
                     Text(error)
                         .font(MemoryFont.meta)
