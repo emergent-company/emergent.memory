@@ -19,6 +19,7 @@ import (
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings"
 	"github.com/emergent-company/emergent.memory/pkg/schemanorm"
+	"github.com/emergent-company/emergent.memory/pkg/typeretirement"
 )
 
 // Module provides graph domain dependencies.
@@ -179,6 +180,26 @@ func (p *schemaProviderAdapter) GetProjectSchemas(ctx context.Context, projectID
 	}
 
 	schemas := projectSchemasFromPacks(packs)
+
+	// A retired type is still declared by the pack that contributes it, because
+	// retirement archives the registry row and leaves the pack's JSON alone.
+	// This provider feeds edge/object validation, so the declared names the
+	// retirement record hides are dropped here too (#1327). The cache below is
+	// keyed by project and refreshed by TTL (or an explicit invalidation), so a
+	// retirement already loaded can stay valid for up to schemaCacheTTL; the next
+	// load no longer offers it. A failure to read the retirement record leaves the
+	// declaration in place rather than making every type unvalidatable.
+	if hidden, hiddenErr := typeretirement.HiddenNames(ctx, p.db, projectID); hiddenErr != nil {
+		p.log.Warn("failed to read retired type names; serving pack declarations unfiltered",
+			slog.String("project_id", projectID),
+			slog.String("error", hiddenErr.Error()))
+	} else {
+		for typeName := range schemas.ObjectSchemas {
+			if _, retired := hidden[strings.ToLower(typeName)]; retired {
+				delete(schemas.ObjectSchemas, typeName)
+			}
+		}
+	}
 
 	p.schemaCache[projectID] = &cachedSchemas{
 		schemas: schemas,

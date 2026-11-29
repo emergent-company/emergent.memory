@@ -110,6 +110,16 @@
 
 ### Fixed
 
+- Retiring a type a schema pack contributes now stops it being offered, and a
+  pack re-install no longer resurrects it. Retirement keeps the definition
+  history but the pack keeps declaring the type in
+  `kb.graph_schemas.object_type_schemas`, so the compiled-types view, the
+  extraction/validation schema provider and the classifier prompt now filter
+  that declaration against the project's retirement record. A name the project
+  has declared live again is not filtered, so re-creating a retired spelling
+  still works. Installing a pack that still declares a retired type reports it
+  in `retired_types` and writes no live row for it.
+
 - A declared object-type name with leading or trailing whitespace is now refused
   as a bad request instead of being stored. The registry's uniqueness folds case
   and not space, so `Movie` and `" Movie"` could both exist as live types, and a
