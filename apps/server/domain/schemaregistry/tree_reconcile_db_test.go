@@ -554,6 +554,159 @@ func TestTreeReconcilerRepairsAParentStoredWithSurroundingSpace(t *testing.T) {
 	require.Empty(t, violations)
 }
 
+// TestTreeReconcilerFoldsACaseVariantRootParent is the regression test for the
+// first shape #1268 names: a parent value that is the reserved root in another
+// case (`THING`) with no live row to resolve used to fall through into the
+// catalogue and have a row spelled Thing projected with itself as its parent — a
+// self-parented root the assertion refused, and that -apply could not clear
+// because every run projected it again.
+func TestTreeReconcilerFoldsACaseVariantRootParent(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Case Variant Parent")
+
+	seedRegistryRow(t, ctx, db, projectID, "Child", "THING", `{"type":"object"}`)
+	seedRegistryRow(t, ctx, db, projectID, "Other", " thing ", `{"type":"object"}`)
+
+	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
+	require.NoError(t, err)
+
+	result, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err, "the pass must fold a case variant of the root, not refuse it")
+	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "Child"))
+	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "Other"))
+	require.Equal(t, 2, result.ParentsRepaired)
+	require.Empty(t, result.Projected, "the reserved root is implicit and is never projected")
+	for _, repair := range result.RepairedParents {
+		require.Contains(t, repair, "reserved root in another case")
+	}
+
+	var rootRows int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND lower(type_name) = 'thing' AND superseded_at IS NULL
+	`, projectID).Scan(ctx, &rootRows))
+	require.Zero(t, rootRows, "no self-parented root row is invented")
+
+	violations, err := reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Empty(t, violations)
+
+	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
+
+	second, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.False(t, second.Changed(), "a folded edge is idempotent")
+}
+
+// TestTreeReconcilerRepairsASelfParentedCaseVariantRoot is #1268's own
+// reproduction: a type spelled THING whose parent_type is THING. The stored edge
+// folds to the row itself, so it is a cycle no other branch clears — the
+// "already-set parent is untouched" rule would leave the assertion to refuse it on
+// every boot, including after -apply.
+func TestTreeReconcilerRepairsASelfParentedCaseVariantRoot(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Self Parented Root")
+
+	seedRegistryRow(t, ctx, db, projectID, "THING", "THING", `{"type":"object"}`)
+
+	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
+	require.NoError(t, err)
+
+	violations, err := reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.NotEmpty(t, violations, "the seeded state is a cycle the check must report")
+
+	result, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err, "-apply must clear the state, not refuse it")
+	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "THING"))
+	require.Equal(t, 1, result.ParentsRepaired)
+	require.Len(t, result.RepairedParents, 1)
+	require.Contains(t, result.RepairedParents[0], "declared itself as its parent")
+
+	violations, err = reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Empty(t, violations)
+	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
+
+	second, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.False(t, second.Changed(), "a repaired self edge is idempotent")
+}
+
+// TestTreeReconcilerRepairsAWhitespaceOnlyParent is the second shape #1268 names:
+// parent_type = '   ' reads as "no parent" (parent() trims it), but does not match
+// setParent's guard, so the fill-in wrote zero rows and reported success — and the
+// assertion then refused the tree as a second root on every run. The state must be
+// clearable by -apply, not only reported.
+func TestTreeReconcilerRepairsAWhitespaceOnlyParent(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Whitespace Parent")
+
+	seedRegistryRow(t, ctx, db, projectID, "Child", "   ", `{"type":"object"}`)
+	seedRegistryRow(t, ctx, db, projectID, "Normal", nil, `{"type":"object"}`)
+
+	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
+	require.NoError(t, err)
+
+	violations, err := reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.NotEmpty(t, violations, "two unparented rows are a second root the check must report")
+
+	result, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err, "-apply must clear the state, not refuse it")
+	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "Child"))
+	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "Normal"))
+	require.Equal(t, 1, result.ParentsRepaired)
+	require.Equal(t, 1, result.ParentsSet)
+	require.Len(t, result.RepairedParents, 1)
+	require.Contains(t, result.RepairedParents[0], "only whitespace")
+
+	violations, err = reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Empty(t, violations)
+	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
+
+	second, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.False(t, second.Changed(), "a normalised parent is idempotent")
+	require.Zero(t, second.ParentsRepaired)
+	require.Zero(t, second.ParentsSet)
+}
+
+// TestTreeReconcilerClearsWhitespaceFromTheReservedRoot pins the root half of the
+// whitespace repair: the value is invisible to checkTree (parent() trims it) but
+// it is still a parent the root must not hold, and leaving it means a later repair
+// path or a reader sees storage the model says cannot exist.
+func TestTreeReconcilerClearsWhitespaceFromTheReservedRoot(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Root Whitespace")
+
+	seedRegistryRow(t, ctx, db, projectID, "Thing", "   ", `{"type":"object"}`)
+
+	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
+	require.NoError(t, err)
+
+	result, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.ParentsRepaired)
+
+	var nullParent bool
+	require.NoError(t, db.NewRaw(`
+		SELECT parent_type IS NULL
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = 'Thing'
+	`, projectID).Scan(ctx, &nullParent))
+	require.True(t, nullParent, "the whitespace parent is cleared to NULL")
+
+	violations, err := reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Empty(t, violations)
+
+	second, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.False(t, second.Changed())
+}
+
 // TestTreeIntegrityCheckReportsEveryKindOfViolation is the read-only half of
 // task 2.6 and the base of the recurring integrity report: each violation kind is
 // named against the row it belongs to.
