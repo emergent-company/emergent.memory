@@ -637,12 +637,12 @@ func (r *Repository) ReclaimInterruptedRuns(ctx context.Context, p ReclaimPolicy
 		}
 
 		reason := interruptedRunGiveUpReason(c.HasJob, c.ResumeAttempts, p.MaxAttempts)
-		// The run is finalized here rather than through the worker, so its parent
-		// is not woken: the child-terminal wake (and its queue-depth guard) lives
-		// in WorkerPool.reenqueueParent, which the sweep cannot reach. Refs #1355
-		// tracks closing that shape; it is the pre-existing behaviour of
-		// MarkOrphanedRunsAsError, now bounded to the no-job and attempt-cap
-		// cases.
+		// The run is finalized here rather than through the worker, so it does
+		// not wake its parent synchronously. That is deliberate and safe:
+		// StaleRunReaper.reapAwaitingChildParents finds any parent still paused
+		// on this child now that the child is terminal and resumes it with the
+		// child's actual status (issue #1355). One code path owns the wake, so
+		// the give-up branch cannot race the worker's own reenqueueParent.
 		failed, err := r.failInterruptedRun(ctx, c.ID, reason, guard)
 		if err != nil {
 			return out, err
