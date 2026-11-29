@@ -19,6 +19,7 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 	"github.com/emergent-company/emergent.memory/pkg/schemanorm"
+	"github.com/emergent-company/emergent.memory/pkg/typeretirement"
 )
 
 // Repository handles database operations for schemas
@@ -81,9 +82,51 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 		r.compilePack(pp.MemorySchema, response, seenObjIdx, seenRelIdx)
 	}
 
+	// A retired type is still declared by the pack that contributes it, because
+	// retirement archives the registry row and leaves the pack's JSON alone. The
+	// pack declaration must not re-offer what an operator retired (#1327), so the
+	// declared names a retirement still hides are dropped from the compiled view.
+	// Filtering before applyTypeTree also keeps the derived hierarchy from
+	// resolving against types this view no longer offers.
+	if err := r.dropRetiredObjectTypes(ctx, projectID, response); err != nil {
+		return nil, err
+	}
+
 	r.applyTypeTree(ctx, projectID, response)
 
 	return response, nil
+}
+
+// dropRetiredObjectTypes removes the compiled object types whose declared name a
+// project retirement still hides. A name the project has declared live again is
+// not hidden (pkg/typeretirement.HiddenNames), so re-creating a retired spelling
+// through the write API keeps today's behaviour.
+func (r *Repository) dropRetiredObjectTypes(ctx context.Context, projectID string, response *CompiledTypesResponse) error {
+	hidden, err := typeretirement.HiddenNames(ctx, r.db, projectID)
+	if err != nil {
+		r.log.Error("failed to read retired type names", logger.Error(err))
+		return apperror.NewDatabase("read retired type names", err)
+	}
+	response.ObjectTypes = filterRetiredObjectTypes(response.ObjectTypes, hidden)
+	return nil
+}
+
+// filterRetiredObjectTypes keeps the compiled object types the project still
+// offers. hidden is keyed by folded declared name (pkg/typeretirement.HiddenNames),
+// so a declaration that differs from the retired spelling only in case is hidden
+// as well — matching the registry's case-insensitive uniqueness.
+func filterRetiredObjectTypes(objectTypes []ObjectTypeSchema, hidden map[string]string) []ObjectTypeSchema {
+	if len(hidden) == 0 {
+		return objectTypes
+	}
+	kept := objectTypes[:0]
+	for _, objectType := range objectTypes {
+		if _, retired := hidden[strings.ToLower(objectType.Name)]; retired {
+			continue
+		}
+		kept = append(kept, objectType)
+	}
+	return kept
 }
 
 // applyTypeTree fills the resolved hierarchy on the compiled types. It never
@@ -1324,6 +1367,10 @@ type typeAction struct {
 	// ownedSchemaIDs scopes a "restore" action to registry rows owned by one of
 	// these schema IDs, so types installed by unrelated packs are left alone.
 	ownedSchemaIDs []string
+	// archivedTypeName is set for a "retired" action: the spelling the archived
+	// registry row carries. The install writes no row for it, so the history row
+	// keeps the type retired (#1327).
+	archivedTypeName string
 }
 
 // nullableUUID renders an empty user ID as SQL NULL so inserts into a uuid
@@ -1440,6 +1487,7 @@ func (r *Repository) planTypeActions(
 	projectID string,
 	pack *GraphMemorySchema,
 	objectTypeSchemas map[string]json.RawMessage,
+	retired map[string]string,
 	req *AssignPackRequest,
 ) ([]typeAction, error) {
 	var actions []typeAction
@@ -1453,6 +1501,20 @@ func (r *Repository) planTypeActions(
 	}
 
 	for typeName, incomingSchema := range objectTypeSchemas {
+		// A retired declaration is not re-materialised. The archived row keeps
+		// the type's history and the readers filter the pack's declaration
+		// (pkg/typeretirement), so the only way this install could resurrect it
+		// is by writing a new live row here; it does not (#1327).
+		if archived, isRetired := retired[strings.ToLower(typeName)]; isRetired {
+			actions = append(actions, typeAction{
+				name:             typeName,
+				incomingSchema:   incomingSchema,
+				action:           "retired",
+				archivedTypeName: archived,
+			})
+			continue
+		}
+
 		// Read the existing registry entry and the pack that owns it (schema_id
 		// -> graph_schemas). Ownership — and therefore the replace/skip decision
 		// below — is by name + registry scope (builtin vs project), the same
@@ -1622,6 +1684,8 @@ func recordActionSummary(result *AssignPackResult, actions []typeAction) {
 		case "merge":
 			result.MergedTypes = append(result.MergedTypes, a.name)
 			result.Conflicts = append(result.Conflicts, *a.conflict)
+		case "retired":
+			result.RetiredTypes = append(result.RetiredTypes, a.name)
 		}
 	}
 }
@@ -1693,6 +1757,30 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 			slog.String("packId", pack.ID))
 	}
 
+	// The declared names the project's retirement record still hides. A retired
+	// row is archived, so the per-type lookup below (which reads live rows) would
+	// treat the declaration as new and write a fresh live row — silently undoing
+	// the retirement. The plan therefore records a "retired" action for those
+	// names and writes nothing for them (#1327). A name the project has declared
+	// live again is not hidden, so re-creating the spelling keeps working.
+	retiredNames, err := typeretirement.HiddenNames(ctx, r.db, projectID)
+	if err != nil {
+		r.log.Error("failed to read retired type names", logger.Error(err))
+		return nil, apperror.NewDatabase("read retired type names", err)
+	}
+
+	// The declarations this install plans over: a retired declaration is not
+	// part of the tree the install writes, because its archived row is
+	// deliberately absent. Planning against it would validate or project
+	// ancestors for a type the project has stopped offering.
+	plannedDeclarations := make(map[string]json.RawMessage, len(objectTypeSchemas))
+	for typeName, incomingSchema := range objectTypeSchemas {
+		if _, isRetired := retiredNames[strings.ToLower(typeName)]; isRetired {
+			continue
+		}
+		plannedDeclarations[typeName] = incomingSchema
+	}
+
 	// Refuse a stored pack whose declared type names the write path would not
 	// accept: a padded spelling is a second live registry row that no parent
 	// lookup resolves (#1307), and a case-folded collision makes the stored
@@ -1729,6 +1817,7 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		ShadowedTypes:    []ShadowedType{},
 		MergedTypes:      []string{},
 		ReplacedTypes:    []string{},
+		RetiredTypes:     []string{},
 		Conflicts:        []SchemaConflict{},
 		AlreadyInstalled: alreadyAssigned,
 	}
@@ -1773,7 +1862,7 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	// the preview: it runs before the transaction and the tree lock, so it feeds
 	// the dry-run return and the early refusal only. The write re-reads and
 	// re-plans inside the transaction (#1323, #1345).
-	actions, err := r.planTypeActions(ctx, r.db, projectID, &pack, objectTypeSchemas, req)
+	actions, err := r.planTypeActions(ctx, r.db, projectID, &pack, objectTypeSchemas, retiredNames, req)
 	if err != nil {
 		return nil, err
 	}
@@ -1796,7 +1885,7 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	// outside the write transaction and lock, so it must never be the plan the
 	// write persists. That plan is recomputed inside RunInTx, under the
 	// per-project advisory lock, from the tree the lock protects (#1323).
-	treePlan, err := planInstallTypeTree(ctx, r.db, projectID, objectTypeSchemas, effective, preserved, false)
+	treePlan, err := planInstallTypeTree(ctx, r.db, projectID, plannedDeclarations, effective, preserved, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1854,12 +1943,12 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		// won the lock before this install would otherwise leave the install
 		// writing the merge it computed from the pre-lock row over the update
 		// (#1345).
-		planned, err := r.planTypeActions(ctx, tx, projectID, &pack, objectTypeSchemas, req)
+		planned, err := r.planTypeActions(ctx, tx, projectID, &pack, objectTypeSchemas, retiredNames, req)
 		if err != nil {
 			return err
 		}
 		effective, preserved := effectiveInstallDefinitions(planned)
-		plan, err := planInstallTypeTree(ctx, tx, projectID, objectTypeSchemas, effective, preserved, false)
+		plan, err := planInstallTypeTree(ctx, tx, projectID, plannedDeclarations, effective, preserved, false)
 		if err != nil {
 			return err
 		}

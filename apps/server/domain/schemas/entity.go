@@ -620,6 +620,11 @@ type AssignPackResult struct {
 	// upgrade) whose definitions were replaced by the incoming version. A pack
 	// owns its types: refreshing them on upgrade is not a cross-pack conflict.
 	ReplacedTypes []string `json:"replaced_types,omitempty"`
+	// RetiredTypes are declarations the project has retired. The pack still
+	// declares them, but a retirement stops offering the type and must survive a
+	// re-install, so no live registry row is written for them and the readers
+	// filter the declaration (#1327).
+	RetiredTypes []string `json:"retired_types,omitempty"`
 	// ProjectedTypes are the catalogue ancestors this install materialised so a
 	// declared parent resolves — types the caller did not name (design D5). They
 	// are rows with source 'catalog' and projected true.
