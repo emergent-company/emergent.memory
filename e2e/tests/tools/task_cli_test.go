@@ -104,11 +104,12 @@ func TestTaskCLI_BlueprintWorkflow(t *testing.T) {
 		out := mustRunCLIInDirWithHome(t, "", home,
 			"graph", "objects", "create",
 			"--type", "WorkPackage",
+			"--name", title,
 			"--properties", props,
 			"--project", projectID,
 			"--output", "json",
 		)
-		rl.CLI("memory graph objects create --type WorkPackage", prettyJSON(out))
+		rl.CLI("memory graph objects create --type WorkPackage --name "+title, prettyJSON(out))
 		id := parseJSONField(out, "id")
 		if id == "" {
 			rl.Failf("could not parse WorkPackage ID from: %q", out)
@@ -125,11 +126,12 @@ func TestTaskCLI_BlueprintWorkflow(t *testing.T) {
 		out := mustRunCLIInDirWithHome(t, "", home,
 			"graph", "objects", "create",
 			"--type", "Task",
+			"--name", title,
 			"--properties", props,
 			"--project", projectID,
 			"--output", "json",
 		)
-		rl.CLI("memory graph objects create --type Task", prettyJSON(out))
+		rl.CLI("memory graph objects create --type Task --name "+title, prettyJSON(out))
 		id := parseJSONField(out, "id")
 		if id == "" {
 			rl.Failf("could not parse Task ID from: %q", out)
