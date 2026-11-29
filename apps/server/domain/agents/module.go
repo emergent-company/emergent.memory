@@ -3,6 +3,9 @@ package agents
 import (
 	"context"
 	"log/slog"
+	"os"
+	"strings"
+	"time"
 
 	"go.uber.org/fx"
 
@@ -62,6 +65,7 @@ var Module = fx.Module("agents",
 		RegisterShareRoutes,
 		RegisterA2ARoutes,
 		registerAgentTriggers,
+		configureAgentRunRecovery,
 		registerOrphanRecovery,
 		registerWorkerPool,
 		registerHandlerMCPToolHandler,
@@ -297,14 +301,56 @@ func recoverOrphanedSandboxes(ctx context.Context, store orphanedSandboxStore, l
 	return recovered, nil
 }
 
-// registerOrphanRecovery marks any agent runs that were left in "running" status
-// (due to an unclean server shutdown) as errored on startup, and re-enqueues
-// any queued runs that lost their job row.
-func registerOrphanRecovery(lc fx.Lifecycle, repo *Repository, sandboxStore *sandbox.Store, log *slog.Logger) {
+// registerOrphanRecovery reclaims agent runs left in "running" status by an
+// executor that no longer exists (an unclean shutdown, or an abandoned
+// execution), and re-enqueues any queued runs that lost their job row.
+//
+// A run dispatched through the worker pool is put back on the queue and
+// continued on its durable ADK session rather than failed: the work item was
+// never done, nobody is watching, and the restart is not the agent's fault. With
+// AGENT_AUTO_RESUME off the historical behaviour is kept and every interrupted
+// run is failed.
+func registerOrphanRecovery(lc fx.Lifecycle, repo *Repository, sandboxStore *sandbox.Store, cfg *config.Config, log *slog.Logger) {
 	lc.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
-			n, err := repo.MarkOrphanedRunsAsError(ctx)
-			if err != nil {
+			if cfg.AgentAutoResume {
+				res, err := repo.ReclaimInterruptedRuns(ctx, ReclaimPolicy{
+					InstanceID:       repo.InstanceID(),
+					ProcessStartedAt: time.Now(),
+					Grace:            cfg.AgentRunRecoveryGrace,
+					MaxAttempts:      cfg.AgentResumeMaxAttempts,
+				})
+				if err != nil {
+					log.Warn("failed to reclaim interrupted agent runs on startup",
+						slog.String("error", err.Error()),
+					)
+				} else {
+					if res.Resumed > 0 {
+						log.Warn("resuming agent runs interrupted by the restart",
+							slog.Int("count", res.Resumed),
+						)
+					}
+					if res.Failed > 0 {
+						log.Warn("failed agent runs whose executor disappeared and could not be resumed",
+							slog.Int("count", res.Failed),
+						)
+					}
+					// A resumed run provisions a fresh workspace, so the one
+					// left by the dead executor must be released now rather
+					// than held until the run finishes.
+					if sandboxStore != nil {
+						if n, err := sandboxStore.StopByRunIDs(ctx, res.ResumedRunIDs); err != nil {
+							log.Warn("failed to release workspaces of resumed agent runs",
+								slog.String("error", err.Error()),
+							)
+						} else if n > 0 {
+							log.Warn("released workspaces of resumed agent runs",
+								slog.Int("count", n),
+							)
+						}
+					}
+				}
+			} else if n, err := repo.MarkOrphanedRunsAsError(ctx); err != nil {
 				log.Warn("failed to mark orphaned agent runs as error on startup",
 					slog.String("error", err.Error()),
 				)
@@ -451,8 +497,25 @@ func registerWorkerPool(lc fx.Lifecycle, pool *WorkerPool) {
 	})
 }
 
-func provideStaleRunReaper(repo *Repository, log *slog.Logger) *StaleRunReaper {
-	return NewStaleRunReaper(repo, log)
+func provideStaleRunReaper(repo *Repository, sandboxStore *sandbox.Store, cfg *config.Config, log *slog.Logger) *StaleRunReaper {
+	reaper := NewStaleRunReaper(repo, log)
+	reaper.SetResumePolicy(cfg.AgentAutoResume, cfg.AgentRunRecoveryGrace, cfg.AgentResumeMaxAttempts)
+	reaper.SetWorkspaceReleaser(sandboxStore)
+	return reaper
+}
+
+// configureAgentRunRecovery stamps this process's identity on the repository
+// before any worker starts, so runs it claims carry an owner and a liveness
+// lease. Without it a restart could not tell its own dead runs from another
+// instance's live ones, and would have to wait for (or ignore) the lease.
+func configureAgentRunRecovery(repo *Repository, cfg *config.Config) {
+	instanceID := strings.TrimSpace(cfg.AgentRunInstanceID)
+	if instanceID == "" {
+		if hostname, err := os.Hostname(); err == nil {
+			instanceID = strings.TrimSpace(hostname)
+		}
+	}
+	repo.SetRunRecoveryIdentity(instanceID, cfg.AgentRunLeaseTTL)
 }
 
 func provideWorkStatusReaper(repo *Repository, log *slog.Logger, cfg *config.Config) *WorkStatusReaper {

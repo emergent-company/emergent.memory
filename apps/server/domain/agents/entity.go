@@ -215,17 +215,30 @@ type Agent struct {
 type AgentRun struct {
 	bun.BaseModel `bun:"table:kb.agent_runs,alias:ar"`
 
-	ID           string         `bun:"id,pk,type:uuid,default:gen_random_uuid()" json:"id"`
-	AgentID      string         `bun:"agent_id,type:uuid,notnull" json:"agentId"`
-	Status       AgentRunStatus `bun:"status,notnull" json:"status"`
-	StartedAt    time.Time      `bun:"started_at,notnull" json:"startedAt"`
-	LastStepAt   *time.Time     `bun:"last_step_at,type:timestamptz" json:"lastStepAt,omitempty"`
-	CompletedAt  *time.Time     `bun:"completed_at" json:"completedAt"`
-	DurationMs   *int           `bun:"duration_ms" json:"durationMs"`
-	Summary      map[string]any `bun:"summary,type:jsonb,default:'{}'" json:"summary"`
-	ErrorMessage *string        `bun:"error_message" json:"errorMessage"`
-	SkipReason   *string        `bun:"skip_reason" json:"skipReason"`
-	CreatedAt    time.Time      `bun:"created_at,nullzero,notnull,default:current_timestamp" json:"createdAt"`
+	ID          string         `bun:"id,pk,type:uuid,default:gen_random_uuid()" json:"id"`
+	AgentID     string         `bun:"agent_id,type:uuid,notnull" json:"agentId"`
+	Status      AgentRunStatus `bun:"status,notnull" json:"status"`
+	StartedAt   time.Time      `bun:"started_at,notnull" json:"startedAt"`
+	LastStepAt  *time.Time     `bun:"last_step_at,type:timestamptz" json:"lastStepAt,omitempty"`
+	CompletedAt *time.Time     `bun:"completed_at" json:"completedAt"`
+
+	// Restart recovery. InterruptedAt records that a reclaim sweep (startup, or
+	// the stale-run reaper) found this run's executor gone and put it back on the
+	// queue instead of failing it; the next execution continues the same ADK
+	// session rather than replaying the trigger. ResumeAttempts bounds how many
+	// times that may happen before the run is failed for good. LeaseExpiresAt is
+	// refreshed by the run heartbeat while an executor is alive;
+	// ExecutorInstanceID names the process that most recently owned the run so a
+	// restarted instance can reclaim its own runs without waiting for the lease.
+	InterruptedAt      *time.Time     `bun:"interrupted_at,type:timestamptz" json:"interruptedAt,omitempty"`
+	ResumeAttempts     int            `bun:"resume_attempts,notnull,default:0" json:"resumeAttempts"`
+	LeaseExpiresAt     *time.Time     `bun:"lease_expires_at,type:timestamptz" json:"leaseExpiresAt,omitempty"`
+	ExecutorInstanceID *string        `bun:"executor_instance_id" json:"executorInstanceId,omitempty"`
+	DurationMs         *int           `bun:"duration_ms" json:"durationMs"`
+	Summary            map[string]any `bun:"summary,type:jsonb,default:'{}'" json:"summary"`
+	ErrorMessage       *string        `bun:"error_message" json:"errorMessage"`
+	SkipReason         *string        `bun:"skip_reason" json:"skipReason"`
+	CreatedAt          time.Time      `bun:"created_at,nullzero,notnull,default:current_timestamp" json:"createdAt"`
 
 	// Trigger Source Tracking
 	TriggerSource   *string        `bun:"trigger_source" json:"triggerSource"`

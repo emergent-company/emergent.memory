@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1858,9 +1859,18 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 		}, nil
 	}
 
-	result, err := ae.runPipeline(ctx, run, req, maxSteps, 0, startTime, wsResult, nil)
+	// A run reclaimed after its executor disappeared continues a durable
+	// session that already contains its completed steps, so account for them:
+	// counting from zero would under-report the run and hand it a fresh step
+	// budget it has already spent.
+	initialSteps := 0
+	if run.InterruptedAt != nil {
+		initialSteps = int(run.StepCount)
+	}
+
+	result, err := ae.runPipeline(ctx, run, req, maxSteps, initialSteps, startTime, wsResult, nil)
 	if err != nil {
-		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, err.Error(), 0)
+		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, err.Error(), initialSteps)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		span.SetAttributes(
@@ -2525,6 +2535,99 @@ func (ae *AgentExecutor) injectToolResponse(ctx context.Context, rootRunID, runI
 		slog.String("session_id", sessionID),
 		slog.Int("parts", len(parts)),
 		slog.Bool("rebuilt", replaced),
+	)
+	return nil
+}
+
+// interruptedToolCallDetail is the synthetic tool result recorded for a call
+// that was in flight when the process died. It says the outcome is unknown and
+// does not replay the call, because the effect may already have happened.
+const interruptedToolCallDetail = "The server restarted while this tool call was in flight, so its outcome is unknown. " +
+	"The call was NOT re-run. Re-check the effect (read the file or object, list the directory, query the resource) " +
+	"before relying on it, and redo it only if the check shows it did not happen."
+
+// closeInterruptedToolCalls appends one synthetic FunctionResponse for every
+// function call recorded in the session that has no response, so a transcript
+// cut off mid-tool-call stays valid for the model. A call whose outcome is
+// unknown is never replayed: a write that already happened must not happen
+// twice. It is a no-op when every call was answered.
+func (ae *AgentExecutor) closeInterruptedToolCalls(ctx context.Context, sess session.Session, agentName, runID string) error {
+	events := sess.Events()
+	if events == nil || events.Len() == 0 {
+		return nil
+	}
+
+	callNames := make(map[string]string)
+	responded := make(map[string]struct{})
+	for i := 0; i < events.Len(); i++ {
+		ev := events.At(i)
+		if ev == nil || ev.Content == nil {
+			continue
+		}
+		for _, part := range ev.Content.Parts {
+			if part == nil {
+				continue
+			}
+			if fc := part.FunctionCall; fc != nil && fc.ID != "" {
+				callNames[fc.ID] = fc.Name
+			}
+			if fr := part.FunctionResponse; fr != nil && fr.ID != "" {
+				responded[fr.ID] = struct{}{}
+			}
+		}
+	}
+
+	open := make([]string, 0, len(callNames))
+	for id := range callNames {
+		if _, ok := responded[id]; !ok {
+			open = append(open, id)
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	// Deterministic order so the synthetic turn is stable across retries.
+	sort.Strings(open)
+
+	parts := make([]*genai.Part, 0, len(open))
+	for _, id := range open {
+		name := callNames[id]
+		if name == "" {
+			// A nameless call cannot be matched by name at all; keep the
+			// response honest instead of borrowing another tool's name.
+			name = "unknown_tool"
+		}
+		parts = append(parts, &genai.Part{
+			FunctionResponse: &genai.FunctionResponse{
+				ID:   id,
+				Name: name,
+				Response: map[string]any{
+					"error":  "interrupted",
+					"detail": interruptedToolCallDetail,
+				},
+			},
+		})
+	}
+
+	// ADK requires a tool response event's author to be the (sanitized) agent
+	// name; any other author is treated as a foreign reply and the
+	// function-response rearrange is skipped, leaving an invalid transcript.
+	author := "user"
+	if sanitized := sanitizeAgentName(agentName); sanitized != "" {
+		author = sanitized
+	}
+
+	event := session.NewEvent(ctx, "")
+	event.Author = author
+	event.LLMResponse = model.LLMResponse{
+		Content: &genai.Content{Role: "user", Parts: parts},
+	}
+	if err := ae.sessionService.AppendEvent(ctx, sess, event); err != nil {
+		return fmt.Errorf("append interrupted tool responses: %w", err)
+	}
+	ae.log.Info("closed tool calls left open by the interrupted run",
+		slog.String("run_id", runID),
+		slog.Int("count", len(open)),
 	)
 	return nil
 }
@@ -4301,26 +4404,26 @@ func (ae *AgentExecutor) runPipeline(
 	sessionService := ae.sessionService
 	var sess session.Session
 
-	if sessionID != run.ID {
-		// It's a resumed run — load the existing session and apply the
-		// token-aware sliding window / LLM compression described in
-		// session_trim.go so long-lived sessions don't exceed the model's
-		// context window.
-		loaded, loadErr := ae.loadResumedSession(ctx, sessionID, modelName)
-		if loadErr == nil {
-			sess = loaded
-		} else {
-			ae.log.Warn("failed to load existing ADK session, deleting stale session before creating fresh one",
-				slog.String("session_id", sessionID),
-				logger.Error(loadErr),
-			)
-			// Delete the stale session so the Create below can succeed.
-			_ = sessionService.Delete(ctx, &session.DeleteRequest{
-				AppName:   "agents",
-				UserID:    "system",
-				SessionID: sessionID,
-			})
-		}
+	// Load the durable ADK session with this id if one exists. A resumed run
+	// (sessionID != run.ID) always continues a shared session; a run that is
+	// re-executed after its executor disappeared — or after a failed attempt —
+	// owns its session by run id, so it must load that session too rather than
+	// trying to Create a duplicate. A genuine first execution finds nothing and
+	// creates the session below.
+	loaded, loadErr := ae.loadResumedSession(ctx, sessionID, modelName)
+	if loadErr == nil {
+		sess = loaded
+	} else if sessionID != run.ID {
+		ae.log.Warn("failed to load existing ADK session, deleting stale session before creating fresh one",
+			slog.String("session_id", sessionID),
+			logger.Error(loadErr),
+		)
+		// Delete the stale session so the Create below can succeed.
+		_ = sessionService.Delete(ctx, &session.DeleteRequest{
+			AppName:   "agents",
+			UserID:    "system",
+			SessionID: sessionID,
+		})
 	}
 
 	if sess == nil {
@@ -4334,6 +4437,22 @@ func (ae *AgentExecutor) runPipeline(
 			return nil, fmt.Errorf("failed to create session: %w", err)
 		}
 		sess = createResp.Session
+	}
+
+	// A run reclaimed after its executor disappeared can end mid-tool-call: the
+	// model's function call was persisted, the tool result was not. Every
+	// provider rejects a transcript whose trailing function call has no
+	// response, so close each open call with a synthetic "outcome unknown"
+	// result before continuing. The tool is deliberately not replayed — its
+	// effect may already have happened — and the model is told to re-check.
+	if run.InterruptedAt != nil && sess != nil {
+		if err := ae.closeInterruptedToolCalls(ctx, sess, agentName, run.ID); err != nil {
+			ae.log.Warn("failed to close interrupted tool calls in ADK session",
+				slog.String("run_id", run.ID),
+				slog.String("session_id", sessionID),
+				slog.String("error", err.Error()),
+			)
+		}
 	}
 
 	r, err := runner.New(runner.Config{
