@@ -288,6 +288,12 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 				BoardEnabled:    true,
 				AllowedStatuses: []string{"ready", "review", "revision", "blocked", "done", "cancelled"},
 				InitialStatus:   "ready",
+				// A property named like one the catalogue root declares must
+				// keep the root's type: every project type inherits from the
+				// root and a child may not narrow an inherited property. A
+				// `url` declared as string here made EnsureObjectTypes refuse
+				// this pack, which stopped every pull_request webhook before
+				// dispatch — no review run, no `reviewed` check (2026-11-29).
 				Properties: map[string]any{
 					"repo":              map[string]any{"type": "string"},
 					"issue_number":      map[string]any{"type": "number"},
@@ -295,7 +301,7 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 					"body":              map[string]any{"type": "string"},
 					"state":             map[string]any{"type": "string"},
 					"labels":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"url":               map[string]any{"type": "string"},
+					"url":               map[string]any{"type": "url"},
 					"source_id":         map[string]any{"type": "string"},
 					"external_id":       map[string]any{"type": "string"},
 					"status":            map[string]any{"type": "string"},
