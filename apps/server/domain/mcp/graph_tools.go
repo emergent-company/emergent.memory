@@ -34,12 +34,12 @@ func (s *Service) getTypesForNamespace(ctx context.Context, projectID string, na
 	if namespaceFilter == "" {
 		_, err = s.db.NewRaw(`
 			SELECT type_name FROM kb.project_object_schema_registry
-			WHERE project_id = ? AND namespace IS NULL AND enabled = true
+			WHERE project_id = ? AND namespace IS NULL AND enabled = true AND superseded_at IS NULL
 		`, projectUUID).Exec(ctx, &rows)
 	} else {
 		_, err = s.db.NewRaw(`
 			SELECT type_name FROM kb.project_object_schema_registry
-			WHERE project_id = ? AND namespace = ? AND enabled = true
+			WHERE project_id = ? AND namespace = ? AND enabled = true AND superseded_at IS NULL
 		`, projectUUID, namespaceFilter).Exec(ctx, &rows)
 	}
 	if err != nil {
@@ -78,7 +78,7 @@ func (s *Service) getSystemNamespaceTypes(ctx context.Context, projectID string,
 	var rows []row
 	_, err = s.db.NewRaw(`
 		SELECT type_name FROM kb.project_object_schema_registry
-		WHERE project_id = ? AND namespace IS NOT NULL AND enabled = true
+		WHERE project_id = ? AND namespace IS NOT NULL AND enabled = true AND superseded_at IS NULL
 	`, projectUUID).Exec(ctx, &rows)
 	if err != nil {
 		return nil, fmt.Errorf("system namespace type lookup: %w", err)

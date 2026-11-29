@@ -57,6 +57,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// The sidebar's release label reports the platform release, read from the
+	// memory server's public /api/health, rather than this image's baked stamp:
+	// a version-only release re-aliases the previous web-ui image, so its stamp
+	// is the previous release by design (#1252). The probe runs in the
+	// background; the label keeps the baked stamp until it first succeeds and
+	// during any /api/health outage.
+	buildRelease.useFetch(newServerReleaseFetcher(cfg.MemoryURL, &http.Client{Timeout: 10 * time.Second}))
+	go buildRelease.run(ctx, serverReleaseRefreshInterval)
+
 	go sup.Run(ctx)
 
 	e := echo.New()
@@ -197,6 +206,11 @@ func main() {
 	api.DELETE("/conversations/:id", s.deleteConversation)
 	api.GET("/runs/:runId/history", s.getRunHistory)
 	api.GET("/runs/:runId/events", s.runEvents)
+	// One transcript resolver for either record: the id names a conversation
+	// (resumable) or a recorded run (read-only), and the payload declares which
+	// via kind/origin/can_compose (see sessionTimeline). The two routes above are
+	// its legacy spellings.
+	api.GET("/sessions/:id/history", s.getSessionHistory)
 	api.GET("/mcp-servers", s.listMCPServers)
 	api.POST("/mcp-servers", s.createMCPServer)
 	api.GET("/mcp-servers/:id", s.getMCPServer)

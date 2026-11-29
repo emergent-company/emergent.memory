@@ -1,0 +1,27 @@
+package schemas
+
+import (
+	"fmt"
+	"strings"
+)
+
+// TypeNameArchiveMarker is reserved from declared object-type names.
+//
+// The object-type hierarchy migration retires a duplicate type in place instead
+// of deleting it: the losing row is renamed to "<name><marker>superseded-<id>"
+// and kept so its definition history survives. That format only stays
+// unambiguous if a declared name cannot contain the marker, so a live type can
+// never be mistaken for an archived spelling by name alone. The database
+// enforces the same rule with a CHECK on kb.project_object_schema_registry;
+// this is the validation half, so a create reports a bad request instead of a
+// constraint violation surfacing as a server error.
+const TypeNameArchiveMarker = "~"
+
+// ValidateTypeName reports why a declared object-type name is not allowed.
+// A nil return means the name is acceptable to the type model.
+func ValidateTypeName(name string) error {
+	if strings.Contains(name, TypeNameArchiveMarker) {
+		return fmt.Errorf("type name %q contains %q, which is reserved for archived type spellings", name, TypeNameArchiveMarker)
+	}
+	return nil
+}

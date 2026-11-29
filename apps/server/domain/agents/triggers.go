@@ -1034,6 +1034,18 @@ func (ts *TriggerService) executeTriggeredAgent(ctx context.Context, agentID str
 	if agent == nil {
 		return fmt.Errorf("agent %s not found (may have been deleted)", agentID)
 	}
+	// Re-read the row rather than trusting the registration: an agent can be
+	// disabled after its trigger was registered — by an operator through the API,
+	// which re-syncs, or by the circuit breaker, which does not. An inline run has
+	// no job row to fail, so the cheap correct answer is not to start one.
+	if !agent.Enabled {
+		ts.log.Info("skipping inline run for disabled agent",
+			slog.String("agent", agent.Name),
+			slog.String("agent_id", agent.ID),
+			slog.String("trigger_type", string(agent.TriggerType)),
+		)
+		return nil
+	}
 
 	// Look up the corresponding AgentDefinition for config (system prompt, tools, etc.)
 	var agentDef *AgentDefinition
@@ -1107,8 +1119,43 @@ func (ts *TriggerService) executeTriggeredAgent(ctx context.Context, agentID str
 	if result != nil && result.Cleanup != nil {
 		defer result.Cleanup()
 	}
+	// An inline run is the one shape that fires with nobody asking, so it must
+	// account for its failures the way a queued run does. Without this the
+	// circuit breaker is unreachable from cron: the run is recorded `failed`, the
+	// scheduler logs one line, and the agent row stays `enabled` with
+	// `consecutive_failures = 0` for as long as the misconfiguration lasts —
+	// measured at 720 consecutive failures over 30 days on four prod agents
+	// (#1279).
+	//
+	// A budget block is the exception, and it has to be: `Execute` refuses before
+	// a run starts when the project's budget window is exhausted, which is not
+	// the agent's fault and happens to every agent in the project at once.
+	// Counting it would auto-disable every cron agent in a frozen project within
+	// five ticks, which is the opposite of what the queued path does
+	// (worker_pool.go:343, work_transitions.go:114) and of what the enqueue path
+	// above already does with the same error.
 	if err != nil {
+		if !isBudgetFailure(err) {
+			ts.recordFailure(ctx, agent)
+		}
 		return fmt.Errorf("agent execution failed: %w", err)
+	}
+	switch {
+	case result != nil && result.Status == RunStatusError:
+		// Execute can also end in error without returning one (a malformed tool
+		// call, an LLM safety block). The queued path counts that as a failure;
+		// counting it here keeps the two paths from disagreeing about what a
+		// broken agent looks like.
+		ts.recordFailure(ctx, agent)
+	case result != nil && result.Status == RunStatusSuccess:
+		// Mirror the queued path's reset, or an agent that recovers stays one
+		// failure away from tripping the breaker for ever.
+		if resetErr := ts.repo.ResetFailureCounter(ctx, agent.ID); resetErr != nil {
+			ts.log.Warn("failed to reset failure counter",
+				slog.String("agent_id", agent.ID),
+				slog.String("error", resetErr.Error()),
+			)
+		}
 	}
 
 	ts.log.Info("triggered agent execution completed",
@@ -1120,6 +1167,17 @@ func (ts *TriggerService) executeTriggeredAgent(ctx context.Context, agentID str
 		slog.Duration("duration", result.Duration),
 	)
 	return nil
+}
+
+// recordFailure records a failed inline (cron or legacy reaction) run and, when
+// that failure trips the circuit breaker, removes the agent's registration. The
+// removal is not cosmetic: the breaker writes the row directly, and the
+// handler-level re-sync (SyncAgentTrigger) only runs on the API paths, so without
+// it a disabled cron task keeps waking every tick until the next process start.
+func (ts *TriggerService) recordFailure(ctx context.Context, agent *Agent) {
+	if recordAgentFailure(ctx, ts.repo, ts.executor.safeguards.ConsecutiveFailureThreshold, ts.log, agent) {
+		ts.RemoveAgentTrigger(agent.ID)
+	}
 }
 
 // GetEventListeners returns the agents registered for a given event key (for testing/debugging).

@@ -77,3 +77,66 @@ func TestOrgProjectsToolbarAbsentForMember(t *testing.T) {
 		t.Error("a non-admin must not get the bulk-delete control")
 	}
 }
+
+// orgToolbarBulkButtonTag isolates the bulk-delete submit's opening tag. The
+// delete dialog's confirm button carries data-project-delete-busy too, so only
+// the toolbar control's own onclick can identify it.
+func orgToolbarBulkButtonTag(t *testing.T, html string) string {
+	t.Helper()
+	i := strings.Index(html, orgToolbarBulkMarker)
+	if i < 0 {
+		t.Fatalf("bulk delete button not rendered for an org admin")
+	}
+	start := strings.LastIndex(html[:i], "<button")
+	if start < 0 {
+		t.Fatalf("no <button> opening tag before the bulk marker")
+	}
+	end := strings.Index(html[i:], ">")
+	if end < 0 {
+		t.Fatalf("unterminated bulk delete button tag")
+	}
+	return html[start : i+end+1]
+}
+
+// TestOrgProjectsToolbarDeleteIsAGhostTextButton keeps the bulk action from
+// being a filled, bordered block. It is a secondary row affordance, and the
+// reviewer's feedback on the live page was that a solid `btn-error` block with
+// a background and border looks squeezed inside the compact toolbar. Ghost
+// renders icon + label with no resting background or border; `text-error` keeps
+// the destructive colour cue.
+func TestOrgProjectsToolbarDeleteIsAGhostTextButton(t *testing.T) {
+	tag := orgToolbarBulkButtonTag(t, renderOrgLandingAdmin(t))
+	if !strings.Contains(tag, "btn-ghost") {
+		t.Errorf("bulk delete submit must be a ghost text button, got %s", tag)
+	}
+	if strings.Contains(tag, "btn-error") {
+		t.Errorf("bulk delete submit must not paint a filled btn-error block, got %s", tag)
+	}
+	if !strings.Contains(tag, "text-error") {
+		t.Errorf("bulk delete submit must keep the danger text colour, got %s", tag)
+	}
+}
+
+// TestOrgProjectsToolbarDeleteAlignedRight guards the placement half of the
+// feedback: the bulk action sits at the trailing edge of the toolbar row rather
+// than hard against the left edge. The hint that replaces it at zero selection
+// is already right-aligned with ml-auto, so the two states line up.
+func TestOrgProjectsToolbarDeleteAlignedRight(t *testing.T) {
+	html := renderOrgLandingAdmin(t)
+	btn := strings.Index(html, orgToolbarBulkMarker)
+	if btn < 0 {
+		t.Fatalf("bulk delete button not rendered for an org admin")
+	}
+	open := strings.LastIndex(html[:btn], `x-show="count > 0"`)
+	if open < 0 {
+		t.Fatalf("delete button is not inside an x-show=\"count > 0\" wrapper")
+	}
+	tagStart := strings.LastIndex(html[:open], "<")
+	if tagStart < 0 {
+		t.Fatalf("could not isolate the delete wrapper's opening tag")
+	}
+	tag := html[tagStart:btn]
+	if !strings.Contains(tag, "ml-auto") {
+		t.Errorf("delete wrapper must be right-aligned with ml-auto, got %s", tag)
+	}
+}

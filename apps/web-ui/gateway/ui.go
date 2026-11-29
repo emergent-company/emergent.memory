@@ -1042,30 +1042,53 @@ func chatRunControlOrZero(opts []chatRunControl) chatRunControl {
 	return chatRunControl{}
 }
 
-// chatRunControlFor resolves the active conversation's pending-work dock cards
-// and session todos for server-side pre-render. Best-effort: an empty
-// conversation id, a missing ACP session, or any fetch failure degrades to zero
-// data rather than an error.
-func (s *Server) chatRunControlFor(ctx context.Context, convID string) chatRunControl {
-	if convID == "" {
-		return chatRunControl{}
+// chatSessionTarget resolves the workspace's requested session id to the
+// conversation it pre-renders and that conversation's pending-work dock, or ""
+// when the id is a run (or does not resolve). A conversation gets its dock,
+// session todos and header agent in the first paint under either the canonical
+// ?s= or the legacy ?c=; a run has none of those (they are conversation-backed),
+// and the client learns its real kind from GET /api/sessions/<id>/history. One
+// GetConversation serves both the probe and the dock, and every fetch here is
+// best-effort: a missing ACP session or a failed dock read degrades to zero data
+// rather than an error.
+func (s *Server) chatSessionTarget(ctx context.Context, id string) (string, chatRunControl) {
+	if id == "" {
+		return "", chatRunControl{}
 	}
-	approvals, questions := s.pendingDockCards(ctx, convID)
+	detail, err := s.memory.GetConversation(ctx, id)
+	if err != nil {
+		return "", chatRunControl{}
+	}
+	approvals, questions := s.pendingDockCards(ctx, id)
 	var todos []TodoItem
-	if detail, err := s.memory.GetConversation(ctx, convID); err == nil && detail.SessionID != "" {
+	if detail.SessionID != "" {
 		if items, terr := s.memory.ListSessionTodos(ctx, detail.SessionID); terr == nil {
 			todos = todoItems(items)
 		} else {
 			captureError(terr)
 		}
 	}
-	return chatRunControl{Approvals: approvals, Questions: questions, Todos: todos}
+	return id, chatRunControl{Approvals: approvals, Questions: questions, Todos: todos}
+}
+
+// chatSessionParam is the workspace's session id: the canonical ?s= first, the
+// legacy ?c= second. The server must read it (not just the client) because the
+// first paint carries the pending-work dock, the header's agent and the rail's
+// active row, and none of those is refreshed by a client fetch. ?run= is
+// deliberately not read here: a run transcript is rendered client-side, and it
+// has no conversation-backed dock or todo card.
+func chatSessionParam(c echo.Context) string {
+	if id := c.QueryParam("s"); id != "" {
+		return id
+	}
+	return c.QueryParam("c")
 }
 
 // uiChat renders the chat workspace (the primary sessions surface):
 // agent picker, streaming log, and a resumable session list.
-// ?agent=<id> preselects an agent, ?c=<conversationId> resumes a conversation,
-// ?prompt=<msg> pre-fills (and auto-sends) a first message.
+// ?agent=<id> preselects an agent, ?s=<sessionId> opens a session (canonical;
+// ?c=<conversationId> is the legacy spelling), ?prompt=<msg> pre-fills (and
+// auto-sends) a first message.
 func (s *Server) uiChat(c echo.Context) error {
 	ctx := c.Request().Context()
 	agents, appearances, convs, schedRuns, shared, workRuns, err := s.chatRailData(ctx, false)
@@ -1073,8 +1096,8 @@ func (s *Server) uiChat(c echo.Context) error {
 		return s.page(c, pageTitle("Chat"), ChatPage(nil, nil, nil, nil, nil, nil, "", "", "", userFacingError(err), true, nil))
 	}
 	modelWarnings := s.chatModelWarnings(ctx, agents)
-	convID := c.QueryParam("c")
-	return s.page(c, pageTitle("Chat"), ChatPage(agents, convs, appearances, schedRuns, shared, workRuns, c.QueryParam("agent"), convID, c.QueryParam("prompt"), nil, s.voiceEnabled(ctx), modelWarnings, s.chatRunControlFor(ctx, convID)))
+	convID, control := s.chatSessionTarget(ctx, chatSessionParam(c))
+	return s.page(c, pageTitle("Chat"), ChatPage(agents, convs, appearances, schedRuns, shared, workRuns, c.QueryParam("agent"), convID, c.QueryParam("prompt"), nil, s.voiceEnabled(ctx), modelWarnings, control))
 }
 
 // uiChatRail returns the session-rail list HTML as a fragment, so chat.js can
@@ -1091,7 +1114,7 @@ func (s *Server) uiChatRail(c echo.Context) error {
 		shared = nil
 		workRuns = nil
 	}
-	renderPartial(c.Response().Writer, c.Request(), chatRailList(convs, appearances, schedRuns, shared, workRuns, c.QueryParam("c")))
+	renderPartial(c.Response().Writer, c.Request(), chatRailList(convs, appearances, schedRuns, shared, workRuns, chatSessionParam(c)))
 	return nil
 }
 
@@ -1262,7 +1285,7 @@ func (s *Server) chatWorkRuns(ctx context.Context, appearances map[string]agentA
 			// are the run id (the rail keys open-run off RunID).
 			ID:                r.ID,
 			RunID:             r.ID,
-			Origin:            "board",
+			Origin:            sessionOriginBoard,
 			Title:             title,
 			AgentName:         r.AgentName,
 			AgentDefinitionID: r.AgentDefinitionID,
@@ -1313,7 +1336,7 @@ func (s *Server) extractionRunRows(ctx context.Context) []workRunRow {
 		}
 		row := workRunRow{
 			ID:          job.ID,
-			Origin:      "extraction",
+			Origin:      sessionOriginExtraction,
 			RunID:       job.RunID,
 			Title:       title,
 			AgentName:   "Extraction",

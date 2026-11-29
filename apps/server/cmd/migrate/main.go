@@ -11,6 +11,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
+	"github.com/emergent-company/emergent.memory/internal/dbtarget"
 	"github.com/emergent-company/emergent.memory/internal/migrate"
 	"github.com/emergent-company/emergent.memory/migrations"
 )
@@ -43,12 +44,15 @@ func main() {
 		os.Exit(0)
 	}
 
-	// Resolve the migration target from the environment.
+	// Resolve the migration target from the environment. The resolution is shared
+	// with emergent-schemaregistry (internal/dbtarget) because the repair command
+	// runs in this container with the same variables: a precedence change must not
+	// send one command somewhere the other does not go.
 	//
 	// Precedence: DATABASE_URL (full override) > DB_HOST/DB_PORT >
 	// POSTGRES_HOST/POSTGRES_PORT > MEMORY_PG_HOST/MEMORY_PG_PORT > built-in
 	// localhost:5432.
-	target, err := resolveTarget(os.Getenv)
+	target, err := dbtarget.Resolve(os.Getenv, "memory-migrate")
 
 	// Log the resolved target prominently, before any connection is opened, so
 	// the operator can always see where migrations will run. Never logs the
@@ -63,7 +67,7 @@ func main() {
 	// before the resolution error is reported so an operator on the incident
 	// path (no host configured) still sees the refusal and the resolved target
 	// even when credentials are also missing.
-	decision := decideTarget(target, isMutatingCommand(command), allowLocalhost)
+	decision := dbtarget.Decide(target, dbtarget.IsMutatingCommand(command), allowLocalhost)
 	if decision.Warn != "" {
 		fmt.Fprintf(os.Stderr, "WARNING: %s\n", decision.Warn)
 	}

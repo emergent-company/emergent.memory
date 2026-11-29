@@ -237,6 +237,9 @@ func (h *Handler) CreateType(c echo.Context) error {
 	if req.TypeName == "" {
 		return apperror.NewBadRequest("type_name is required")
 	}
+	if err := schemas.ValidateTypeName(req.TypeName); err != nil {
+		return apperror.NewBadRequest(err.Error())
+	}
 	if len(req.JSONSchema) == 0 {
 		return apperror.NewBadRequest("json_schema is required")
 	}

@@ -236,7 +236,18 @@ type GraphMemorySchema struct {
 	UpdatedAt     time.Time  `bun:"updated_at" json:"updatedAt"`
 }
 
-// ProjectMemorySchema represents a project's installed memory schema
+// ProjectMemorySchema represents a project's installed memory schema.
+//
+// Liveness has exactly two signals with distinct meanings, and a row is live
+// only when both say so (active = true AND removed_at IS NULL):
+//   - removed_at is retirement: DeleteAssignment, DeleteAssignmentIfOwned and
+//     SupersedeAssignments all set it together with active = false, so a
+//     retired assignment is never visible to a reader that filters active alone.
+//   - active is the operator toggle: UpdateAssignment flips it on a live
+//     assignment to disable it without uninstalling it.
+//
+// Keep both in sync on every write; the two drifting apart is what let a
+// superseded pack keep feeding extraction (#1246).
 type ProjectMemorySchema struct {
 	bun.BaseModel `bun:"table:kb.project_schemas,alias:ptp"`
 
@@ -274,6 +285,33 @@ type ObjectTypeSchema struct {
 	SchemaName    string          `json:"schemaName,omitempty"`
 	SchemaVersion string          `json:"schemaVersion,omitempty"`
 	Shadowed      bool            `json:"shadowed,omitempty"`
+
+	// Parent is the type's single supertype as declared by its pack (canonical
+	// schema.org subClassOf). It is empty when the pack declares none; a type
+	// with no declared parent is resolved as a child of the reserved root
+	// (RootTypeName), which is why reads tolerate the legacy unparented state.
+	Parent string `json:"parent,omitempty"`
+	// Required lists the property names the pack marks required on this type
+	// itself. It is the type's own declaration, not the resolved union.
+	Required []string `json:"required,omitempty"`
+	// Projected marks a type that exists only to make a descendant's ancestor
+	// chain resolvable (design D3, D5). The compiled-types path marks it; a
+	// pack-declared type is never projected. Populated from the registry once
+	// migration 00329 lands; always false in the dark phase.
+	Projected bool `json:"projected,omitempty"`
+	// Ancestors is the resolved ancestor chain, nearest-first, ending at the
+	// reserved root (or at a parent the project does not define). It is
+	// derived, never stored.
+	Ancestors []string `json:"ancestors,omitempty"`
+	// ResolvedProperties is the effective property set: the type's own
+	// declarations merged over its ancestors' (child-first, own wins on a
+	// collision). Properties keeps the type's own declarations, so a caller
+	// that needs only those is unaffected (design D9).
+	ResolvedProperties json.RawMessage `json:"resolvedProperties,omitempty" swaggertype:"object"`
+	// ResolvedRequired is the union of the type's own required list and every
+	// ancestor's: a required property inherited from an ancestor stays
+	// required.
+	ResolvedRequired []string `json:"resolvedRequired,omitempty"`
 	// Object-driven work configuration (P4): board-enabled flag, allowed work
 	// status values, and operational pipeline skip-flags.
 	BoardEnabled      bool     `json:"boardEnabled,omitempty"`

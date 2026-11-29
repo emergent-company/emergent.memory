@@ -53,6 +53,14 @@ type Entry struct {
 // project-member fan-out only logs that rejection at warn.
 const EventDataSourceReconnectRequired = "data_source.reconnect_required"
 
+// EventWorkBudgetParked is the event key a work dispatch announces when the
+// project spending gate refused to schedule it. The dispatch used to be a lone
+// WARN in the server log, so a capped project left its work items pending and
+// any required check that depended on the run waiting for ever (#1032). It is a
+// named constant because the producer lives in the agents domain and an unknown
+// key is only logged at warn by the fan-out: a typo would deliver nothing.
+const EventWorkBudgetParked = "work.budget_park"
+
 // Document lifecycle event keys. They are named constants for the same reason
 // as the data-source key above: producers in the documents and extraction
 // domains reference them across package boundaries, and an unknown key is
@@ -97,6 +105,9 @@ var Registry = []Entry{
 	// its credential, so its remediation is required delivery: the member cannot
 	// opt out of being told the fix (#2414).
 	{Key: EventDataSourceReconnectRequired, Scope: ScopeProject, Delivery: DeliveryRequired, RequiresAction: true, Category: "data-sources", Actionable: true},
+	// A project over its spending cap stops every agent dispatch, so the members
+	// affected need to know why their work is parked (#1032).
+	{Key: EventWorkBudgetParked, Scope: ScopeProject, Delivery: DeliveryRequired, RequiresAction: false, Category: "budget"},
 
 	// Document lifecycle — informational project activity, on by default so the
 	// other members of a shared project learn that the knowledge base changed,

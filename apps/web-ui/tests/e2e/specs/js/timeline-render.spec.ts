@@ -302,17 +302,33 @@ async function installStubs(
       w.__runHistoryItems = runItems;
       w.fetch = function (url) {
         const u = String(url);
-        if (u.indexOf('/api/runs/' + runId + '/history') !== -1) {
+        // GET /api/sessions/<id>/history resolves either kind and declares it
+        // in the payload; the client never infers a surface from the URL.
+        if (u.indexOf('/api/sessions/') !== -1 && u.indexOf('/history') !== -1) {
+          const isRun = u.indexOf('/api/sessions/' + runId + '/history') !== -1;
+          const body = isRun
+            ? {
+                conversation_id: runId,
+                kind: 'run',
+                can_compose: false,
+                origin: 'scheduled',
+                agent_id: 'a1',
+                agent_name: 'Tester',
+                created_at: '2026-09-30T10:00:00.000Z',
+                items: w.__runHistoryItems,
+              }
+            : {
+                conversation_id: convId,
+                kind: 'conversation',
+                can_compose: true,
+                origin: 'manual',
+                agent_id: 'a1',
+                agent_name: 'Tester',
+                created_at: '2026-09-30T10:00:00.000Z',
+                items: w.__historyItems,
+              };
           return Promise.resolve(
-            new Response(JSON.stringify({ conversation_id: runId, items: w.__runHistoryItems }), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            }),
-          );
-        }
-        if (u.indexOf('/api/conversations/' + convId + '/history') !== -1) {
-          return Promise.resolve(
-            new Response(JSON.stringify({ conversation_id: convId, items: w.__historyItems }), {
+            new Response(JSON.stringify(body), {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
             }),

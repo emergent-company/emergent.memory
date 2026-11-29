@@ -44,6 +44,13 @@ func ObjectTypeSchemasToMap(data json.RawMessage) map[string]json.RawMessage {
 		UI            json.RawMessage `json:"ui"`
 		ScopeKey      json.RawMessage `json:"scopeKey"`
 		ScopeKeySnake json.RawMessage `json:"scope_key"`
+		// Parent is the single supertype (schema.org subClassOf) and Required is
+		// the type's own required list. Both are part of the type definition,
+		// not just of its property map, so dropping them here would leave the
+		// compiled view without the hierarchy the pack declared (the same shape
+		// of defect the work-config fields below were fixed for).
+		Parent   json.RawMessage `json:"parent"`
+		Required json.RawMessage `json:"required"`
 		// Object-driven work configuration (P4). These must survive the
 		// array→map normalisation so the compiled-types and graph runtime paths
 		// return the same board/skip config the extraction runtime normalisation
@@ -90,6 +97,8 @@ func ObjectTypeSchemasToMap(data json.RawMessage) map[string]json.RawMessage {
 				"skipEmbeddings":    item.SkipEmbeddings,
 				"skipExtraction":    item.SkipExtraction,
 				"excludeFromSearch": item.ExcludeFromSearch,
+				"parent":            item.Parent,
+				"required":          item.Required,
 			} {
 				if len(raw) > 0 && !isNullJSON(raw) {
 					schema[key] = raw

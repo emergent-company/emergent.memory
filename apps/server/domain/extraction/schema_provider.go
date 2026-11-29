@@ -167,6 +167,12 @@ func (p *MemorySchemaProvider) WithEmbeddingService(svc EmbeddingService) *Memor
 
 // GetProjectSchemas loads and merges schemas from all active memory schemas for a project.
 // Later schemas override earlier ones for the same type.
+//
+// "Active" is not enough on its own: installing a newer version of a pack
+// retires the older assignment by setting removed_at without touching active
+// (see schemas.SupersedeAssignments). A read that filtered active alone kept
+// merging the superseded version's object types alongside the new one, so this
+// query filters both liveness signals.
 func (p *MemorySchemaProvider) GetProjectSchemas(
 	ctx context.Context,
 	projectID string,
@@ -181,6 +187,7 @@ func (p *MemorySchemaProvider) GetProjectSchemas(
 		Relation("MemorySchema").
 		Where("ptp.project_id = ?", projectID).
 		Where("ptp.active = true").
+		Where("ptp.removed_at IS NULL").
 		Scan(ctx)
 
 	if err != nil {
@@ -387,7 +394,7 @@ func (p *MemorySchemaProvider) registryTypeNames(ctx context.Context, projectID,
 	_, err := p.db.NewRaw(`
 		SELECT type_name
 		FROM kb.project_object_schema_registry
-		WHERE project_id = ? AND schema_id = ? AND enabled = true
+		WHERE project_id = ? AND schema_id = ? AND enabled = true AND superseded_at IS NULL
 		ORDER BY type_name ASC
 	`, projectID, schemaID).Exec(ctx, &rows)
 	if err != nil {

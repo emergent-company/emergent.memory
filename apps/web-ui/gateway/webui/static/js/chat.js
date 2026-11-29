@@ -1,8 +1,9 @@
 /* Memory web UI — chat page client.
-   Streaming (fetch + ReadableStream over /api/chat SSE), conversation
-   persistence (?c= URL param, conversationId threaded back into turns), and
-   the resumable session rail (past conversations from /api/conversations,
-   transcripts from /api/conversations/{id}/history).
+   Streaming (fetch + ReadableStream over /api/chat SSE), session persistence
+   (?s= URL param, the open session threaded back into turns), and the resumable
+   session rail (past conversations and recorded runs). Every transcript is read
+   from GET /api/sessions/{id}/history, whose payload declares whether the id is
+   a resumable conversation or a read-only run.
 
    The shell re-renders #chat-root on HTMX sidebar swaps, so init() is
    re-runnable: it binds to the fresh DOM and aborts any in-flight stream. */
@@ -66,10 +67,20 @@
   var bubble = null;        // current streaming assistant bubble
   var bubbleHTML = "";      // accumulated assistant rendered HTML (snapshot)
   var bubbleText = "";      // accumulated raw token deltas (pre-snapshot)
-  var conversationId = "";  // threaded back into /api/chat turns
-  var chatStartedAt = "";   // active conversation's created_at ("" = no session-start line)
-  var activeRunId = "";     // scheduled-run transcript open in the pane ("" = conversation/fresh chat)
-  var activeRunAgentName = ""; // the opened run's own agent, from the run history payload
+  // One session scope (unify-web-session-scope). activeSessionId names the
+  // record in the pane ("" = a fresh chat with nothing open); activeSessionKind
+  // is the kind the history payload declared, never inferred from the URL —
+  // "conversation" is resumable, "run" is a read-only record. The server owns
+  // can_compose, so a future session kind needs no client change.
+  var activeSessionId = "";
+  var activeSessionKind = "";      // "conversation" | "run" | "" (nothing open)
+  var activeSessionOrigin = "";    // the run's rail origin (scheduled/board/extraction/run)
+  var activeSessionAgentID = "";   // the payload-named agent, for "Start a new chat"
+  var activeSessionAgentName = ""; // …and the transcript's bubble attribution
+  var canCompose = true;           // payload-declared; false withholds the composer
+  var serverConvID = "";           // the conversation the server pre-rendered on first paint
+  var openSeq = 0;                 // supersedes a slower open when the reader switches again
+  var chatStartedAt = "";          // active session's start instant ("" = no session-start line)
   var transcriptRefreshPending = false; // one history re-render at a time
   var replayFrames = [];    // active run's open thinking + running-tool frames (live_replay)
   var transcriptReady = false; // persisted history rendered at least once for this scope
@@ -114,7 +125,7 @@
   var liveBucket = "";      // derived run bucket from the refresh payload
   var railFingerprint = ""; // last refresh-derived rail state — avoids redundant rail fetches
   var lastTimelineRun = { status: "", ended: false }; // newest run in the rendered transcript
-  var queueStore = {};      // conversationId -> {items:[{id,text}], armed:bool}
+  var queueStore = {};      // session (or tenancy-scoped new-chat) key -> {items:[{id,text}], armed:bool}
   var mounts = {};          // created mount points: queue, todos, status
 
   // Session rail width: single source of truth is the shared resize grip
@@ -151,7 +162,15 @@
   });
   var scrollToBottom = composer.scrollToBottom;
   var hideEmpty = composer.hideEmpty;
-  var setStreaming = composer.setStreaming;
+  var baseSetStreaming = composer.setStreaming;
+  // A record renders no composer, and the composer's right slot is where the
+  // stop control normally lives — so the record bar carries its own stop
+  // control and every streaming transition keeps it in sync. Without it an
+  // in-flight run could not be cancelled from the workspace.
+  var setStreaming = function (on) {
+    baseSetStreaming(on);
+    syncRecordStop();
+  };
 
   // Shared badge/thinking renderers (chat-components.js) take a context object
   // instead of reaching into this IIFE. The getter keeps the live #chat-messages
@@ -217,9 +236,18 @@
       if (evt.conversationId) {
         // A brand-new conversation (id not yet in the rail) should appear
         // in the session list immediately — no full reload needed.
-        var isNew = evt.conversationId !== conversationId && !railHas(evt.conversationId);
-        var prevId = conversationId;
-        conversationId = evt.conversationId;
+        var isNew = evt.conversationId !== activeSessionId && !railHas(evt.conversationId);
+        var prevId = activeSessionId;
+        activeSessionId = evt.conversationId;
+        activeSessionKind = "conversation";
+        activeSessionOrigin = "";
+        // The turn's agent is the picker's selection; the payload names it on
+        // the next open, so clear any run attribution carried over.
+        activeSessionAgentID = agentSelect ? agentSelect.value : "";
+        activeSessionAgentName = "";
+        canCompose = true;
+        hideSessionNotFound();
+        applyComposing();
         // The deep link's canonical id has done its job: the conversation it
         // resolved is now this page's scope, and every later turn threads the
         // id instead.
@@ -233,7 +261,7 @@
         // to another conversation.
         var newKey = newChatQueueKey();
         if (!prevId && queueStore[newKey]) {
-          queueStore[conversationId] = queueStore[newKey];
+          queueStore[activeSessionId] = queueStore[newKey];
           delete queueStore[newKey];
           try { localStorage.removeItem("memory.chat.queue.v1." + newKey); } catch (e) {}
           persistQueue();
@@ -245,7 +273,7 @@
         // durable push channel (the one-shot turn stream ends when the run
         // pauses). openLiveStream dedupes an already-watched id, so a turn on
         // an existing conversation does not stack a second source.
-        openConversationStream(evt.conversationId);
+        openSessionStream(evt.conversationId, "conversation");
       }
     },
   });
@@ -264,13 +292,16 @@
     get bubble()     { return bubble; },     set bubble(v)     { bubble = v; },
     get bubbleHTML() { return bubbleHTML; }, set bubbleHTML(v) { bubbleHTML = v; },
     get bubbleText() { return bubbleText; }, set bubbleText(v) { bubbleText = v; },
-    get conversationId() { return conversationId; },
+    // A turn belongs to a conversation only: a run (or a fresh chat) has no
+    // /api/chat conversation to thread.
+    get conversationId() { return conversationScopeId(); },
     currentAgent: currentAgent,
     // Per-turn composer overrides (model / thinking). Share pages omit this
     // hook and keep the shared default payload.
     streamPayload: function (agent, text, surfaceAction) {
       var p = { agentDefinitionId: agent, message: text };
-      if (conversationId) p.conversationId = conversationId;
+      var scope = conversationScopeId();
+      if (scope) p.conversationId = scope;
       // Only a first turn on a get-or-create (object-chat) conversation needs
       // the canonical id: it is what makes memory resolve the conversation that
       // was seeded for this object instead of starting another one. Cleared once
@@ -315,7 +346,7 @@
       // A failed turn must clear the optimistic "Running" badge: the failure
       // path never runs finishTurn, so re-pull the rail to show the server's
       // authoritative bucket (done/failed) instead of a stuck spinner.
-      if (conversationId) refreshSessionRail();
+      if (conversationScopeId()) refreshSessionRail();
     },
     answerQuestion: answerQuestion,
     postDecision: postDecision,
@@ -369,7 +400,7 @@
   // here. Selection is stored per conversation in localStorage, with a
   // "default" slot that new conversations inherit. No server-side persistence.
   function composerKey(kind) {
-    return "memory.chat." + kind + "." + (conversationId || "new");
+    return "memory.chat." + kind + "." + (conversationScopeId() || "new");
   }
   function readComposer(kind) {
     try {
@@ -657,19 +688,21 @@
     initSubchats();
 
     // Dedicated read-only run-transcript page: no composer, no session rail,
-    // no agent picker. Render the run's history through the exact shared
-    // timeline path and stop — all composer/rail/input wiring below is for the
-    // /chat page and would no-op (or worse) on this shell. renderRunHistory is
-    // a hoisted declaration, and currentAgentName() falls back to "Memory"
-    // when #chat-agent is absent.
+    // no agent picker. Render the run through the exact shared session path and
+    // stop — all composer/rail/input wiring below is for the /chat page and
+    // would no-op (or worse) on this shell. renderSessionTranscript is a hoisted
+    // declaration, and currentAgentName() falls back to "Memory" when
+    // #chat-agent is absent.
     if (root.dataset.run) {
-      activeRunId = root.dataset.run;
+      activeSessionId = root.dataset.run;
+      activeSessionKind = "run";
+      canCompose = false;
       // Subscribe to the run's live push channel too: this standalone page
       // freezes just like the in-workspace transcript otherwise. Same
       // teardown rules as the /chat surface (openLiveStream closes any other
       // scope before opening this one).
-      openRunStream(activeRunId);
-      renderRunHistory(activeRunId);
+      openSessionStream(activeSessionId, "run");
+      renderSessionTranscript(activeSessionId);
       return;
     }
 
@@ -692,20 +725,26 @@
     if (!input.getAttribute("data-testid")) input.setAttribute("data-testid", "chat-input");
     if (!input.getAttribute("aria-label")) input.setAttribute("aria-label", "Message");
 
-    // resume target from the server-rendered ?c= param
-    conversationId = root.getAttribute("data-conv") || "";
-    // The server names the resumed conversation's start instant so the line is
-    // correct on first paint; resumeConversation re-applies detail.createdAt.
+    // The session the server pre-rendered, when the requested id resolved to a
+    // conversation. Its start instant is already in the served page; an open by
+    // id re-applies the payload's created_at.
+    serverConvID = root.getAttribute("data-conv") || "";
+    // The served page only pre-renders a conversation it resolved, so that id is
+    // this scope from the first paint: a turn (a composer send, an A2UI card
+    // action) threads it without waiting for the transcript fetch, and the open
+    // below re-adopts the same id with the payload's declared facts. The URL is
+    // normalized now as well, so a legacy ?c= link becomes canonical on load
+    // rather than after the round trip.
+    if (serverConvID) {
+      activeSessionId = serverConvID;
+      activeSessionKind = "conversation";
+      updateUrl();
+    }
     updateSessionStart(root.getAttribute("data-conv-started") || "");
     initComposerControls();
-    // run-transcript deep link (?run=<id>): a run is not a conversation, so the
-    // server has no data-conv for it — the id only ever arrives in the URL.
-    var runParam = "";
-    try {
-      runParam = new URLSearchParams(window.location.search || "").get("run") || "";
-    } catch (e) {
-      /* URLSearchParams unavailable — no run deep link. */
-    }
+    // The session named by the URL: canonical ?s= first, then the legacy ?c= and
+    // ?run= spellings, which the open rewrites to the canonical form.
+    var initialSessionId = urlSessionParam() || serverConvID;
 
     form.addEventListener("submit", onSend);
 
@@ -791,16 +830,18 @@
           if (id) setSessionSelected(id, !selectedSessions[id]);
         } else if (id) {
           closeSessionRail();
-          resumeConversation(id, agent, t);
+          // One opener for every row: the resolver declares whether the id is
+          // resumable (a conversation) or a record (a run).
+          openSession(id, t);
         }
       } else if (t.getAttribute("data-action") === "open-run") {
-        // scheduled run rows open the run's transcript as a normal chat
-        // session in this workspace (runs are not resumable /api/chat
-        // conversations, but their history renders with the same item shape).
+        // scheduled-run rows open the run's transcript in this workspace. A run
+        // is not a resumable /api/chat conversation, but it resolves and
+        // renders through the same session path.
         var runId = t.getAttribute("data-id");
         if (runId) {
           closeSessionRail();
-          resumeRun(runId, t);
+          openSession(runId, t);
         }
       } else if (t.getAttribute("data-action") === "open-share") {
         // owner-shared session rows open a read-only transcript on a separate
@@ -809,6 +850,14 @@
         if (shareId) {
           window.location.href = scopedPath("/share-sessions/" + encodeURIComponent(shareId));
         }
+      } else if (t.getAttribute("data-action") === "start-new-chat") {
+        // Explicit exit from a record: a run accepts no turn, so the action
+        // opens a fresh chat with the run's own agent instead (design D4).
+        startNewChat();
+      } else if (t.getAttribute("data-action") === "stop-run") {
+        // The record bar's stop control: same abort + server cancel as the
+        // composer's stop button, reachable because a record has no composer.
+        stopTurn();
       } else if (t.getAttribute("data-action") === "toggle-chat-rail") {
         toggleSessionRail();
       } else if (t.getAttribute("data-action") === "filter-agent") {
@@ -863,17 +912,14 @@
       autoGrow();
     });
 
-    // deep link / refresh on an active conversation or run → load its transcript
-    if (conversationId) {
-      resumeConversation(conversationId, "", null);
-    } else if (runParam) {
-      resumeRun(runParam, null);
-    }
+    // deep link / refresh on an open session → load its transcript from the
+    // unified resolver, which declares the kind (a run id included).
+    if (initialSessionId) openSession(initialSessionId, null);
 
     // merge deep link: ?agent=<id>&prompt=<msg> auto-sends the prompt once
     // (init() is guarded by root.dataset.ready, so this never double-fires)
     var prompt = root.getAttribute("data-prompt") || "";
-    if (prompt && !conversationId && agentSelect && agentSelect.value) {
+    if (prompt && !initialSessionId && agentSelect && agentSelect.value) {
       input.value = prompt;
       autoGrow();
       form.requestSubmit();
@@ -905,7 +951,7 @@
   // chat agent. A run is not a conversation — attributing an extraction run's
   // bubbles to whichever chat agent the picker happens to show was simply wrong.
   function transcriptAgentName() {
-    if (currentScopeIsRun() && activeRunAgentName) return activeRunAgentName;
+    if (activeSessionKind === "run" && activeSessionAgentName) return activeSessionAgentName;
     return currentAgentName();
   }
 
@@ -1025,25 +1071,51 @@
     if (messages) MemoryChatComponents.seedDay(messages, chatStartedAt);
   }
 
-  // applyRunHeader points the chat pane header at the opened run's own agent.
-  // The server paints the header for the selected chat agent, which is the wrong
-  // owner for a run transcript: an extraction run belongs to "Extraction" (or to
-  // whatever agent owns the run), and leaving the picker's agent there
-  // attributed the whole transcript to an agent that never produced it. A run has
-  // no agent description to show, so the description is hidden. An empty name
-  // (older payloads) keeps the server-rendered header.
-  function applyRunHeader(agentName) {
-    activeRunAgentName = agentName || "";
-    if (!activeRunAgentName) return;
+  // applyRunHeader points the chat pane header at the opened run's own agent
+  // and origin. The server paints the header for the selected chat agent, which
+  // is the wrong owner for a run transcript: an extraction run belongs to
+  // "Extraction" (or to whatever agent owns the run), and leaving the picker's
+  // agent there attributed the whole transcript to an agent that never produced
+  // it. The description carries the run's origin instead of an agent
+  // description (a record has none). An empty name (older payloads) leaves the
+  // server-rendered header alone, but the origin still replaces the description.
+  function applyRunHeader(agentName, origin) {
+    activeSessionAgentName = agentName || "";
     var titleEl = document.getElementById("chat-header-title");
     var descEl = document.getElementById("chat-header-desc");
     var iconEl = document.getElementById("chat-header-icon");
-    if (titleEl) titleEl.textContent = activeRunAgentName;
+    if (activeSessionAgentName && titleEl) titleEl.textContent = activeSessionAgentName;
     if (descEl) {
-      descEl.textContent = "";
-      descEl.classList.add("hidden");
+      var desc = originRecordLabel(origin);
+      descEl.textContent = desc;
+      descEl.classList.toggle("hidden", desc === "");
     }
-    if (iconEl) renderHeaderIcon(iconEl, "", "");
+    if (activeSessionAgentName && iconEl) renderHeaderIcon(iconEl, "", "");
+  }
+
+  // originLabel / originRecordLabel render the payload's origin in the rail's
+  // own vocabulary (manual/scheduled/board/extraction, or the explicit run
+  // fallback) so the header cannot label a run differently from its row.
+  function originLabel(origin) {
+    switch (origin) {
+      case "manual": return "Manual";
+      case "scheduled": return "Scheduled";
+      case "board": return "Board";
+      case "extraction": return "Extraction";
+      case "run": return "Run";
+      case "shared": return "Shared";
+      default: return origin ? origin.charAt(0).toUpperCase() + origin.slice(1) : "";
+    }
+  }
+  function originRecordLabel(origin) {
+    switch (origin) {
+      case "scheduled": return "Scheduled run";
+      case "board": return "Board run";
+      case "extraction": return "Extraction run";
+      case "run": return "Recorded run";
+      case "manual": return "Manual session";
+      default: return origin ? originLabel(origin) : "";
+    }
   }
 
   /* ---------- conversation persistence ---------- */
@@ -1051,12 +1123,12 @@
   function updateUrl() {
     var url = scopedPath("/chat");
     var qs = [];
-    if (conversationId) {
-      qs.push("c=" + encodeURIComponent(conversationId));
-    } else if (activeRunId) {
-      // A run transcript is deep-linkable too: without this the URL reverted to
-      // a bare /chat, so reloading or sharing an opened run lost it.
-      qs.push("run=" + encodeURIComponent(activeRunId));
+    if (activeSessionId) {
+      // One canonical spelling for every session kind: a run is deep-linkable
+      // exactly like a conversation, so reloading or sharing the URL keeps the
+      // record open. The legacy ?c= and ?run= forms are accepted on load and
+      // rewritten here.
+      qs.push("s=" + encodeURIComponent(activeSessionId));
     }
     // Preserve the transient debug switch across URL normalization so the
     // advertised `?debug` link keeps working (and survives a refresh) after a
@@ -1074,14 +1146,21 @@
     if (subagentTrack) subagentTrack.reset();
     replayFrames = [];
     transcriptReady = false;
-    conversationId = "";
+    // A pending open must never land in the fresh chat it was cleared for.
+    openSeq++;
+    activeSessionId = "";
+    activeSessionKind = "";
+    activeSessionOrigin = "";
+    activeSessionAgentID = "";
+    activeSessionAgentName = "";
+    canCompose = true;
     // A new chat is not the object-chat deep link's conversation: dropping the
     // canonical id keeps the next turn from resolving back into it.
     canonicalParam = "";
     updateSessionStart(""); // a fresh chat has no session-start line
     applyComposerSelection();
-    activeRunId = "";
-    activeRunAgentName = "";
+    hideSessionNotFound();
+    applyComposing();
     updateUrl();
     clearActiveRailItem();
     if (messages) messages.innerHTML = "";
@@ -1328,15 +1407,15 @@
   // Re-fetch the server-rendered rail list (past conversations + scheduled-run
   // rows, same markup as the initial page) and swap it into #chat-rail-list,
   // so the row markup lives only in chat.templ (ui.ListRow) instead of being
-  // re-built here. The ?c= param lets the server mark the active row.
+  // re-built here. The ?s= param lets the server mark the active row.
   // Conversation rows carry data-origin="manual"; scheduled-run rows carry
   // data-origin="scheduled" and open their transcript inside this workspace
-  // (data-action="open-run" → resumeRun, rendered from /api/runs/{id}/history).
+  // (data-action="open-run"), and both open through openSession's resolver.
   async function refreshSessionRail() {
     var railList = document.getElementById("chat-rail-list");
     if (!railList) return;
     try {
-      var res = await fetch(scopedPath("/partial/chat-rail") + "?c=" + encodeURIComponent(conversationId || "") + "&includeArchived=" + (filterIncludeArchived ? "true" : "false"));
+      var res = await fetch(scopedPath("/partial/chat-rail") + "?s=" + encodeURIComponent(activeSessionId || "") + "&includeArchived=" + (filterIncludeArchived ? "true" : "false"));
       if (!res.ok) throw new Error("HTTP " + res.status);
       railList.innerHTML = await res.text();
       reapplyArchivePending();
@@ -1668,7 +1747,7 @@
         notify("success", "Session deleted");
         // Deleting the open conversation must leave the workspace usable, not
         // render a deleted transcript: reset to the ready/new-session state.
-        if (id === conversationId) resetConversation();
+        if (id === activeSessionId) resetConversation();
         return refreshSessionRail();
       })
       .catch(function (err) {
@@ -1736,24 +1815,28 @@
     eventSource.onerror = function () { /* EventSource auto-reconnects; no-op */ };
   }
 
-  // openConversationStream watches an /api/chat conversation (used by resume
-  // and by a brand-new conversation once the meta event supplies its id).
-  function openConversationStream(id) {
-    openLiveStream("conv:" + id, "/api/conversations/" + encodeURIComponent(id) + "/events", function () {
-      renderHistory(id);
-    });
+  // openSessionStream watches the open session's push channel so an opened
+  // transcript stays live. A conversation's one-shot /api/chat stream ends when
+  // the run pauses, and a run's executor persists steps to its own events
+  // endpoint; both re-render through the one resolver. openLiveStream dedupes an
+  // already-watched scope and closes any other, so switching never leaks a
+  // connection.
+  function openSessionStream(id, kind) {
+    if (!id) return;
+    var isRun = kind === "run";
+    openLiveStream(
+      (isRun ? "run:" : "conv:") + id,
+      (isRun ? "/api/runs/" : "/api/conversations/") + encodeURIComponent(id) + "/events",
+      function () { refreshActiveSession(); }
+    );
   }
 
-  // openRunStream watches a scheduled agent run's synthesized timeline, so an
-  // opened run transcript shows step progress live (a run is not an /api/chat
-  // conversation and previously had no push channel at all).
-  function openRunStream(runId) {
-    openLiveStream("run:" + runId, "/api/runs/" + encodeURIComponent(runId) + "/events", function () {
-      renderRunHistory(runId);
-    });
-  }
-
-  async function resumeConversation(id, agentId, item) {
+  // openSession opens any session id in the pane through the one resolver:
+  // GET /api/sessions/<id>/history declares the kind, origin, composing right
+  // and transcript. Nothing infers a surface from the URL, so a run id and a
+  // conversation id take exactly the same path.
+  async function openSession(id, item) {
+    if (!id) return false;
     if (aborter) aborter.abort();
     liveTurn = false;
     setStreaming(false);
@@ -1763,131 +1846,185 @@
     transcriptReady = false;
     // Release any working state left by the scope being left: the fresh history
     // below re-derives it, so a stale "working" never re-arms the placeholder
-    // or the busy composer for a conversation whose run is not active.
+    // or the busy composer for a session whose run is not active.
     releaseWorkingState();
 
-    var detail = null;
-    try {
-      var r = await fetch("/api/conversations/" + encodeURIComponent(id));
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      detail = await r.json();
-    } catch (err) {
-      reportError(err, "conversation load failed");
-      notify("error", "Could not load conversation: " + err.message);
-      return;
+    var seq = ++openSeq;
+    var data = await fetchTimeline(scopeHistoryUrl(id));
+    if (seq !== openSeq) return false; // a later open superseded this one
+    if (data === undefined) return false; // read failed and was reported; keep the pane
+    if (data === null) {
+      // Neither a conversation nor a run: not an outage. Say so and keep the
+      // rail and the agent picker usable rather than rendering a broken pane.
+      showSessionNotFound();
+      return false;
     }
+    adoptSession(id, data);
+    // Watch the session's own push channel so a resumed transcript (a run
+    // still in flight included) keeps up as steps persist.
+    openSessionStream(id, activeSessionKind);
+    renderTimelineItems(data.items || [], data.pending_approvals || []);
 
-    // detail.createdAt is authoritative. An older payload that omits it keeps
-    // the server-rendered instant only when this IS the server-resumed
-    // conversation; a rail switch must never carry the previous session's start.
-    var sameAsServerConv = id === conversationId;
-    conversationId = id;
-    if (detail && detail.createdAt) updateSessionStart(detail.createdAt);
-    else if (!sameAsServerConv) updateSessionStart("");
-    applyComposerSelection();
-    activeRunId = "";
-    activeRunAgentName = "";
-    updateUrl();
-    // Conversation-scoped surfaces: show this conversation's parked queue and
-    // load its todo card (a rail switch never carries the previous
-    // conversation's queue across).
-    renderQueue();
-
-    // Live updates for this conversation: the one-shot /api/chat SSE stream
-    // ends when the run pauses (tool approval / ask_user), so watch the push
-    // channel instead — it fires when the conversation's state changes
-    // (run ends, a step is persisted, a decision lands from
-    // /settings/approvals, …). Reopened on every resume so a stale connection
-    // never lingers; openLiveStream dedupes when this conversation is already
-    // the watched scope.
-    openConversationStream(id);
-
-    // switch the agent picker to the conversation's agent (if still known)
-    if (agentId && agentSelect) {
-      var opts = Array.prototype.slice.call(agentSelect.options);
-      var match = null;
-      for (var i = 0; i < opts.length; i++) {
-        if (opts[i].value === agentId) { match = opts[i]; break; }
-      }
-      if (match) agentSelect.value = agentId;
-      updateModelWarning();
-    }
-    // The header follows the same hook: reflect the conversation's agent, and
-    // drop the run-agent override left by a run transcript we switched away from.
-    updateChatHeader();
-
-    await refreshTodos();
-    await renderHistory(id);
     markRailItem(id);
     if (item) item.setAttribute("data-active", "true");
-    scrollToBottom(true); // opening a conversation: jump to the latest message
+    scrollToBottom(true); // opening a session: jump to the latest message
     // A turn that ended while this conversation was off-screen still releases
     // its parked queue when it is reopened.
     maybeReleaseOnReopen();
+    return true;
   }
 
-  // Open a scheduled run in the chat workspace: fetch its synthesized history
-  // (GET /api/runs/{id}/history) and render it with the same item renderer as
-  // conversation transcripts. The run-scoped SSE stream (/api/runs/{id}/events)
-  // keeps the transcript live as the executor persists steps; answering a
-  // pending ask_user card also re-renders via the scope-aware answerQuestion.
-  async function resumeRun(runId, item) {
-    if (aborter) aborter.abort();
-    liveTurn = false;
-    setStreaming(false);
-    clearThinking();
-    if (subagentTrack) subagentTrack.reset();
-    replayFrames = [];
-    transcriptReady = false;
-    // Release any working state left by the scope being left (see
-    // resumeConversation): the run history below re-derives it.
-    releaseWorkingState();
-    conversationId = ""; // a run is not an /api/chat conversation
-    updateSessionStart(""); // a run page has no conversation-start line
-    activeRunId = runId;
-    activeRunAgentName = ""; // until the history names the run's agent
+  // adoptSession makes the resolved payload this pane's scope: identity, kind,
+  // origin, composing right, start instant, header and URL. The rail row and
+  // the header therefore read from the same payload and cannot disagree.
+  function adoptSession(id, data) {
+    activeSessionId = id;
+    activeSessionKind = data.kind || "conversation";
+    activeSessionOrigin = data.origin || "";
+    activeSessionAgentID = data.agent_id || "";
+    activeSessionAgentName = data.agent_name || "";
+    canCompose = data.can_compose !== false;
+    hideSessionNotFound();
+    // The deep link's canonical id has done its job: the session it resolved is
+    // now this page's scope, and every later turn threads the id instead.
+    canonicalParam = "";
+    updateSessionStart(data.created_at || "");
+    applyComposerSelection();
+    // Follow the session's own agent when the picker knows it (a rail switch to
+    // a conversation, or a run whose agent is also listed).
+    if (activeSessionAgentID && agentSelect) {
+      var opts = Array.prototype.slice.call(agentSelect.options);
+      for (var i = 0; i < opts.length; i++) {
+        if (opts[i].value === activeSessionAgentID) { agentSelect.value = activeSessionAgentID; break; }
+      }
+      updateModelWarning();
+    }
+    if (activeSessionKind === "run") {
+      // A record has no agent description: the header carries its origin.
+      applyRunHeader(activeSessionAgentName, activeSessionOrigin);
+    } else {
+      updateChatHeader();
+    }
+    applyComposing();
+    renderQueue();
     updateUrl();
-    openRunStream(runId);
-    await renderRunHistory(runId);
-    markRailItem(runId);
-    if (item) item.setAttribute("data-active", "true");
-    scrollToBottom(true); // opening a run: jump to the latest message
   }
 
-  // Scope guard: a transcript fetch is async, so by the time it resolves the
-  // user may have switched scope (opened another conversation/run). Rendering
-  // then would wipe the new scope's transcript with the old scope's history.
-  // Drop the result unless the pane still shows the scope the fetch belongs to.
-  function scopeIsCurrent(id) {
-    return currentScopeIsRun() ? activeRunId === id : conversationId === id;
+  // adoptSessionHeader refreshes only the header-declared facts of the open
+  // session (agent, origin, composing right), leaving the transcript, the start
+  // line and the URL alone — a live refresh must not rewrite history state.
+  function adoptSessionHeader(data) {
+    if (data.agent_id) activeSessionAgentID = data.agent_id;
+    if (data.agent_name) activeSessionAgentName = data.agent_name;
+    if (data.origin !== undefined) activeSessionOrigin = data.origin || "";
+    canCompose = data.can_compose !== false;
+    if (activeSessionKind === "run") applyRunHeader(activeSessionAgentName, activeSessionOrigin);
+    applyComposing();
   }
 
-  async function renderRunHistory(runId) {
-    var data = await fetchTimeline("/api/runs/" + encodeURIComponent(runId) + "/history");
-    if (!data) return;
-    if (!currentScopeIsRun() || !scopeIsCurrent(runId)) return; // scope switched mid-fetch
-    // The run's agent owns this transcript: head the pane and label its bubbles
-    // with it (the server's header is for the selected chat agent).
-    applyRunHeader(data.agent_name || "");
+  // refreshActiveSession re-reads the pane's current session and re-renders it.
+  // The id is captured so a refresh resolving after a switch is dropped, and a
+  // run's agent/origin can firm up while its transcript grows.
+  async function refreshActiveSession() {
+    var id = activeSessionId;
+    if (!id) return;
+    var data = await fetchTimeline(scopeHistoryUrl(id));
+    if (id !== activeSessionId) return; // scope switched mid-fetch
+    if (data === undefined) return;     // read failed and was reported
+    if (data === null) { showSessionNotFound(); return; }
+    adoptSessionHeader(data);
     renderTimelineItems(data.items || [], data.pending_approvals || []);
   }
 
-  async function renderHistory(id) {
-    var data = await fetchTimeline("/api/conversations/" + encodeURIComponent(id) + "/history");
-    if (!data) return;
-    if (currentScopeIsRun() || !scopeIsCurrent(id)) return; // scope switched mid-fetch
+  // renderSessionTranscript renders a session directly for the standalone
+  // /runs/<id> page, which has no rail, picker or composer.
+  async function renderSessionTranscript(id) {
+    var data = await fetchTimeline(scopeHistoryUrl(id));
+    if (!data || id !== activeSessionId) return;
+    if (data.kind) activeSessionKind = data.kind;
+    adoptSessionHeader(data);
+    if (data.created_at) updateSessionStart(data.created_at);
     renderTimelineItems(data.items || [], data.pending_approvals || []);
   }
 
+  // applyComposing withholds the composer for a record: a run accepts no new
+  // turn, so the read-only bar names the record and offers the explicit exit.
+  // Nothing is ever submitted into a session that cannot take it, and no text
+  // silently abandons the record it was typed over.
+  function applyComposing() {
+    var form = document.getElementById("chat-form");
+    var bar = document.getElementById("chat-readonly");
+    var readOnly = !canCompose;
+    if (form) form.classList.toggle("hidden", readOnly);
+    if (bar) bar.classList.toggle("hidden", !readOnly);
+    if (!readOnly) {
+      syncRecordStop();
+      return;
+    }
+    var originEl = document.getElementById("chat-readonly-origin");
+    if (originEl) originEl.textContent = activeSessionOrigin ? " · " + originRecordLabel(activeSessionOrigin) : "";
+    var agentEl = document.getElementById("chat-readonly-agent");
+    if (agentEl) agentEl.textContent = activeSessionAgentName ? " · " + activeSessionAgentName : "";
+    syncRecordStop();
+  }
+
+  // syncRecordStop reveals the record bar's stop control only while a record is
+  // open and a turn is actually in flight — the one cancel path a run has once
+  // the composer (and the stop button inside it) is withheld.
+  function syncRecordStop() {
+    var el = document.getElementById("chat-readonly-stop");
+    if (!el) return;
+    el.classList.toggle("hidden", !(streaming && !canCompose));
+  }
+
+  // showSessionNotFound reports an id that resolves to no session without
+  // presenting it as an outage: the pane says so, the rail and the picker stay
+  // usable, and the next turn opens a fresh chat.
+  function showSessionNotFound() {
+    hideEmpty();
+    if (messages) {
+      messages.innerHTML = "";
+      MemoryChatComponents.resetA2UI(messages);
+    }
+    bubble = null; bubbleHTML = ""; bubbleText = "";
+    closeLiveStream();
+    clearActiveRailItem();
+    updateSessionStart("");
+    clearRunControlState();
+    clearTodos();
+    clearHeaderStatus();
+    activeSessionId = "";
+    activeSessionKind = "";
+    activeSessionOrigin = "";
+    activeSessionAgentID = "";
+    activeSessionAgentName = "";
+    canCompose = true;
+    updateChatHeader();
+    applyComposing();
+    renderQueue();
+    var el = document.getElementById("chat-not-found");
+    if (el) el.classList.remove("hidden");
+  }
+
+  function hideSessionNotFound() {
+    var el = document.getElementById("chat-not-found");
+    if (el) el.classList.add("hidden");
+  }
+
+  // fetchTimeline GETs one session's transcript. It distinguishes an unknown
+  // session — a 404, which is not an outage and reports nothing — from a failed
+  // read, which is reported and returns undefined. Callers treat null as "no
+  // such session".
   async function fetchTimeline(url) {
     try {
       var r = await fetch(url);
+      if (r.status === 404) return null;
       if (!r.ok) throw new Error("HTTP " + r.status);
       return await r.json();
     } catch (err) {
       reportError(err, "transcript load failed");
       notify("error", "Could not load transcript: " + err.message);
-      return null;
+      return undefined;
     }
   }
 
@@ -1966,12 +2103,12 @@
     if (liveTurn) return;
     MemoryChatComponents.renderTimeline(items, timelineCtx(pendingApprovals), {
       showRunMarkers: chatDebugEnabled(),
-      showMeta: currentScopeIsRun(),
+      showMeta: sessionIsRun(),
       silent: false,
       // A conversation transcript heads itself with the "Session started" line,
       // so seed that day to avoid a duplicate first divider. A run transcript
       // has no such line (its page header carries the start metadata).
-      startedAt: currentScopeIsRun() ? "" : chatStartedAt,
+      startedAt: sessionIsRun() ? "" : chatStartedAt,
     });
     if (subagentTrack) subagentTrack.rebuild(items || []);
   }
@@ -2070,7 +2207,7 @@
       // it is not working: release the placeholder bubble and the busy composer
       // so the run does not look stuck and the answer path is usable (#1272).
       if (runIsParked()) releaseParkedWorkingState();
-    } else if (!currentScopeIsRun()) {
+    } else if (!sessionIsRun()) {
       releaseWorkingState();
     }
 
@@ -2211,7 +2348,7 @@
     // subscribes on its meta event, so this is a defence-in-depth refresh that
     // guarantees the row repaints even if that hub frame was dropped while
     // streaming. Fire-and-forget, like the other post-turn refresh calls.
-    if (conversationId) refreshSessionRail();
+    if (conversationScopeId()) refreshSessionRail();
     // Release the parked queue only after the engine finishes its own teardown
     // (streaming flag, bubble update) — otherwise the fresh turn this starts
     // would be reset by finishStream's remaining lines.
@@ -2282,17 +2419,33 @@
   // chat-stream.js (shared with the side panel); they call back into this
   // page's answerQuestion()/postDecision() below.
 
-  // The transcript currently in the pane is either a conversation
-  // (conversationId) or a scheduled run (activeRunId). These scope helpers
-  // keep the answer/decision/resume-poll flows working for both: runs have no
-  // run_end items, so "resumed" is detected as transcript growth instead.
-  function currentScopeId() { return activeRunId || conversationId; }
-  function currentScopeIsRun() { return activeRunId !== ""; }
+  // The pane shows one session whatever its kind. These scope helpers keep the
+  // answer/decision/resume-poll flows working for both: a run has no run_end
+  // items, so "resumed" is detected as transcript growth instead.
+  function currentScopeId() { return activeSessionId; }
+  function sessionIsRun() { return activeSessionKind === "run"; }
+  // conversationScopeId is the id a /api/chat turn threads: the open session
+  // when it is a conversation, else "" (a run record and a fresh chat have
+  // none).
+  function conversationScopeId() {
+    return activeSessionKind === "conversation" ? activeSessionId : "";
+  }
 
+  // scopeHistoryUrl is the one transcript resolver for every session kind.
   function scopeHistoryUrl(id) {
-    return currentScopeIsRun()
-      ? "/api/runs/" + encodeURIComponent(id) + "/history"
-      : "/api/conversations/" + encodeURIComponent(id) + "/history";
+    return "/api/sessions/" + encodeURIComponent(id) + "/history";
+  }
+
+  // urlSessionParam reads the session the workspace should open: the canonical
+  // ?s= first, then the legacy ?c= (conversation) and ?run= (run) spellings.
+  // openSession rewrites whichever arrived to the canonical form.
+  function urlSessionParam() {
+    try {
+      var p = new URLSearchParams(window.location.search || "");
+      return p.get("s") || p.get("c") || p.get("run") || "";
+    } catch (e) {
+      return "";
+    }
   }
 
   // Re-render the transcript that is currently in the pane after a decision
@@ -2306,8 +2459,7 @@
     if (liveTurn || transcriptRefreshPending) return;
     transcriptRefreshPending = true;
     try {
-      if (activeRunId) await renderRunHistory(activeRunId);
-      else if (conversationId) await renderHistory(conversationId);
+      await refreshActiveSession();
       // A finished turn may have only just appeared in the transcript (the
       // no-text-delta case) — land the viewport on the newest message.
       scrollToBottom(true);
@@ -2402,7 +2554,7 @@
       if (!r.ok) return null;
       var data = await r.json();
       var items = data.items || [];
-      if (currentScopeIsRun()) return items.length;
+      if (sessionIsRun()) return items.length;
       var newest = "";
       for (var i = 0; i < items.length; i++) {
         if (items[i] && items[i].run_id) newest = items[i].run_id;
@@ -2427,7 +2579,7 @@
       if (!r.ok) return false;
       var data = await r.json();
       var items = data.items || [];
-      if (currentScopeIsRun()) return items.length > baseline;
+      if (sessionIsRun()) return items.length > baseline;
       var newestEnd = "";
       var newestEndRun = "";
       for (var i = 0; i < items.length; i++) {
@@ -2482,38 +2634,38 @@
     dispatchMessage(text);
   }
 
-  // leaveRunScope abandons an open run transcript for a fresh chat: a run is not
-  // an /api/chat conversation, so its bubbles and scope go before a turn.
-  function leaveRunScope() {
-    if (!activeRunId) return;
-    activeRunId = "";
-    // The header names the run's agent while a run is open; the fresh chat
-    // belongs to the selected agent again (leaving the run's name there was a
-    // stale attribution — a brand-new chat titled "Extraction").
-    activeRunAgentName = "";
-    closeLiveStream(); // drop the abandoned run's push channel
-    clearActiveRailItem();
-    clearThinking();
-    replayFrames = [];
-    transcriptReady = false;
-    updateUrl();
-    updateChatHeader();
-    if (messages) messages.innerHTML = "";
-    MemoryChatComponents.resetA2UI(messages);
-    updateSessionStart(""); // the fresh chat gets its own start when the turn begins
-    bubble = null; bubbleHTML = ""; bubbleText = "";
+  // startNewChat is the explicit exit from a record (design D4): a run accepts
+  // no turn, so the read-only bar offers a fresh chat with the record's own
+  // agent instead of letting text silently abandon it.
+  function startNewChat() {
+    var agentID = activeSessionAgentID;
+    resetConversation();
+    if (agentID && agentSelect) {
+      var opts = Array.prototype.slice.call(agentSelect.options);
+      for (var i = 0; i < opts.length; i++) {
+        if (opts[i].value === agentID) { agentSelect.value = agentID; break; }
+      }
+      updateModelWarning();
+      updateChatHeader();
+    }
+    if (input) input.focus();
   }
 
   // dispatchMessage runs one turn through the shared engine. Returns false when
   // it could not start (so a queue pump can put the message back).
   function dispatchMessage(text) {
     if (!text || streaming) return false;
+    // A record accepts no turn: the composer is withheld for it, and this guard
+    // also covers the queue pump. Starting a chat is an explicit action.
+    if (!canCompose) {
+      notify("info", "This session is a record. Start a new chat to send a message.");
+      return false;
+    }
     var agent = currentAgent();
     if (!agent) {
       notify("error", "Pick an agent first.");
       return false;
     }
-    leaveRunScope();
     if (input) {
       input.value = "";
       autoGrow();
@@ -2522,7 +2674,7 @@
     // A fresh chat's first turn starts the session: stamp the line now (the
     // server's meta frame confirms the id moments later) so the first bubble
     // does not get a separate "Today" divider right under it.
-    if (!conversationId && !chatStartedAt) updateSessionStart(new Date().toISOString());
+    if (!activeSessionId && !chatStartedAt) updateSessionStart(new Date().toISOString());
     addUserMessage(text);
     setStreaming(true); // before the bubble: it shows the typing indicator
     openAssistantBubble();
@@ -2544,11 +2696,10 @@
     }
     // A surface belongs to the conversation that rendered it; the server
     // rejects a surface-action turn that would open a new conversation.
-    if (!conversationId) {
+    if (!conversationScopeId()) {
       notify("error", "Open a conversation before answering a card.");
       return false;
     }
-    leaveRunScope();
     setStreaming(true);
     openAssistantBubble();
     streamChat(agent, "", { surfaceId: surfaceId, action: action });
@@ -2700,11 +2851,12 @@
   function refreshTodos() {
     var el = ensureTodosMount();
     if (!el) return Promise.resolve();
-    if (!conversationId) {
+    var convID = conversationScopeId();
+    if (!convID) {
       withAnchoredScroll(function () { el.innerHTML = ""; el.classList.add("hidden"); });
       return Promise.resolve();
     }
-    return fetch(scopedPath("/partial/chat-todos") + "?c=" + encodeURIComponent(conversationId))
+    return fetch(scopedPath("/partial/chat-todos") + "?c=" + encodeURIComponent(convID))
       .then(function (res) {
         if (!res.ok) throw new Error("HTTP " + res.status);
         return res.text();
@@ -2972,7 +3124,7 @@
       // with pending work, and it clears on its own once streaming ends.
       var id = row.getAttribute("data-id") || "";
       var optimisticRunning =
-        streaming && id === conversationId && conversationId !== "" &&
+        streaming && id === conversationScopeId() && conversationScopeId() !== "" &&
         bucket !== "needs_input" && bucket !== "failed" && pending === 0;
 
       var label = optimisticRunning ? "Running" : bucketLabel(bucket);
@@ -3035,7 +3187,7 @@
     return "new." + encodeURIComponent(org) + "." + encodeURIComponent(project);
   }
 
-  function activeQueueKey() { return conversationId || newChatQueueKey(); }
+  function activeQueueKey() { return conversationScopeId() || newChatQueueKey(); }
 
   function activeQueue() {
     var k = activeQueueKey();
@@ -3129,7 +3281,7 @@
     }
     if (idx === -1 || !item) return;
     q.items.splice(idx, 1);
-    if (!streaming && !activeRunId) {
+    if (!streaming && !sessionIsRun() && canCompose) {
       // The composer is idle, so this is an explicit send of exactly one row.
       // Disarm the queue first: finishTurn's pumpQueue would otherwise treat the
       // turn this starts as the one the remaining rows were parked behind and
@@ -3157,7 +3309,7 @@
   // It refuses to release an unarmed queue so a Cmd/Ctrl+Enter parked while idle
   // is not silently released when a later unrelated turn ends.
   function pumpQueue() {
-    if (streaming || activeRunId) return;
+    if (streaming || sessionIsRun() || !canCompose) return;
     var q = activeQueue();
     if (!q.items.length || !q.armed) return;
     var item = q.items.shift();
@@ -3176,7 +3328,7 @@
   // maybeReleaseOnReopen releases an armed queue when a conversation is reopened
   // after its turn already ended off-screen.
   function maybeReleaseOnReopen() {
-    if (streaming || activeRunId || !conversationId) return;
+    if (streaming || sessionIsRun() || !conversationScopeId()) return;
     var q = activeQueue();
     if (!q.items.length || !q.armed) return;
     if (lastTimelineRun && lastTimelineRun.ended) {
@@ -3337,6 +3489,9 @@
 
   window.MemoryChat = {
     init: init,
+    // openSession opens any session id (conversation or run) through the one
+    // resolver; exported so the hermetic JS specs can drive a scope switch.
+    openSession: openSession,
     _debugThinking: debugThinking,
     _debugTool: debugTool,
     _debugOpenBubble: debugOpenBubble,

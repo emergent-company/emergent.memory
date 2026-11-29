@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -29,15 +30,40 @@ type ConversationDetail struct {
 	Messages          []Message `json:"messages"`
 }
 
+// Session kinds a transcript id can resolve to. A conversation is resumable;
+// a run is a read-only record (see ios-unified-chat-sessions).
+const (
+	sessionKindConversation = "conversation"
+	sessionKindRun          = "run"
+)
+
+// errSessionNotFound is the resolver's own miss: the id is neither a visible
+// conversation nor a run. It is separate from a backend failure so a handler
+// can answer 404 without also turning an outage into "not found".
+var errSessionNotFound = errors.New("session not found")
+
 type ConversationHistory struct {
 	SessionID      string `json:"session_id"`
 	ConversationID string `json:"conversation_id"`
-	// AgentID/AgentName identify the agent that produced a RUN transcript, so
-	// the chat workspace can head the pane and label its bubbles with the run's
-	// own agent instead of the selected chat agent. Empty for a conversation
-	// transcript (the conversation already carries its agent).
-	AgentID          string                `json:"agent_id,omitempty"`
-	AgentName        string                `json:"agent_name,omitempty"`
+	// Kind declares which record the id resolved to (sessionKindConversation or
+	// sessionKindRun), so the workspace renders and addresses the session from
+	// the payload instead of inferring it from the page URL.
+	Kind string `json:"kind,omitempty"`
+	// Origin is the session rail's own vocabulary (manual/scheduled/board/
+	// extraction), or sessionOriginRun for a run no listing accounts for.
+	Origin string `json:"origin,omitempty"`
+	// CanCompose is true only for a conversation: a recorded run accepts no new
+	// turn, so the workspace withholds the composer for it.
+	CanCompose bool `json:"can_compose"`
+	// AgentID/AgentName identify the agent that produced the transcript, so the
+	// chat workspace can head the pane and label its bubbles with the run's (or
+	// conversation's) own agent instead of the selected chat agent.
+	AgentID   string `json:"agent_id,omitempty"`
+	AgentName string `json:"agent_name,omitempty"`
+	// CreatedAt is the session's start instant (RFC3339): a conversation's
+	// created_at, a run's started_at. The workspace renders the start line from
+	// this payload alone instead of a second detail fetch on every switch.
+	CreatedAt        string                `json:"created_at,omitempty"`
 	Items            []json.RawMessage     `json:"items"`
 	PendingApprovals []PendingApprovalItem `json:"pending_approvals,omitempty"`
 }
@@ -132,6 +158,67 @@ func messageTimelineItems(msgs []Message) []json.RawMessage {
 		items = append(items, raw)
 	}
 	return items
+}
+
+// --- one session scope -------------------------------------------------------
+//
+// A transcript id names either a conversation (resumable) or a recorded agent
+// run (read-only). sessionTimeline resolves either and declares which, so the
+// workspace renders from the payload rather than inferring the surface from
+// the page URL.
+
+// sessionTimeline resolves id to a conversation or a run and stamps the
+// payload with its kind, origin and whether it accepts a new turn.
+//
+// Resolution order is conversation first, run second. A failure that is not
+// "not found" (forbidden, backend outage) is returned as-is: falling through
+// would turn a permission error into a silent 404 — and would let a forbidden
+// conversation be answered as a missing run.
+func (s *Server) sessionTimeline(ctx context.Context, id string) (*ConversationHistory, error) {
+	if id == "" {
+		return nil, errSessionNotFound
+	}
+	hist, err := s.conversationTimeline(ctx, id)
+	if err == nil {
+		hist.Kind = sessionKindConversation
+		hist.Origin = sessionOriginManual
+		hist.CanCompose = true
+		s.fillConversationMeta(ctx, hist, id)
+		return hist, nil
+	}
+	if !isSessionNotFound(err) {
+		return nil, err
+	}
+	runHist, runErr := s.runTimeline(ctx, id)
+	if runErr != nil {
+		if isSessionNotFound(runErr) {
+			return nil, errSessionNotFound
+		}
+		return nil, runErr
+	}
+	runHist.Kind = sessionKindRun
+	runHist.Origin = sessionOrigin(s.sessionOriginRows(ctx), id)
+	runHist.CanCompose = false
+	return runHist, nil
+}
+
+// fillConversationMeta names the agent a conversation belongs to and carries its
+// start instant, so the workspace can head and date a session from the history
+// payload alone. Best-effort: an unresolvable detail leaves the fields unset
+// rather than failing a transcript the caller can already read.
+func (s *Server) fillConversationMeta(ctx context.Context, hist *ConversationHistory, id string) {
+	detail, err := s.memory.GetConversation(ctx, id)
+	if err != nil || detail == nil {
+		return
+	}
+	hist.CreatedAt = detail.CreatedAt
+	if detail.AgentDefinitionID == "" {
+		return
+	}
+	hist.AgentID = detail.AgentDefinitionID
+	if def, derr := s.memory.GetAgentDefinition(ctx, detail.AgentDefinitionID); derr == nil && def != nil {
+		hist.AgentName = def.Name
+	}
 }
 
 // --- MCP servers ---

@@ -142,20 +142,39 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 	agents := []ScheduledAgent{
 		{Name: "researcher", TriggerType: "reaction", Enabled: true, ConsecutiveFailures: 3},
 		{Name: "coder", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 0},
+		// A scheduled agent that is failing belongs here too: it fires with
+		// nobody asking, so it is the shape most likely to fail unseen (#1279).
+		{Name: "hourly-monitor", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 4},
+		// A breaker-disabled agent shows why it stopped, not just that it did.
+		{Name: "triage", TriggerType: "reaction", Enabled: false, ConsecutiveFailures: 5},
+		// A deliberately disabled manual agent is operator intent, not a fault.
+		{Name: "scratch", TriggerType: "manual", Enabled: false, ConsecutiveFailures: 0},
 	}
-	body := renderHTML(t, workBoardHealthRegion(boardUnhealthyAgents(agents)))
+	body := renderHTML(t, workBoardHealthRegion(boardUnhealthyAgents(agents), nil))
 	if !strings.Contains(body, `data-testid="work-board-health"`) {
 		t.Errorf("health region missing:\n%s", body)
 	}
 	if !strings.Contains(body, "board-agent-health") || !strings.Contains(body, "researcher") {
 		t.Errorf("unhealthy agent not listed:\n%s", body)
 	}
+	if !strings.Contains(body, "hourly-monitor · 4 failures") {
+		t.Errorf("a failing schedule agent must be listed with its failure count:\n%s", body)
+	}
+	// Both facts, neither inferred from the other: an operator can disable an
+	// agent that happens to be carrying old failures, so "disabled after N
+	// failures" claimed a cause the readout cannot know.
+	if !strings.Contains(body, "triage · 5 failures · disabled") {
+		t.Errorf("a disabled agent must show its failure count too:\n%s", body)
+	}
 	if strings.Contains(body, "coder") {
 		t.Errorf("healthy schedule agent must not be listed as unhealthy:\n%s", body)
 	}
+	if strings.Contains(body, "scratch") {
+		t.Errorf("a deliberately disabled manual agent must not be listed:\n%s", body)
+	}
 
 	// All healthy: the region exists, the alert does not.
-	healthy := renderHTML(t, workBoardHealthRegion(nil))
+	healthy := renderHTML(t, workBoardHealthRegion(nil, nil))
 	if !strings.Contains(healthy, `id="work-board-health"`) {
 		t.Errorf("healthy readout has no swap region:\n%s", healthy)
 	}
@@ -1052,4 +1071,68 @@ func (m *keyLookupMemory) LookupGraphObjectByKey(_ context.Context, typeFilter, 
 		return &obj, nil
 	}
 	return nil, nil
+}
+
+// TestWorkBoardQueueReadout pins the queue-depth strip: depth plus the age of the
+// oldest waiter, the "N processing" chip while a worker is busy, no strip at all
+// when the read failed (nil is unknown, not an empty queue), and a warning only
+// for the starvation shape — waiting work with nothing processing it.
+func TestWorkBoardQueueReadout(t *testing.T) {
+	queues := []AgentQueueStat{
+		{Queue: "coding", Pending: 3, Processing: 1, OldestPendingSeconds: 49 * 60},
+		{Queue: "review", Pending: 0, Processing: 0},
+	}
+	body := renderHTML(t, workBoardHealthRegion(nil, queues))
+	if !strings.Contains(body, `data-testid="board-agent-queues"`) {
+		t.Fatalf("queue strip missing:\n%s", body)
+	}
+	if !strings.Contains(body, "coding · 3 waiting 49m") {
+		t.Errorf("queue depth/age not rendered:\n%s", body)
+	}
+	if !strings.Contains(body, "1 processing") {
+		t.Errorf("processing count not rendered:\n%s", body)
+	}
+	if strings.Contains(body, "nothing is processing it") {
+		t.Errorf("a queue with a job in flight must not warn:\n%s", body)
+	}
+
+	// Nothing processing and work waiting, as the server reports it: stalled.
+	// The board renders the server's verdict rather than re-deriving it, because
+	// the counters cannot express a retry in backoff or a disabled queue.
+	stalled := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+		{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60, Stalled: true},
+	}))
+	if !strings.Contains(stalled, "nothing is processing it") {
+		t.Errorf("stalled queue not warned about:\n%s", stalled)
+	}
+
+	// The same counters without the verdict do not warn: pending work with
+	// nothing processing is also what a retry in backoff and a disabled queue's
+	// backlog look like, and neither is a dead consumer.
+	quiet := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+		{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60},
+	}))
+	if strings.Contains(quiet, "nothing is processing it") {
+		t.Errorf("the board must not invent a stall the server did not report:\n%s", quiet)
+	}
+
+	// A queue with no work at all is idle, not "0 waiting" — and a queue with a
+	// job in flight but nothing queued must not be labelled idle.
+	idle := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+		{Queue: "review", Processing: 0},
+		{Queue: "coding", Processing: 1},
+	}))
+	if !strings.Contains(idle, "review · idle") {
+		t.Errorf("an empty queue must render idle:\n%s", idle)
+	}
+	if strings.Contains(idle, "coding · idle") {
+		t.Errorf("a queue with a job in flight is not idle:\n%s", idle)
+	}
+
+	// A failed read renders no strip: nil is "unknown", and an empty strip would
+	// assert that no queue has work.
+	unknown := renderHTML(t, workBoardHealthRegion(nil, nil))
+	if strings.Contains(unknown, `data-testid="board-agent-queues"`) {
+		t.Errorf("an unknown queue read must not render a strip:\n%s", unknown)
+	}
 }

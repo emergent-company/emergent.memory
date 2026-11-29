@@ -682,3 +682,88 @@ func TestToolStepRemainderWording(t *testing.T) {
 		t.Errorf("RawRemainder() = %q, want %q", got, want)
 	}
 }
+
+// --- session detail route: a run id resolves too ----------------------------
+//
+// The detail route accepts a run id as well as a conversation id, so a run's
+// "View trace" link (runs.templ → /sessions/<run id>) opens a page that renders
+// that run. These tests pin the four cases the change names: a run with spans,
+// a run without spans, a conversation (unchanged), and neither.
+
+// runSessionFake has one run and no conversation for runID, plus one
+// conversation that list/pre-render tests can still reach.
+func runSessionFake(runID string, spans []TraceSpan) *fakeMemory {
+	f := &fakeMemory{runFull: sampleRunHistoryFull()}
+	if spans != nil {
+		f.agentRuns = map[string]*AgentRun{runID: {Spans: spans}}
+	}
+	return f.asRun(runID)
+}
+
+func TestSessionDetailRunIDRendersTimelineAndTrace(t *testing.T) {
+	f := runSessionFake("run-9", []TraceSpan{{
+		SpanID:        "s1",
+		Name:          "agent.run",
+		StartUnixNano: 1_000_000_000,
+		EndUnixNano:   1_500_000_000,
+	}})
+	_, e := newSessionsEcho(f)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sessions/run-9", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"Daily briefing run",    // the page is headed by the run's own agent
+		"Run of Daily briefing", // and its own description
+		"completed",             // the run's status
+		"Summarize yesterday",   // that run's transcript…
+		"Here is the digest",    // …including its later reply
+		">Trace<",               // the waterfall from enrichRunTraces
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("run session page missing %q:\n%s", want, body)
+		}
+	}
+	// A run id is not a conversation: the page never renders the conversation
+	// error state for it.
+	if strings.Contains(body, "Session unavailable") {
+		t.Errorf("a resolvable run must not render the error state:\n%s", body)
+	}
+}
+
+func TestSessionDetailRunIDWithoutSpansHasNoTrace(t *testing.T) {
+	_, e := newSessionsEcho(runSessionFake("run-9", nil))
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sessions/run-9", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "Summarize yesterday") {
+		t.Errorf("run timeline must render without spans:\n%s", body)
+	}
+	if strings.Contains(body, ">Trace<") {
+		t.Errorf("a run without spans must not render a Trace section:\n%s", body)
+	}
+}
+
+func TestSessionDetailNeitherIDRendersEmpty(t *testing.T) {
+	// Neither a conversation nor a run resolves: an empty timeline, not an
+	// error and not a broken page.
+	f := (&fakeMemory{}).asRun("nope")
+	_, e := newSessionsEcho(f)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sessions/nope", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "No timeline") {
+		t.Errorf("empty timeline state missing:\n%s", body)
+	}
+	if strings.Contains(body, "Session unavailable") {
+		t.Errorf("an id that resolves to neither must not render the error state:\n%s", body)
+	}
+}

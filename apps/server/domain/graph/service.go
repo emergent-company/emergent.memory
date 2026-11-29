@@ -106,6 +106,11 @@ type Service struct {
 	// when a staging branch is merged. Nil when not wired (no-op).
 	branchNotificationResolver BranchNotificationResolver
 
+	// conflictReconciler resolves residual conflicting property values under the
+	// "reconcile" merge strategy. Nil makes a residual conflict fall back to
+	// deterministic newest-wins instead (see SetConflictReconciler).
+	conflictReconciler ConflictReconciler
+
 	// bulkUpdateMaxItems caps the number of items accepted by a bulk-update
 	// request (default 100, overridden from config).
 	bulkUpdateMaxItems int
@@ -256,6 +261,13 @@ func (s *Service) WithReindexPageSize(pageSize int) *Service {
 func (s *Service) WithBranchNotificationResolver(resolver BranchNotificationResolver) *Service {
 	s.branchNotificationResolver = resolver
 	return s
+}
+
+// SetConflictReconciler injects the "reconcile" conflict resolver. Nil-safe:
+// without it, a "reconcile" merge falls back to deterministic newest-wins for
+// residual conflicts instead of asking an LLM to combine them.
+func (s *Service) SetConflictReconciler(r ConflictReconciler) {
+	s.conflictReconciler = r
 }
 
 // emitObjectCreated emits a graph_object entity.created event (no-op if events not wired).
@@ -5111,14 +5123,15 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		summary.Status, summary.Conflicts = classifyMergeObject(sourceHead, targetHead)
 
 		// Deterministic same-entity detection (exact key). A source object that
-		// would be "added" (new canonical ID) but shares a normalized type+key
-		// with an existing target head is the same entity re-extracted from a
-		// different document, not a distinct addition. Classify it against that
-		// target head exactly like a canonical-matched pair (fast_forward /
-		// conflict) and record the target canonical so the merge resolves the
-		// target head across the canonical boundary and remaps source-referencing
-		// relationships. This is independent of embeddings: it runs before and
-		// regardless of the embedding-driven similarity probe below.
+		// would be "added" (new canonical ID) but shares a normalized
+		// type+namespace+key with an existing target head is the same entity
+		// re-extracted from a different document, not a distinct addition.
+		// Classify it against that target head exactly like a canonical-matched
+		// pair (fast_forward / conflict) and record the target canonical so the
+		// merge resolves the target head across the canonical boundary and
+		// remaps source-referencing relationships. This is independent of
+		// embeddings: it runs before and regardless of the embedding-driven
+		// similarity probe below.
 		if summary.Status == "added" {
 			if same := findSameEntityTargetInIndex(sourceHead, sameEntityIndex); same != nil {
 				summary.Status, summary.Conflicts = classifySameEntity(sourceHead, same)
@@ -5227,6 +5240,9 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 
 	// Resolve the effective merge policy and settings.
 	settings := resolveMergePolicy(req.Policy, req.ConflictStrategy, req.SimilarityThreshold)
+	if req.ReconcileMaxPerRun > 0 {
+		settings.ReconcileMaxPerRun = req.ReconcileMaxPerRun
+	}
 	strategy := settings.CanonicalConflictAction
 
 	// ── Embedding readiness gate ───────────────────────────────────────────
@@ -5291,28 +5307,96 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 	skippedCount := 0
 	leftForReview := 0
 	leftForReviewObjs := make([]map[string]any, 0)
-	for _, s := range responseObjectSummaries {
-		switch s.Status {
+	for _, sum := range responseObjectSummaries {
+		switch sum.Status {
 		case "conflict":
 			switch strategy {
 			case "enrich":
-				s.Resolution = "enriched"
+				sum.Resolution = "enriched"
 				resolvedCount++
 			case "overwrite":
-				s.Resolution = "overwritten"
+				sum.Resolution = "overwritten"
 				resolvedCount++
+			case "newest":
+				// Mirror applyMerge exactly: recency decides the winner, and a
+				// tie (or an undeterminable recency) is left for review.
+				src := sourceObjects[sum.CanonicalID]
+				var tgt *BranchObjectHead
+				if sum.SameEntityTargetID != nil {
+					tgt = targetObjects[*sum.SameEntityTargetID]
+				} else {
+					tgt = targetObjects[sum.CanonicalID]
+				}
+				if src != nil && tgt != nil {
+					switch s.compareRecency(ctx, src.Properties, tgt.Properties, src.ExtractionJobID, tgt.ExtractionJobID) {
+					case -1:
+						sum.Resolution = "newest_source"
+						resolvedCount++
+					case 1:
+						sum.Resolution = "newest_target"
+						resolvedCount++
+					default:
+						sum.Resolution = "skipped"
+						skippedCount++
+						leftForReview++
+					}
+				} else {
+					sum.Resolution = "skipped"
+					skippedCount++
+					leftForReview++
+				}
 			case "preserve_target":
-				s.Resolution = "skipped"
+				sum.Resolution = "skipped"
 				skippedCount++
 				leftForReview++
+			case "reconcile":
+				// Mirror applyMerge exactly: a conflict with no residual (after
+				// case/whitespace normalisation) reconciles deterministically; a
+				// genuine residual resolves via the wired reconciler, else falls
+				// back to deterministic newest-wins. Only a residual conflict
+				// with undeterminable recency and no successful reconciler is
+				// left for review.
+				src := sourceObjects[sum.CanonicalID]
+				var tgt *BranchObjectHead
+				if sum.SameEntityTargetID != nil {
+					tgt = targetObjects[*sum.SameEntityTargetID]
+				} else {
+					tgt = targetObjects[sum.CanonicalID]
+				}
+				if src == nil || tgt == nil {
+					sum.Resolution = "skipped"
+					skippedCount++
+					leftForReview++
+					break
+				}
+				residual := findConflictingPaths(src.Properties, tgt.Properties)
+				switch {
+				case len(residual) == 0:
+					sum.Resolution = "reconciled"
+					resolvedCount++
+				case s.compareRecency(ctx, src.Properties, tgt.Properties, src.ExtractionJobID, tgt.ExtractionJobID) != 0:
+					// Deterministic newest-wins fallback guarantees resolution,
+					// even if the reconciler is absent or later fails.
+					sum.Resolution = "reconcile_fallback_newest"
+					resolvedCount++
+				case s.conflictReconciler != nil:
+					// Only a wired reconciler can save an undeterminable-recency
+					// residual; optimistic — corrected by applyMerge on error/cap.
+					sum.Resolution = "reconciled"
+					resolvedCount++
+				default:
+					sum.Resolution = "skipped"
+					skippedCount++
+					leftForReview++
+				}
 			}
 		case "similar":
 			switch settings.SimilarityAction {
 			case "enrich", "theirs":
-				s.Resolution = "absorbed-enrich"
+				sum.Resolution = "absorbed-enrich"
 				resolvedCount++
 			case "mine":
-				s.Resolution = "absorbed-mine"
+				sum.Resolution = "absorbed-mine"
 				resolvedCount++
 			case "suggest", "":
 				// Empty action (presets "manual", "enrich_no_sim",
@@ -5321,7 +5405,7 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 				// treats "" identically, so the dry-run/left-for-review
 				// precompute must too, or an exact-key reclassified object
 				// is silently skipped while leftForReview stays 0.
-				s.Resolution = "suggested"
+				sum.Resolution = "suggested"
 				leftForReview++
 			}
 		}
@@ -5329,26 +5413,26 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		// Collect a compact breakdown of objects left for human review, written
 		// into the merge journal event so reviewers can see what merged vs what
 		// did not without re-running a dry-run diff.
-		if s.Resolution == "skipped" || s.Resolution == "suggested" {
+		if sum.Resolution == "skipped" || sum.Resolution == "suggested" {
 			entry := map[string]any{
-				"canonical_id": s.CanonicalID.String(),
-				"status":       s.Status,
-				"resolution":   s.Resolution,
+				"canonical_id": sum.CanonicalID.String(),
+				"status":       sum.Status,
+				"resolution":   sum.Resolution,
 			}
-			if src := sourceObjects[s.CanonicalID]; src != nil {
+			if src := sourceObjects[sum.CanonicalID]; src != nil {
 				entry["type"] = src.Type
 				if src.Name != nil {
 					entry["name"] = *src.Name
 				}
 			}
-			if len(s.Conflicts) > 0 {
-				entry["conflicts"] = s.Conflicts
+			if len(sum.Conflicts) > 0 {
+				entry["conflicts"] = sum.Conflicts
 			}
-			if s.SimilarTargetID != nil {
-				entry["similarity_score"] = s.SimilarityScore
-				entry["similar_target_id"] = s.SimilarTargetID.String()
-				if s.SimilarTargetName != "" {
-					entry["similar_target_name"] = s.SimilarTargetName
+			if sum.SimilarTargetID != nil {
+				entry["similarity_score"] = sum.SimilarityScore
+				entry["similar_target_id"] = sum.SimilarTargetID.String()
+				if sum.SimilarTargetName != "" {
+					entry["similar_target_name"] = sum.SimilarTargetName
 				}
 			}
 			leftForReviewObjs = append(leftForReviewObjs, entry)
@@ -5391,9 +5475,26 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 
 	// If execute is requested, apply merge transactionally.
 	if req.Execute && (conflictCount == 0 && relConflict == 0 || strategy != "block") {
-		appliedCount, err := s.applyMerge(ctx, projectID, targetBranchID, settings, objectSummaries, relSummaries, sourceObjects, targetObjects, sourceRels, targetRels) //nolint:staticcheck
+		var reconcileLeft int
+		appliedCount, err := s.applyMerge(ctx, projectID, targetBranchID, settings, objectSummaries, relSummaries, sourceObjects, targetObjects, sourceRels, targetRels, &reconcileLeft) //nolint:staticcheck
 		if err != nil {
 			return nil, fmt.Errorf("apply merge: %w", err)
+		}
+		// The reconcile pre-compute is optimistic (it cannot know whether the
+		// wired reconciler will succeed), so a wired reconciler that errored or
+		// hit the cap leaves objects for review that the pre-compute counted as
+		// resolved. Correct the accounting so the branch is NOT closed over
+		// those unmerged objects.
+		if reconcileLeft > 0 {
+			leftForReview += reconcileLeft
+			resolvedCount -= reconcileLeft
+			if resolvedCount < 0 {
+				resolvedCount = 0
+			}
+			skippedCount += reconcileLeft
+			response.LeftForReviewCount = leftForReview
+			response.ResolvedCount = resolvedCount
+			response.SkippedCount = skippedCount
 		}
 		response.Applied = true
 		response.AppliedObjects = &appliedCount
@@ -5480,7 +5581,12 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 // It clones "added" objects/relationships onto the target branch, creates
 // new versions for "fast_forward" objects, and absorbs "similar" objects
 // into existing target entities per the similarity action in settings.
-// Returns the total number of objects+relationships written.
+// Returns the total number of objects+relationships written. When reconcileLeft
+// is non-nil, it is set to the number of "reconcile" conflicts that fell back
+// all the way to preserve_target (a residual conflict with undeterminable
+// recency after the reconciler was unavailable, errored or hit the per-run cap)
+// but were NOT already counted as left-for-review by the pre-compute pass, so
+// the caller can correct the left-for-review accounting.
 func (s *Service) applyMerge(
 	ctx context.Context,
 	projectID uuid.UUID,
@@ -5492,6 +5598,7 @@ func (s *Service) applyMerge(
 	targetObjects map[uuid.UUID]*BranchObjectHead,
 	sourceRels map[uuid.UUID]*BranchRelationshipHead,
 	targetRels map[uuid.UUID]*BranchRelationshipHead,
+	reconcileLeft *int,
 ) (int, error) {
 	strategy := settings.CanonicalConflictAction
 	tx, err := s.repo.BeginTx(ctx)
@@ -5513,6 +5620,17 @@ func (s *Service) applyMerge(
 	var relEmbeddingIDs []string
 
 	appliedCount := 0
+
+	// Reconcile bookkeeping: the per-run cap on ConflictReconciler calls, and the
+	// running count of calls made this merge. Conflicts past the cap fall back to
+	// deterministic newest-wins (latest extraction survives) rather than being
+	// parked for review.
+	reconcileCap := settings.ReconcileMaxPerRun
+	if reconcileCap <= 0 {
+		reconcileCap = defaultReconcileMaxPerRun
+	}
+	reconcileCalls := 0
+	reconcileLeftCount := 0
 
 	// ── Objects ──────────────────────────────────────────────────────────────
 
@@ -5624,6 +5742,13 @@ func (s *Service) applyMerge(
 				continue
 			}
 			labels := src.Labels
+			if summary.SameEntityTargetID != nil {
+				// A re-extraction that matches an existing entity must not drop a
+				// human-curated label: union the target's curated labels with the
+				// source's. Ordinary fast-forwards keep replace semantics so a
+				// branch's explicit label edits still apply.
+				labels = unionLabels(prevHead.Labels, src.Labels)
+			}
 			if labels == nil {
 				labels = []string{}
 			}
@@ -5631,6 +5756,10 @@ func (s *Service) applyMerge(
 			// provenance with the target head's so a fast-forward never drops
 			// prior sources from other documents.
 			props := mergeProvenanceProps(prevHead.Properties, src.Properties)
+			// Description is non-conflicting and newest-wins (L3): a description-
+			// only re-extraction fast-forwards here, so carry the newer side's
+			// description rather than whichever side happened to overlay.
+			s.applyNewestDescription(ctx, props, src.Properties, prevHead.Properties, src.ExtractionJobID, prevHead.ExtractionJobID)
 			// Preserve target status unless overwrite strategy — fast_forward may
 			// differ only in status (target has a user-set status we must not stomp).
 			targetStatus := src.Status
@@ -5710,11 +5839,116 @@ func (s *Service) applyMerge(
 			var mergedProps map[string]any
 			var mergeResolution string
 			var enrichedKeys []string
+			var sourceWins bool
+			// Reconcile audit marker: recorded in the change_summary when the
+			// reconciler resolved this object.
+			var reconcileModel string
+			var reconcileKeys []string
 			switch strategy {
 			case "overwrite":
 				// Source wins all conflicting keys.
 				mergedProps = mergeProps(prevHead.Properties, src.Properties)
 				mergeResolution = "overwritten"
+				sourceWins = true
+			case "newest":
+				// Deterministic newest-wins resolution: whichever side's
+				// extraction is more recent takes the conflicting keys. Recency
+				// is the max `_sources[].extracted_at`, falling back to the
+				// producing job's created_at; a tie (or an undeterminable
+				// recency) is left on the target for review, exactly like
+				// preserve_target. L0/L3 have already stripped provenance and
+				// description from the conflict set, so what reaches here is a
+				// genuine value disagreement.
+				switch s.compareRecency(ctx, src.Properties, prevHead.Properties, src.ExtractionJobID, prevHead.ExtractionJobID) {
+				case -1: // source newer — source wins, like overwrite
+					mergedProps = mergeProps(prevHead.Properties, src.Properties)
+					mergeResolution = "newest_source"
+					sourceWins = true
+					enrichedKeys = append(enrichedKeys, summary.Conflicts...)
+					summary.EnrichedKeys = enrichedKeys
+				case 1: // target newer — target wins, like enrich
+					mergedProps = mergeProps(src.Properties, prevHead.Properties)
+					mergeResolution = "newest_target"
+				default: // tie / undeterminable — leave for review
+					continue
+				}
+			case "reconcile":
+				// Deterministic-first: build the union of non-conflicting keys
+				// (target wins on a tie). Provenance union (L0) and newest-wins
+				// description (L3) are applied by the shared post-switch code
+				// below, exactly like the other strategies. Only the residual
+				// genuinely conflicting keys (after case/whitespace
+				// normalisation) reach the reconciler.
+				base := mergeProps(src.Properties, prevHead.Properties)
+
+				residual := findConflictingPaths(src.Properties, prevHead.Properties)
+				if len(residual) == 0 {
+					// No genuine conflict after normalisation — write the
+					// deterministic result, no model call.
+					mergedProps = base
+					mergeResolution = "reconciled"
+					break
+				}
+
+				// A missing/failed reconciler or an exhausted per-run cap must not
+				// strand the data: fall back to deterministic newest-wins (latest
+				// extraction survives), so the branch still converges. Only when
+				// recency is itself undeterminable (a tie or no timestamps) does
+				// the object stay on the target for review.
+				var useNewestFallback bool
+				if s.conflictReconciler != nil && reconcileCalls < reconcileCap {
+					// Count the attempt (success OR failure) toward the per-run
+					// cap so repeated errored responses cannot exceed the
+					// documented spend bound.
+					reconcileCalls++
+					reconciled, model, err := s.reconcileResidual(ctx, projectID, prevHead.Type, src.Properties, prevHead.Properties, residual)
+					if err != nil {
+						s.log.Warn("reconcile: reconciler failed, falling back to newest",
+							slog.String("canonical_id", cid.String()),
+							slog.String("type", prevHead.Type),
+							logger.Error(err))
+						useNewestFallback = true
+					} else {
+						for key, v := range reconciled {
+							base[key] = v
+						}
+						mergedProps = base
+						mergeResolution = "reconciled"
+						reconcileModel = model
+						for _, path := range residual {
+							reconcileKeys = append(reconcileKeys, strings.TrimPrefix(path, "/"))
+						}
+						sort.Strings(reconcileKeys)
+					}
+				} else {
+					useNewestFallback = true
+				}
+
+				if useNewestFallback {
+					// Deterministic newest-wins, mirroring the "newest" strategy:
+					// source-newer wins (like overwrite), target-newer wins (like
+					// enrich). A tie is the last resort: preserve_target.
+					switch s.compareRecency(ctx, src.Properties, prevHead.Properties, src.ExtractionJobID, prevHead.ExtractionJobID) {
+					case -1: // source newer — source wins, like overwrite
+						mergedProps = mergeProps(prevHead.Properties, src.Properties)
+						mergeResolution = "reconcile_fallback_newest"
+						sourceWins = true
+						summary.Resolution = "reconcile_fallback_newest"
+					case 1: // target newer — target wins, like enrich
+						mergedProps = mergeProps(src.Properties, prevHead.Properties)
+						mergeResolution = "reconcile_fallback_newest"
+						summary.Resolution = "reconcile_fallback_newest"
+					default: // tie / undeterminable — preserve_target (last resort)
+						// Only a wired reconciler would have been optimistically
+						// counted as resolved by the pre-compute pass; without one
+						// the pre-compute already counted this as left-for-review.
+						if s.conflictReconciler != nil {
+							reconcileLeftCount++
+						}
+						summary.Resolution = "skipped"
+						continue
+					}
+				}
 			default: // "enrich"
 				// Target wins same keys; source adds new keys only.
 				mergedProps = mergeProps(src.Properties, prevHead.Properties)
@@ -5730,15 +5964,16 @@ func (s *Service) applyMerge(
 			// provenance onto the merged result so conflict resolution never
 			// drops sources from either side.
 			mergedProps = applyProvenanceUnion(mergedProps, prevHead.Properties, src.Properties)
-			// Status: preserve target unless overwrite.
+			// Description is non-conflicting and newest-wins (L3): the newer
+			// side's description survives regardless of the conflict strategy.
+			s.applyNewestDescription(ctx, mergedProps, src.Properties, prevHead.Properties, src.ExtractionJobID, prevHead.ExtractionJobID)
+			// Status/name/labels come from the winning side.
 			resolvedStatus := prevHead.Status
 			resolvedName := prevHead.Name
-			if strategy == "overwrite" {
+			labels := prevHead.Labels
+			if sourceWins {
 				resolvedStatus = src.Status
 				resolvedName = src.Name
-			}
-			labels := prevHead.Labels
-			if strategy == "overwrite" {
 				labels = src.Labels
 			}
 			if labels == nil {
@@ -5751,18 +5986,34 @@ func (s *Service) applyMerge(
 				"resolution": mergeResolution,
 			}
 			if len(enrichedKeys) > 0 {
-				changeSummary["enriched_keys"] = enrichedKeys
+				if strategy == "newest" {
+					changeSummary["overwritten_keys"] = enrichedKeys
+				} else {
+					changeSummary["enriched_keys"] = enrichedKeys
+				}
+			}
+			if mergeResolution == "reconciled" && len(reconcileKeys) > 0 {
+				changeSummary["_reconciled"] = map[string]any{
+					"model": reconcileModel,
+					"keys":  reconcileKeys,
+				}
 			}
 			mergedClass, mergedOwner, ownerErr := resolveMergedOwner(src.DataClass, src.OwnerSourceID, prevHead.DataClass, prevHead.OwnerSourceID)
 			if ownerErr != nil {
 				return 0, fmt.Errorf("conflict-resolve object %s: %w", cid, ownerErr)
+			}
+			namespace := src.Namespace
+			if strategy == "newest" {
+				// Namespace is part of the object's natural identity; a drift
+				// resolution must not move the entity between namespaces.
+				namespace = prevHead.Namespace
 			}
 			newVersion := &GraphObject{
 				Type:          prevHead.Type,
 				Name:          resolvedName,
 				Key:           prevHead.Key,
 				Status:        resolvedStatus,
-				Namespace:     src.Namespace,
+				Namespace:     namespace,
 				Labels:        labels,
 				Properties:    mergedProps,
 				ProjectID:     projectID,
@@ -5847,6 +6098,9 @@ func (s *Service) applyMerge(
 			// sources, and force a version write when only provenance changed.
 			provChanged := provenanceKeysChanged(existingTarget.Properties, existingTarget.Properties, src.Properties)
 			mergedProps = applyProvenanceUnion(mergedProps, existingTarget.Properties, src.Properties)
+			// Description is non-conflicting and newest-wins (L3), even when the
+			// object was absorbed by similarity.
+			s.applyNewestDescription(ctx, mergedProps, src.Properties, existingTarget.Properties, src.ExtractionJobID, existingTarget.ExtractionJobID)
 
 			// Only write a new version if something actually changed.
 			if len(changedKeys) > 0 || provChanged {
@@ -6081,6 +6335,9 @@ func (s *Service) applyMerge(
 		}
 	}
 
+	if reconcileLeft != nil {
+		*reconcileLeft = reconcileLeftCount
+	}
 	return appliedCount, nil
 }
 
@@ -6130,28 +6387,65 @@ type mergeSettings struct {
 	SimilarityAction string
 	// CanonicalConflictAction is the strategy for canonical-id-matched conflicting objects.
 	// Mirrors the legacy ConflictStrategy: "enrich", "overwrite", "preserve_target", "block".
+	// The additional "newest" action resolves a conflict deterministically in
+	// favour of the newer side (max `_sources[].extracted_at`, falling back to the
+	// producing job's created_at); a tie is left for review. The "reconcile"
+	// action deterministically merges non-conflicting keys and asks the wired
+	// ConflictReconciler to COMBINE only the residual conflicting values.
 	CanonicalConflictAction string
+	// ReconcileMaxPerRun caps how many ConflictReconciler calls a single merge
+	// may make before subsequent conflicts fall back to deterministic
+	// newest-wins. Only consulted under the "reconcile" action; zero uses the
+	// default.
+	ReconcileMaxPerRun int
 }
 
 // defaultMergeSimilarityThreshold is the cosine cutoff used by the presets that
 // enable the similarity probe.
 const defaultMergeSimilarityThreshold float32 = 0.92
 
+// defaultReconcileMaxPerRun caps how many ConflictReconciler calls one merge
+// may make before it falls back to deterministic newest-wins. A project can
+// override it via pipeline.MergePolicy.reconcile_max_per_run.
+const defaultReconcileMaxPerRun = 50
+
 // mergePolicyPresets are the named policies BranchMergeRequest.Policy accepts.
 // resolveMergePolicy reads this table and validateMergePolicy rejects anything
 // that is not in it, so the two can never disagree about what is valid.
 var mergePolicyPresets = map[string]mergeSettings{
-	"manual":        {false, 0, "", ""},
-	"enrich":        {true, defaultMergeSimilarityThreshold, "enrich", "enrich"},
-	"enrich_no_sim": {false, 0, "", "enrich"},
-	"theirs":        {true, defaultMergeSimilarityThreshold, "theirs", "preserve_target"},
-	"mine":          {true, defaultMergeSimilarityThreshold, "mine", "overwrite"},
-	"mine_no_sim":   {false, 0, "", "overwrite"},
-	"suggest":       {true, defaultMergeSimilarityThreshold, "suggest", "block"},
+	"manual":        {false, 0, "", "", 0},
+	"enrich":        {true, defaultMergeSimilarityThreshold, "enrich", "enrich", 0},
+	"enrich_no_sim": {false, 0, "", "enrich", 0},
+	"theirs":        {true, defaultMergeSimilarityThreshold, "theirs", "preserve_target", 0},
+	"mine":          {true, defaultMergeSimilarityThreshold, "mine", "overwrite", 0},
+	"mine_no_sim":   {false, 0, "", "overwrite", 0},
+	"suggest":       {true, defaultMergeSimilarityThreshold, "suggest", "block", 0},
 	// "partial" merges clean changes (added/fast_forward/deleted) into the
 	// target but leaves ambiguous items — canonical conflicts and
 	// semantically-similar duplicates — on the source branch for review.
-	"partial": {true, defaultMergeSimilarityThreshold, "suggest", "preserve_target"},
+	"partial": {true, defaultMergeSimilarityThreshold, "suggest", "preserve_target", 0},
+	// "newest" resolves every canonical conflict deterministically in favour of
+	// the newer side (max `_sources[].extracted_at`, falling back to the
+	// producing job's created_at); a tie is left for review. It does not run the
+	// similarity probe, so semantically-similar (but non-matching) duplicates
+	// are simply added.
+	"newest": {false, 0, "", "newest", 0},
+	// "partial_newest" is "partial" plus the deterministic newest-wins
+	// canonical-conflict resolution: when a source object matches a target HEAD
+	// by its natural (type, namespace, key) identity, a conflicting property
+	// takes the newer side's value instead of being parked for review. Ordinary
+	// canonical conflicts are resolved the same way; ties are still left for
+	// review, and semantically-similar duplicates still need a reviewer. This
+	// drains the re-extraction backlog without a human in the loop (#1222).
+	"partial_newest": {true, defaultMergeSimilarityThreshold, "suggest", "newest", 0},
+	// "reconcile" resolves every canonical conflict deterministically-first,
+	// then asks the wired ConflictReconciler (an LLM) to COMBINE only the
+	// residual conflicting values (prefer the richer/union of detail). It does
+	// not run the similarity probe; when no reconciler is wired, the reconciler
+	// errors, or the per-run cap is exceeded, each conflicting object falls back
+	// to deterministic newest-wins (only an undeterminable-recency residual is
+	// left for review). Opt-in — the default "partial" policy is unchanged.
+	"reconcile": {false, 0, "", "reconcile", defaultReconcileMaxPerRun},
 }
 
 // mergeConflictStrategies are the legacy ConflictStrategy values, consulted only
@@ -6161,6 +6455,8 @@ var mergeConflictStrategies = map[string]struct{}{
 	"overwrite":       {},
 	"preserve_target": {},
 	"block":           {},
+	"newest":          {},
+	"reconcile":       {},
 }
 
 // MergeConflictStrategyNames lists the accepted legacy conflict strategies in a
@@ -6231,6 +6527,13 @@ func resolveMergePolicy(policy, legacyConflictStrategy string, thresholdOverride
 		}
 	}
 
+	// The reconcile action always gets the per-run reconciler cap; the preset
+	// already carries it, and the legacy-strategy path is defaulted here so a
+	// "reconcile" conflict_strategy is not unbounded.
+	if s.CanonicalConflictAction == "reconcile" && s.ReconcileMaxPerRun <= 0 {
+		s.ReconcileMaxPerRun = defaultReconcileMaxPerRun
+	}
+
 	// Caller can override the threshold regardless of policy.
 	if thresholdOverride > 0 && thresholdOverride <= 1 {
 		s.SimilarityThreshold = thresholdOverride
@@ -6290,24 +6593,185 @@ func bytesEqual(a, b []byte) bool {
 
 // findConflictingPaths returns the property keys that differ between source and
 // target. A key is a conflict only when both branches have it AND the values
-// differ (JSON-serialised comparison). Keys present on only one side are not
-// conflicts — they are additive changes that merge cleanly.
+// differ (case/whitespace-normalised for strings, JSON deep-equal otherwise).
+// Keys present on only one side are not conflicts — they are additive changes
+// that merge cleanly.
 func findConflictingPaths(sourceProps, targetProps map[string]any) []string {
 	conflicts := []string{}
 	for k, sv := range sourceProps {
+		// Provenance / internal keys (leading underscore: `_sources`,
+		// `_extraction_job_id`, `_source_id`, `_document_version`, …) are never
+		// conflicts — they differ on every re-extraction by design and are
+		// unioned during merge (applyProvenanceUnion), not compared.
+		// The top-level `description` is likewise non-conflicting: it is reworded
+		// on every re-extraction and is resolved newest-wins during merge (L3),
+		// so treating it as a conflict would park the branch forever.
+		if strings.HasPrefix(k, "_") || k == "description" {
+			continue
+		}
 		tv, exists := targetProps[k]
 		if !exists {
 			continue // only on source — not a conflict
 		}
-		// Compare by JSON representation for deep equality
-		sb, _ := json.Marshal(sv)
-		tb, _ := json.Marshal(tv)
-		if string(sb) != string(tb) {
+		if !valuesEqual(sv, tv) {
 			conflicts = append(conflicts, "/"+k)
 		}
 	}
 	sort.Strings(conflicts)
 	return conflicts
+}
+
+// valuesEqual reports whether two property values are equal for conflict
+// detection. Two strings match when they agree after case-fold, trim and
+// internal-whitespace collapse, so a case-only or whitespace-only drift (e.g.
+// "Data processor" vs "data processor") is not a conflict. Non-strings keep
+// JSON deep equality, so genuinely different values (e.g. "Masseuse" vs
+// "Masseuse and musician") still conflict.
+func valuesEqual(a, b any) bool {
+	as, aIsStr := a.(string)
+	bs, bIsStr := b.(string)
+	if aIsStr && bIsStr {
+		return normalizeStringValue(as) == normalizeStringValue(bs)
+	}
+	aj, errA := json.Marshal(a)
+	bj, errB := json.Marshal(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return string(aj) == string(bj)
+}
+
+// normalizeStringValue case-folds, trims and collapses internal whitespace so a
+// purely presentational difference in a string value does not count as a
+// conflict. strings.Fields both trims leading/trailing whitespace and collapses
+// every internal run to a single space.
+func normalizeStringValue(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// sideRecency returns the best available monotonic timestamp for one side of a
+// merge: the max `_sources[].extracted_at` on its properties, falling back to
+// the producing extraction job's created_at. ok is false when neither is
+// available, which callers treat as "undeterminable".
+func (s *Service) sideRecency(ctx context.Context, props map[string]any, jobID *uuid.UUID) (time.Time, bool) {
+	if t, ok := newestExtractedAt(props); ok {
+		return t, true
+	}
+	if jobID != nil {
+		if t, err := s.repo.GetExtractionJobCreatedAt(ctx, *jobID); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// compareRecency reports which of two merge sides is more recent: -1 when src
+// is newer, 1 when tgt is newer, and 0 on a tie or when either side has no
+// determinable recency. The newest strategy treats 0 as preserve_target (leave).
+func (s *Service) compareRecency(ctx context.Context, srcProps, tgtProps map[string]any, srcJobID, tgtJobID *uuid.UUID) int {
+	srcT, srcOK := s.sideRecency(ctx, srcProps, srcJobID)
+	tgtT, tgtOK := s.sideRecency(ctx, tgtProps, tgtJobID)
+	if !srcOK || !tgtOK {
+		return 0 // undeterminable — treat as a tie
+	}
+	if srcT.After(tgtT) {
+		return -1
+	}
+	if tgtT.After(srcT) {
+		return 1
+	}
+	return 0
+}
+
+// applyNewestDescription overwrites merged["description"] with the newer side's
+// value (L3). When only one side has a description it is kept; when both do,
+// recency decides, defaulting to the source when it is undeterminable — the
+// merging (staging) branch is typically the newer extraction. It never drops a
+// description that is only present on one side.
+func (s *Service) applyNewestDescription(ctx context.Context, merged, srcProps, tgtProps map[string]any, srcJobID, tgtJobID *uuid.UUID) {
+	srcDesc, srcHas := srcProps["description"]
+	tgtDesc, tgtHas := tgtProps["description"]
+	switch {
+	case srcHas && tgtHas:
+		if s.compareRecency(ctx, srcProps, tgtProps, srcJobID, tgtJobID) > 0 {
+			merged["description"] = tgtDesc
+		} else {
+			merged["description"] = srcDesc
+		}
+	case srcHas:
+		merged["description"] = srcDesc
+	case tgtHas:
+		merged["description"] = tgtDesc
+	}
+}
+
+// reconcilePropertyDefs returns the declared property schema for one object
+// type, or nil when the project has no schema provider or the type is unknown.
+// The reconcile path uses it to validate the reconciler's answers before
+// applying them; a nil result means "accept values as supplied".
+func (s *Service) reconcilePropertyDefs(ctx context.Context, projectID uuid.UUID, typeName string) map[string]agents.PropertyDef {
+	if s.schemaProvider == nil {
+		return nil
+	}
+	schemas, err := s.schemaProvider.GetProjectSchemas(ctx, projectID.String())
+	if err != nil || schemas == nil {
+		return nil
+	}
+	obj, ok := schemas.ObjectSchemas[typeName]
+	if !ok {
+		return nil
+	}
+	return obj.Properties
+}
+
+// reconcileResidual asks the wired ConflictReconciler to COMBINE the residual
+// conflicting keys of one object and returns the reconciled values keyed by
+// bare property name, plus the model name used (for the audit marker). Every
+// returned value is validated against the type's declared property schema, and
+// the reconciler must answer every conflicting key; any failure returns an
+// error, which the caller maps to the deterministic newest-wins fallback.
+func (s *Service) reconcileResidual(ctx context.Context, projectID uuid.UUID, typeName string, srcProps, tgtProps map[string]any, residual []string) (map[string]any, string, error) {
+	conflicts := make(map[string]ConflictValue, len(residual))
+	for _, path := range residual {
+		key := strings.TrimPrefix(path, "/")
+		conflicts[key] = ConflictValue{Source: srcProps[key], Target: tgtProps[key]}
+	}
+
+	defs := s.reconcilePropertyDefs(ctx, projectID, typeName)
+	resolved, model, err := s.conflictReconciler.Reconcile(ctx, ConflictReconcileRequest{
+		ProjectID:    projectID,
+		TypeName:     typeName,
+		PropertyDefs: defs,
+		Conflicts:    conflicts,
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("reconciler: %w", err)
+	}
+
+	out := make(map[string]any, len(conflicts))
+	for key, v := range resolved {
+		if _, asked := conflicts[key]; !asked {
+			continue // ignore keys the reconciler invented
+		}
+		def := agents.PropertyDef{}
+		if defs != nil {
+			def = defs[key]
+		}
+		coerced, err := coercePropertyValue(v, def)
+		if err != nil {
+			return nil, "", fmt.Errorf("reconciled value for %q violates schema: %w", key, err)
+		}
+		out[key] = coerced
+	}
+	// The reconciler must resolve every conflicting key; a partial answer is a
+	// failure (fall back) rather than silently keeping the target for a key the
+	// model should have combined.
+	for key := range conflicts {
+		if _, ok := out[key]; !ok {
+			return nil, "", fmt.Errorf("reconciler did not resolve conflicting key %q", key)
+		}
+	}
+	return out, model, nil
 }
 
 // classifyMergeObject classifies a single object for a branch merge.
@@ -6349,6 +6813,29 @@ func classifyMergeObject(sourceHead, targetHead *BranchObjectHead) (status strin
 	return "unchanged", nil
 }
 
+// sameEntityIdentityProperty reports whether a conflicting property path is an
+// identity property for a same-entity re-extraction. Extraction keys an entity
+// on its name, and properties["name"] mirrors that natural identity; a change
+// there is a rename rather than a newer fact, so a drift-resolution policy must
+// never apply it silently. (The top-level key/name/type/namespace identity is
+// preserved separately by the write path.) Paths arrive as "/name" from
+// findConflictingPaths.
+func sameEntityIdentityProperty(path string) bool {
+	return strings.EqualFold(strings.TrimPrefix(path, "/"), "name")
+}
+
+// hasSameEntityIdentityConflict reports whether any conflict path is an
+// identity property, in which case the whole object must be left for review
+// rather than partially auto-resolved.
+func hasSameEntityIdentityConflict(conflicts []string) bool {
+	for _, path := range conflicts {
+		if sameEntityIdentityProperty(path) {
+			return true
+		}
+	}
+	return false
+}
+
 // classifySameEntity classifies a source object that matches a target HEAD by
 // its natural (type, key) identity but carries a DIFFERENT canonical ID — a
 // re-extraction of an entity that already exists on the target. It mirrors
@@ -6365,6 +6852,28 @@ func classifySameEntity(sourceHead, targetHead *BranchObjectHead) (status string
 		return "conflict", conflicts
 	}
 	return "fast_forward", nil
+}
+
+// unionLabels returns the labels from both sides with duplicates removed,
+// preserving first-seen order. A same-entity merge keeps the target's curated
+// labels and adds the source's new ones; an ordinary fast-forward keeps its
+// existing replace semantics.
+func unionLabels(a, b []string) []string {
+	seen := make(map[string]struct{}, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, label := range list {
+			if _, ok := seen[label]; ok {
+				continue
+			}
+			seen[label] = struct{}{}
+			out = append(out, label)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func sortMergeObjectSummaries(summaries []*BranchMergeObjectSummary) {

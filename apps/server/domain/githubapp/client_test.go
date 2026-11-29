@@ -221,3 +221,34 @@ func TestClientListPullRequestFilesPaginates(t *testing.T) {
 		t.Fatalf("pages = %v, want %v", pageCalls, want)
 	}
 }
+
+func TestClientListCheckSuiteRuns(t *testing.T) {
+	var seenPath, seenAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPath = r.URL.Path
+		seenAuth = r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"total_count": 2,
+			"check_runs": []map[string]any{
+				{"name": "build", "status": "completed", "conclusion": "failure"},
+				{"name": "test", "status": "completed", "conclusion": "success"},
+			},
+		})
+	}))
+	defer server.Close()
+
+	c := NewClient(server.URL, "ghs_test", server.Client())
+	runs, err := c.ListCheckSuiteRuns(context.Background(), "owner/repo", 9001)
+	if err != nil {
+		t.Fatalf("ListCheckSuiteRuns: %v", err)
+	}
+	if seenPath != "/repos/owner/repo/check-suites/9001/check-runs" {
+		t.Fatalf("path = %q", seenPath)
+	}
+	if seenAuth != "Bearer ghs_test" {
+		t.Fatalf("authorization = %q", seenAuth)
+	}
+	if len(runs) != 2 || runs[0].Name != "build" || runs[0].Conclusion != "failure" {
+		t.Fatalf("runs = %#v", runs)
+	}
+}

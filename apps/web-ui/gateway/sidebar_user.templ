@@ -74,13 +74,16 @@ templ appSidebar(groups []layout.SidebarGroup, externalItems []layout.SidebarIte
 				</div>
 			</div>
 		}
-		<!-- Footer: build version. The sidebar's last element, durable and always
-		     reachable so a reporter can copy the running build into an issue (the
-		     same value /api/health exposes) instead of answering "version not shown
-		     in the UI". It draws its own top border only when the external block
-		     above does not already separate it from the nav. -->
+		<!-- Footer: platform release. The sidebar's last element, durable and always
+		     reachable so a reporter can copy the running release into an issue
+		     instead of answering "version not shown in the UI". The label reports
+		     the memory server's release (see buildVersionLabel): a version-only
+		     release re-aliases the previous web-ui image, so this image's baked
+		     stamp is the previous release by design (#1252). The tooltip keeps the
+		     web UI's own build visible. It draws its own top border only when the
+		     external block above does not already separate it from the nav. -->
 		<div class={ "sidebar-footer border-base-content/10 shrink-0 px-5 py-3", templ.KV("border-t", len(externalItems) == 0) }>
-			<p class="text-muted-faint font-mono text-[11px] select-all" data-testid="app-version" title="Build version">{ buildVersionLabel() }</p>
+			<p class="text-muted-faint font-mono text-[11px] select-all" data-testid="app-version" title={ buildVersionTitle() }>{ buildVersionLabel() }</p>
 		</div>
 	</div>
 	<script>

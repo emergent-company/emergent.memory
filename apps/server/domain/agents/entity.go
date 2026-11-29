@@ -1372,6 +1372,16 @@ type AgentQueue struct {
 	// Depth is populated by listing queries; not persisted.
 	Pending    int `bun:"-" json:"pending"`
 	Processing int `bun:"-" json:"processing"`
+	// OldestPendingSeconds is the wait of the longest-waiting pending job, also
+	// populated by the listing query. Zero with a non-zero Pending cannot happen
+	// (a job is created on enqueue), so it is only read alongside Pending.
+	OldestPendingSeconds int `bun:"-" json:"oldestPendingSeconds"`
+	// Stalled is true when the queue holds work that is due and nothing is
+	// processing it: the starvation shape. Computed by the depth query, which
+	// shares StalledQueueGrace and the same three exclusions (retry backoff,
+	// disabled queue, missing queue row) with the reaper's sweep, so the board
+	// renders a verdict instead of re-deriving one from counters.
+	Stalled bool `bun:"-" json:"stalled"`
 }
 
 // Session represents a thin session grouping for runs.

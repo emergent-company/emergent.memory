@@ -82,14 +82,22 @@ type WorkItemDTO struct {
 	LatestRunFailureClass string `json:"latestRunFailureClass,omitempty"`
 	LatestRunID           string `json:"latestRunId,omitempty"`
 	LatestRunAgentName    string `json:"latestRunAgentName,omitempty"`
-	IsWorking             bool   `json:"isWorking"`
-	NextRunAt             string `json:"nextRunAt,omitempty"`
-	RunCount              int    `json:"runCount"`
-	Blocked               bool   `json:"blocked"`
-	BlockReason           string `json:"blockReason,omitempty"`
-	BlockFailureClass     string `json:"blockFailureClass,omitempty"`
-	BlockedAt             string `json:"blockedAt,omitempty"`
-	Unroutable            bool   `json:"unroutable"`
+	// LatestRunQueued is true while the latest run waits for a worker (the run
+	// is queued and no worker has claimed its newest dispatch job), and
+	// LatestRunAgeSeconds is how long that run has existed. Together they are
+	// the difference between "queued · 49m" (a backlog draining) and a stuck
+	// item; the card cannot infer either from LatestRunStatus, which reads
+	// "submitted" for both.
+	LatestRunQueued     bool   `json:"latestRunQueued"`
+	LatestRunAgeSeconds int    `json:"latestRunAgeSeconds"`
+	IsWorking           bool   `json:"isWorking"`
+	NextRunAt           string `json:"nextRunAt,omitempty"`
+	RunCount            int    `json:"runCount"`
+	Blocked             bool   `json:"blocked"`
+	BlockReason         string `json:"blockReason,omitempty"`
+	BlockFailureClass   string `json:"blockFailureClass,omitempty"`
+	BlockedAt           string `json:"blockedAt,omitempty"`
+	Unroutable          bool   `json:"unroutable"`
 	// Properties is the HEAD's property bag, so a card can render the same
 	// excerpt the objects page renders without a second fetch.
 	Properties map[string]any `json:"properties,omitempty"`
@@ -117,6 +125,8 @@ func toWorkItemDTO(it *graph.WorkItem, includeProperties bool) *WorkItemDTO {
 		LatestRunFailureClass: it.LatestRunFailureClass,
 		LatestRunID:           it.LatestRunID,
 		LatestRunAgentName:    it.LatestRunAgentName,
+		LatestRunQueued:       it.LatestRunQueued,
+		LatestRunAgeSeconds:   it.LatestRunAgeSeconds,
 		IsWorking:             it.IsWorking,
 		RunCount:              it.RunCount,
 		Blocked:               it.Blocked,

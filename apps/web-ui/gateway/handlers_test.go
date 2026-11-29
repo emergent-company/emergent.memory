@@ -159,7 +159,9 @@ type fakeMemory struct {
 	relayTools       map[string][]RelayTool
 	relayToolsErr    error                           // failure for every GetRelaySessionTools call
 	histories        map[string]*ConversationHistory // history per conversation id
+	histErrs         map[string]error                // per-id GetConversationHistory failure (resolver tests)
 	details          map[string]*ConversationDetail  // detail per conversation id
+	detailErrs       map[string]error                // per-id GetConversation failure (resolver tests)
 	detailErr        error                           // GetConversation failure
 	approvalsErr     error                           // ListToolApprovals failure
 	createConvID     string                          // id returned by CreateObjectConversation
@@ -585,6 +587,9 @@ type fakeMemory struct {
 
 	scheduledAgents          []ScheduledAgent               // returned by ListScheduledAgents
 	listScheduledAgentsCalls int                            // number of ListScheduledAgents invocations
+	queues                   []AgentQueueStat               // returned by QueueStats
+	queueStatsCalls          int                            // number of QueueStats invocations
+	queuesErr                error                          // failure for QueueStats
 	scheduledRuns            map[string][]ScheduledAgentRun // runs per agent id, returned by ListScheduledAgentRuns
 	schedErr                 error                          // failure for any scheduled-agent method
 	createdScheduled         []ScheduledAgent               // agents passed to CreateScheduledAgent
@@ -881,6 +886,14 @@ func (f *fakeMemory) ListScheduledAgents(ctx context.Context) ([]ScheduledAgent,
 		return nil, f.schedErr
 	}
 	return f.scheduledAgents, nil
+}
+
+func (f *fakeMemory) QueueStats(ctx context.Context) ([]AgentQueueStat, error) {
+	f.queueStatsCalls++
+	if f.queuesErr != nil {
+		return nil, f.queuesErr
+	}
+	return f.queues, nil
 }
 
 func (f *fakeMemory) GetScheduledAgent(ctx context.Context, id string) (*ScheduledAgent, error) {
@@ -1183,6 +1196,9 @@ func (f *fakeMemory) GetConversation(ctx context.Context, id string) (*Conversat
 	if f.detailErr != nil {
 		return nil, f.detailErr
 	}
+	if e, ok := f.detailErrs[id]; ok {
+		return nil, e
+	}
 	if d, ok := f.details[id]; ok {
 		return d, nil
 	}
@@ -1192,6 +1208,9 @@ func (f *fakeMemory) GetConversation(ctx context.Context, id string) (*Conversat
 func (f *fakeMemory) GetConversationHistory(ctx context.Context, id string) (*ConversationHistory, error) {
 	if f.histErr != nil {
 		return nil, f.histErr
+	}
+	if e, ok := f.histErrs[id]; ok {
+		return nil, e
 	}
 	if h, ok := f.histories[id]; ok {
 		return h, nil

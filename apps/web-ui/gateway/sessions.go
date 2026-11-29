@@ -44,22 +44,28 @@ func (s *Server) uiSessions(c echo.Context) error {
 	return s.page(c, pageTitle("Sessions"), SessionsPage(agents, list, nil))
 }
 
-// uiSession renders one session's timeline, reusing the existing conversation
-// dump path: GetConversation + GetConversationHistory + parseTimeline, with the
-// stored-messages fallback when a session has no run timeline. Timeline items
-// are grouped by run and each run is enriched with its OpenTelemetry trace
-// waterfall when one exists. Unknown sessions render an empty timeline (not an
-// error); memory-down renders the error state.
+// uiSession renders one session's timeline. The id names a conversation or a
+// recorded agent run: a conversation reuses the existing dump path
+// (GetConversation + GetConversationHistory + parseTimeline, with the
+// stored-messages fallback when a session has no run timeline), and a run id
+// renders that run's own timeline. Timeline items are grouped by run and each
+// run is enriched with its OpenTelemetry trace waterfall when one exists, so a
+// run's "View trace" link reaches a page that renders the run it names. Unknown
+// sessions render an empty timeline (not an error); memory-down renders the
+// error state.
 func (s *Server) uiSession(c echo.Context) error {
 	ctx := c.Request().Context()
 	id := c.Param("id")
 
 	detail, err := s.memory.GetConversation(ctx, id)
 	if err != nil {
-		if isSessionNotFound(err) {
-			return s.page(c, pageTitle("Session"), SessionPage(nil, nil, nil, nil))
+		if !isSessionNotFound(err) {
+			return s.page(c, pageTitle("Session"), SessionPage(nil, nil, nil, userFacingError(err)))
 		}
-		return s.page(c, pageTitle("Session"), SessionPage(nil, nil, nil, userFacingError(err)))
+		// Not a conversation: the id may name a recorded agent run, which this
+		// route also serves. A real backend failure above stays an error rather
+		// than being retried as a run.
+		return s.uiRunSession(c, id)
 	}
 	// Agent appearance (icon + color) is best-effort decoration on the header
 	// badge and the assistant avatar; it only applies to agent-bound sessions,
@@ -88,6 +94,57 @@ func (s *Server) uiSession(c echo.Context) error {
 	groups := groupByRun(items)
 	s.enrichRunTraces(ctx, groups)
 	return s.page(c, pageTitle(sessionTitle(detail)), SessionPage(agents, detail, groups, nil))
+}
+
+// uiRunSession renders a recorded run on the session detail route. It is the
+// fallback for an id that is not a conversation: the page renders that one
+// run's timeline (not the other runs of a conversation it may belong to) headed
+// by the run's own agent and status, and reuses enrichRunTraces so the run's
+// trace waterfall appears when it has spans. An id that resolves to no run
+// renders the same empty timeline as an unknown conversation; a backend failure
+// renders the error state.
+func (s *Server) uiRunSession(c echo.Context, id string) error {
+	ctx := c.Request().Context()
+	history, run, err := s.runTimelineWithRun(ctx, id)
+	if err != nil {
+		if isSessionNotFound(err) {
+			return s.page(c, pageTitle("Session"), SessionPage(nil, nil, nil, nil))
+		}
+		return s.page(c, pageTitle("Session"), SessionPage(nil, nil, nil, userFacingError(err)))
+	}
+	if run == nil {
+		return s.page(c, pageTitle("Session"), SessionPage(nil, nil, nil, nil))
+	}
+	items := parseTimeline(history.Items)
+	enrichTimelineSteps(items)
+	groups := groupByRun(items)
+	// The run's items carry its run_id, so the single group is that run and the
+	// shared enricher attaches its trace spans to it.
+	s.enrichRunTraces(ctx, groups)
+	return s.page(c, pageTitle(runSessionTitle(run)), RunSessionPage(run, groups))
+}
+
+// runSessionTitle is the display title for a run rendered as a session: its
+// agent's name, so the page reads the same as the run it names.
+func runSessionTitle(run *ScheduledAgentRun) string {
+	if run == nil || run.AgentName == "" {
+		return "Run"
+	}
+	return run.AgentName + " run"
+}
+
+// timelineMessageCount counts the message items across a session's run groups —
+// the section count the page states above the timeline.
+func timelineMessageCount(groups []runGroup) int {
+	n := 0
+	for _, g := range groups {
+		for _, it := range g.items {
+			if it.Kind == "message" {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // enrichRunTraces attaches each run's trace spans to its run group. Memory now

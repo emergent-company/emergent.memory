@@ -108,6 +108,11 @@ type Service struct {
 	entityQueryTimeout      time.Duration
 	entityQueryFullMaxLimit int
 
+	// requireProjectSwitch makes the project transports refuse write tools until
+	// the session's project was selected explicitly with `project` action=use
+	// (issue #1163). Configured by MCP_REQUIRE_PROJECT_SWITCH; false by default.
+	requireProjectSwitch bool
+
 	// Documents service (for document list/get/upload/delete tools)
 	documentsSvc *documents.Service
 
@@ -298,6 +303,7 @@ func NewService(p ServiceParams) *Service {
 		braveSearchTimeout:        timeout,
 		entityQueryTimeout:        cfg.MCP.EntityQueryTimeout,
 		entityQueryFullMaxLimit:   cfg.MCP.EntityQueryFullMaxLimit,
+		requireProjectSwitch:      cfg.MCP.RequireProjectSwitch,
 		log:                       p.Log.With(logger.Scope("mcp.svc")),
 		documentsSvc:              p.DocumentsSvc,
 		storageSvc:                p.StorageSvc,
@@ -418,6 +424,31 @@ func (s *Service) legacyToolDefinitions() []ToolDefinition {
 				Type:       "object",
 				Properties: map[string]PropertySchema{},
 				Required:   []string{},
+			},
+		},
+		{
+			Name:         "project-list",
+			OutputSchema: envelopeOutputSchema(),
+			Description:  "List the projects the signed-in user belongs to over this MCP session. Returns each project's id, name, organization and role, and marks the session's active project. Use this before project action=use when you do not know which project_id to target.",
+			InputSchema: InputSchema{
+				Type:       "object",
+				Properties: map[string]PropertySchema{},
+				Required:   []string{},
+			},
+		},
+		{
+			Name:         "project-use",
+			OutputSchema: envelopeOutputSchema(),
+			Description:  "Switch this MCP session's active project. project_id must be a project the signed-in user belongs to; membership is checked on every switch and re-checked on every later call. All later tool calls in this session use the selected project.",
+			InputSchema: InputSchema{
+				Type: "object",
+				Properties: map[string]PropertySchema{
+					"project_id": {
+						Type:        "string",
+						Description: "UUID of the project to make active for this MCP session. Discover it with project action=list.",
+					},
+				},
+				Required: []string{"project_id"},
 			},
 		},
 		{
@@ -1199,13 +1230,13 @@ func (s *Service) legacyToolDefinitions() []ToolDefinition {
 					},
 					"conflict_strategy": {
 						Type:        "string",
-						Description: "How to handle conflicting objects (same key, different value). Options: \"enrich\" (default — target wins same keys, source adds new keys), \"overwrite\" (source wins all conflicting keys), \"preserve_target\" (skip conflict objects, keep target), \"block\" (abort if any conflicts exist, legacy behavior). Ignored when policy is set.",
+						Description: "How to handle conflicting objects (same key, different value). Options: \"enrich\" (default — target wins same keys, source adds new keys), \"overwrite\" (source wins all conflicting keys), \"preserve_target\" (skip conflict objects, keep target), \"block\" (abort if any conflicts exist, legacy behavior), \"newest\" (the newer side wins; a tie is left for review). Ignored when policy is set.",
 						// Derived from graph's table, like the policy enum above.
 						Enum: graph.MergeConflictStrategyNames(),
 					},
 					"policy": {
 						Type:        "string",
-						Description: "Named merge preset: \"manual\" (pure diff, no automatic conflict or similarity resolution — use with execute=false to compare a branch against its target), \"enrich\" (default), \"enrich_no_sim\", \"theirs\", \"mine\", \"mine_no_sim\", \"suggest\", \"partial\". Takes precedence over conflict_strategy. An unrecognised value is rejected rather than silently defaulted.",
+						Description: "Named merge preset: \"manual\" (pure diff, no automatic conflict or similarity resolution — use with execute=false to compare a branch against its target), \"enrich\" (default), \"enrich_no_sim\", \"theirs\", \"mine\", \"mine_no_sim\", \"suggest\", \"partial\", \"newest\", \"partial_newest\". Takes precedence over conflict_strategy. An unrecognised value is rejected rather than silently defaulted.",
 						// Derived from graph's preset table: the enum a client sees is
 						// the set the service actually accepts (#2231).
 						Enum: graph.MergePolicyNames(),
@@ -2079,6 +2110,8 @@ func (s *Service) legacyToolDefinitionsForProject(ctx context.Context, projectID
 var toolRequiredScope = map[string]string{
 	// Project
 	"project-get":    "graph:read",
+	"project-list":   "projects:read",
+	"project-use":    "projects:read",
 	"project-create": "projects:write",
 	"project-update": "projects:write",
 	// Schema read
@@ -2806,6 +2839,10 @@ func (s *Service) dispatchTool(ctx context.Context, projectID string, toolName s
 	switch toolName {
 	case "project-get":
 		return s.executeGetProjectInfo(ctx, projectID)
+	case "project-list":
+		return s.executeListMemberProjects(ctx, projectID)
+	case "project-use":
+		return s.executeProjectUse(ctx, projectID, args)
 	case "project-create":
 		return s.executeCreateProject(ctx, args)
 	case "project-update":
@@ -3394,6 +3431,7 @@ func (s *Service) executeListEntityTypes(ctx context.Context, projectID string, 
 				AND ps.active = true
 				AND ps.removed_at IS NULL
 			WHERE tr.enabled = true 
+				AND tr.superseded_at IS NULL
 				AND tr.project_id = ?
 				AND (tr.schema_id IS NULL OR ps.id IS NOT NULL)
 				`+namespaceClause+`
@@ -3709,7 +3747,7 @@ func (s *Service) enforceEntityQueryScope(ctx context.Context, tx bun.Tx, projec
 	err := tx.NewRaw(`
 		SELECT json_schema
 		FROM kb.project_object_schema_registry
-		WHERE project_id = ? AND type_name = ?
+		WHERE project_id = ? AND type_name = ? AND superseded_at IS NULL
 		ORDER BY schema_version DESC, updated_at DESC
 		LIMIT 1
 	`, projectID, typeName).Scan(ctx, &raw)
@@ -4109,7 +4147,7 @@ func (s *Service) executeQueryEntities(ctx context.Context, projectID string, ar
 				go.type as type_name,
 				COALESCE(tr.description, '') as type_description
 			FROM kb.graph_objects go
-			LEFT JOIN kb.project_object_schema_registry tr ON tr.type_name = go.type AND tr.project_id = go.project_id
+			LEFT JOIN kb.project_object_schema_registry tr ON tr.type_name = go.type AND tr.project_id = go.project_id AND tr.superseded_at IS NULL
 			WHERE go.deleted_at IS NULL
 				AND go.project_id = ?
 				AND go.supersedes_id IS NULL
@@ -4809,14 +4847,14 @@ func (s *Service) executeSearchEntities(ctx context.Context, projectID string, a
 		}
 
 		namespaceFilter, _ := args["namespace"].(string)
-		namespaceJoin := `LEFT JOIN kb.project_object_schema_registry tr ON tr.type_name = go.type AND tr.project_id = go.project_id`
+		namespaceJoin := `LEFT JOIN kb.project_object_schema_registry tr ON tr.type_name = go.type AND tr.project_id = go.project_id AND tr.superseded_at IS NULL`
 		namespaceClause := "AND (tr.namespace IS NULL OR tr.id IS NULL)"
 		// Also exclude types that are registered with ANY non-null namespace (defense-in-depth:
 		// catches objects whose type IS in the registry with namespace='system' but the LEFT JOIN
 		// matched a registry row from a different project, or any future namespace value).
 		systemExclusionClause := `AND go.type NOT IN (
 				SELECT type_name FROM kb.project_object_schema_registry
-				WHERE project_id = ? AND namespace IS NOT NULL AND enabled = true
+				WHERE project_id = ? AND namespace IS NOT NULL AND enabled = true AND superseded_at IS NULL
 			)`
 		if namespaceFilter == "all" {
 			namespaceClause = ""
@@ -7592,6 +7630,7 @@ func (s *Service) getMemoryGuidePrompt(ctx context.Context, projectID string) (*
 			AND go.deleted_at IS NULL
 			AND go.project_id = ?
 		WHERE tr.enabled = true
+			AND tr.superseded_at IS NULL
 			AND tr.project_id = ?
 		GROUP BY tr.type_name, tr.description
 		ORDER BY tr.type_name

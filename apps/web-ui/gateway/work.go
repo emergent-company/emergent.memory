@@ -61,6 +61,11 @@ type workData struct {
 	// Unhealthy is the agent circuit-breaker readout: reaction agents that are
 	// disabled or repeatedly failing. Empty means all healthy.
 	Unhealthy []ScheduledAgent
+	// Queues is the dispatch-queue depth readout. Nil when the read failed, so
+	// the board renders the health it does know instead of asserting an empty
+	// queue (the same "unknown is not healthy" rule the banner already follows
+	// for a failed agent read).
+	Queues []AgentQueueStat
 }
 
 // workRuleRow is one (agent, object type) rule in the aggregated table.
@@ -171,16 +176,22 @@ func (s *Server) loadWorkSchema(ctx context.Context, c echo.Context, data *workD
 	data.LaneOpen = workLanePrefs(c, data.ScopeBase)
 }
 
-// loadWorkHealth loads the agent circuit-breaker readout. A failed fetch is
-// "unknown", not "healthy": the banner is left empty and the error captured,
-// exactly as the live stream treats it (see workStreamState.pushHealth).
+// loadWorkHealth loads the agent circuit-breaker readout and the dispatch-queue
+// depth. A failed fetch is "unknown", not "healthy": the banner is left empty and
+// the error captured, exactly as the live stream treats it (see
+// workStreamState.pushHealth). The two reads are independent — a queue readout
+// that fails must not hide an unhealthy agent.
 func (s *Server) loadWorkHealth(ctx context.Context, data *workData) {
-	agents, err := s.memory.ListScheduledAgents(ctx)
-	if err != nil {
+	if agents, err := s.memory.ListScheduledAgents(ctx); err != nil {
 		captureError(err)
-		return
+	} else {
+		data.Unhealthy = boardUnhealthyAgents(agents)
 	}
-	data.Unhealthy = boardUnhealthyAgents(agents)
+	if queues, err := s.memory.QueueStats(ctx); err != nil {
+		captureError(err)
+	} else {
+		data.Queues = queues
+	}
 }
 
 // applyWorkBoardItems fills the projection a board frame renders: the type

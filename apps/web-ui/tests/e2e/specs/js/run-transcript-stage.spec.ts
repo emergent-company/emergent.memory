@@ -104,6 +104,11 @@ const CHAT_SKELETON = `<!doctype html>
     </div>
     <div>
       <div id="chat-queue" class="memory-queue hidden" aria-live="polite"></div>
+      <div id="chat-readonly" data-testid="chat-readonly" class="hidden">
+        <span id="chat-readonly-origin" data-testid="chat-readonly-origin"></span>
+        <span id="chat-readonly-agent" data-testid="chat-readonly-agent"></span>
+        <button type="button" data-action="start-new-chat" data-testid="chat-readonly-new-chat">Start a new chat</button>
+      </div>
       <form id="chat-form">
         <textarea id="chat-input" rows="1" aria-label="Message"></textarea>
         <button id="chat-send" type="submit" aria-label="Send">Send</button>
@@ -121,12 +126,19 @@ async function installStubs(page: Page): Promise<void> {
       const w = window as unknown as { fetch: (url: unknown) => Promise<Response>; EventSource: unknown };
       w.fetch = function (url) {
         const u = String(url);
-        if (u.indexOf('/api/runs/' + runId + '/history') !== -1) {
+        // The one resolver declares the kind, the origin and the composing
+        // right; this is a record, so the composer is withheld.
+        if (u.indexOf('/api/sessions/' + runId + '/history') !== -1) {
           return Promise.resolve(
             new Response(
               JSON.stringify({
                 conversation_id: runId,
+                kind: 'run',
+                can_compose: false,
+                origin: 'extraction',
+                agent_id: 'a1',
                 agent_name: agentName,
+                created_at: '2026-11-04T09:00:00.000Z',
                 items: runItems,
                 pending_approvals: [],
               }),
@@ -197,12 +209,15 @@ test.describe('recorded pipeline transcript in the chat workspace', () => {
     // The label never leaks into the rendered text as markdown.
     await expect(messages).not.toContainText('**');
 
-    // The pane is headed by the RUN's agent — not the selected chat agent.
+    // The pane is headed by the RUN's agent — not the selected chat agent — and
+    // its subtitle states the record's origin.
     await expect(page.locator('#chat-header-title')).toHaveText(RUN_AGENT);
-    await expect(page.locator('#chat-header-desc')).toBeHidden();
+    await expect(page.locator('#chat-header-desc')).toHaveText('Extraction run');
 
-    // The URL names the run (a run has no conversation id to carry).
-    await expect.poll(() => page.evaluate(() => window.location.search)).toContain(`run=${RUN_ID}`);
+    // The URL names the session in the one canonical spelling.
+    await expect.poll(() => page.evaluate(() => window.location.search)).toContain(
+      `s=${RUN_ID}`,
+    );
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
@@ -228,11 +243,13 @@ test.describe('recorded pipeline transcript in the chat workspace', () => {
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
 
-  test('sending from a run starts a fresh chat owned by the selected agent', async ({ page }) => {
-    // Reproduces the stale attribution a run transcript left behind: sending a
-    // message abandoned the run scope and cleared the URL and bubbles, but the
-    // pane header still named the run's agent — a brand-new chat titled
-    // "Extraction" with its own description hidden.
+  test('a run withholds the composer and Start a new chat opens a fresh chat with its agent', async ({
+    page,
+  }) => {
+    // A record accepts no turn, so the composer is withheld rather than
+    // silently abandoning the record on submit. Leaving is an explicit action,
+    // and the fresh chat keeps the record's agent instead of the picker's
+    // lingering selection.
     await page.route('http://memory.test/**', (route) =>
       route.fulfill({ contentType: 'text/html', body: CHAT_SKELETON }),
     );
@@ -243,13 +260,20 @@ test.describe('recorded pipeline transcript in the chat workspace', () => {
     await page.locator(`[data-action="open-run"][data-id="${RUN_ID}"]`).click();
     await expect(page.locator('#chat-header-title')).toHaveText(RUN_AGENT);
 
-    await page.locator('#chat-input').fill('a fresh question');
-    await page.locator('#chat-form').evaluate((f) => (f as HTMLFormElement).requestSubmit());
+    // No composer over a record: the read-only bar names it and offers the exit.
+    await expect(page.locator('#chat-form')).toBeHidden();
+    await expect(page.locator('#chat-readonly')).toBeVisible();
+    await expect(page.locator('#chat-readonly-agent')).toContainText(RUN_AGENT);
+    await expect(page.locator('#chat-readonly-origin')).toContainText('Extraction run');
 
+    await page.locator('[data-action="start-new-chat"]').click();
+
+    await expect(page.locator('#chat-form')).toBeVisible();
+    await expect(page.locator('#chat-readonly')).toBeHidden();
     await expect(page.locator('#chat-header-title')).toHaveText('Tester');
     await expect(page.locator('#chat-header-desc')).toBeVisible();
     await expect(page.locator('#chat-header-desc')).toHaveText('The selected chat agent');
-    await expect.poll(() => page.evaluate(() => window.location.search)).not.toContain('run=');
+    await expect.poll(() => page.evaluate(() => window.location.search)).not.toContain('s=');
   });
 
   test('the pane URL reopens the run transcript', async ({ page }) => {

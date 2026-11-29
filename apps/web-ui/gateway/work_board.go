@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/emergent-company/go-daisy/components/ui"
@@ -219,16 +221,86 @@ func (w *AgentWorkConfig) RuleFor(objectType string) *AgentObjectRule {
 	return nil
 }
 
-// boardUnhealthyAgents returns the runtime reaction agents that are unhealthy
-// (disabled, or carrying consecutive failures) — the circuit-breaker readout.
+// boardUnhealthyAgents returns the agents that are unhealthy — the
+// circuit-breaker readout.
+//
+// A failure count belongs here whatever the trigger type. The readout used to
+// list reaction agents only, on the reasoning that a broken reaction agent is
+// invisible while a schedule is checked by a human — the opposite is true: a
+// scheduled agent fires with nobody asking and, until #1279, its failures never
+// even incremented the counter, so four of them failed every tick for a month
+// and this banner said nothing. Being *disabled* is only a health signal for a
+// reaction agent, where it means the breaker fired rather than an operator
+// thinking better of a manual or scheduled one; a disabled agent that is also
+// carrying failures is reported either way, because the count is the diagnosis.
 func boardUnhealthyAgents(agents []ScheduledAgent) []ScheduledAgent {
 	var out []ScheduledAgent
 	for _, a := range agents {
-		if a.TriggerType == "reaction" && (!a.Enabled || a.ConsecutiveFailures > 0) {
+		if a.ConsecutiveFailures > 0 || (a.TriggerType == "reaction" && !a.Enabled) {
 			out = append(out, a)
 		}
 	}
 	return out
+}
+
+// boardStalledQueues returns the queues in the starvation shape — the ones the
+// readout turns into a warning. The verdict is the server's (`stalled` on the
+// queue read), not a second opinion computed here: the depth query is the one
+// place that knows a retry in backoff is not waiting for a worker and that a
+// disabled queue's backlog is operator intent. Two definitions would let the
+// board warn where the reaper's log stays silent.
+func boardStalledQueues(queues []AgentQueueStat) []AgentQueueStat {
+	var out []AgentQueueStat
+	for _, q := range queues {
+		if q.Stalled {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// boardQueueSignature identified the rendered queue readout, so an unchanged one
+// is not re-sent on every board frame. It hashes the rendered label rather than
+// the raw counters: `oldestPendingSeconds` advances every second, so hashing it
+// would change the signature on every heartbeat and defeat the guard for exactly
+// the busy queues that hold the stream open. The label only moves at the
+// precision it prints — seconds under a minute, then whole minutes — so the
+// signature is stable between the frames a reader would see as identical.
+func boardQueueSignature(queues []AgentQueueStat) string {
+	var b strings.Builder
+	for _, q := range queues {
+		b.WriteString(boardQueueLabel(q))
+		fmt.Fprintf(&b, "\x00%d\x00%t\n", q.Processing, q.Stalled)
+	}
+	return b.String()
+}
+
+// boardQueueLabel is the depth chip for one queue: how much is waiting and how
+// long the oldest has waited. The age is the point — depth alone cannot say
+// whether a queue is draining.
+func boardQueueLabel(q AgentQueueStat) string {
+	if q.Pending == 0 && q.Processing == 0 {
+		return q.Queue + " · idle"
+	}
+	label := q.Queue + " · " + strconv.Itoa(q.Pending) + " waiting"
+	if q.Pending > 0 && q.OldestPendingSeconds > 0 {
+		label += " " + workWaitLabel(q.OldestPendingSeconds)
+	}
+	return label
+}
+
+// boardQueueIntent tones a queue chip by its shape rather than its depth: waiting
+// work with nothing processing is the failure, and any other non-empty queue is
+// ordinary traffic.
+func boardQueueIntent(q AgentQueueStat) ui.BadgeIntent {
+	switch {
+	case q.Stalled:
+		return ui.BadgeWarning
+	case q.Pending > 0:
+		return ui.BadgeInfo
+	default:
+		return ui.BadgeNeutral
+	}
 }
 
 // boardAllowances maps an object type to the work statuses its type config

@@ -1,5 +1,89 @@
 ## Changelog
 
+## [Unreleased]
+
+### Added
+
+- `emergent-schemaregistry`: an operator command that resolves legacy
+  object-type names differing only in case (for example `Person` and `person`).
+  It reports what it will do and changes nothing without `-confirm`; when it
+  does run it retypes the losing type's objects, folds the losing definition
+  into the winner under the inherited-property rules, and carries every version
+  snapshot onto the winner so no definition is lost.
+- Object-type names are now unique per project, case-insensitively. An upgrade
+  that finds two rows with the exact same name keeps the highest-versioned row
+  under that name and retires the others **in place** — renamed to
+  `<name>~superseded-<id>`, disabled, and pointed at the winner — so their
+  definition history is preserved rather than cascade-deleted. `~` is now
+  reserved in a declared type name.
+- The server backfills the object-type hierarchy at startup: a type whose name is
+  in the shipped catalogue takes its catalogue parent, a missing ancestor is
+  projected from the catalogue (recursively to the reserved root `Thing`, which
+  stays implicit and has no row of its own), and every other type is adopted by
+  `Thing`. An edge that no longer resolves — its parent type was deleted — is
+  repaired rather than left to block the server: a catalogue parent is
+  re-projected from the shipped catalogue, and a parent the catalogue does not
+  define is adopted by `Thing`; both repairs are logged. The pass is idempotent
+  and refuses to serve when a project's tree cannot be proved — a cycle or a
+  second root — naming the offending types. A root row that declares a parent has
+  it cleared, and one whose definition conflicts with the catalogue's is reported
+  and left unchanged, rather than either stopping the server.
+  `emergent-type-tree` reports a project's tree without writing, and reconciles
+  it on demand with `-apply`.
+- Discovery's `max_total_types` default is raised from 40 to 200, so a project
+  converging onto a large part of the 71-type shipped catalogue is no longer
+  declined by the auto-apply gate. The startup reconciliation lifts a project
+  that stores exactly the old default 40; any other stored value is a deliberate
+  setting and is left alone.
+
+### Fixed
+
+- Creating an object type whose name differs only in case from one the project
+  already has now reports a name clash instead of an internal error, and
+  installing a schema pack whose declaration differs in case from a type the
+  project already holds no longer aborts the whole install.
+- A type retired by the hierarchy upgrade (`<name>~superseded-<id>`) is no
+  longer offered as a live type by discovery or by the schema tools; previously
+  its preserved spelling could be suggested to the model as a type to reuse.
+- The startup hierarchy reconciliation clears two `parent_type` values it used to
+  report success on and then refuse to boot over, neither of which `-apply` could
+  clear: a parent naming the reserved root in another case (`THING`) was projected
+  as a row spelled `Thing` parented to itself, and a whitespace-only parent was
+  skipped by the fill-in (the guard matched only NULL and `''`) while the pass
+  reported success. A case variant of the root is now folded to `Thing` without a
+  row being projected, a whitespace-only parent is rewritten (on the root, cleared
+  to NULL), and a row that declares itself as its parent — reachable from a
+  request spelling the root in another case — is adopted under `Thing`; each is
+  reported as a repair.
+
+### Upgrade notes — run before the next release
+
+- **Run the object-type collision report before upgrading.** The upcoming
+  hierarchical object-type release makes type names unique per project
+  case-insensitively, and its migration cannot run over a project that holds two
+  types whose names differ only in case. Before upgrading, run the report and
+  then apply it (inside the server container, which carries the command):
+
+  ```bash
+  emergent-schemaregistry -all-projects            # report only
+  emergent-schemaregistry -all-projects -confirm   # apply
+  ```
+
+  If the upgrade's migration fails on a collision, its message names the project
+  and both types; run the command, then restart. A single project can also be
+  repaired on its own with `-project <uuid>`.
+
+  The command reads the same environment as `emergent-migrate`
+  (`DATABASE_URL`, else `POSTGRES_HOST`/`POSTGRES_PORT`/`POSTGRES_DB`, and the
+  `DB_*`/`MEMORY_PG_*` spellings), so it works unmodified inside the server
+  container. It refuses — naming the pack, the assignment and the type — when a
+  pack still offers the spelling being retired, including a **superseded
+  assignment that is still active** (mark that assignment inactive, or drop the
+  type from it, then re-run); when the pack that declares the winning type lacks a
+  property the merge would add, or declares it incompatibly; and when retyping the
+  losing type's objects would collide on an existing object key. Each of those is
+  a state to fix, not something the command resolves by guessing.
+
 ## [0.97.0] - 2026-11-15
 
 ### Breaking changes
@@ -46,6 +130,25 @@
 ## [Unreleased]
 
 ### Changed
+
+**The release alias gate tolerates a retried publisher's re-stamped image** (2026-11-27)
+
+`v0.104.4` failed its web-ui publish because `release-versions.json` recorded the
+digest of a publisher attempt that the job's retry then replaced. A rebuild is not
+digest-stable — buildx stamps `created` and appends an attestation manifest — so a
+retried publisher moves the release tag's digest while a container receives the
+identical image, and the next release's alias assertion refused a legitimate alias
+with a message that blamed a force-moved tag. `check_previous_map` now compares
+the two manifests' *whole* image config document and layer `diff_ids` before
+failing, ignoring only the top-level `created` stamp and `history` that a rebuild
+necessarily re-stamps: a re-published identical build passes with a warning that
+names the retry and the `gh workflow run release-versions.yml --field tag=<release>`
+repair, while a different payload, runtime field (`HEALTHCHECK`, `OnBuild`, …),
+`Env` order or architecture set — or a digest the registry no longer serves —
+still fails closed (#1203). An image that stamps a wall-clock value into its own
+output (the server bakes `BUILD_TIME` from the job start into the binary)
+changes its payload on every retry, so it stays fail-closed and the record is
+regenerated after the publisher settles.
 
 **The queued-run sweep now covers fan-out and session runs** (2026-11-16)
 

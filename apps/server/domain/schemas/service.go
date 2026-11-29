@@ -442,6 +442,10 @@ func validateSchemaDefinitions(objectTypeSchemas, relationshipTypeSchemas json.R
 					errs = append(errs, fmt.Sprintf("objectTypeSchemas[%d] is missing required field 'name'", i))
 					continue
 				}
+				if err := ValidateTypeName(e.Name); err != nil {
+					errs = append(errs, fmt.Sprintf("objectTypeSchemas[%d] (%q): %v", i, e.Name, err))
+					continue
+				}
 				errs = append(errs, validatePropertyEnums(
 					fmt.Sprintf("objectTypeSchemas[%d] (%q)", i, e.Name), e.Properties)...)
 				errs = append(errs, validatePropertyItems(
