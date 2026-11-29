@@ -35,6 +35,7 @@ func (r *Repository) TypePropertyNames(ctx context.Context, projectID string) (m
 		SELECT type_name, json_schema
 		FROM kb.project_object_schema_registry
 		WHERE project_id = ?
+		  AND superseded_at IS NULL
 	`, projectID).Scan(ctx, &rows); err != nil {
 		return nil, err
 	}
@@ -83,6 +84,7 @@ func (r *Repository) GetProjectTypes(ctx context.Context, projectID string, quer
 			AND go.project_id = ptr.project_id 
 			AND go.deleted_at IS NULL
 		WHERE ptr.project_id = ?
+		  AND ptr.superseded_at IS NULL
 	`
 
 	args := []interface{}{projectID}
@@ -329,6 +331,7 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 			AND go.project_id = ptr.project_id 
 			AND go.deleted_at IS NULL
 		WHERE ptr.project_id = ? AND ptr.type_name = ?
+		  AND ptr.superseded_at IS NULL
 		GROUP BY ptr.id, ptr.type_name, ptr.source, ptr.schema_id, 
 			ptr.schema_version, ptr.json_schema, ptr.ui_config, 
 			ptr.extraction_config, ptr.enabled, ptr.discovery_confidence, 
@@ -535,6 +538,7 @@ func (r *Repository) GetTypeStats(ctx context.Context, projectID string) (*Schem
 		LEFT JOIN kb.graph_objects go ON go.type = ptr.type_name 
 			AND go.project_id = ptr.project_id
 		WHERE ptr.project_id = ?
+		  AND ptr.superseded_at IS NULL
 	`
 
 	var stats SchemaRegistryStats
