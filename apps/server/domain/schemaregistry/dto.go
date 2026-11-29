@@ -227,6 +227,14 @@ type CreateTypeRequest struct {
 	TypeName    string  `json:"type_name"`
 	Description *string `json:"description,omitempty"`
 	Namespace   *string `json:"namespace,omitempty"`
+	// Parent is the type this one specializes, e.g. "CreativeWork". It is a
+	// pointer so "omitted" is distinguishable from "": an omitted parent (or one
+	// that is only whitespace, which reads as omitted) is the reserved root, and
+	// a parent that is a case variant of the root is normalised to the root. The
+	// repository resolves it against the project's live types and the shipped
+	// catalogue before storing, so the row carries the spelling the tree walks
+	// (design D7).
+	Parent *string `json:"parent,omitempty"`
 	// JSONSchema is the JSON Schema object for the new type. The handler
 	// requires it and the repository stores it verbatim in the registry row;
 	// readers unmarshal that column as an object, so an array is not a valid
@@ -262,6 +270,12 @@ type UpdateTypeRequest struct {
 	// verbatim to the registry row's extraction_config when non-empty.
 	ExtractionConfig json.RawMessage `json:"extraction_config,omitempty" swaggertype:"object"`
 	Enabled          *bool           `json:"enabled,omitempty"`
+	// Parent is the type's new parent. It is a pointer so an omitted field (or
+	// one that is only whitespace, which reads as omitted) preserves the stored
+	// edge instead of clearing it — an older client that has never heard of
+	// "parent" must not be able to empty a tree it did not know about (design
+	// D7). A re-parent bumps schema_version (design D14).
+	Parent *string `json:"parent,omitempty"`
 }
 
 // CreateRelationshipTypeRequest is the request body for creating or updating a relationship type.

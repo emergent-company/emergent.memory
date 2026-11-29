@@ -18,7 +18,7 @@ func newVersionHistoryRepo(t *testing.T) (*Repository, sqlmock.Sqlmock) {
 	sqldb, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sqldb.Close() })
-	return NewRepository(bun.NewDB(sqldb, pgdialect.New())), mock
+	return NewRepository(bun.NewDB(sqldb, pgdialect.New()), Catalogue{}), mock
 }
 
 // TestGetTypeVersionRowsSelectsByRegistryID pins the read-path fix from #1236:
