@@ -18,6 +18,15 @@ import (
 // setupTypeRegistryTest wires a live-database repository plus a fresh project.
 func setupTypeRegistryTest(t *testing.T) (context.Context, *schemas.Repository, bun.IDB, string) {
 	t.Helper()
+	ctx, repo, db, _, projectID := setupTypeRegistryTestDB(t)
+	return ctx, repo, db, projectID
+}
+
+// setupTypeRegistryTestDB is setupTypeRegistryTest with the pool exposed, for a
+// test that needs a second connection (holding an advisory lock, inserting a row
+// directly through the transaction rather than the repository).
+func setupTypeRegistryTestDB(t *testing.T) (context.Context, *schemas.Repository, bun.IDB, *testutil.TestDB, string) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping database integration test in short mode")
 	}
@@ -34,7 +43,7 @@ func setupTypeRegistryTest(t *testing.T) (context.Context, *schemas.Repository, 
 		OrgID: orgID,
 		Name:  "Type Registry Project " + projectID,
 	}, testutil.AdminUser.ID))
-	return ctx, schemas.NewRepository(db, slog.Default()), db, projectID
+	return ctx, schemas.NewRepository(db, slog.Default()), db, testDB, projectID
 }
 
 // registryRowAndOwner returns the registered JSON schema and owning pack name for a type.

@@ -57,6 +57,39 @@ type installTreePlan struct {
 	writes []TypeNode
 }
 
+// refuseShadowedParentConflict enforces the cross-pack shadow rule (task 3.4): a
+// pack may only shadow a name another pack owns when both declarations agree on
+// the parent. A disagreeing shadow would leave the project resolving a type the
+// stored tree places somewhere else, and a later tree write would validate one
+// answer while the read paths served another.
+//
+// It takes the plan as an argument because the refusal must be made over the
+// plan that will be written: the preview plan before the dry-run return, and the
+// locked, in-transaction plan before any row is touched.
+func refuseShadowedParentConflict(packName string, actions []typeAction, plan *installTreePlan) error {
+	for _, a := range actions {
+		if a.action != "skip" {
+			continue
+		}
+		planned := plan.parentOf(a.name)
+		if sameParent(a.ownedParent, planned) {
+			continue
+		}
+		ownerName := ""
+		if a.shadowed != nil {
+			ownerName = a.shadowed.RegistryOwnerPack
+		}
+		ownedParent := fmt.Sprintf("%q", a.ownedParent)
+		if strings.TrimSpace(a.ownedParent) == "" {
+			ownedParent = fmt.Sprintf("none (implicitly %q)", RootTypeName)
+		}
+		return apperror.NewBadRequest(fmt.Sprintf(
+			"type %q is already provided by pack %q with parent %s; pack %q declares parent %q — installing it would shadow the type under a different parent, so the project would resolve one tree and store another. Install it with merge to take the type over, or declare the same parent",
+			a.name, ownerName, ownedParent, packName, planned))
+	}
+	return nil
+}
+
 // parentOf returns the parent the installed row for name stores.
 func (p *installTreePlan) parentOf(name string) string {
 	if p == nil || p.parents == nil {

@@ -477,3 +477,125 @@ func TestPreparePackTypeTreeReportsParentsAndHeldNames(t *testing.T) {
 		t.Errorf("CreativeWork parent = %q, want Thing", got)
 	}
 }
+
+// TestAssignPackWithTypesPlansInsideTheTreeLock pins #1323: the install takes the
+// same per-project advisory lock the registry create/update paths take, and it
+// re-plans inside the write transaction rather than persisting the pre-lock
+// preview. A tree edge that lands while the install waits is therefore the edge
+// the installed row is written against.
+func TestAssignPackWithTypesPlansInsideTheTreeLock(t *testing.T) {
+	ctx, repo, db, testDB, projectID := setupTypeRegistryTestDB(t)
+
+	pack := insertInstallPack(t, ctx, db, "locked-plan", "1.0.0",
+		`[{"name":"Movie","parent":"CreativeWork","properties":{"title":{"type":"string"}}}]`)
+
+	// Hold the tree lock from a dedicated connection, the way a concurrent
+	// CreateType/UpdateType transaction would.
+	controller, err := testDB.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire controller connection: %v", err)
+	}
+	defer controller.Release()
+	if _, err := controller.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, projectID); err != nil {
+		t.Fatalf("hold the type-tree advisory lock: %v", err)
+	}
+	defer func() {
+		_, _ = controller.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext($1))`, projectID)
+	}()
+	var controllerPID int32
+	if err := controller.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&controllerPID); err != nil {
+		t.Fatalf("read the controller backend pid: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID,
+			&schemas.AssignPackRequest{SchemaID: pack.ID})
+		done <- err
+	}()
+
+	if !waitForTreeLockWait(t, ctx, db, controllerPID) {
+		t.Fatal("the install never blocked on the per-project type-tree lock")
+	}
+
+	// While the install waits, another writer installs CreativeWork under a
+	// lower-case spelling. It commits before the install's transaction can start,
+	// so a plan made under the lock resolves Movie's parent to that stored
+	// spelling; the pre-lock preview would have stored the catalogue's
+	// "CreativeWork" instead.
+	if _, err := db.NewRaw(`
+		INSERT INTO kb.project_object_schema_registry
+			(project_id, type_name, source, schema_version, json_schema, parent_type, projected, enabled)
+		VALUES (?, 'creativework', 'custom', 1, '{"type":"object"}', 'Thing', false, true)
+	`, projectID).Exec(ctx); err != nil {
+		t.Fatalf("seed a live parent while the install waits: %v", err)
+	}
+
+	if _, err := controller.Exec(ctx, `SELECT pg_advisory_unlock(hashtext($1))`, projectID); err != nil {
+		t.Fatalf("release the type-tree advisory lock: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("install under the type-tree lock: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the install did not finish after the type-tree lock was released")
+	}
+
+	rows := treeRows(t, ctx, db, projectID)
+	if got := parentOfRow(t, rows, "Movie"); got != "creativework" {
+		t.Errorf("Movie parent = %q, want %q: the install persisted its preview plan instead of re-planning under the lock",
+			got, "creativework")
+	}
+	parent, ok := rows["creativework"]
+	if !ok {
+		t.Fatalf("the live parent row disappeared; rows: %v", rowNames(rows))
+	}
+	if parent.Source != "custom" || parent.Projected {
+		t.Errorf("creativework source=%q projected=%v, want the live custom row untouched",
+			parent.Source, parent.Projected)
+	}
+	if got := parentOfRow(t, rows, "creativework"); got != "Thing" {
+		t.Errorf("creativework parent = %q, want Thing", got)
+	}
+}
+
+// waitForTreeLockWait blocks until a backend is waiting (granted=false) on an
+// advisory lock whose key the given holder backend owns. It pairs the waiter with
+// the holder through pg_locks rather than re-deriving hashtext in Go, so the
+// check cannot drift from the key the code takes.
+func waitForTreeLockWait(t *testing.T, ctx context.Context, db bun.IDB, holderPID int32) bool {
+	t.Helper()
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var waiters int
+		err := db.NewRaw(`
+			SELECT count(*)
+			FROM pg_locks waiter
+			JOIN pg_locks holder
+			  ON holder.classid = waiter.classid
+			 AND holder.objid = waiter.objid
+			 AND holder.database = waiter.database
+			 AND holder.pid = ?
+			WHERE waiter.locktype = 'advisory'
+			  AND NOT waiter.granted
+			  AND holder.locktype = 'advisory'
+			  AND holder.granted
+		`, holderPID).Scan(ctx, &waiters)
+		if err == nil && waiters > 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+	}
+}

@@ -783,11 +783,11 @@ func (r *Repository) requireProject(ctx context.Context, q bun.IDB, projectID st
 // and against the ancestry reconciliation, which takes the same key. Without it
 // two concurrent creates could each validate a tree that does not yet contain the
 // other and commit a cycle that only the next startup refuses.
+//
+// The key lives in the schemas package so the pack install path (which validates
+// and writes a whole tree) takes the very same lock instead of a parallel one.
 func takeTreeLock(ctx context.Context, q bun.IDB, projectID string) error {
-	if _, err := q.NewRaw(`SELECT pg_advisory_xact_lock(hashtext(?))`, projectID).Exec(ctx); err != nil {
-		return fmt.Errorf("take the type-tree advisory lock for project %s: %w", projectID, err)
-	}
-	return nil
+	return schemas.LockTypeTree(ctx, q, projectID)
 }
 
 // nullableParent stores an empty parent as SQL NULL: the reserved root is the only
