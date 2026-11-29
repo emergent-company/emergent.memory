@@ -351,10 +351,6 @@ func (s *Service) CancelWorkObject(ctx context.Context, projectID, canonicalID, 
 	})
 }
 
-// workObjectLockKey returns the identity a writer serializes on for this HEAD:
-// the internal key when the object has one, otherwise its external reference.
-// It is empty only for an object with neither identity, which falls back to the
-// per-canonical-ID object lock.
 // workObjectLockKey returns the advisory-lock identity a work-status write must
 // serialize on. It must agree with the identity the writer uses, or two writers
 // take different locks for one row and race:

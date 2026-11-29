@@ -41,9 +41,22 @@
 -- keeping the row (deleting it would erase the audit trail, and a tombstone
 -- would keep occupying the identity).
 --
--- Survivor order: live before tombstoned, then the lane at the pull request's
--- current head (the only signal that survives 00331), then a live status before
--- a terminal one, then most recently touched, then id for determinism.
+-- Survivor order, most significant first: not tombstoned, then the lane whose
+-- `head_sha` equals the pull request's current head, then a non-terminal status,
+-- then most recently touched, then id for determinism.
+--
+-- Live before tombstoned is first on purpose: a deleted object is never
+-- resurrected over a live one, and it keeps occupying the identity slot until a
+-- restore supersedes it. The head signal therefore decides among live
+-- candidates, which is the case 00331 got wrong; it is only as good as the
+-- `head_sha` properties either side carries, and with neither present the order
+-- falls back to status and recency.
+--
+-- Only rows the unique index can actually constrain take part: a non-empty
+-- `source_id` AND `external_id`. The index is a btree, so it treats a NULL
+-- expression as distinct and never refuses a second row for it; collapsing such
+-- a group would retire HEAD rows the identity never covered (an `external_id`
+-- property on an unrelated imported object is not a source reference).
 WITH pr AS (
     SELECT DISTINCT ON (
                project_id,
@@ -76,7 +89,8 @@ ranked AS (
             AND pr.ext = o.properties->>'external_id'
      WHERE o.supersedes_id IS NULL
        AND o.branch_id IS NULL
-       AND o.properties ? 'external_id'
+       AND COALESCE(o.properties->>'source_id', '') <> ''
+       AND COALESCE(o.properties->>'external_id', '') <> ''
     WINDOW w AS (
         PARTITION BY o.project_id,
                      o.type,
@@ -108,8 +122,13 @@ UPDATE kb.graph_objects o
 -- sits at the current head of an *open* pull request was cancelled by 00331,
 -- not by the provider: put it back to the claimable status the dispatcher uses,
 -- which is what stops an in-flight review from stalling until the next push.
+--
+-- The properties mirror is written too: statusForWrite reads
+-- properties["status"] in preference to the column, so a column-only repair
+-- would flip back to cancelled on the next ordinary update.
 UPDATE kb.graph_objects o
-   SET status = 'ready'
+   SET status = 'ready',
+       properties = jsonb_set(o.properties, '{status}', '"ready"', true)
   FROM (
         SELECT DISTINCT ON (
                    project_id,
