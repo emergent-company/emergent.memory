@@ -1,5 +1,33 @@
 ## Changelog
 
+## [Unreleased]
+
+### Added
+
+- `emergent-schemaregistry`: an operator command that resolves legacy
+  object-type names differing only in case (for example `Person` and `person`).
+  It reports what it will do and changes nothing without `-confirm`; when it
+  does run it retypes the losing type's objects, folds the losing definition
+  into the winner under the inherited-property rules, and carries every version
+  snapshot onto the winner so no definition is lost.
+
+### Upgrade notes — run before the next release
+
+- **Run the object-type collision report before upgrading.** The upcoming
+  hierarchical object-type release makes type names unique per project
+  case-insensitively, and its migration cannot run over a project that holds two
+  types whose names differ only in case. Before upgrading, run the report and
+  then apply it (inside the server container, which carries the command):
+
+  ```bash
+  emergent-schemaregistry -all-projects            # report only
+  emergent-schemaregistry -all-projects -confirm   # apply
+  ```
+
+  If the upgrade's migration fails on a collision, its message names the project
+  and both types; run the command, then restart. A single project can also be
+  repaired on its own with `-project <uuid>`.
+
 ## [0.97.0] - 2026-11-15
 
 ### Breaking changes
