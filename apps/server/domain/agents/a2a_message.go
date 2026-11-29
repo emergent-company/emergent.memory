@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/labstack/echo/v4"
@@ -47,6 +48,11 @@ const (
 // pkg/sdk/a2a.SkillIDMetadataKey (kept local here: the SDK is a separate module
 // and the agents package must not import it).
 const a2aSkillIDMetadataKey = "skillId"
+
+// a2aProfileMetadataKey is the message.metadata key under which a first-party
+// client selects the run's agent profile (plan, build, …). Mirrors the SDK's
+// pkg/sdk/a2a.ProfileMetadataKey. Empty means the default build profile.
+const a2aProfileMetadataKey = "profile"
 
 // errA2ASkillNotFound is returned by resolveA2AAgent when a message.metadata
 // skill id matches no agent definition in the project. Distinct from a generic
@@ -98,6 +104,18 @@ func a2aSkillIDFromMetadata(metadata map[string]any) string {
 	}
 	if v, ok := metadata["skill_id"].(string); ok && v != "" {
 		return v
+	}
+	return ""
+}
+
+// a2aProfileFromMetadata extracts the requested agent profile from message
+// metadata. Empty/nil returns "" — the default build profile.
+func a2aProfileFromMetadata(metadata map[string]any) string {
+	if metadata == nil {
+		return ""
+	}
+	if v, ok := metadata[a2aProfileMetadataKey].(string); ok {
+		return strings.TrimSpace(v)
 	}
 	return ""
 }
@@ -792,19 +810,19 @@ func (h *A2AHandler) SendMessage(c echo.Context) error {
 		if a2aErr != nil {
 			return writeA2AError(c, a2aErr)
 		}
-		return h.startA2ATask(c, projectID, userID, A2UIActionMessage(surfaceAction, userMessage), contextID, a2aSkillIDFromMetadata(req.Message.Metadata), req.Configuration)
+		return h.startA2ATask(c, projectID, userID, A2UIActionMessage(surfaceAction, userMessage), contextID, a2aSkillIDFromMetadata(req.Message.Metadata), a2aProfileFromMetadata(req.Message.Metadata), req.Configuration)
 	}
 
 	if req.Message.TaskID == "" {
 		skillID := a2aSkillIDFromMetadata(req.Message.Metadata)
-		return h.startA2ATask(c, projectID, userID, userMessage, req.Message.ContextID, skillID, req.Configuration)
+		return h.startA2ATask(c, projectID, userID, userMessage, req.Message.ContextID, skillID, a2aProfileFromMetadata(req.Message.Metadata), req.Configuration)
 	}
 	return h.resumeA2ATask(c, projectID, userID, userMessage, req.Message.TaskID, req.Message.ContextID, req.Configuration)
 }
 
 // startA2ATask creates a new task: resolve/create context, create a run with
 // TriggerSource "a2a", then execute (sync block or async fire-and-forget).
-func (h *A2AHandler) startA2ATask(c echo.Context, projectID, userID, userMessage, contextID, skillID string, cfg *SendMessageConfiguration) error {
+func (h *A2AHandler) startA2ATask(c echo.Context, projectID, userID, userMessage, contextID, skillID, profileID string, cfg *SendMessageConfiguration) error {
 	ctx := c.Request().Context()
 
 	def, agent, err := h.resolveA2AAgent(ctx, projectID, skillID)
@@ -815,6 +833,16 @@ func (h *A2AHandler) startA2ATask(c echo.Context, projectID, userID, userMessage
 		h.log.Error("failed to resolve agent", "project_id", projectID, "error", err)
 		return writeA2AError(c, NewA2AError(A2ACodeInvalidAgentResponse, A2AReasonInvalidAgentResponse, "failed to resolve agent"))
 	}
+
+	// Resolve the requested profile against what this definition actually
+	// offers. An unknown one is a client error, not a silent fallback: executing
+	// a plan request in build mode would hand the agent the tools it asked not
+	// to have.
+	profile, ok := def.ProfileByID(profileID)
+	if !ok {
+		return writeA2AError(c, a2aValidationError("unknown profile: "+profileID))
+	}
+	effective := def.WithProfile(profile)
 
 	// Resolve or lazily create the context (kb.sessions).
 	session, err := h.repo.EnsureSessionForContext(ctx, projectID, contextID, strPtr(def.Name))
@@ -844,6 +872,7 @@ func (h *A2AHandler) startA2ATask(c echo.Context, projectID, userID, userMessage
 		TriggerMessage: &userMessage,
 		// An authenticated A2A caller ordered this run; an anonymous one did not.
 		OrderedByUserID: OrderedByUser(userID),
+		Profile:         strPtrIfNotEmpty(profile.ID),
 	})
 	if err != nil {
 		h.log.Error("failed to create run", "agent_id", agent.ID, "error", err)
@@ -858,12 +887,14 @@ func (h *A2AHandler) startA2ATask(c echo.Context, projectID, userID, userMessage
 
 	orgID := h.a2aOrgID(ctx, c, projectID)
 	execReq := ExecuteRequest{
-		Agent:           agent,
-		AgentDefinition: def,
-		ProjectID:       projectID,
-		OrgID:           orgID,
-		UserID:          userID,
-		UserMessage:     userMessage,
+		Agent:              agent,
+		AgentDefinition:    effective,
+		ProjectID:          projectID,
+		OrgID:              orgID,
+		UserID:             userID,
+		UserMessage:        userMessage,
+		Profile:            profile.ID,
+		NoWriteCredentials: profile.NoWriteCredentials,
 		// TrustedInternal defaults false: an A2A surface must not reach internal agents.
 	}
 
@@ -938,14 +969,26 @@ func (h *A2AHandler) resumeA2ATask(c echo.Context, projectID, userID, userMessag
 	}
 
 	orgID := h.a2aOrgID(ctx, c, projectID)
+	// Resume in the profile the paused run started in. Re-deriving it from the
+	// row (never from the resume message) is what stops a plan run that paused
+	// for input from coming back with the write tools it was denied. An
+	// unresolvable profile fails closed rather than widening to build.
+	profile, ok := def.ProfileByID(derefString(latest.Profile))
+	if !ok {
+		return writeA2AError(c, a2aInvalidStateError(fmt.Sprintf(
+			"task was started in profile %q, which the agent no longer offers", derefString(latest.Profile))))
+	}
+	effective := def.WithProfile(profile)
 	execReq := ExecuteRequest{
-		Agent:           latest.Agent,
-		AgentDefinition: def,
-		ProjectID:       projectID,
-		OrgID:           orgID,
-		UserID:          userID,
-		UserMessage:     resumeMsg,
-		PauseClaimed:    pauseClaimed,
+		Agent:              latest.Agent,
+		AgentDefinition:    effective,
+		ProjectID:          projectID,
+		OrgID:              orgID,
+		UserID:             userID,
+		UserMessage:        resumeMsg,
+		PauseClaimed:       pauseClaimed,
+		Profile:            profile.ID,
+		NoWriteCredentials: profile.NoWriteCredentials,
 		// TrustedInternal defaults false: an A2A surface must not reach internal agents.
 	}
 

@@ -1,0 +1,257 @@
+package agents
+
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/emergent-company/emergent.memory/domain/sandbox"
+)
+
+// ProfilesConfigKey is the Config key on an agent definition that holds the
+// definition's agent profiles ([]AgentProfile, or the same shape JSON-decoded
+// from the API). Absent means "the built-in profiles only".
+const ProfilesConfigKey = "profiles"
+
+// ProfilePlanID is the id of the built-in read-only profile every
+// workspace-enabled definition gets. It is the profile the ACP bridge exposes as
+// "<agent>-plan" and the one a client selects to investigate without changing
+// anything.
+const ProfilePlanID = "plan"
+
+// AgentProfile is a named, sparse overlay on an agent definition. A profile
+// never redefines the agent: it narrows what the run may do. The zero value of
+// every field means "inherit the definition", so a profile is a preset of the
+// fields it names, not a second definition.
+//
+// Stored in AgentDefinition.Config[ProfilesConfigKey]; the built-in profiles are
+// computed (see AgentDefinition.Profiles), never stored.
+type AgentProfile struct {
+	ID          string `json:"id"`
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+
+	// BannedTools are added to the definition's BannedTools for a run in this
+	// profile. Banning is what removes a tool from the model's schema; a
+	// toolPolicies deny only fails the call after the model has chosen it.
+	BannedTools []string `json:"bannedTools,omitempty"`
+
+	// NoWriteCredentials strips every git credential the definition could
+	// provision with, so the run can read the repository but cannot push. This
+	// is the capability boundary: the sandbox is per run, so a local write is
+	// discarded, and without a credential there is nothing to deliver with.
+	NoWriteCredentials bool `json:"noWriteCredentials,omitempty"`
+
+	// SystemPromptSuffix is appended to the definition's system prompt for a run
+	// in this profile, so the agent is told what it may not do instead of
+	// discovering it by a refused tool call.
+	SystemPromptSuffix string `json:"systemPromptSuffix,omitempty"`
+
+	// Disabled removes a profile (including a built-in one) from the definition.
+	Disabled bool `json:"disabled,omitempty"`
+}
+
+// planSystemPromptSuffix is appended to the definition's prompt in plan mode.
+// It states the boundary as a property of the run, not a request: the tools are
+// absent and there are no credentials, so an attempt is a wasted step.
+const planSystemPromptSuffix = `## Plan mode
+
+You are in **plan mode**. Investigate and propose; do not change anything.
+
+- You have no write, edit or git tool, and this workspace was cloned without
+  credentials, so nothing you do here can reach a remote. Do not try to work
+  around it with shell redirection, a commit, the GitHub CLI, or a network
+  request: the attempt fails and costs a step.
+- Read the code, run builds and tests, and then answer with the plan: the files
+  to change, the edits, and how each one would be verified.
+- If the user asks you to implement the change, say plainly that it needs build
+  mode.`
+
+// BuiltinPlanProfile returns the built-in read-only profile. It is offered by
+// every definition with a workspace; definitions without one have no
+// repository to protect and no plan/build distinction to make.
+func BuiltinPlanProfile() AgentProfile {
+	return AgentProfile{
+		ID:                 ProfilePlanID,
+		Label:              "Plan",
+		Description:        "Read-only investigation: propose the change, do not modify or push.",
+		BannedTools:        []string{"workspace_write", "workspace_edit", "workspace_git"},
+		NoWriteCredentials: true,
+		SystemPromptSuffix: planSystemPromptSuffix,
+	}
+}
+
+// Profiles returns the selectable profiles for the definition: the built-in
+// plan profile (workspace definitions only) overlaid by any stored in
+// Config[ProfilesConfigKey]. A stored entry replaces a built-in with the same id,
+// and Disabled removes it. The order is stable (built-ins first, then stored
+// entries in their configured order) so a client's mode list does not shuffle
+// between reads.
+func (d *AgentDefinition) Profiles() []AgentProfile {
+	if d == nil {
+		return nil
+	}
+
+	out := make([]AgentProfile, 0, 4)
+	if len(d.SandboxConfig) > 0 {
+		out = append(out, BuiltinPlanProfile())
+	}
+
+	for _, p := range d.configuredProfiles() {
+		id := strings.TrimSpace(p.ID)
+		if id == "" {
+			continue
+		}
+		p.ID = id
+		idx := -1
+		for i := range out {
+			if out[i].ID == id {
+				idx = i
+				break
+			}
+		}
+		switch {
+		case p.Disabled:
+			if idx >= 0 {
+				out = append(out[:idx], out[idx+1:]...)
+			}
+		case idx >= 0:
+			out[idx] = p
+		default:
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// configuredProfiles decodes Config[ProfilesConfigKey]. The value arrives either
+// as the typed slice (a blueprint or an in-process write) or as the []any of
+// map[string]any that JSONB decodes to, so a round trip is the one parser that
+// handles both. A malformed value yields no configured profiles rather than
+// failing a read: profiles narrow a run, and a definition that cannot express one
+// still works with its built-ins.
+func (d *AgentDefinition) configuredProfiles() []AgentProfile {
+	if d == nil || len(d.Config) == 0 {
+		return nil
+	}
+	raw, ok := d.Config[ProfilesConfigKey]
+	if !ok || raw == nil {
+		return nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out []AgentProfile
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+// ProfileByID resolves a selectable profile by id. An empty id is the default
+// (build) profile: the definition as written, which is not an error.
+func (d *AgentDefinition) ProfileByID(id string) (AgentProfile, bool) {
+	if strings.TrimSpace(id) == "" {
+		return AgentProfile{}, true
+	}
+	if d == nil {
+		return AgentProfile{}, false
+	}
+	for _, p := range d.Profiles() {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return AgentProfile{}, false
+}
+
+// WithProfile returns the definition a run in this profile executes with. It
+// copies the definition rather than mutating it: definitions are shared (the
+// repository caches them, and a resume re-reads the row), so a profile applied
+// in place would leak into the next build run.
+//
+// The empty profile returns the definition unchanged.
+func (d *AgentDefinition) WithProfile(p AgentProfile) *AgentDefinition {
+	if d == nil || p.ID == "" {
+		return d
+	}
+
+	effective := *d
+
+	if len(p.BannedTools) > 0 {
+		effective.BannedTools = unionToolNames(d.BannedTools, p.BannedTools)
+	}
+
+	if suffix := strings.TrimSpace(p.SystemPromptSuffix); suffix != "" {
+		base := ""
+		if d.SystemPrompt != nil {
+			base = strings.TrimSpace(*d.SystemPrompt)
+		}
+		merged := suffix
+		if base != "" {
+			merged = base + "\n\n" + suffix
+		}
+		effective.SystemPrompt = &merged
+	}
+
+	if p.NoWriteCredentials {
+		effective.SandboxConfig = stripSandboxCredentials(d.SandboxConfig)
+	}
+
+	return &effective
+}
+
+// unionToolNames returns a new slice holding first then the members of second
+// that are not already present, preserving order. It never aliases its inputs,
+// so the caller's definition is not modified.
+func unionToolNames(first, second []string) []string {
+	out := make([]string, 0, len(first)+len(second))
+	seen := make(map[string]bool, len(first)+len(second))
+	for _, group := range [][]string{first, second} {
+		for _, name := range group {
+			name = strings.TrimSpace(name)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// stripSandboxCredentials removes every git credential a workspace config could
+// provision with, leaving the repository source and branch intact so the run
+// still gets a checkout. It leaves unknown keys alone: the config is a JSONB
+// document and a round trip must not drop a field this package does not model.
+//
+// All three sources are cleared, because provisioning resolves them in the order
+// git_token_secret_ref → git_token → env_vars (sandbox.ResolveGitTokenForConfig).
+func stripSandboxCredentials(cfg map[string]any) map[string]any {
+	if len(cfg) == 0 {
+		return cfg
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return cfg
+	}
+	var out map[string]any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return cfg
+	}
+
+	delete(out, "git_token_secret_ref")
+	delete(out, "git_token")
+
+	if raw, ok := out["env_vars"]; ok {
+		if env, ok := raw.(map[string]any); ok {
+			for key := range env {
+				if sandbox.IsGitTokenEnvKey(key) {
+					delete(env, key)
+				}
+			}
+			out["env_vars"] = env
+		}
+	}
+	return out
+}

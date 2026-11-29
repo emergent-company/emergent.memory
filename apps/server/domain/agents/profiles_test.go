@@ -1,0 +1,193 @@
+package agents
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func workspaceDef() *AgentDefinition {
+	return &AgentDefinition{
+		Name:         "coding",
+		SystemPrompt: strPtr("You are a coding agent."),
+		BannedTools:  []string{"web-search-brave"},
+		SandboxConfig: map[string]any{
+			"enabled":              true,
+			"repo_source":          map[string]any{"type": "fixed", "url": "https://github.com/o/r", "branch": "dev"},
+			"tools":                []any{"bash", "read", "write", "edit", "git"},
+			"git_token_secret_ref": "SANDBOX_GIT_TOKEN",
+			"env_vars":             map[string]any{"GH_TOKEN": "ghs_x", "GITHUB_TOKEN": "ghs_y", "FOO": "bar"},
+		},
+		Config: map[string]any{},
+	}
+}
+
+func TestProfiles_BuiltinPlanOnlyWhenTheDefinitionHasAWorkspace(t *testing.T) {
+	withWorkspace := workspaceDef()
+	profiles := withWorkspace.Profiles()
+	if len(profiles) != 1 || profiles[0].ID != ProfilePlanID {
+		t.Fatalf("workspace definition profiles = %+v, want exactly the built-in plan", profiles)
+	}
+	if !profiles[0].NoWriteCredentials {
+		t.Error("built-in plan must deny write credentials")
+	}
+	for _, want := range []string{"workspace_write", "workspace_edit", "workspace_git"} {
+		if !containsString(profiles[0].BannedTools, want) {
+			t.Errorf("built-in plan bans %v, want %q", profiles[0].BannedTools, want)
+		}
+	}
+
+	noWorkspace := &AgentDefinition{Name: "review"}
+	if got := noWorkspace.Profiles(); len(got) != 0 {
+		t.Fatalf("workspace-less definition profiles = %+v, want none", got)
+	}
+	// A nil definition must not panic: the A2A card builds skills from whatever
+	// the repository returned.
+	var nilDef *AgentDefinition
+	if got := nilDef.Profiles(); len(got) != 0 {
+		t.Fatalf("nil definition profiles = %+v, want none", got)
+	}
+}
+
+func TestProfiles_ConfigOverridesBuiltinsInOrder(t *testing.T) {
+	def := workspaceDef()
+	// A stored profile replaces the built-in of the same id; a new one appends;
+	// a disabled one is removed (including a built-in). Both the typed form and
+	// the JSONB-decoded form must parse, because Config round-trips through JSON.
+	def.Config[ProfilesConfigKey] = []AgentProfile{
+		{ID: ProfilePlanID, Label: "Plan hard", BannedTools: []string{"workspace_bash"}},
+		{ID: "audit", Label: "Audit", NoWriteCredentials: true},
+	}
+	profiles := def.Profiles()
+	if len(profiles) != 2 {
+		t.Fatalf("profiles = %+v, want 2 (plan replaced, audit appended)", profiles)
+	}
+	if profiles[0].ID != ProfilePlanID || profiles[0].Label != "Plan hard" {
+		t.Errorf("plan = %+v, want the configured label to replace the built-in", profiles[0])
+	}
+	if profiles[1].ID != "audit" || !profiles[1].NoWriteCredentials {
+		t.Errorf("second profile = %+v, want audit with NoWriteCredentials", profiles[1])
+	}
+
+	// JSON-decoded form (what a JSONB column actually yields) plus a disable.
+	var decoded []any
+	if err := json.Unmarshal([]byte(`[{"id":"audit","label":"Audit"},{"id":"plan","disabled":true}]`), &decoded); err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+	def.Config[ProfilesConfigKey] = decoded
+	profiles = def.Profiles()
+	if len(profiles) != 1 || profiles[0].ID != "audit" {
+		t.Fatalf("profiles = %+v, want only audit (plan disabled)", profiles)
+	}
+
+	// A malformed entry is not an error: the definition still works with its
+	// built-ins, rather than failing a read.
+	def.Config[ProfilesConfigKey] = "not-a-list"
+	if got := def.Profiles(); len(got) != 1 || got[0].ID != ProfilePlanID {
+		t.Fatalf("malformed profiles = %+v, want just the built-in plan", got)
+	}
+}
+
+func TestProfileByID(t *testing.T) {
+	def := workspaceDef()
+	if p, ok := def.ProfileByID(""); !ok || p.ID != "" {
+		t.Errorf("empty id = (%+v, %v), want the default profile with ok=true", p, ok)
+	}
+	if p, ok := def.ProfileByID(ProfilePlanID); !ok || p.ID != ProfilePlanID {
+		t.Errorf("plan = (%+v, %v), want the built-in", p, ok)
+	}
+	if _, ok := def.ProfileByID("nope"); ok {
+		t.Error("unknown profile resolved; it must not, or a typo would run in build mode")
+	}
+	// A definition with no workspace has no plan, so asking for it fails rather
+	// than silently executing the request in build mode.
+	if _, ok := (&AgentDefinition{Name: "review"}).ProfileByID(ProfilePlanID); ok {
+		t.Error("workspace-less definition resolved plan")
+	}
+}
+
+func TestWithProfile_NarrowsWithoutMutatingTheDefinition(t *testing.T) {
+	def := workspaceDef()
+	profile, _ := def.ProfileByID(ProfilePlanID)
+	effective := def.WithProfile(profile)
+
+	if !containsString(effective.BannedTools, "workspace_write") {
+		t.Errorf("effective banned tools = %v, want workspace_write added", effective.BannedTools)
+	}
+	// The definition's own bans survive, and the original slice is untouched.
+	if !containsString(effective.BannedTools, "web-search-brave") {
+		t.Errorf("effective banned tools = %v, want the definition's own ban preserved", effective.BannedTools)
+	}
+	if containsString(def.BannedTools, "workspace_write") {
+		t.Fatalf("WithProfile mutated the shared definition: %v", def.BannedTools)
+	}
+
+	// The empty profile is the definition itself.
+	if got := def.WithProfile(AgentProfile{}); got != def {
+		t.Error("empty profile must return the definition unchanged, not a copy")
+	}
+}
+
+func TestWithProfile_StripsEveryCredentialSourceAndKeepsTheCheckout(t *testing.T) {
+	def := workspaceDef()
+	effective := def.WithProfile(AgentProfile{ID: "plan", NoWriteCredentials: true})
+
+	if v, ok := effective.SandboxConfig["git_token_secret_ref"]; ok && v != "" {
+		t.Errorf("git_token_secret_ref survived: %v", v)
+	}
+	if _, ok := effective.SandboxConfig["git_token"]; ok {
+		t.Error("legacy git_token survived the strip")
+	}
+	env, _ := effective.SandboxConfig["env_vars"].(map[string]any)
+	for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		if _, ok := env[key]; ok {
+			t.Errorf("%s survived the strip", key)
+		}
+	}
+	if env["FOO"] != "bar" {
+		t.Errorf("non-credential env var dropped: %v", env)
+	}
+	// The clone must still happen: the run has to read the repository.
+	repo, _ := effective.SandboxConfig["repo_source"].(map[string]any)
+	if repo["url"] != "https://github.com/o/r" || repo["branch"] != "dev" {
+		t.Errorf("repo_source lost: %v", repo)
+	}
+
+	// The original config is not the map that was stripped.
+	if _, ok := def.SandboxConfig["git_token_secret_ref"]; !ok {
+		t.Error("WithProfile mutated the shared sandbox config")
+	}
+}
+
+func TestWithProfile_AppendsSystemPromptSuffix(t *testing.T) {
+	def := workspaceDef()
+	profile, _ := def.ProfileByID(ProfilePlanID)
+	effective := def.WithProfile(profile)
+	if effective.SystemPrompt == nil {
+		t.Fatal("system prompt cleared")
+	}
+	if got := *effective.SystemPrompt; got == *def.SystemPrompt {
+		t.Error("plan suffix not appended")
+	} else if !strings.Contains(got, "You are a coding agent.") || !strings.Contains(got, "Plan mode") {
+		t.Errorf("prompt = %q, want the definition's prompt followed by the plan suffix", got)
+	}
+	if *def.SystemPrompt != "You are a coding agent." {
+		t.Errorf("original prompt mutated: %q", *def.SystemPrompt)
+	}
+
+	// A definition with no prompt still gets the suffix.
+	bare := workspaceDef()
+	bare.SystemPrompt = nil
+	if p := bare.WithProfile(profile); p.SystemPrompt == nil || *p.SystemPrompt == "" {
+		t.Error("suffix lost when the definition has no prompt")
+	}
+}
+
+func containsString(haystack []string, needle string) bool {
+	for _, s := range haystack {
+		if s == needle {
+			return true
+		}
+	}
+	return false
+}

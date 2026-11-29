@@ -671,6 +671,16 @@ type ExecuteRequest struct {
 	TriggerMetadata map[string]any
 	StreamCallback  StreamCallback // Optional: enables streaming of text deltas and tool call events
 	Model           string         // Optional per-run model override; takes precedence over AgentDefinition.Model
+	// Profile is the agent profile this run executes in (empty = build). The
+	// caller has already applied it to AgentDefinition via WithProfile; it is
+	// carried for provenance and for the credential gate below.
+	Profile string
+	// NoWriteCredentials strips runtime git credentials from the workspace env.
+	// The effective definition's sandbox config is already stripped by
+	// WithProfile; req.EnvVars is the other source provisioning resolves
+	// (sandbox.ResolveGitTokenForRun prefers runtime env over config), so it must
+	// be filtered here or a plan run would still push.
+	NoWriteCredentials bool
 
 	// OnRunCreated, when set, is invoked synchronously with the run ID
 	// immediately after the run row is created (or reused via PreCreatedRun).
@@ -2174,6 +2184,17 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 				slog.String("error", err.Error()),
 			)
 		}
+		// The resumed turn stays in the profile the paused run started in. The
+		// pre-created row was inserted by a caller that may not know the profile,
+		// so carry it onto the row as well: a second pause reads it back from the
+		// database, and a NULL would reopen build mode's write tools.
+		newRun.Profile = priorRun.Profile
+		if err := ae.repo.UpdateRunProfile(dbCtx, newRun.ID, derefString(priorRun.Profile)); err != nil {
+			ae.log.Warn("failed to persist profile on resumed run",
+				slog.String("run_id", newRun.ID),
+				slog.String("error", err.Error()),
+			)
+		}
 		// The resume continues the prior run, so the orderer continues too: the
 		// answering person when one was resolved, otherwise the prior run's
 		// orderer, so a share or anonymous resume cannot erase attribution.
@@ -2205,6 +2226,8 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 			// are a user, otherwise the orderer already recorded on the run
 			// being resumed, so a share or service principal cannot erase it.
 			OrderedByUserID: OrderedByUserOrPrior(req.UserID, priorRun.OrderedByUserID),
+			// Resume stays in the profile the paused run started in.
+			Profile: priorRun.Profile,
 		}, req.PauseClaimed)
 		if err != nil {
 			return nil, err
@@ -2954,6 +2977,16 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 	if ae == nil || ae.sourceCredentials == nil || req == nil || req.AgentDefinition == nil || len(req.AgentDefinition.SandboxConfig) == 0 {
 		return
 	}
+	// A profile that denies write credentials must not have one minted for it.
+	// This is the one credential the run cannot strip itself: it is created
+	// server-side, after the profile was applied, so the gate belongs here.
+	if req.NoWriteCredentials {
+		ae.log.Debug("implicit source git credential not minted: profile denies write credentials",
+			slog.String("run_id", runID),
+			slog.String("profile", req.Profile),
+		)
+		return
+	}
 	if req.EnvVars != nil && req.EnvVars["GH_TOKEN"] != "" {
 		ae.log.Debug("source git credential skipped: caller-supplied GH_TOKEN wins",
 			slog.String("run_id", runID),
@@ -3050,6 +3083,19 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, runID string, r
 		slog.String("run_id", runID),
 		slog.String("agent_definition_id", req.AgentDefinition.ID),
 	)
+
+	// A credential-denying profile provisions a credential-free clone. The
+	// definition's sandbox config was already stripped by WithProfile, and
+	// req.EnvVars is the other source provisioning resolves
+	// (sandbox.ResolveGitTokenForRun prefers runtime env), so it is cleared here
+	// before the config reaches the provisioner.
+	if req.NoWriteCredentials {
+		for key := range req.EnvVars {
+			if sandbox.IsGitTokenEnvKey(key) {
+				delete(req.EnvVars, key)
+			}
+		}
+	}
 
 	// Only a run that actually provisions gets an implicit source credential.
 	// A borrowing child returned above and must never mint: its container belongs
@@ -5304,6 +5350,18 @@ func (ae *AgentExecutor) resolveWorkspaceTools(wsResult *sandbox.ProvisioningRes
 	// 2. Runtime env vars from trigger request
 	for k, v := range req.EnvVars {
 		sessionEnv[k] = v
+	}
+
+	// A profile that denies write credentials must not get them back through the
+	// runtime env: provisioning resolves runtime env *before* the definition's
+	// config (sandbox.ResolveGitTokenForRun), so stripping the config alone leaves
+	// the token reachable. Filtering the merged map closes both sources.
+	if req.NoWriteCredentials {
+		for k := range sessionEnv {
+			if sandbox.IsGitTokenEnvKey(k) {
+				delete(sessionEnv, k)
+			}
+		}
 	}
 
 	// 3. System keys — always win

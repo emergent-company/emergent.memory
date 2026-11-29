@@ -2616,6 +2616,18 @@ func (r *Repository) UpdateRunTrustedInternal(ctx context.Context, runID string,
 	return err
 }
 
+// UpdateRunProfile records the agent profile a run executes in. Used on the
+// resume path when the child run was pre-created by a caller that does not know
+// the profile: inheriting it keeps a second pause from resuming in build mode.
+func (r *Repository) UpdateRunProfile(ctx context.Context, runID, profile string) error {
+	_, err := r.db.NewUpdate().
+		Model((*AgentRun)(nil)).
+		Set("profile = ?", nilIfEmpty(&profile)).
+		Where("id = ?", runID).
+		Exec(ctx)
+	return err
+}
+
 // newAgentRun builds an AgentRun from CreateRunOptions without persisting it.
 // Shared by CreateRunWithOptions and the share run reservation path.
 func newAgentRun(opts CreateRunOptions) *AgentRun {
@@ -2639,6 +2651,7 @@ func newAgentRun(opts CreateRunOptions) *AgentRun {
 		SubjectObjectType: opts.SubjectObjectType,
 		SourceSubject:     opts.SourceSubject,
 		OrderedByUserID:   opts.OrderedByUserID,
+		Profile:           nilIfEmpty(opts.Profile),
 		Tools:             []string{},
 	}
 }
