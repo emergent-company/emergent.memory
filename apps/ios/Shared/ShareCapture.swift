@@ -49,6 +49,11 @@ struct ShareCapture: Codable, Identifiable, Equatable, Sendable {
     var attempts: Int
     /// The last refusal, shown in the inbox.
     var lastError: String?
+    /// Whether the last refusal was one a retry could fix
+    /// (`CaptureClientError.isRetryable`). Optional because records queued
+    /// before this field existed decode without it; those keep the old
+    /// behaviour and stay retryable.
+    var lastErrorIsRetryable: Bool?
 
     init(
         id: UUID = UUID(),
@@ -63,7 +68,8 @@ struct ShareCapture: Codable, Identifiable, Equatable, Sendable {
         byteCount: Int = 0,
         state: State = .queued,
         attempts: Int = 0,
-        lastError: String? = nil
+        lastError: String? = nil,
+        lastErrorIsRetryable: Bool? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -78,6 +84,7 @@ struct ShareCapture: Codable, Identifiable, Equatable, Sendable {
         self.state = state
         self.attempts = attempts
         self.lastError = lastError
+        self.lastErrorIsRetryable = lastErrorIsRetryable
     }
 
     /// Whether there is anything to remember. A comment alone is enough: the
@@ -87,6 +94,20 @@ struct ShareCapture: Codable, Identifiable, Equatable, Sendable {
             || !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || kind == .file
+    }
+
+    /// Whether the inbox may offer Retry: only a failure that waiting could fix
+    /// is worth trying again. A record from before the flag was stored keeps
+    /// its Retry, since nothing says the failure is permanent.
+    var canRetry: Bool {
+        state == .failed && (lastErrorIsRetryable ?? true)
+    }
+
+    /// Whether the row should show the failure count. One failed attempt is
+    /// already said by "Upload failed"; more than one is what the row cannot
+    /// otherwise tell apart from a single failure.
+    var showsAttemptCount: Bool {
+        state == .failed && attempts > 1
     }
 
     /// A one-line description for the inbox row: the page title, the link host,

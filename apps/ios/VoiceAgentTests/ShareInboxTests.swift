@@ -72,6 +72,10 @@ struct ShareInboxTests {
         return URLSession(configuration: configuration)
     }
 
+    private func makeInbox(queue: ShareQueue, session: URLSession) -> ShareInbox {
+        ShareInbox(queue: queue, session: session, connection: { connection })
+    }
+
     @Test func drainsAQueuedLinkAndAQueuedFile() async throws {
         let queue = scratchQueue()
         let recorder = Recorder()
@@ -89,9 +93,7 @@ struct ShareInboxTests {
             ),
             payload: Data("jpeg".utf8)
         )
-        let inbox = ShareInbox(
-            queue: queue, session: session(recorder: recorder), connection: { connection }
-        )
+        let inbox = makeInbox(queue: queue, session: session(recorder: recorder))
         #expect(inbox.pendingCount == 2)
 
         await inbox.drain()
@@ -135,18 +137,93 @@ struct ShareInboxTests {
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ShareInboxStubProtocol.self]
-        let inbox = ShareInbox(
-            queue: queue, session: URLSession(configuration: configuration),
-            connection: { connection }
-        )
+        let inbox = makeInbox(queue: queue, session: URLSession(configuration: configuration))
 
         await inbox.drain()
 
         #expect(recorder.paths.count == 2)
         try #require(inbox.pendingCount == 1)
         #expect(inbox.captures.first?.state == .failed)
+        #expect(inbox.captures.first?.attempts == 1)
         #expect(inbox.captures.first?.lastError == "Nothing to remember.")
+        // A 4xx refusal will answer the same way next time: no Retry.
+        #expect(inbox.captures.first?.lastErrorIsRetryable == false)
+        #expect(inbox.captures.first?.canRetry == false)
         #expect(inbox.hasFailures)
+    }
+
+    /// A 5xx is Memory's own trouble rather than a verdict on the item, so the
+    /// row keeps its Retry.
+    @Test func aServerErrorKeepsRetry() async throws {
+        let queue = scratchQueue()
+        let recorder = Recorder()
+        try queue.add(ShareCapture(kind: .link, url: "https://example.com/a"))
+        let inbox = makeInbox(
+            queue: queue,
+            session: session(
+                recorder: recorder,
+                status: 503,
+                body: #"{"error":{"code":"unavailable","message":"Try again later."}}"#
+            )
+        )
+
+        await inbox.drain()
+
+        try #require(inbox.captures.count == 1)
+        #expect(inbox.captures.first?.state == .failed)
+        #expect(inbox.captures.first?.attempts == 1)
+        #expect(inbox.captures.first?.lastErrorIsRetryable == true)
+        #expect(inbox.captures.first?.canRetry == true)
+        // The drain stops: every further item would meet the same server.
+        #expect(recorder.paths.count == 1)
+    }
+
+    /// A transport failure is worth retrying, and the attempt count grows so a
+    /// capture that has failed many times does not look like a first failure.
+    @Test func aTransportFailureIsRetryableAndCounted() async throws {
+        let queue = scratchQueue()
+        let recorder = Recorder()
+        try queue.add(ShareCapture(kind: .link, url: "https://example.com/a"))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ShareInboxStubProtocol.self]
+        ShareInboxStubProtocol.handler = { _ in
+            recorder.paths.append("attempt")
+            throw URLError(.notConnectedToInternet)
+        }
+        let inbox = makeInbox(queue: queue, session: URLSession(configuration: configuration))
+
+        await inbox.drain()
+
+        try #require(inbox.captures.count == 1)
+        #expect(inbox.captures.first?.state == .failed)
+        #expect(inbox.captures.first?.attempts == 1)
+        #expect(inbox.captures.first?.lastErrorIsRetryable == true)
+        #expect(inbox.captures.first?.canRetry == true)
+        #expect(inbox.captures.first?.showsAttemptCount == false)
+
+        await inbox.drain()
+
+        #expect(inbox.captures.first?.attempts == 2)
+        #expect(inbox.captures.first?.canRetry == true)
+        #expect(inbox.captures.first?.showsAttemptCount == true)
+    }
+
+    /// A file record whose payload is gone cannot recover: the payload is
+    /// written before the record, so it can never reappear. The row is failed
+    /// without a Retry that would refuse identically.
+    @Test func aMissingPayloadFailsWithoutRetry() async throws {
+        let queue = scratchQueue()
+        let recorder = Recorder()
+        try queue.add(ShareCapture(kind: .file, fileName: "scan.jpg", contentType: "image/jpeg"))
+        let inbox = makeInbox(queue: queue, session: session(recorder: recorder))
+
+        await inbox.drain()
+
+        try #require(inbox.captures.count == 1)
+        #expect(inbox.captures.first?.state == .failed)
+        #expect(inbox.captures.first?.attempts == 1)
+        #expect(inbox.captures.first?.canRetry == false)
+        #expect(recorder.paths.isEmpty)
     }
 
     /// Nothing is attempted while the device is not connected: the captures wait
@@ -171,9 +248,7 @@ struct ShareInboxTests {
         let recorder = Recorder()
         let capture = ShareCapture(kind: .link, url: "https://example.com/a")
         try queue.add(capture)
-        let inbox = ShareInbox(
-            queue: queue, session: session(recorder: recorder), connection: { connection }
-        )
+        let inbox = makeInbox(queue: queue, session: session(recorder: recorder))
 
         inbox.discard(capture.id)
 

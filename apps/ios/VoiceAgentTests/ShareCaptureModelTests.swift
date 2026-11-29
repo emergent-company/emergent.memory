@@ -123,6 +123,7 @@ struct ShareQueueTests {
         file.state = .failed
         file.attempts = 2
         file.lastError = "no_content"
+        file.lastErrorIsRetryable = false
         try queue.update(file)
 
         let pending = queue.pending()
@@ -130,6 +131,38 @@ struct ShareQueueTests {
         #expect(pending[0].state == .failed)
         #expect(pending[0].attempts == 2)
         #expect(pending[0].lastError == "no_content")
+        #expect(pending[0].lastErrorIsRetryable == false)
+    }
+
+    /// A record queued by a build that predates the retry flag must still
+    /// decode rather than being dropped: it keeps the old behaviour (Retry is
+    /// offered), since nothing says its failure is permanent.
+    @Test func aRecordWithoutTheRetryFlagStillDecodes() throws {
+        let queue = scratchQueue()
+        let capture = ShareCapture(
+            kind: .link,
+            url: "https://example.com/a",
+            state: .failed,
+            attempts: 3,
+            lastError: "Memory returned HTTP 422."
+        )
+        try FileManager.default.createDirectory(
+            at: queue.directory, withIntermediateDirectories: true
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let object = try JSONSerialization.jsonObject(with: encoder.encode(capture))
+        var json = try #require(object as? [String: Any])
+        json.removeValue(forKey: "lastErrorIsRetryable")
+        try JSONSerialization.data(withJSONObject: json)
+            .write(to: queue.directory.appending(path: "\(capture.id.uuidString).json"))
+
+        let pending = queue.pending()
+
+        try #require(pending.count == 1)
+        #expect(pending[0].lastErrorIsRetryable == nil)
+        #expect(pending[0].canRetry)
+        #expect(pending[0].showsAttemptCount)
     }
 
     /// A crash between the payload write and the metadata write leaves a
@@ -207,5 +240,35 @@ struct ShareCaptureModelTests {
         #expect(!ShareCapture(kind: .link, comment: "   ").hasContent)
         // A file capture is content even before its comment exists.
         #expect(ShareCapture(kind: .file).hasContent)
+    }
+
+    /// Retry is only offered for a failure that waiting could fix; a 4xx
+    /// refusal would fail identically, and a queued capture has not failed yet.
+    @Test func retryIsOfferedOnlyForARetryableFailure() {
+        var capture = ShareCapture(kind: .link, state: .failed)
+        // A record from before the flag was stored keeps its Retry.
+        #expect(capture.canRetry)
+
+        capture.lastErrorIsRetryable = false
+        #expect(!capture.canRetry)
+
+        capture.lastErrorIsRetryable = true
+        #expect(capture.canRetry)
+
+        capture.state = .queued
+        #expect(!capture.canRetry)
+    }
+
+    /// One failure is already said by "Upload failed"; only a repeat count is
+    /// shown, and never for a capture that has not failed.
+    @Test func theAttemptCountIsShownOnlyAfterARepeatFailure() {
+        var capture = ShareCapture(kind: .link, state: .failed, attempts: 1)
+        #expect(!capture.showsAttemptCount)
+
+        capture.attempts = 2
+        #expect(capture.showsAttemptCount)
+
+        capture.state = .queued
+        #expect(!capture.showsAttemptCount)
     }
 }
