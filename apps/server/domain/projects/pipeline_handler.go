@@ -70,10 +70,27 @@ func (h *Handler) GetPipeline(c echo.Context) error {
 
 	return c.JSON(200, PipelineView{
 		Mode:             project.PipelineMode,
-		Policy:           p.Marshal(),
+		Policy:           p.Resolved().Marshal(),
 		Customized:       customized,
 		SchemaGeneration: project.SchemaGeneration,
 	})
+}
+
+// readPipelinePolicy returns a stored policy JSON for a read-back with its
+// derived fields resolved, so a client never has to know the precedence between
+// extract.unknown_type_fallback and the legacy apply.quarantine_unknown_types
+// flag. It never persists the resolved value: the stored policy keeps an empty
+// fallback, which is what lets the legacy flag keep deciding when it changes.
+//
+// Empty, zero and unparsable stored policies are returned verbatim. They carry
+// no sections to resolve, and GET /pipeline (the one read that must answer for
+// them) resolves them through resolvePipeline before calling this.
+func readPipelinePolicy(raw json.RawMessage) json.RawMessage {
+	p, err := pipeline.Parse(raw)
+	if err != nil || p.IsZero() {
+		return raw
+	}
+	return p.Resolved().Marshal()
 }
 
 // applyPipelineUpdate applies a pipeline policy update to a project in place.

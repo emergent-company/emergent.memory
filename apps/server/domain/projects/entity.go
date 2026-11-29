@@ -214,7 +214,9 @@ type ProjectDTO struct {
 	AutoExtractSourceSyncs *bool `json:"auto_extract_source_syncs,omitempty"`
 	// PipelineMode is the stored preset selector, always emitted.
 	PipelineMode string `json:"pipeline_mode"`
-	// PipelinePolicy is the stored resolved policy, emitted verbatim.
+	// PipelinePolicy is the stored resolved policy with its derived fields
+	// (extract.unknown_type_fallback) reported as the value in force, so a
+	// client never has to know the precedence against the legacy flag.
 	PipelinePolicy json.RawMessage `json:"pipeline_policy,omitempty"`
 	// SchemaGeneration is the schema fingerprint generation, always emitted.
 	SchemaGeneration int `json:"schema_generation"`
@@ -339,7 +341,7 @@ func (p *Project) ToDTO() ProjectDTO {
 		Stats:                p.Stats,
 		SkillCapture:         p.SkillCapture,
 		PipelineMode:         p.PipelineMode,
-		PipelinePolicy:       p.PipelinePolicy,
+		PipelinePolicy:       readPipelinePolicy(p.PipelinePolicy),
 		SchemaGeneration:     p.SchemaGeneration,
 	}
 
