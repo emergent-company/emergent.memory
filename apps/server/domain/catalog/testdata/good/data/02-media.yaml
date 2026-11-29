@@ -1,0 +1,6 @@
+name: fixture
+objectTypeSchemas:
+  - name: Movie
+    parent: CreativeWork
+  - name: TVSeries
+    parent: CreativeWork

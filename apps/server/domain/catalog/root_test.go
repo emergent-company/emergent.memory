@@ -14,6 +14,7 @@ func TestLoadValidatesRoot(t *testing.T) {
 	tests := []struct {
 		name    string
 		yaml    string
+		types   []Type
 		wantErr string
 	}{
 		{
@@ -26,14 +27,14 @@ objectTypeSchemas:
 `,
 		},
 		{
-			name: "no parentless type is refused",
-			yaml: `name: fixture
-objectTypeSchemas:
-- name: Thing
-  parent: Movie
-- name: Movie
-  parent: Thing
-`,
+			name: "a tree with no parentless type is refused",
+			// Built directly rather than loaded: load() refuses a cycle now, so
+			// the one dataset shape with no parentless type cannot reach this
+			// assertion through the loader. validateRoot must still refuse it.
+			types: []Type{
+				{Name: "Thing", Parent: "Movie"},
+				{Name: "Movie", Parent: "Thing"},
+			},
 			wantErr: "no parentless type",
 		},
 		{
@@ -59,6 +60,11 @@ objectTypeSchemas:
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.types != nil {
+				err := (&Catalog{Types: tt.types}).validateRoot()
+				requireRootError(t, err, tt.wantErr)
+				return
+			}
 			fsys := fstest.MapFS{"data/fixture.yaml": &fstest.MapFile{Data: []byte(tt.yaml)}}
 			cat, err := load(fsys, "data")
 			if err != nil {
@@ -78,6 +84,16 @@ objectTypeSchemas:
 				t.Fatalf("validateRoot: error %q does not contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func requireRootError(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("validateRoot: expected an error containing %q", want)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("validateRoot: error %q does not contain %q", err, want)
 	}
 }
 
