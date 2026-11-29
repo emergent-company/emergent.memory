@@ -1059,6 +1059,9 @@ func (s *Server) chatSessionTarget(ctx context.Context, id string) (string, chat
 	if err != nil {
 		return "", chatRunControl{}
 	}
+	// The transcript resolve that follows the first paint needs this record's
+	// start instant and agent; seed them so it does not read the record again.
+	s.rememberConversationMeta(ctx, id, detail)
 	approvals, questions := s.pendingDockCards(ctx, id)
 	var todos []TodoItem
 	if detail.SessionID != "" {
@@ -1297,7 +1300,8 @@ func (s *Server) chatWorkRuns(ctx context.Context, appearances map[string]agentA
 			Failure:           runFailureText(r.Status, r.ErrorMessage, r.FailureClass, r.Summary),
 		})
 	}
-	return append(out, s.extractionRunRows(ctx)...)
+	rows, _ := s.extractionRunRows(ctx)
+	return append(out, rows...)
 }
 
 // extractionRunRows collects the project's recent extraction jobs for the chat
@@ -1307,10 +1311,10 @@ func (s *Server) chatWorkRuns(ctx context.Context, appearances map[string]agentA
 // like a board or scheduled run. A job whose run could not be recorded (legacy
 // or recording failure) falls back to the document's extraction history page, so
 // the row is never dropped.
-func (s *Server) extractionRunRows(ctx context.Context) []workRunRow {
+func (s *Server) extractionRunRows(ctx context.Context) ([]workRunRow, error) {
 	jobs, err := s.memory.ListProjectExtractionJobs(ctx, 50)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	// One documents page supplies filenames for the rows: the rail shows what was
 	// extracted, not a bare job id. Best-effort — an unresolvable document falls
@@ -1355,7 +1359,7 @@ func (s *Server) extractionRunRows(ctx context.Context) []workRunRow {
 		}
 		out = append(out, row)
 	}
-	return out
+	return out, nil
 }
 
 // modelGroups buckets the model catalog by provider for optgroup rendering.
