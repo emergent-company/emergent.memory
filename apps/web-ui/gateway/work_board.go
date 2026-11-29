@@ -17,12 +17,30 @@ import (
 // boardStatusOrder is the canonical column order for the board. Statuses not in
 // this list (custom per-agent mappings) are appended after it, sorted, so the
 // board always renders a stable, predictable set of lanes.
-var boardStatusOrder = []string{"ready", "in_progress", "review", "revision", "blocked", "done"}
+//
+// in_progress is deliberately absent: a worker's claim is an assertion, not a
+// status write, so no producer ever sets it and a lane for it only ever showed
+// items a human had dragged there before the reaper moved them back. Execution
+// is shown on the card instead (live-run spinner + agent), which is true the
+// moment a worker picks the item up.
+var boardStatusOrder = []string{"ready", "review", "revision", "blocked", "done"}
 
-// boardItemLimit caps how many work items the board fetches in one page. There
-// is no pagination yet, so a capped board renders an explicit notice
+// boardItemLimit caps how many work items the board fetches per object type.
+// There is no pagination yet, so a capped board renders an explicit notice
 // (work_board_live.templ) rather than silently hiding older items.
 const boardItemLimit = 200
+
+// workBoardCapReached reports whether any type filled the per-type fetch window,
+// so the board is showing only that type's newest boardItemLimit items and owes
+// the reader a notice.
+func workBoardCapReached(data workData) bool {
+	for _, n := range data.TypeCounts {
+		if n >= boardItemLimit {
+			return true
+		}
+	}
+	return false
+}
 
 // boardStatusLabel humanises a work status for the column header.
 func boardStatusLabel(status string) string {

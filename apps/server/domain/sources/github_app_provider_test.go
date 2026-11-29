@@ -123,7 +123,7 @@ func TestGitHubAppPackProvenanceAndPresentation(t *testing.T) {
 	if pack == nil {
 		t.Fatal("github app provider declares no pack")
 	}
-	if pack.Name != "github-app-workflow" || pack.Version != "1.5.0" {
+	if pack.Name != "github-app-workflow" || pack.Version != "1.6.0" {
 		t.Errorf("pack identity = %s@%s", pack.Name, pack.Version)
 	}
 	if pack.Source != "provider:github_app" {
@@ -143,6 +143,17 @@ func TestGitHubAppPackProvenanceAndPresentation(t *testing.T) {
 		}
 		if color, _ := def.UI["color"].(string); color == "" {
 			t.Errorf("%s: no color", def.Name)
+		}
+	}
+	// in_progress is not a work status for these types: a claim is an assertion,
+	// never a status write, so the lane was only ever filled by a human drag that
+	// the reaper undid 30 minutes later. Liveness is the live run, surfaced in
+	// the UI as a spinner.
+	for _, def := range pack.ObjectTypes {
+		for _, status := range def.AllowedStatuses {
+			if status == "in_progress" {
+				t.Errorf("%s declares in_progress as a work status", def.Name)
+			}
 		}
 	}
 }

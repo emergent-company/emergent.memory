@@ -594,6 +594,26 @@ func (s *WorkActionService) ListWorkItems(ctx context.Context, projectID, status
 	if err != nil {
 		return nil, err
 	}
+	return s.overlayUnroutable(ctx, projectID, items)
+}
+
+// ListWorkItemsWorkingOn returns the items an agent definition is executing
+// right now, in the same projection as ListWorkItems (latest run, block and the
+// derived unroutable flag). It backs the agent dashboard's "Working on now" box.
+func (s *WorkActionService) ListWorkItemsWorkingOn(ctx context.Context, projectID, agentDefinitionID string, limit int) ([]*graph.WorkItem, error) {
+	if s.workObjects == nil {
+		return nil, fmt.Errorf("work object store not wired")
+	}
+	items, err := s.workObjects.ListWorkItemsWorkingOn(ctx, projectID, agentDefinitionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.overlayUnroutable(ctx, projectID, items)
+}
+
+// overlayUnroutable sets the derived unroutable flag from the project's listener
+// footprint — the one part of the projection the graph store cannot know.
+func (s *WorkActionService) overlayUnroutable(ctx context.Context, projectID string, items []*graph.WorkItem) ([]*graph.WorkItem, error) {
 	idx, err := s.repo.buildWorkListenerIndex(ctx, projectID)
 	if err != nil {
 		return nil, err

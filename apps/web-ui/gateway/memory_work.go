@@ -211,6 +211,30 @@ func (m *MemoryClient) ListWorkItems(ctx context.Context, status, typeName strin
 	return env.Data, nil
 }
 
+// ListWorkItemsWorkingOn returns the items an agent definition is executing
+// right now: the board projection of objects whose subject carries a live run
+// attributed to the definition, newest first. It backs the agent dashboard's
+// "Working on now" box, so limit is a plain cap (the server bounds it at 100).
+func (m *MemoryClient) ListWorkItemsWorkingOn(ctx context.Context, agentDefinitionID string, limit int) ([]WorkItem, error) {
+	if agentDefinitionID == "" {
+		return []WorkItem{}, nil
+	}
+	q := url.Values{}
+	q.Set("workingAgent", agentDefinitionID)
+	if limit <= 0 {
+		limit = 10
+	}
+	q.Set("limit", strconv.Itoa(limit))
+	var env successEnvelope[[]WorkItem]
+	if err := m.do(ctx, http.MethodGet, m.workItemsPath(ctx)+"?"+q.Encode(), nil, &env); err != nil {
+		return nil, err
+	}
+	if env.Data == nil {
+		return []WorkItem{}, nil
+	}
+	return env.Data, nil
+}
+
 // UnblockWorkItem clears a durable block and re-enqueues from the current status.
 func (m *MemoryClient) UnblockWorkItem(ctx context.Context, canonicalID, note string) (*WorkItemAction, error) {
 	body := map[string]any{}

@@ -32,13 +32,13 @@ templ WorkBoardFrame(data workData, errMsg string) {
 				Class: "mb-4",
 			})
 		}
-		if len(data.Items) >= boardItemLimit {
+		if workBoardCapReached(data) {
 			@components.AlertWithClass(components.AlertWithClassProps{
 				AlertProps: ui.AlertProps{
 					Type:    ui.AlertInfo,
 					Style:   ui.AlertStyleSoft,
 					Icon:    "lucide--list-filter",
-					Message: "Showing the newest " + strconv.Itoa(boardItemLimit) + " work items — older items are not listed. Review them from the object list.",
+					Message: "Showing the newest " + strconv.Itoa(boardItemLimit) + " work items of each type — older items are not listed. Review them from the object list.",
 					Attrs:   templ.Attributes{"data-testid": "work-board-cap-notice"},
 				},
 				Class: "mb-4",

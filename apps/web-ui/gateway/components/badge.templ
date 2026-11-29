@@ -24,6 +24,10 @@ type BadgeWithClassProps struct {
 	// with the badge's own utilities (twmerge, last-wins). Layout-only utilities
 	// belong here — spacing, tabular-nums; a width override is MaxWidth's job.
 	Class string
+	// Busy prepends a small spinning loader to the badge content. It is a
+	// sibling of badgeContent rather than part of it, so the port of ui.Badge's
+	// own content stays byte-for-byte identical (badge_alert_class_test.go).
+	Busy bool
 }
 
 // StatusBadgeOpts tunes a StatusBadge. Every domain status badge keeps its
@@ -36,6 +40,11 @@ type StatusBadgeOpts struct {
 	Size ui.BadgeSize
 	// Dot renders a status dot instead of an icon.
 	Dot bool
+	// Busy renders a small spinning loader before the dot/icon: the status
+	// value says where the item is in its lifecycle, and this says an agent is
+	// executing it right now. It is how liveness reaches a surface that has no
+	// room for a separate run chip (an object header, a preview drawer).
+	Busy bool
 	// Attrs carries extra attributes such as data-testid. A "class" entry is
 	// folded into the badge's class list (StatusBadge renders through
 	// BadgeWithClass), so it is applied exactly once rather than rendered as a
@@ -68,6 +77,7 @@ templ StatusBadge(label string, intent ui.BadgeIntent, icon string, opts ...Stat
 			Attrs:   attrs,
 		},
 		Class: class,
+		Busy:  o.Busy,
 	})
 }
 
@@ -92,6 +102,7 @@ templ BadgeWithClass(props BadgeWithClassProps) {
 				style={ accentStyle(props.Color) }
 			}
 			{ devmode.Attrs(ctx, "components/BadgeWithClass")... } { attrs... }>
+			@badgeBusy(props.Busy)
 			@badgeContent(props.BadgeProps)
 		</a>
 	} else {
@@ -100,7 +111,20 @@ templ BadgeWithClass(props BadgeWithClassProps) {
 				style={ accentStyle(props.Color) }
 			}
 			{ devmode.Attrs(ctx, "components/BadgeWithClass")... } { attrs... }>
+			@badgeBusy(props.Busy)
 			@badgeContent(props.BadgeProps)
+		</span>
+	}
+}
+
+// badgeBusy is the liveness prefix: a spinner that says an agent is executing
+// this item now, next to the status the item is in. Decorative where the caller
+// already names the state in words (a card footer names the agent), so the
+// accessible name lives on the wrapper only — never read as a second status.
+templ badgeBusy(busy bool) {
+	if busy {
+		<span class="inline-flex shrink-0 items-center" title="An agent is working on this" aria-hidden="true">
+			@ui.IconSpan("lucide--loader-circle", "size-3 animate-spin")
 		</span>
 	}
 }
