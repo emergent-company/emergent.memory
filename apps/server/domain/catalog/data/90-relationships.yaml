@@ -155,6 +155,16 @@ relationshipTypeSchemas:
   description: The flight arrives at this airport.
   sourceType: Flight
   targetType: Airport
+- name: trip_origin
+  label: Trip origin
+  description: The place the trip starts from (schema.org tripOrigin).
+  sourceType: Trip
+  targetType: Place
+- name: trip_destination
+  label: Trip destination
+  description: The place the trip travels to, the final entry of its itinerary.
+  sourceType: Trip
+  targetType: Place
 - name: owned_by
   description: The vehicle is owned by this person.
   sourceType: Vehicle
@@ -199,6 +209,19 @@ relationshipTypeSchemas:
   description: The recording appears on this album.
   sourceType: MusicRecording
   targetType: MusicAlbum
+- name: has_track
+  label: Has track
+  description: The recording is included in this playlist; position orders it within the playlist.
+  sourceType: MusicPlaylist
+  targetType: MusicRecording
+  properties:
+    position:
+      type: integer
+      title: Position
+      description: 1-based position of the track within the playlist.
+      minimum: 1
+  required:
+  - position
 - name: performed_by
   description: The work or event is performed by this person or organization.
   sourceTypes:
@@ -259,6 +282,11 @@ relationshipTypeSchemas:
   description: The episode belongs to this series.
   sourceType: Episode
   targetType: TVSeries
+- name: part_of_series
+  label: Part of series
+  description: The work belongs to this series, e.g. a book in a book series or a title in a journal run.
+  sourceType: CreativeWork
+  targetType: CreativeWorkSeries
 - name: in_reply_to
   label: In reply to
   description: The comment or answer replies to this work or question.
@@ -301,6 +329,11 @@ relationshipTypeSchemas:
   description: The volume is part of this periodical.
   sourceType: PublicationVolume
   targetType: Periodical
+- name: part_of_volume
+  label: Part of volume
+  description: The issue is part of this volume.
+  sourceType: PublicationIssue
+  targetType: PublicationVolume
 - name: published_in
   label: Published in
   description: The article was published in this periodical.

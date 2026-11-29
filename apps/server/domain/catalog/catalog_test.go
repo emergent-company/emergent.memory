@@ -311,7 +311,7 @@ relationshipTypeSchemas:
 func TestLoadManifestAndSplitCount(t *testing.T) {
 	cat, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "1.4.0", cat.Version)
+	require.Equal(t, "1.5.0", cat.Version)
 	require.Len(t, cat.Types, 105)
 	require.True(t, hasPair(cat.Relationships, "authored_by", "Movie", "Person"),
 		"ancestry expansion must apply authored_by (CreativeWork) to Movie")
@@ -544,4 +544,78 @@ func TestBatch4AliasOwnership(t *testing.T) {
 	require.True(t, ok)
 	require.NotContains(t, area.Type.Labels, "city",
 		"the city alias must move to the City type, not stay on its parent")
+}
+
+// TestBatch4EdgeGaps pins the four edges that let batch-4 types participate in
+// the graph instead of only carrying a duplicate name or a count: a trip reaches
+// its places, an issue belongs to a volume, a creative work belongs to a series,
+// and a playlist contains its recordings in an order.
+func TestBatch4EdgeGaps(t *testing.T) {
+	cat := loadCat(t)
+	pairs := [][3]string{
+		{"trip_origin", "Trip", "Place"},
+		{"trip_destination", "Trip", "Place"},
+		{"part_of_volume", "PublicationIssue", "PublicationVolume"},
+		{"part_of_series", "CreativeWork", "CreativeWorkSeries"},
+		{"part_of_series", "Episode", "TVSeries"},
+		{"has_track", "MusicPlaylist", "MusicRecording"},
+	}
+	for _, p := range pairs {
+		require.True(t, hasPair(cat.Relationships, p[0], p[1], p[2]), "missing batch-4 edge %v", p)
+	}
+}
+
+// TestRelationshipEndpointsResolve guards the failure mode where a declared
+// source or target type is misspelled: expansion silently yields no pair for an
+// unknown endpoint, so a typo would otherwise look like a missing edge. Load
+// validates only the root, so check every expanded endpoint here.
+func TestRelationshipEndpointsResolve(t *testing.T) {
+	cat := loadCat(t)
+	names := make(map[string]bool, len(cat.Types))
+	for _, ty := range cat.Types {
+		names[ty.Name] = true
+	}
+	for _, r := range cat.Relationships {
+		require.True(t, names[r.SourceType], "relationship %q has unresolved source type %q", r.Name, r.SourceType)
+		require.True(t, names[r.TargetType], "relationship %q has unresolved target type %q", r.Name, r.TargetType)
+	}
+}
+
+// TestPlaylistTrackOrdering pins the ordered-membership shape: every other edge
+// in the catalogue is unordered, so a playlist track edge must carry the
+// position that makes the membership a list (schema.org itemListElement).
+func TestPlaylistTrackOrdering(t *testing.T) {
+	cat := loadCat(t)
+	var rel *Relationship
+	for i := range cat.Relationships {
+		r := &cat.Relationships[i]
+		if r.Name == "has_track" && r.SourceType == "MusicPlaylist" && r.TargetType == "MusicRecording" {
+			rel = r
+			break
+		}
+	}
+	require.NotNil(t, rel, "has_track MusicPlaylist -> MusicRecording")
+	require.Equal(t, []string{"position"}, rel.Required, "the track position must be required")
+
+	pos, ok := rel.Properties["position"].(map[string]any)
+	require.True(t, ok, "position must be declared as a relationship property")
+	require.Equal(t, "integer", pos["type"])
+}
+
+// TestSeriesMembershipStaysBounded measures the CreativeWork -> CreativeWorkSeries
+// cross-product instead of assuming it: the generic series edge is the widest
+// declaration added for the batch-4 gaps, and the total must stay well inside
+// maxAncestryPairs.
+func TestSeriesMembershipStaysBounded(t *testing.T) {
+	cat := loadCat(t)
+	series := 0
+	for _, r := range cat.Relationships {
+		if r.Name == "part_of_series" {
+			series++
+		}
+	}
+	require.NotZero(t, series)
+	t.Logf("part_of_series expanded pairs: %d; catalog total: %d", series, len(cat.Relationships))
+	require.Less(t, series, 500, "part_of_series expanded to %d pairs; the CreativeWork cross-product is wider than expected", series)
+	require.Less(t, len(cat.Relationships), maxAncestryPairs)
 }
