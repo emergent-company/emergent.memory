@@ -149,6 +149,9 @@ type reviewToolsAPI struct {
 	currentHead string
 	prFiles     []map[string]any
 	tokenMints  map[int64]int
+	// tokenBodies records the request body of the last mint per installation, so
+	// a test can pin the token's repository/permission scope.
+	tokenBodies map[int64]map[string]any
 	reviews     int
 	checks      int
 	comments    int
@@ -167,6 +170,7 @@ func newReviewToolsAPI(t *testing.T) *reviewToolsAPI {
 		currentHead: strings.Repeat("a", 40),
 		prFiles:     []map[string]any{{"filename": "a.go", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@"}},
 		tokenMints:  map[int64]int{},
+		tokenBodies: map[int64]map[string]any{},
 	}
 	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		api.mu.Lock()
@@ -176,6 +180,9 @@ func newReviewToolsAPI(t *testing.T) *reviewToolsAPI {
 			var installation int64
 			_, _ = fmt.Sscanf(r.URL.Path, "/app/installations/%d/access_tokens", &installation)
 			api.tokenMints[installation]++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			api.tokenBodies[installation] = body
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_test", "expires_at": time.Now().Add(time.Hour)})
 		case strings.Contains(r.URL.Path, "/commits/"):
@@ -246,10 +253,48 @@ func (a *reviewToolsAPI) mintCount(installation int64) int {
 	return a.tokenMints[installation]
 }
 
+// lastTokenBody returns the request body of the most recent mint for an
+// installation (nil when none was recorded).
+func (a *reviewToolsAPI) lastTokenBody(installation int64) map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.tokenBodies[installation]
+}
+
 func (a *reviewToolsAPI) snapshot() (reviews, checks, comments int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.reviews, a.checks, a.comments
+}
+
+// MintSourceCredential is the runtime half of a source credential. The token it
+// mints must be scoped to the one repository the run is bound to, never the whole
+// installation: a plan-mode sandbox runs the repository's own code, so an
+// installation-wide token would let that code read every sibling private
+// repository.
+func TestMintSourceCredentialScopesTokenToSingleRepository(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	f := newReviewToolsFixture(t, "mint_scope")
+	app := f.addApp(t, 77, "memory-reviewer")
+	sourceID := f.addSource(t, f.project, app, "bot", "4242",
+		[]string{"acme/repo", "acme/sibling"}, SourceStatusActive)
+
+	api := newReviewToolsAPI(t)
+	f.buildHandler(t, api)
+
+	token, err := f.handler.MintSourceCredential(f.ctx, f.project.String(), sourceID.String(),
+		"acme/repo", map[string]string{"contents": "read"})
+	require.NoError(t, err)
+	require.Equal(t, "ghs_test", token)
+
+	body := api.lastTokenBody(4242)
+	require.NotNil(t, body, "the mint must have called the installation token endpoint")
+	require.Equal(t, []any{"repo"}, body["repositories"],
+		"the token is scoped to the run's single repository, not the installation")
+	require.Equal(t, map[string]any{"contents": "read"}, body["permissions"],
+		"a read-only plan mint asks only for contents:read")
 }
 
 func reviewSubmitArgs(head, verdict, summary string) map[string]any {

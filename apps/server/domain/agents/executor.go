@@ -1254,11 +1254,6 @@ func (ae *AgentExecutor) applyInvocation(ctx context.Context, run *AgentRun, req
 	if err := ValidateInvocation(inv); err != nil {
 		return fmt.Errorf("invalid trigger invocation: %w", err)
 	}
-	// Keep the resolved invocation on the request. A credential-denying profile
-	// re-resolves its read-only credential at provisioning time (after the
-	// profile is applied), and the credential ref it needs lives here.
-	req.Invocation = inv
-
 	if inv.Model != "" && req.Model == "" {
 		req.Model = inv.Model
 	}
@@ -1292,9 +1287,9 @@ func (ae *AgentExecutor) applyInvocation(ctx context.Context, run *AgentRun, req
 	}
 	// A credential-denying run must never be minted a write token, and the
 	// invocation's permissions are the caller's ask, not the profile's. Skip
-	// here: provisionWorkspace mints the run's read-only token after
-	// ApplyRunProfile has made the profile authoritative, from the same
-	// credential ref (see applyReadOnlyGitCredential).
+	// here: provisionWorkspace mints the run's contents:read git token after
+	// ApplyRunProfile has made the profile authoritative, and only from the
+	// run's verified source subject (see applyReadOnlyGitCredential).
 	if req.NoWriteCredentials || runProfileDeniesWriteCredentials(run, req.AgentDefinition) {
 		ae.log.Debug("invocation source credential deferred to the read-only provisioning path",
 			slog.String("profile", req.Profile),
@@ -3074,13 +3069,13 @@ func readOnlyGitPermissions() map[string]string {
 // The bool reports whether a git credential is available to the sandbox: true
 // when one was minted or a caller already supplied one.
 //
-// Trust boundary: the identity comes from req.SourceSubject (the
-// dispatcher-written run column copied by ExecuteWithRun/Resume) and, for a
-// read-only run, the server-written invocation credential ref. Trigger metadata
-// only supplies the repo name, which MintSourceCredential validates against the
-// source's allowlist before a token is minted. Only an issue subject gets an
-// implicit write credential; a pull-request subject keeps the narrower
-// explicit-review path.
+// Trust boundary: the identity comes only from a verified source subject — the
+// dispatcher-written run column copied by ExecuteWithRun/Resume. Trigger
+// metadata and work-object properties are model/user-writable and are never
+// consulted for credential identity. Only an issue subject gets an implicit
+// write credential; a pull-request subject keeps the narrower explicit-review
+// path, and a credential-denying profile is limited to the contents:read token
+// in applyReadOnlyGitCredential.
 func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID string, run *AgentRun, req *ExecuteRequest) bool {
 	if ae == nil || ae.sourceCredentials == nil || req == nil || req.AgentDefinition == nil || len(req.AgentDefinition.SandboxConfig) == 0 {
 		return false
@@ -3139,14 +3134,22 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 }
 
 // applyReadOnlyGitCredential mints a contents:read installation token for a
-// credential-denying run. The target is the run's verified source subject when
-// it has one, otherwise the invocation's source credential ref — the path an
-// ACP/triggered plan run uses.
+// credential-denying run. The target is the run's verified source subject — the
+// dispatcher-written run column that names both the source and the repository
+// the run was dispatched for.
 //
-// A run with no source-backed credential provisions a credential-free clone
-// instead: a public repository still works, and a private one now fails the run
-// with an explicit message naming the missing read credential rather than
-// coming up as an empty workspace (see provisionWorkspace).
+// A run with no verified subject gets no read credential and provisions a
+// credential-free clone instead: a public repository still works, and a private
+// one now fails the run with an explicit message naming the missing read
+// credential rather than coming up as an empty workspace (see
+// provisionWorkspace).
+//
+// A caller-supplied GH_TOKEN is not preserved here. provisionWorkspace strips
+// every git-token env key before this call for a credential-denying run — a
+// token of unknown scope cannot be assumed read-only — so the minted token is
+// the only credential the run can hold, not an override of one. The "caller
+// token wins" rule in applySourceGitCredential applies only to runs that may
+// hold write credentials.
 func (ae *AgentExecutor) applyReadOnlyGitCredential(ctx context.Context, runID string, run *AgentRun, req *ExecuteRequest) bool {
 	sourceID, repo := readOnlyCredentialTarget(run, req)
 	if sourceID == "" || repo == "" {
@@ -3181,51 +3184,39 @@ func (ae *AgentExecutor) applyReadOnlyGitCredential(ctx context.Context, runID s
 	return true
 }
 
-// readOnlyCredentialTarget resolves the source/repo a read-only credential can be
-// minted against. The verified source subject wins; otherwise the invocation
-// credential ref supplies the source and the repo comes from the run's source
-// binding or trigger metadata, exactly as applyInvocation resolves a write
-// credential. MintSourceCredential verifies both against the project before it
-// mints, so a forged repo name cannot reach another repository.
+// readOnlyCredentialTarget resolves the source/repo a read-only credential may
+// be minted against. Only a fully verified source subject qualifies: it is the
+// dispatcher-written run column recording which repository the run was
+// dispatched for, and the same predicate the write path uses
+// (IssueValid/RepositoryValid) rejects a partially populated struct.
+//
+// Trigger metadata is deliberately not consulted. It is model/user-writable (an
+// HTTP trigger body, trigger_agent context, or queue metadata), so letting it
+// select the source or repo would let any actor that can influence a run's
+// metadata mint a read token for a different repository the project's
+// installation can reach. The invocation credential ref is not consulted
+// either: it names a source but never a repository, so without a verified
+// subject there is no target. A run with no verified subject gets no read
+// credential and provisions a credential-free clone (see
+// applyReadOnlyGitCredential).
 func readOnlyCredentialTarget(run *AgentRun, req *ExecuteRequest) (sourceID, repo string) {
-	if req == nil {
-		return "", ""
+	// The run row is the authority when there is one; req.SourceSubject is the
+	// dispatcher-written column copied onto the request by ExecuteWithRun/Resume.
+	if run != nil && verifiedSourceSubject(run.SourceSubject) {
+		return strings.TrimSpace(run.SourceSubject.SourceID), strings.TrimSpace(run.SourceSubject.Repo)
 	}
-	subject := req.SourceSubject
-	if subject == nil && run != nil {
-		subject = run.SourceSubject
+	if req != nil && verifiedSourceSubject(req.SourceSubject) {
+		return strings.TrimSpace(req.SourceSubject.SourceID), strings.TrimSpace(req.SourceSubject.Repo)
 	}
-	if subject != nil && subject.SourceID != "" && subject.Repo != "" {
-		return subject.SourceID, subject.Repo
-	}
+	return "", ""
+}
 
-	inv := req.Invocation
-	if inv == nil && run != nil {
-		inv = run.RunInvocation
-	}
-	if inv == nil || inv.Credential == nil {
-		return "", ""
-	}
-	sourceID = strings.TrimSpace(inv.Credential.SourceID)
-	if subject != nil {
-		if sourceID == "" {
-			sourceID = subject.SourceID
-		}
-		repo = subject.Repo
-	}
-	metadata := req.TriggerMetadata
-	if metadata == nil && run != nil {
-		metadata = run.TriggerMetadata
-	}
-	if metadata != nil {
-		if sourceID == "" {
-			sourceID, _ = metadata["sourceId"].(string)
-		}
-		if repo == "" {
-			repo, _ = metadata["repo"].(string)
-		}
-	}
-	return strings.TrimSpace(sourceID), strings.TrimSpace(repo)
+// verifiedSourceSubject reports whether a source subject carries the complete,
+// dispatcher-written identity for an issue or a pull request. A struct with only
+// SourceID and Repo populated is not verified and must not select a credential
+// target.
+func verifiedSourceSubject(subject *SourceSubject) bool {
+	return subject.IssueValid() || subject.RepositoryValid()
 }
 
 // provisionWorkspace provisions a workspace for the agent run if configured.
@@ -3389,6 +3380,13 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, 
 // plan mode is exactly the silent empty checkout this guard replaces. With a
 // read credential in hand a clone failure is an ordinary transient error and
 // keeps the existing best-effort behaviour.
+//
+// A minted token counts as credentialed even though only the clone itself can
+// prove it can read the repository. That is deliberate: a token whose scope
+// cannot read the repo is a GitHub-side permission problem, and failing every
+// such run would turn a transient clone error into a new class of flaky runs.
+// Only the case provable before cloning — the run has no credential at all — is
+// fatal.
 func requiresCredentialedCheckout(req *ExecuteRequest, credentialed bool) bool {
 	return req != nil && req.NoWriteCredentials && !credentialed
 }

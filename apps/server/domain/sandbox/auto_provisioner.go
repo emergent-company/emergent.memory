@@ -555,9 +555,10 @@ func (ap *AutoProvisioner) attemptProvision(
 			if opts.requireCheckout {
 				// The caller needs the repository and has already established
 				// that it can hold no credential. Tear the unusable sandbox down
-				// and report a Degraded result with no error: retrying with a
-				// fallback provider cannot fix a missing credential, and no
-				// provider health should be blamed for it.
+				// and return a Degraded result (Error set, nil Go error) so the
+				// attempt is not retried with a fallback provider — that cannot
+				// fix a missing credential — and no provider health is blamed
+				// for it. provisionWorkspace turns Degraded into a run failure.
 				_ = provider.Destroy(ctx, containerProviderID)
 				ap.updateStatusBestEffort(ctx, ws.ID)
 				return &ProvisioningResult{
