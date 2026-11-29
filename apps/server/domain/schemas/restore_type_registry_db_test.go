@@ -3,6 +3,7 @@ package schemas_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/internal/testutil"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
 // This file exercises the registry-restoring rollback end to end against a
@@ -343,6 +345,71 @@ func TestRestoreTypeRegistryTxRefusesACaseVariantPack(t *testing.T) {
 	}
 	if rows := registryRows(t, ctx, db, projectID, "gadget"); len(rows) != 0 {
 		t.Fatalf("refused restore must write no second casing, got %+v", rows)
+	}
+}
+
+// TestRollbackSchemaMigrationReportsTheCaseVariantRefusal is the same refusal
+// through the service an operator actually calls. The rollback converts an
+// *apperror.Error back to the caller unchanged, dropping any fmt.Errorf wrapper,
+// so a message built outside the app error would never reach the API response —
+// and the gate's own text ("declare the type under a single spelling") is an
+// impossible instruction for a historic pack version nobody can edit. This
+// pins that the operator sees why a rollback cannot proceed, not only the rule
+// the pack breaks.
+func TestRollbackSchemaMigrationReportsTheCaseVariantRefusal(t *testing.T) {
+	ctx, repo, db, projectID, cfg := setupRollbackTest(t)
+	svc := newRollbackService(t, db, repo, cfg)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Case Variant Rollback", "1.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}},
+		{"name":"gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Case Variant Rollback", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	if err := repo.CreateMigrationJob(ctx, &schemas.SchemaMigrationJob{
+		ProjectID:    projectID,
+		FromSchemaID: fromPack.ID,
+		ToSchemaID:   toPack.ID,
+		Chain:        []schemas.MigrationHop{{FromSchemaID: fromPack.ID, ToSchemaID: toPack.ID}},
+		Status:       "completed",
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		t.Fatalf("create migration job: %v", err)
+	}
+
+	_, err := svc.RollbackSchemaMigration(ctx, projectID, &schemas.SchemaMigrationRollbackRequest{
+		ToVersion:           "2.0.0",
+		RestoreTypeRegistry: true,
+	})
+	if err == nil {
+		t.Fatal("a rollback over a case-variant from-pack must be refused")
+	}
+
+	appErr, ok := errors.AsType[*apperror.Error](err)
+	if !ok {
+		t.Fatalf("the operator needs an app error, got %T: %v", err, err)
+	}
+	if appErr.HTTPStatus != 400 {
+		t.Errorf("a pack the operator cannot fix is a 400-shaped refusal, got %d", appErr.HTTPStatus)
+	}
+	for _, want := range []string{
+		"a rollback cannot restore", // why this rollback is impossible, not just what the pack breaks
+		"ignoring case",             // the gate's own rule, so the cause is named
+		`"Gadget"`, `"gadget"`,      // and both spellings, so the pack can be identified
+	} {
+		if !strings.Contains(appErr.Message, want) {
+			t.Errorf("the refusal should mention %q, got %q", want, appErr.Message)
+		}
+	}
+
+	if rows := registryRows(t, ctx, db, projectID, "Gadget"); len(rows) != 1 || rows[0].SchemaID == nil || *rows[0].SchemaID != toPack.ID {
+		t.Fatalf("a refused rollback must leave the to-pack row alone, got %+v", rows)
+	}
+	if rows := registryRows(t, ctx, db, projectID, "gadget"); len(rows) != 0 {
+		t.Fatalf("a refused rollback must write no second casing, got %+v", rows)
 	}
 }
 

@@ -64,6 +64,18 @@
   The response is the archived spelling the row now holds, and the Go SDK mirrors
   the endpoint.
 
+- Rolling back an object-data migration now restores the type registry from the
+  historic pack version **as it was declared**, even when today's write rules
+  would refuse that declaration. A project that stored a type name with leading
+  or trailing whitespace before those rules existed can roll back again: the row
+  comes back with the spelling the pack holds, untrimmed, and the padded names
+  are logged with the project and the pack so the state is visible. The one
+  declaration a rollback still refuses is a pack that declares the same type
+  under two spellings differing only in case: the registry keeps one row per
+  type ignoring case, so restoring both is impossible and restoring one would
+  silently drop the other definition — the refusal says so, naming both
+  spellings, because a historic pack version cannot be edited.
+
 - `emergent-schemaregistry`: an operator command that resolves legacy
   object-type names differing only in case (for example `Person` and `person`).
   It reports what it will do and changes nothing without `-confirm`; when it
