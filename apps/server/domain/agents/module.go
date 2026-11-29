@@ -497,10 +497,14 @@ func registerWorkerPool(lc fx.Lifecycle, pool *WorkerPool) {
 	})
 }
 
-func provideStaleRunReaper(repo *Repository, sandboxStore *sandbox.Store, cfg *config.Config, log *slog.Logger) *StaleRunReaper {
+func provideStaleRunReaper(repo *Repository, sandboxStore *sandbox.Store, executor *AgentExecutor, cfg *config.Config, log *slog.Logger) *StaleRunReaper {
 	reaper := NewStaleRunReaper(repo, log)
 	reaper.SetResumePolicy(cfg.AgentAutoResume, cfg.AgentRunRecoveryGrace, cfg.AgentResumeMaxAttempts)
 	reaper.SetWorkspaceReleaser(sandboxStore)
+	// The reaper can finalise a child run outside the worker's completion path;
+	// it needs the executor's resume surface to wake the child's parent
+	// (issue #1355).
+	reaper.SetAwaitingChildParentWaker(executor)
 	return reaper
 }
 

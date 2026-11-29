@@ -35,6 +35,13 @@ const (
 	// on a human (question, tool confirmation, child run) is never reaped; this
 	// window only bounds a pause nothing can wake, such as a step-limit park.
 	pausedWorkRunParkThreshold = 30 * time.Minute
+
+	// awaitingChildWakeupThreshold is how long a child run may have been
+	// terminal while its parent is still paused awaiting it before the reaper
+	// resumes the parent. The normal completion wake runs at the instant the
+	// child finishes, so anything still parked after this window was finalised
+	// by a route that does not own that wake (issue #1355).
+	awaitingChildWakeupThreshold = 30 * time.Minute
 )
 
 // StaleRunReaper periodically scans for agent runs stuck in "running" status
@@ -65,6 +72,11 @@ type StaleRunReaper struct {
 	// workspaces releases the sandbox row of a run that is resumed on a fresh
 	// workspace. Optional: nil skips the release.
 	workspaces runWorkspaceReleaser
+
+	// parentWaker resumes a parent parked on SuspendReasonAwaitingChild once its
+	// child is terminal. Optional: nil disables the sweep (unit tests and a
+	// deployment with no executor).
+	parentWaker awaitingChildParentWaker
 }
 
 // runWorkspaceReleaser is the slice of the sandbox store needed to release the
@@ -86,6 +98,19 @@ func (r *StaleRunReaper) SetResumePolicy(autoResume bool, grace time.Duration, m
 // a dead executor when its run is resumed.
 func (r *StaleRunReaper) SetWorkspaceReleaser(store runWorkspaceReleaser) {
 	r.workspaces = store
+}
+
+// awaitingChildParentWaker is the resume surface used to wake a parent parked
+// on SuspendReasonAwaitingChild. AgentExecutor implements it; the interface
+// keeps the reaper (and its tests) independent of the whole executor.
+type awaitingChildParentWaker interface {
+	WakeAwaitingChildParent(parentRun, childRun *AgentRun)
+}
+
+// SetAwaitingChildParentWaker installs the resume surface for stranded
+// awaiting-child parents. Nil leaves the sweep inert.
+func (r *StaleRunReaper) SetAwaitingChildParentWaker(w awaitingChildParentWaker) {
+	r.parentWaker = w
 }
 
 // NewStaleRunReaper creates a new reaper.
@@ -276,6 +301,7 @@ func (r *StaleRunReaper) reap(ctx context.Context) {
 	}
 
 	r.reapAbandonedPausedWorkRuns(ctx)
+	r.reapAwaitingChildParents(ctx)
 	r.reportStalledQueues(ctx)
 }
 
@@ -325,6 +351,74 @@ func (r *StaleRunReaper) reportStalledQueues(ctx context.Context) {
 		)
 	}
 	r.stalledQueues = current
+}
+
+// reapAwaitingChildParents resumes paused parents whose child run has already
+// reached a terminal status without waking them (issue #1355).
+//
+// The child-completion wake lives in AgentExecutor.maybeWakeParent, which only
+// runs when the child finalises through the executor's own success path. Every
+// other route — a give-up in ReclaimInterruptedRuns, a cancel served by another
+// instance, a run failed after its dispatch job was already retired, an inline
+// child that returned an error — leaves the parent input-required for ever.
+// ListAbandonedPausedWorkRuns deliberately spares a waiting reason, so nothing
+// else resolves it and an object-driven parent keeps holding its item's claim.
+//
+// The resume claims the pause itself (Resume → ClaimPausedRunForResume), so a
+// parent woken concurrently by the normal path is claimed by exactly one
+// caller: the loser is a benign no-op, not a second turn. A parent that cannot
+// be resumed stays paused and is retried on the next sweep.
+func (r *StaleRunReaper) reapAwaitingChildParents(ctx context.Context) {
+	if r.parentWaker == nil {
+		return
+	}
+	candidates, err := r.repo.ListPausedAwaitingTerminalChildRuns(ctx, awaitingChildWakeupThreshold, 500)
+	if err != nil {
+		r.log.Warn("failed to list parents awaiting a terminal child run",
+			slog.String("error", err.Error()),
+		)
+		return
+	}
+	for _, c := range candidates {
+		parent, err := r.repo.FindRunByID(ctx, c.ParentRunID)
+		if err != nil {
+			r.log.Warn("failed to load parent run awaiting a terminal child",
+				slog.String("parent_run_id", c.ParentRunID),
+				slog.String("child_run_id", c.ChildRunID),
+				slog.String("error", err.Error()),
+			)
+			continue
+		}
+		if parent == nil || parent.Status != RunStatusPaused {
+			// Resumed (or cancelled) between the list and this read.
+			continue
+		}
+		child, err := r.repo.FindRunByID(ctx, c.ChildRunID)
+		if err != nil {
+			r.log.Warn("failed to load child run that stranded its parent",
+				slog.String("parent_run_id", c.ParentRunID),
+				slog.String("child_run_id", c.ChildRunID),
+				slog.String("error", err.Error()),
+			)
+			continue
+		}
+		if child == nil {
+			// A row that no longer exists can never wake the parent. Surface it
+			// as a failed child so the orchestration finishes rather than
+			// parking the parent (and any work claim it holds) for ever.
+			child = &AgentRun{
+				ID:           c.ChildRunID,
+				Status:       RunStatusError,
+				ErrorMessage: strPtr("child run record no longer exists"),
+			}
+		}
+		r.parentWaker.WakeAwaitingChildParent(parent, child)
+		r.log.Info("resuming parent run parked on a terminal child run",
+			slog.String("parent_run_id", parent.ID),
+			slog.String("child_run_id", child.ID),
+			slog.String("child_status", string(child.Status)),
+		)
+	}
 }
 
 // reapAbandonedPausedWorkRuns cancels paused work runs with nothing pending and

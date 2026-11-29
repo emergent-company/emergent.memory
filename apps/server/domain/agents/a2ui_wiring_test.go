@@ -32,7 +32,7 @@ func TestRenderA2UIWiring(t *testing.T) {
 		filepath.Join("..", "chat", "handler.go"): {"streamAgentChat", "resumeForAnswer"},
 		"a2a_stream.go":    {"streamNewTask", "streamResumeTask"},
 		"share_service.go": {"buildShareExecuteRequest"},
-		"executor.go":      {"maybeWakeParent"},
+		"executor.go":      {"resumeParentAwaitingChild"},
 		"handler.go":       {"resumeQuestionRun"},
 	}
 
