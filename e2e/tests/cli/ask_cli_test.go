@@ -787,6 +787,7 @@ func TestAsk_GraphObjectsList(t *testing.T) {
 	taskTitle := fmt.Sprintf("e2e-ask-listtask-%d", time.Now().UnixMilli())
 	createOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
 		"--type", "Task",
+		"--name", taskTitle,
 		"--properties", fmt.Sprintf(`{"title": "%s", "status": "open"}`, taskTitle),
 		"--project", contextProjectID,
 		"--output", "json")

@@ -939,6 +939,7 @@ func createWorkPackage(t *testing.T, rl *runLog, home, projectID, title string) 
 	wpCreateOut := mustRunCLIInDirWithHome(t, "", home,
 		"graph", "objects", "create",
 		"--type", "WorkPackage",
+		"--name", title,
 		"--properties", string(wpPropsJSON),
 		"--project", projectID,
 		"--output", "json",

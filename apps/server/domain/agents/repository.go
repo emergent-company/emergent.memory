@@ -2133,7 +2133,7 @@ Key facts:
 
 Workflow:
   BRANCH_ID=$(memory graph branches create --name "my-branch" --output json | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
-  memory graph objects create --type Foo --key bar --branch "$BRANCH_ID"
+  memory graph objects create --type Foo --name bar --branch "$BRANCH_ID"
   memory graph branches merge <target-id> --source "$BRANCH_ID"          # dry run
   memory graph branches merge <target-id> --source "$BRANCH_ID" --execute # apply
 

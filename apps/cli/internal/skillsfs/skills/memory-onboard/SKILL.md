@@ -372,13 +372,8 @@ Use the single-create commands **only** when adding one isolated object after th
 MEMORY_PROJECT=$MP memory graph objects create \
   --type Service --name "auth-service" --description "Handles authentication"
 
-# With a stable key for idempotent re-runs (skip if already exists):
-MEMORY_PROJECT=$MP memory graph objects create \
-  --type Service --key "svc-auth" --name "auth-service"
-
-# With --upsert: create-or-update semantics:
-MEMORY_PROJECT=$MP memory graph objects create \
-  --type Service --key "svc-auth" --name "auth-service" --upsert
+# The server assigns the object identity, so a hand-create only carries --name.
+# For stable keys / idempotent re-runs use create-batch, which keeps the key.
 
 # Single relationship — only when adding one:
 MEMORY_PROJECT=$MP memory graph relationships create \

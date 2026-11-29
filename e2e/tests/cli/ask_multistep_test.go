@@ -545,6 +545,7 @@ func TestAsk_MultiStep_DataDiscoveryAndQuery(t *testing.T) {
 	rl.Section("Seed Task objects via CLI")
 	task1Out := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
 		"--type", "Task",
+		"--name", "Implement Auth",
 		"--properties", `{"title": "Implement Auth", "status": "open"}`,
 		"--project", projectID, "--output", "json")
 	rl.CLI("memory graph objects create (Implement Auth)", task1Out)
@@ -556,6 +557,7 @@ func TestAsk_MultiStep_DataDiscoveryAndQuery(t *testing.T) {
 
 	task2Out := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
 		"--type", "Task",
+		"--name", "Design Schema",
 		"--properties", `{"title": "Design Schema", "status": "open"}`,
 		"--project", projectID, "--output", "json")
 	rl.CLI("memory graph objects create (Design Schema)", task2Out)
@@ -567,6 +569,7 @@ func TestAsk_MultiStep_DataDiscoveryAndQuery(t *testing.T) {
 
 	task3Out := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
 		"--type", "Task",
+		"--name", "Setup CI",
 		"--properties", `{"title": "Setup CI", "status": "done"}`,
 		"--project", projectID, "--output", "json")
 	rl.CLI("memory graph objects create (Setup CI)", task3Out)
@@ -801,7 +804,7 @@ func TestAsk_MultiStep_QueryThenMutate(t *testing.T) {
 	for _, task := range tasks {
 		props := fmt.Sprintf(`{"title": %q, "status": %q}`, task.title, task.status)
 		out := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-			"--type", "Task", "--properties", props,
+			"--type", "Task", "--name", task.title, "--properties", props,
 			"--project", projectID, "--output", "json")
 		rl.CLI(fmt.Sprintf("memory graph objects create (Task: %s, %s)", task.title, task.status), out)
 		id := parseJSONField(out, "id")
@@ -1148,7 +1151,7 @@ func TestAsk_MultiStep_CrossTypeGraphTraversal(t *testing.T) {
 	// Team
 	teamName := fmt.Sprintf("Platform-%d", ts)
 	teamOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-		"--type", "Team", "--properties", fmt.Sprintf(`{"name": %q, "org": "engineering"}`, teamName),
+		"--type", "Team", "--name", teamName, "--properties", fmt.Sprintf(`{"name": %q, "org": "engineering"}`, teamName),
 		"--project", projectID, "--output", "json")
 	rl.CLI("memory graph objects create (Team)", teamOut)
 	teamID := parseJSONField(teamOut, "id")
@@ -1160,7 +1163,7 @@ func TestAsk_MultiStep_CrossTypeGraphTraversal(t *testing.T) {
 	// Service: user-api
 	userAPIName := fmt.Sprintf("user-api-%d", ts)
 	userAPIOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-		"--type", "Service", "--properties", fmt.Sprintf(`{"name": %q, "language": "go", "port": "8080"}`, userAPIName),
+		"--type", "Service", "--name", userAPIName, "--properties", fmt.Sprintf(`{"name": %q, "language": "go", "port": "8080"}`, userAPIName),
 		"--project", projectID, "--output", "json")
 	rl.CLI("memory graph objects create (Service: user-api)", userAPIOut)
 	userAPIID := parseJSONField(userAPIOut, "id")
@@ -1172,7 +1175,7 @@ func TestAsk_MultiStep_CrossTypeGraphTraversal(t *testing.T) {
 	// Service: billing-api
 	billingAPIName := fmt.Sprintf("billing-api-%d", ts)
 	billingAPIOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-		"--type", "Service", "--properties", fmt.Sprintf(`{"name": %q, "language": "go", "port": "8081"}`, billingAPIName),
+		"--type", "Service", "--name", billingAPIName, "--properties", fmt.Sprintf(`{"name": %q, "language": "go", "port": "8081"}`, billingAPIName),
 		"--project", projectID, "--output", "json")
 	rl.CLI("memory graph objects create (Service: billing-api)", billingAPIOut)
 	billingAPIID := parseJSONField(billingAPIOut, "id")
@@ -1184,7 +1187,7 @@ func TestAsk_MultiStep_CrossTypeGraphTraversal(t *testing.T) {
 	// Database: users-db
 	usersDBName := fmt.Sprintf("users-db-%d", ts)
 	usersDBOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-		"--type", "Database", "--properties", fmt.Sprintf(`{"name": %q, "engine": "postgres"}`, usersDBName),
+		"--type", "Database", "--name", usersDBName, "--properties", fmt.Sprintf(`{"name": %q, "engine": "postgres"}`, usersDBName),
 		"--project", projectID, "--output", "json")
 	rl.CLI("memory graph objects create (Database: users-db)", usersDBOut)
 	usersDBID := parseJSONField(usersDBOut, "id")
@@ -1196,7 +1199,7 @@ func TestAsk_MultiStep_CrossTypeGraphTraversal(t *testing.T) {
 	// Database: billing-db
 	billingDBName := fmt.Sprintf("billing-db-%d", ts)
 	billingDBOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-		"--type", "Database", "--properties", fmt.Sprintf(`{"name": %q, "engine": "postgres"}`, billingDBName),
+		"--type", "Database", "--name", billingDBName, "--properties", fmt.Sprintf(`{"name": %q, "engine": "postgres"}`, billingDBName),
 		"--project", projectID, "--output", "json")
 	rl.CLI("memory graph objects create (Database: billing-db)", billingDBOut)
 	billingDBID := parseJSONField(billingDBOut, "id")
