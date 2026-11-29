@@ -21,6 +21,7 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/adk/session/bunsession"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/pgutils"
+	"github.com/emergent-company/emergent.memory/pkg/runstatus"
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
 )
@@ -463,6 +464,41 @@ func (r *Repository) MarkOrphanedRunsAsError(ctx context.Context) (int, error) {
 		JobStatusCompleted, now, JobStatusPending, JobStatusProcessing,
 		RunStatusError, now, now, "server restarted while run was in progress",
 		RunStatusRunning,
+	).Exec(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// ReapOrphanedRunJobs retires dispatch jobs whose run is already terminal.
+//
+// The ledger invariant (see MarkOrphanedRunsAsError) is that a terminal run
+// must never leave a non-terminal job row behind, but only two writer paths
+// enforce it: the startup recovery and the stale-run reaper. A run finalized by
+// any other route — a cancel whose executing worker died, a pause reaped on
+// another instance, an executor error after the run row was already written —
+// leaves its job "pending"/"processing" for ever. Such a row can never be
+// claimed (the claim only takes "pending" work for a queued run and retires a
+// job whose run is no longer queued), yet every depth and liveness read still
+// counts it: it inflates AGENT_MAX_PENDING_JOBS and used to suppress the work
+// reconciler for its subject (prod #1208). Closing them here closes the class,
+// not one instance of it.
+func (r *Repository) ReapOrphanedRunJobs(ctx context.Context) (int, error) {
+	terminal := make([]string, 0, len(runstatus.Terminal()))
+	for _, s := range runstatus.Terminal() {
+		terminal = append(terminal, string(s))
+	}
+	res, err := r.db.NewRaw(`
+		UPDATE kb.agent_run_jobs arj
+		   SET status = ?,
+		       completed_at = ?
+		  FROM kb.agent_runs ar
+		 WHERE ar.id = arj.run_id
+		   AND arj.status IN (?, ?)
+		   AND ar.status IN (?)`,
+		JobStatusCompleted, time.Now(), JobStatusPending, JobStatusProcessing, bun.In(terminal),
 	).Exec(ctx)
 	if err != nil {
 		return 0, err

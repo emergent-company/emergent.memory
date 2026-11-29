@@ -182,6 +182,21 @@ func (r *StaleRunReaper) reap(ctx context.Context) {
 		)
 	}
 
+	// A terminal run whose dispatch job never closed — a cancel handled by a
+	// worker that then died, a pause reaped elsewhere, an error written after
+	// the job row was already claimed — leaves a row nothing can claim while
+	// every depth and liveness read still counts it. Close the class here, so
+	// the ledger invariant does not depend on every writer remembering it.
+	if k, err := r.repo.ReapOrphanedRunJobs(ctx); err != nil {
+		r.log.Warn("failed to retire orphaned dispatch jobs",
+			slog.String("error", err.Error()),
+		)
+	} else if k > 0 {
+		r.log.Info("retired dispatch jobs whose run is already terminal",
+			slog.Int("count", k),
+		)
+	}
+
 	r.reapAbandonedPausedWorkRuns(ctx)
 }
 
