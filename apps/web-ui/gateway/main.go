@@ -600,6 +600,7 @@ func main() {
 	e.POST("/skills/:id/restore", s.uiRestoreSkill)
 	e.POST("/skills/:id/delete", s.uiDeleteSkill)
 	e.GET("/backups", s.uiBackups)
+	e.GET("/backups/partial", s.uiBackupsPartial)
 	e.GET("/backups/new", s.uiBackupNewPage)
 	e.POST("/backups", s.uiBackupCreate)
 	e.POST("/backups/schedule", s.uiBackupScheduleSave)
