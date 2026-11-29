@@ -81,9 +81,8 @@ memory graph relationships create \
   --type depends_on --from <src-entity-id> --to <dst-entity-id> \
   --branch "$BRANCH_ID"
 
-# Batch-create objects on the branch (subgraph format):
-# Note: --branch is not yet supported on create-batch; use single-create or
-# set branch_id in the JSON body via --output json piped to curl if needed.
+# Batch-create objects on the branch (subgraph format; --branch is supported):
+memory graph objects create-batch --branch "$BRANCH_ID" --file objects.json
 ```
 
 ---
