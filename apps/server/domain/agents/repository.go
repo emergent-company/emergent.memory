@@ -1332,6 +1332,30 @@ func (r *Repository) FindEnabledByTriggerType(ctx context.Context, triggerType A
 	return agents, nil
 }
 
+// ProjectDeletionState reports whether a project row exists and whether it is
+// soft-deleted (deleted_at set). It is the runtime counterpart of the
+// p.deleted_at IS NULL filter in FindEnabledByTriggerType: the startup path can
+// simply omit a deleted project's agents, but a delete that happens while the
+// process is running must tear down the already-registered triggers, and this
+// lookup is how SyncProjectAgents knows which way to reconcile (#1287).
+func (r *Repository) ProjectDeletionState(ctx context.Context, projectID string) (found bool, deleted bool, err error) {
+	var state struct {
+		DeletedAt *time.Time `bun:"deleted_at"`
+	}
+	err = r.db.NewSelect().
+		TableExpr("kb.projects").
+		Column("deleted_at").
+		Where("id = ?", projectID).
+		Scan(ctx, &state)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	return true, state.DeletedAt != nil, nil
+}
+
 // CreateDefinition creates a new agent definition.
 func (r *Repository) CreateDefinition(ctx context.Context, def *AgentDefinition) error {
 	_, err := r.db.NewInsert().
