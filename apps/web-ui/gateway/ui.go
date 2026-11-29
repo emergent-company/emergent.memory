@@ -1043,12 +1043,14 @@ func chatRunControlOrZero(opts []chatRunControl) chatRunControl {
 }
 
 // chatSessionTarget resolves the workspace's requested session id to the
-// conversation it pre-renders, or "" when the id is a run (or does not
-// resolve). A conversation gets its pending-work dock, session todos and header
-// agent in the first paint under either the canonical ?s= or the legacy ?c=; a
-// run has none of those (they are conversation-backed), and the client learns
-// its real kind from GET /api/sessions/<id>/history. One GetConversation serves
-// both the probe and the dock.
+// conversation it pre-renders and that conversation's pending-work dock, or ""
+// when the id is a run (or does not resolve). A conversation gets its dock,
+// session todos and header agent in the first paint under either the canonical
+// ?s= or the legacy ?c=; a run has none of those (they are conversation-backed),
+// and the client learns its real kind from GET /api/sessions/<id>/history. One
+// GetConversation serves both the probe and the dock, and every fetch here is
+// best-effort: a missing ACP session or a failed dock read degrades to zero data
+// rather than an error.
 func (s *Server) chatSessionTarget(ctx context.Context, id string) (string, chatRunControl) {
 	if id == "" {
 		return "", chatRunControl{}
@@ -1057,40 +1059,16 @@ func (s *Server) chatSessionTarget(ctx context.Context, id string) (string, chat
 	if err != nil {
 		return "", chatRunControl{}
 	}
-	return id, s.chatRunControlWithDetail(ctx, id, detail)
-}
-
-// chatRunControlFor resolves the active conversation's pending-work dock cards
-// and session todos for server-side pre-render. Best-effort: an empty
-// conversation id, a missing ACP session, or any fetch failure degrades to zero
-// data rather than an error.
-func (s *Server) chatRunControlFor(ctx context.Context, convID string) chatRunControl {
-	if convID == "" {
-		return chatRunControl{}
-	}
-	detail, err := s.memory.GetConversation(ctx, convID)
-	if err != nil {
-		detail = nil
-	}
-	return s.chatRunControlWithDetail(ctx, convID, detail)
-}
-
-// chatRunControlWithDetail is the control half of chatSessionTarget for callers
-// that already fetched the conversation detail.
-func (s *Server) chatRunControlWithDetail(ctx context.Context, convID string, detail *ConversationDetail) chatRunControl {
-	if convID == "" {
-		return chatRunControl{}
-	}
-	approvals, questions := s.pendingDockCards(ctx, convID)
+	approvals, questions := s.pendingDockCards(ctx, id)
 	var todos []TodoItem
-	if detail != nil && detail.SessionID != "" {
+	if detail.SessionID != "" {
 		if items, terr := s.memory.ListSessionTodos(ctx, detail.SessionID); terr == nil {
 			todos = todoItems(items)
 		} else {
 			captureError(terr)
 		}
 	}
-	return chatRunControl{Approvals: approvals, Questions: questions, Todos: todos}
+	return id, chatRunControl{Approvals: approvals, Questions: questions, Todos: todos}
 }
 
 // chatSessionParam is the workspace's session id: the canonical ?s= first, the
