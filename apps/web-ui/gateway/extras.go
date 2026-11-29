@@ -124,6 +124,9 @@ func (s *Server) conversationTimeline(ctx context.Context, id string) (*Conversa
 		// all there is to render.
 		return hist, nil
 	}
+	// The header resolve below needs the same record's start instant and agent;
+	// seed it from this read so one conversation detail fetch serves both.
+	s.rememberConversationMeta(ctx, id, detail)
 	hist.Items = messageTimelineItems(detail.Messages)
 	return hist, nil
 }
@@ -135,6 +138,7 @@ func (s *Server) messageOnlyTimeline(ctx context.Context, id string) (*Conversat
 	if err != nil {
 		return nil, err
 	}
+	s.rememberConversationMeta(ctx, id, detail)
 	return &ConversationHistory{ConversationID: id, Items: messageTimelineItems(detail.Messages)}, nil
 }
 
@@ -206,19 +210,21 @@ func (s *Server) sessionTimeline(ctx context.Context, id string) (*ConversationH
 // start instant, so the workspace can head and date a session from the history
 // payload alone. Best-effort: an unresolvable detail leaves the fields unset
 // rather than failing a transcript the caller can already read.
+//
+// The detail and its agent definition are read through conversationMeta's short
+// cache: the facts are stable, so a rail click and the push-driven refreshes
+// that follow do not re-read them on every transcript resolve (#1282).
 func (s *Server) fillConversationMeta(ctx context.Context, hist *ConversationHistory, id string) {
-	detail, err := s.memory.GetConversation(ctx, id)
-	if err != nil || detail == nil {
+	meta, ok := s.conversationMeta(ctx, id)
+	if !ok {
 		return
 	}
-	hist.CreatedAt = detail.CreatedAt
-	if detail.AgentDefinitionID == "" {
+	hist.CreatedAt = meta.createdAt
+	if meta.agentID == "" {
 		return
 	}
-	hist.AgentID = detail.AgentDefinitionID
-	if def, derr := s.memory.GetAgentDefinition(ctx, detail.AgentDefinitionID); derr == nil && def != nil {
-		hist.AgentName = def.Name
-	}
+	hist.AgentID = meta.agentID
+	hist.AgentName = meta.agentName
 }
 
 // --- MCP servers ---

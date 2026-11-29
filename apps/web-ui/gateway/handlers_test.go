@@ -46,6 +46,13 @@ func (f *fakeMemory) catalogCallCount(method string) int {
 	return f.catalogCalls[method]
 }
 
+// conversationFetches reports how many times GetConversation was called.
+func (f *fakeMemory) conversationFetches() int {
+	f.detailMu.Lock()
+	defer f.detailMu.Unlock()
+	return f.detailFetches
+}
+
 // definitionFetches returns a copy of the ids passed to GetAgentDefinition, in
 // order, so a test can assert a request count without racing the handler.
 func (f *fakeMemory) definitionFetches() []string {
@@ -163,13 +170,17 @@ type fakeMemory struct {
 	details          map[string]*ConversationDetail  // detail per conversation id
 	detailErrs       map[string]error                // per-id GetConversation failure (resolver tests)
 	detailErr        error                           // GetConversation failure
-	approvalsErr     error                           // ListToolApprovals failure
-	createConvID     string                          // id returned by CreateObjectConversation
-	createConvErr    error                           // CreateObjectConversation failure
-	createConvErrSeq []error                         // per-call failures, consumed in order before createConvErr
-	convCanonicalID  string                          // last canonicalID passed to CreateObjectConversation
-	convTitle        string                          // last title passed to CreateObjectConversation
-	convMessage      string                          // last message passed to CreateObjectConversation
+	// detailFetches counts GetConversation invocations so a test can pin the
+	// transcript resolver's per-open backend reads (#1282). Guarded by detailMu.
+	detailMu         sync.Mutex
+	detailFetches    int
+	approvalsErr     error   // ListToolApprovals failure
+	createConvID     string  // id returned by CreateObjectConversation
+	createConvErr    error   // CreateObjectConversation failure
+	createConvErrSeq []error // per-call failures, consumed in order before createConvErr
+	convCanonicalID  string  // last canonicalID passed to CreateObjectConversation
+	convTitle        string  // last title passed to CreateObjectConversation
+	convMessage      string  // last message passed to CreateObjectConversation
 	created          []AgentDefinition
 	updatedAgent     *AgentDefinition // last agent passed to UpdateAgentDefinition
 	chatMsg          string
@@ -1193,6 +1204,9 @@ func (f *fakeMemory) CreateObjectConversation(ctx context.Context, canonicalID, 
 }
 
 func (f *fakeMemory) GetConversation(ctx context.Context, id string) (*ConversationDetail, error) {
+	f.detailMu.Lock()
+	f.detailFetches++
+	f.detailMu.Unlock()
 	if f.detailErr != nil {
 		return nil, f.detailErr
 	}

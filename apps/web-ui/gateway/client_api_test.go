@@ -958,7 +958,10 @@ func TestScheduledSessionSummariesCarryBucketAndFailure(t *testing.T) {
 		},
 	}
 	s := &Server{memory: f}
-	sums := s.scheduledSessionSummaries(context.Background())
+	sums, err := s.scheduledSessionSummaries(context.Background())
+	if err != nil {
+		t.Fatalf("scheduledSessionSummaries: %v", err)
+	}
 	if len(sums) != 1 {
 		t.Fatalf("summaries = %d, want 1", len(sums))
 	}
