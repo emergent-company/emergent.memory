@@ -920,33 +920,76 @@ func (r *Repository) UpdateType(ctx context.Context, projectID, typeName string,
 	return &entry, nil
 }
 
-// DeleteType removes a type from the project schema registry
+// DeleteType removes a live type from the project schema registry.
+//
+// A type that still has live children is refused (plan task 3.6): its children
+// keep a parent edge naming it, so deleting it would leave every one of them
+// pointing at a type no live row holds, and the next reconciliation would repair
+// the orphans by re-projecting or adopting them — changing their effective
+// property set without the caller asking. The child set is answered by
+// schemas.ResolveTypeName over the project's live rows (see liveChildrenOf), the
+// same spelling rule the write path normalises with, so a child stored under
+// another case is a child of the row it resolves to (design D8).
+//
+// The check and the delete run in one transaction under the per-project advisory
+// lock the create/update paths take, so a child cannot be created between them.
+//
+// Deleting a leaf removes the row, and the version history cascades with it:
+// kb.project_object_schema_registry_versions.registry_id is ON DELETE CASCADE
+// (00149). A leaf whose history must survive is therefore not deleted — this path
+// has no retirement of its own, and the only retirement in the schema is the
+// hierarchy migration's in-place archiving of a duplicate row.
 func (r *Repository) DeleteType(ctx context.Context, projectID, typeName string) error {
-	// Validate project exists
-	var project Project
-	err := r.db.NewSelect().
-		Model(&project).
-		Where("id = ?", projectID).
-		Scan(ctx)
-	if err != nil {
-		return fmt.Errorf("project not found: %s", projectID)
-	}
+	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// Validate project exists
+		if err := r.requireProject(ctx, tx, projectID); err != nil {
+			return err
+		}
+		if err := takeTreeLock(ctx, tx, projectID); err != nil {
+			return err
+		}
 
-	result, err := r.db.NewDelete().
-		Model((*ProjectObjectSchemaRegistry)(nil)).
-		Where("project_id = ?", projectID).
-		Where("type_name = ?", typeName).
-		Exec(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to delete type: %w", err)
-	}
+		rows, err := loadLiveTreeRows(ctx, tx, projectID)
+		if err != nil {
+			return err
+		}
+		live := make(map[string]string, len(rows))
+		var target *treeRow
+		for i := range rows {
+			live[rows[i].Folded] = rows[i].TypeName
+			if rows[i].TypeName == typeName {
+				target = &rows[i]
+			}
+		}
+		// Only a live row is deletable. A retired row is addressed by its archived
+		// spelling, and deleting it would cascade away exactly the history the
+		// retirement keeps.
+		if target == nil {
+			return fmt.Errorf("type not found: %s", typeName)
+		}
 
-	rowsAffected, _ := result.RowsAffected()
-	if rowsAffected == 0 {
-		return fmt.Errorf("type not found: %s", typeName)
-	}
+		children := liveChildrenOf(*target, rows, live, r.catalogue.Spelling)
+		if len(children) > 0 {
+			return deleteRefusal(target.TypeName, children)
+		}
 
-	return nil
+		result, err := tx.NewDelete().
+			Model((*ProjectObjectSchemaRegistry)(nil)).
+			Where("project_id = ?", projectID).
+			Where("id = ?", target.ID).
+			Where("superseded_at IS NULL").
+			Exec(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to delete type: %w", err)
+		}
+
+		rowsAffected, _ := result.RowsAffected()
+		if rowsAffected == 0 {
+			return fmt.Errorf("type not found: %s", typeName)
+		}
+
+		return nil
+	})
 }
 
 // ListRelationshipTypes returns all relationship types from all active schemas for a project.

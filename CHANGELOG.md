@@ -15,6 +15,17 @@
   catalogue, and the names added are returned as `projectedAncestors`. The Go SDK
   mirrors the field, and the type reads now report `parentType` and `projected`.
 
+- Deleting an object type that still has live children is now refused with `409`
+  naming the children. The delete would otherwise leave every child's parent edge
+  naming a type no live row holds, and the next startup reconciliation would
+  re-project or adopt the orphans — changing their effective property set without
+  the caller asking. A child is matched by the same name resolution the tree uses,
+  so a row stored under a different case blocks the delete of the row it resolves
+  to, and a row that declares no parent belongs to the implicit root rather than to
+  any deletable type. Deleting a leaf still removes the row, and its version
+  history cascades with it; a retired row is not a child, and the endpoint does not
+  delete a retired row either, so the history a retirement preserves survives.
+
 - `emergent-schemaregistry`: an operator command that resolves legacy
   object-type names differing only in case (for example `Person` and `person`).
   It reports what it will do and changes nothing without `-confirm`; when it

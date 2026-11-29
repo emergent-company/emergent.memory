@@ -333,7 +333,7 @@ func (h *Handler) UpdateType(c echo.Context) error {
 
 // DeleteType handles DELETE /api/schema-registry/projects/:projectId/types/:typeName
 // @Summary      Delete registered type
-// @Description  Removes a type from the project schema registry
+// @Description  Removes a leaf type from the project schema registry. A type that still has live child types is refused with 409 naming them, and its version history is deleted with it.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -343,6 +343,7 @@ func (h *Handler) UpdateType(c echo.Context) error {
 // @Failure      400 {object} apperror.Error "Bad request"
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Failure      404 {object} apperror.Error "Type not found"
+// @Failure      409 {object} apperror.Error "Type still has live children"
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/types/{typeName} [delete]
 // @Security     bearerAuth
@@ -356,6 +357,13 @@ func (h *Handler) DeleteType(c echo.Context) error {
 
 	err := h.repo.DeleteType(c.Request().Context(), projectID, typeName)
 	if err != nil {
+		// A type that still has live children is a state conflict (409), the same
+		// status a duplicate name gets on create: the request is well formed, the
+		// registry's state is what refuses it. The repository returns the conflict
+		// already, naming the children so the caller knows what to re-parent.
+		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
+			return appErr
+		}
 		if strings.Contains(err.Error(), "project not found") {
 			return apperror.NewBadRequest("Project not found")
 		}
