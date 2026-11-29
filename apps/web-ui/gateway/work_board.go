@@ -253,8 +253,9 @@ func boardStalledQueues(queues []AgentQueueStat) []AgentQueueStat {
 // is not re-sent on every board frame. It hashes the rendered label rather than
 // the raw counters: `oldestPendingSeconds` advances every second, so hashing it
 // would change the signature on every heartbeat and defeat the guard for exactly
-// the busy queues that hold the stream open. The label is bucketed to the minute,
-// which is the precision the readout prints.
+// the busy queues that hold the stream open. The label only moves at the
+// precision it prints — seconds under a minute, then whole minutes — so the
+// signature is stable between the frames a reader would see as identical.
 func boardQueueSignature(queues []AgentQueueStat) string {
 	var b strings.Builder
 	for _, q := range queues {

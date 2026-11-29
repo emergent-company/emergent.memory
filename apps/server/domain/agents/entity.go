@@ -1377,9 +1377,10 @@ type AgentQueue struct {
 	// (a job is created on enqueue), so it is only read alongside Pending.
 	OldestPendingSeconds int `bun:"-" json:"oldestPendingSeconds"`
 	// Stalled is true when the queue holds work that is due and nothing is
-	// processing it: the starvation shape. Computed by the depth query (the one
-	// place that knows about retry backoff and queue enablement), so the board
-	// renders the server's verdict instead of re-deriving it from counters.
+	// processing it: the starvation shape. Computed by the depth query, which
+	// shares StalledQueueGrace and the same three exclusions (retry backoff,
+	// disabled queue, missing queue row) with the reaper's sweep, so the board
+	// renders a verdict instead of re-deriving one from counters.
 	Stalled bool `bun:"-" json:"stalled"`
 }
 
