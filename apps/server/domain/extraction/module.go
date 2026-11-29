@@ -2,6 +2,7 @@ package extraction
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/mcp"
 	"github.com/emergent-company/emergent.memory/domain/modelconfig"
 	"github.com/emergent-company/emergent.memory/domain/notifications"
+	"github.com/emergent-company/emergent.memory/domain/pipeline"
 	"github.com/emergent-company/emergent.memory/domain/projects"
 	"github.com/emergent-company/emergent.memory/domain/provider"
 	"github.com/emergent-company/emergent.memory/domain/scheduler"
@@ -257,6 +259,7 @@ var Module = fx.Module("extraction",
 		RegisterBranchSweepWorkerLifecycle,
 		RegisterGovernorModeWatcherLifecycle,
 		wireConflictReconciler,
+		wireMergeJudge,
 	),
 )
 
@@ -303,6 +306,54 @@ func wireConflictReconciler(graphSvc *graph.Service, modelFactory *adk.ModelFact
 		return
 	}
 	graphSvc.SetConflictReconciler(NewConflictReconciler(modelFactory, modelCfg, log))
+}
+
+// wireMergeJudge injects the optional decision-model judge into the graph
+// service, so a merge can ask "same entity?" about a cosine-similar pair
+// instead of always parking it for a human. It reuses the same generative
+// model and resolver as the conflict reconciler. Missing dependencies leave
+// the judge nil, which keeps the existing review behaviour.
+//
+// The same wiring supplies the project-policy source. Graph reads the judge
+// settings from that source and clamps every merge request to it, so a caller
+// that can set the wire DTO cannot enable judging on a project whose policy
+// leaves it off, lower the confidence floor, or raise the billed-call cap.
+func wireMergeJudge(graphSvc *graph.Service, modelFactory *adk.ModelFactory, modelCfg *modelconfig.Service, projectsRepo *projects.Repository, log *slog.Logger) {
+	if graphSvc == nil || modelFactory == nil || modelCfg == nil {
+		return
+	}
+	graphSvc.
+		WithMergeJudge(NewMergeJudge(modelFactory, modelCfg, log)).
+		WithMergeJudgePolicySource(&mergeJudgePolicyAdapter{projects: projectsRepo})
+}
+
+// mergeJudgePolicyAdapter reads the judge knobs from the project's stored
+// knowledge-pipeline policy. It lives here because extraction may import both
+// graph and projects; graph cannot import the pipeline package itself.
+type mergeJudgePolicyAdapter struct {
+	projects *projects.Repository
+}
+
+func (a *mergeJudgePolicyAdapter) MergeJudgePolicy(ctx context.Context, projectID uuid.UUID) (graph.MergeJudgePolicy, error) {
+	if a.projects == nil {
+		return graph.MergeJudgePolicy{}, fmt.Errorf("projects repository is not configured")
+	}
+	project, err := a.projects.GetByID(ctx, projectID.String(), false)
+	if err != nil {
+		return graph.MergeJudgePolicy{}, err
+	}
+	if project == nil {
+		return graph.MergeJudgePolicy{}, fmt.Errorf("project %s not found", projectID)
+	}
+	pol, err := pipeline.Resolve(project.PipelineMode, project.PipelinePolicy)
+	if err != nil {
+		return graph.MergeJudgePolicy{}, err
+	}
+	return graph.MergeJudgePolicy{
+		Enabled:   pol.Merge.SameEntityJudge,
+		Threshold: pol.Merge.JudgeThreshold,
+		MaxPerRun: pol.Merge.JudgeMaxPerRun,
+	}, nil
 }
 
 // NewMCPDomainClassifierHandler creates a DomainClassifierHandler for injection into

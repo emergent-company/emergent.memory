@@ -89,6 +89,17 @@ type MergePolicy struct {
 	// before subsequent conflicts fall back to deterministic newest-wins. Only
 	// consulted under the "reconcile" policy; 0 means "use the default".
 	ReconcileMaxPerRun int `json:"reconcile_max_per_run"`
+	// SameEntityJudge enables the optional decision-model judge over pairs the
+	// cosine probe classified as similar. Off by default: it spends model calls
+	// and can auto-absorb duplicates that a project may prefer to review.
+	SameEntityJudge bool `json:"same_entity_judge"`
+	// JudgeThreshold is the minimum calibrated confidence for acting on a judge
+	// verdict. Only consulted when SameEntityJudge is enabled; 0 means "use the
+	// default" (0.85).
+	JudgeThreshold float32 `json:"judge_threshold"`
+	// JudgeMaxPerRun caps judge calls per merge. Only consulted when
+	// SameEntityJudge is enabled; 0 means "use the default" (50).
+	JudgeMaxPerRun int `json:"judge_max_per_run"`
 }
 
 // BudgetPolicy sets per-day spend ceilings for the automated parts of the
@@ -148,6 +159,9 @@ func suggest() Policy {
 			BranchRetentionDays:  7,
 			SweepIntervalMinutes: 30,
 			ReconcileMaxPerRun:   50,
+			SameEntityJudge:      false,
+			JudgeThreshold:       0.85,
+			JudgeMaxPerRun:       50,
 		},
 	}
 }
@@ -240,6 +254,12 @@ func Validate(p Policy) error {
 	}
 	if p.Merge.ReconcileMaxPerRun < 0 || p.Merge.ReconcileMaxPerRun > 1000 {
 		return fmt.Errorf("merge.reconcile_max_per_run must be within [0,1000]")
+	}
+	if p.Merge.JudgeThreshold < 0 || p.Merge.JudgeThreshold > 1 {
+		return fmt.Errorf("merge.judge_threshold must be within [0,1]")
+	}
+	if p.Merge.JudgeMaxPerRun < 0 || p.Merge.JudgeMaxPerRun > 1000 {
+		return fmt.Errorf("merge.judge_max_per_run must be within [0,1000]")
 	}
 	if p.Budget.DiscoverySpendCapUSDPerDay < 0 || p.Budget.ExtractionSpendCapUSDPerDay < 0 {
 		return fmt.Errorf("budget caps must be non-negative")

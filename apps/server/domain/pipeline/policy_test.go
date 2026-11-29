@@ -116,6 +116,55 @@ func TestValidateReconcile(t *testing.T) {
 	}
 }
 
+// TestMergeJudgePolicy pins the optional judge's safe defaults and its
+// validation bounds. The judge is off in every preset: enabling it is a
+// project decision, not a mode side effect.
+func TestMergeJudgePolicy(t *testing.T) {
+	for _, mode := range []string{ModeSuggest, ModeAuto, ModeOff} {
+		pol := DefaultPolicy(mode)
+		if pol.Merge.SameEntityJudge {
+			t.Fatalf("%s: judge must be off by default", mode)
+		}
+		if pol.Merge.JudgeThreshold != 0.85 {
+			t.Fatalf("%s: judge threshold = %v, want 0.85", mode, pol.Merge.JudgeThreshold)
+		}
+		if pol.Merge.JudgeMaxPerRun != 50 {
+			t.Fatalf("%s: judge cap = %d, want 50", mode, pol.Merge.JudgeMaxPerRun)
+		}
+	}
+
+	good := DefaultPolicy(ModeSuggest)
+	good.Merge.SameEntityJudge = true
+	good.Merge.JudgeThreshold = 0.9
+	good.Merge.JudgeMaxPerRun = 20
+	if err := Validate(good); err != nil {
+		t.Fatalf("an opt-in judge policy must validate: %v", err)
+	}
+
+	for _, mutate := range []func(*Policy){
+		func(p *Policy) { p.Merge.JudgeThreshold = 1.1 },
+		func(p *Policy) { p.Merge.JudgeThreshold = -0.1 },
+		func(p *Policy) { p.Merge.JudgeMaxPerRun = -1 },
+		func(p *Policy) { p.Merge.JudgeMaxPerRun = 1001 },
+	} {
+		bad := DefaultPolicy(ModeSuggest)
+		mutate(&bad)
+		if err := Validate(bad); err == nil {
+			t.Fatalf("expected invalid judge policy to fail validation: %+v", bad.Merge)
+		}
+	}
+
+	// A complete policy round-trips the new fields.
+	raw := good.Marshal()
+	parsed, err := ParseComplete(raw)
+	if err != nil {
+		t.Fatalf("ParseComplete: %v", err)
+	}
+	if !parsed.Merge.SameEntityJudge || parsed.Merge.JudgeThreshold != 0.9 || parsed.Merge.JudgeMaxPerRun != 20 {
+		t.Fatalf("judge fields did not round-trip: %+v", parsed.Merge)
+	}
+}
+
 func TestParseRoundTrip(t *testing.T) {
 	p := DefaultPolicy(ModeAuto)
 	raw := p.Marshal()
