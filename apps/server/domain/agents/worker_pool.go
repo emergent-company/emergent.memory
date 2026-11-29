@@ -634,43 +634,13 @@ func (p *WorkerPool) reenqueueParent(ctx context.Context, log *slog.Logger, run 
 	)
 }
 
-// handleFailure increments the consecutive failure counter for an agent and
-// auto-disables it when the threshold is reached.
+// handleFailure records a failed queued run: it increments the agent's
+// consecutive-failure counter and trips the circuit breaker at the threshold.
+// The accounting itself is shared with the inline (cron and legacy reaction)
+// path — see recordAgentFailure — because the pool is not the only entry point
+// that can fail an agent.
 func (p *WorkerPool) handleFailure(ctx context.Context, log *slog.Logger, agent *Agent) {
-	if err := p.repo.IncrementFailureCounter(ctx, agent.ID); err != nil {
-		log.Warn("failed to increment failure counter",
-			slog.String("agent_id", agent.ID),
-			slog.String("error", err.Error()),
-		)
-		return
-	}
-
-	// Reload agent to get the updated consecutive_failures count.
-	updated, err := p.repo.FindByID(ctx, agent.ID, nil)
-	if err != nil || updated == nil {
-		log.Warn("failed to reload agent after failure increment", slog.String("agent_id", agent.ID))
-		return
-	}
-
-	threshold := p.executor.safeguards.ConsecutiveFailureThreshold
-	if threshold <= 0 {
-		threshold = 5 // safe fallback
-	}
-	if updated.ConsecutiveFailures >= threshold {
-		reason := fmt.Sprintf("auto-disabled after %d consecutive failures", updated.ConsecutiveFailures)
-		log.Error("auto-disabling agent due to consecutive failures",
-			slog.String("agent_id", agent.ID),
-			slog.String("agent_name", agent.Name),
-			slog.Int("consecutive_failures", updated.ConsecutiveFailures),
-			slog.Int("threshold", threshold),
-		)
-		if disableErr := p.repo.DisableAgent(ctx, agent.ID, reason); disableErr != nil {
-			log.Error("failed to auto-disable agent",
-				slog.String("agent_id", agent.ID),
-				slog.String("error", disableErr.Error()),
-			)
-		}
-	}
+	recordAgentFailure(ctx, p.repo, p.executor.safeguards.ConsecutiveFailureThreshold, log, agent)
 }
 
 // sleep pauses the worker for the poll interval or until context is cancelled.

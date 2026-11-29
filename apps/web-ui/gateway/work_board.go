@@ -221,12 +221,21 @@ func (w *AgentWorkConfig) RuleFor(objectType string) *AgentObjectRule {
 	return nil
 }
 
-// boardUnhealthyAgents returns the runtime reaction agents that are unhealthy
-// (disabled, or carrying consecutive failures) — the circuit-breaker readout.
+// boardUnhealthyAgents returns the agents that are unhealthy — the
+// circuit-breaker readout.
+//
+// A failure count belongs here whatever the trigger type. The readout used to
+// list reaction agents only, on the reasoning that a broken reaction agent is
+// invisible while a schedule is checked by a human — the opposite is true: a
+// scheduled agent fires with nobody asking and, until #1279, its failures never
+// even incremented the counter, so four of them failed every tick for a month
+// and this banner said nothing. A *disabled* agent is still reported only for
+// the reaction trigger, where disabled means the breaker fired rather than an
+// operator thinking better of a manual or scheduled one.
 func boardUnhealthyAgents(agents []ScheduledAgent) []ScheduledAgent {
 	var out []ScheduledAgent
 	for _, a := range agents {
-		if a.TriggerType == "reaction" && (!a.Enabled || a.ConsecutiveFailures > 0) {
+		if a.ConsecutiveFailures > 0 || (a.TriggerType == "reaction" && !a.Enabled) {
 			out = append(out, a)
 		}
 	}
