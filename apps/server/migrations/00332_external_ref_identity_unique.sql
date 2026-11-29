@@ -52,11 +52,15 @@
 -- `head_sha` properties either side carries, and with neither present the order
 -- falls back to status and recency.
 --
--- Only rows the unique index can actually constrain take part: a non-empty
--- `source_id` AND `external_id`. The index is a btree, so it treats a NULL
--- expression as distinct and never refuses a second row for it; collapsing such
--- a group would retire HEAD rows the identity never covered (an `external_id`
--- property on an unrelated imported object is not a source reference).
+-- Only rows the unique index can actually constrain take part: those whose
+-- `source_id` and `external_id` expressions are non-NULL. The index is a btree,
+-- so a NULL expression is distinct and never refuses a second row; collapsing
+-- such a group would retire HEAD rows the identity never covered (an
+-- `external_id` property on an unrelated imported object is not a source
+-- reference). The predicate is IS NOT NULL rather than non-empty on purpose: an
+-- empty string is a *value*, two rows sharing it collide in the index, and
+-- excluding them would let the CREATE UNIQUE INDEX below fail on a shape this
+-- statement was meant to repair.
 WITH pr AS (
     SELECT DISTINCT ON (
                project_id,
@@ -89,8 +93,8 @@ ranked AS (
             AND pr.ext = o.properties->>'external_id'
      WHERE o.supersedes_id IS NULL
        AND o.branch_id IS NULL
-       AND COALESCE(o.properties->>'source_id', '') <> ''
-       AND COALESCE(o.properties->>'external_id', '') <> ''
+       AND o.properties->>'source_id' IS NOT NULL
+       AND o.properties->>'external_id' IS NOT NULL
     WINDOW w AS (
         PARTITION BY o.project_id,
                      o.type,
