@@ -9,6 +9,9 @@ import UIKit
 /// the home indicator and the close glyph all drew dark over the feed.
 @MainActor
 struct MemoryQRScannerChromeTests {
+    /// A modern phone width, so the close control is hosted with room to spare.
+    private let probeWidth: CGFloat = 200
+
     /// The presentation scheme is fixed rather than inherited from the device;
     /// returning to the device scheme is exactly what made the chrome
     /// disappear into the feed on a light device.
@@ -27,7 +30,7 @@ struct MemoryQRScannerChromeTests {
                     .environment(\.dynamicTypeSize, size)
             )
             _ = host.view
-            let fitted = host.sizeThatFits(in: CGSize(width: 200, height: .greatestFiniteMagnitude))
+            let fitted = host.sizeThatFits(in: CGSize(width: probeWidth, height: .greatestFiniteMagnitude))
             #expect(fitted.width >= 44, "close control width at \(size)")
             #expect(fitted.height >= 44, "close control height at \(size)")
         }
