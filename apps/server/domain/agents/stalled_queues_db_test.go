@@ -227,8 +227,12 @@ func TestListQueues_StalledExcludesBackoffAndDisabled(t *testing.T) {
 
 	paused, err := repo.CreateRunQueued(ctx, agentID, 1, CreateRunQueuedOptions{Queue: "paused"})
 	require.NoError(t, err)
+	// Both ages must be moved: `next_run_at` is what the stall test reads, so a
+	// fixture that ages only `created_at` leaves the job due now, stalled false for
+	// the wrong reason, and the `enabled` term untested — deleting it from the
+	// depth query would not fail this test.
 	_, err = tdb.DB.NewRaw(
-		`UPDATE kb.agent_run_jobs SET created_at = now() - interval '10 minutes' WHERE run_id = ?`,
+		`UPDATE kb.agent_run_jobs SET created_at = now() - interval '10 minutes', next_run_at = now() - interval '10 minutes' WHERE run_id = ?`,
 		paused.ID).Exec(ctx)
 	require.NoError(t, err)
 
