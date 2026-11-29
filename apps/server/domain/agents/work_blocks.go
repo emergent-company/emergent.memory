@@ -146,7 +146,9 @@ func (r *Repository) RunExhaustedStepBudget(ctx context.Context, runID string) (
 // It reports whether this call is the one that recorded the class. A false
 // return with a nil error means the row was already classed — by a writer that
 // won the race, or by an earlier pass — and the caller must honour that class
-// rather than the verdict it derived from its own stale read.
+// rather than the verdict it derived from its own stale read. (A nil repository
+// or an empty id also returns false, so callers treat "false" as "this call did
+// not decide the class", never as proof of what the class is.)
 func (r *Repository) ClassifyWorkBlockStepLimit(ctx context.Context, canonicalID string) (bool, error) {
 	if r == nil || canonicalID == "" {
 		return false, nil

@@ -274,18 +274,18 @@ func TestStepLimitPark_DerivesTheClassFromTheRun(t *testing.T) {
 	// reconciler recorded its verdict, and the UPDATE then finds nothing to
 	// write. The derived verdict must not survive that: honour the class that
 	// won, or the block would be auto-resumed once despite being a protocol park.
-	raced := uuid.NewString()
-	insertWorkBlock(t, ctx, tdb.DB, projectID, raced, "run ended without a work terminator", "", exhaustedRun)
-	stale, err := repo.GetWorkBlock(ctx, raced)
+	contendedID := uuid.NewString()
+	insertWorkBlock(t, ctx, tdb.DB, projectID, contendedID, "run ended without a work terminator", "", exhaustedRun)
+	stale, err := repo.GetWorkBlock(ctx, contendedID)
 	require.NoError(t, err)
 	require.Nil(t, stale.FailureClass)
 	_, err = tdb.DB.ExecContext(ctx,
 		`UPDATE kb.work_blocks SET failure_class = ? WHERE canonical_id = ?::uuid`,
-		string(FailureClassProtocol), raced)
+		string(FailureClassProtocol), contendedID)
 	require.NoError(t, err)
 	require.False(t, rc.stepLimitPark(ctx, stale),
 		"a block classified by another writer must not be resumed on a stale read")
-	held, err := repo.GetWorkBlock(ctx, raced)
+	held, err := repo.GetWorkBlock(ctx, contendedID)
 	require.NoError(t, err)
 	require.NotNil(t, held.FailureClass)
 	require.Equal(t, string(FailureClassProtocol), *held.FailureClass)
