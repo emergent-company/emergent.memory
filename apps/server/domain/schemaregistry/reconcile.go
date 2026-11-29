@@ -487,25 +487,29 @@ func (r *TreeReconciler) resolveAncestor(
 	if name == "" {
 		return "", nil
 	}
-	if name == catalog.RootTypeName {
+	// One rule for what a name stands for, shared with the write validator
+	// (schemas.ResolveTypeName): a live row's spelling wins, a case variant of the
+	// reserved root is the root, and otherwise the catalogue's spelling is projected
+	// with the chain above it (D5).
+	folded := strings.ToLower(name)
+	spelling, ok := schemas.ResolveTypeName(name, live, r.catalogue.Spelling)
+	if !ok {
+		// Not a catalogue type and not installed: the assertion refuses the
+		// dangling edge rather than inventing a row for it.
+		return "", nil
+	}
+	if spelling == catalog.RootTypeName {
+		// The root is implicit, so no row is projected for it (design D3).
 		return catalog.RootTypeName, nil
+	}
+	if _, installed := live[folded]; installed {
+		return spelling, nil
 	}
 	if depth > schemas.MaxTypeTreeDepth {
 		return "", fmt.Errorf("catalogue parent chain for %q is deeper than %d; the shipped catalogue is not a tree", name, schemas.MaxTypeTreeDepth)
 	}
-	folded := strings.ToLower(name)
-	if spelling, ok := live[folded]; ok {
-		return spelling, nil
-	}
-	if strings.EqualFold(name, catalog.RootTypeName) {
-		// A case variant of the reserved root with no live row to resolve: the
-		// root is implicit, so no row is projected for it (design D3).
-		return catalog.RootTypeName, nil
-	}
-	ct, ok := r.byFolded[folded]
+	ct, ok := r.byFolded[strings.ToLower(spelling)]
 	if !ok {
-		// Not a catalogue type and not installed: the assertion refuses the
-		// dangling edge rather than inventing a row for it.
 		return "", nil
 	}
 	if len(ct.definition) == 0 {

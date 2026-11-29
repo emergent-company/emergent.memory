@@ -18,6 +18,14 @@ import (
 // the pack install, the discovery apply and the manifest import all run the same
 // rules (D7), and a test can exercise them without a project.
 //
+// It returns the write set to persist, normalised. Each Parent is replaced with
+// the spelling the registry holds for that parent — a live row's, else the
+// catalogue's — and a write that proposes no parent inherits the stored edge. The
+// normalisation is the point, not a convenience: a caller that persisted the
+// declared spelling of a case-variant parent would store an edge the resolver
+// walks past (the registry is case-insensitive, the resolver is exact), and D5
+// would project the catalogue's spelling beside an edge that names another.
+//
 // existing is the project's live registry as the resolver sees it: names as
 // stored, parents as stored (empty when none), properties as declared.
 // catalogue is the shipped catalogue the same way; a parent found only there is
@@ -27,218 +35,314 @@ import (
 //
 // A write whose Parent is empty proposes no parent, not "clear the parent": an
 // update that omits the field preserves the stored edge, and a create defaults to
-// the reserved root (D7). The caller resolves those defaults before validating,
-// so a non-root write that arrives with no parent and no stored parent is a
-// second root and is refused.
+// the reserved root (D7). The caller resolves the create default before
+// validating, so a non-root write that arrives with no parent and no stored
+// parent is a second root and is refused.
 //
 // The cycle, depth and root-shape checks are answered by TypeTreeResolver over the
 // post-write set rather than by a second walk here: one implementation of the walk
 // is what keeps a write the validator accepts from being a tree the read path
-// resolves differently (D10).
-func ValidateTypeTree(existing, catalogue, writes []TypeNode) error {
+// resolves differently (D10). They are scoped to the written type, its ancestors
+// and its descendants — the part of the tree a write can change — so a row that is
+// already broken somewhere else in the project is the reconciliation's finding and
+// does not refuse every write in the project.
+func ValidateTypeTree(existing, catalogue, writes []TypeNode) ([]TypeNode, error) {
 	if len(writes) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	live := indexTypes(existing)
 	cat := indexTypes(catalogue)
+	catSpellings := spellings(catalogue)
 
-	// Check 1: one parent per type. A write set that carries the same type twice
-	// cannot say which parent wins, so it is refused rather than resolved by
-	// order. Two writes that agree are redundant, not contradictory.
-	proposed := make(map[string]TypeNode, len(writes))
+	// The names this request will store. A written spelling wins over the stored
+	// one, so a parent that names a type the same request rewrites resolves to the
+	// spelling that request persists instead of to a row it replaces.
+	lookup := spellings(existing)
 	for _, w := range writes {
-		key := strings.ToLower(w.Name)
-		if key == "" {
-			return apperror.NewValidation("a type write has an empty name")
+		if name := strings.TrimSpace(w.Name); name != "" {
+			lookup[strings.ToLower(name)] = name
 		}
-		if prev, ok := proposed[key]; ok && strings.TrimSpace(prev.Parent) != strings.TrimSpace(w.Parent) {
-			return apperror.NewValidationf(
-				"type %q is written twice with different parents (%q and %q)",
-				prev.Name, prev.Parent, w.Parent)
-		}
-		proposed[key] = w
 	}
 
-	// The set the write leaves behind: live rows, overlaid with the writes. A
-	// write that proposes no parent keeps the stored edge rather than clearing it
-	// (D7), so the overlay must carry the stored parent forward — otherwise an
-	// ordinary update would read as a second root.
-	post := make(map[string]TypeNode, len(live)+len(proposed))
-	for k, n := range live {
-		post[k] = n
-	}
-	for k, n := range proposed {
-		if strings.TrimSpace(n.Parent) == "" {
-			if stored, ok := live[k]; ok {
-				n.Parent = stored.Parent
-			}
-		}
-		post[k] = n
-	}
-
+	// Checks 1, 2 and the root half of 4, write by write, producing the set to
+	// persist. A duplicate write that agrees is redundant rather than
+	// contradictory: it is dropped, and the survivor is the row the caller stores.
+	normalised := make([]TypeNode, 0, len(writes))
+	seen := make(map[string]int, len(writes))
 	for _, w := range writes {
-		declared := strings.TrimSpace(w.Parent)
-
-		// Check 4 (continued): the reserved root is the one type with no parent,
-		// so a write to it may not declare one.
-		if w.Name == RootTypeName {
-			if declared != "" {
-				return apperror.NewValidationf(
-					"the reserved root %q may not declare a parent (%q)", w.Name, declared)
-			}
-			continue
+		w.Name = strings.TrimSpace(w.Name)
+		if w.Name == "" {
+			return nil, apperror.NewValidation("a type write has an empty name")
 		}
-
-		// Check 4: a type other than the reserved root may not be left without a
-		// parent. The caller defaults a create to the root and preserves a stored
-		// edge on update, so reaching this means a write proposed no parent for a
-		// type that has none — a second root.
-		if declared == "" {
-			if post[strings.ToLower(w.Name)].parentSpelling() == "" {
-				return apperror.NewValidationf(
-					"type %q has no parent; only the reserved root %q may have none",
-					w.Name, RootTypeName)
-			}
-			continue
-		}
-
-		// Check 2: the parent resolves in the post-write registry, or in the
-		// catalogue (which the write projects), or the row is refused.
-		if resolveTreeName(declared, post, cat) == "" {
-			return apperror.NewValidationf(
-				"type %q declares parent %q, which is neither a live type in the project nor a catalogue type",
-				w.Name, declared)
-		}
-	}
-
-	// Checks 3, 5 and 4 (exactly one root) over the whole post-write set, so a
-	// re-parent that pushes an existing subtree past the depth bound is refused
-	// even when the written type's own chain is short.
-	written := make([]string, 0, len(proposed))
-	for key := range proposed {
-		written = append(written, key)
-	}
-	sort.Strings(written)
-	resolver, err := NewTypeTreeResolver(treeNodes(post, cat, written))
-	if err != nil {
-		return apperror.NewValidationf("%v", err)
-	}
-
-	// Check 6: an own property may override an ancestor's only with the same type
-	// and format (D9). The ancestor set is the resolver's, so it includes the
-	// whole catalogue closure the write projects and a nearer declaration wins
-	// exactly as it does at read time.
-	for _, w := range writes {
-		if len(w.Properties) == 0 {
-			continue
-		}
-		declared := strings.TrimSpace(w.Parent)
-		if declared == "" || w.Name == RootTypeName {
-			continue
-		}
-		parent := resolveTreeName(declared, post, cat)
-		eff, err := resolver.Effective(parent)
+		parent, err := treeParentForWrite(w, live, lookup, catSpellings)
 		if err != nil {
-			return apperror.NewValidationf("%v", err)
+			return nil, err
 		}
-		if err := checkPropertyCompatibility(w, eff.Properties); err != nil {
-			return err
+		w.Parent = parent
+
+		key := strings.ToLower(w.Name)
+		if at, ok := seen[key]; ok {
+			if normalised[at].Parent != parent {
+				return nil, apperror.NewValidationf(
+					"type %q is written twice with different parents (%q and %q)",
+					normalised[at].Name, normalised[at].Parent, parent)
+			}
+			continue
+		}
+		seen[key] = len(normalised)
+		normalised = append(normalised, w)
+	}
+
+	// The tree the resolver will see after the write: the written set over the
+	// stored rows, plus the catalogue closure of every ancestor the project does
+	// not hold.
+	set := postWriteTree(live, normalised, lookup, catSpellings, cat)
+	children := childIndex(set)
+
+	// Checks 3, 4 and 5 over the part of that tree the write can change, and check
+	// 6 against the ancestor set the resolver computes for it.
+	for _, w := range normalised {
+		resolver, err := NewTypeTreeResolver(treeNeighbourhood(set, children, w.Name))
+		if err != nil {
+			return nil, apperror.NewValidationf("type %q cannot be written: %v", w.Name, err)
+		}
+		if len(w.Properties) == 0 || w.Parent == "" {
+			continue
+		}
+		effective, err := resolver.Effective(w.Parent)
+		if err != nil {
+			return nil, apperror.NewValidationf("type %q cannot be written: %v", w.Name, err)
+		}
+		if err := checkPropertyCompatibility(w, effective.Properties); err != nil {
+			return nil, err
 		}
 	}
 
-	return nil
+	return normalised, nil
 }
 
-// parentSpelling returns the parent a node declares, trimmed.
-func (n TypeNode) parentSpelling() string {
-	return strings.TrimSpace(n.Parent)
+// treeParentForWrite normalises the parent a write proposes and applies check 2
+// (the parent resolves) and check 4 (only the reserved root has none).
+//
+// An empty parent on an update means "keep the stored edge"; on a create the
+// caller has already defaulted it to the root, so an empty parent with no stored
+// row is the second-root case in D7's list.
+func treeParentForWrite(w TypeNode, live map[string]TypeNode, lookup, catSpellings map[string]string) (string, error) {
+	declared := strings.TrimSpace(w.Parent)
+
+	if w.Name == RootTypeName {
+		if declared != "" {
+			return "", apperror.NewValidationf(
+				"the reserved root %q may not declare a parent (%q)", w.Name, declared)
+		}
+		return "", nil
+	}
+
+	if declared == "" {
+		stored, ok := live[strings.ToLower(w.Name)]
+		if !ok || strings.TrimSpace(stored.Parent) == "" {
+			return "", apperror.NewValidationf(
+				"type %q has no parent; only the reserved root %q may have none",
+				w.Name, RootTypeName)
+		}
+		// The update keeps the stored edge; it is normalised like a declared one, so
+		// the checks run over the tree the read path will walk.
+		return resolvedEdge(stored.Parent, w.Name, lookup, catSpellings), nil
+	}
+
+	resolved, ok := ResolveTypeName(declared, lookup, catSpellings)
+	if !ok {
+		return "", apperror.NewValidationf(
+			"type %q declares parent %q, which is neither a live type in the project nor a catalogue type",
+			w.Name, declared)
+	}
+	return resolved, nil
+}
+
+// postWriteTree is the tree the resolver sees after the write, keyed by exact
+// name. A write replaces the stored row it names case-insensitively, because the
+// registry holds one live row per folded name.
+func postWriteTree(live map[string]TypeNode, writes []TypeNode, lookup, catSpellings map[string]string, cat map[string]TypeNode) map[string]TypeNode {
+	set := make(map[string]TypeNode, len(live)+len(writes)+len(cat))
+	for _, n := range live {
+		n.Name = strings.TrimSpace(n.Name)
+		if n.Name == "" {
+			continue
+		}
+		n.Parent = resolvedEdge(n.Parent, n.Name, lookup, catSpellings)
+		set[n.Name] = n
+	}
+	for _, n := range writes {
+		if stored, ok := live[strings.ToLower(n.Name)]; ok && stored.Name != n.Name {
+			delete(set, stored.Name)
+		}
+		set[n.Name] = n
+	}
+	addCatalogueClosure(set, cat, catSpellings)
+	return set
+}
+
+// resolvedEdge returns the spelling an edge stands for, or the edge unchanged when
+// it resolves nowhere: a dangling edge is the reconciliation's finding (it reports
+// it), and a write is not the place to invent a target for one.
+func resolvedEdge(parent, name string, lookup, catSpellings map[string]string) string {
+	parent = strings.TrimSpace(parent)
+	if parent == "" || name == RootTypeName {
+		return ""
+	}
+	if resolved, ok := ResolveTypeName(parent, lookup, catSpellings); ok {
+		return resolved
+	}
+	return parent
+}
+
+// addCatalogueClosure adds the catalogue's node for every parent the set
+// references but does not hold, and then for that node's parent, so a projected
+// chain is present in full rather than ending at the first uninstalled ancestor.
+// The reserved root is always added when the catalogue has it: it is implicit, and
+// a walk that cannot find it cannot count depth or recognise a root.
+func addCatalogueClosure(set map[string]TypeNode, cat map[string]TypeNode, catSpellings map[string]string) {
+	rootKey := strings.ToLower(RootTypeName)
+	if root, ok := cat[rootKey]; ok {
+		if _, exists := set[RootTypeName]; !exists {
+			root.Name = RootTypeName
+			root.Parent = ""
+			set[RootTypeName] = root
+		}
+	}
+
+	queue := make([]string, 0, len(set))
+	for name := range set {
+		queue = append(queue, name)
+	}
+	sort.Strings(queue)
+
+	// Bounded: a catalogue whose own chain is a cycle terminates here, and the
+	// resolver reports the cycle over the closure this produced.
+	for hops := 0; hops <= MaxTypeTreeDepth+1 && len(queue) > 0; hops++ {
+		next := make([]string, 0, 4)
+		for _, name := range queue {
+			parent := strings.TrimSpace(set[name].Parent)
+			if parent == "" {
+				continue
+			}
+			if _, ok := set[parent]; ok {
+				continue
+			}
+			key := strings.ToLower(parent)
+			if key == rootKey {
+				// A case variant of the reserved root with no exact node: the root
+				// stands for it, so the edge points at the root's spelling.
+				if _, ok := set[RootTypeName]; ok {
+					n := set[name]
+					n.Parent = RootTypeName
+					set[name] = n
+				}
+				continue
+			}
+			ancestor, ok := cat[key]
+			if !ok {
+				continue // dangling: a terminal ancestor, as the read path treats it
+			}
+			ancestor.Name = catSpellings[key]
+			ancestor.Parent = resolvedEdge(ancestor.Parent, ancestor.Name, catSpellings, catSpellings)
+			if _, exists := set[ancestor.Name]; exists {
+				continue
+			}
+			set[ancestor.Name] = ancestor
+			next = append(next, ancestor.Name)
+		}
+		queue = next
+	}
+}
+
+// childIndex maps an exact parent name to its children, sorted. Parents in the set
+// are canonical spellings, so no folding is needed or wanted here: a project row
+// spelled differently from the root is a distinct type, not the root.
+func childIndex(set map[string]TypeNode) map[string][]string {
+	children := make(map[string][]string, len(set))
+	for name, n := range set {
+		parent := strings.TrimSpace(n.Parent)
+		if parent == "" || name == RootTypeName {
+			continue
+		}
+		children[parent] = append(children[parent], name)
+	}
+	for parent := range children {
+		sort.Strings(children[parent])
+	}
+	return children
+}
+
+// treeNeighbourhood returns the nodes a write can change: the written type first,
+// then its ancestor chain nearest-first, then every type below it. The written type
+// leads so a resolver refusal names it when it is the one at fault, and the order
+// is otherwise fixed, so the same write refuses the same way on every run.
+//
+// A break that is not on this type's chain or below it cannot be caused by the
+// write, so it is left out; including the whole tree would let one broken row
+// elsewhere refuse every write in the project.
+func treeNeighbourhood(set map[string]TypeNode, children map[string][]string, name string) []TypeNode {
+	out := make([]TypeNode, 0, 8)
+	seen := make(map[string]bool, 8)
+	add := func(n string) bool {
+		if seen[n] {
+			return false
+		}
+		node, ok := set[n]
+		if !ok {
+			return false
+		}
+		seen[n] = true
+		out = append(out, node)
+		return true
+	}
+
+	add(name)
+	for cur, hops := strings.TrimSpace(set[name].Parent), 0; cur != "" && hops <= MaxTypeTreeDepth+1; hops++ {
+		if !add(cur) {
+			break
+		}
+		cur = strings.TrimSpace(set[cur].Parent)
+	}
+
+	queue := append([]string(nil), children[name]...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if !add(cur) {
+			continue
+		}
+		queue = append(queue, children[cur]...)
+	}
+	return out
 }
 
 // indexTypes keys nodes by their folded name. The registry's uniqueness is
-// case-insensitive, so the validator must be too: a write for "Person" resolves a
-// stored "person" instead of looking past it.
+// case-insensitive, so the validator must be too: a write for "Person" finds the
+// stored "person" rather than looking past it.
 func indexTypes(nodes []TypeNode) map[string]TypeNode {
 	index := make(map[string]TypeNode, len(nodes))
 	for _, n := range nodes {
-		index[strings.ToLower(n.Name)] = n
+		name := strings.TrimSpace(n.Name)
+		if name == "" {
+			continue
+		}
+		index[strings.ToLower(name)] = n
 	}
 	return index
 }
 
-// resolveTreeName returns the spelling a parent name resolves to, or "" when it
-// resolves nowhere. Live and proposed spellings win over the catalogue's, because
-// a catalogue type the project already holds is that project's row.
-func resolveTreeName(name string, post, cat map[string]TypeNode) string {
-	key := strings.ToLower(strings.TrimSpace(name))
-	if n, ok := post[key]; ok {
-		return n.Name
-	}
-	if n, ok := cat[key]; ok {
-		return n.Name
-	}
-	return ""
-}
-
-// treeNodes flattens the post-write set into resolver input and adds the catalogue
-// closure of every parent the project does not hold, so a projected ancestor
-// contributes its own parent and definition. That closure is what makes a
-// multi-hop catalogue chain visible to the cycle, depth and property checks
-// instead of ending at the first uninstalled ancestor.
-//
-// Two normalisations keep a legacy stored state from refusing every write: a row
-// that spells the reserved root in another case is given no parent (the read path
-// resolves it that way), and the reserved root itself is treated as parentless
-// even if a stored edge says otherwise — the reconciliation repairs that, and a
-// write is not the place to fail for it.
-func treeNodes(post, cat map[string]TypeNode, written []string) []TypeNode {
-	rootKey := strings.ToLower(RootTypeName)
-	out := make([]TypeNode, 0, len(post)+len(cat))
-	seen := make(map[string]bool, len(post)+len(cat))
-
-	// The written types come first, in a stable order, so a refusal names the
-	// type the request is about rather than whichever row the resolver happened to
-	// reach first: the resolver reports the first offending node in its input
-	// order, and a written type is always the interesting one when it is at fault.
-	rest := make([]string, 0, len(post))
-	for key := range post {
-		rest = append(rest, key)
-	}
-	sort.Strings(rest)
-	ordered := append(append([]string{}, written...), rest...)
-	for _, key := range ordered {
-		n, ok := post[key]
-		if !ok || seen[key] {
+// spellings maps a folded name to the spelling the set stores for it.
+func spellings(nodes []TypeNode) map[string]string {
+	out := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		name := strings.TrimSpace(n.Name)
+		if name == "" {
 			continue
 		}
-		if key == rootKey {
-			n.Parent = ""
-		}
-		out = append(out, n)
-		seen[key] = true
-	}
-
-	var add func(name string, depth int)
-	add = func(name string, depth int) {
-		key := strings.ToLower(strings.TrimSpace(name))
-		if key == "" || seen[key] || depth > MaxTypeTreeDepth+1 {
-			return
-		}
-		n, ok := cat[key]
-		if !ok {
-			return
-		}
-		if key == rootKey {
-			n.Parent = ""
-		}
-		seen[key] = true
-		out = append(out, n)
-		add(n.Parent, depth+1)
-	}
-	for _, n := range post {
-		if _, ok := seen[strings.ToLower(strings.TrimSpace(n.parentSpelling()))]; !ok {
-			add(n.parentSpelling(), 0)
-		}
+		out[strings.ToLower(name)] = name
 	}
 	return out
 }
