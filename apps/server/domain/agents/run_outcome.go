@@ -42,11 +42,6 @@ const (
 // whose last N steps wrote nothing is not converging.
 const nonConvergingWindowSteps = 10
 
-// writeToolNames are the tool calls that count as producing an artifact. A
-// workspace_git commit also counts even when no file tool ran (the agent may
-// have edited through bash), which is why it is matched separately by action.
-var writeToolNames = []string{"workspace_write", "workspace_edit"}
-
 // runOutcomeFacts are the run-row and tool-call facts the outcome class is
 // derived from. Deliberately no issue/PR lookup and no GitHub call: every fact
 // lives in the product database.
@@ -151,6 +146,13 @@ func (r *Repository) terminalRunOutcome(ctx context.Context, runID string) {
 // one query. Reading back (instead of trusting the caller's arguments) keeps the
 // classification correct when a durable cancel rewrote the terminal status and
 // message inside the same UPDATE.
+//
+// A write counts as an artifact when the tool was workspace_write or
+// workspace_edit, or when it was a workspace_git commit -- a commit counts even
+// if no file tool ran, because the agent may have edited through bash. The tool
+// names live in the query below rather than in a Go slice: a slice could only be
+// interpolated as a parameter, and the two filters here must stay a literal
+// `IN` list for the lateral subquery to be planned once.
 func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (runOutcomeFacts, AgentRunStatus, string, error) {
 	var row struct {
 		WorkRun      bool   `bun:"work_run"`
