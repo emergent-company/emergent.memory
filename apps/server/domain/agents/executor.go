@@ -798,6 +798,13 @@ type ExecuteRequest struct {
 	// must key on this field only.
 	SourceSubject *SourceSubject
 
+	// QueuedDispatch marks an execution the worker pool claimed from a dispatch
+	// job. Only such a run can be handed back to the queue, so only it is left
+	// resumable when its executor goes away (deploy, restart, queue disable); an
+	// inline or foreground run has no job to return to and keeps the historical
+	// terminal outcome.
+	QueuedDispatch bool
+
 	// ReasoningEffort, when non-empty, is applied to the resolved model via the
 	// provider.ReasoningEffortConfigurator interface (OpenAI Responses-only
 	// graded efforts such as "max"). Empty leaves the provider default in place.
@@ -1065,6 +1072,78 @@ const userCancelReason = UserCancelReason
 // device-scoped chat cancel route) so the reason cannot drift from the agents
 // handler's.
 const UserCancelReason = "Run cancelled by user"
+
+// interruptedReason is recorded in a run's summary when its execution was cut
+// short by the process going away — a server shutdown, a deploy, a queue
+// disable — rather than by the run failing. Such a run is not finalized: it
+// keeps its status, its steps and its durable session, and the reclaim sweep
+// resumes it.
+const interruptedReason = "interrupted"
+
+// runInterruptedByTeardown reports whether a cancelled run ended because its
+// executor was going away — a server shutdown, a deploy, a queue disable —
+// rather than because the run failed or a person stopped it.
+//
+// Those are not failures and must not be finalized. The reclaim sweep only
+// examines runs that are still "working", so writing a terminal status here is
+// what let a routine deploy discard every in-flight run: the reconciler then
+// started the work over from step 0 on a fresh run.
+//
+// queued is true only for an execution the worker pool claimed from a dispatch
+// job, because that is the only execution a later worker can pick back up.
+func runInterruptedByTeardown(queued bool, ctxErr error, cancelReason, handleReason string) bool {
+	if !queued {
+		return false
+	}
+	// A real timeout is a failure, not an interruption.
+	if !errors.Is(ctxErr, context.Canceled) {
+		return false
+	}
+	// A detector that stopped the run (step watchdog, doom loop, tool-only
+	// loop) records its own reason; that run failed.
+	if cancelReason != "" {
+		return false
+	}
+	// A person pressing cancel is a terminal decision, not an interruption.
+	return handleReason != userCancelReason
+}
+
+// teardownCause names why a run's executor went away, for the record the board
+// reads: a queue disable or a worker-pool stop says so, anything else is the
+// generic server cancel that a shutdown or deploy produces.
+func teardownCause(ctx context.Context) string {
+	if _, ok := queueTeardownCancel(ctx); ok {
+		return "queue_teardown"
+	}
+	return "cancelled"
+}
+
+// interruptRun records that run's execution was cut short by its executor going
+// away, leaves the row resumable, and returns the queued outcome. The caller
+// must not also write a terminal status: the reclaim sweep resumes the run's
+// durable session, so the work continues from the step it reached instead of a
+// fresh run replaying the task from the beginning.
+func (ae *AgentExecutor) interruptRun(ctx context.Context, run *AgentRun, cause, errMsg string, steps int, startTime time.Time) *ExecuteResult {
+	ae.log.Warn("run interrupted; left resumable for the reclaim sweep",
+		slog.String("run_id", run.ID),
+		slog.String("cause", cause),
+		slog.String("error", errMsg),
+		slog.Int("steps", steps),
+	)
+	if err := ae.repo.MarkRunInterrupted(ctx, run.ID, cause, steps); err != nil {
+		ae.log.Warn("failed to record run interruption",
+			slog.String("run_id", run.ID),
+			slog.String("error", err.Error()),
+		)
+	}
+	return &ExecuteResult{
+		RunID:    run.ID,
+		Status:   RunStatusQueued,
+		Summary:  map[string]any{"error": errMsg, "reason": interruptedReason, "interrupt_cause": cause},
+		Steps:    steps,
+		Duration: time.Since(startTime),
+	}
+}
 
 // DetachedRunContext returns a context carrying every value from parent (auth,
 // project/namespace, trace span) but not its cancellation. An HTTP surface uses
@@ -1933,6 +2012,12 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 	wsResult, wsErr = ae.provisionWorkspace(ctx, run, &req)
 	if wsErr != nil {
 		errMsg := wsErr.Error()
+		// Provisioning is where a deploy most often lands on a queued run — a
+		// workspace image build is minutes long. That is an interruption, not a
+		// failure of the run or the agent.
+		if runInterruptedByTeardown(req.QueuedDispatch, ctx.Err(), "", "") {
+			return ae.interruptRun(dbCtx, run, teardownCause(ctx), errMsg, 0, startTime), nil
+		}
 		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, errMsg, 0)
 		span.RecordError(wsErr)
 		span.SetStatus(codes.Error, errMsg)
@@ -1960,6 +2045,11 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 
 	result, err := ae.runPipeline(ctx, run, req, maxSteps, initialSteps, startTime, wsResult, nil)
 	if err != nil {
+		// A pipeline error that coincides with the executor being torn down is
+		// the teardown surfacing as an error, not a failure of the work.
+		if runInterruptedByTeardown(req.QueuedDispatch, ctx.Err(), "", "") {
+			return ae.interruptRun(dbCtx, run, teardownCause(ctx), err.Error(), initialSteps, startTime), nil
+		}
 		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, err.Error(), initialSteps)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -5163,6 +5253,14 @@ func (ae *AgentExecutor) runPipeline(
 			status = RunStatusCancelled
 			errMsg = userCancelReason
 			reason = "user_cancelled"
+		}
+
+		// A run whose executor is going away (server shutdown, deploy, queue
+		// disable) is interrupted, not failed. Leave it resumable: the reclaim
+		// sweep continues its durable session instead of the reconciler
+		// starting the same task over from step 0 on a fresh run.
+		if runInterruptedByTeardown(req.QueuedDispatch, ctx.Err(), cancelReason, cancelHandle.Reason()) {
+			return ae.interruptRun(dbCtx, run, reason, errMsg, steps, startTime), nil
 		}
 
 		ae.log.Warn("run cancelled by context",

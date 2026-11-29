@@ -261,6 +261,19 @@ func (p *WorkerPool) finishWorkRun(ctx context.Context, log *slog.Logger, job *A
 		return
 	}
 
+	// interrupted (executor teardown) → not a terminal outcome. The run kept its
+	// status, its steps and its durable session, and the reclaim sweep resets its
+	// job and resumes it. Touch nothing: the item is still claimed by a live run
+	// (HasLiveRunForSubject), so the reconciler will not enqueue a duplicate and
+	// the resumed execution continues this task instead of restarting it.
+	if result != nil && result.Status == RunStatusQueued {
+		log.Info("work run interrupted; left resumable for the reclaim sweep",
+			slog.String("canonical_id", canonicalID),
+			slog.String("run_id", run.ID),
+		)
+		return
+	}
+
 	// failure — classify and route.
 	cls := classifyRunFailure(execErr, result)
 	errMsg := failureMessage(execErr, result)
