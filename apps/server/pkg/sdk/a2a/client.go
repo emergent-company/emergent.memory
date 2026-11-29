@@ -59,6 +59,26 @@ const A2AErrorDomain = "a2a-protocol.org"
 // unknown metadata keys are ignored by conformant third-party clients.
 const SkillIDMetadataKey = "skillId"
 
+// ProfileMetadataKey is the message metadata key under which a first-party
+// client selects an agent profile (plan, build, …) for the run. The skill id
+// still addresses the agent; the profile narrows what that agent may do. It is
+// validated against the definition's advertised profiles (AgentSkill.Metadata
+// under ProfileListMetadataKey), and an unknown value is rejected rather than
+// silently ignored — a run in the wrong profile is worse than a failed request.
+const ProfileMetadataKey = "profile"
+
+// ProfileListMetadataKey is the AgentSkill metadata key under which the server
+// advertises a definition's selectable profiles ([]SkillProfile).
+const ProfileListMetadataKey = "profiles"
+
+// SkillProfile is an advertised agent profile, as carried in
+// AgentSkill.Metadata[ProfileListMetadataKey].
+type SkillProfile struct {
+	ID          string `json:"id"`
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
 // Client provides access to the A2A v1.0 API.
 type Client struct {
 	http      *http.Client
@@ -187,6 +207,30 @@ type AgentSkill struct {
 	Examples    []string `json:"examples,omitempty"`
 	InputModes  []string `json:"inputModes,omitempty"`
 	OutputModes []string `json:"outputModes,omitempty"`
+	// Metadata carries vendor extensions; Memory advertises the selectable
+	// profiles under ProfileListMetadataKey ([]SkillProfile).
+	Metadata map[string]any `json:"metadata,omitempty"`
+}
+
+// Profiles returns the profiles advertised on the skill, decoded. A missing or
+// malformed entry returns nil: the skill is then addressed without a profile.
+func (s AgentSkill) Profiles() []SkillProfile {
+	if len(s.Metadata) == 0 {
+		return nil
+	}
+	raw, ok := s.Metadata[ProfileListMetadataKey]
+	if !ok || raw == nil {
+		return nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out []SkillProfile
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // SecurityScheme is an A2A security scheme. Only the HTTP auth variant is

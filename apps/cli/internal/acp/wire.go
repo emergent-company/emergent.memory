@@ -150,6 +150,13 @@ type Mode struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+
+	// Skill and Profile are the Memory-side target this mode selects. They are
+	// not on the wire: the client sees only the composed id. A profile is an
+	// overlay on the skill's agent definition (plan → read-only), not another
+	// agent, which is why the id is composed but the routing stays two fields.
+	Skill   string `json:"-"`
+	Profile string `json:"-"`
 }
 
 // SessionModeState is the ACP session-modes payload. It is carried on

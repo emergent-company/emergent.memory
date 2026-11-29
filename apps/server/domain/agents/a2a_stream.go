@@ -408,19 +408,19 @@ func (h *A2AHandler) StreamMessage(c echo.Context) error {
 		if a2aErr != nil {
 			return writeA2AError(c, a2aErr)
 		}
-		return h.streamNewTask(c, projectID, userID, A2UIActionMessage(surfaceAction, userMessage), contextID, a2aSkillIDFromMetadata(req.Message.Metadata))
+		return h.streamNewTask(c, projectID, userID, A2UIActionMessage(surfaceAction, userMessage), contextID, a2aSkillIDFromMetadata(req.Message.Metadata), a2aProfileFromMetadata(req.Message.Metadata))
 	}
 
 	if req.Message.TaskID == "" {
 		skillID := a2aSkillIDFromMetadata(req.Message.Metadata)
-		return h.streamNewTask(c, projectID, userID, userMessage, req.Message.ContextID, skillID)
+		return h.streamNewTask(c, projectID, userID, userMessage, req.Message.ContextID, skillID, a2aProfileFromMetadata(req.Message.Metadata))
 	}
 	return h.streamResumeTask(c, projectID, userID, userMessage, req.Message.TaskID, req.Message.ContextID)
 }
 
 // streamNewTask resolves the agent, lazily links/creates the context, creates
 // the run, and streams it. Mirrors startA2ATask's setup but over SSE.
-func (h *A2AHandler) streamNewTask(c echo.Context, projectID, userID, userMessage, contextID, skillID string) error {
+func (h *A2AHandler) streamNewTask(c echo.Context, projectID, userID, userMessage, contextID, skillID, profileID string) error {
 	ctx := c.Request().Context()
 
 	def, agent, err := h.resolveA2AAgent(ctx, projectID, skillID)
@@ -430,6 +430,16 @@ func (h *A2AHandler) streamNewTask(c echo.Context, projectID, userID, userMessag
 		}
 		h.log.Error("failed to resolve agent", "project_id", projectID, "error", err)
 		return writeA2AError(c, NewA2AError(A2ACodeInvalidAgentResponse, A2AReasonInvalidAgentResponse, "failed to resolve agent"))
+	}
+
+	// Resolve the requested profile before creating the run row: an unknown one
+	// is a client error, never a silent build fallback. The row records the
+	// profile and the executor re-derives the overlay from it, so this streaming
+	// path cannot execute a plan request with build's tools (the bug the JSON
+	// path's equivalent check avoided only for itself).
+	profile, ok := def.ProfileByID(profileID)
+	if !ok {
+		return writeA2AError(c, a2aValidationError("unknown profile: "+profileID))
 	}
 
 	// Resolve or lazily create the context (kb.sessions).
@@ -464,6 +474,7 @@ func (h *A2AHandler) streamNewTask(c echo.Context, projectID, userID, userMessag
 		TriggerMessage: &userMessage,
 		// An authenticated A2A caller ordered this run; an anonymous one did not.
 		OrderedByUserID: OrderedByUser(userID),
+		Profile:         strPtrIfNotEmpty(profile.ID),
 	})
 	if err != nil {
 		h.log.Error("failed to create run", "agent_id", agent.ID, "error", err)
@@ -526,6 +537,16 @@ func (h *A2AHandler) streamResumeTask(c echo.Context, projectID, userID, userMes
 	}
 	if def == nil && latest.Agent != nil {
 		def, _ = h.repo.FindDefinitionByName(ctx, projectID, latest.Agent.Name)
+	}
+
+	// Resume in the profile the paused run started in, re-derived from the row
+	// and never from the follow-up message; an unresolvable profile fails closed
+	// instead of widening to build. The executor applies the overlay from the
+	// row it creates for this turn, so the streaming resume cannot come back
+	// with the write tools the paused run was denied.
+	if _, ok := def.ProfileByID(derefString(latest.Profile)); !ok {
+		return writeA2AError(c, a2aInvalidStateError(fmt.Sprintf(
+			"task was started in profile %q, which the agent no longer offers", derefString(latest.Profile))))
 	}
 
 	streamCtxID := derefString(original.SessionID)

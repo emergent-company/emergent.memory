@@ -102,6 +102,24 @@ type AgentSkill struct {
 	Examples    []string `json:"examples,omitempty"`
 	InputModes  []string `json:"inputModes,omitempty"`
 	OutputModes []string `json:"outputModes,omitempty"`
+	// Metadata carries vendor extensions. Memory publishes the selectable
+	// profiles under A2AProfileMetadataKey; a client that does not know the key
+	// ignores it and sees one skill per agent, exactly as before.
+	Metadata map[string]any `json:"metadata,omitempty"`
+}
+
+// A2AProfileMetadataKey is the skill metadata key under which a definition's
+// selectable profiles are advertised ([]A2ASkillProfile). Profiles are not
+// skills: the skill id still addresses the agent, and the profile travels in
+// message metadata (see a2aProfileMetadataKey).
+const A2AProfileMetadataKey = "profiles"
+
+// A2ASkillProfile is the advertised form of an AgentProfile: only the fields a
+// picker renders, never the enforcement knobs.
+type A2ASkillProfile struct {
+	ID          string `json:"id"`
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // SecurityScheme is an A2A security scheme. Only the HTTP auth variant is

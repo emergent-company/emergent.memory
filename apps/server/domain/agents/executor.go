@@ -671,6 +671,16 @@ type ExecuteRequest struct {
 	TriggerMetadata map[string]any
 	StreamCallback  StreamCallback // Optional: enables streaming of text deltas and tool call events
 	Model           string         // Optional per-run model override; takes precedence over AgentDefinition.Model
+	// Profile is the agent profile this run executes in (empty = build). The
+	// caller has already applied it to AgentDefinition via WithProfile; it is
+	// carried for provenance and for the credential gate below.
+	Profile string
+	// NoWriteCredentials strips runtime git credentials from the workspace env.
+	// The effective definition's sandbox config is already stripped by
+	// WithProfile; req.EnvVars is the other source provisioning resolves
+	// (sandbox.ResolveGitTokenForRun prefers runtime env over config), so it must
+	// be filtered here or a plan run would still push.
+	NoWriteCredentials bool
 
 	// OnRunCreated, when set, is invoked synchronously with the run ID
 	// immediately after the run row is created (or reused via PreCreatedRun).
@@ -1448,6 +1458,10 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		TrustedInternal: req.TrustedInternal,
 		SourceSubject:   req.SourceSubject,
 		OrderedByUserID: orderedBy,
+		// The profile is fixed at creation and persisted on the row, which is
+		// what a resume/reclaim re-derives from (see ApplyRunProfile). An empty
+		// value is the default build profile (NULL).
+		Profile: strPtrIfNotEmpty(req.Profile),
 		// SubjectObjectID/Type are deliberately not copied here. Execute is also
 		// the inline reaction path, and kb.agent_runs.subject_object_id is reserved
 		// for work-owned queued runs: persisting it for every inline run would put
@@ -1479,6 +1493,21 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		// ordering person is resolved, so write it here rather than leave the run
 		// unattributable for its whole life.
 		ae.persistPreCreatedOrderer(dbCtx, run, req.UserID, nil)
+		// A pre-created row may have been inserted before its profile was known
+		// (the caller only learned it from a transport message). Carry it onto
+		// the row so a later resume re-derives it, exactly as the newly created
+		// path does below.
+		if run.Profile == nil {
+			if p := strPtrIfNotEmpty(req.Profile); p != nil {
+				run.Profile = p
+				if updateErr := ae.repo.UpdateRunProfile(dbCtx, run.ID, *p); updateErr != nil {
+					ae.log.Warn("failed to persist profile on pre-created agent run",
+						slog.String("run_id", run.ID),
+						slog.String("error", updateErr.Error()),
+					)
+				}
+			}
+		}
 	} else {
 		var createErr error
 		run, createErr = ae.repo.CreateRunWithOptions(dbCtx, createOpts)
@@ -1594,7 +1623,7 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 	stopHeartbeat := ae.repo.StartRunHeartbeat(run.ID, defaultRunHeartbeatInterval)
 	defer stopHeartbeat()
 
-	wsResult, wsErr = ae.provisionWorkspace(ctx, run.ID, &req)
+	wsResult, wsErr = ae.provisionWorkspace(ctx, run, &req)
 	if wsErr != nil {
 		// Fatal provisioning failure (e.g. image not ready) — fail the run
 		errMsg := wsErr.Error()
@@ -1845,7 +1874,7 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 	stopHeartbeat := ae.repo.StartRunHeartbeat(run.ID, defaultRunHeartbeatInterval)
 	defer stopHeartbeat()
 
-	wsResult, wsErr = ae.provisionWorkspace(ctx, run.ID, &req)
+	wsResult, wsErr = ae.provisionWorkspace(ctx, run, &req)
 	if wsErr != nil {
 		errMsg := wsErr.Error()
 		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, errMsg, 0)
@@ -2174,6 +2203,17 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 				slog.String("error", err.Error()),
 			)
 		}
+		// The resumed turn stays in the profile the paused run started in. The
+		// pre-created row was inserted by a caller that may not know the profile,
+		// so carry it onto the row as well: a second pause reads it back from the
+		// database, and a NULL would reopen build mode's write tools.
+		newRun.Profile = priorRun.Profile
+		if err := ae.repo.UpdateRunProfile(dbCtx, newRun.ID, derefString(priorRun.Profile)); err != nil {
+			ae.log.Warn("failed to persist profile on resumed run",
+				slog.String("run_id", newRun.ID),
+				slog.String("error", err.Error()),
+			)
+		}
 		// The resume continues the prior run, so the orderer continues too: the
 		// answering person when one was resolved, otherwise the prior run's
 		// orderer, so a share or anonymous resume cannot erase attribution.
@@ -2205,6 +2245,8 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 			// are a user, otherwise the orderer already recorded on the run
 			// being resumed, so a share or service principal cannot erase it.
 			OrderedByUserID: OrderedByUserOrPrior(req.UserID, priorRun.OrderedByUserID),
+			// Resume stays in the profile the paused run started in.
+			Profile: priorRun.Profile,
 		}, req.PauseClaimed)
 		if err != nil {
 			return nil, err
@@ -2320,7 +2362,7 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 	stopHeartbeat := ae.repo.StartRunHeartbeat(newRun.ID, defaultRunHeartbeatInterval)
 	defer stopHeartbeat()
 
-	wsResult, wsErr = ae.provisionWorkspace(ctx, newRun.ID, &req)
+	wsResult, wsErr = ae.provisionWorkspace(ctx, newRun, &req)
 	if wsErr != nil {
 		errMsg := wsErr.Error()
 		_ = ae.repo.FailRunWithSteps(dbCtx, newRun.ID, errMsg, priorRun.StepCount)
@@ -2954,6 +2996,16 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 	if ae == nil || ae.sourceCredentials == nil || req == nil || req.AgentDefinition == nil || len(req.AgentDefinition.SandboxConfig) == 0 {
 		return
 	}
+	// A profile that denies write credentials must not have one minted for it.
+	// This is the one credential the run cannot strip itself: it is created
+	// server-side, after the profile was applied, so the gate belongs here.
+	if req.NoWriteCredentials {
+		ae.log.Debug("implicit source git credential not minted: profile denies write credentials",
+			slog.String("run_id", runID),
+			slog.String("profile", req.Profile),
+		)
+		return
+	}
 	if req.EnvVars != nil && req.EnvVars["GH_TOKEN"] != "" {
 		ae.log.Debug("source git credential skipped: caller-supplied GH_TOKEN wins",
 			slog.String("run_id", runID),
@@ -3004,7 +3056,21 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 // Returns (result, nil) on success or degraded provisioning.
 // Returns (nil, error) for fatal pre-provisioning failures (e.g. image not ready) —
 // callers must fail the run with RunStatusError.
-func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, runID string, req *ExecuteRequest) (*sandbox.ProvisioningResult, error) {
+func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, req *ExecuteRequest) (*sandbox.ProvisioningResult, error) {
+	// The run row is the authority on the profile (see ApplyRunProfile). This is
+	// the one point every execution path passes through before a workspace, a
+	// credential or a tool is resolved, so a resume/reclaim caller that forgot
+	// the overlay cannot widen a plan run into build. It runs before the
+	// workspace preconditions below: a profile also names the prompt and the tool
+	// bans, which matter even for a definition with no sandbox.
+	if err := req.ApplyRunProfile(run); err != nil {
+		return nil, err
+	}
+	runID := ""
+	if run != nil {
+		runID = run.ID
+	}
+
 	// Check preconditions: feature enabled, provisioner available, definition has workspace config
 	if !ae.wsEnabled || ae.provisioner == nil {
 		return nil, nil
@@ -3050,6 +3116,24 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, runID string, r
 		slog.String("run_id", runID),
 		slog.String("agent_definition_id", req.AgentDefinition.ID),
 	)
+
+	// A credential-denying profile provisions a credential-free clone. The
+	// definition's sandbox config was already stripped by WithProfile, and
+	// req.EnvVars is the other source provisioning resolves
+	// (sandbox.ResolveGitTokenForRun prefers runtime env), so it is cleared here
+	// before the config reaches the provisioner. Build a filtered copy rather
+	// than deleting from the caller-owned map: the request may be reused, and a
+	// silent mutation of an input is the kind of side effect a retry reads as
+	// "the token was never there".
+	if req.NoWriteCredentials && len(req.EnvVars) > 0 {
+		filtered := make(map[string]string, len(req.EnvVars))
+		for key, value := range req.EnvVars {
+			if !sandbox.IsGitTokenEnvKey(key) {
+				filtered[key] = value
+			}
+		}
+		req.EnvVars = filtered
+	}
 
 	// Only a run that actually provisions gets an implicit source credential.
 	// A borrowing child returned above and must never mint: its container belongs
@@ -3542,19 +3626,7 @@ func (ae *AgentExecutor) runPipeline(
 	resolvedTools = ae.toolPool.StripOperatorTools(ctx, resolvedTools)
 
 	// Filter out banned tools
-	if req.AgentDefinition != nil && len(req.AgentDefinition.BannedTools) > 0 {
-		banned := make(map[string]bool)
-		for _, name := range req.AgentDefinition.BannedTools {
-			banned[name] = true
-		}
-		filtered := make([]tool.Tool, 0, len(resolvedTools))
-		for _, t := range resolvedTools {
-			if !banned[t.Name()] {
-				filtered = append(filtered, t)
-			}
-		}
-		resolvedTools = filtered
-	}
+	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req.AgentDefinition))
 
 	// Add coordination tools (spawn_agents, list_available_agents) for top-level or opted-in agents
 	coordTools, coordDeps, err := ae.buildCoordinationTools(ctx, req, run.ID)
@@ -3664,6 +3736,13 @@ func (ae *AgentExecutor) runPipeline(
 			slog.Int("count", len(resolvedTools)),
 		)
 	}
+
+	// The ban is the schema-level removal, so it is applied to the FINAL set:
+	// coordination, workspace, ask and work tools are appended after the pool
+	// resolves, and a ban that only ran on the pool would leave a profile's
+	// write tools (workspace_write/workspace_edit/workspace_git) and its
+	// delegation side door (spawn_agents) visible to the model.
+	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req.AgentDefinition))
 
 	// Persist the final tool list on the run record for observability
 	if len(resolvedTools) > 0 {
@@ -5306,6 +5385,18 @@ func (ae *AgentExecutor) resolveWorkspaceTools(wsResult *sandbox.ProvisioningRes
 		sessionEnv[k] = v
 	}
 
+	// A profile that denies write credentials must not get them back through the
+	// runtime env: provisioning resolves runtime env *before* the definition's
+	// config (sandbox.ResolveGitTokenForRun), so stripping the config alone leaves
+	// the token reachable. Filtering the merged map closes both sources.
+	if req.NoWriteCredentials {
+		for k := range sessionEnv {
+			if sandbox.IsGitTokenEnvKey(k) {
+				delete(sessionEnv, k)
+			}
+		}
+	}
+
 	// 3. System keys — always win
 	if req.AuthToken != "" {
 		// Inject under both canonical and deprecated names for container compat.
@@ -5768,6 +5859,38 @@ func groupHasOfferedCallableTool(def *AgentDefinition, members []string, scopes 
 		}
 	}
 	return false
+}
+
+// bannedToolsOf returns the definition's banned tool names, or nil. A nil or
+// definition-less run bans nothing.
+func bannedToolsOf(def *AgentDefinition) []string {
+	if def == nil {
+		return nil
+	}
+	return def.BannedTools
+}
+
+// filterBannedTools removes the tools the definition bans from an assembled
+// toolset. BannedTools is a visibility rule (the model never sees the tool), so
+// it is applied to the final list rather than only to the pool result: workspace
+// tools, coordination tools and the ask/work terminators are appended after the
+// pool resolves, and a profile narrows a run precisely by banning those.
+func filterBannedTools(tools []tool.Tool, banned []string) []tool.Tool {
+	if len(banned) == 0 || len(tools) == 0 {
+		return tools
+	}
+	blocked := make(map[string]bool, len(banned))
+	for _, name := range banned {
+		blocked[name] = true
+	}
+	out := make([]tool.Tool, 0, len(tools))
+	for _, t := range tools {
+		if t == nil || blocked[t.Name()] {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // toolOfferedByDefinition mirrors toolpool.filterToolDefs for a single tool: the

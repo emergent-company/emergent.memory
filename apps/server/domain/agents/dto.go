@@ -404,6 +404,10 @@ type AgentDefinitionDTO struct {
 	UIConfig          json.RawMessage       `json:"uiConfig,omitempty"`
 	CreatedAt         time.Time             `json:"createdAt"`
 	UpdatedAt         time.Time             `json:"updatedAt"`
+	// Profiles is the computed, selectable profile list (built-in plan plus any
+	// configured in Config["profiles"]). Read-only: profiles are written through
+	// Config, so this field never round-trips a write.
+	Profiles []AgentProfile `json:"profiles,omitempty"`
 	// ToolGroups is the computed capability-group catalog (server-owned
 	// taxonomy) rendered by the gateway. Read-only; groups with no member tools
 	// at all are omitted — a fully-disabled group still renders (with
@@ -598,6 +602,7 @@ func (d *AgentDefinition) ToDTO() *AgentDefinitionDTO {
 		CreatedAt:          d.CreatedAt,
 		UpdatedAt:          d.UpdatedAt,
 		ToolGroups:         d.ToolGroupsWithCatalog(nil),
+		Profiles:           d.Profiles(),
 	}
 }
 

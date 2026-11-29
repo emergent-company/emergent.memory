@@ -52,9 +52,15 @@ Only ACP JSON-RPC messages are written to stdout; diagnostics go to stderr.`,
 	},
 }
 
-// discoverModes fetches the extended AgentCard and derives the selectable agent
+// discoverModes fetches the extended AgentCard and derives the selectable
 // modes. A failed or empty card yields nil, which the agent degrades to a single
-// default mode — the ACP bridge still works, just without an agent selector.
+// default mode — the ACP bridge still works, just without a mode selector.
+//
+// Each skill is one mode (the agent in its default build profile), and every
+// profile the skill advertises adds one more ("<skill>-<profile>"). The composed
+// id is only a picker label: the message still carries skillId plus profile, so
+// a definition genuinely named "coding-plan" is addressed by its own skill id
+// and can never be shadowed by the pairing.
 func discoverModes(ctx context.Context, client *a2a.Client) []acp.Mode {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -63,11 +69,40 @@ func discoverModes(ctx context.Context, client *a2a.Client) []acp.Mode {
 		return nil
 	}
 	modes := make([]acp.Mode, 0, len(card.Skills))
+	// seen guards the composed ids: an agent and a profile can compose to an id
+	// another skill already owns, and a duplicate mode id would make the picker
+	// ambiguous. First one wins (skills before their profiles, card order).
+	seen := make(map[string]bool, len(card.Skills))
+	add := func(m acp.Mode) {
+		if m.ID == "" || seen[m.ID] {
+			return
+		}
+		seen[m.ID] = true
+		modes = append(modes, m)
+	}
 	for _, s := range card.Skills {
 		if s.ID == "" {
 			continue
 		}
-		modes = append(modes, acp.Mode{ID: s.ID, Name: s.Name, Description: s.Description})
+		add(acp.Mode{ID: s.ID, Name: s.Name, Description: s.Description, Skill: s.ID})
+	}
+	for _, s := range card.Skills {
+		if s.ID == "" {
+			continue
+		}
+		for _, p := range s.Profiles() {
+			label := p.Label
+			if label == "" {
+				label = p.ID
+			}
+			add(acp.Mode{
+				ID:          s.ID + "-" + p.ID,
+				Name:        s.Name + " · " + label,
+				Description: p.Description,
+				Skill:       s.ID,
+				Profile:     p.ID,
+			})
+		}
 	}
 	return modes
 }

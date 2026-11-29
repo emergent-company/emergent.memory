@@ -280,6 +280,11 @@ type AgentRun struct {
 	// trigger metadata, which is model-settable on spawned runs.
 	OrderedByUserID *string `bun:"ordered_by_user_id,type:uuid" json:"orderedByUserId,omitempty"`
 
+	// Profile is the agent profile the run executes in (see AgentProfile). NULL
+	// means the default build profile, which is what every row created before
+	// profiles existed carries.
+	Profile *string `bun:"profile" json:"profile,omitempty"`
+
 	AgentDefinitionID *string `bun:"agent_definition_id,type:uuid" json:"agentDefinitionId,omitempty"`
 
 	// TrustedInternal marks a run started through a trusted surface (session UI,
@@ -345,6 +350,10 @@ type CreateRunOptions struct {
 	// creation by the caller that resolved a real user (never "system"), and
 	// persisted so provenance can name the authority behind an agent's write.
 	OrderedByUserID *string
+	// Profile is the agent profile (plan, build, …) the run executes in, empty
+	// for the default build profile. Persisted so a paused run resumes in the
+	// profile it started in instead of silently widening to build.
+	Profile *string
 }
 
 // SourceSubject is the verified GitHub source subject for a run.

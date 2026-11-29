@@ -319,7 +319,7 @@ func AgentDefinitionToSkill(def *AgentDefinition) AgentSkill {
 		}
 	}
 
-	return AgentSkill{
+	skill := AgentSkill{
 		ID:          acpslug.FromName(def.Name),
 		Name:        name,
 		Description: description,
@@ -327,6 +327,19 @@ func AgentDefinitionToSkill(def *AgentDefinition) AgentSkill {
 		InputModes:  inputModes,
 		OutputModes: outputModes,
 	}
+
+	// Advertise the selectable profiles so a client can offer them (the ACP
+	// bridge turns each into a mode). Omitted when the definition has none, so a
+	// workspace-less agent's skill is byte-identical to what it published before.
+	if profiles := def.Profiles(); len(profiles) > 0 {
+		advertised := make([]A2ASkillProfile, 0, len(profiles))
+		for _, p := range profiles {
+			advertised = append(advertised, A2ASkillProfile{ID: p.ID, Label: p.Label, Description: p.Description})
+		}
+		skill.Metadata = map[string]any{A2AProfileMetadataKey: advertised}
+	}
+
+	return skill
 }
 
 // extendedAgentCard returns the per-project AgentCard, deriving skills from
