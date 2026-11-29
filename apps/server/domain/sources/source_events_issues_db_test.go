@@ -144,6 +144,14 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 	resolved, err := resolver.ResolveSourceTriggerInvocation(ctx, projectID.String(), sourceID.String(), trigger.ID.String())
 	require.NoError(t, err)
 	require.Equal(t, "provider/coding", resolved.Model)
+	row, err := resolver.ResolveSourceTriggerRow(ctx, projectID.String(), sourceID.String(), trigger.ID.String())
+	require.NoError(t, err)
+	require.Equal(t, trigger.ID.String(), row.TriggerID)
+	require.Equal(t, "coding-agent", row.AgentName)
+	// The proof must name the source: a bare trigger id only shows some trigger
+	// in the project exists, which a property writer can satisfy (issue #1438).
+	_, err = resolver.ResolveSourceTriggerRow(ctx, projectID.String(), "", trigger.ID.String())
+	require.Error(t, err, "a trigger pointer with no source must not prove a dispatch")
 
 	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-issue")
 	require.NoError(t, err)
@@ -176,6 +184,34 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 	require.Equal(t, "blocked", *store.req.Status)
 	require.Nil(t, store.req.Assignee)
 	require.Equal(t, true, store.req.Properties["claim_conflict"])
+
+	// A delivery that cannot start work must not stamp the dispatch markers on
+	// an item that is already ready and unassigned (the bulk-backfill shape).
+	// The reconciler treats a stamped item as source-dispatched and starts a
+	// run, so a `labeled`/`edited` delivery on a backfilled issue must leave it
+	// unstamped and idle (issue #1438). The claim check still runs (write=false)
+	// to mirror labels and refuse a peer claim; here the issue is unclaimed.
+	liveLabels = `[]`
+	for _, action := range []string{"labeled", "edited"} {
+		store.req = nil
+		store.head = &graph.GraphObject{
+			CanonicalID: uuid.New(), Type: "GitHubIssue", Status: ptr("ready"), Assignee: ptr(""),
+			Properties: map[string]any{},
+		}
+		delivery := "d-issue-backfill-" + action
+		nonStart := []byte(`{"action":"` + action + `","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[],"user":{"login":"mkucharz","type":"User"}}}`)
+		require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", delivery, signWebhook(webhookSecret, nonStart), nonStart))
+		require.NotNil(t, store.req, "a non-start delivery still mirrors the board item")
+		_, stamped := store.req.Properties["source_trigger_id"]
+		require.False(t, stamped, "a %s delivery must not mark the item source-dispatched", action)
+		_, stampedLane := store.req.Properties[agents.SourceDispatchedByProperty]
+		require.False(t, stampedLane, "a %s delivery must not stamp dispatched_by", action)
+		require.Nil(t, store.req.Assignee, "a non-start delivery must not assign the item")
+		require.Equal(t, "ready", *store.req.Status)
+		ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, delivery)
+		require.NoError(t, err)
+		require.Equal(t, SourceEventSkipped, ev.State)
+	}
 }
 
 // TestSourceEventDispatcherIssueClaimDegradesAndDispatches is the regression

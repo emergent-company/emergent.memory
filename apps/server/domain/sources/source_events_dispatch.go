@@ -1310,7 +1310,14 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	if claim.degraded != "" {
 		props["claim_degraded"] = claim.degraded
 	}
-	if trigger != nil && !closed && !claim.foreign {
+	// Only a delivery that actually starts work may write the dispatch markers:
+	// `checkClaim` is deliberately true for a non-start delivery (an edit or a
+	// label change on an existing ready item) so it can mirror labels and refuse
+	// a peer's claim, but such a delivery must never make the item look
+	// source-dispatched. Stamping it would let the reconciler skip the
+	// unassigned-backfill guard for an item no trigger started and enqueue a run
+	// — the bulk-backfill storm this path exists to prevent (issue #1438).
+	if wantStart && trigger != nil && !closed && !claim.foreign {
 		// Only the server-owned trigger id is stored. The invocation (including
 		// the credential request) is re-resolved from kb.source_triggers by the
 		// board, so a writable graph property can never mint a write token. The
@@ -1327,6 +1334,16 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		if agentName != "" {
 			props[agents.SourceDispatchedByProperty] = agentName
 		}
+	} else if !closed && !claim.foreign {
+		// The upsert replaces the property bag, so a delivery that must not
+		// start work would otherwise erase the markers an earlier start wrote.
+		// A later edit or label change on the claimed item must leave the durable
+		// claim marker intact: the sources re-claim guard and the board's
+		// dispatch proof both read it, and erasing it would turn a source item
+		// whose mirrored assignee was lost into an unassigned backfill
+		// (issue #1438). Nothing is minted here — an item that was never stamped
+		// stays unstamped.
+		preserveIssueDispatchMarkers(existing, props)
 	}
 	var assigneePtr *string
 	if assignee != "" {
@@ -1362,6 +1379,21 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	}
 	d.markEvent(ctx, src.ProjectID, ev.ID, state, nil, nil)
 	return nil
+}
+
+// preserveIssueDispatchMarkers carries the durable dispatch markers an earlier
+// start delivery wrote onto a non-start upsert. It only copies properties the
+// existing item already carries: a backfilled item has none, so a
+// labelled/edited delivery can never stamp one (issue #1438).
+func preserveIssueDispatchMarkers(existing *graph.GraphObject, props map[string]any) {
+	if existing == nil || existing.Properties == nil {
+		return
+	}
+	for _, key := range []string{"source_trigger_id", agents.SourceDispatchedByProperty} {
+		if value, ok := existing.Properties[key]; ok {
+			props[key] = value
+		}
+	}
 }
 
 // assertIssueDispatchable checks the board item a start delivery just wrote. The

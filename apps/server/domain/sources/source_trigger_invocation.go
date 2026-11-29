@@ -36,7 +36,17 @@ func (r *SourceTriggerInvocationResolver) ResolveSourceTriggerInvocation(ctx con
 // to. The graph property is writable by project users, so dispatch eligibility
 // and routing are decided from this row, never from the property bag (issue
 // #1438).
+//
+// The item must also name the source the trigger belongs to. Both fields are
+// written together by the issue dispatch (props always carries source_id), so a
+// pointer without one was not written by us and its proof is reduced to "any
+// trigger id in this project"; fail closed instead. With the source named, the
+// row must belong to exactly that source (lookupSourceTrigger).
 func (r *SourceTriggerInvocationResolver) ResolveSourceTriggerRow(ctx context.Context, projectID, sourceID, triggerID string) (*agents.SourceTriggerRow, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	if sourceID == "" {
+		return nil, fmt.Errorf("sources: source trigger pointer %s names no source", triggerID)
+	}
 	trigger, err := r.lookupSourceTrigger(ctx, projectID, sourceID, triggerID)
 	if err != nil {
 		return nil, err

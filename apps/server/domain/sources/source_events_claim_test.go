@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/emergent-company/emergent.memory/domain/agents"
 	"github.com/emergent-company/emergent.memory/domain/githubapp"
 	"github.com/emergent-company/emergent.memory/domain/graph"
 	cryptoutil "github.com/emergent-company/emergent.memory/pkg/crypto"
@@ -243,5 +244,40 @@ func TestClaimIssueHonoursDurableBoardClaim(t *testing.T) {
 	}
 	if claim.foreign || !claim.ours {
 		t.Fatalf("ours=%v foreign=%v, want the same source to stay ours", claim.ours, claim.foreign)
+	}
+}
+
+// TestPreserveIssueDispatchMarkers pins the non-start half of the dispatch
+// contract: a labelled/edited delivery replaces the board property bag, so it
+// must carry forward the markers an earlier start wrote, and must never mint
+// one for an item that carries none — otherwise a backfilled issue would look
+// source-dispatched and the reconciler would enqueue a run for it (issue
+// #1438).
+func TestPreserveIssueDispatchMarkers(t *testing.T) {
+	stamped := &graph.GraphObject{Properties: map[string]any{
+		"source_id": "source-1", "source_trigger_id": "trigger-1", agents.SourceDispatchedByProperty: "coding",
+	}}
+	props := map[string]any{"source_id": "source-1", "status": "ready"}
+	preserveIssueDispatchMarkers(stamped, props)
+	if props["source_trigger_id"] != "trigger-1" {
+		t.Fatalf("source_trigger_id = %v, want the earlier start marker carried forward", props["source_trigger_id"])
+	}
+	if props[agents.SourceDispatchedByProperty] != "coding" {
+		t.Fatalf("dispatched_by = %v, want the earlier start marker carried forward", props[agents.SourceDispatchedByProperty])
+	}
+
+	backfill := &graph.GraphObject{Properties: map[string]any{"source_id": "source-1", "status": "ready"}}
+	props = map[string]any{"source_id": "source-1", "status": "ready"}
+	preserveIssueDispatchMarkers(backfill, props)
+	if _, ok := props["source_trigger_id"]; ok {
+		t.Fatal("a non-start delivery must not stamp source_trigger_id on a backfilled item")
+	}
+	if _, ok := props[agents.SourceDispatchedByProperty]; ok {
+		t.Fatal("a non-start delivery must not stamp dispatched_by on a backfilled item")
+	}
+
+	preserveIssueDispatchMarkers(nil, props)
+	if len(props) != 2 {
+		t.Fatalf("props = %v, want no marker added without an existing item", props)
 	}
 }
