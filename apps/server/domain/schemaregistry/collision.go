@@ -114,10 +114,11 @@ type CaseCollisionRepair struct {
 	Rename bool
 	// AddedProperties are the loser's properties the winner lacked and gains.
 	AddedProperties []string
-	// NewlyRequired are the properties the merged definition requires that the
-	// winner did not: the loser's own constraints are kept, so an existing
-	// winner object that never carried one is still stored but fails the next
-	// write's validation. The plan reports them rather than dropping them.
+	// NewlyRequired are the properties this repair's merge newly requires: the
+	// loser's own constraints are kept, so an existing winner object that never
+	// carried one is still stored but fails the next write's validation. It is
+	// per-repair, not cumulative across a group's losers — MergedDefinition holds
+	// the full result. The plan reports them rather than dropping them.
 	NewlyRequired []string
 	// LoserLiveConfig names the loser's live-column settings (enabled,
 	// description, namespace, ui_config, extraction_config) that the pair
@@ -322,7 +323,7 @@ func (r *CaseCollisionRepairer) plan(ctx context.Context, q bun.IDB, projectID s
 		// its row and its snapshots. Carried snapshots start above it, so none
 		// is ever overwritten.
 		version := maxInt(winner.SchemaVersion, byRegistry[winner.ID].MaxVersion)
-		var allAdded, allRequired []string
+		var allAdded []string
 		for _, loser := range losers {
 			loserVersions := byRegistry[loser.ID].Versions
 			mergedNext, added, required, err := mergeDefinitions(merged, loser.JSONSchema, winner.TypeName, loser.TypeName)
@@ -331,7 +332,6 @@ func (r *CaseCollisionRepairer) plan(ctx context.Context, q bun.IDB, projectID s
 				continue
 			}
 			allAdded = append(allAdded, added...)
-			allRequired = append(allRequired, required...)
 			if reason := r.declaredWinnerRefusal(winner.TypeName, mergedNext, allAdded, assignments); reason != "" {
 				refusals = append(refusals, reason)
 				continue
@@ -346,12 +346,17 @@ func (r *CaseCollisionRepairer) plan(ctx context.Context, q bun.IDB, projectID s
 				refusals = append(refusals, reason)
 				continue
 			}
+			// NewlyRequired is only what this repair tightened: the cumulative
+			// slice used to be copied into every repair, so a three-row group
+			// re-reported the first loser's keys on the second repair and read as
+			// if each loser had imposed the earlier one's constraints. The
+			// cumulative result lives in MergedDefinition.
 			repair := CaseCollisionRepair{
 				Collision:        folded,
 				Winner:           candidateOf(winner, byRegistry, objectsByType),
 				Loser:            candidateOf(loser, byRegistry, objectsByType),
 				AddedProperties:  added,
-				NewlyRequired:    append([]string(nil), allRequired...),
+				NewlyRequired:    append([]string(nil), required...),
 				LoserLiveConfig:  droppedLiveConfig(loser),
 				CarriedFrom:      version + 1,
 				NextVersion:      version + loserVersions + 1,

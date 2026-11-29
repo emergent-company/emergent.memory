@@ -31,8 +31,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
 	"os"
 	"strings"
 
@@ -43,6 +41,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
+	"github.com/emergent-company/emergent.memory/internal/dbtarget"
 )
 
 const (
@@ -50,6 +49,12 @@ const (
 	exitError   = 1
 	exitRefused = 2
 	exitUsage   = 3
+
+	// applicationName identifies this command's connections in pg_stat_activity.
+	// The target resolution itself is shared with emergent-migrate through
+	// internal/dbtarget, because the two commands run in the same container and an
+	// operator expects them to agree on where the database is.
+	applicationName = "memory-schemaregistry"
 )
 
 func main() {
@@ -105,15 +110,20 @@ func run(args []string, getenv func(string) string) int {
 		return exitUsage
 	}
 
-	dbURL, warning, err := databaseURL(getenv)
+	target, err := dbtarget.Resolve(getenv, applicationName)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		return exitError
 	}
-	if warning != "" {
+	dbURL, err := target.ConnectionURL(getenv("DATABASE_URL"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		return exitError
+	}
+	if warning := target.ConflictWarning(); warning != "" {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
 	}
-	if confirm && !allowLocal && isLoopback(dbURL) {
+	if confirm && !allowLocal && dbtarget.IsLoopbackDSN(dbURL) {
 		fmt.Fprintln(os.Stderr, "Error: refusing a mutating run against a loopback database; pass -allow-localhost if that is really intended")
 		return exitRefused
 	}
@@ -295,229 +305,6 @@ func asRefusal(err error) (*schemaregistry.CaseCollisionRefusalError, bool) {
 	return errors.AsType[*schemaregistry.CaseCollisionRefusalError](err)
 }
 
-// databaseURL resolves the connection target from the environment with the same
-// precedence as cmd/migrate/target.go, because the operator runs this command in
-// the same container as emergent-migrate and with the same variables:
-//
-//   - DATABASE_URL, when set, is a complete override;
-//   - otherwise host is the first non-empty of DB_HOST, POSTGRES_HOST,
-//     MEMORY_PG_HOST, port of DB_PORT, POSTGRES_PORT, MEMORY_PG_PORT, user of
-//     POSTGRES_USER, MEMORY_PG_USER, database of POSTGRES_DATABASE, POSTGRES_DB,
-//     MEMORY_PG_DB, and sslmode of DB_SSL_MODE, POSTGRES_SSL_MODE.
-//
-// It returns a warning when the resolved target is loopback but another variable
-// names a remote host, or when no host was configured at all: both are the shapes
-// that silently run an operator command against a laptop database.
-//
-// A change to the precedence must be made to both resolvers; the two commands run
-// in one container and an operator expects them to agree.
-func databaseURL(getenv func(string) string) (dsn, warning string, err error) {
-	if raw := strings.TrimSpace(getenv("DATABASE_URL")); raw != "" {
-		return withApplicationName(raw, getenv), "", nil
-	}
-	pass := getenv("POSTGRES_PASSWORD")
-	if pass == "" {
-		return "", "", fmt.Errorf("DATABASE_URL or POSTGRES_PASSWORD must be set")
-	}
-
-	host := firstNonEmpty(getenv, "DB_HOST", "POSTGRES_HOST", "MEMORY_PG_HOST")
-	explicitHost := host != ""
-	if !explicitHost {
-		host = "localhost"
-	}
-	port := firstNonEmpty(getenv, "DB_PORT", "POSTGRES_PORT", "MEMORY_PG_PORT")
-	if port == "" {
-		port = "5432"
-	}
-	user := firstNonEmpty(getenv, "POSTGRES_USER", "MEMORY_PG_USER")
-	if user == "" {
-		user = "emergent"
-	}
-	database := firstNonEmpty(getenv, "POSTGRES_DATABASE", "POSTGRES_DB", "MEMORY_PG_DB")
-	if database == "" {
-		database = "emergent"
-	}
-	sslMode := firstNonEmpty(getenv, "DB_SSL_MODE", "POSTGRES_SSL_MODE")
-	if sslMode == "" {
-		sslMode = "disable"
-	}
-
-	query := url.Values{"sslmode": {sslMode}}
-	name := firstNonEmpty(getenv, "DB_APPLICATION_NAME")
-	if name == "" {
-		name = applicationName
-	}
-	query.Set("application_name", name)
-	u := &url.URL{
-		Scheme:   "postgres",
-		User:     url.UserPassword(user, pass),
-		Host:     net.JoinHostPort(host, port),
-		Path:     "/" + database,
-		RawQuery: query.Encode(),
-	}
-
-	if isLocalHost(host) {
-		for _, name := range []string{"DB_HOST", "POSTGRES_HOST", "MEMORY_PG_HOST"} {
-			value := strings.TrimSpace(getenv(name))
-			if value == "" || isLocalHost(value) || strings.EqualFold(value, host) {
-				continue
-			}
-			warning = fmt.Sprintf("%s=%s points somewhere other than the resolved loopback host %s; pass -allow-localhost only if the local database is the intended target", name, value, host)
-			break
-		}
-		if warning == "" && !explicitHost {
-			warning = fmt.Sprintf("no database host was configured, so the target defaults to %s; set POSTGRES_HOST (or DB_HOST/DATABASE_URL)", host)
-		}
-	}
-	return u.String(), warning, nil
-}
-
-// applicationName identifies this command's connections in pg_stat_activity.
-const applicationName = "memory-schemaregistry"
-
-// withApplicationName ensures a DATABASE_URL is identifiable in pg_stat_activity
-// without disturbing any parameter the resolver does not model.
-func withApplicationName(raw string, getenv func(string) string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	q := u.Query()
-	if strings.TrimSpace(q.Get("application_name")) != "" {
-		return raw
-	}
-	q.Set("application_name", applicationName)
-	u.RawQuery = q.Encode()
-	return u.String()
-}
-
-func firstNonEmpty(getenv func(string) string, keys ...string) string {
-	for _, key := range keys {
-		if value := strings.TrimSpace(getenv(key)); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-// isLoopback reports whether dsn targets this machine, so a mutating run against
-// a laptop database needs a deliberate flag.
-//
-// It fails closed: a DSN it cannot interpret is treated as local. The guard is the
-// only thing making a destructive local run deliberate, so "unknown" must not read
-// as "remote" — a keyword/value DSN, a unix-socket host or an unparseable URL all
-// point at *some* database, and refusing one a flag can override is recoverable
-// while a silent run against the wrong database is not.
-func isLoopback(dsn string) bool {
-	hosts, ok := dsnHosts(dsn)
-	if !ok {
-		return true
-	}
-	for _, host := range hosts {
-		if isLocalHost(host) || strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@") {
-			return true
-		}
-	}
-	return false
-}
-
-// dsnHosts returns the host(s) a DSN names. pgx accepts a URL (including a
-// multi-host authority) and the libpq keyword/value form; ok is false when no host
-// can be determined, which the caller treats as local.
-func dsnHosts(dsn string) ([]string, bool) {
-	dsn = strings.TrimSpace(dsn)
-	if dsn == "" {
-		return nil, false
-	}
-	if strings.Contains(dsn, "://") {
-		u, err := url.Parse(dsn)
-		if err != nil {
-			return nil, false
-		}
-		// Hostname() strips brackets from an IPv6 literal; a comma-separated
-		// multi-host authority comes back in Host, so take it from there.
-		authority := u.Host
-		if i := strings.LastIndex(authority, "@"); i >= 0 {
-			authority = authority[i+1:]
-		}
-		var hosts []string
-		for _, part := range strings.Split(authority, ",") {
-			part = strings.TrimSpace(part)
-			// Drop a port: the last colon that is not inside brackets.
-			if strings.HasPrefix(part, "[") {
-				if end := strings.Index(part, "]"); end >= 0 {
-					hosts = append(hosts, strings.ToLower(strings.Trim(part[:end+1], "[]")))
-				}
-				continue
-			}
-			if i := strings.LastIndex(part, ":"); i >= 0 && strings.Count(part, ":") == 1 {
-				part = part[:i]
-			}
-			hosts = append(hosts, strings.ToLower(part))
-		}
-		if len(hosts) == 0 {
-			return nil, true
-		}
-		return hosts, true
-	}
-	// libpq keyword/value form, e.g. `host=/var/run/postgresql user=emergent`.
-	for _, field := range splitLibpqFields(dsn) {
-		key, value, found := strings.Cut(field, "=")
-		if found && strings.EqualFold(strings.TrimSpace(key), "host") {
-			return []string{strings.ToLower(strings.Trim(strings.TrimSpace(value), "'\""))}, true
-		}
-	}
-	return nil, false
-}
-
-// splitLibpqFields splits a keyword/value DSN on unquoted whitespace.
-func splitLibpqFields(dsn string) []string {
-	var (
-		fields  []string
-		current strings.Builder
-		quote   rune
-	)
-	for _, r := range dsn {
-		switch {
-		case quote != 0:
-			current.WriteRune(r)
-			if r == quote {
-				quote = 0
-			}
-		case r == '\'' || r == '"':
-			quote = r
-			current.WriteRune(r)
-		case r == ' ' || r == '\t' || r == '\n':
-			if current.Len() > 0 {
-				fields = append(fields, current.String())
-				current.Reset()
-			}
-		default:
-			current.WriteRune(r)
-		}
-	}
-	if current.Len() > 0 {
-		fields = append(fields, current.String())
-	}
-	return fields
-}
-
-// isLocalHost reports whether host names this machine (or "no particular
-// interface", which is equally local). An empty host is a unix socket.
-func isLocalHost(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	h = strings.Trim(h, "[]")
-	h = strings.TrimSuffix(h, ".")
-	switch h {
-	case "", "localhost", "localhost.localdomain", "0.0.0.0", "::", "::1":
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback() || ip.IsUnspecified()
-	}
-	return false
-}
-
 func printUsage() {
 	fmt.Fprint(os.Stderr, `schemaregistry resolves legacy case-insensitive object-type name collisions.
 
@@ -529,10 +316,11 @@ func printUsage() {
 Run this before deploying the release whose migration makes lower(type_name)
 unique. Without -confirm nothing is written.
 
-The target comes from the same variables emergent-migrate reads: DATABASE_URL when
-set, otherwise POSTGRES_HOST/POSTGRES_PORT/POSTGRES_DB/POSTGRES_USER/
-POSTGRES_PASSWORD (or the DB_* and MEMORY_PG_* spellings), so it can be run inside
-the server container as-is.
+The target comes from the same variables emergent-migrate reads (the resolution
+lives in internal/dbtarget): DATABASE_URL when set, otherwise
+POSTGRES_HOST/POSTGRES_PORT/POSTGRES_DB/POSTGRES_USER/POSTGRES_PASSWORD (or the
+DB_* and MEMORY_PG_* spellings), so it can be run inside the server container
+as-is.
 
 Exit codes: 0 nothing to do or applied; 1 error; 2 refusal; 3 usage.
 `)
