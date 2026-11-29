@@ -1837,6 +1837,12 @@
   // conversation id take exactly the same path.
   async function openSession(id, item) {
     if (!id) return false;
+    // Abort the in-flight turn BEFORE reading the new session. This abort is the
+    // guard behind onMeta's unconditional conversation adoption: a meta frame
+    // from a turn that belonged to the previous scope must never rebind this
+    // pane (and the URL with it). Keep the abort here — a future change that lets
+    // a turn and a session open overlap would make openSession inherit the old
+    // scope. Pinned by chat-meta-turn-scope.spec.ts (#1283).
     if (aborter) aborter.abort();
     liveTurn = false;
     setStreaming(false);
