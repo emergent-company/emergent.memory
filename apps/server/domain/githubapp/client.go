@@ -382,6 +382,30 @@ func (c *Client) CreateReviewedCheck(ctx context.Context, repo, headSHA, conclus
 	return c.CreateCheck(ctx, repo, headSHA, checkNameReviewed, "completed", conclusion, title, summary)
 }
 
+// CheckRunSummary is the check-run subset the board mirrors from a suite.
+type CheckRunSummary struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+}
+
+// ListCheckSuiteRuns lists the check runs belonging to one suite. A check_suite
+// webhook carries the aggregate conclusion but not the job names, so the board
+// reads them here to report which checks failed.
+func (c *Client) ListCheckSuiteRuns(ctx context.Context, repo string, suiteID int64) ([]CheckRunSummary, error) {
+	var out struct {
+		TotalCount int               `json:"total_count"`
+		CheckRuns  []CheckRunSummary `json:"check_runs"`
+	}
+	q := url.Values{}
+	q.Set("per_page", "100")
+	if err := c.do(ctx, http.MethodGet,
+		fmt.Sprintf("/repos/%s/check-suites/%d/check-runs?%s", repo, suiteID, q.Encode()), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.CheckRuns, nil
+}
+
 // CreateIssueComment posts the merge-guard marker as a PR conversation comment.
 func (c *Client) CreateIssueComment(ctx context.Context, repo string, number int, body string) error {
 	return c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/issues/%d/comments", repo, number), map[string]any{

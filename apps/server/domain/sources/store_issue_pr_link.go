@@ -2,6 +2,9 @@ package sources
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
@@ -48,6 +51,34 @@ func (r *Repository) FindSourceIssuePRLink(ctx context.Context, projectID uuid.U
 	})
 	if err != nil {
 		return nil, err
+	}
+	return &link, nil
+}
+
+// FindSourceIssuePRLinkByHeadSHA resolves the issue/PR link for a commit. A
+// check suite names only the commit, so the head SHA is the join key back to
+// the board item; the link is our own server-owned record, never a PR title or
+// branch string from the delivery.
+func (r *Repository) FindSourceIssuePRLinkByHeadSHA(ctx context.Context, projectID uuid.UUID, repo, headSHA string) (*SourceIssuePRLink, error) {
+	headSHA = strings.TrimSpace(headSHA)
+	if headSHA == "" {
+		return nil, nil
+	}
+	var link SourceIssuePRLink
+	err := r.projectTx(ctx, projectID, func(ctx context.Context, tx bun.Tx) error {
+		return tx.NewSelect().Model(&link).
+			Where("ipr.project_id = ?", projectID).
+			Where("ipr.repo = ?", repo).
+			Where("ipr.head_sha = ?", headSHA).
+			Order("ipr.updated_at DESC").
+			Limit(1).
+			Scan(ctx)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, apperror.NewDatabase("failed to resolve issue pull request link by head", err)
 	}
 	return &link, nil
 }

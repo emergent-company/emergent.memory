@@ -44,6 +44,7 @@ type SourceEventDispatcher struct {
 	workObjects SourceWorkObjectStore
 	objectTypes ObjectTypeProvisioner
 	reviewGates *ReviewGateService
+	reworker    WorkItemReworker
 	log         *slog.Logger
 }
 
@@ -56,6 +57,13 @@ func (d *SourceEventDispatcher) SetObjectTypes(p ObjectTypeProvisioner) {
 // SetReviewGateService installs the server-owned review aggregation service.
 func (d *SourceEventDispatcher) SetReviewGateService(g *ReviewGateService) {
 	d.reviewGates = g
+}
+
+// SetWorkItemReworker installs the coding rework dispatcher. A failing PR check
+// suite uses the same review→revision transition (and its revision cap and
+// foreign-claim guard) as a reviewer requesting changes.
+func (d *SourceEventDispatcher) SetWorkItemReworker(r WorkItemReworker) {
+	d.reworker = r
 }
 
 // SourceWorkObjectStore is the graph upsert surface the workflow dispatcher
@@ -143,6 +151,10 @@ func (d *SourceEventDispatcher) Process(ctx context.Context, v *VerifiedSourceEv
 		return d.handlePullRequest(ctx, v)
 	case "issues":
 		return d.handleIssues(ctx, v)
+	case "check_suite":
+		return d.handleCheckSuite(ctx, v)
+	case "check_run":
+		return d.handleCheckRun(ctx, v)
 	case "installation":
 		return d.handleInstallation(ctx, v)
 	case "installation_repositories":
