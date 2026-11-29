@@ -368,3 +368,125 @@ func TestMaybeAutoApplyWritesADeclaredUIConfigToADiscoveredType(t *testing.T) {
 	require.Equal(t, 2, after.SchemaVersion,
 		"a ui-config-only refresh is a versioned update, not a silent overwrite")
 }
+
+// TestMaybeAutoApplyLeavesAnEditedDefinitionAlone covers the review finding the
+// provenance test alone could not: a row discovery materialised stays "owned" by
+// pointer (`schema_id` points at a discovered pack) after the project edits its
+// definition through the registry API, so refreshing it would silently discard the
+// edit — the same defect class as #1336 one level over. The apply must leave such a
+// row alone and report it, not overwrite it.
+func TestMaybeAutoApplyLeavesAnEditedDefinitionAlone(t *testing.T) {
+	h := newTreeHarness(t, "autoapply_refresh_edited")
+
+	first := h.pendingPack(t, JSONMap{
+		"Person": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name": map[string]any{"type": "string"},
+			},
+		},
+	})
+	h.apply(t, first, "Person")
+
+	catalogue, err := schemaregistry.NewShippedCatalogue()
+	require.NoError(t, err)
+	registry := schemaregistry.NewRepository(h.db, catalogue)
+	_, err = registry.UpdateType(h.ctx, h.projectID.String(), "Person", &schemaregistry.UpdateTypeRequest{
+		JSONSchema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"nickname":{"type":"string"}}}`),
+	})
+	require.NoError(t, err, "the project edits the materialised type through PUT /types/:name")
+
+	edited := h.refreshedRow(t, "Person")
+	require.Equal(t, first, *edited.SchemaID,
+		"the edit keeps the discovery pointer, which is why the pointer alone cannot prove the definition is unedited")
+
+	second := h.pendingPack(t, JSONMap{
+		"Person": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name":  map[string]any{"type": "string"},
+				"email": map[string]any{"type": "string"},
+			},
+		},
+	})
+	h.apply(t, second, "Person")
+
+	after := h.refreshedRow(t, "Person")
+	require.Contains(t, string(after.JSONSchema), `"nickname"`,
+		"a project-edited definition must survive the auto-apply path")
+	require.NotContains(t, string(after.JSONSchema), `"email"`,
+		"the discovery definition must not overwrite the project's edit")
+	require.Equal(t, edited.SchemaVersion, after.SchemaVersion,
+		"a curated row must not bump its version")
+	require.Equal(t, first, *after.SchemaID,
+		"a curated row keeps the pack it was materialised from")
+	require.Len(t, h.versionHistory(t, "Person"), 2,
+		"the edit's version stays the newest; no refresh version is manufactured")
+
+	require.Equal(t, 1, h.assignmentCount(t, second),
+		"the pack still installs; only the edited definition is left alone")
+
+	autoApplied, report := h.jobReport(t)
+	require.True(t, autoApplied)
+	curated, ok := report["curated_types"].([]any)
+	require.True(t, ok, "the apply must report the edited types it left alone: %v", report)
+	require.Contains(t, curated, "Person")
+	updated, ok := report["updated_types"].([]any)
+	require.True(t, ok)
+	require.NotContains(t, updated, "Person", "an edited type is not refreshed")
+}
+
+// TestMaybeAutoApplyRefreshesARootlessRowWithoutProjectingTheDeclaredParent pins
+// the other half of the review finding on the stored-edge mode: a row installed
+// before the hierarchy has parent_type NULL, so "the parent the row will keep" is
+// no edge at all. Taking the pack's declared parent there would prove the refreshed
+// definition against an edge the row will never have and materialise the declared
+// ancestor for nothing — the row keeps its NULL edge and nothing is projected.
+func TestMaybeAutoApplyRefreshesARootlessRowWithoutProjectingTheDeclaredParent(t *testing.T) {
+	h := newTreeHarness(t, "autoapply_refresh_rootless")
+
+	first := h.pendingPack(t, JSONMap{
+		"Person": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name": map[string]any{"type": "string"},
+			},
+		},
+	})
+	h.apply(t, first, "Person")
+
+	before := h.refreshedRow(t, "Person")
+	// A row written before the hierarchy: no edge, nothing projected.
+	_, err := h.db.NewRaw(`
+		UPDATE kb.project_object_schema_registry SET parent_type = NULL, projected = false WHERE id = ?
+	`, before.ID).Exec(h.ctx)
+	require.NoError(t, err)
+
+	second := h.pendingPack(t, JSONMap{
+		"Person": map[string]any{
+			"type":   "object",
+			"parent": "CreativeWork",
+			"properties": map[string]any{
+				"name":  map[string]any{"type": "string"},
+				"email": map[string]any{"type": "string"},
+			},
+		},
+	})
+	h.apply(t, second, "Person")
+
+	after := h.refreshedRow(t, "Person")
+	require.Contains(t, string(after.JSONSchema), `"email"`,
+		"the definition must still refresh; only the declared edge is discarded")
+	require.Equal(t, 2, after.SchemaVersion)
+	require.Nil(t, after.ParentType,
+		"the refresh must not write the pack's declared parent onto a row that has no edge")
+	require.False(t, after.Projected, "the refresh must not mark the row projected")
+
+	var projected int
+	require.NoError(t, h.db.NewRaw(`
+		SELECT count(*) FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND lower(type_name) = lower('CreativeWork')
+	`, h.projectID).Scan(h.ctx, &projected))
+	require.Zero(t, projected,
+		"an ancestor only the discarded declaration needed must not be materialised")
+}
