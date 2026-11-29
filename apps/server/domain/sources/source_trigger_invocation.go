@@ -15,11 +15,12 @@ import (
 // trigger id; trusting an invocation blob from them would let a project writer
 // attach a write credential to an arbitrary issue item.
 type SourceTriggerInvocationResolver struct {
-	repo *Repository
+	repo   *Repository
+	agents *agents.Repository
 }
 
-func NewSourceTriggerInvocationResolver(repo *Repository) *SourceTriggerInvocationResolver {
-	return &SourceTriggerInvocationResolver{repo: repo}
+func NewSourceTriggerInvocationResolver(repo *Repository, agentsRepo *agents.Repository) *SourceTriggerInvocationResolver {
+	return &SourceTriggerInvocationResolver{repo: repo, agents: agentsRepo}
 }
 
 func (r *SourceTriggerInvocationResolver) ResolveSourceTriggerInvocation(ctx context.Context, projectID, sourceID, triggerID string) (*agents.AgentInvocation, error) {
@@ -31,9 +32,10 @@ func (r *SourceTriggerInvocationResolver) ResolveSourceTriggerInvocation(ctx con
 }
 
 // ResolveSourceTriggerRow proves the board item's `source_trigger_id` property
-// names a live row in kb.source_triggers. The graph property is writable by
-// project users, so dispatch eligibility and routing are decided from this row,
-// never from the property bag (issue #1438).
+// names a live row in kb.source_triggers and reports the lane that row is bound
+// to. The graph property is writable by project users, so dispatch eligibility
+// and routing are decided from this row, never from the property bag (issue
+// #1438).
 func (r *SourceTriggerInvocationResolver) ResolveSourceTriggerRow(ctx context.Context, projectID, sourceID, triggerID string) (*agents.SourceTriggerRow, error) {
 	trigger, err := r.lookupSourceTrigger(ctx, projectID, sourceID, triggerID)
 	if err != nil {
@@ -42,7 +44,23 @@ func (r *SourceTriggerInvocationResolver) ResolveSourceTriggerRow(ctx context.Co
 	return &agents.SourceTriggerRow{
 		TriggerID: trigger.ID.String(),
 		SourceID:  trigger.SourceID.String(),
+		AgentName: r.triggerAgentName(ctx, projectID, trigger.AgentID),
 	}, nil
+}
+
+// triggerAgentName resolves the lane name from the server-owned agent row. An
+// unresolvable agent yields an empty lane, which makes the board skip the item
+// rather than fan it out to every listener.
+func (r *SourceTriggerInvocationResolver) triggerAgentName(ctx context.Context, projectID string, agentID uuid.UUID) string {
+	if r == nil || r.agents == nil || agentID == uuid.Nil {
+		return ""
+	}
+	pid := projectID
+	agent, err := r.agents.FindByID(ctx, agentID.String(), &pid)
+	if err != nil || agent == nil {
+		return ""
+	}
+	return strings.TrimSpace(agent.Name)
 }
 
 // lookupSourceTrigger parses the ids, loads the row scoped to the project, and

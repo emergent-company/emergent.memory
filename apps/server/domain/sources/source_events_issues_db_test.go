@@ -140,7 +140,7 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 	_, hasInvocation := store.req.Properties["run_invocation"]
 	require.False(t, hasInvocation, "invocation must not be trusted from graph properties")
 
-	resolver := NewSourceTriggerInvocationResolver(repo)
+	resolver := NewSourceTriggerInvocationResolver(repo, agentsRepo)
 	resolved, err := resolver.ResolveSourceTriggerInvocation(ctx, projectID.String(), sourceID.String(), trigger.ID.String())
 	require.NoError(t, err)
 	require.Equal(t, "provider/coding", resolved.Model)

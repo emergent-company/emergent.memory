@@ -456,7 +456,7 @@ func TestWorkReconciler_SkipsUnassignedGitHubIssue(t *testing.T) {
 	}}
 	rc := NewWorkReconciler(repo, testAgentLogger(), time.Minute)
 	rc.SetWorkObjectStore(store)
-	rc.SetWorkInvocationResolver(triggerRowResolver("trigger-1"))
+	rc.SetWorkInvocationResolver(triggerRowResolver("coder", "trigger-1"))
 
 	rc.reconcile(ctx)
 

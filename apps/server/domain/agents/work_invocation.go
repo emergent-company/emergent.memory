@@ -23,10 +23,13 @@ type WorkInvocationResolver interface {
 // SourceTriggerRow is the server-owned trigger a board item's writable
 // `source_trigger_id` property points at. Its existence is the authority for
 // "a source trigger dispatched this item"; the property is project-writable, so
-// on its own it can never establish that.
+// on its own it can never establish that. AgentName is the lane the row is bound
+// to, resolved from the server-owned agent row, so routing cannot be chosen by
+// writing the `dispatched_by` property either.
 type SourceTriggerRow struct {
 	TriggerID string
 	SourceID  string
+	AgentName string
 }
 
 func workRunInvocation(ctx context.Context, resolver WorkInvocationResolver, projectID string, h *graph.WorkObjectHead, trigger *AgentWorkTrigger) *AgentInvocation {
@@ -101,27 +104,35 @@ func unrouteableSourceDispatch(ctx context.Context, resolver WorkInvocationResol
 // before the item counts as dispatched. A nil resolver fails closed — an
 // unproven item is treated as a backfill and waits for a human.
 func sourceDispatchedWorkObject(ctx context.Context, resolver WorkInvocationResolver, projectID string, head *graph.WorkObjectHead) bool {
+	return resolvedSourceTrigger(ctx, resolver, projectID, head) != nil
+}
+
+// resolvedSourceTrigger returns the server-owned trigger row the board item
+// points at, or nil when the item carries no trigger pointer or the row cannot
+// be proved. It is the single authority for "this item is source-dispatched".
+func resolvedSourceTrigger(ctx context.Context, resolver WorkInvocationResolver, projectID string, head *graph.WorkObjectHead) *SourceTriggerRow {
 	if head == nil || head.Properties == nil || resolver == nil {
-		return false
+		return nil
 	}
 	triggerID, _ := head.Properties["source_trigger_id"].(string)
 	if strings.TrimSpace(triggerID) == "" {
-		return false
+		return nil
 	}
 	sourceID, _ := head.Properties["source_id"].(string)
 	row, err := resolver.ResolveSourceTriggerRow(ctx, projectID, sourceID, triggerID)
-	if err != nil || row == nil {
-		return false
+	if err != nil || row == nil || strings.TrimSpace(row.TriggerID) == "" {
+		return nil
 	}
-	return strings.TrimSpace(row.TriggerID) != ""
+	return row
 }
 
 // workObjectDispatchAssignee is the lane a board item dispatches to: its
-// assignee when set, else the lane the source trigger dispatched (an item whose
-// mirrored assignee was lost still has exactly one owner). Empty when neither
-// marker is present. The `dispatched_by` fallback is honoured only for an item
-// whose source trigger row resolves, so a forged property cannot route a
-// backfilled issue to a lane of the writer's choosing.
+// mirrored assignee when a human set one, else the lane the server-owned trigger
+// row is bound to (an item whose mirrored assignee was lost still has exactly
+// one owner). Empty when neither is resolvable. The writable `dispatched_by`
+// property is deliberately not consulted: routing comes from the trigger row,
+// so a property writer cannot send a backfilled issue to an agent of their
+// choosing.
 func workObjectDispatchAssignee(ctx context.Context, resolver WorkInvocationResolver, projectID string, head *graph.WorkObjectHead) string {
 	if head == nil {
 		return ""
@@ -129,11 +140,11 @@ func workObjectDispatchAssignee(ctx context.Context, resolver WorkInvocationReso
 	if head.Assignee != "" {
 		return head.Assignee
 	}
-	if !sourceDispatchedWorkObject(ctx, resolver, projectID, head) {
+	row := resolvedSourceTrigger(ctx, resolver, projectID, head)
+	if row == nil {
 		return ""
 	}
-	by, _ := head.Properties[SourceDispatchedByProperty].(string)
-	return strings.TrimSpace(by)
+	return strings.TrimSpace(row.AgentName)
 }
 
 // IssueClaimLane is the `manager:` lane the platform writes when its own coding
