@@ -229,12 +229,13 @@ func TestPlanProfileRemovesAppendedTools(t *testing.T) {
 		namedTool{"workspace_edit"},        // appended workspace tool, must go
 		namedTool{"workspace_git"},         // appended workspace tool, must go
 		namedTool{"spawn_agents"},          // delegation side door, must go
+		namedTool{"trigger_agent"},         // the other run launcher, must go
 		namedTool{"list_available_agents"}, // read-only, stays
 		namedTool{"web-search-brave"},      // the definition's own ban, must stay banned
 		nil,                                // a nil append is dropped, not a panic
 	}
 
-	got := filterBannedTools(assembled, bannedToolsOf(effective))
+	got := filterBannedTools(assembled, bannedToolsOf(ExecuteRequest{AgentDefinition: effective}))
 	names := make([]string, 0, len(got))
 	for _, tl := range got {
 		names = append(names, tl.Name())
@@ -245,7 +246,7 @@ func TestPlanProfileRemovesAppendedTools(t *testing.T) {
 			t.Errorf("plan toolset = %v, want %q kept", names, want)
 		}
 	}
-	for _, banned := range []string{"workspace_write", "workspace_edit", "workspace_git", "spawn_agents", "web-search-brave"} {
+	for _, banned := range []string{"workspace_write", "workspace_edit", "workspace_git", "spawn_agents", "trigger_agent", "web-search-brave"} {
 		if containsString(names, banned) {
 			t.Errorf("plan toolset = %v, want %q removed", names, banned)
 		}
@@ -255,7 +256,7 @@ func TestPlanProfileRemovesAppendedTools(t *testing.T) {
 	}
 
 	// A definition without bans is untouched: the filter is a no-op for build.
-	if same := filterBannedTools(assembled[:3], bannedToolsOf(&AgentDefinition{Name: "build"})); len(same) != 3 {
+	if same := filterBannedTools(assembled[:3], bannedToolsOf(ExecuteRequest{AgentDefinition: &AgentDefinition{Name: "build"}})); len(same) != 3 {
 		t.Errorf("unbanned toolset length = %d, want 3", len(same))
 	}
 }
@@ -352,11 +353,11 @@ func TestProvisionWorkspaceAppliesRunProfileFromTheRow(t *testing.T) {
 	}
 }
 
-// A stored profile that denies write credentials must not leave spawn_agents
-// available. A spawned child is provisioned and credentialed on its own, so
-// delegation is a write path that bypasses the credential strip; the built-in
-// plan names the ban explicitly, and a configured profile gets it too.
-func TestWithProfile_NoWriteCredentialsBansSpawn(t *testing.T) {
+// A stored profile that denies write credentials must not leave either run
+// launcher available. A launched agent is provisioned and credentialed on its
+// own, so delegation is a write path that bypasses the credential strip; the
+// invariant cannot depend on a profile remembering to name each launcher.
+func TestWithProfile_NoWriteCredentialsBansDelegation(t *testing.T) {
 	def := workspaceDef()
 	def.Config = map[string]any{ProfilesConfigKey: []any{
 		map[string]any{"id": "audit", "label": "Audit", "noWriteCredentials": true, "bannedTools": []any{"workspace_git"}},
@@ -367,8 +368,10 @@ func TestWithProfile_NoWriteCredentialsBansSpawn(t *testing.T) {
 	}
 	effective := def.WithProfile(profile)
 
-	if !containsString(effective.BannedTools, ToolNameSpawnAgents) {
-		t.Errorf("audit bans = %v, want %q added with the credential gate", effective.BannedTools, ToolNameSpawnAgents)
+	for _, launcher := range delegationTools {
+		if !containsString(effective.BannedTools, launcher) {
+			t.Errorf("audit bans = %v, want %q added with the credential gate", effective.BannedTools, launcher)
+		}
 	}
 	// Only the named bans are added: the profile did not ask for the other
 	// workspace write tools, and WithProfile does not invent them.
@@ -378,14 +381,16 @@ func TestWithProfile_NoWriteCredentialsBansSpawn(t *testing.T) {
 
 	// The executor enforces the same invariant from the flag alone, so a request
 	// that set NoWriteCredentials without an applied profile is closed too.
-	assembled := []tool.Tool{namedTool{ToolNameSpawnAgents}, namedTool{ToolNameListAvailableAgents}}
-	got := filterBannedTools(assembled, runBannedTools(ExecuteRequest{AgentDefinition: &AgentDefinition{Name: "coding"}, NoWriteCredentials: true}))
+	assembled := []tool.Tool{namedTool{ToolNameSpawnAgents}, namedTool{ToolNameACPTriggerRun}, namedTool{ToolNameListAvailableAgents}}
+	got := filterBannedTools(assembled, bannedToolsOf(ExecuteRequest{AgentDefinition: &AgentDefinition{Name: "coding"}, NoWriteCredentials: true}))
 	names := make([]string, 0, len(got))
 	for _, tl := range got {
 		names = append(names, tl.Name())
 	}
-	if containsString(names, ToolNameSpawnAgents) {
-		t.Errorf("assembled tools = %v, want spawn_agents removed by the credential gate", names)
+	for _, launcher := range delegationTools {
+		if containsString(names, launcher) {
+			t.Errorf("assembled tools = %v, want %q removed by the credential gate", names, launcher)
+		}
 	}
 	if !containsString(names, ToolNameListAvailableAgents) {
 		t.Errorf("assembled tools = %v, want list_available_agents kept (it only reads)", names)
