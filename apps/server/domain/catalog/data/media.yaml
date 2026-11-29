@@ -79,7 +79,6 @@ objectTypeSchemas:
   parent: CreativeWork
   labels:
   - episode
-  - tv_episode
   ui:
     icon: tabler--player-play
     color: '#0EA5E9'
@@ -109,7 +108,6 @@ objectTypeSchemas:
   parent: CreativeWork
   labels:
   - video
-  - clip
   - footage
   ui:
     icon: tabler--video
@@ -288,5 +286,431 @@ objectTypeSchemas:
       type: date
       description: Creation date (YYYY-MM-DD).
       title: Date Created
+  required:
+  - name
+- name: MediaObject
+  label: Media Object
+  description: 'A media item: a file or stream that is predominantly audio, video or image content.'
+  category: media
+  parent: CreativeWork
+  labels:
+  - media object
+  - media item
+  ui:
+    icon: tabler--photo
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Media item title.
+    url:
+      type: url
+      title: URL
+      description: URL of the media file or page.
+    encoding_format:
+      type: string
+      title: Encoding format
+      description: MIME type or file format, e.g. video/mp4.
+    duration_minutes:
+      type: integer
+      title: Duration (min)
+      description: Playback time in whole minutes.
+      minimum: 0
+  required:
+  - name
+- name: AudioObject
+  label: Audio Object
+  description: An audio media item such as a recording, podcast file or sound clip.
+  category: media
+  parent: MediaObject
+  labels:
+  - audio object
+  - audio file
+  ui:
+    icon: tabler--music
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Audio item title.
+    audio_format:
+      type: string
+      title: Audio format
+      description: Audio codec or container, e.g. mp3 or wav.
+    url:
+      type: url
+      title: URL
+      description: URL of the audio file.
+    duration_minutes:
+      type: integer
+      title: Duration (min)
+      description: Playback time in whole minutes.
+      minimum: 0
+  required:
+  - name
+- name: Clip
+  label: Clip
+  description: A short excerpt or segment taken from a longer creative work.
+  category: media
+  parent: CreativeWork
+  labels:
+  - clip
+  - video clip
+  - excerpt
+  ui:
+    icon: tabler--video
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Clip title.
+    clip_type:
+      type: string
+      title: Clip type
+      description: Kind of clip, e.g. trailer, highlight or excerpt.
+    url:
+      type: url
+      title: URL
+      description: URL of the clip or its source page.
+    start_offset:
+      type: string
+      title: Start offset
+      description: Start time within the source work, e.g. 00:01:30.
+    end_offset:
+      type: string
+      title: End offset
+      description: End time within the source work, e.g. 00:02:45.
+  required:
+  - name
+- name: MusicVideoObject
+  label: Music Video
+  description: A video made to accompany a song or music recording.
+  category: media
+  parent: MediaObject
+  labels:
+  - music video
+  ui:
+    icon: tabler--music
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Music video title.
+    artist_name:
+      type: string
+      title: Artist
+      description: Performing artist or band.
+    music_recording_name:
+      type: string
+      title: Recording
+      description: Song or recording the video accompanies.
+    url:
+      type: url
+      title: URL
+      description: URL of the video.
+    duration_minutes:
+      type: integer
+      title: Duration (min)
+      description: Runtime in whole minutes.
+      minimum: 0
+  required:
+  - name
+- name: TVSeason
+  label: TV Season
+  description: One season of a television series.
+  category: media
+  parent: CreativeWorkSeason
+  labels:
+  - tv season
+  - television season
+  ui:
+    icon: tabler--device-tv
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Season title or label.
+    season_number:
+      type: integer
+      title: Season number
+      description: Position of the season in the series.
+      minimum: 1
+    series_name:
+      type: string
+      title: Series
+      description: Television series the season belongs to.
+    episode_count:
+      type: integer
+      title: Episodes
+      description: Number of episodes in the season.
+      minimum: 0
+  required:
+  - name
+- name: TVEpisode
+  label: TV Episode
+  description: A single episode of a television series.
+  category: media
+  parent: Episode
+  labels:
+  - tv episode
+  - television episode
+  ui:
+    icon: tabler--device-tv
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Episode title.
+    episode_number:
+      type: integer
+      title: Episode number
+      description: Position within its season.
+      minimum: 1
+    series_name:
+      type: string
+      title: Series
+      description: Television series the episode belongs to.
+    air_date:
+      type: date
+      title: Air date
+      description: First broadcast date (YYYY-MM-DD).
+    duration_minutes:
+      type: integer
+      title: Duration (min)
+      description: Runtime in whole minutes.
+      minimum: 0
+  required:
+  - name
+- name: PodcastSeason
+  label: Podcast Season
+  description: One season of a podcast series.
+  category: media
+  parent: CreativeWorkSeason
+  labels:
+  - podcast season
+  ui:
+    icon: tabler--microphone
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Season title or label.
+    season_number:
+      type: integer
+      title: Season number
+      description: Position of the season in the series.
+      minimum: 1
+    series_name:
+      type: string
+      title: Series
+      description: Podcast series the season belongs to.
+    episode_count:
+      type: integer
+      title: Episodes
+      description: Number of episodes in the season.
+      minimum: 0
+  required:
+  - name
+- name: PodcastEpisode
+  label: Podcast Episode
+  description: A single episode of a podcast series.
+  category: media
+  parent: Episode
+  labels:
+  - podcast episode
+  - podcast show episode
+  ui:
+    icon: tabler--microphone
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Episode title.
+    episode_number:
+      type: integer
+      title: Episode number
+      description: Position within its season.
+      minimum: 1
+    series_name:
+      type: string
+      title: Series
+      description: Podcast series the episode belongs to.
+    air_date:
+      type: date
+      title: Air date
+      description: Release date (YYYY-MM-DD).
+    duration_minutes:
+      type: integer
+      title: Duration (min)
+      description: Runtime in whole minutes.
+      minimum: 0
+  required:
+  - name
+- name: RadioSeries
+  label: Radio Series
+  description: A radio programme series or show.
+  category: media
+  parent: CreativeWorkSeries
+  labels:
+  - radio series
+  - radio show
+  ui:
+    icon: tabler--microphone
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Series title.
+    description:
+      type: string
+      description: What the series covers.
+    episode_count:
+      type: integer
+      title: Episodes
+      description: Number of episodes.
+      minimum: 0
+    url:
+      type: url
+      description: Series URL.
+  required:
+  - name
+- name: RadioSeason
+  label: Radio Season
+  description: One season of a radio series.
+  category: media
+  parent: CreativeWorkSeason
+  labels:
+  - radio season
+  ui:
+    icon: tabler--microphone
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Season title or label.
+    season_number:
+      type: integer
+      title: Season number
+      description: Position of the season in the series.
+      minimum: 1
+    series_name:
+      type: string
+      title: Series
+      description: Radio series the season belongs to.
+    episode_count:
+      type: integer
+      title: Episodes
+      description: Number of episodes in the season.
+      minimum: 0
+  required:
+  - name
+- name: RadioEpisode
+  label: Radio Episode
+  description: A single episode of a radio series.
+  category: media
+  parent: Episode
+  labels:
+  - radio episode
+  ui:
+    icon: tabler--microphone
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Episode title.
+    episode_number:
+      type: integer
+      title: Episode number
+      description: Position within its season.
+      minimum: 1
+    series_name:
+      type: string
+      title: Series
+      description: Radio series the episode belongs to.
+    air_date:
+      type: date
+      title: Air date
+      description: First broadcast date (YYYY-MM-DD).
+    duration_minutes:
+      type: integer
+      title: Duration (min)
+      description: Runtime in whole minutes.
+      minimum: 0
+  required:
+  - name
+- name: MovieSeries
+  label: Movie Series
+  description: A film franchise or series of related movies.
+  category: media
+  parent: CreativeWorkSeries
+  labels:
+  - movie series
+  - film series
+  - franchise
+  ui:
+    icon: tabler--movie
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Series title.
+    movie_count:
+      type: integer
+      title: Movies
+      description: Number of movies in the series.
+      minimum: 0
+    genre:
+      type: array
+      title: Genres
+      description: Genres (action, drama, ...).
+      items:
+        type: string
+    description:
+      type: string
+      description: What the series is about.
+  required:
+  - name
+- name: VideoGameSeries
+  label: Video Game Series
+  description: A series of related video games.
+  category: media
+  parent: CreativeWorkSeries
+  labels:
+  - game series
+  - video game series
+  ui:
+    icon: tabler--device-gamepad
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Series title.
+    game_count:
+      type: integer
+      title: Games
+      description: Number of games in the series.
+      minimum: 0
+    genre:
+      type: array
+      title: Genres
+      description: Genres (action, RPG, ...).
+      items:
+        type: string
+    description:
+      type: string
+      description: What the series is about.
   required:
   - name
