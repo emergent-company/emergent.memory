@@ -165,7 +165,7 @@ func messageTimelineItems(msgs []Message) []json.RawMessage {
 // A transcript id names either a conversation (resumable) or a recorded agent
 // run (read-only). sessionTimeline resolves either and declares which, so the
 // workspace renders from the payload rather than inferring the surface from
-// the page URL. See openspec/changes/unify-web-session-scope.
+// the page URL.
 
 // sessionTimeline resolves id to a conversation or a run and stamps the
 // payload with its kind, origin and whether it accepts a new turn.
