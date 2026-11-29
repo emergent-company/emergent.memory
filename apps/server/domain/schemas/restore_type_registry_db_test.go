@@ -720,3 +720,151 @@ func TestExecuteSchemaMigrationRecordsRun(t *testing.T) {
 		t.Fatalf("run record = %+v, want one 1.0.0 -> 2.0.0", runs)
 	}
 }
+
+// TestRollbackSchemaMigrationTakesTheTypeTreeLock pins #1431: the
+// registry-restoring rollback is a writer of kb.project_object_schema_registry,
+// so its transaction takes the same per-project type-tree advisory lock the
+// install, the registry writes, retirement and the repair paths take. The
+// install's locked re-read (and retirement's) is only as strong as the set of
+// writers that join that critical section: a rollback that rewrote registry rows
+// unlocked could race an install that had already re-read the registry under the
+// lock and commit a registry neither of them planned.
+//
+// The test holds the lock on a dedicated connection, starts the rollback and a
+// concurrent install, and releases the lock only once the rollback is queued on
+// it. Both writers then serialize; the project must land in one of the two
+// serial results, never in a mixture, and the install's write must survive.
+func TestRollbackSchemaMigrationTakesTheTypeTreeLock(t *testing.T) {
+	ctx, repo, db, testDB, projectID := setupTypeRegistryTestDB(t)
+	svc := newRollbackService(t, db, repo, testDB.Config)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Locked Rollback Pack", "1.0.0", `[
+		{"name":"Person","properties":{"name":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Locked Rollback Pack", "2.0.0", `[
+		{"name":"Person","properties":{"name":{"type":"string"},"age":{"type":"number"}}},
+		{"name":"Organization","properties":{"title":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Person", toPack.ID, `{"properties":{"name":{"type":"string"},"age":{"type":"number"}}}`)
+	insertRegistryRow(t, ctx, db, projectID, "Organization", toPack.ID, `{"properties":{"title":{"type":"string"}}}`)
+
+	if err := repo.CreateMigrationJob(ctx, &schemas.SchemaMigrationJob{
+		ProjectID:    projectID,
+		FromSchemaID: fromPack.ID,
+		ToSchemaID:   toPack.ID,
+		Chain:        []schemas.MigrationHop{{FromSchemaID: fromPack.ID, ToSchemaID: toPack.ID}},
+		Status:       "completed",
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		t.Fatalf("create migration job: %v", err)
+	}
+
+	// A concurrent install of a different pack that merges into Person: whichever
+	// of the two writers takes the lock first, the project must end in one of the
+	// two serial orders.
+	concurrent := insertInstallPack(t, ctx, db, "concurrent-pack", "1.0.0",
+		`[{"name":"Person","properties":{"name":{"type":"string"},"nickname":{"type":"string"}}}]`)
+
+	// Hold the tree lock from a dedicated connection, the way the install (or any
+	// other type-tree writer) does while it re-reads the registry.
+	controller, err := testDB.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire controller connection: %v", err)
+	}
+	defer controller.Release()
+	if _, err := controller.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, projectID); err != nil {
+		t.Fatalf("hold the type-tree advisory lock: %v", err)
+	}
+	defer func() {
+		_, _ = controller.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext($1))`, projectID)
+	}()
+	var controllerPID int32
+	if err := controller.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&controllerPID); err != nil {
+		t.Fatalf("read the controller backend pid: %v", err)
+	}
+
+	rollbackDone := make(chan error, 1)
+	go func() {
+		_, err := svc.RollbackSchemaMigration(ctx, projectID, &schemas.SchemaMigrationRollbackRequest{
+			ToVersion:           "2.0.0",
+			RestoreTypeRegistry: true,
+		})
+		rollbackDone <- err
+	}()
+
+	// Before #1431 the rollback never joined the critical section: it ran (and
+	// committed its registry restore) while this connection held the lock.
+	if !waitForTreeLockWait(t, ctx, db, controllerPID) {
+		t.Fatal("the registry-restoring rollback never blocked on the per-project type-tree lock")
+	}
+
+	installDone := make(chan error, 1)
+	go func() {
+		_, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID, &schemas.AssignPackRequest{
+			SchemaID: concurrent.ID,
+			Merge:    true,
+		})
+		installDone <- err
+	}()
+
+	if _, err := controller.Exec(ctx, `SELECT pg_advisory_unlock(hashtext($1))`, projectID); err != nil {
+		t.Fatalf("release the type-tree advisory lock: %v", err)
+	}
+
+	for _, writer := range []struct {
+		name string
+		done <-chan error
+	}{
+		{name: "rollback", done: rollbackDone},
+		{name: "install", done: installDone},
+	} {
+		select {
+		case err := <-writer.done:
+			if err != nil {
+				t.Fatalf("%s under the type-tree lock: %v", writer.name, err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("the %s did not finish after the type-tree lock was released", writer.name)
+		}
+	}
+
+	// The rollback removed the to-only type; it must be gone regardless of the
+	// order, because both writers ran to completion in sequence.
+	if rows := registryRows(t, ctx, db, projectID, "Organization"); len(rows) != 0 {
+		t.Fatalf("the to-only type survived the rollback: %+v", rows)
+	}
+
+	// Exactly one live Person row: a duplicate would be the registry mixture the
+	// lock exists to prevent.
+	person := registryRows(t, ctx, db, projectID, "Person")
+	if len(person) != 1 {
+		t.Fatalf("expected exactly one live Person row, got %+v", person)
+	}
+	if !person[0].Enabled {
+		t.Error("Person must stay enabled")
+	}
+	// The install owns Person in both orders. Without the shared lock a rollback
+	// that ran inside the install's critical section could restore the to-pack's
+	// ownership after the install's merge committed.
+	if person[0].SchemaID == nil || *person[0].SchemaID != concurrent.ID {
+		t.Fatalf("Person owner = %v, want the installed pack %s", person[0].SchemaID, concurrent.ID)
+	}
+
+	var def struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(person[0].JSON, &def); err != nil {
+		t.Fatalf("parse Person definition %s: %v", person[0].JSON, err)
+	}
+	// The install's property must survive whichever order the two writers ran
+	// in, and the shared property the merge read under the lock must be kept.
+	if _, ok := def.Properties["nickname"]; !ok {
+		t.Errorf("Person definition %s lost the concurrently installed property", person[0].JSON)
+	}
+	if _, ok := def.Properties["name"]; !ok {
+		t.Errorf("Person definition %s lost the pre-existing property", person[0].JSON)
+	}
+	// "age" is only present when the install merged first (it read the to-pack's
+	// definition); both states are serial results, so its presence is not
+	// asserted either way.
+}

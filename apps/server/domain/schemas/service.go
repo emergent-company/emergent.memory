@@ -1399,6 +1399,20 @@ func (s *Service) RollbackSchemaMigration(ctx context.Context, projectID string,
 	// never created_at/id/supersedes_id/deleted_at, so pages cannot be skipped
 	// or revisited.
 	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// This rollback writes kb.project_object_schema_registry when
+		// restore_type_registry is set, so it must serialize with every other
+		// type-tree writer on the same per-project advisory lock the install,
+		// registry, retirement and repair paths take (#1431). Without the lock
+		// the install's locked re-read of the registry and of the retirement
+		// record is only as strong as the writers that join the critical
+		// section: a rollback could rewrite the very rows the install had just
+		// re-read and commit a registry neither of them planned. Taking the lock
+		// before the object scan keeps the registry restore and the data restore
+		// that carries it in one serialized window with every other type-tree
+		// writer.
+		if lockErr := LockTypeTree(ctx, tx, projectID); lockErr != nil {
+			return lockErr
+		}
 		scanned := 0
 		listParams := graph.ListParams{
 			ProjectID:                projectUUID,

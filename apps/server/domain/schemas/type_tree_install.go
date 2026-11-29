@@ -8,7 +8,11 @@ package schemas
 // AssignPackWithTypes, which is where this gate runs. RestoreTypeRegistryTx shares
 // the row writer but not the gate: it re-installs definitions the project already
 // held, so its rows keep the parent the from-pack declares without re-proving a
-// tree a migration may still be mid-repair on.
+// tree a migration may still be mid-repair on. It does take LockTypeTree, though,
+// because every writer of kb.project_object_schema_registry must: the install's
+// locked re-read is only as strong as the set of writers that serialize with it,
+// and a rollback that rewrote registry rows unlocked could race the re-read the
+// install just made (#1431).
 //
 // The gate reads the project's live rows, then validates and projects through
 // schemas.PlanTypeTree — the one implementation the registry create, update and
@@ -128,11 +132,26 @@ func (p *installTreePlan) isLive(name string) bool {
 }
 
 // LockTypeTree serializes one project's type-tree writes for the life of q's
-// transaction. The key is hashtext(project_id) — deliberately the same one the
-// registry's create, update, batch and retire paths take, and the one the
-// ancestry reconciliation takes per project — so a write path that reads the live
-// tree, validates against it and then inserts cannot interleave with a concurrent
-// registry write and commit a tree neither proved alone.
+// transaction. The key is hashtext(project_id), deliberately the same one every
+// writer of kb.project_object_schema_registry takes, so a write path that reads
+// the live tree or the registry, decides from it and then writes cannot
+// interleave with a concurrent writer and commit a state neither planned alone.
+//
+// The invariant is that EVERY registry writer takes this lock, in the same
+// transaction as its write:
+//
+//   - the registry's create, update and batch paths (takeTreeLock);
+//   - retirement (retire.go);
+//   - the ancestry reconciliation, the tree cut and collision repair;
+//   - the pack install (AssignPackWithTypes) and the discovery apply
+//     (PreparePackTypeTree), which is why the install's in-transaction re-read
+//     of the registry and the retirement record is sound (#1323, #1327, #1345);
+//   - the registry-restoring rollback (RollbackSchemaMigration), which shares
+//     RestoreTypeRegistryTx's row writer with the install (#1431).
+//
+// A new writer that skips the lock does not corrupt its own read, but it silently
+// weakens every other writer's locked re-read: their guarantee is bounded by the
+// set of writers that serialize with them.
 //
 // A caller that also holds a project-scoped lock of its own must take that lock
 // first and this one second, never the reverse: this function blocks, so a

@@ -2291,6 +2291,13 @@ func restoreOwnedRegistryRowTx(
 // transaction as the property-data restore so the rollback is atomic — this
 // method never opens its own transaction. Rows owned by other packs/schemas
 // are never modified or removed.
+//
+// The caller MUST also hold LockTypeTree for projectID in that transaction,
+// before this write and before the reads it decides from (#1431). This function
+// rewrites rows every other type-tree writer protects with that lock; a caller
+// that skips it races the install's locked re-read and can commit a registry
+// neither writer planned. RollbackSchemaMigration is the production caller and
+// takes the lock at the top of its transaction.
 func (r *Repository) RestoreTypeRegistryTx(ctx context.Context, tx bun.Tx, projectID, userID string, fromPack, toPack *GraphMemorySchema) error {
 	if fromPack == nil || toPack == nil {
 		return fmt.Errorf("from and to packs are required")
