@@ -321,6 +321,16 @@ func (m *MemoryClient) RetryWorkItem(ctx context.Context, canonicalID string) (*
 	return &env.Data, nil
 }
 
+// ContinueWorkItem resumes a work item parked by a recoverable block
+// (step_limit or budget).
+func (m *MemoryClient) ContinueWorkItem(ctx context.Context, canonicalID string) (*WorkItemAction, error) {
+	var env successEnvelope[WorkItemAction]
+	if err := m.do(ctx, http.MethodPost, m.workItemsPath(ctx)+"/"+url.PathEscape(canonicalID)+"/continue", nil, &env); err != nil {
+		return nil, err
+	}
+	return &env.Data, nil
+}
+
 // ReassignWorkItem sets or clears the assignee of a work item.
 func (m *MemoryClient) ReassignWorkItem(ctx context.Context, canonicalID, assignee string) (*WorkItemAction, error) {
 	var env successEnvelope[WorkItemAction]

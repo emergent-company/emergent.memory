@@ -278,6 +278,9 @@ func (r *Repository) ParkWorkItemForBudget(ctx context.Context, projectID, canon
 	if !inserted {
 		return nil
 	}
+	// The run the board displays must carry the class too: the block row alone
+	// is not what the work-item projection reads.
+	_ = r.SetLatestSubjectRunFailureClass(ctx, canonicalID, FailureClassBudget)
 	desc := fmt.Sprintf("class=%s: %s", FailureClassBudget, reason)
 	sourceType := "work_object"
 	_, err = r.CreateWorkTask(ctx, &tasks.Task{

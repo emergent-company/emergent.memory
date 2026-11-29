@@ -2872,6 +2872,9 @@ func (r *Repository) CancelRunWithSteps(ctx context.Context, runID, reason strin
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		r.terminalRunOutcome(ctx, runID)
+	}
 	return n > 0, nil
 }
 
@@ -3014,7 +3017,7 @@ func (r *Repository) UpdateStepCount(ctx context.Context, runID string, stepCoun
 // cancelled with the user-cancel reason instead of failed (issue #1166).
 func (r *Repository) FailRunWithSteps(ctx context.Context, runID string, errorMessage string, stepCount int) error {
 	now := time.Now()
-	_, err := guardTerminalTransition(setTerminalStatus(r.db.NewUpdate().
+	res, err := guardTerminalTransition(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
@@ -3022,7 +3025,13 @@ func (r *Repository) FailRunWithSteps(ctx context.Context, runID string, errorMe
 		Set("step_count = ?", stepCount).
 		Where("id = ?", runID), RunStatusError)).
 		Exec(ctx)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.terminalRunOutcome(ctx, runID)
+	}
+	return nil
 }
 
 // MarkRunInterrupted records that a live run's execution was cut short by the
@@ -3079,7 +3088,7 @@ func (r *Repository) MarkRunWorkspaceShared(ctx context.Context, runID, ownerRun
 // (issue #1166).
 func (r *Repository) CompleteRunWithSteps(ctx context.Context, runID string, summary map[string]any, stepCount int, durationMs int) error {
 	now := time.Now()
-	_, err := guardTerminalTransition(durableCancelReasonSet(setTerminalStatus(r.db.NewUpdate().
+	res, err := guardTerminalTransition(durableCancelReasonSet(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
 		Set("summary = ?", summary).
@@ -3087,7 +3096,13 @@ func (r *Repository) CompleteRunWithSteps(ctx context.Context, runID string, sum
 		Set("duration_ms = ?", durationMs).
 		Where("id = ?", runID), RunStatusSuccess))).
 		Exec(ctx)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.terminalRunOutcome(ctx, runID)
+	}
+	return nil
 }
 
 // UpdateRunModel sets the model name and provider identity on an agent run.

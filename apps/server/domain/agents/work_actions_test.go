@@ -225,7 +225,7 @@ func TestHasActiveRunForAgentObject_FindsQueuedWorkRun(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, agent)
 
-	runID, err := svc.enqueueWorkRun(ctx, head, agent, def, nil)
+	runID, err := svc.enqueueWorkRun(ctx, head, agent, def, nil, "")
 	require.NoError(t, err)
 	require.NotEmpty(t, runID)
 
@@ -649,7 +649,7 @@ func TestEnqueueWorkRun_LiveRunReturnsBusyNotEmptyID(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, agent)
 
-	runID, err := svc.enqueueWorkRun(ctx, head, agent, def, nil)
+	runID, err := svc.enqueueWorkRun(ctx, head, agent, def, nil, "")
 	require.ErrorIs(t, err, ErrWorkItemBusy)
 	require.Empty(t, runID)
 }
