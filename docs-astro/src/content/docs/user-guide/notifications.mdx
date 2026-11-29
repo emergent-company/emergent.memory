@@ -64,6 +64,35 @@ created, because a processing run that died needs someone to look at it.
 
 ---
 
+## Skill activity in your projects
+
+A project skill library can grow from your own work and from the agents you run.
+Three event keys cover it:
+
+| Event key | When it fires | Default | Can you turn it off? |
+|---|---|---|---|
+| `skill.created` | a project skill is created — by a member, an agent tool, or an approved capture proposal | on | yes |
+| `skill.updated` | an existing project skill's content or description changes | on | yes |
+| `skill.proposal.staged` | a capture review staged a proposal that is waiting for a human decision | on | **no** |
+
+Skill activity follows the same actor rule as document activity, with one
+difference: a skill an agent wrote is attributed to the **agent**, not to the
+member whose session triggered the run, so it reaches that member too. That is
+deliberate — on a solo project it is the only way the foreground skill tools are
+announced at all.
+
+`skill.proposal.staged` is an action item: it lands in the **Action required**
+tab, links to the pending proposal list, and cannot be unsubscribed, because
+nothing else tells you a proposal is waiting. In `suggest` mode — and for each
+agent's very first proposal under `auto` — it is the only signal you get. It is
+resolved automatically once the proposal is applied or rejected, including when
+the auto-apply guardrail decides it.
+
+Global skills (a blueprint pack, a superadmin write), curator ageing, restores
+and deletions are never announced.
+
+---
+
 ## Notification fields
 
 | Field | Description |

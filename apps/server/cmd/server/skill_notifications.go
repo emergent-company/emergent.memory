@@ -121,3 +121,24 @@ func (n *proposalNotifier) NotifySkillProposal(ctx context.Context, projectID, a
 	// logged by the service, not propagated into the capture loop.
 	_ = n.svc.CreateForProjectMembers(ctx, projectID, in)
 }
+
+// proposalResolver adapts the same service to skills.ProposalResolver, the hook
+// the proposal service calls once a proposal is applied or rejected. It is a
+// separate provider because fx binds one provider to one type result.
+type proposalResolver struct {
+	svc *notifications.Service
+}
+
+// newSkillProposalResolver provides the staged-proposal resolver.
+func newSkillProposalResolver(svc *notifications.Service) skills.ProposalResolver {
+	return &proposalResolver{svc: svc}
+}
+
+// ResolveSkillProposal clears the action-required row a staged proposal raised.
+// It matches on (project, resource type, resource id), which is why the publish
+// side names the proposal as the related resource; resolving on the decision
+// rather than on the click means an auto-applied proposal clears too.
+func (n *proposalResolver) ResolveSkillProposal(ctx context.Context, projectID, proposalID string) error {
+	_, err := n.svc.ResolveResource(ctx, projectID, skillResourceType, proposalID)
+	return err
+}

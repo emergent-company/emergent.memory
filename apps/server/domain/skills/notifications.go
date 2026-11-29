@@ -9,18 +9,22 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/emergent-company/emergent.memory/domain/notifications/taxonomy"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
 
-// Skill lifecycle event keys. They are the string values registered in the
-// notifications taxonomy; the taxonomy is the authority for scope, delivery and
-// category, and an unregistered key is rejected by the notifications service.
+// Skill lifecycle event keys. They alias the constants registered in the
+// notifications taxonomy, which is the authority for scope, delivery and
+// category: an unregistered key is rejected by the notifications service. The
+// aliases exist so this package's own call sites read as skill events; they must
+// never be re-declared as string literals, or a taxonomy rename would leave the
+// producer emitting an unknown key that the fan-out only logs at warn.
 const (
 	// SkillEventCreated announces a new project skill.
-	SkillEventCreated = "skill.created"
+	SkillEventCreated = taxonomy.EventSkillCreated
 	// SkillEventUpdated announces a change to an existing project skill.
-	SkillEventUpdated = "skill.updated"
+	SkillEventUpdated = taxonomy.EventSkillUpdated
 )
 
 // SkillEventNotifier delivers one skill lifecycle announcement to a project's

@@ -14,17 +14,47 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
 
+// ProposalResolver is an optional hook that clears the inbox notification a
+// staged proposal raised once that proposal has been decided — applied (by a
+// reviewer or the auto-apply guardrail) or rejected. Without it the row stays in
+// the Action required tab and counts in the badge forever, because nothing else
+// resolves it.
+//
+// Wiring is optional for the same reason as ProposalNotifier: the core loop must
+// work in a process with no notifications domain (CLI, dev MCP, tests).
+type ProposalResolver interface {
+	ResolveSkillProposal(ctx context.Context, projectID, proposalID string) error
+}
+
 // ProposalService applies and rejects staged skill proposals. Apply is the one
 // write path: it goes through the normal skills store so embeddings,
 // content_hash and provenance stay consistent.
 type ProposalService struct {
-	repo *Repository
-	log  *slog.Logger
+	repo     *Repository
+	log      *slog.Logger
+	resolver ProposalResolver
 }
 
 // NewProposalService creates the proposal applier.
 func NewProposalService(repo *Repository, log *slog.Logger) *ProposalService {
 	return &ProposalService{repo: repo, log: log.With(logger.Scope("skills.proposals"))}
+}
+
+// SetResolver installs the optional staged-proposal notification resolver.
+func (s *ProposalService) SetResolver(r ProposalResolver) { s.resolver = r }
+
+// resolveProposal clears the staged-proposal notification after a decision. A
+// failed resolve is logged, never returned: the decision has already committed,
+// and a stale inbox row is not a failed review.
+func (s *ProposalService) resolveProposal(ctx context.Context, p *SkillProposal) {
+	if s.resolver == nil || p == nil {
+		return
+	}
+	if err := s.resolver.ResolveSkillProposal(ctx, p.ProjectID.String(), p.ID.String()); err != nil {
+		s.log.Warn("failed to resolve skill proposal notification",
+			logger.Error(err),
+			slog.String("proposal_id", p.ID.String()))
+	}
 }
 
 // List returns proposals for a project (status "" means all).
@@ -114,6 +144,7 @@ func (s *ProposalService) Reject(ctx context.Context, projectID, proposalID, act
 	if !ok {
 		return apperror.ErrConflict.WithMessage("proposal is no longer reviewable")
 	}
+	s.resolveProposal(ctx, p)
 	return nil
 }
 
@@ -178,6 +209,9 @@ func (s *ProposalService) apply(ctx context.Context, p *SkillProposal, actorID *
 		)
 		return nil, err
 	}
+	// The proposal is decided: clear the action-required inbox item it raised,
+	// whichever path decided it.
+	s.resolveProposal(ctx, p)
 	if note != "" {
 		s.log.Info("skill proposal applied", slog.String("proposal_id", p.ID.String()), slog.String("note", note))
 	}
