@@ -36,13 +36,21 @@ type AgentProfile struct {
 	// toolPolicies deny only fails the call after the model has chosen it.
 	BannedTools []string `json:"bannedTools,omitempty"`
 
-	// NoWriteCredentials strips every git credential the definition could
-	// provision with, so the run can read the repository but cannot push, and
-	// downscopes the run's Memory API token to the read-only scope set (see
-	// apitoken.CreateEphemeralReadOnly). The sandbox is per run, so a local
-	// write is discarded; without a git credential there is nothing to deliver
-	// with, and without a write scope bash cannot use the API to start another
-	// run or mutate the graph either (issue #1402).
+	// NoWriteCredentials strips every write-capable git credential the
+	// definition could provision with, so the run can read the repository but
+	// cannot push, and downscopes the run's Memory API token to the read-only
+	// scope set (see apitoken.CreateEphemeralReadOnly). The sandbox is per run,
+	// so a local write is discarded; without a push credential there is nothing
+	// to deliver with, and without a write scope bash cannot use the API to
+	// start another run or mutate the graph either (issue #1402).
+	//
+	// A source-backed run may still be minted a contents:read installation token
+	// (downscoped at mint time — see AgentExecutor.applyReadOnlyGitCredential),
+	// so plan mode can clone and read a private repository. The token is scoped
+	// to the one repository the run's verified source subject names. A run with
+	// no verified subject provisions a credential-free clone: a public
+	// repository works, and a private one fails provisioning explicitly rather
+	// than silently producing an empty workspace.
 	//
 	// It is a capability narrowing, not a network sandbox: bash still runs
 	// repository code and can reach the network. A hostile repository is not
@@ -60,15 +68,16 @@ type AgentProfile struct {
 
 // planSystemPromptSuffix is appended to the definition's prompt in plan mode.
 // It states the boundary as a property of the run, not a request: the tools are
-// absent and there are no credentials, so an attempt is a wasted step.
+// absent and the run holds at most a read-only git credential, so an attempt is
+// a wasted step.
 const planSystemPromptSuffix = `## Plan mode
 
 You are in **plan mode**. Investigate and propose; do not change anything.
 
-- You have no write, edit or git tool, and this workspace was cloned without
-  git credentials, so you cannot commit, push or otherwise deliver a change. Do
-  not try to work around it with shell redirection, a commit, the GitHub CLI, or
-  a network request: the attempt fails and costs a step.
+- You have no write, edit or git tool, and this workspace holds at most a
+  read-only git credential, so you cannot commit, push or otherwise deliver a
+  change. Do not try to work around it with shell redirection, a commit, the
+  GitHub CLI, or a network request: the attempt fails and costs a step.
 - You cannot delegate the change to a sub-agent either, and the API token this
   run holds is read-only: calling the API from bash cannot create agents, start
   runs, answer or advance them, or write to the graph. Implementation is the
@@ -120,7 +129,7 @@ func BuiltinPlanProfile() AgentProfile {
 	return AgentProfile{
 		ID:          ProfilePlanID,
 		Label:       "Plan",
-		Description: "Investigation without write tools or git credentials: propose the change, do not modify or push.",
+		Description: "Investigation with no write tools and at most a read-only git credential: propose the change, do not modify or push.",
 		BannedTools: append([]string{
 			"workspace_write",
 			"workspace_edit",
