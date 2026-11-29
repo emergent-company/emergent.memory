@@ -108,8 +108,9 @@ func TestGraph_CreateObject_MinimalFields(t *testing.T) {
 
 	resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type": "Task",
-		// Task is board-enabled, so a stable key is required (object-driven-agent-work spec).
-		"key": "TASK-MINIMAL",
+		// A hand-created object requires a display name (#1399); the server mints
+		// the internal dedup key a board-enabled type needs.
+		"name": "Minimal Task",
 	}))
 	body := mustStatus(t, resp, http.StatusCreated)
 
@@ -118,6 +119,9 @@ func TestGraph_CreateObject_MinimalFields(t *testing.T) {
 
 	if response["type"] != "Task" {
 		t.Errorf("expected type=Task, got %v", response["type"])
+	}
+	if response["name"] != "Minimal Task" {
+		t.Errorf("expected name=Minimal Task, got %v", response["name"])
 	}
 	if response["properties"] == nil {
 		t.Error("expected non-nil properties")

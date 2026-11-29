@@ -80,7 +80,7 @@ func workClaimFixture(t *testing.T, rl *runLog, projectID, token string) string 
 // sources.upsertBackfilledIssue.
 func createIssueObject(t *testing.T, rl *runLog, projectID, token, key, assignee string, labels []string) string {
 	t.Helper()
-	resp := doAPILogged(t, rl, "POST", "/api/graph/objects", token, projectID, jsonBody(map[string]any{
+	resp := doAPILogged(t, rl, "PUT", "/api/graph/objects/upsert", token, projectID, jsonBody(map[string]any{
 		"type":     "GitHubIssue",
 		"key":      key,
 		"name":     key,

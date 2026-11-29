@@ -483,12 +483,15 @@ func createGraphObject(t *testing.T, projectID, objectType, name string, propert
 	if properties == nil {
 		properties = map[string]any{}
 	}
-	if name != "" {
-		properties["name"] = name
+	if name == "" {
+		// A hand-created object now requires a display name (#1399). Fixtures that
+		// do not care about the title still need one, so derive it from the type.
+		name = objectType + "-fixture"
 	}
 
 	body := jsonBody(map[string]any{
 		"type":       objectType,
+		"name":       name,
 		"properties": properties,
 	})
 	resp := doAPI(t, "POST", "/api/graph/objects", token, projectID, body)
@@ -501,6 +504,10 @@ func createGraphObject(t *testing.T, projectID, objectType, name string, propert
 // createGraphObjectKeyed creates a graph object with an explicit top-level key
 // (required for board-enabled types such as Task) and registers t.Cleanup to
 // delete it. Returns the object ID.
+//
+// It goes through the keyed upsert endpoint, not the hand-create one: a caller
+// key is an internal dedup identity, and #1399 rejects it on POST /api/graph/objects
+// (the human create surface). Upsert keeps the keyed contract for fixtures.
 func createGraphObjectKeyed(t *testing.T, projectID, objectType, key string, properties map[string]any) string {
 	t.Helper()
 	token := e2eTestToken()
@@ -514,7 +521,7 @@ func createGraphObjectKeyed(t *testing.T, projectID, objectType, key string, pro
 		"key":        key,
 		"properties": properties,
 	})
-	resp := doAPI(t, "POST", "/api/graph/objects", token, projectID, body)
+	resp := doAPI(t, "PUT", "/api/graph/objects/upsert", token, projectID, body)
 	b := mustStatus(t, resp, http.StatusCreated)
 	objID := parseIDFromBody(t, b)
 	t.Cleanup(func() { deleteGraphObject(t, projectID, objID) })

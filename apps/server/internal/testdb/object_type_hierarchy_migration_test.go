@@ -174,7 +174,7 @@ func TestHierarchyMigrationRetiresExactDuplicates(t *testing.T) {
 	otherRowID := "44444444-4444-4444-8444-444444444444"
 	seedType(t, ctx, pool, otherID, otherRowID, "Person", 1, time.Now())
 
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", hierarchyMigrationVersion); err != nil {
 		t.Fatalf("apply %d: %v", hierarchyMigrationVersion, err)
 	}
 
@@ -262,7 +262,7 @@ func TestHierarchyMigrationFindsAFreeArchivedSpelling(t *testing.T) {
 	seedType(t, ctx, pool, projectID, loserA, "Person", 1, time.Now().Add(-time.Hour))
 	seedType(t, ctx, pool, projectID, loserB, "Person", 1, time.Now().Add(-2*time.Hour))
 
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", hierarchyMigrationVersion); err != nil {
 		t.Fatalf("apply %d: %v", hierarchyMigrationVersion, err)
 	}
 
@@ -305,7 +305,7 @@ func TestHierarchyMigrationRefusesACaseCollision(t *testing.T) {
 	seedType(t, ctx, pool, second, "77777777-7777-4777-8777-777777777771", "Widget", 1, time.Now())
 	seedType(t, ctx, pool, second, "77777777-7777-4777-8777-777777777772", "widget", 1, time.Now())
 
-	err := goose.UpContext(ctx, sqlDB, ".")
+	err := goose.UpToContext(ctx, sqlDB, ".", hierarchyMigrationVersion)
 	if err == nil {
 		t.Fatal("the migration applied over two case-colliding pairs; it must refuse")
 	}
@@ -378,7 +378,7 @@ func TestHierarchyMigrationAllowsALoneCaseMatchingName(t *testing.T) {
 	rowID := "88888888-8888-4888-8888-888888888888"
 	seedType(t, ctx, pool, projectID, rowID, "person", 1, time.Now())
 
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", hierarchyMigrationVersion); err != nil {
 		t.Fatalf("the migration refused a lone case-matching name: %v", err)
 	}
 	if got := liveTypes(t, ctx, pool, projectID); len(got) != 1 || got[0] != "person" {
@@ -396,7 +396,7 @@ func TestHierarchyMigrationReservesTilde(t *testing.T) {
 	seedType(t, ctx, pool, projectID, loserID, "Dupe", 1, time.Now().Add(-time.Hour))
 	seedType(t, ctx, pool, projectID, "99999999-9999-4999-8999-999999999992", "Dupe", 2, time.Now())
 
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", hierarchyMigrationVersion); err != nil {
 		t.Fatalf("apply %d: %v", hierarchyMigrationVersion, err)
 	}
 	// The archived row carries the marker, so the constraint admits retired rows.
@@ -431,7 +431,7 @@ func TestHierarchyMigrationDownAndUp(t *testing.T) {
 	seedType(t, ctx, pool, projectID, loserID, "Person", 1, time.Now().Add(-time.Hour))
 	seedType(t, ctx, pool, projectID, "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", "Person", 2, time.Now())
 
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", hierarchyMigrationVersion); err != nil {
 		t.Fatalf("apply %d: %v", hierarchyMigrationVersion, err)
 	}
 	var retired int
@@ -443,7 +443,7 @@ func TestHierarchyMigrationDownAndUp(t *testing.T) {
 		t.Fatalf("retired rows = %d, want 1", retired)
 	}
 
-	if err := goose.DownContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.DownToContext(ctx, sqlDB, ".", hierarchyPredecessor); err != nil {
 		t.Fatalf("roll back %d: %v", hierarchyMigrationVersion, err)
 	}
 
@@ -484,7 +484,7 @@ func TestHierarchyMigrationDownAndUp(t *testing.T) {
 		t.Fatalf("update after down (trigger must not reference dropped columns): %v", err)
 	}
 
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", hierarchyMigrationVersion); err != nil {
 		t.Fatalf("re-apply %d: %v", hierarchyMigrationVersion, err)
 	}
 	if !indexExists(ctx, pool, "kb", "uq_object_schema_registry_project_type_lower") {
@@ -514,7 +514,7 @@ func TestHierarchyMigrationRefusesALoserWithoutItsSnapshot(t *testing.T) {
 		t.Fatalf("delete loser snapshot: %v", err)
 	}
 
-	err := goose.UpContext(ctx, sqlDB, ".")
+	err := goose.UpToContext(ctx, sqlDB, ".", hierarchyMigrationVersion)
 	if err == nil {
 		t.Fatal("the migration retired a duplicate whose definition had no version snapshot")
 	}

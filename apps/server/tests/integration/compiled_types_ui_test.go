@@ -172,7 +172,7 @@ func (s *CompiledTypesUISuite) createSampleObject(typ, key string, props map[str
 		testutil.WithProjectID(s.ProjectID),
 		testutil.WithJSONBody(map[string]any{
 			"type":       typ,
-			"key":        key,
+			"name":       key,
 			"properties": props,
 			"labels":     []string{},
 		}),

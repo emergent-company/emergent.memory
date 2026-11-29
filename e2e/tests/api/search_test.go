@@ -35,9 +35,13 @@ func createGraphObjectForSearch(t *testing.T, projectID, objType, key string, pr
 		"type":       objType,
 		"properties": properties,
 	}
-	if key != "" {
-		body["key"] = key
+	// A hand-created object requires a display name (#1399); the caller's key is
+	// a fixture label, so it becomes the name and the server mints the key.
+	name := key
+	if name == "" {
+		name = objType + "-fixture"
 	}
+	body["name"] = name
 	resp := doAPI(t, "POST", "/api/graph/objects", token, projectID, jsonBody(body))
 	b := mustStatus(t, resp, http.StatusCreated)
 	var result map[string]any

@@ -46,6 +46,7 @@ linters:
             - github.com/emergent-company/emergent.memory/domain/journal     # journal.Service (journal-list/add-note)
             - github.com/emergent-company/emergent.memory/domain/oauthas     # oauthas.SupportedScopes only (protected-resource metadata advertises the AS scope allowlist; no service/repository)
             - github.com/emergent-company/emergent.memory/domain/provider    # provider.CredentialService/ModelCatalogService + DTO types
+            - github.com/emergent-company/emergent.memory/domain/schemaregistry # schemaregistry.Repository.PrepareTypeBatch only — the shared object-type tree writer schema-create must use instead of inserting registry rows (#1301), taken under the same lock as the HTTP type endpoints. It has no Service, and it imports domain/schemas, so schemas cannot wrap it.
             - github.com/emergent-company/emergent.memory/domain/schemas     # schemas.Service (schema migration tools)
             - github.com/emergent-company/emergent.memory/domain/search      # search.Service + DTO types
             - github.com/emergent-company/emergent.memory/domain/sessiontodos # sessiontodos.Service (authz via SessionAccessibleQuery)

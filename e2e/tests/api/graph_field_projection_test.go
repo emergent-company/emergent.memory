@@ -21,8 +21,9 @@ func TestGraphFieldProjection_ListObjects_FieldProjection(t *testing.T) {
 	// Create an object with multiple properties
 	resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type": "Task",
-		// Task is board-enabled, so a stable key is required (object-driven-agent-work spec).
-		"key": "TASK-FIELD-PROJECTION",
+		// A hand-created object requires a display name (#1399); the key is minted
+		// by the server for board-enabled types.
+		"name": "TASK-FIELD-PROJECTION",
 		"properties": map[string]any{
 			"title":       "Build Feature",
 			"description": "Build the new feature for the product",

@@ -40,6 +40,7 @@ func (s *DeleteReasonSuite) createTestObject() string {
 		testutil.WithOrgID(s.OrgID),
 		testutil.WithJSONBody(map[string]any{
 			"type":       "TestEntity",
+			"name":       "test-object",
 			"properties": map[string]any{"name": "test-object"},
 		}),
 	)

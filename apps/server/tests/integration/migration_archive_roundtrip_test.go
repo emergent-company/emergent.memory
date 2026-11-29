@@ -104,7 +104,7 @@ func (s *BlueprintRollbackArchiveSuite) TestRollbackRestoresArchivedProperty() {
 		testutil.WithProjectID(s.ProjectID),
 		testutil.WithJSONBody(map[string]any{
 			"type":       "Doc",
-			"key":        "doc-1",
+			"name":       "doc-1",
 			"properties": map[string]any{"title": "the doc", "alpha": "must survive rollback"},
 			"labels":     []string{},
 		}),

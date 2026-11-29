@@ -320,9 +320,10 @@ func pruneRelationshipEndpoints(raw any, keep map[string]bool) bool {
 // definition carries both, so the pruned value cannot be undercut by a stale
 // singular/plural twin.
 func deleteEndpointSibling(m map[string]any, key string) {
-	if key == "sourceTypes" {
+	switch key {
+	case "sourceTypes":
 		delete(m, "sourceType")
-	} else if key == "targetTypes" {
+	case "targetTypes":
 		delete(m, "targetType")
 	}
 }
