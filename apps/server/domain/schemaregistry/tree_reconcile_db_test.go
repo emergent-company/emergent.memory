@@ -313,6 +313,164 @@ func TestRegisterTreeReconcileRefusesABrokenTreeAtStartup(t *testing.T) {
 	require.Contains(t, err.Error(), "cycle")
 }
 
+// TestTreeReconcilerTreatsACaseVariantRootAsAChild pins design D8's rule that a
+// row spelled in another case than the reserved root is a project type adopted by
+// the root, not a second root: the pass gives it the root as its parent and the
+// assertion accepts that, where a case-folded root check refused the tree it had
+// just written (and refused it again on every boot).
+func TestTreeReconcilerTreatsACaseVariantRootAsAChild(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Case Variant Root")
+
+	seedRegistryRow(t, ctx, db, projectID, "thing", nil, `{"type":"object"}`)
+	seedRegistryRow(t, ctx, db, projectID, "Movie", nil, `{"type":"object"}`)
+
+	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
+	require.NoError(t, err)
+
+	result, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+
+	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "thing"),
+		"a case variant of the root is adopted by the reserved root")
+	require.Equal(t, "CreativeWork", parentOfType(t, ctx, db, projectID, "Movie"))
+	require.NotContains(t, result.Projected, "Thing",
+		"the root stays implicit; only a catalogue ancestor below it is projected")
+
+	var rootRows int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND lower(type_name) = 'thing' AND superseded_at IS NULL
+	`, projectID).Scan(ctx, &rootRows))
+	require.Equal(t, 1, rootRows, "no second root row is invented")
+
+	violations, err := reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Empty(t, violations, "the tree the pass wrote must be the tree the assertion accepts")
+
+	second, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.False(t, second.Changed())
+}
+
+// TestTreeReconcilerRepairsADeletedParent is the repair half of the assertion: a
+// parent row can be deleted through the ordinary API (DeleteType checks for no
+// children, which is task 3.6's gap), which leaves its children pointing at a name
+// no live row holds. Adopting the orphan under the root is what keeps one tenant's
+// delete from refusing every project's server at startup.
+func TestTreeReconcilerRepairsADeletedParent(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Deleted Parent")
+
+	seedRegistryRow(t, ctx, db, projectID, "Gone", nil, `{"type":"object"}`)
+	seedRegistryRow(t, ctx, db, projectID, "Child", "Gone", `{"type":"object"}`)
+
+	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
+	require.NoError(t, err)
+
+	_, err = reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Equal(t, "Gone", parentOfType(t, ctx, db, projectID, "Child"))
+
+	// The same delete the type handler performs: by name, with no child check.
+	require.NoError(t, schemaregistry.NewRepository(db).DeleteType(ctx, projectID, "Gone"))
+
+	violations, err := reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Len(t, violations, 1)
+	require.Equal(t, schemaregistry.TreeViolationDanglingParent, violations[0].Kind)
+	require.Equal(t, "Gone", violations[0].Parent)
+
+	repaired, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.True(t, repaired.Changed())
+	require.Equal(t, 1, repaired.ParentsRepaired)
+	require.Len(t, repaired.RepairedParents, 1)
+	require.Contains(t, repaired.RepairedParents[0], "Gone")
+	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "Child"),
+		"the orphan is adopted by the reserved root")
+
+	violations, err = reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Empty(t, violations)
+
+	// Startup must no longer refuse over the state the delete created.
+	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
+
+	second, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.False(t, second.Changed(), "a repaired tree is idempotent")
+	require.Zero(t, second.ParentsRepaired)
+}
+
+// TestTreeReconcilerClearsAParentOnTheReservedRoot pins the other repair: the root
+// may not declare a parent, and clearing it (to NULL, which is what the read path
+// expects) leaves a tree the assertion accepts.
+func TestTreeReconcilerClearsAParentOnTheReservedRoot(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Root Parent")
+
+	seedRegistryRow(t, ctx, db, projectID, "Thing", "SomethingElse", `{"type":"object"}`)
+	seedRegistryRow(t, ctx, db, projectID, "Child", nil, `{"type":"object"}`)
+
+	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
+	require.NoError(t, err)
+
+	result, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.ParentsRepaired)
+
+	var nullParent bool
+	require.NoError(t, db.NewRaw(`
+		SELECT parent_type IS NULL
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = 'Thing'
+	`, projectID).Scan(ctx, &nullParent))
+	require.True(t, nullParent, "the root's parent is cleared to NULL, not an empty string")
+
+	violations, err := reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Empty(t, violations)
+}
+
+// TestTreeReconcilerReportsARootDefinitionConflictWithoutRefusing is the other
+// half of the availability fix: a project whose root row declares an incompatible
+// property used to abort startup through mergeDefinitions, which one tenant can
+// trigger by creating a type named after the reserved root. The merge is now
+// reported and skipped, and the report names it so it is not invisible.
+func TestTreeReconcilerReportsARootDefinitionConflictWithoutRefusing(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Root Conflict")
+
+	// The catalogue's root declares name as a string.
+	conflicting := `{"type":"object","properties":{"name":{"type":"integer"}}}`
+	seedRegistryRow(t, ctx, db, projectID, "Thing", nil, conflicting)
+
+	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
+	require.NoError(t, err)
+
+	result, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err, "one project's definition must not refuse the pass")
+	require.NotEmpty(t, result.RootMergeError)
+	require.Empty(t, result.DefinitionsMerged)
+
+	var stored string
+	require.NoError(t, db.NewRaw(`
+		SELECT json_schema::text
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = 'Thing'
+	`, projectID).Scan(ctx, &stored))
+	require.Contains(t, stored, `"integer"`, "a conflicting definition is left exactly as it was")
+
+	violations, err := reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Len(t, violations, 1)
+	require.Equal(t, schemaregistry.TreeViolationRootDefinition, violations[0].Kind)
+
+	// The startup pass logs the skip and serves.
+	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
+}
+
 // TestTreeIntegrityCheckReportsEveryKindOfViolation is the read-only half of
 // task 2.6 and the base of the recurring integrity report: each violation kind is
 // named against the row it belongs to.

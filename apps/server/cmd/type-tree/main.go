@@ -15,7 +15,11 @@
 //	type-tree -all-projects -apply          # reconcile every live project
 //
 // Re-running -apply is idempotent: a reconciled project changes nothing, and the
-// one-time discovery.max_total_types lift only moves a stored value of 40.
+// one-time discovery.max_total_types lift only moves a stored value of 40. An
+// edge that no longer resolves — its parent row was deleted through the API,
+// which does not check for children — is repaired to the reserved root and
+// reported, so the tool can clear a state the server would otherwise refuse to
+// start on.
 //
 // Exit codes: 0 clean or applied; 1 error, or a tree violation (the offenders are
 // named); 2 refusal; 3 usage.
@@ -158,8 +162,8 @@ func run(args []string, getenv func(string) string) int {
 		report.Projects = append(report.Projects, res)
 		printResult(res)
 	}
-	fmt.Printf("\n%d project(s) checked, %d changed, %d parent(s) set, %d ancestor(s) projected, %d policy lifted.\n",
-		len(report.Projects), report.Changed(), report.ParentsSet(), report.ProjectedCount(), report.PoliciesLifted())
+	fmt.Printf("\n%d project(s) checked, %d changed, %d parent(s) set, %d parent(s) repaired, %d ancestor(s) projected, %d policy lifted.\n",
+		len(report.Projects), report.Changed(), report.ParentsSet(), report.ParentsRepaired(), report.ProjectedCount(), report.PoliciesLifted())
 	return exitOK
 }
 
@@ -190,12 +194,21 @@ func check(ctx context.Context, reconciler *schemaregistry.TreeReconciler, proje
 }
 
 func printResult(res *schemaregistry.TreeReconcileResult) {
+	if res.RootMergeError != "" {
+		fmt.Fprintf(os.Stderr, "  warning: project %s: catalogue root definition left unchanged: %s\n", res.ProjectID, res.RootMergeError)
+	}
 	if !res.Changed() {
 		return
 	}
 	fmt.Printf("project %s\n", res.ProjectID)
 	if res.ParentsSet > 0 {
 		fmt.Printf("  parents set: %d\n", res.ParentsSet)
+	}
+	if res.ParentsRepaired > 0 {
+		fmt.Printf("  parents repaired: %d\n", res.ParentsRepaired)
+		for _, repair := range res.RepairedParents {
+			fmt.Printf("    %s\n", repair)
+		}
 	}
 	if len(res.Projected) > 0 {
 		fmt.Printf("  ancestors projected: %s\n", strings.Join(res.Projected, ", "))

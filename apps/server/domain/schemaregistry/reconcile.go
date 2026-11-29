@@ -10,14 +10,17 @@ package schemaregistry
 //
 //   - every missing ancestor is projected from the shipped catalogue, with its
 //     catalogue parent, `source = 'catalog'` and `projected = true`, recursively
-//     until the reserved root (`Thing` has no row: it is implicit, design D3);
+//     until the reserved root (which has no row: it is implicit, design D3);
 //   - a live row whose name is in the catalogue takes the catalogue parent, and
-//     a row spelled exactly `Thing` keeps a null parent and has the catalogue's
-//     `Thing` definition merged into it additively;
-//   - every other live non-root row is adopted by `Thing`;
-//   - an already-set parent is untouched, so a second run changes nothing;
+//     a row spelled exactly as the reserved root keeps a null parent and has the
+//     catalogue's root definition merged into it additively;
+//   - every other live non-root row is adopted by the reserved root;
+//   - an already-set parent is untouched, so a second run changes nothing — with
+//     two exceptions a tenant can create through the ordinary API: a parent that
+//     names no live type (its row was deleted) is re-adopted by the root, and a
+//     root row that declares one has it cleared. Both are reported, never silent;
 //   - the last step asserts the tree: at most one live null-parent row and it is
-//     `Thing`, every parent resolves in the project or is the reserved root, and
+//     the reserved root, every parent resolves in the project or is the root, and
 //     no live row is in a cycle. A violation aborts the project's transaction,
 //     names the offenders, and (at startup) stops the server from serving.
 //
@@ -27,9 +30,10 @@ package schemaregistry
 //
 // The one-time policy lift also lives here (task 2.7): the shipped catalogue is
 // 71 types and discovery's `max_total_types` default rises to the validate cap,
-// so a project that stored the old default 40 is lifted to 200. A project that
-// stores any other value is left alone, which is how an operator who wants 40
-// keeps it.
+// so a project that stored the old default 40 is lifted to 200. Any other stored
+// value is a deliberate setting and is left alone. A stored 40 cannot be told
+// apart from the old default — the row does not record whether it was written or
+// inherited — so it is lifted; a project that wants 40 sets another cap.
 
 import (
 	"context"
@@ -39,6 +43,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/uptrace/bun"
 
@@ -59,7 +64,9 @@ const (
 	raisedMaxTotalTypes = 200
 )
 
-// TreeViolation is one reason a project's type tree is not provable.
+// TreeViolation is one finding the check reports: a reason a project's type tree
+// is not provable (which refuses a reconciliation), or a definition the
+// reconciliation could not apply (which it reports and skips).
 type TreeViolation struct {
 	// Kind is one of the TreeViolation* constants.
 	Kind string
@@ -80,6 +87,10 @@ const (
 	TreeViolationDanglingParent = "dangling-parent"
 	// TreeViolationCycle: following parent edges revisits a row.
 	TreeViolationCycle = "cycle"
+	// TreeViolationRootDefinition: the root row's definition conflicts with the
+	// shipped catalogue's, so the merge is reported and skipped. The tree itself
+	// is still valid; this is a definition finding, not a refusal.
+	TreeViolationRootDefinition = "root-definition-conflict"
 )
 
 // TreeIntegrityError reports the violations that made a project's tree
@@ -104,11 +115,22 @@ type TreeReconcileResult struct {
 	ProjectID string
 	// ParentsSet counts rows whose parent this run filled in.
 	ParentsSet int
+	// ParentsRepaired counts parent edges this run had to rewrite because they
+	// did not resolve: a parent whose row was deleted (the child is adopted by
+	// the root), or a root row that declared one (cleared).
+	ParentsRepaired int
+	// RepairedParents names each repaired edge, one sentence each.
+	RepairedParents []string
 	// Projected lists the ancestors inserted from the catalogue.
 	Projected []string
 	// DefinitionsMerged lists rows that gained catalogue-declared properties
 	// (a Thing row adopting the catalogue Thing definition).
 	DefinitionsMerged []string
+	// RootMergeError is set when the catalogue root definition could not be
+	// merged into the project's root row. It is reported and skipped, never
+	// fatal: the tree is valid without it, and one project's definition must not
+	// stop every project's server from starting.
+	RootMergeError string
 	// PolicyLifted reports that a stored discovery.max_total_types of 40 became
 	// 200.
 	PolicyLifted bool
@@ -119,7 +141,7 @@ type TreeReconcileResult struct {
 
 // Changed reports whether the run wrote anything.
 func (r *TreeReconcileResult) Changed() bool {
-	return r != nil && (r.ParentsSet > 0 || len(r.Projected) > 0 || len(r.DefinitionsMerged) > 0 || r.PolicyLifted)
+	return r != nil && (r.ParentsSet > 0 || r.ParentsRepaired > 0 || len(r.Projected) > 0 || len(r.DefinitionsMerged) > 0 || r.PolicyLifted)
 }
 
 // TreeReconcileReport is the per-project result of a reconciliation run.
@@ -143,6 +165,15 @@ func (r *TreeReconcileReport) ParentsSet() int {
 	n := 0
 	for _, p := range r.Projects {
 		n += p.ParentsSet
+	}
+	return n
+}
+
+// ParentsRepaired totals parent edges rewritten across projects.
+func (r *TreeReconcileReport) ParentsRepaired() int {
+	n := 0
+	for _, p := range r.Projects {
+		n += p.ParentsRepaired
 	}
 	return n
 }
@@ -246,8 +277,10 @@ func (r *TreeReconciler) ReconcileProject(ctx context.Context, projectID string)
 	return r.reconcileOne(ctx, projectID)
 }
 
-// CheckProject reports a project's tree violations without writing anything.
-// It is the read-only half of the assertion, for the recurring integrity report.
+// CheckProject reports a project's findings without writing anything. It is the
+// read-only half of the assertion, for the recurring integrity report: the tree
+// violations that would refuse a reconciliation, plus the root definition the
+// reconciliation could not apply (which is reported and skipped, not refused).
 func (r *TreeReconciler) CheckProject(ctx context.Context, projectID string) ([]TreeViolation, error) {
 	if err := r.requireHierarchySchema(ctx); err != nil {
 		return nil, err
@@ -256,7 +289,7 @@ func (r *TreeReconciler) CheckProject(ctx context.Context, projectID string) ([]
 	if err != nil {
 		return nil, err
 	}
-	return checkTree(rows), nil
+	return append(checkTree(rows), r.definitionFindings(rows)...), nil
 }
 
 func (r *TreeReconciler) reconcileOne(ctx context.Context, projectID string) (*TreeReconcileResult, error) {
@@ -285,6 +318,7 @@ func (r *TreeReconciler) reconcileOne(ctx context.Context, projectID string) (*T
 	}
 	sort.Strings(result.Projected)
 	sort.Strings(result.DefinitionsMerged)
+	sort.Strings(result.RepairedParents)
 	return result, nil
 }
 
@@ -304,12 +338,47 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 
 	for i := range rows {
 		row := &rows[i]
-		if row.parent() != "" {
-			continue // an already-set parent is untouched (idempotence)
-		}
+		declared := row.parent()
 		if row.TypeName == catalog.RootTypeName {
+			// The reserved root is implicit and has no parent. A root row that
+			// declares one is not a state a request can produce today (no handler
+			// writes the edge), but clearing it here means the one repair command
+			// can fix a tree it did not create instead of refusing forever.
+			if declared != "" {
+				changed, err := rewriteParent(ctx, tx, row.ID, declared, "")
+				if err != nil {
+					return err
+				}
+				if changed {
+					result.ParentsRepaired++
+					result.RepairedParents = append(result.RepairedParents,
+						fmt.Sprintf("%s: declared parent %q on the reserved root, cleared", row.TypeName, declared))
+				}
+			}
+			// A definition conflict is reported, never fatal: a single project's
+			// root row must not stop every project's server from starting.
 			if err := r.mergeRootDefinition(ctx, tx, row, result); err != nil {
+				result.RootMergeError = err.Error()
+			}
+			continue
+		}
+		if declared != "" {
+			if _, ok := liveType(live, declared); ok {
+				continue // an already-set parent is untouched (idempotence)
+			}
+			// The parent names no live type: its row was deleted through the
+			// ordinary API, which does not check for children. Every live non-root
+			// row must resolve to the root, so the orphan is adopted by it;
+			// refusing would turn one tenant's delete into a fleet-wide refusal to
+			// start. The repair is reported, so it is not silent.
+			changed, err := rewriteParent(ctx, tx, row.ID, declared, catalog.RootTypeName)
+			if err != nil {
 				return err
+			}
+			if changed {
+				result.ParentsRepaired++
+				result.RepairedParents = append(result.RepairedParents,
+					fmt.Sprintf("%s: parent %q has no live row, adopted by the reserved root", row.TypeName, declared))
 			}
 			continue
 		}
@@ -326,17 +395,34 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 				parent = catalog.RootTypeName
 			}
 		}
-		if err := setParent(ctx, tx, row.ID, parent); err != nil {
+		changed, err := setParent(ctx, tx, row.ID, parent)
+		if err != nil {
 			return err
 		}
-		result.ParentsSet++
+		if changed {
+			result.ParentsSet++
+		}
 	}
 	return r.liftPolicy(ctx, tx, projectID, result)
 }
 
+// liveType resolves name to the spelling the project uses for it. A name is
+// compared case-insensitively because the unique index on lower(type_name) makes
+// one live row the answer for a spelling; the reserved root resolves without a
+// row (design D3). The root itself is matched exactly, as it is everywhere in
+// the model: a row spelled in another case is a project type adopted by the
+// root, not the root.
+func liveType(live map[string]string, name string) (string, bool) {
+	if name == catalog.RootTypeName {
+		return name, true
+	}
+	spelling, ok := live[strings.ToLower(name)]
+	return spelling, ok
+}
+
 // resolveAncestor returns the live spelling that stands for name, projecting the
-// catalogue chain above it when the project has no row. `Thing` is returned
-// without a row: it is the implicit reserved root (design D3).
+// catalogue chain above it when the project has no row. The reserved root is
+// returned without a row: it is implicit (design D3).
 func (r *TreeReconciler) resolveAncestor(
 	ctx context.Context,
 	tx bun.Tx,
@@ -389,15 +475,40 @@ func (r *TreeReconciler) resolveAncestor(
 // setParent fills an unset parent, advancing the row's version so the trigger
 // records the new effective property set instead of overwriting the snapshot the
 // row already had at that version (the parent edge is in the snapshot condition).
-func setParent(ctx context.Context, tx bun.Tx, id, parent string) error {
-	if _, err := tx.NewRaw(`
+// It reports whether it wrote, so a run that only races another brings no false
+// count.
+func setParent(ctx context.Context, tx bun.Tx, id, parent string) (bool, error) {
+	res, err := tx.NewRaw(`
 		UPDATE kb.project_object_schema_registry
 		SET parent_type = ?, schema_version = schema_version + 1, updated_at = now()
 		WHERE id = ? AND superseded_at IS NULL AND (parent_type IS NULL OR parent_type = '')
-	`, parent, id).Exec(ctx); err != nil {
-		return fmt.Errorf("set parent of registry row %s to %q: %w", id, parent, err)
+	`, parent, id).Exec(ctx)
+	if err != nil {
+		return false, fmt.Errorf("set parent of registry row %s to %q: %w", id, parent, err)
 	}
-	return nil
+	written, _ := res.RowsAffected()
+	return written > 0, nil
+}
+
+// rewriteParent replaces a parent that is already set, guarded on the value it
+// replaces so a concurrent writer is never overwritten. An empty to clears the
+// edge (the reserved root has none). This is repair, not backfill: it is used
+// only for an edge that no longer resolves, or on the root itself.
+func rewriteParent(ctx context.Context, tx bun.Tx, id, from, to string) (bool, error) {
+	var value any // nil writes NULL
+	if to != "" {
+		value = to
+	}
+	res, err := tx.NewRaw(`
+		UPDATE kb.project_object_schema_registry
+		SET parent_type = ?, schema_version = schema_version + 1, updated_at = now()
+		WHERE id = ? AND superseded_at IS NULL AND parent_type = ?
+	`, value, id, from).Exec(ctx)
+	if err != nil {
+		return false, fmt.Errorf("rewrite the parent of registry row %s from %q to %q: %w", id, from, to, err)
+	}
+	written, _ := res.RowsAffected()
+	return written > 0, nil
 }
 
 // mergeRootDefinition folds the catalogue's Thing definition into a project row
@@ -523,10 +634,39 @@ func loadLiveTreeRows(ctx context.Context, q bun.IDB, projectID string) ([]treeR
 	return rows, nil
 }
 
+// definitionFindings reports a root row whose definition the catalogue merge
+// cannot reconcile. The reconciliation skips such a merge instead of refusing —
+// one project's definition must not stop every project's server from starting —
+// so the report is the only place an operator learns it was skipped.
+func (r *TreeReconciler) definitionFindings(rows []treeRow) []TreeViolation {
+	ct, ok := r.byFolded[strings.ToLower(catalog.RootTypeName)]
+	if !ok || len(ct.definition) == 0 {
+		return nil
+	}
+	for _, row := range rows {
+		if row.TypeName != catalog.RootTypeName {
+			continue
+		}
+		if _, _, _, err := mergeDefinitions(row.JSONSchema, ct.definition, row.TypeName, ct.spelling); err != nil {
+			return []TreeViolation{{
+				Kind:   TreeViolationRootDefinition,
+				Type:   row.TypeName,
+				Detail: fmt.Sprintf("%q declares a definition the catalogue root cannot be merged into, so it is left unchanged: %v", row.TypeName, err),
+			}}
+		}
+	}
+	return nil
+}
+
 // checkTree reports every way the live rows fail to be a tree: more than one
-// root, a `Thing` row that declares a parent, a parent that resolves nowhere, and
-// a cycle. It is pure over the rows so the reconciliation's assertion and the
+// root, a root row that declares a parent, a parent that resolves nowhere, and a
+// cycle. It is pure over the rows so the reconciliation's assertion and the
 // read-only integrity report cannot disagree.
+//
+// The reserved root is matched by its exact spelling, as it is in the resolver
+// and in the pass itself: a row spelled in another case is a project type adopted
+// by the root (design D3/D8), not a second root, so it is allowed a parent and is
+// the one row the pass gives the root as its parent.
 func checkTree(rows []treeRow) []TreeViolation {
 	parentOf := make(map[string]string, len(rows))
 	live := make(map[string]string, len(rows))
@@ -534,7 +674,6 @@ func checkTree(rows []treeRow) []TreeViolation {
 		parentOf[row.Folded] = row.parent()
 		live[row.Folded] = row.TypeName
 	}
-	foldedRoot := strings.ToLower(catalog.RootTypeName)
 
 	var out []TreeViolation
 	var roots []treeRow
@@ -559,13 +698,13 @@ func checkTree(rows []treeRow) []TreeViolation {
 		}
 	}
 	for _, row := range rows {
-		if row.Folded == foldedRoot && row.parent() != "" {
+		if row.TypeName == catalog.RootTypeName && row.parent() != "" {
 			out = append(out, TreeViolation{
 				Kind:   TreeViolationRootParented,
 				Type:   row.TypeName,
 				Parent: row.parent(),
-				Detail: fmt.Sprintf("%q declares parent %q, but the row spelled %q is the reserved root and must have no parent",
-					row.TypeName, row.parent(), catalog.RootTypeName),
+				Detail: fmt.Sprintf("%q declares parent %q, but it is the reserved root and must have no parent",
+					row.TypeName, row.parent()),
 			})
 		}
 	}
@@ -618,6 +757,12 @@ func checkTree(rows []treeRow) []TreeViolation {
 	return out
 }
 
+// startupReconcileTimeout bounds the whole startup pass. pgx has its own connect
+// and statement timeouts, but pg_advisory_xact_lock waits indefinitely for a
+// competing instance, and fx's StartTimeout does not cover an Invoke — so without
+// a deadline a lock held by a stuck process would hold construction open forever.
+const startupReconcileTimeout = 10 * time.Minute
+
 // RegisterTreeReconcile runs the reconciliation while the fx app is being
 // constructed, not from an OnStart hook (design D8: the server does not begin
 // serving until every project's reconciliation has committed).
@@ -635,7 +780,9 @@ func RegisterTreeReconcile(db bun.IDB, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	report, err := reconciler.ReconcileAll(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), startupReconcileTimeout)
+	defer cancel()
+	report, err := reconciler.ReconcileAll(ctx)
 	if err != nil {
 		return fmt.Errorf("object-type ancestry reconciliation: %w", err)
 	}
@@ -643,6 +790,7 @@ func RegisterTreeReconcile(db bun.IDB, log *slog.Logger) error {
 		"projects", len(report.Projects),
 		"changed", report.Changed(),
 		"parents_set", report.ParentsSet(),
+		"parents_repaired", report.ParentsRepaired(),
 		"projected", report.ProjectedCount(),
 		"policies_lifted", report.PoliciesLifted(),
 	)
@@ -650,6 +798,13 @@ func RegisterTreeReconcile(db bun.IDB, log *slog.Logger) error {
 		if project.PolicyLiftError != "" {
 			log.Warn("stored pipeline policy was left alone by the max_total_types lift",
 				"project", project.ProjectID, "error", project.PolicyLiftError)
+		}
+		if project.RootMergeError != "" {
+			log.Warn("catalogue root definition could not be merged into the project's root type; left unchanged",
+				"project", project.ProjectID, "error", project.RootMergeError)
+		}
+		for _, repair := range project.RepairedParents {
+			log.Warn("repaired a parent edge that did not resolve", "project", project.ProjectID, "repair", repair)
 		}
 	}
 	return nil
