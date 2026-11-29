@@ -29,6 +29,15 @@ import (
 
 func setupRollbackTest(t *testing.T) (context.Context, *schemas.Repository, bun.IDB, string, *config.Config) {
 	t.Helper()
+	ctx, repo, db, projectID, cfg, _ := setupRollbackTestWithDB(t)
+	return ctx, repo, db, projectID, cfg
+}
+
+// setupRollbackTestWithDB is setupRollbackTest that also hands back the test
+// database handle, for tests that need a dedicated connection of their own (to
+// hold an advisory lock the way a concurrent writer does).
+func setupRollbackTestWithDB(t *testing.T) (context.Context, *schemas.Repository, bun.IDB, string, *config.Config, *testutil.TestDB) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping database integration test in short mode")
 	}
@@ -49,7 +58,7 @@ func setupRollbackTest(t *testing.T) (context.Context, *schemas.Repository, bun.
 	}, testutil.AdminUser.ID); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	return ctx, schemas.NewRepository(db, slog.Default()), db, projectID, testDB.Config
+	return ctx, schemas.NewRepository(db, slog.Default()), db, projectID, testDB.Config, testDB
 }
 
 func insertRollbackPack(t *testing.T, ctx context.Context, db bun.IDB, name, version, objectSchemas string) *schemas.GraphMemorySchema {
@@ -532,6 +541,130 @@ func TestRollbackSchemaMigrationRestoreTypeRegistryFlag(t *testing.T) {
 	}
 	if orgRows := registryRows(t, ctx, db, projectID, "Organization"); len(orgRows) != 0 {
 		t.Fatalf("flag=true must remove to-only rows, got %d", len(orgRows))
+	}
+}
+
+// TestRollbackSchemaMigrationTakesTheTypeTreeLock pins #1431: the rollback that
+// restores the type registry is a writer of kb.project_object_schema_registry, so
+// it must take the same per-project tree lock every other writer takes. Without
+// it a pack install can hold the lock, re-read the registry and the retirement
+// record, and then race the restore rewriting the same rows — the staleness
+// #1327 and #1345 closed for the other writers.
+//
+// The test holds the lock from a dedicated connection, the way a concurrent
+// install does: a data-only rollback (no registry restore) must still finish,
+// while a registry-restoring rollback must wait for the lock and only then
+// restore.
+func TestRollbackSchemaMigrationTakesTheTypeTreeLock(t *testing.T) {
+	ctx, repo, db, projectID, cfg, testDB := setupRollbackTestWithDB(t)
+	svc := newRollbackService(t, db, repo, cfg)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Locked Rollback", "1.0.0", `[
+		{"name":"Person","properties":{"name":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Locked Rollback", "2.0.0", `[
+		{"name":"Person","properties":{"name":{"type":"string"},"age":{"type":"number"}}},
+		{"name":"Organization","properties":{"title":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Person", toPack.ID, `{"properties":{"name":{"type":"string"},"age":{"type":"number"}}}`)
+	insertRegistryRow(t, ctx, db, projectID, "Organization", toPack.ID, `{"properties":{"title":{"type":"string"}}}`)
+
+	if err := repo.CreateMigrationJob(ctx, &schemas.SchemaMigrationJob{
+		ProjectID:    projectID,
+		FromSchemaID: fromPack.ID,
+		ToSchemaID:   toPack.ID,
+		Chain:        []schemas.MigrationHop{{FromSchemaID: fromPack.ID, ToSchemaID: toPack.ID}},
+		Status:       "completed",
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		t.Fatalf("create migration job: %v", err)
+	}
+
+	// Hold the tree lock from a dedicated connection, the way a concurrent
+	// CreateType/UpdateType or pack install transaction would.
+	controller, err := testDB.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire controller connection: %v", err)
+	}
+	defer controller.Release()
+	if _, err := controller.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, projectID); err != nil {
+		t.Fatalf("hold the type-tree advisory lock: %v", err)
+	}
+	unlocked := false
+	unlock := func() {
+		if unlocked {
+			return
+		}
+		unlocked = true
+		if _, err := controller.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext($1))`, projectID); err != nil {
+			t.Errorf("release the type-tree advisory lock: %v", err)
+		}
+	}
+	defer unlock()
+	var controllerPID int32
+	if err := controller.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&controllerPID); err != nil {
+		t.Fatalf("read the controller backend pid: %v", err)
+	}
+
+	// A data-only rollback writes no registry row, so it takes no tree lock and
+	// must not be blocked by one.
+	dataDone := make(chan error, 1)
+	go func() {
+		_, err := svc.RollbackSchemaMigration(ctx, projectID, &schemas.SchemaMigrationRollbackRequest{
+			ToVersion: "2.0.0",
+		})
+		dataDone <- err
+	}()
+	select {
+	case err := <-dataDone:
+		if err != nil {
+			t.Fatalf("data-only rollback under a held tree lock: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a data-only rollback blocked on the type-tree lock; it writes no registry row and must not take it")
+	}
+	if rows := registryRows(t, ctx, db, projectID, "Person"); len(rows) != 1 || rows[0].SchemaID == nil || *rows[0].SchemaID != toPack.ID {
+		t.Fatalf("data-only rollback must not touch the registry, got %+v", rows)
+	}
+
+	// The registry-restoring rollback is a tree writer: it must wait for the
+	// lock, and must not commit a restore while another writer holds it.
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.RollbackSchemaMigration(ctx, projectID, &schemas.SchemaMigrationRollbackRequest{
+			ToVersion:           "2.0.0",
+			RestoreTypeRegistry: true,
+		})
+		done <- err
+	}()
+	if !waitForTreeLockWait(t, ctx, db, controllerPID) {
+		t.Fatal("the registry-restoring rollback never blocked on the per-project type-tree lock (#1431)")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the rollback committed while the tree lock was held (err=%v): it restored the registry unlocked", err)
+	default:
+	}
+
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("registry-restoring rollback after the lock was released: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the rollback did not finish after the type-tree lock was released")
+	}
+
+	person := registryRows(t, ctx, db, projectID, "Person")
+	if len(person) != 1 || person[0].SchemaID == nil || *person[0].SchemaID != fromPack.ID {
+		t.Fatalf("registry not restored to the from-pack after the locked rollback: %+v", person)
+	}
+	if strings.Contains(string(person[0].JSON), `"age"`) {
+		t.Errorf("restored Person must use the from-pack definition, got %s", person[0].JSON)
+	}
+	if rows := registryRows(t, ctx, db, projectID, "Organization"); len(rows) != 0 {
+		t.Fatalf("the to-only type must be removed by the restore, got %+v", rows)
 	}
 }
 
