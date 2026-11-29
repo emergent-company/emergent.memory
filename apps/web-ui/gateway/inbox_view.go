@@ -46,6 +46,8 @@ func notificationIcon(n Notification) string {
 		return "lucide--git-branch"
 	case "document", "documents":
 		return "lucide--file-text"
+	case "skill", "skills":
+		return "lucide--sparkles"
 	}
 	if n.Scope == "project" {
 		return "lucide--activity"

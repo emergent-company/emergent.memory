@@ -71,3 +71,18 @@ func TestInboxTabCountActionRequired(t *testing.T) {
 		t.Error("action tab must not render a badge when the count is zero")
 	}
 }
+
+// TestNotificationIconSkill pins the skill category icon. A skill event is not
+// routine activity: before this case it fell through to the generic project
+// "activity" glyph, which is the same icon as every unclassified row.
+func TestNotificationIconSkill(t *testing.T) {
+	for _, category := range []string{"skill", "skills"} {
+		if got := notificationIcon(Notification{Category: category, Scope: "project"}); got != "lucide--sparkles" {
+			t.Errorf("notificationIcon(%q) = %q, want lucide--sparkles", category, got)
+		}
+	}
+	// The fallback still applies to an unclassified project event.
+	if got := notificationIcon(Notification{Category: "", Scope: "project"}); got != "lucide--activity" {
+		t.Errorf("unclassified project event = %q, want lucide--activity", got)
+	}
+}
