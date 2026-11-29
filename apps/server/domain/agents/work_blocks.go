@@ -86,6 +86,11 @@ func (r *Repository) ClearWorkBlock(ctx context.Context, canonicalID string) (bo
 // first exhaustions are a dead or over-long run (not a failed item) and get a
 // fresh dispatch, while a repeated exhaustion is a signal for a human rather
 // than another run.
+//
+// A stop counts when the run persisted the step-limit marker OR consumed its
+// whole budget: the marker is derived data that an older binary never wrote, and
+// recognising only the marker is what left the pre-#1189 parks unresumable. A
+// run that finished successfully is never a stop, even if it used its last step.
 func (r *Repository) CountStepLimitExhaustions(ctx context.Context, subjectObjectID string) (int, error) {
 	if r == nil || subjectObjectID == "" {
 		return 0, nil
@@ -95,13 +100,72 @@ func (r *Repository) CountStepLimitExhaustions(ctx context.Context, subjectObjec
 		SELECT count(*)
 		  FROM kb.agent_runs
 		 WHERE subject_object_id = ?
-		   AND COALESCE(suspend_context->>'reason', '') = ?`,
-		subjectObjectID, string(SuspendReasonStepLimit),
+		   AND status <> ?
+		   AND (COALESCE(suspend_context->>'reason', '') = ?
+		        OR (max_steps IS NOT NULL AND max_steps > 0 AND step_count >= max_steps))`,
+		subjectObjectID, string(RunStatusSuccess), string(SuspendReasonStepLimit),
 	).Scan(ctx, &n)
 	if err != nil {
 		return 0, err
 	}
 	return n, nil
+}
+
+// RunExhaustedStepBudget reports whether a run stopped at its step budget,
+// either because it persisted the step-limit suspend marker or because it
+// consumed its whole configured budget. The second test is what lets a block
+// written before the failure class existed be recognised: the class is derived
+// data, the run is the record.
+func (r *Repository) RunExhaustedStepBudget(ctx context.Context, runID string) (bool, error) {
+	if r == nil || runID == "" {
+		return false, nil
+	}
+	var exhausted bool
+	err := r.db.NewRaw(`
+		SELECT status <> ?
+		   AND (COALESCE(suspend_context->>'reason', '') = ?
+		        OR (max_steps IS NOT NULL AND max_steps > 0 AND step_count >= max_steps))
+		  FROM kb.agent_runs
+		 WHERE id = ?::uuid`,
+		string(RunStatusSuccess), string(SuspendReasonStepLimit), runID,
+	).Scan(ctx, &exhausted)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	return exhausted, nil
+}
+
+// ClassifyWorkBlockStepLimit records the step-limit class on a block that was
+// written without it, so the reconciler derives the verdict once rather than on
+// every pass. It never overwrites a class another writer recorded: a budget or
+// protocol block keeps its own meaning.
+//
+// It reports whether this call is the one that recorded the class. A false
+// return with a nil error means the row was already classed — by a writer that
+// won the race, or by an earlier pass — and the caller must honour that class
+// rather than the verdict it derived from its own stale read. (A nil repository
+// or an empty id also returns false, so callers treat "false" as "this call did
+// not decide the class", never as proof of what the class is.)
+func (r *Repository) ClassifyWorkBlockStepLimit(ctx context.Context, canonicalID string) (bool, error) {
+	if r == nil || canonicalID == "" {
+		return false, nil
+	}
+	res, err := r.db.NewRaw(`
+		UPDATE kb.work_blocks
+		   SET failure_class = ?,
+		       updated_at = ?
+		 WHERE canonical_id = ?::uuid
+		   AND failure_class IS NULL`,
+		string(FailureClassStepLimit), time.Now(), canonicalID,
+	).Exec(ctx)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // GetWorkBlock returns the block row, or nil when not blocked.

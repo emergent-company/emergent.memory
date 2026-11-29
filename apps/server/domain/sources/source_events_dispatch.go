@@ -206,8 +206,26 @@ func (d *SourceEventDispatcher) handlePullRequest(ctx context.Context, v *Verifi
 			if link != nil && link.State == "merged" && link.ClosesIssue {
 				token, terr := d.mintToken(ctx, v.App, p.Installation.ID, repoName)
 				if terr == nil {
-					if cerr := d.newClient(d.apiBaseURL, token).CloseIssue(ctx, repoName, link.IssueNumber); cerr != nil && d.log != nil {
-						d.log.Warn("failed to close merged issue", "issue", link.IssueNumber, "repo", repoName, "error", cerr)
+					client := d.newClient(d.apiBaseURL, token)
+					if cerr := client.CloseIssue(ctx, repoName, link.IssueNumber); cerr != nil {
+						// Leave the claim labels alone: an issue the close did not
+						// reach is still open, and stripping its claim would let
+						// the next reconciler tick re-dispatch a run for a fix
+						// that already merged. Retry the close next event.
+						if d.log != nil {
+							d.log.Warn("failed to close merged issue", "issue", link.IssueNumber, "repo", repoName, "error", cerr)
+						}
+					} else {
+						// The claim labels are a projection of the item's
+						// lifecycle: a closed item must not keep advertising
+						// "status: in-progress" and a manager, or the board looks
+						// active and every other lane treats the issue as claimed
+						// for ever.
+						for _, label := range []string{issueClaimStatusLabel, issueClaimBlockedLabel, issueClaimManagerLabel} {
+							if rerr := client.RemoveIssueLabel(ctx, repoName, link.IssueNumber, label); rerr != nil && d.log != nil {
+								d.log.Warn("failed to retire issue claim label", "issue", link.IssueNumber, "repo", repoName, "label", label, "error", rerr)
+							}
+						}
 					}
 				}
 			}
