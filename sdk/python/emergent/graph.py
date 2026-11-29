@@ -74,8 +74,10 @@ class GraphClient(BaseClient):
 
     Example::
 
-        # Create an object
-        obj = client.graph.create_object({"type": "Person", "properties": {"name": "Alice"}})
+        # Create an object (the server assigns the key; a display name is required)
+        obj = client.graph.create_object(
+            {"type": "Person", "name": "Alice", "properties": {"role": "engineer"}}
+        )
         print(obj["entity_id"])  # stable ID
 
         # Hybrid search

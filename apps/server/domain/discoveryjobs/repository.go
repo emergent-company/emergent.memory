@@ -714,7 +714,7 @@ func (r *Repository) getMemorySchema(ctx context.Context, db bun.IDB, packID uui
 	pack := &MemorySchema{}
 	err := db.NewSelect().
 		Table("kb.graph_schemas").
-		Column("id", "object_type_schemas", "relationship_type_schemas", "ui_configs").
+		Column("id", "object_type_schemas", "relationship_type_schemas", "ui_configs", "pending_review").
 		Where("id = ?", packID).
 		Scan(ctx, pack)
 	if err != nil {
@@ -733,6 +733,10 @@ type MemorySchema struct {
 	ObjectTypeSchemas       JSONMap   `bun:"object_type_schemas,type:jsonb"`
 	RelationshipTypeSchemas JSONMap   `bun:"relationship_type_schemas,type:jsonb"`
 	UIConfigs               JSONMap   `bun:"ui_configs,type:jsonb"`
+	// PendingReview distinguishes the working draft (true) from a pack the
+	// project has applied (false). An applied pack is a record of what was
+	// installed and is never rewritten in place (see requireDraftPack).
+	PendingReview bool `bun:"pending_review"`
 }
 
 // InstalledDiscoveredSchema returns the project's currently installed
@@ -1061,9 +1065,11 @@ func (r *Repository) materialiseDiscoveredTypes(ctx context.Context, db bun.IDB,
 				continue
 			}
 			if !owned[lowered] {
-				// The project authored this type, or installed it from another
-				// pack: apply is additive-only for it and must not rewrite the
-				// definition every read path serves.
+				// The project authored this type, installed it from another pack,
+				// or its pack row can no longer be read: apply is additive-only
+				// for it and must not rewrite the definition every read path
+				// serves. A row discovery cannot prove it owns lands here too —
+				// discoveryOwnedTypes puts it in neither map (#1386).
 				preserved = append(preserved, t.Name)
 				continue
 			}
@@ -1106,10 +1112,16 @@ func (r *Repository) materialiseDiscoveredTypes(ctx context.Context, db bun.IDB,
 // owned is a row discovery owns whose definition still matches the declaration of
 // the pack it points at — the state the apply that wrote it left behind. edited is
 // a row discovery owns whose definition has since been changed by a registry write
-// (`PUT /types/:name`, a batch write), so the project has taken the type over and a
-// refresh would be a silent overwrite. A pack declaration that cannot be found
-// (the pack row is gone, or spells the type differently) cannot prove either way,
-// so the row is reported as edited: refusing to overwrite is the safe default.
+// (`PUT /types/:name`, a batch write), or whose pack row still exists but no longer
+// declares this type (a pack that was mutated after it was applied). In both cases
+// the project has taken the type over and a refresh would be a silent overwrite.
+//
+// A row whose pack row cannot be joined at all — the pack row is gone, is not a
+// discovered pack of this project, or its schema_id is NULL — matches no row in the
+// query and is therefore in neither map. Discovery cannot prove it owns that row, so
+// the caller reports it under preserved_types and leaves it alone; the field name
+// and the outcome agree (#1386). Refusing to overwrite is the safe default either
+// way.
 //
 // The caller holds the per-project type-tree lock, so this read cannot race a
 // concurrent registry write.
@@ -1182,12 +1194,23 @@ func discoveryOwnedTypes(ctx context.Context, db bun.IDB, projectID uuid.UUID, n
 // mints a new pack id, and a schema_id difference alone is not a definition
 // change).
 //
-// It reports whether it wrote anything, so the apply can name what it refreshed.
+// The pointer is not part of that versioned change set: schema_id follows the
+// newest applied pack even when the definition is unchanged. The write gate
+// therefore also fires on a pointer-only write, so after the second apply the row
+// attributes the type to the pack that installed it rather than to the first one
+// forever — the read path joins this column, and DeleteOrphanedProjectPacks can
+// only reclaim a pack no row still points at. schema_version stays definition-only,
+// and the snapshot trigger ignores schema_id, so a pointer-only write manufactures
+// no version row.
+//
+// It reports whether it wrote the row, which includes a pointer-only write. The
+// caller names that type under updated_types: the report field means "rows
+// written", not "definitions changed" (#1386).
 func refreshMaterialisedType(ctx context.Context, db bun.IDB, projectID, packID uuid.UUID, name string, definition json.RawMessage, uiConfig string, hasUIConfig bool) (bool, error) {
 	// changed is the definition half of the change set: the condition the version
-	// bump and the write gate both use. schema_id is written but is deliberately
-	// not part of it — the pointer follows the newest pack on every run, so
-	// treating it as a change would bump the version on every re-apply.
+	// bump uses. schema_id is written but is deliberately not part of it — the
+	// pointer follows the newest pack on every run, so treating it as a definition
+	// change would bump the version on every re-apply.
 	changed := "json_schema IS DISTINCT FROM ?::jsonb"
 	args := []any{string(definition)}
 
@@ -1209,8 +1232,13 @@ func refreshMaterialisedType(ctx context.Context, db bun.IDB, projectID, packID 
 		args = []any{string(definition), uiConfig}
 	}
 	q = q.Set("schema_version = CASE WHEN "+changed+" THEN schema_version + 1 ELSE schema_version END", args...)
-	// Only a real change writes, so an unchanged re-apply bumps no version.
-	q = q.Where(changed, args...)
+	// The row is written when the definition changes *or* the pointer still names
+	// an older pack. The latter must write even when the definition is identical,
+	// or the row keeps naming the superseded pack and no orphan reclamation can
+	// ever free it; the version bump above stays definition-only. The whole gate is
+	// one parenthesised condition so bun's AND join with the provenance filters
+	// above cannot let the OR escape them.
+	q = q.Where("(("+changed+") OR schema_id IS DISTINCT FROM ?::uuid)", append(args, packID)...)
 
 	res, err := q.Exec(ctx)
 	if err != nil {
