@@ -23,5 +23,13 @@ func ValidateTypeName(name string) error {
 	if strings.Contains(name, TypeNameArchiveMarker) {
 		return fmt.Errorf("type name %q contains %q, which is reserved for archived type spellings", name, TypeNameArchiveMarker)
 	}
+	// A padded name is not the name it looks like. The registry's uniqueness is
+	// folded, not trimmed, so "Movie" and " Movie" are two live rows; and every
+	// reader that resolves a parent trims the value first, so a child declared
+	// under " Movie" names a type no row matches. Refusing the spelling at the
+	// boundary keeps one name for one type.
+	if trimmed := strings.TrimSpace(name); trimmed != name {
+		return fmt.Errorf("type name %q has leading or trailing whitespace (it is %q without it)", name, trimmed)
+	}
 	return nil
 }

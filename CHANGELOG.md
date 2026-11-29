@@ -4,6 +4,17 @@
 
 ### Added
 
+- A type's parent is now part of the schema-registry write API. `POST` and `PUT`
+  `/api/schema-registry/projects/:projectId/types` accept `parent`, and the write
+  is refused unless the resulting tree is sound: one parent per type, exactly one
+  root, no cycle, depth within 32, and no property declared against the
+  incompatible type or format of an ancestor's. An omitted parent means the
+  reserved root on create and the stored parent on update, so a client that has
+  never heard of `parent` cannot detach a tree; a parent the project does not hold
+  but the shipped catalogue defines has its ancestors projected from the
+  catalogue, and the names added are returned as `projectedAncestors`. The Go SDK
+  mirrors the field, and the type reads now report `parentType` and `projected`.
+
 - `emergent-schemaregistry`: an operator command that resolves legacy
   object-type names differing only in case (for example `Person` and `person`).
   It reports what it will do and changes nothing without `-confirm`; when it
@@ -37,6 +48,12 @@
   setting and is left alone.
 
 ### Fixed
+
+- A declared object-type name with leading or trailing whitespace is now refused
+  as a bad request instead of being stored. The registry's uniqueness folds case
+  and not space, so `Movie` and `" Movie"` could both exist as live types, and a
+  child declared under one of them named a type the tree resolver — which trims —
+  could never match.
 
 - Installing a schema pack that declares the same type under two spellings
   differing only in case (for example `Person` and `person`) is now refused with

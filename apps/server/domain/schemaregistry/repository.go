@@ -13,6 +13,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/domain/schemas"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
 // Repository handles database operations for the schema registry
@@ -598,6 +599,13 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 		// Validate project exists
 		if err := r.requireProject(ctx, tx, projectID); err != nil {
 			return err
+		}
+		// The name rule is the same one the HTTP handler applies, enforced here so
+		// a caller that reaches the repository directly (an internal path, a test,
+		// a future MCP write) cannot store a spelling the tree cannot resolve.
+		// apperror keeps this a 400 rather than a 500 whatever the caller is.
+		if err := schemas.ValidateTypeName(req.TypeName); err != nil {
+			return apperror.NewBadRequest(err.Error())
 		}
 		if err := takeTreeLock(ctx, tx, projectID); err != nil {
 			return err

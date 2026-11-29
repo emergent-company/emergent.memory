@@ -21,6 +21,25 @@ func TestValidateTypeNameReservesArchiveMarker(t *testing.T) {
 	}
 }
 
+// TestValidateTypeNameRefusesPaddedNames pins the rule the write path depends on.
+// A name is stored exactly as declared but resolved after trimming, so a padded
+// declaration is a second spelling of one type on the storage side ("Movie" and
+// " Movie" are two live rows, since uniqueness folds case and not space) and an
+// unresolvable parent on the read side: a child declared under "Movie" names a
+// type the row " Movie" never matches.
+func TestValidateTypeNameRefusesPaddedNames(t *testing.T) {
+	for _, name := range []string{"Person", "A B", "Person_A", "Thing", "Movie"} {
+		if err := ValidateTypeName(name); err != nil {
+			t.Errorf("ValidateTypeName(%q) = %v, want nil", name, err)
+		}
+	}
+	for _, name := range []string{" Person", "Person ", "\tPerson", "Person\n", "  ", "\u00a0Person"} {
+		if err := ValidateTypeName(name); err == nil {
+			t.Errorf("ValidateTypeName(%q) = nil, want the padding refusal", name)
+		}
+	}
+}
+
 // TestValidatePackDefinitionsRefusesArchiveMarker covers the pack/MCP install
 // path: a pack that declares an archived-looking type name is refused before any
 // registry row is written, so the database CHECK is a backstop rather than the
