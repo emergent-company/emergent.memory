@@ -332,3 +332,47 @@ func TestMergeSemanticallySimilarTypesFallsBackToFullTaxonomy(t *testing.T) {
 		t.Fatalf("classifier candidates = %v, want all 3 taxonomy types (fallback)", rec.gotExisting)
 	}
 }
+
+// TestRelationshipPhaseSeesCanonicalTypeNames pins the ordering contract the run
+// follows: the semantic merge runs before the relationship prompt is built, so
+// the relationship phase is offered the canonical type names (and the catalog
+// properties a canonical name adopts) instead of the invented near-duplicates
+// the type phase started with.
+func TestRelationshipPhaseSeesCanonicalTypeNames(t *testing.T) {
+	svc := &Service{
+		typeSimilarity: &fakeTypeSimilarity{mapping: map[string]string{
+			"Company": "Organization",
+			"Film":    "Movie",
+		}},
+		log: quietLogger(),
+	}
+	svc.SetTaxonomy([]ExistingType{
+		{Name: "Organization", Description: "An organization."},
+		{
+			Name:        "Movie",
+			Description: "A film.",
+			Properties:  map[string]any{"title": map[string]any{"type": "string"}},
+		},
+	}, nil)
+
+	merged := svc.mergeSemanticallySimilarTypes(context.Background(),
+		[]DiscoveredType{
+			{TypeName: "Company", Description: "a company in the story"},
+			{TypeName: "Film", Description: "a film in the corpus"},
+		},
+		[]string{"Organization"}, nil)
+
+	prompt := svc.buildRelationshipDiscoveryPrompt(merged, "test purpose")
+	// The installed canonical name stays the endpoint...
+	for _, want := range []string{"Organization", "Movie", "properties: title"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("relationship prompt missing %q: %s", want, prompt)
+		}
+	}
+	// ...and the invented names the merge replaced are gone.
+	for _, unwanted := range []string{"Company", "Film"} {
+		if strings.Contains(prompt, unwanted) {
+			t.Fatalf("relationship prompt still offers the invented name %q: %s", unwanted, prompt)
+		}
+	}
+}

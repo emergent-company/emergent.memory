@@ -260,7 +260,7 @@ func (s *Service) filterDiscoveredPack(ctx context.Context, packID uuid.UUID, ac
 	}
 
 	for name, raw := range pack.RelationshipTypeSchemas {
-		if !relationshipUsesOnly(raw, keep) {
+		if !pruneRelationshipEndpoints(raw, keep) {
 			continue
 		}
 		rel[name] = raw
@@ -275,42 +275,104 @@ func (s *Service) filterDiscoveredPack(ctx context.Context, packID uuid.UUID, ac
 	return s.repo.UpdateMemorySchema(ctx, packID, obj, rel, ui)
 }
 
-// relationshipUsesOnly reports whether a relationship schema's source and
-// target types are all in keep. Source/target names may be single strings or
-// arrays under the sourceType(s)/targetType(s) keys.
-func relationshipUsesOnly(raw any, keep map[string]bool) bool {
+// pruneRelationshipEndpoints narrows a relationship schema's endpoint lists to
+// the types the apply keeps, in place, and reports whether the edge survives.
+// Source/target names may be single strings or arrays under the
+// sourceType(s)/targetType(s) keys.
+//
+// The endpoint lists are the set of types the relationship may connect — a
+// union, not a conjunction — so a dropped endpoint is removed from the list
+// rather than failing the whole edge, and the edge is dropped only when one side
+// is left with no endpoint at all. Conjunctive pruning would drop every
+// multi-endpoint catalog relationship whose subtypes were not all accepted in
+// the same run.
+func pruneRelationshipEndpoints(raw any, keep map[string]bool) bool {
 	m, ok := raw.(map[string]any)
 	if !ok {
 		return false
 	}
-	allIn := func(v any) bool {
-		switch t := v.(type) {
-		case string:
-			return keep[t]
-		case []any:
-			for _, e := range t {
-				if s, ok := e.(string); !ok || !keep[s] {
-					return false
-				}
-			}
-			return true
-		case []string:
-			for _, s := range t {
-				if !keep[s] {
-					return false
-				}
-			}
-			return true
-		}
+	src, srcKey, srcPlural, ok := relationshipEndpoints(m, "sourceType", "sourceTypes")
+	if !ok {
 		return false
 	}
-	src := m["sourceTypes"]
-	if src == nil {
-		src = m["sourceType"]
+	dst, dstKey, dstPlural, ok := relationshipEndpoints(m, "targetType", "targetTypes")
+	if !ok {
+		return false
 	}
-	dst := m["targetTypes"]
-	if dst == nil {
-		dst = m["targetType"]
+	src, ok = intersectEndpoints(src, keep)
+	if !ok {
+		return false
 	}
-	return allIn(src) && allIn(dst)
+	dst, ok = intersectEndpoints(dst, keep)
+	if !ok {
+		return false
+	}
+	m[srcKey] = endpointValue(src, srcPlural)
+	m[dstKey] = endpointValue(dst, dstPlural)
+	// The sibling key was not consulted; leaving it behind would install a
+	// definition whose two endpoint keys disagree.
+	deleteEndpointSibling(m, srcKey)
+	deleteEndpointSibling(m, dstKey)
+	return true
+}
+
+// deleteEndpointSibling removes the other spelling of an endpoint key when a
+// definition carries both, so the pruned value cannot be undercut by a stale
+// singular/plural twin.
+func deleteEndpointSibling(m map[string]any, key string) {
+	if key == "sourceTypes" {
+		delete(m, "sourceType")
+	} else if key == "targetTypes" {
+		delete(m, "targetType")
+	}
+}
+
+// endpointValue writes a pruned endpoint list back in the shape it was read:
+// a plural list stays a list, a singular string stays a string (there is exactly
+// one surviving endpoint in that case).
+func endpointValue(names []string, plural bool) any {
+	if plural {
+		return names
+	}
+	return names[0]
+}
+
+// relationshipEndpoints reads one side of a relationship definition, preferring
+// the plural array over the singular string, and reports the key and shape so
+// the pruned value can be written back unchanged.
+func relationshipEndpoints(m map[string]any, singular, plural string) ([]string, string, bool, bool) {
+	if v, ok := m[plural]; ok {
+		switch t := v.(type) {
+		case []string:
+			return t, plural, true, len(t) > 0
+		case []any:
+			out := make([]string, 0, len(t))
+			for _, e := range t {
+				if s, ok := e.(string); ok {
+					out = append(out, s)
+				}
+			}
+			return out, plural, true, len(out) > 0
+		}
+		return nil, plural, true, false
+	}
+	if v, ok := m[singular]; ok {
+		if s, ok := v.(string); ok && s != "" {
+			return []string{s}, singular, false, true
+		}
+		return nil, singular, false, false
+	}
+	return nil, singular, false, false
+}
+
+// intersectEndpoints keeps the endpoint names in keep, preserving order. ok is
+// false when nothing survives.
+func intersectEndpoints(names []string, keep map[string]bool) ([]string, bool) {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if keep[name] {
+			out = append(out, name)
+		}
+	}
+	return out, len(out) > 0
 }
