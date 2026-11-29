@@ -65,6 +65,23 @@ type ObjectTypeSchema struct {
 	SchemaName    string          `json:"schemaName,omitempty"`
 	SchemaVersion string          `json:"schemaVersion,omitempty"`
 	Shadowed      bool            `json:"shadowed,omitempty"`
+	// Parent is the type's single supertype as declared by its pack; empty
+	// means the type is resolved as a child of the reserved root ("Thing").
+	Parent string `json:"parent,omitempty"`
+	// Required is the type's own required property list.
+	Required []string `json:"required,omitempty"`
+	// Projected marks a type that exists only to make a descendant's ancestor
+	// chain resolvable.
+	Projected bool `json:"projected,omitempty"`
+	// Ancestors is the resolved chain, nearest-first, ending at the reserved
+	// root (or at a parent the project does not define).
+	Ancestors []string `json:"ancestors,omitempty"`
+	// ResolvedProperties is the effective property set: the type's own
+	// declarations merged over its ancestors' (own wins on a collision).
+	ResolvedProperties json.RawMessage `json:"resolvedProperties,omitempty" swaggertype:"object"`
+	// ResolvedRequired is the union of the type's and its ancestors' required
+	// lists.
+	ResolvedRequired []string `json:"resolvedRequired,omitempty"`
 }
 
 // RelationshipTypeSchema represents a relationship type definition from a memory schema.

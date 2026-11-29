@@ -24,6 +24,10 @@ import (
 type Repository struct {
 	db  bun.IDB
 	log *slog.Logger
+	// typeTrees memoises the resolved type tree per project. It is a value, so
+	// a Repository built as a literal still works; the map is created on first
+	// store.
+	typeTrees typeTreeCache
 }
 
 // NewRepository creates a new schemas repository
@@ -76,7 +80,63 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 		r.compilePack(pp.MemorySchema, response, seenObjIdx, seenRelIdx)
 	}
 
+	r.applyTypeTree(ctx, projectID, response)
+
 	return response, nil
+}
+
+// applyTypeTree fills the resolved hierarchy on the compiled types. It never
+// fails the read: the dark phase must not make an existing project's compiled
+// types unreachable because a pack declares a chain the tree cannot resolve
+// (the migration's tree assertion is the enforcement point). A resolver that
+// cannot be built or applied is logged and leaves the derived fields unset,
+// which reads exactly like the pre-change flat view.
+func (r *Repository) applyTypeTree(ctx context.Context, projectID string, response *CompiledTypesResponse) {
+	if len(response.ObjectTypes) == 0 {
+		return
+	}
+
+	nodes := compileTypeNodes(response.ObjectTypes)
+	fingerprint := typeSetFingerprint(nodes)
+	generation, generationKnown := r.projectSchemaGeneration(ctx, projectID)
+
+	if generationKnown {
+		if cached, ok := r.typeTrees.get(projectID, generation, fingerprint); ok {
+			if err := applyTypeInheritance(cached, response.ObjectTypes); err != nil {
+				r.log.Warn("failed to apply cached compiled type tree",
+					slog.String("projectId", projectID), logger.Error(err))
+			}
+			return
+		}
+	}
+
+	resolver, err := NewTypeTreeResolver(nodes)
+	if err != nil {
+		r.log.Warn("failed to resolve compiled type tree",
+			slog.String("projectId", projectID), logger.Error(err))
+		return
+	}
+	if generationKnown {
+		r.typeTrees.put(projectID, generation, fingerprint, resolver)
+	}
+	if err := applyTypeInheritance(resolver, response.ObjectTypes); err != nil {
+		r.log.Warn("failed to apply compiled type tree",
+			slog.String("projectId", projectID), logger.Error(err))
+	}
+}
+
+// projectSchemaGeneration reads the project's schema generation counter, which
+// is the cache key's invalidation half. A project row that cannot be read (a
+// unit fixture with no project, or a database that is mid-migration) yields
+// false, and the caller simply builds the resolver without caching it rather
+// than failing the read.
+func (r *Repository) projectSchemaGeneration(ctx context.Context, projectID string) (int64, bool) {
+	var generation int64
+	err := r.db.NewRaw("SELECT schema_generation FROM kb.projects WHERE id = ?", projectID).Scan(ctx, &generation)
+	if err != nil {
+		return 0, false
+	}
+	return generation, true
 }
 
 // compilePack compiles one graph schema pack's object and relationship types into
@@ -678,9 +738,11 @@ func parseObjectTypeSchemas(data json.RawMessage, packID, packName, packVersion 
 	result := make([]ObjectTypeSchema, 0, len(typeMap))
 	for typeName, raw := range typeMap {
 		var def struct {
+			Parent            string          `json:"parent"`
 			Label             string          `json:"label"`
 			Description       string          `json:"description"`
 			Properties        json.RawMessage `json:"properties"`
+			Required          []string        `json:"required"`
 			UI                json.RawMessage `json:"ui"`
 			BoardEnabled      bool            `json:"boardEnabled"`
 			AllowedStatuses   []string        `json:"allowedStatuses"`
@@ -695,9 +757,11 @@ func parseObjectTypeSchemas(data json.RawMessage, packID, packName, packVersion 
 		}
 		result = append(result, ObjectTypeSchema{
 			Name:              typeName,
+			Parent:            def.Parent,
 			Label:             def.Label,
 			Description:       def.Description,
 			Properties:        def.Properties,
+			Required:          def.Required,
 			UI:                def.UI,
 			SchemaID:          packID,
 			SchemaName:        packName,
