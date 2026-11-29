@@ -155,6 +155,10 @@ type reviewToolsAPI struct {
 	reviewBody  map[string]any
 	checkBody   map[string]any
 	commentBody map[string]any
+	// commentFailStatus, when non-zero, makes the issue-comment endpoint fail
+	// with that HTTP status. It lets a test pin the changes-requested branch's
+	// best-effort marker without a second fake API (#1406).
+	commentFailStatus int
 }
 
 func newReviewToolsAPI(t *testing.T) *reviewToolsAPI {
@@ -200,6 +204,11 @@ func newReviewToolsAPI(t *testing.T) *reviewToolsAPI {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":2}`))
 		case strings.HasSuffix(r.URL.Path, "/issues/7/comments"):
+			if api.commentFailStatus != 0 {
+				w.WriteHeader(api.commentFailStatus)
+				_, _ = w.Write([]byte(`{"message":"comment write failed"}`))
+				break
+			}
 			api.comments++
 			_ = json.NewDecoder(r.Body).Decode(&api.commentBody)
 			w.WriteHeader(http.StatusCreated)
@@ -217,6 +226,12 @@ func (a *reviewToolsAPI) setHead(sha string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.currentHead = sha
+}
+
+func (a *reviewToolsAPI) setCommentFailStatus(status int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.commentFailStatus = status
 }
 
 func (a *reviewToolsAPI) setPullRequestFiles(files []map[string]any) {
