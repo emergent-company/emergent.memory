@@ -854,6 +854,12 @@ func parseIncomingObjectTypesStrict(data json.RawMessage) (map[string]json.RawMe
 				}
 			}
 		}
+		// The same refusal the install applies: a preview must not report a
+		// plan for a pack whose declarations collide when case is folded
+		// (#1289).
+		if err := refuseCaseVariantTypeDeclarations(trimmed); err != nil {
+			return nil, err
+		}
 		typeMap := schemanorm.ObjectTypeSchemasToMap(trimmed)
 		if typeMap == nil {
 			// Unreachable after validating every entry, but do not silently
@@ -875,6 +881,9 @@ func parseIncomingObjectTypesStrict(data json.RawMessage) (map[string]json.RawMe
 			if err := json.Unmarshal(raw, &schema); err != nil || schema == nil {
 				return nil, invalidObjectTypes(fmt.Sprintf("objectTypes[%q] must be a JSON object schema", name))
 			}
+		}
+		if err := refuseCaseVariantTypeDeclarations(trimmed); err != nil {
+			return nil, err
 		}
 		return objMap, nil
 
@@ -1392,6 +1401,16 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	if objectTypeSchemas == nil && len(pack.ObjectTypeSchemas) > 0 {
 		r.log.Warn("failed to parse object type schemas for type registration",
 			slog.String("packId", pack.ID))
+	}
+
+	// Refuse a pack that declares one case-folded name under two spellings.
+	// Both declarations resolve to one folded registry row, so the map folded
+	// out of the pack gives the install loop one entry and the stored
+	// definition would be whichever declaration map iteration reached last
+	// (#1289). Checked before the dry-run return, because a preview of a plan
+	// this install will refuse is not a preview of anything.
+	if err := refuseCaseVariantTypeDeclarations(pack.ObjectTypeSchemas); err != nil {
+		return nil, err
 	}
 
 	// Parse ui_configs and extraction_prompts

@@ -38,6 +38,13 @@
 
 ### Fixed
 
+- Installing a schema pack that declares the same type under two spellings
+  differing only in case (for example `Person` and `person`) is now refused with
+  a message naming both declarations, instead of silently storing whichever one
+  map iteration reached last. The registry's uniqueness is case-insensitive, so
+  only one of the declarations could ever be registered; the pack author is
+  asked to pick a single spelling. Preview and dry-run refuse for the same
+  reason, and the check also runs at pack create/update.
 - Creating an object type whose name differs only in case from one the project
   already has now reports a name clash instead of an internal error, and
   installing a schema pack whose declaration differs in case from a type the
