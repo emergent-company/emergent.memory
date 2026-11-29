@@ -1126,8 +1126,18 @@ func (ts *TriggerService) executeTriggeredAgent(ctx context.Context, agentID str
 	// `consecutive_failures = 0` for as long as the misconfiguration lasts —
 	// measured at 720 consecutive failures over 30 days on four prod agents
 	// (#1279).
+	//
+	// A budget block is the exception, and it has to be: `Execute` refuses before
+	// a run starts when the project's budget window is exhausted, which is not
+	// the agent's fault and happens to every agent in the project at once.
+	// Counting it would auto-disable every cron agent in a frozen project within
+	// five ticks, which is the opposite of what the queued path does
+	// (worker_pool.go:343, work_transitions.go:114) and of what the enqueue path
+	// above already does with the same error.
 	if err != nil {
-		ts.recordFailure(ctx, agent)
+		if !isBudgetFailure(err) {
+			ts.recordFailure(ctx, agent)
+		}
 		return fmt.Errorf("agent execution failed: %w", err)
 	}
 	switch {

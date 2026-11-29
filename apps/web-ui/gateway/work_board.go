@@ -229,9 +229,10 @@ func (w *AgentWorkConfig) RuleFor(objectType string) *AgentObjectRule {
 // invisible while a schedule is checked by a human — the opposite is true: a
 // scheduled agent fires with nobody asking and, until #1279, its failures never
 // even incremented the counter, so four of them failed every tick for a month
-// and this banner said nothing. A *disabled* agent is still reported only for
-// the reaction trigger, where disabled means the breaker fired rather than an
-// operator thinking better of a manual or scheduled one.
+// and this banner said nothing. Being *disabled* is only a health signal for a
+// reaction agent, where it means the breaker fired rather than an operator
+// thinking better of a manual or scheduled one; a disabled agent that is also
+// carrying failures is reported either way, because the count is the diagnosis.
 func boardUnhealthyAgents(agents []ScheduledAgent) []ScheduledAgent {
 	var out []ScheduledAgent
 	for _, a := range agents {

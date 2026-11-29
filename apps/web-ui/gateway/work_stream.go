@@ -355,7 +355,9 @@ func boardHealthSignature(agents []ScheduledAgent) string {
 		} else {
 			b.WriteByte('0')
 		}
-		b.WriteByte(byte('0' + min(a.ConsecutiveFailures, 9)))
+		// The exact count, not a saturated digit: the badge prints the number, so
+		// capping the signature at 9 makes the tenth failure render nowhere.
+		b.WriteString(strconv.Itoa(a.ConsecutiveFailures))
 		b.WriteByte('\x00')
 	}
 	return b.String()

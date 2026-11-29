@@ -160,8 +160,11 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 	if !strings.Contains(body, "hourly-monitor · 4 failures") {
 		t.Errorf("a failing schedule agent must be listed with its failure count:\n%s", body)
 	}
-	if !strings.Contains(body, "triage · disabled after 5 failures") {
-		t.Errorf("a breaker-disabled agent must say how it got there:\n%s", body)
+	// Both facts, neither inferred from the other: an operator can disable an
+	// agent that happens to be carrying old failures, so "disabled after N
+	// failures" claimed a cause the readout cannot know.
+	if !strings.Contains(body, "triage · 5 failures · disabled") {
+		t.Errorf("a disabled agent must show its failure count too:\n%s", body)
 	}
 	if strings.Contains(body, "coder") {
 		t.Errorf("healthy schedule agent must not be listed as unhealthy:\n%s", body)

@@ -145,11 +145,16 @@ templ workBoardHealth(unhealthy []ScheduledAgent) {
 			})
 			<div class="mt-2 flex flex-wrap gap-2">
 				for _, a := range unhealthy {
-					{{ label := a.Name + " · " + strconv.Itoa(a.ConsecutiveFailures) + " failure" + plural(a.ConsecutiveFailures)
-					if !a.Enabled && a.ConsecutiveFailures > 0 {
-						label = a.Name + " · disabled after " + strconv.Itoa(a.ConsecutiveFailures) + " failure" + plural(a.ConsecutiveFailures)
-					} else if !a.Enabled {
-						label = a.Name + " · disabled"
+					{{ // The two facts are reported as two facts. "disabled after N
+					// failures" looked like a diagnosis but was inferred from
+					// !Enabled && failures > 0, which is also an operator
+					// disabling an agent that happened to have failed before.
+					label := a.Name + " · disabled"
+					if a.ConsecutiveFailures > 0 {
+						label = a.Name + " · " + strconv.Itoa(a.ConsecutiveFailures) + " failure" + plural(a.ConsecutiveFailures)
+						if !a.Enabled {
+							label = label + " · disabled"
+						}
 					} }}
 					@ui.Badge(ui.BadgeProps{Label: label, Variant: ui.BadgeError, Size: ui.BadgeSizeXS, Dot: true})
 				}

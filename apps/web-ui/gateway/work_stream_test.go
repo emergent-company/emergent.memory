@@ -551,7 +551,7 @@ func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
 
 	waitForFrames(t, rec, "#work-board-health", 2, 3*time.Second)
 	body := rec.body()
-	if !strings.Contains(body, "worker · disabled") {
+	if !strings.Contains(body, "worker · 3 failures · disabled") {
 		t.Fatalf("the health frame does not name the disabled agent:\n%s", body)
 	}
 	// Only the readout moves: a health change must not re-morph the matrices,
@@ -593,7 +593,7 @@ func TestWorkBoardStreamKeepsLastHealthWhenListAgentsFails(t *testing.T) {
 
 	// Catch-up renders the warning from a successful fetch.
 	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
-	if body := rec.body(); !strings.Contains(body, "worker · disabled") {
+	if body := rec.body(); !strings.Contains(body, "worker · 3 failures · disabled") {
 		t.Fatalf("catch-up readout does not name the disabled agent:\n%s", body)
 	}
 
@@ -610,7 +610,7 @@ func TestWorkBoardStreamKeepsLastHealthWhenListAgentsFails(t *testing.T) {
 		t.Fatalf("a failed ListScheduledAgents emitted a health frame (%d frames, want the catch-up only); an empty frame clears the warning banner:\n%s", got, body)
 	}
 	// The last good warning is still what the client holds.
-	if !strings.Contains(body, "worker · disabled") {
+	if !strings.Contains(body, "worker · 3 failures · disabled") {
 		t.Errorf("the warning banner was cleared from the readout while the fetch was failing:\n%s", body)
 	}
 }
