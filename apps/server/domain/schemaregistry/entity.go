@@ -42,6 +42,23 @@ type ProjectObjectSchemaRegistry struct {
 	CreatedAt           time.Time       `bun:"created_at,notnull,default:now()" json:"createdAt"`
 	UpdatedAt           time.Time       `bun:"updated_at,notnull,default:now()" json:"updatedAt"`
 
+	// ParentType is the immediate parent in the object-type tree, resolving
+	// within the project's live types and terminating at the reserved root
+	// Thing. NULL until the hierarchy reconciliation backfills it; a legacy
+	// unparented non-root row reads as a child of Thing.
+	ParentType *string `bun:"parent_type" json:"parentType,omitempty"`
+	// Projected marks a row that exists only so a descendant's ancestor chain is
+	// resolvable (an ancestor projected from the catalogue rather than requested
+	// or installed). Projected rows are not offered to extraction.
+	Projected bool `bun:"projected,notnull,default:false" json:"projected"`
+	// SupersededBy is the live row that replaced this one when a duplicate
+	// spelling or name collision was resolved in its favour.
+	SupersededBy *string `bun:"superseded_by,type:uuid" json:"supersededBy,omitempty"`
+	// SupersededAt marks a retired row. `superseded_at IS NULL` is the
+	// definition of a live row: a retired row is never listed, counted or
+	// resolved as a live type, but is kept so its definition history survives.
+	SupersededAt *time.Time `bun:"superseded_at" json:"supersededAt,omitempty"`
+
 	// Relations - for joining
 	MemorySchema *GraphMemorySchema `bun:"rel:belongs-to,join:schema_id=id" json:"memorySchema,omitempty"`
 }
@@ -67,6 +84,10 @@ type ProjectObjectSchemaRegistryVersion struct {
 	Namespace           *string         `bun:"namespace" json:"namespace,omitempty"`
 	CreatedBy           *string         `bun:"created_by,type:uuid" json:"createdBy,omitempty"`
 	CreatedAt           time.Time       `bun:"created_at,notnull,default:now()" json:"createdAt"`
+	// ParentType is the parent the type declared when this snapshot was written.
+	// It is part of the snapshot condition (a re-parent is a new version), so a
+	// version row explains the effective property set in force at that version.
+	ParentType *string `bun:"parent_type" json:"parentType,omitempty"`
 }
 
 // GraphMemorySchema represents the kb.graph_schemas table (for joins)

@@ -174,6 +174,14 @@ const SKELETON = `<!doctype html>
     </div>
     <div>
       <div id="chat-queue" class="memory-queue hidden" aria-live="polite"></div>
+      <div id="chat-readonly" data-testid="chat-readonly" class="hidden">
+        <span id="chat-readonly-origin" data-testid="chat-readonly-origin"></span>
+        <span id="chat-readonly-agent" data-testid="chat-readonly-agent"></span>
+        <span id="chat-readonly-stop" data-testid="chat-readonly-stop" class="hidden">
+          <button type="button" data-action="stop-run" data-testid="chat-readonly-stop-button">Stop run</button>
+        </span>
+        <button type="button" data-action="start-new-chat" data-testid="chat-readonly-new-chat">Start a new chat</button>
+      </div>
       <form id="chat-form">
         <textarea id="chat-input" rows="1" aria-label="Message"></textarea>
         <button id="chat-send" type="submit" aria-label="Send">Send</button>
@@ -211,18 +219,6 @@ async function bootstrap(
       w.fetch = function (url) {
         const u = String(url);
         w.__fetchCalls.push(u);
-        if (u.indexOf('/api/runs/' + runId + '/history') !== -1) {
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({
-                conversation_id: runId,
-                session_id: 's',
-                items: w.__runHistoryItems,
-              }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            ),
-          );
-        }
         if (u.indexOf('/api/chat/runs/') !== -1 && u.indexOf('/cancel') !== -1) {
           return Promise.resolve(
             new Response(JSON.stringify({ ok: true }), {
@@ -231,16 +227,38 @@ async function bootstrap(
             }),
           );
         }
-        if (u.indexOf('/api/conversations/' + convId + '/history') !== -1) {
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({
+        // GET /api/sessions/<id>/history resolves either kind and declares it
+        // in the payload; the client never infers a surface from the URL.
+        if (u.indexOf('/api/sessions/') !== -1 && u.indexOf('/history') !== -1) {
+          const isRun = u.indexOf('/api/sessions/' + runId + '/history') !== -1;
+          const body = isRun
+            ? {
+                conversation_id: runId,
+                session_id: 's',
+                kind: 'run',
+                can_compose: false,
+                origin: 'scheduled',
+                agent_id: 'a1',
+                agent_name: 'Tester',
+                created_at: '2026-09-30T10:00:00.000Z',
+                items: w.__runHistoryItems,
+              }
+            : {
                 conversation_id: convId,
                 session_id: 's',
+                kind: 'conversation',
+                can_compose: true,
+                origin: 'manual',
+                agent_id: 'a1',
+                agent_name: 'Tester',
+                created_at: '2026-09-30T10:00:00.000Z',
                 items: w.__historyItems,
-              }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            ),
+              };
+          return Promise.resolve(
+            new Response(JSON.stringify(body), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
           );
         }
         if (u.indexOf('/api/conversations/' + convId) !== -1) {
@@ -594,10 +612,10 @@ test.describe('chat.js mid-run open (chat-components/chat-host/chat-stream/chat)
   // REGRESSION guard: a run-scope transcript carries no run_start/run_end items,
   // so its newest-run status is always absent — the refresh-reported bucket is
   // the only authority. An active run (`bucket:"running"`, `runStatus:"working"`)
-  // must keep the working indicator, its placeholder bubble, and the busy
-  // composer across the refresh-triggered re-render, and `liveRunId` must stay
-  // set so the stop control can still cancel the run. (The working-state release
-  // is for the conversation scope only.)
+  // must keep the working indicator and its placeholder bubble across the
+  // refresh-triggered re-render, and `liveRunId` must stay set so the run stays
+  // cancelable. A record renders no composer, so the cancel control is the
+  // record bar's own — and it is the only one that may appear.
   test('an active run-scope transcript keeps the working state and stays cancelable', async ({ page }) => {
     const errors = await bootstrap(page, WORKING_ITEMS, RUN_ITEMS);
 
@@ -619,16 +637,21 @@ test.describe('chat.js mid-run open (chat-components/chat-host/chat-stream/chat)
     });
 
     // The refresh-triggered run-timeline re-render must NOT release the state it
-    // just reported: header, placeholder bubble and busy composer all survive.
+    // just reported: header and placeholder bubble survive.
     const runStatus = page.locator('#chat-run-status');
     await expect(runStatus).toBeVisible();
     await expect(runStatus).toContainText('Working');
     await expect(page.locator('#chat-messages [data-memory-working]')).toHaveCount(1);
-    await expect(page.locator('#chat-stop')).toBeVisible();
-    await expect(page.locator('#chat-send')).toBeHidden();
 
-    // liveRunId survived the render, so the stop control cancels the run.
-    await page.locator('#chat-stop button').click();
+    // A record has no composer, so the composer's stop and send stay withheld;
+    // the record bar carries the live run's cancel control instead.
+    await expect(page.locator('#chat-form')).toBeHidden();
+    await expect(page.locator('#chat-send')).toBeHidden();
+    await expect(page.locator('#chat-stop')).toBeHidden();
+    await expect(page.locator('#chat-readonly-stop')).toBeVisible();
+
+    // liveRunId survived the render, so the record stop control cancels the run.
+    await page.locator('[data-action="stop-run"]').click();
     await expect
       .poll(async () => (await fetchCalls(page)).some((u) => u.includes('/api/chat/runs/r1/cancel')))
       .toBe(true);

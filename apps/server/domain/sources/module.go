@@ -150,7 +150,7 @@ var SourceEventsModule = fx.Module("source-events",
 		NewSchemaProvisioner,
 		NewReviewGateService,
 	),
-	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireWorkBudgetParkListener),
+	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener),
 )
 
 // WireSourceCredentialMinter lets the executor mint a source-scoped GitHub App
@@ -234,5 +234,14 @@ func WireReviewToolAgentRuns(h *ReviewToolHandler, r *agents.Repository) {
 func WireReviewToolReworker(h *ReviewToolHandler, wa *agents.WorkActionService) {
 	if h != nil && wa != nil {
 		h.SetWorkItemReworker(wa)
+	}
+}
+
+// WireSourceEventReworker lets a failing PR check suite transition the linked
+// issue review→revision through the same rework path (and revision cap) as a
+// reviewer requesting changes.
+func WireSourceEventReworker(d *SourceEventDispatcher, wa *agents.WorkActionService) {
+	if d != nil && wa != nil {
+		d.SetWorkItemReworker(wa)
 	}
 }

@@ -77,7 +77,19 @@ const (
 )
 
 // Load reads the embedded catalog dataset.
-func Load() (*Catalog, error) { return load(dataFS, "data") }
+func Load() (*Catalog, error) {
+	cat, err := load(dataFS, "data")
+	if err != nil {
+		return nil, err
+	}
+	// The type model compares against RootTypeName, so the shipped vocabulary
+	// must anchor its tree at exactly that name. load() stays permissive for
+	// fixtures; the assertion is about the data this build ships.
+	if err := cat.validateRoot(); err != nil {
+		return nil, err
+	}
+	return cat, nil
+}
 
 func load(fsys fs.FS, dir string) (*Catalog, error) {
 	entries, err := fs.ReadDir(fsys, dir)

@@ -55,7 +55,7 @@ const SKELETON = `<!doctype html>
 /**
  * Boots the /chat page with a stub `fetch` that records `/api/chat` bodies.
  *
- * The boot transcript load (`/api/conversations/<id>/history`) is held open on
+ * The boot transcript load (`/api/sessions/<id>/history`) is held open on
  * purpose. A resolved load empties `#chat-messages` asynchronously, which would
  * delete the card the test renders there (a real page re-renders its own cards,
  * so the wipe is only an artifact of the harness owning that DOM). Everything
@@ -82,7 +82,7 @@ async function boot(page: Page, options: { holdStream?: boolean } = {}): Promise
       if (u.indexOf('/partial/') === 0) {
         return Promise.resolve(new Response('', { status: 200 }));
       }
-      if (/^\/api\/conversations\/[^/]+\/history$/.test(u)) {
+      if (/^\/api\/sessions\/[^/]+\/history$/.test(u)) {
         // Held open: see the boot comment above.
         return new Promise<Response>(function () {});
       }
@@ -116,9 +116,10 @@ async function boot(page: Page, options: { holdStream?: boolean } = {}): Promise
   await page.addScriptTag({ path: CHAT_STREAM_JS });
   await page.addScriptTag({ path: CHAT_JS });
 
-  // The resume path publishes the conversation id to the URL (updateUrl) before
-  // it awaits the transcript, so this is the settle point for the click path.
-  await page.waitForFunction(() => window.location.search.indexOf('c=conv-1') !== -1);
+  // The resume path publishes the session id to the canonical URL (updateUrl)
+  // before it awaits the transcript, so this is the settle point for the click
+  // path.
+  await page.waitForFunction(() => window.location.search.indexOf('s=conv-1') !== -1);
 
   return errors;
 }

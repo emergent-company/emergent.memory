@@ -233,6 +233,7 @@ func TestGetRunHistoryRoute(t *testing.T) {
 			{RunID: "run-9", QuestionID: "appr-3", ToolName: "cleanup", ArgsSummary: map[string]any{}, Decision: "approved"},   // decided → excluded
 		},
 	}
+	f.asRun("run-9") // a run that owns no conversation: the resolver falls through
 	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
 	e := echo.New()
 	e.GET("/api/runs/:runId/history", s.getRunHistory)
@@ -407,17 +408,30 @@ func TestRunTimelineLiftsLegacyStageLabel(t *testing.T) {
 	// was not mistaken for recorded stage provenance.
 }
 
+// TestGetRunHistoryRouteMemoryError pins the run alias's failure contract. It
+// used to answer 502 for everything, so a missing or foreign run looked like a
+// memory outage a client would retry. Through the resolver it is now not-found;
+// a genuine backend failure is still a 502.
 func TestGetRunHistoryRouteMemoryError(t *testing.T) {
-	f := &fakeMemory{runFullErr: errTest}
-	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
-	e := echo.New()
-	e.GET("/api/runs/:runId/history", s.getRunHistory)
+	t.Run("missing or foreign run is not found", func(t *testing.T) {
+		f := (&fakeMemory{}).asRun("run-9")
+		e := newSessionHistoryServer(f)
 
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/runs/run-9/history", nil))
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("status = %d, want 502", rec.Code)
-	}
+		rec := serveHistory(t, e, "/api/runs/run-9/history")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("backend failure is still a bad gateway", func(t *testing.T) {
+		f := (&fakeMemory{runFullErr: errTest}).asRun("run-9")
+		e := newSessionHistoryServer(f)
+
+		rec := serveHistory(t, e, "/api/runs/run-9/history")
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502: %s", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 // TestRunTimelineQuestionsFetchFailure ensures a questions failure degrades to

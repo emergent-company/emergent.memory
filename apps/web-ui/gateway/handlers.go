@@ -20,14 +20,6 @@ var (
 	commit  = "unknown"
 )
 
-// buildVersionLabel renders the running build's version + short commit for the
-// sidebar footer. It is the same source the /api/health endpoint already
-// exposes, so the value a reporter copies out of the UI identifies the exact
-// build and matches what the endpoint returns.
-func buildVersionLabel() string {
-	return version + " (" + commit + ")"
-}
-
 type Server struct {
 	cfg         Config
 	memory      MemoryBackend
@@ -89,6 +81,19 @@ type Server struct {
 	compiledTypesMu    sync.Mutex
 	compiledTypesCache map[string]compiledTypesEntry
 	compiledTypesGroup singleflight.Group
+	// Session transcript caches. The unified history resolver needs a run's rail
+	// origin and a conversation's header (start instant, agent), but both change
+	// far less often than a transcript. They live ~sessionOriginCacheTTL /
+	// conversationMetaCacheTTL per project so repeated transcript opens and push
+	// refreshes do not repeat the rail listings or the conversation detail read
+	// (see session_read_cache.go). Nil maps = cold cache. Guarded by their mu;
+	// sessionOriginGroup coalesces concurrent cold/expired origin misses per
+	// project.
+	sessionOriginMu    sync.Mutex
+	sessionOriginCache map[string]sessionOriginEntry
+	sessionOriginGroup singleflight.Group
+	convMetaMu         sync.Mutex
+	convMetaCache      map[string]conversationMetaEntry
 	// schemaWritePolicy optionally gates schema mutation routes. Nil means every
 	// gateway-authenticated caller is allowed (memory enforces token scopes on
 	// the mutation endpoints); a deployment or test can inject a stricter policy.

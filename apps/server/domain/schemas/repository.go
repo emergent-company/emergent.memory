@@ -24,6 +24,10 @@ import (
 type Repository struct {
 	db  bun.IDB
 	log *slog.Logger
+	// typeTrees memoises the resolved type tree per project. It is a value, so
+	// a Repository built as a literal still works; the map is created on first
+	// store.
+	typeTrees typeTreeCache
 }
 
 // NewRepository creates a new schemas repository
@@ -76,7 +80,63 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 		r.compilePack(pp.MemorySchema, response, seenObjIdx, seenRelIdx)
 	}
 
+	r.applyTypeTree(ctx, projectID, response)
+
 	return response, nil
+}
+
+// applyTypeTree fills the resolved hierarchy on the compiled types. It never
+// fails the read: the dark phase must not make an existing project's compiled
+// types unreachable because a pack declares a chain the tree cannot resolve
+// (the migration's tree assertion is the enforcement point). A resolver that
+// cannot be built or applied is logged and leaves the derived fields unset,
+// which reads exactly like the pre-change flat view.
+func (r *Repository) applyTypeTree(ctx context.Context, projectID string, response *CompiledTypesResponse) {
+	if len(response.ObjectTypes) == 0 {
+		return
+	}
+
+	nodes := compileTypeNodes(response.ObjectTypes)
+	fingerprint := typeSetFingerprint(nodes)
+	generation, generationKnown := r.projectSchemaGeneration(ctx, projectID)
+
+	if generationKnown {
+		if cached, ok := r.typeTrees.get(projectID, generation, fingerprint); ok {
+			if err := applyTypeInheritance(cached, response.ObjectTypes); err != nil {
+				r.log.Warn("failed to apply cached compiled type tree",
+					slog.String("projectId", projectID), logger.Error(err))
+			}
+			return
+		}
+	}
+
+	resolver, err := NewTypeTreeResolver(nodes)
+	if err != nil {
+		r.log.Warn("failed to resolve compiled type tree",
+			slog.String("projectId", projectID), logger.Error(err))
+		return
+	}
+	if generationKnown {
+		r.typeTrees.put(projectID, generation, fingerprint, resolver)
+	}
+	if err := applyTypeInheritance(resolver, response.ObjectTypes); err != nil {
+		r.log.Warn("failed to apply compiled type tree",
+			slog.String("projectId", projectID), logger.Error(err))
+	}
+}
+
+// projectSchemaGeneration reads the project's schema generation counter, which
+// is the cache key's invalidation half. A project row that cannot be read (a
+// unit fixture with no project, or a database that is mid-migration) yields
+// false, and the caller simply builds the resolver without caching it rather
+// than failing the read.
+func (r *Repository) projectSchemaGeneration(ctx context.Context, projectID string) (int64, bool) {
+	var generation int64
+	err := r.db.NewRaw("SELECT schema_generation FROM kb.projects WHERE id = ?", projectID).Scan(ctx, &generation)
+	if err != nil {
+		return 0, false
+	}
+	return generation, true
 }
 
 // compilePack compiles one graph schema pack's object and relationship types into
@@ -465,7 +525,8 @@ func (r *Repository) PreviewMerge(ctx context.Context, projectID string, packs [
 				       gs.project_id AS owner_project_id
 				FROM kb.project_object_schema_registry por
 				LEFT JOIN kb.graph_schemas gs ON gs.id = por.schema_id
-				WHERE por.project_id = ? AND por.type_name = ?
+				WHERE por.project_id = ? AND lower(por.type_name) = lower(?)
+				  AND por.superseded_at IS NULL
 				LIMIT 1
 			`, projectID, typeName).Scan(ctx, &row)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -678,9 +739,11 @@ func parseObjectTypeSchemas(data json.RawMessage, packID, packName, packVersion 
 	result := make([]ObjectTypeSchema, 0, len(typeMap))
 	for typeName, raw := range typeMap {
 		var def struct {
+			Parent            string          `json:"parent"`
 			Label             string          `json:"label"`
 			Description       string          `json:"description"`
 			Properties        json.RawMessage `json:"properties"`
+			Required          []string        `json:"required"`
 			UI                json.RawMessage `json:"ui"`
 			BoardEnabled      bool            `json:"boardEnabled"`
 			AllowedStatuses   []string        `json:"allowedStatuses"`
@@ -695,9 +758,11 @@ func parseObjectTypeSchemas(data json.RawMessage, packID, packName, packVersion 
 		}
 		result = append(result, ObjectTypeSchema{
 			Name:              typeName,
+			Parent:            def.Parent,
 			Label:             def.Label,
 			Description:       def.Description,
 			Properties:        def.Properties,
+			Required:          def.Required,
 			UI:                def.UI,
 			SchemaID:          packID,
 			SchemaName:        packName,
@@ -895,12 +960,18 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// UpdateAssignment updates a pack assignment (e.g., active status)
+// UpdateAssignment updates a pack assignment (e.g., active status).
+//
+// Only live assignments are mutable: a retired row (removed_at set) is invisible
+// to every liveness read, so flipping its active flag would reintroduce the
+// active/removed_at disagreement this table now keeps in sync. Bringing a
+// retired assignment back is a re-assignment, which clears removed_at.
 func (r *Repository) UpdateAssignment(ctx context.Context, projectID, assignmentID string, req *UpdateAssignmentRequest) error {
 	q := r.db.NewUpdate().
 		Model((*ProjectMemorySchema)(nil)).
 		Where("id = ?", assignmentID).
 		Where("project_id = ?", projectID).
+		Where("removed_at IS NULL").
 		Set("updated_at = ?", time.Now())
 
 	if req.Active != nil {
@@ -922,10 +993,14 @@ func (r *Repository) UpdateAssignment(ctx context.Context, projectID, assignment
 }
 
 // DeleteAssignment soft-deletes a pack assignment from a project by setting removed_at.
+// active is cleared in the same write: retired rows must not stay visible to the
+// reads that still filter active alone (the invariant is documented on
+// ProjectMemorySchema).
 func (r *Repository) DeleteAssignment(ctx context.Context, projectID, assignmentID string) error {
 	result, err := r.db.NewUpdate().
 		Model((*ProjectMemorySchema)(nil)).
 		Set("removed_at = ?", time.Now()).
+		Set("active = ?", false).
 		Set("updated_at = ?", time.Now()).
 		Where("id = ?", assignmentID).
 		Where("project_id = ?", projectID).
@@ -971,7 +1046,7 @@ func (r *Repository) GetActiveAssignment(ctx context.Context, projectID, schemaI
 func (r *Repository) DeleteAssignmentIfOwned(ctx context.Context, projectID, schemaID, blueprintID string) (bool, error) {
 	res, err := r.db.NewRaw(`
 		UPDATE kb.project_schemas ps
-		SET removed_at = now(), updated_at = now()
+		SET removed_at = now(), active = false, updated_at = now()
 		WHERE ps.project_id = ? AND ps.schema_id = ? AND ps.removed_at IS NULL
 		  AND ps.source_blueprint_id IS NOT NULL
 		  AND (
@@ -1398,9 +1473,12 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		// Read the existing registry entry and the pack that owns it (schema_id
 		// -> graph_schemas). Ownership — and therefore the replace/skip decision
 		// below — is by name + registry scope (builtin vs project), the same
-		// signal PreviewMerge uses. There is no unique index on
-		// (project_id, type_name), so the read is ordered newest-row-first to
-		// stay deterministic if duplicates ever exist.
+		// signal PreviewMerge uses. The lookup folds case because the registry's
+		// uniqueness does (uq_object_schema_registry_project_type_lower): a pack
+		// declaring "Person" must see the row a project already holds as
+		// "person", or the insert below would fail the unique index and abort
+		// the whole install. Retired rows are excluded, so a preserved history
+		// row can never be mistaken for a live type.
 		var existingRow struct {
 			JSONSchema     json.RawMessage `bun:"json_schema"`
 			SchemaID       *string         `bun:"schema_id"`
@@ -1412,7 +1490,8 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 			       gs.project_id AS owner_project_id
 			FROM kb.project_object_schema_registry por
 			LEFT JOIN kb.graph_schemas gs ON gs.id = por.schema_id
-			WHERE por.project_id = ? AND por.type_name = ?
+			WHERE por.project_id = ? AND lower(por.type_name) = lower(?)
+			  AND por.superseded_at IS NULL
 			ORDER BY por.updated_at DESC, por.id DESC
 			LIMIT 1
 		`, projectID, typeName).Scan(ctx, &existingRow)
@@ -1662,10 +1741,15 @@ func (r *Repository) assignPackWithTypesTx(
 			args := []any{string(a.incomingSchema), schemaID, now}
 			set, args = appendDeclaredConfigColumns(set, args, a.name, uiConfigs, extractionPrompts, uiConfigJSON, extractionConfigJSON)
 			args = append(args, projectID, a.name)
+			// The name match folds case, like the uniqueness it mirrors
+			// (uq_object_schema_registry_project_type_lower): the row the
+			// action was computed from may spell the name differently, and an
+			// exact-case UPDATE would then affect nothing while the install
+			// still reported success.
 			if _, err := tx.NewRaw(`
 				UPDATE kb.project_object_schema_registry
 				SET `+set+`
-				WHERE project_id = ? AND type_name = ?
+				WHERE project_id = ? AND lower(type_name) = lower(?)
 			`, args...).Exec(ctx); err != nil {
 				return err
 			}
@@ -1681,10 +1765,12 @@ func (r *Repository) assignPackWithTypesTx(
 				args := []any{string(a.mergedSchema), schemaID, now}
 				set, args = appendDeclaredConfigColumns(set, args, a.name, uiConfigs, extractionPrompts, uiConfigJSON, extractionConfigJSON)
 				args = append(args, projectID, a.name)
+				// Folded for the same reason as the replace above: the merged
+				// row may hold the name in another case.
 				if _, err := tx.NewRaw(`
 					UPDATE kb.project_object_schema_registry
 					SET `+set+`
-					WHERE project_id = ? AND type_name = ?
+					WHERE project_id = ? AND lower(type_name) = lower(?)
 				`, args...).Exec(ctx); err != nil {
 					return err
 				}
@@ -1707,7 +1793,7 @@ func (r *Repository) assignPackWithTypesTx(
 			var count int
 			if err := tx.NewRaw(`
 				SELECT COUNT(*) FROM kb.project_object_schema_registry
-				WHERE project_id = ? AND type_name = ?
+				WHERE project_id = ? AND lower(type_name) = lower(?) AND superseded_at IS NULL
 			`, projectID, a.name).Scan(ctx, &count); err != nil {
 				return err
 			}
@@ -2062,7 +2148,7 @@ func (r *Repository) GetLatestProjectPackByName(ctx context.Context, projectID, 
 func (r *Repository) SupersedeAssignments(ctx context.Context, projectID, schemaName, currentSchemaID string) error {
 	_, err := r.db.NewRaw(`
 		UPDATE kb.project_schemas
-		SET removed_at = NOW(), updated_at = NOW()
+		SET removed_at = NOW(), active = false, updated_at = NOW()
 		WHERE project_id = ?
 		  AND schema_id <> ?
 		  AND removed_at IS NULL

@@ -371,11 +371,17 @@ templ orgProjectsToolbar(deletableCount int) {
 			// (objects_browser.templ) carries the same inline state for the same
 			// reason, including htmx boosted swaps stripping a display Alpine had
 			// set on the previous DOM.
-			<div x-show="count > 0" style="display: none" class="flex items-center">
+			// The destructive bulk action is a secondary row affordance, not the
+			// row's primary action: a filled, bordered `btn-error` block in a
+			// compact toolbar reads as squeezed. Ghost keeps the icon + label,
+			// drops the background/border, and `text-error` keeps the danger
+			// hue; the wrapper's `ml-auto` pins it to the row's trailing edge.
+			<div x-show="count > 0" style="display: none" class="ml-auto flex items-center">
 				@ui.Button(ui.ButtonProps{
-					Type:    ui.ButtonTypeSubmit,
-					Variant: ui.ButtonError,
-					Size:    ui.ButtonSM,
+					Type:       ui.ButtonTypeSubmit,
+					Variant:    ui.ButtonGhost,
+					Size:       ui.ButtonSM,
+					ExtraClass: "text-error hover:bg-error/10",
 					Attrs: templ.Attributes{
 						"data-project-delete-busy": "true",
 						"onclick":                  "openBulkProjectDeleteDialog(this); return false;",

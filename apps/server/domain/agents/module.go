@@ -77,6 +77,7 @@ var Module = fx.Module("agents",
 		registerHandlerWorkActions,
 		registerHandlerTriggerService,
 		registerCitationSchemaRepo,
+		registerWorkBudgetParkNotifier,
 		registerSkillCaptureAdapter,
 	),
 )
@@ -105,6 +106,17 @@ func registerSkillCaptureAdapter(executor *AgentExecutor, capture *skills.Captur
 	if executor != nil && capture != nil {
 		executor.SetSkillCaptureHook(capture)
 	}
+}
+
+// registerWorkBudgetParkNotifier alerts the project's members when the spending
+// gate refuses to schedule a work dispatch. The durable park and the dependent
+// check are already visible (#1032); this adds the missing in-app signal so an
+// over-cap project is discoverable without reading the server log.
+func registerWorkBudgetParkNotifier(repo *Repository, svc *notifications.Service, log *slog.Logger) {
+	if repo == nil || svc == nil {
+		return
+	}
+	repo.AddWorkBudgetParkListener(NewWorkBudgetParkNotifier(svc, log).OnWorkBudgetParked)
 }
 
 func provideSessionService(db *bun.DB) session.Service {

@@ -157,6 +157,79 @@ func TestListWorkItems_JoinsLatestRun(t *testing.T) {
 	require.False(t, findLive().IsWorking, "a completed run is not working")
 }
 
+// TestListWorkItems_ProjectsQueueState pins the queued/executing split the board
+// needs: a run is created "submitted" and its job "pending" in the same
+// transaction, so the run status alone cannot say whether a worker has it — the
+// job row can. Without this, a card waiting 49 minutes behind a busy worker and
+// a card nothing will ever claim render identically.
+func TestListWorkItems_ProjectsQueueState(t *testing.T) {
+	ctx, svc, projectID, _, db := setupTwoProjectService(t)
+
+	schemaID := uuid.NewString()
+	_, err := db.NewRaw(`
+		INSERT INTO kb.graph_schemas (id, name, version, object_type_schemas, relationship_type_schemas, created_at, updated_at)
+		VALUES (?::uuid, 'queue-state-pack', '1.0.0', ?::jsonb, '{}'::jsonb, NOW(), NOW())
+	`, schemaID, `[{"name":"BoardTask","boardEnabled":true}]`).Exec(ctx)
+	require.NoError(t, err)
+	assignmentID := uuid.NewString()
+	_, err = db.NewRaw(`
+		INSERT INTO kb.project_schemas (id, project_id, schema_id, active, installed_at, created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?::uuid, true, NOW(), NOW(), NOW())
+	`, assignmentID, projectID, schemaID).Exec(ctx)
+	require.NoError(t, err)
+
+	agentID := uuid.NewString()
+	_, err = db.NewRaw(`INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id) VALUES (?,?,?,?,?)`,
+		agentID, "queue-agent", "graph", "", projectID.String()).Exec(ctx)
+	require.NoError(t, err)
+
+	ready := "ready"
+	// insertQueuedRun creates a submitted run with its dispatch job in the given
+	// status, aged by the given duration.
+	insertQueuedRun := func(key string, jobStatus string, age time.Duration) *graph.WorkItem {
+		t.Helper()
+		obj, err := svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+			Type: "BoardTask", Key: strPtr(key), Status: &ready,
+		}, nil)
+		require.NoError(t, err)
+		runID := uuid.NewString()
+		_, err = db.NewRaw(`
+			INSERT INTO kb.agent_runs (id, agent_id, status, subject_object_id, started_at, created_at)
+			VALUES (?, ?, 'submitted', ?::uuid, NOW(), now() - make_interval(secs => ?))`,
+			runID, agentID, obj.CanonicalID.String(), age.Seconds()).Exec(ctx)
+		require.NoError(t, err)
+		_, err = db.NewRaw(`
+			INSERT INTO kb.agent_run_jobs (id, run_id, status, queue, project_id, created_at)
+			VALUES (?, ?, ?, 'default', ?::uuid, now() - make_interval(secs => ?))`,
+			uuid.NewString(), runID, jobStatus, projectID.String(), age.Seconds()).Exec(ctx)
+		require.NoError(t, err)
+		items, err := svc.ListWorkItems(ctx, projectID.String(), "", "BoardTask", 100)
+		require.NoError(t, err)
+		for _, it := range items {
+			if it.CanonicalID == obj.CanonicalID.String() {
+				return it
+			}
+		}
+		require.FailNow(t, "queued item missing from the board projection")
+		return nil
+	}
+
+	// Pending job, 49 minutes old: waiting for a worker, and the age says how
+	// long. This is the "healthy backlog looks like a hang" case.
+	queued := insertQueuedRun("queued-1", "pending", 49*time.Minute)
+	require.True(t, queued.IsWorking, "a submitted run is live")
+	require.True(t, queued.LatestRunQueued, "a submitted run with a pending job is queued")
+	require.GreaterOrEqual(t, queued.LatestRunAgeSeconds, 48*60)
+	require.Less(t, queued.LatestRunAgeSeconds, 51*60)
+
+	// Processing job: the same submitted run status, but a worker owns it, so it
+	// is not queued.
+	running := insertQueuedRun("queued-2", "processing", 5*time.Minute)
+	require.True(t, running.IsWorking)
+	require.False(t, running.LatestRunQueued, "a run with a claimed job is executing, not queued")
+	require.GreaterOrEqual(t, running.LatestRunAgeSeconds, 4*60)
+}
+
 // TestListWorkItems_ProjectsBlockFailureClass is the #1032 visibility guard: a
 // budget-parked item must project the block's failure class, so the board can
 // distinguish a spending-cap park from a poisoned item or a human cancel.

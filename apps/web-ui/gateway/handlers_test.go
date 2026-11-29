@@ -46,6 +46,13 @@ func (f *fakeMemory) catalogCallCount(method string) int {
 	return f.catalogCalls[method]
 }
 
+// conversationFetches reports how many times GetConversation was called.
+func (f *fakeMemory) conversationFetches() int {
+	f.detailMu.Lock()
+	defer f.detailMu.Unlock()
+	return f.detailFetches
+}
+
 // definitionFetches returns a copy of the ids passed to GetAgentDefinition, in
 // order, so a test can assert a request count without racing the handler.
 func (f *fakeMemory) definitionFetches() []string {
@@ -159,15 +166,21 @@ type fakeMemory struct {
 	relayTools       map[string][]RelayTool
 	relayToolsErr    error                           // failure for every GetRelaySessionTools call
 	histories        map[string]*ConversationHistory // history per conversation id
+	histErrs         map[string]error                // per-id GetConversationHistory failure (resolver tests)
 	details          map[string]*ConversationDetail  // detail per conversation id
+	detailErrs       map[string]error                // per-id GetConversation failure (resolver tests)
 	detailErr        error                           // GetConversation failure
-	approvalsErr     error                           // ListToolApprovals failure
-	createConvID     string                          // id returned by CreateObjectConversation
-	createConvErr    error                           // CreateObjectConversation failure
-	createConvErrSeq []error                         // per-call failures, consumed in order before createConvErr
-	convCanonicalID  string                          // last canonicalID passed to CreateObjectConversation
-	convTitle        string                          // last title passed to CreateObjectConversation
-	convMessage      string                          // last message passed to CreateObjectConversation
+	// detailFetches counts GetConversation invocations so a test can pin the
+	// transcript resolver's per-open backend reads (#1282). Guarded by detailMu.
+	detailMu         sync.Mutex
+	detailFetches    int
+	approvalsErr     error   // ListToolApprovals failure
+	createConvID     string  // id returned by CreateObjectConversation
+	createConvErr    error   // CreateObjectConversation failure
+	createConvErrSeq []error // per-call failures, consumed in order before createConvErr
+	convCanonicalID  string  // last canonicalID passed to CreateObjectConversation
+	convTitle        string  // last title passed to CreateObjectConversation
+	convMessage      string  // last message passed to CreateObjectConversation
 	created          []AgentDefinition
 	updatedAgent     *AgentDefinition // last agent passed to UpdateAgentDefinition
 	chatMsg          string
@@ -585,6 +598,9 @@ type fakeMemory struct {
 
 	scheduledAgents          []ScheduledAgent               // returned by ListScheduledAgents
 	listScheduledAgentsCalls int                            // number of ListScheduledAgents invocations
+	queues                   []AgentQueueStat               // returned by QueueStats
+	queueStatsCalls          int                            // number of QueueStats invocations
+	queuesErr                error                          // failure for QueueStats
 	scheduledRuns            map[string][]ScheduledAgentRun // runs per agent id, returned by ListScheduledAgentRuns
 	schedErr                 error                          // failure for any scheduled-agent method
 	createdScheduled         []ScheduledAgent               // agents passed to CreateScheduledAgent
@@ -881,6 +897,14 @@ func (f *fakeMemory) ListScheduledAgents(ctx context.Context) ([]ScheduledAgent,
 		return nil, f.schedErr
 	}
 	return f.scheduledAgents, nil
+}
+
+func (f *fakeMemory) QueueStats(ctx context.Context) ([]AgentQueueStat, error) {
+	f.queueStatsCalls++
+	if f.queuesErr != nil {
+		return nil, f.queuesErr
+	}
+	return f.queues, nil
 }
 
 func (f *fakeMemory) GetScheduledAgent(ctx context.Context, id string) (*ScheduledAgent, error) {
@@ -1180,8 +1204,14 @@ func (f *fakeMemory) CreateObjectConversation(ctx context.Context, canonicalID, 
 }
 
 func (f *fakeMemory) GetConversation(ctx context.Context, id string) (*ConversationDetail, error) {
+	f.detailMu.Lock()
+	f.detailFetches++
+	f.detailMu.Unlock()
 	if f.detailErr != nil {
 		return nil, f.detailErr
+	}
+	if e, ok := f.detailErrs[id]; ok {
+		return nil, e
 	}
 	if d, ok := f.details[id]; ok {
 		return d, nil
@@ -1192,6 +1222,9 @@ func (f *fakeMemory) GetConversation(ctx context.Context, id string) (*Conversat
 func (f *fakeMemory) GetConversationHistory(ctx context.Context, id string) (*ConversationHistory, error) {
 	if f.histErr != nil {
 		return nil, f.histErr
+	}
+	if e, ok := f.histErrs[id]; ok {
+		return nil, e
 	}
 	if h, ok := f.histories[id]; ok {
 		return h, nil

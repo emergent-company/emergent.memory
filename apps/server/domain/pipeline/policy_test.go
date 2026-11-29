@@ -27,6 +27,12 @@ func TestDefaultPolicyByMode(t *testing.T) {
 	if !auto.Apply.AdditiveOnly {
 		t.Fatal("auto must be additive-only")
 	}
+	if auto.Merge.Policy != "reconcile" {
+		t.Fatalf("auto merge policy = %q, want reconcile", auto.Merge.Policy)
+	}
+	if auto.Merge.ReconcileMaxPerRun != 50 {
+		t.Fatalf("auto reconcile cap = %d, want 50", auto.Merge.ReconcileMaxPerRun)
+	}
 
 	if got := DefaultPolicy(ModeOff).Mode; got != ModeOff {
 		t.Fatalf("off mode = %q", got)
@@ -66,10 +72,47 @@ func TestValidate(t *testing.T) {
 		t.Fatal("expected bad merge policy to fail")
 	}
 
+	withNewest := good
+	withNewest.Merge.Policy = "partial_newest"
+	if err := Validate(withNewest); err != nil {
+		t.Fatalf("partial_newest must be an accepted merge policy: %v", err)
+	}
+
+	withNewest = good
+	withNewest.Merge.Policy = "newest"
+	if err := Validate(withNewest); err != nil {
+		t.Fatalf("newest must be an accepted merge policy: %v", err)
+	}
+
 	bad = good
 	bad.Apply.Target = "meetings"
 	if err := Validate(bad); err == nil {
 		t.Fatal("expected non-auto_pack target to fail")
+	}
+}
+
+func TestValidateReconcile(t *testing.T) {
+	good := DefaultPolicy(ModeAuto)
+	good.Merge.Policy = "reconcile"
+	if err := Validate(good); err != nil {
+		t.Fatalf("reconcile must be an accepted merge policy: %v", err)
+	}
+
+	bad := good
+	bad.Merge.ReconcileMaxPerRun = -1
+	if err := Validate(bad); err == nil {
+		t.Fatal("expected negative reconcile cap to fail")
+	}
+
+	bad = good
+	bad.Merge.ReconcileMaxPerRun = 1001
+	if err := Validate(bad); err == nil {
+		t.Fatal("expected out-of-range reconcile cap to fail")
+	}
+
+	// The default preset carries the reconcile cap.
+	if suggest := DefaultPolicy(ModeSuggest); suggest.Merge.ReconcileMaxPerRun == 0 {
+		t.Fatal("the default policy must carry a non-zero reconcile cap")
 	}
 }
 

@@ -3,10 +3,12 @@ package schemaregistry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/domain/schemas"
@@ -35,6 +37,7 @@ func (r *Repository) TypePropertyNames(ctx context.Context, projectID string) (m
 		SELECT type_name, json_schema
 		FROM kb.project_object_schema_registry
 		WHERE project_id = ?
+		  AND superseded_at IS NULL
 	`, projectID).Scan(ctx, &rows); err != nil {
 		return nil, err
 	}
@@ -83,6 +86,7 @@ func (r *Repository) GetProjectTypes(ctx context.Context, projectID string, quer
 			AND go.project_id = ptr.project_id 
 			AND go.deleted_at IS NULL
 		WHERE ptr.project_id = ?
+		  AND ptr.superseded_at IS NULL
 	`
 
 	args := []interface{}{projectID}
@@ -329,6 +333,7 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 			AND go.project_id = ptr.project_id 
 			AND go.deleted_at IS NULL
 		WHERE ptr.project_id = ? AND ptr.type_name = ?
+		  AND ptr.superseded_at IS NULL
 		GROUP BY ptr.id, ptr.type_name, ptr.source, ptr.schema_id, 
 			ptr.schema_version, ptr.json_schema, ptr.ui_config, 
 			ptr.extraction_config, ptr.enabled, ptr.discovery_confidence, 
@@ -362,35 +367,25 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 // GetTypeVersionHistory returns the persisted version history for a type.
 // The active snapshot is the one whose schema_version matches the current
 // registry row. History may be empty for types never captured by the trigger.
+//
+// Versions are selected by registry_id — the stable identity of a registered
+// type — not by type_name. A version row keeps the spelling that was in force
+// when it was written, and an operator repair may carry another registry row's
+// history onto this one without rewriting it (#1236). Filtering by type_name
+// would silently drop those carried versions from the history, so instead
+// every version exposes its stored type_name and a client can show when the
+// spelling changed.
 func (r *Repository) GetTypeVersionHistory(ctx context.Context, projectID, typeName string) (*ObjectTypeHistoryResponse, error) {
 	// Reuse GetTypeByName to validate project/type existence and read the
-	// current schema_version.
+	// current registry id and schema_version.
 	current, err := r.GetTypeByName(ctx, projectID, typeName)
 	if err != nil {
 		return nil, err
 	}
 
-	var rows []ObjectTypeVersionDTO
-	_, err = r.db.NewRaw(`
-		SELECT registry_id,
-		       schema_version,
-		       json_schema,
-		       ui_config,
-		       extraction_config,
-		       enabled,
-		       description,
-		       namespace,
-		       created_by,
-		       created_at
-		FROM kb.project_object_schema_registry_versions
-		WHERE project_id = ? AND type_name = ?
-		ORDER BY schema_version DESC
-	`, projectID, typeName).Exec(ctx, &rows)
+	rows, err := r.getTypeVersionRows(ctx, projectID, current.ID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query type version history: %w", err)
-	}
-	if rows == nil {
-		rows = []ObjectTypeVersionDTO{}
+		return nil, err
 	}
 
 	for i := range rows {
@@ -405,14 +400,49 @@ func (r *Repository) GetTypeVersionHistory(ctx context.Context, projectID, typeN
 	}, nil
 }
 
-// getRelationshipsForType returns the outgoing and incoming relationships for a type
+// getTypeVersionRows reads every persisted version snapshot of one registry
+// row, newest first. The registry_id key is what makes a version written under
+// an earlier spelling of the type name part of the same history.
+func (r *Repository) getTypeVersionRows(ctx context.Context, projectID, registryID string) ([]ObjectTypeVersionDTO, error) {
+	var rows []ObjectTypeVersionDTO
+	_, err := r.db.NewRaw(`
+		SELECT registry_id,
+		       type_name,
+		       schema_version,
+		       json_schema,
+		       ui_config,
+		       extraction_config,
+		       enabled,
+		       description,
+		       namespace,
+		       created_by,
+		       created_at
+		FROM kb.project_object_schema_registry_versions
+		WHERE project_id = ? AND registry_id = ?
+		ORDER BY schema_version DESC
+	`, projectID, registryID).Exec(ctx, &rows)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query type version history: %w", err)
+	}
+	if rows == nil {
+		rows = []ObjectTypeVersionDTO{}
+	}
+	return rows, nil
+}
+
+// getRelationshipsForType returns the outgoing and incoming relationships for a type.
+//
+// A superseded pack is retired by setting removed_at, not by clearing active
+// (see schemas.SupersedeAssignments), so the liveness filter must include both:
+// filtering active alone kept listing the old pack's relationships beside the
+// new version's.
 func (r *Repository) getRelationshipsForType(ctx context.Context, projectID, typeName string) ([]RelationshipTypeInfo, []RelationshipTypeInfo, error) {
-	// Get all active memory schemas for this project with their relationship schemas
+	// Get all live memory schemas for this project with their relationship schemas
 	sql := `
 		SELECT tp.relationship_type_schemas
 		FROM kb.project_schemas ptp
 		JOIN kb.graph_schemas tp ON ptp.schema_id = tp.id
-		WHERE ptp.project_id = ? AND ptp.active = true
+		WHERE ptp.project_id = ? AND ptp.active = true AND ptp.removed_at IS NULL
 	`
 
 	var results []struct {
@@ -510,6 +540,7 @@ func (r *Repository) GetTypeStats(ctx context.Context, projectID string) (*Schem
 		LEFT JOIN kb.graph_objects go ON go.type = ptr.type_name 
 			AND go.project_id = ptr.project_id
 		WHERE ptr.project_id = ?
+		  AND ptr.superseded_at IS NULL
 	`
 
 	var stats SchemaRegistryStats
@@ -547,7 +578,7 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 	exists, err := r.db.NewSelect().
 		Model((*ProjectObjectSchemaRegistry)(nil)).
 		Where("project_id = ?", projectID).
-		Where("type_name = ?", req.TypeName).
+		Where("lower(type_name) = lower(?)", req.TypeName).
 		Exists(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check type existence: %w", err)
@@ -581,10 +612,29 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 
 	_, err = r.db.NewInsert().Model(entry).Returning("id, created_at, updated_at").Exec(ctx)
 	if err != nil {
+		if isDuplicateTypeName(err) {
+			// The pre-check above is a race window, not a guard: a concurrent
+			// create, or one that landed between this request's read and its
+			// insert, still reaches the index. Reporting the same conflict here
+			// keeps the handler's 409 mapping instead of turning a name
+			// collision into a 500.
+			return nil, fmt.Errorf("type already exists: %s", req.TypeName)
+		}
 		return nil, fmt.Errorf("failed to create type: %w", err)
 	}
 
 	return entry, nil
+}
+
+// isDuplicateTypeName reports whether err is the per-project, case-insensitive
+// name-uniqueness violation added by the hierarchy migration
+// (uq_object_schema_registry_project_type_lower).
+func isDuplicateTypeName(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	if !ok || pgErr.Code != "23505" {
+		return false
+	}
+	return pgErr.ConstraintName == "uq_object_schema_registry_project_type_lower"
 }
 
 // UpdateType updates an existing type in the project schema registry
@@ -699,7 +749,7 @@ func (r *Repository) ListRelationshipTypes(ctx context.Context, projectID string
 		SELECT gs.relationship_type_schemas
 		FROM kb.project_schemas ps
 		JOIN kb.graph_schemas gs ON ps.schema_id = gs.id
-		WHERE ps.project_id = ? AND ps.active = true
+		WHERE ps.project_id = ? AND ps.active = true AND ps.removed_at IS NULL
 	`
 	var results []struct {
 		RelationshipTypeSchemas json.RawMessage `bun:"relationship_type_schemas"`
@@ -817,7 +867,7 @@ func (r *Repository) loadActiveSchemaRelationships(ctx context.Context, projectI
 		SELECT gs.id, gs.relationship_type_schemas
 		FROM kb.project_schemas ps
 		JOIN kb.graph_schemas gs ON ps.schema_id = gs.id
-		WHERE ps.project_id = ? AND ps.active = true
+		WHERE ps.project_id = ? AND ps.active = true AND ps.removed_at IS NULL
 		LIMIT 1
 	`
 	var row struct {

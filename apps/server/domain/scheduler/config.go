@@ -140,6 +140,39 @@ type Config struct {
 	// enqueues, so healing a large backlog cannot flood the queue in one tick.
 	// Default: 100.
 	DocumentParsingSweepBatchSize int
+
+	// MergeConvergenceSweepInterval is the interval for the safety-net sweep
+	// that retries merges for unmerged, embedding-ready extraction branches.
+	// Default: 5 minutes.
+	MergeConvergenceSweepInterval time.Duration
+
+	// MergeConvergenceSweepSchedule is the cron schedule override for the merge
+	// convergence sweep. Empty string means use the interval.
+	MergeConvergenceSweepSchedule string
+
+	// MergeConvergenceSweepMinAgeMinutes is how old an unmerged extraction
+	// branch must be before the sweep considers it, so the worker's own
+	// auto-merge and a still-settling embedding run are not raced. Default: 10.
+	MergeConvergenceSweepMinAgeMinutes int
+
+	// MergeConvergenceSweepBatchSize bounds how many branches one sweep run
+	// retries, so healing a large backlog cannot stall the scheduler task.
+	// Default: 50.
+	MergeConvergenceSweepBatchSize int
+
+	// BranchRowGCInterval is the interval for the branch-row GC sweep that
+	// deletes the graph rows of closed extraction branches past the project's
+	// merge.branch_retention_days. Default: 6 hours.
+	BranchRowGCInterval time.Duration
+
+	// BranchRowGCSchedule is the cron schedule override for the branch-row GC
+	// sweep. Empty string means use the interval.
+	BranchRowGCSchedule string
+
+	// BranchRowGCBatchSize bounds how many closed branches one sweep run
+	// considers, so draining a large backlog cannot stall the scheduler task.
+	// Default: 100.
+	BranchRowGCBatchSize int
 }
 
 // NewConfig creates a new Config from environment variables
@@ -184,6 +217,17 @@ func NewConfig() *Config {
 		DocumentParsingSweepSchedule:      getEnvString("DOCUMENT_PARSING_SWEEP_SCHEDULE", ""),
 		DocumentParsingSweepMinAgeMinutes: getEnvInt("DOCUMENT_PARSING_SWEEP_MIN_AGE_MINUTES", 15),
 		DocumentParsingSweepBatchSize:     getEnvInt("DOCUMENT_PARSING_SWEEP_BATCH_SIZE", 100),
+		// Merge convergence sweep: a Go duration string, so it can be set to
+		// "1m" for a quick check without multiplying milliseconds by hand.
+		MergeConvergenceSweepInterval:      getEnvDurationString("MERGE_CONVERGENCE_SWEEP_INTERVAL", 5*time.Minute),
+		MergeConvergenceSweepSchedule:      getEnvString("MERGE_CONVERGENCE_SWEEP_SCHEDULE", ""),
+		MergeConvergenceSweepMinAgeMinutes: getEnvInt("MERGE_CONVERGENCE_SWEEP_MIN_AGE_MINUTES", 10),
+		MergeConvergenceSweepBatchSize:     getEnvInt("MERGE_CONVERGENCE_SWEEP_BATCH_SIZE", 50),
+		// Branch row GC: a Go duration string, so it can be set to "1m" for a
+		// quick check without multiplying milliseconds by hand.
+		BranchRowGCInterval:  getEnvDurationString("BRANCH_ROW_GC_INTERVAL", 6*time.Hour),
+		BranchRowGCSchedule:  getEnvString("BRANCH_ROW_GC_SCHEDULE", ""),
+		BranchRowGCBatchSize: getEnvInt("BRANCH_ROW_GC_BATCH_SIZE", 100),
 	}
 }
 

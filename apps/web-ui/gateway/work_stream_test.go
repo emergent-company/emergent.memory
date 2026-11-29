@@ -126,6 +126,8 @@ type workStreamMemory struct {
 	items     []WorkItem
 	agents    []ScheduledAgent
 	agentsErr error
+	queues    []AgentQueueStat
+	queuesErr error
 }
 
 func (m *workStreamMemory) ListWorkItems(context.Context, string, string, int, bool) ([]WorkItem, error) {
@@ -141,6 +143,27 @@ func (m *workStreamMemory) ListScheduledAgents(context.Context) ([]ScheduledAgen
 		return nil, m.agentsErr
 	}
 	return m.agents, nil
+}
+
+func (m *workStreamMemory) QueueStats(context.Context) ([]AgentQueueStat, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.queuesErr != nil {
+		return nil, m.queuesErr
+	}
+	return m.queues, nil
+}
+
+func (m *workStreamMemory) setQueues(queues ...AgentQueueStat) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.queues = queues
+}
+
+func (m *workStreamMemory) setQueuesErr(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.queuesErr = err
 }
 
 func (m *workStreamMemory) setItems(items ...WorkItem) {
@@ -528,7 +551,7 @@ func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
 
 	waitForFrames(t, rec, "#work-board-health", 2, 3*time.Second)
 	body := rec.body()
-	if !strings.Contains(body, "worker · disabled") {
+	if !strings.Contains(body, "worker · 3 failures · disabled") {
 		t.Fatalf("the health frame does not name the disabled agent:\n%s", body)
 	}
 	// Only the readout moves: a health change must not re-morph the matrices,
@@ -570,7 +593,7 @@ func TestWorkBoardStreamKeepsLastHealthWhenListAgentsFails(t *testing.T) {
 
 	// Catch-up renders the warning from a successful fetch.
 	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
-	if body := rec.body(); !strings.Contains(body, "worker · disabled") {
+	if body := rec.body(); !strings.Contains(body, "worker · 3 failures · disabled") {
 		t.Fatalf("catch-up readout does not name the disabled agent:\n%s", body)
 	}
 
@@ -587,7 +610,7 @@ func TestWorkBoardStreamKeepsLastHealthWhenListAgentsFails(t *testing.T) {
 		t.Fatalf("a failed ListScheduledAgents emitted a health frame (%d frames, want the catch-up only); an empty frame clears the warning banner:\n%s", got, body)
 	}
 	// The last good warning is still what the client holds.
-	if !strings.Contains(body, "worker · disabled") {
+	if !strings.Contains(body, "worker · 3 failures · disabled") {
 		t.Errorf("the warning banner was cleared from the readout while the fetch was failing:\n%s", body)
 	}
 }
@@ -625,5 +648,42 @@ func readSSEUntil(t *testing.T, r *bufio.Reader, needle string) string {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for %q", needle)
 		return ""
+	}
+}
+
+// TestWorkBoardStreamKeepsLastQueueReadoutWhenQueueStatsFails pins the failure
+// rule for the queue strip, which differs from "render nothing": the strip is
+// where a stalled queue is announced, so a failed re-read must not clear a
+// warning that is still true. The last good readout stays on screen (stale, not
+// falsely absent) while the agent health in the same frame still goes out.
+func TestWorkBoardStreamKeepsLastQueueReadoutWhenQueueStatsFails(t *testing.T) {
+	setWorkStreamTiming(t, 10*time.Millisecond, 40*time.Millisecond)
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	f := workStreamTestMemory(pr)
+	f.setQueues(AgentQueueStat{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60, Stalled: true})
+	rec, stop := startWorkBoardStream(t, f)
+	defer stop()
+
+	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
+	if body := rec.body(); !strings.Contains(body, "nothing is processing it") {
+		t.Fatalf("catch-up did not render the stalled queue:\n%s", body)
+	}
+
+	before := strings.Count(rec.body(), ": heartbeat")
+	f.setQueuesErr(errors.New("memory 502 bad gateway"))
+	waitForOccurrences(t, rec, ": heartbeat", before+2, 3*time.Second)
+	time.Sleep(6 * 40 * time.Millisecond)
+
+	body := rec.body()
+	// No extra health frame: the readout is unchanged, so re-sending it would be
+	// a per-heartbeat re-render.
+	if got := frameCount(body, "#work-board-health"); got != 1 {
+		t.Fatalf("a failed QueueStats emitted a health frame (%d, want the catch-up only):\n%s", got, body)
+	}
+	// And the warning the client holds is the last good one, not an empty strip.
+	if !strings.Contains(body, "nothing is processing it") {
+		t.Errorf("the stalled-queue warning was cleared while the queue read was failing:\n%s", body)
 	}
 }

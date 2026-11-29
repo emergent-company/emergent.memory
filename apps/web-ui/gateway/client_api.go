@@ -45,6 +45,20 @@ func (s *Server) projectConfig(c echo.Context) error {
 
 // --- session log (sourced from Memory conversations/history) ---
 
+// Session origins — the session rail's vocabulary, and the vocabulary the
+// transcript payload declares. A conversation is always sessionOriginManual; a
+// run takes the origin of the listing row that accounts for it, and
+// sessionOriginRun when no row does (a reaction, A2A or subagent run, which the
+// rail never lists). The rail's `shared` filter is a separate surface
+// (/share-sessions/<id>), not an origin here.
+const (
+	sessionOriginManual     = "manual"
+	sessionOriginScheduled  = "scheduled"
+	sessionOriginBoard      = "board"
+	sessionOriginExtraction = "extraction"
+	sessionOriginRun        = "run"
+)
+
 // sessionSummary mirrors the iOS SessionSummary model (snake_case field names).
 // Origin records how the session started: "manual" for on-demand conversations
 // (voice/text), "scheduled" for runs of scheduled agents.
@@ -102,7 +116,7 @@ func (s *Server) listSessions(c echo.Context) error {
 		conv := list.Conversations[i]
 		sm := sessionSummary{
 			Room:                 conv.ID,
-			Origin:               "manual",
+			Origin:               sessionOriginManual,
 			AgentDefinitionID:    conv.AgentDefinitionID,
 			Title:                conv.Title,
 			IsArchived:           conv.IsArchived,
@@ -140,11 +154,10 @@ func (s *Server) listSessions(c echo.Context) error {
 		// history fetch failure: keep zeros, nil preview and the "done" bucket
 		summaries[i] = sm
 	})
-	// Merge scheduled-agent runs (best-effort: a failure here leaves the list
-	// with just the conversations rather than failing the whole request).
-	summaries = append(summaries, s.scheduledSessionSummaries(ctx)...)
-	summaries = append(summaries, s.boardSessionSummaries(ctx)...)
-	summaries = append(summaries, s.extractionSessionSummaries(ctx)...)
+	// Merge the run-backed listings (scheduled agents, board work, extraction
+	// jobs) through the same set of rows the transcript resolver classifies a
+	// run from, so a header and its rail row cannot disagree.
+	summaries = append(summaries, s.sessionOriginRows(ctx)...)
 	if origin := c.QueryParam("origin"); origin != "" {
 		filtered := summaries[:0]
 		for _, sm := range summaries {
@@ -177,11 +190,12 @@ func (s *Server) listSessions(c echo.Context) error {
 // session summaries with origin "scheduled". Only agents whose triggerType is
 // "schedule" are merged (their runs are the reliable scheduled-origin signal —
 // agent_runs.trigger_source is null for cron runs). Each run becomes one
-// summary keyed by its run id.
-func (s *Server) scheduledSessionSummaries(ctx context.Context) []sessionSummary {
+// summary keyed by its run id. The second result reports whether every listing
+// read succeeded, so a partial read is never cached as the rail's origin set.
+func (s *Server) scheduledSessionSummaries(ctx context.Context) ([]sessionSummary, error) {
 	agents, err := s.memory.ListScheduledAgents(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	scheduled := make([]ScheduledAgent, 0, len(agents))
 	for _, agent := range agents {
@@ -191,11 +205,15 @@ func (s *Server) scheduledSessionSummaries(ctx context.Context) []sessionSummary
 	}
 	// Fetch each scheduled agent's runs in bounded parallel (was one sequential
 	// round trip per agent). Best-effort: a failed fetch contributes no runs for
-	// that agent, matching the previous per-agent `continue`.
+	// that agent, matching the previous per-agent `continue`. The failure is
+	// still reported so the caller does not cache a listing that is missing a
+	// scheduled agent's runs.
 	runsByAgent := make([][]ScheduledAgentRun, len(scheduled))
+	runErrs := make([]error, len(scheduled))
 	runConcurrently(len(scheduled), func(i int) {
 		runs, err := s.memory.ListScheduledAgentRuns(ctx, scheduled[i].ID)
 		if err != nil {
+			runErrs[i] = err
 			return
 		}
 		runsByAgent[i] = runs
@@ -203,7 +221,7 @@ func (s *Server) scheduledSessionSummaries(ctx context.Context) []sessionSummary
 	var out []sessionSummary
 	for i, agent := range scheduled {
 		for _, run := range runsByAgent[i] {
-			sm := sessionSummary{Room: run.ID, Origin: "scheduled", Bucket: deriveRunBucket(run.Status, nil, nil), Failure: runFailureText(run.Status, run.ErrorMessage, run.FailureClass, run.Summary)}
+			sm := sessionSummary{Room: run.ID, Origin: sessionOriginScheduled, Bucket: deriveRunBucket(run.Status, nil, nil), Failure: runFailureText(run.Status, run.ErrorMessage, run.FailureClass, run.Summary)}
 			if agent.AgentDefinitionID != nil {
 				sm.AgentDefinitionID = *agent.AgentDefinitionID
 			}
@@ -217,18 +235,25 @@ func (s *Server) scheduledSessionSummaries(ctx context.Context) []sessionSummary
 			out = append(out, sm)
 		}
 	}
-	return out
+	for _, err := range runErrs {
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 // boardSessionSummaries maps the project's object-driven (board/work) runs onto
 // session summaries with origin "board". Each run becomes one summary keyed by
 // its run id. The work-item board projection is fetched once and joined in Go by
 // subjectObjectID == workItem.CanonicalID so each row gets a useful title without
-// an N+1 per-run fetch. Best-effort: a fetch failure contributes no rows.
-func (s *Server) boardSessionSummaries(ctx context.Context) []sessionSummary {
+// an N+1 per-run fetch. Best-effort: a board-listing failure returns no rows and
+// an error (so a partial read is not cached); a failed work-item projection only
+// costs the rows their enriched title.
+func (s *Server) boardSessionSummaries(ctx context.Context) ([]sessionSummary, error) {
 	runs, err := s.memory.ListBoardRuns(ctx, 50)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	items, _ := s.memory.ListWorkItems(ctx, "", "", 1000, false)
 	bySubject := make(map[string]WorkItem, len(items))
@@ -239,7 +264,7 @@ func (s *Server) boardSessionSummaries(ctx context.Context) []sessionSummary {
 	}
 	out := make([]sessionSummary, 0, len(runs))
 	for _, run := range runs {
-		sm := sessionSummary{Room: run.ID, Origin: "board", AgentDefinitionID: run.AgentDefinitionID, Bucket: deriveRunBucket(run.Status, nil, nil), Failure: runFailureText(run.Status, run.ErrorMessage, run.FailureClass, run.Summary)}
+		sm := sessionSummary{Room: run.ID, Origin: sessionOriginBoard, AgentDefinitionID: run.AgentDefinitionID, Bucket: deriveRunBucket(run.Status, nil, nil), Failure: runFailureText(run.Status, run.ErrorMessage, run.FailureClass, run.Summary)}
 		if run.StartedAt != "" {
 			sm.StartedAt = &run.StartedAt
 		}
@@ -249,7 +274,7 @@ func (s *Server) boardSessionSummaries(ctx context.Context) []sessionSummary {
 		}
 		out = append(out, sm)
 	}
-	return out
+	return out, nil
 }
 
 // extractionSessionSummaries maps extraction jobs that recorded a transcript onto
@@ -257,15 +282,16 @@ func (s *Server) boardSessionSummaries(ctx context.Context) []sessionSummary {
 // conversation, so it only becomes a session when the worker recorded its pipeline
 // as an agent run (job.RunID); a run-less job stays a document-history row and is
 // omitted here rather than being presented as something resumable. The run id is
-// the session room, matching every other run-backed origin.
-func (s *Server) extractionSessionSummaries(ctx context.Context) []sessionSummary {
-	rows := s.extractionRunRows(ctx)
+// the session room, matching every other run-backed origin. The error mirrors the
+// extraction listing read: a failed job listing returns no rows and is not cached.
+func (s *Server) extractionSessionSummaries(ctx context.Context) ([]sessionSummary, error) {
+	rows, err := s.extractionRunRows(ctx)
 	out := make([]sessionSummary, 0, len(rows))
 	for _, row := range rows {
 		if row.RunID == "" {
 			continue
 		}
-		sm := sessionSummary{Room: row.RunID, Origin: "extraction", Bucket: deriveRunBucket(row.Status, nil, nil), Failure: row.Failure}
+		sm := sessionSummary{Room: row.RunID, Origin: sessionOriginExtraction, Bucket: deriveRunBucket(row.Status, nil, nil), Failure: row.Failure}
 		if row.StartedAt != "" {
 			started := row.StartedAt
 			sm.StartedAt = &started
@@ -280,7 +306,20 @@ func (s *Server) extractionSessionSummaries(ctx context.Context) []sessionSummar
 		}
 		out = append(out, sm)
 	}
-	return out
+	return out, err
+}
+
+// sessionOrigin is the rail's classification for a run transcript: the origin
+// of the listing row that accounts for the run, or sessionOriginRun when no row
+// does — a reaction, A2A or subagent run, which the rail never lists. Never
+// empty, so a caller can label a header from it unconditionally.
+func sessionOrigin(rows []sessionSummary, runID string) string {
+	for _, row := range rows {
+		if row.Room == runID && row.Origin != "" {
+			return row.Origin
+		}
+	}
+	return sessionOriginRun
 }
 
 // boardRunPreview picks the matched work item's label — the same name/key/type

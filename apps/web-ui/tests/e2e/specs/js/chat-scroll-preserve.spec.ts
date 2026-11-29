@@ -146,10 +146,20 @@ async function bootstrap(page: Page, items: HistoryItem[]): Promise<string[]> {
 
       w.fetch = function (url) {
         const u = String(url);
-        if (u.indexOf('/api/conversations/' + convId + '/history') !== -1) {
+        if (u.indexOf('/api/sessions/' + convId + '/history') !== -1) {
           return Promise.resolve(
             new Response(
-              JSON.stringify({ conversation_id: convId, session_id: 's', items: w.__historyItems }),
+              JSON.stringify({
+                conversation_id: convId,
+                session_id: 's',
+                kind: 'conversation',
+                can_compose: true,
+                origin: 'manual',
+                agent_id: 'a1',
+                agent_name: 'Tester',
+                created_at: '2026-09-30T10:00:00.000Z',
+                items: w.__historyItems,
+              }),
               { status: 200, headers: { 'Content-Type': 'application/json' } },
             ),
           );

@@ -240,6 +240,18 @@ templ chatWorkspace(agents []AgentDefinitionSummary, convs *ConversationList, ap
 					<div class="w-full">
 						@layout.Container(layout.ContainerSize("max-w-[100rem]"), nil) {
 							<div class="flex w-full flex-col gap-3">
+								<!-- Unknown session (neither a conversation nor a run):
+								     chat.js reveals this rather than presenting the miss
+								     as an outage, and keeps the rail and picker usable. -->
+								<div id="chat-not-found" data-testid="chat-not-found" class="hidden">
+									@ui.Alert(ui.AlertProps{
+										Type:    ui.AlertInfo,
+										Style:   ui.AlertStyleSoft,
+										Icon:    "lucide--search-x",
+										Message: "Session not found. This session does not exist, or you no longer have access to it. Pick another session from the list, or start a new chat.",
+										Attrs:   templ.Attributes{"data-testid": "chat-not-found-alert"},
+									})
+								</div>
 								@chatWelcomeHero("chat-empty", "lucide--sparkles", "gap-4 py-10", "Ready when you are", 2, "text-base", "Ask anything — Memory answers from the selected agent's persona, using its model and tools.", "mt-1 max-w-sm text-sm") {
 									<div class="flex w-full max-w-xs flex-col items-center gap-1.5">
 										<label for="chat-agent" class="text-muted-faint text-xs font-semibold tracking-wider uppercase">Agent</label>
@@ -286,6 +298,22 @@ templ chatWorkspace(agents []AgentDefinitionSummary, convs *ConversationList, ap
 				<!-- Composer queue lane; chat.js renders queued rows here and
 				     toggles the hidden class. -->
 				<div id="chat-queue" class="memory-queue hidden" aria-live="polite"></div>
+				<!-- Record transcript bar. A run accepts no new turn, so chat.js
+				     reveals this for a can_compose:false session and withholds
+				     #chat-form; the bar names the record (origin + agent) and
+				     offers the explicit exit into a fresh chat, so text can never
+				     be submitted into a record and silently abandon it. -->
+				<div id="chat-readonly" data-testid="chat-readonly" class="hidden">
+					@layout.Container(layout.ContainerSize("max-w-[100rem]"), nil) {
+						@ui.Alert(ui.AlertProps{
+							Type:  ui.AlertWarning,
+							Style: ui.AlertStyleSoft,
+							Icon:  "lucide--lock",
+							Body:  chatReadonlyBody(),
+							Attrs: templ.Attributes{"data-testid": "chat-readonly-alert"},
+						})
+					}
+				</div>
 				<form id="chat-form" hx-boost="false">
 					<!-- Width + gutter come from the shared Container, so the composer
 					     can never drift from the message column above. The wider
@@ -1288,5 +1316,47 @@ templ chatSessionStart(startISO string) {
 		@ui.IconSpan("lucide--clock", "size-3.5 shrink-0")
 		<span>Session started</span>
 		<time id="chat-session-start-time" datetime={ startISO }></time>
+	</div>
+}
+
+// chatReadonlyBody is the composed body of the record bar shown in place of the
+// composer for a session that cannot take a turn (a run). It names what the
+// transcript is — its origin and agent, both filled by chat.js from the history
+// payload — and offers the explicit exit into a fresh chat with the same agent.
+// Nothing typed here can be submitted into the record.
+//
+// A run that is still in flight can also be stopped from here: the stop control
+// normally lives in the composer's right slot, which a record does not render,
+// and without it an in-flight run would be uncancellable from the workspace.
+// chat.js reveals it only while a turn is actually streaming.
+templ chatReadonlyBody() {
+	<div class="flex w-full flex-wrap items-center justify-between gap-3">
+		<p class="min-w-0 text-sm">
+			<span class="font-semibold">Recorded session</span>
+			<span id="chat-readonly-origin" data-testid="chat-readonly-origin" class="opacity-80"></span>
+			<span id="chat-readonly-agent" data-testid="chat-readonly-agent" class="opacity-80"></span>
+		</p>
+		<div class="flex shrink-0 items-center gap-2">
+			<span id="chat-readonly-stop" data-testid="chat-readonly-stop" class="hidden">
+				@ui.Button(ui.ButtonProps{
+					Type:    ui.ButtonTypeButton,
+					Variant: ui.ButtonGhost,
+					Size:    ui.ButtonSM,
+					Icon:    "lucide--square",
+					Attrs:   templ.Attributes{"data-action": "stop-run", "data-testid": "chat-readonly-stop-button"},
+				}) {
+					Stop run
+				}
+			</span>
+			@ui.Button(ui.ButtonProps{
+				Type:    ui.ButtonTypeButton,
+				Variant: ui.ButtonPrimary,
+				Size:    ui.ButtonSM,
+				Icon:    "lucide--plus",
+				Attrs:   templ.Attributes{"data-action": "start-new-chat", "data-testid": "chat-readonly-new-chat"},
+			}) {
+				Start a new chat
+			}
+		</div>
 	</div>
 }

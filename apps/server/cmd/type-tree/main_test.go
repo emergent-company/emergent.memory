@@ -1,0 +1,49 @@
+package main
+
+import "testing"
+
+// TestRunExitCodes keeps the documented codes true: 3 is usage, 2 is a refusal, 1
+// is an error, 0 is help — and the flag package must not exit 2 on its own, which
+// is what flag.ExitOnError would do. The two database cases stop before or at the
+// connection attempt, so neither needs a database.
+func TestRunExitCodes(t *testing.T) {
+	const (
+		zeroProject = "00000000-0000-0000-0000-000000000000"
+		loopbackDSN = "postgres://emergent:emergent@127.0.0.1:5432/emergent?sslmode=disable"
+		// Port 1 refuses immediately, so the test never waits on a network timeout.
+		unreachableDSN = "postgres://emergent:emergent@127.0.0.1:1/emergent?sslmode=disable"
+	)
+	noEnv := func(string) string { return "" }
+	withDSN := func(dsn string) func(string) string {
+		return func(key string) string {
+			if key == "DATABASE_URL" {
+				return dsn
+			}
+			return ""
+		}
+	}
+
+	cases := []struct {
+		name string
+		args []string
+		env  func(string) string
+		want int
+	}{
+		{"no arguments", nil, noEnv, exitUsage},
+		{"both scopes", []string{"-project", zeroProject, "-all-projects"}, noEnv, exitUsage},
+		{"bad project id", []string{"-project", "not-a-uuid"}, noEnv, exitUsage},
+		{"unknown flag", []string{"-nope"}, noEnv, exitUsage},
+		{"unexpected argument", []string{"-all-projects", "extra"}, noEnv, exitUsage},
+		{"help", []string{"-h"}, noEnv, exitOK},
+		{"mutating run against a loopback database", []string{"-all-projects", "-apply"}, withDSN(loopbackDSN), exitRefused},
+		{"unreachable database", []string{"-all-projects"}, withDSN(unreachableDSN), exitError},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := run(tc.args, tc.env); got != tc.want {
+				t.Fatalf("run(%v) = %d, want %d", tc.args, got, tc.want)
+			}
+		})
+	}
+}

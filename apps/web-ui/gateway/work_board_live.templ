@@ -88,18 +88,52 @@ templ workBoardCount(data workData) {
 	</span>
 }
 
-// workBoardHealthRegion wraps the circuit-breaker readout in a stable swap
-// target. workBoardHealth renders nothing when every agent is healthy, so the
-// wrapper is what keeps the frame non-empty and lets a later frame clear a stale
-// alert.
-templ workBoardHealthRegion(unhealthy []ScheduledAgent) {
+// workBoardHealthRegion wraps the circuit-breaker and queue-depth readouts in a
+// stable swap target. workBoardHealth and workBoardQueues render nothing when
+// everything is healthy, so the wrapper is what keeps the frame non-empty and
+// lets a later frame clear a stale alert.
+templ workBoardHealthRegion(unhealthy []ScheduledAgent, queues []AgentQueueStat) {
 	<div id="work-board-health" data-testid="work-board-health">
 		@workBoardHealth(unhealthy)
+		@workBoardQueues(queues)
 	</div>
 }
 
+// workBoardQueues renders the dispatch-queue depth: per queue, how much work is
+// waiting, how long the oldest has waited, and how many jobs are processing. It
+// is the readout that makes a busy agent and a stopped one distinguishable
+// without opening the database — "3 waiting, 49m" with a run in flight is a queue
+// working through a backlog, the same numbers with nothing processing is a
+// consumer that is gone. The warning is the server's verdict (`stalled`), which
+// accounts for a retry in backoff and for a disabled queue; a queue in either
+// state holds waiting work with nothing processing and is not stalled.
+templ workBoardQueues(queues []AgentQueueStat) {
+	if len(queues) > 0 {
+		<div class="mb-6" data-testid="board-agent-queues">
+			for _, q := range boardStalledQueues(queues) {
+				@ui.Alert(ui.AlertProps{
+					Type:    ui.AlertWarning,
+					Style:   ui.AlertStyleOutline,
+					Icon:    "lucide--hourglass",
+					Message: "Work is waiting on the " + q.Queue + " queue and nothing is processing it.",
+				})
+			}
+			<div class="mt-2 flex flex-wrap items-center gap-2">
+				for _, q := range queues {
+					@ui.Badge(ui.BadgeProps{Label: boardQueueLabel(q), Variant: boardQueueIntent(q), Size: ui.BadgeSizeXS, Dot: true})
+					if q.Processing > 0 {
+						@ui.Badge(ui.BadgeProps{Label: strconv.Itoa(q.Processing) + " processing", Variant: ui.BadgeInfo, Size: ui.BadgeSizeXS})
+					}
+				}
+			</div>
+		</div>
+	}
+}
+
 // workBoardHealth renders the agent circuit-breaker readout: a warning listing
-// disabled or repeatedly-failing reaction agents. Renders nothing when healthy.
+// the agents that are disabled or repeatedly failing, whichever trigger type they
+// use — a scheduled agent fails with nobody watching, which is exactly the case
+// the readout missed (#1279). Renders nothing when healthy.
 templ workBoardHealth(unhealthy []ScheduledAgent) {
 	if len(unhealthy) > 0 {
 		<div class="mb-6" data-testid="board-agent-health">
@@ -107,15 +141,20 @@ templ workBoardHealth(unhealthy []ScheduledAgent) {
 				Type:    ui.AlertWarning,
 				Style:   ui.AlertStyleOutline,
 				Icon:    "lucide--heart-pulse",
-				Message: "Some work agents are unhealthy and may not pick up new items.",
+				Message: "Some agents are unhealthy and their work is not running.",
 			})
 			<div class="mt-2 flex flex-wrap gap-2">
 				for _, a := range unhealthy {
-					{{ label := a.Name
-					if !a.Enabled {
-						label = a.Name + " · disabled"
-					} else {
+					{{ // The two facts are reported as two facts. "disabled after N
+					// failures" looked like a diagnosis but was inferred from
+					// !Enabled && failures > 0, which is also an operator
+					// disabling an agent that happened to have failed before.
+					label := a.Name + " · disabled"
+					if a.ConsecutiveFailures > 0 {
 						label = a.Name + " · " + strconv.Itoa(a.ConsecutiveFailures) + " failure" + plural(a.ConsecutiveFailures)
+						if !a.Enabled {
+							label = label + " · disabled"
+						}
 					} }}
 					@ui.Badge(ui.BadgeProps{Label: label, Variant: ui.BadgeError, Size: ui.BadgeSizeXS, Dot: true})
 				}

@@ -124,8 +124,26 @@ func registryRows(t *testing.T, ctx context.Context, db bun.IDB, projectID, type
 	return rows
 }
 
+// allowLegacyDuplicateTypeNames drops the hierarchy migration's case-insensitive
+// uniqueness index for the rest of this test's throwaway database. The restore
+// guards below must still hold when a project holds two rows with the same type
+// name owned by different packs. The post-hierarchy schema forbids creating that
+// state through any supported path, but a rolling deploy (an old server still
+// inserting) or a backup taken before the migration can still hand the restore
+// path such rows, so the guard is worth keeping covered. SetupTestDB gives each
+// test its own database, so this drop is not shared.
+func allowLegacyDuplicateTypeNames(t *testing.T, ctx context.Context, db bun.IDB) {
+	t.Helper()
+	if _, err := db.NewRaw(
+		"DROP INDEX IF EXISTS kb.uq_object_schema_registry_project_type_lower",
+	).Exec(ctx); err != nil {
+		t.Fatalf("drop the hierarchy uniqueness index to recreate a pre-migration duplicate state: %v", err)
+	}
+}
+
 func TestRestoreTypeRegistryTx(t *testing.T) {
 	ctx, repo, db, projectID, _ := setupRollbackTest(t)
+	allowLegacyDuplicateTypeNames(t, ctx, db)
 
 	fromPack := insertRollbackPack(t, ctx, db, "Test Pack", "1.0.0", `[
 		{"name":"Person","properties":{"name":{"type":"string"}}},
@@ -207,6 +225,7 @@ func TestRestoreTypeRegistryTx(t *testing.T) {
 // definition, and a same-named row owned by an unrelated pack must survive.
 func TestRestoreTypeRegistryTxRename(t *testing.T) {
 	ctx, repo, db, projectID, _ := setupRollbackTest(t)
+	allowLegacyDuplicateTypeNames(t, ctx, db)
 
 	fromPack := insertRollbackPack(t, ctx, db, "Rename Pack", "1.0.0", `[
 		{"name":"Contract","properties":{"amount":{"type":"number"}}}

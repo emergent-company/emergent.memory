@@ -3,11 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"sort"
 	"strings"
-
-	"github.com/labstack/echo/v4"
 )
 
 // --- run transcript as chat timeline ---
@@ -280,42 +277,9 @@ func (s *Server) runTimelineWithRun(ctx context.Context, runID string) (*Convers
 		// whichever chat agent happens to be selected.
 		hist.AgentID = run.AgentID
 		hist.AgentName = run.AgentName
+		hist.CreatedAt = run.StartedAt
 	}
 	return hist, run, nil
-}
-
-// getRunHistory implements GET /api/runs/:runId/history — the run transcript
-// as chat timeline items, mirroring getConversationHistory (markdown-render
-// assistant messages, then surface pending tool approvals scoped to the run).
-func (s *Server) getRunHistory(c echo.Context) error {
-	ctx := c.Request().Context()
-	runID := c.Param("runId")
-	out, err := s.runTimeline(ctx, runID)
-	if err != nil {
-		captureError(err)
-		return c.JSON(http.StatusBadGateway, map[string]string{"error": "memory service unavailable"})
-	}
-	out.Items = renderHistoryHTML(out.Items)
-	// Surface pending tool approvals for this run (paused awaiting a decision)
-	// so the transcript shows the interactive Approve/Reject/Cancel card.
-	// Non-fatal: on failure the history still renders without approval cards.
-	if approvals, aerr := s.memory.ListToolApprovals(ctx); aerr == nil {
-		for _, a := range approvals {
-			if a.RunID == runID && a.Decision == "pending" {
-				out.PendingApprovals = append(out.PendingApprovals, PendingApprovalItem{
-					QuestionID: a.QuestionID,
-					Tool:       a.ToolName,
-					Input:      a.ArgsSummary,
-				})
-			}
-		}
-	}
-	data, err := marshalNoEscape(out)
-	if err != nil {
-		captureError(err)
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "internal server error"})
-	}
-	return c.Blob(http.StatusOK, echo.MIMEApplicationJSON, data)
 }
 
 // --- helpers ---

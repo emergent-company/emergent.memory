@@ -1853,6 +1853,11 @@ type workItemRunProjection struct {
 	AgentName    string     `bun:"agent_name"`
 	NextRunAt    *time.Time `bun:"next_run_at"`
 	RunCount     int        `bun:"run_count"`
+	CreatedAt    time.Time  `bun:"created_at"`
+	// Queued is true when the run is waiting for a worker: queued run status
+	// with a job no worker has claimed yet. Resolved in SQL because it joins two
+	// rows (the run and its job) that this projection reads together anyway.
+	Queued bool `bun:"queued"`
 }
 
 // listLatestRunsForSubjects returns, keyed by subject canonical id, the latest
@@ -1871,16 +1876,24 @@ func (r *Repository) listLatestRunsForSubjects(ctx context.Context, canonicalIDs
 			ar.status,
 			ar.failure_class,
 			ar.completed_at,
+			ar.created_at,
 			COALESCE(ag.name, '') AS agent_name,
 			j.next_run_at,
+			-- queued means the run exists but no worker owns it: the run is
+			-- waiting and its newest job has not been claimed (a NULL job row
+			-- counts as unclaimed, which is the honest read).
+			(ar.status = 'submitted' AND (j.status IS NULL OR j.status = 'pending')) AS queued,
 			COUNT(*) OVER (PARTITION BY ar.subject_object_id) AS run_count
 		FROM kb.agent_runs ar
 		LEFT JOIN kb.agents ag ON ag.id = ar.agent_id
+		-- The newest job is the run's current dispatch: a retried run keeps its
+		-- earlier job rows, so ordering by next_run_at would report the state of
+		-- a job that is already finished.
 		LEFT JOIN LATERAL (
-			SELECT next_run_at
+			SELECT next_run_at, status
 			FROM kb.agent_run_jobs
 			WHERE run_id = ar.id
-			ORDER BY next_run_at ASC
+			ORDER BY created_at DESC
 			LIMIT 1
 		) j ON true
 		WHERE ar.subject_object_id IN (?)
@@ -3767,6 +3780,22 @@ func (r *Repository) GetObjectEmbedding(ctx context.Context, projectID, objectID
 		return nil, apperror.ErrDatabase.WithInternal(err)
 	}
 	return embedding, nil
+}
+
+// GetExtractionJobCreatedAt returns the created_at of an object-extraction job.
+// It is the recency fallback for newest-wins merge resolution: when a head's
+// `_sources` array carries no `extracted_at`, the producing job's created_at is
+// the next-best monotonic stamp. A missing row is treated as "no recency" by
+// callers (an error propagates as undeterminable, not fatal).
+func (r *Repository) GetExtractionJobCreatedAt(ctx context.Context, jobID uuid.UUID) (time.Time, error) {
+	var createdAt time.Time
+	err := r.db.NewRaw(
+		`SELECT created_at FROM kb.object_extraction_jobs WHERE id = ?`, jobID,
+	).Scan(ctx, &createdAt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return createdAt, nil
 }
 
 // =============================================================================
