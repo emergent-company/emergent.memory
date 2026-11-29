@@ -364,4 +364,25 @@ func TestTypeSetFingerprintIsOrderIndependent(t *testing.T) {
 	if typeSetFingerprint(a) == typeSetFingerprint([]TypeNode{{Name: "A", Parent: "B"}, {Name: "B", Parent: "A"}}) {
 		t.Fatal("fingerprint must change when a parent changes")
 	}
+
+	// A property-only change moves nothing else, so without properties in the
+	// fingerprint the cached resolver would keep serving the previous resolved
+	// set: the schema generation is not bumped by a pack update.
+	withProperty := []TypeNode{{
+		Name:       "A",
+		Parent:     "Thing",
+		Properties: map[string]json.RawMessage{"name": json.RawMessage(`{"type":"string"}`)},
+	}}
+	changedProperty := []TypeNode{{
+		Name:       "A",
+		Parent:     "Thing",
+		Properties: map[string]json.RawMessage{"name": json.RawMessage(`{"type":"number"}`)},
+	}}
+	if typeSetFingerprint(withProperty) == typeSetFingerprint(changedProperty) {
+		t.Fatal("fingerprint must change when a property declaration changes")
+	}
+	withRequired := []TypeNode{{Name: "A", Parent: "Thing", Required: []string{"name"}}}
+	if typeSetFingerprint(withRequired) == typeSetFingerprint([]TypeNode{{Name: "A", Parent: "Thing"}}) {
+		t.Fatal("fingerprint must change when the required list changes")
+	}
 }

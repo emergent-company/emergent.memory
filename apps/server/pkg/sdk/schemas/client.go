@@ -66,7 +66,7 @@ type ObjectTypeSchema struct {
 	SchemaVersion string          `json:"schemaVersion,omitempty"`
 	Shadowed      bool            `json:"shadowed,omitempty"`
 	// Parent is the type's single supertype as declared by its pack; empty
-	// means the type is resolved as a child of the reserved root ("Thing").
+	// means the type is resolved as a child of the reserved root.
 	Parent string `json:"parent,omitempty"`
 	// Required is the type's own required property list.
 	Required []string `json:"required,omitempty"`
