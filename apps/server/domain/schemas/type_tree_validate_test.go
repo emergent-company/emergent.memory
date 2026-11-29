@@ -1,0 +1,266 @@
+package schemas
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// catalogueTree is the shipped-catalogue slice these tests validate against: the
+// root, a mid-level type and a leaf, which is enough to exercise "resolves in the
+// catalogue" and "inherits an uninstalled ancestor's declaration".
+func catalogueTree() []TypeNode {
+	return []TypeNode{
+		{Name: RootTypeName, Properties: map[string]json.RawMessage{
+			"name": json.RawMessage(`{"type":"string"}`),
+		}},
+		{Name: "CreativeWork", Parent: RootTypeName, Properties: map[string]json.RawMessage{
+			"name":        json.RawMessage(`{"type":"string"}`),
+			"author":      json.RawMessage(`{"type":"string"}`),
+			"dateCreated": json.RawMessage(`{"type":"string","format":"date-time"}`),
+		}},
+		{Name: "Movie", Parent: "CreativeWork"},
+	}
+}
+
+func rawJSON(t *testing.T, s string) json.RawMessage {
+	t.Helper()
+	if !json.Valid([]byte(s)) {
+		t.Fatalf("test fixture is not valid JSON: %s", s)
+	}
+	return json.RawMessage(s)
+}
+
+// TestValidateTypeTreeRefusals is one case per D7 refusal: each must name the
+// types involved, because the API, the CLI and the Schema page render that same
+// message.
+func TestValidateTypeTreeRefusals(t *testing.T) {
+	installed := []TypeNode{
+		{Name: RootTypeName},
+		{Name: "Note", Parent: RootTypeName},
+		{Name: "Person", Parent: RootTypeName},
+	}
+
+	// A chain just past MaxTypeTreeDepth, all installed.
+	deep := []TypeNode{{Name: RootTypeName}}
+	for i := 0; i <= MaxTypeTreeDepth; i++ {
+		parent := RootTypeName
+		if i > 0 {
+			parent = fmt.Sprintf("Level%02d", i-1)
+		}
+		deep = append(deep, TypeNode{Name: fmt.Sprintf("Level%02d", i), Parent: parent})
+	}
+
+	cases := []struct {
+		name     string
+		existing []TypeNode
+		writes   []TypeNode
+		want     []string // substrings the error must name
+	}{
+		{
+			name:     "unresolved parent",
+			existing: installed,
+			writes:   []TypeNode{{Name: "Report", Parent: "Nowhere"}},
+			want:     []string{`"Report"`, `"Nowhere"`},
+		},
+		{
+			name:     "second root",
+			existing: installed,
+			writes:   []TypeNode{{Name: "Loose", Parent: ""}},
+			want:     []string{`"Loose"`, "no parent", RootTypeName},
+		},
+		{
+			name:     "self parent",
+			existing: installed,
+			writes:   []TypeNode{{Name: "Note", Parent: "Note"}},
+			want:     []string{`"Note"`, "own ancestor"},
+		},
+		{
+			name:     "two-type cycle",
+			existing: []TypeNode{{Name: RootTypeName}, {Name: "A", Parent: "B"}, {Name: "B", Parent: RootTypeName}},
+			writes:   []TypeNode{{Name: "B", Parent: "A"}},
+			want:     []string{`"B"`, "own ancestor"},
+		},
+		{
+			name:     "depth past the limit",
+			existing: deep,
+			writes:   []TypeNode{{Name: "TooDeep", Parent: fmt.Sprintf("Level%02d", MaxTypeTreeDepth)}},
+			want:     []string{`"TooDeep"`, fmt.Sprint(MaxTypeTreeDepth)},
+		},
+		{
+			name:     "incompatible property override",
+			existing: installed,
+			writes: []TypeNode{{
+				Name:   "Movie",
+				Parent: "CreativeWork",
+				Properties: map[string]json.RawMessage{
+					"name": rawJSON(t, `{"type":"integer"}`),
+				},
+			}},
+			want: []string{`"Movie"`, `"name"`, "integer", "string"},
+		},
+		{
+			name:     "incompatible property format",
+			existing: installed,
+			writes: []TypeNode{{
+				Name:   "Movie",
+				Parent: "CreativeWork",
+				Properties: map[string]json.RawMessage{
+					"dateCreated": rawJSON(t, `{"type":"string","format":"date"}`),
+				},
+			}},
+			want: []string{`"Movie"`, `"dateCreated"`, "date-time"},
+		},
+		{
+			name:     "one type written twice with different parents",
+			existing: installed,
+			writes: []TypeNode{
+				{Name: "Report", Parent: "Note"},
+				{Name: "report", Parent: "Person"},
+			},
+			want: []string{`"Report"`, "twice", `"Note"`, `"Person"`},
+		},
+		{
+			name:     "the reserved root declares a parent",
+			existing: installed,
+			writes:   []TypeNode{{Name: RootTypeName, Parent: "Note"}},
+			want:     []string{RootTypeName, "may not declare a parent", `"Note"`},
+		},
+		{
+			name:     "empty name",
+			existing: installed,
+			writes:   []TypeNode{{Name: "", Parent: RootTypeName}},
+			want:     []string{"empty name"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateTypeTree(tc.existing, catalogueTree(), tc.writes)
+			if err == nil {
+				t.Fatal("ValidateTypeTree accepted the write, want a refusal")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q does not name %q", err.Error(), want)
+				}
+			}
+		})
+	}
+}
+
+// TestValidateTypeTreeAccepts covers the writes that must pass, so a refusal
+// added later cannot make the validator refuse ordinary work.
+func TestValidateTypeTreeAccepts(t *testing.T) {
+	installed := []TypeNode{
+		{Name: RootTypeName},
+		{Name: "Note", Parent: RootTypeName},
+		{Name: "person", Parent: RootTypeName}, // live spelling differs from the catalogue's
+	}
+
+	cases := []struct {
+		name   string
+		writes []TypeNode
+	}{
+		{
+			name:   "a child of an installed type",
+			writes: []TypeNode{{Name: "Report", Parent: "Note"}},
+		},
+		{
+			name:   "a child of a catalogue type the project does not hold",
+			writes: []TypeNode{{Name: "Clip", Parent: "CreativeWork"}},
+		},
+		{
+			name:   "a child of the catalogue root",
+			writes: []TypeNode{{Name: "Clip", Parent: RootTypeName}},
+		},
+		{
+			name:   "a case-insensitive match of a live spelling",
+			writes: []TypeNode{{Name: "Report", Parent: "Person"}},
+		},
+		{
+			name:   "an update that proposes no parent keeps the stored one",
+			writes: []TypeNode{{Name: "Note", Parent: ""}},
+		},
+		{
+			name: "a compatible override of an inherited property",
+			writes: []TypeNode{{
+				Name:   "Movie",
+				Parent: "CreativeWork",
+				Properties: map[string]json.RawMessage{
+					"name": rawJSON(t, `{"type":"string","description":"the title"}`),
+				},
+			}},
+		},
+		{
+			name: "a property the ancestor does not declare",
+			writes: []TypeNode{{
+				Name:       "Movie",
+				Parent:     "CreativeWork",
+				Properties: map[string]json.RawMessage{"runtime": rawJSON(t, `{"type":"integer"}`)},
+			}},
+		},
+		{
+			name: "two writes for one type that agree on the parent",
+			writes: []TypeNode{
+				{Name: "Report", Parent: "Note"},
+				{Name: "Report", Parent: "Note"},
+			},
+		},
+		{
+			name:   "nothing to write",
+			writes: nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateTypeTree(installed, catalogueTree(), tc.writes); err != nil {
+				t.Fatalf("ValidateTypeTree refused a valid write: %v", err)
+			}
+		})
+	}
+}
+
+// TestValidateTypeTreeIsCaseInsensitive pins that the validator resolves names
+// the way the registry's unique index does, so a write for "Person" finds the
+// project's "person" rather than looking past it into the catalogue.
+func TestValidateTypeTreeIsCaseInsensitive(t *testing.T) {
+	installed := []TypeNode{{Name: RootTypeName}, {Name: "person", Parent: RootTypeName}}
+	if err := ValidateTypeTree(installed, catalogueTree(), []TypeNode{{Name: "Report", Parent: "PERSON"}}); err != nil {
+		t.Fatalf("a parent resolving case-insensitively was refused: %v", err)
+	}
+	if err := ValidateTypeTree(installed, catalogueTree(), []TypeNode{{Name: "REPORT", Parent: "Person"}}); err != nil {
+		t.Fatalf("a write whose name differs in case from a live row was refused: %v", err)
+	}
+}
+
+// TestDeclarationsCompatible pins the rule the validator and the collision merge
+// share: type and format must agree, a field only one side declares is not a
+// conflict, and anything that is not a JSON object is accepted (the read path must
+// not fail for a shape another writer stored).
+func TestDeclarationsCompatible(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{"same type", `{"type":"string"}`, `{"type":"string"}`, true},
+		{"different type", `{"type":"string"}`, `{"type":"integer"}`, false},
+		{"same format", `{"type":"string","format":"date"}`, `{"type":"string","format":"date"}`, true},
+		{"different format", `{"type":"string","format":"date"}`, `{"type":"string","format":"date-time"}`, false},
+		{"one declares format", `{"type":"string"}`, `{"type":"string","format":"date"}`, true},
+		{"one declares type", `{"format":"date"}`, `{"type":"string","format":"date"}`, true},
+		{"extra keywords only", `{"type":"string","description":"x"}`, `{"type":"string"}`, true},
+		{"not an object", `"string"`, `{"type":"string"}`, true},
+		{"empty", ``, `{"type":"string"}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DeclarationsCompatible(json.RawMessage(tc.a), json.RawMessage(tc.b)); got != tc.want {
+				t.Fatalf("DeclarationsCompatible(%s, %s) = %v, want %v", tc.a, tc.b, got, tc.want)
+			}
+		})
+	}
+}
