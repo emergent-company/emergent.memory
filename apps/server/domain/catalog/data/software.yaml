@@ -159,3 +159,36 @@ objectTypeSchemas:
       title: Content Rating
   required:
   - name
+- name: Technology
+  label: Technology
+  description: A technology, platform, framework or toolchain — a named body of technique and tooling rather than one product instance.
+  category: knowledge
+  parent: Thing
+  labels:
+  - technology
+  - tech
+  - platform
+  - stack
+  ui:
+    icon: lucide--cog
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: The technology name.
+    description:
+      type: string
+      description: What the technology is and what it is used for.
+    technology_type:
+      type: string
+      title: Technology type
+      description: Kind of technology, e.g. framework, protocol, material or process.
+    maturity_level:
+      type: string
+      title: Maturity level
+      description: Adoption maturity, e.g. emerging, growth or mature.
+    url:
+      type: url
+      description: Reference or project URL.
+  required:
+  - name
