@@ -353,6 +353,17 @@ guard. The rules:
   statements in one transaction hold the `ADD`'s `SHARE ROW EXCLUSIVE` — which
   blocks writes — until the `VALIDATE`'s scan finishes; alone, the `ADD` commits at
   once and the `VALIDATE` takes only `SHARE UPDATE EXCLUSIVE`.
+- **A `CHECK` that existing rows may violate is `NOT VALID` and stays that way.**
+  The split above assumes the data already satisfies the constraint, so the
+  `VALIDATE` follows. When the predicate is a *new* rule — a value reservation,
+  an invariant introduced after the data — validating it would fail on a
+  legitimate legacy row and block the upgrade. Add it `NOT VALID`: PostgreSQL
+  enforces it for every new or updated row and leaves the existing ones alone.
+  Never follow with `VALIDATE CONSTRAINT`, and say in the migration that this is
+  deliberate, or the next reader treats the missing `VALIDATE` as an oversight.
+  `00330`'s `~` reservation on `kb.project_object_schema_registry.type_name` is
+  the worked example: the rule is forward-only, so a live row that already
+  looks archived must not fail a scan.
 
 `scripts/preflight/migration-number.sh` enforces this for **new** migrations: a
 plain `CREATE INDEX` on a table that exists on the base branch fails the preflight

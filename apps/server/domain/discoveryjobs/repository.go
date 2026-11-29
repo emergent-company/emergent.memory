@@ -586,6 +586,10 @@ func (r *Repository) RegisteredTypeNames(ctx context.Context, projectID uuid.UUI
 		Table("kb.project_object_schema_registry").
 		Column("type_name").
 		Where("project_id = ?", projectID).
+		// A retired row keeps its definition history under a `~superseded`
+		// spelling; offering it would tell the model that spelling is a type to
+		// reuse, and the semantic reconcile would fold a new type into it.
+		Where("superseded_at IS NULL").
 		Order("type_name ASC").
 		Scan(ctx, &names)
 	if err != nil {
