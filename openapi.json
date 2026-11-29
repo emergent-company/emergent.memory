@@ -16,7 +16,7 @@
             "name": "MIT",
             "url": "https://opensource.org/licenses/MIT"
         },
-        "version": "0.104.4"
+        "version": "0.105.1"
     },
     "basePath": "/",
     "paths": {
@@ -2190,6 +2190,233 @@
                     },
                     "500": {
                         "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/blueprints/catalog": {
+            "get": {
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ],
+                "description": "Lists catalog object types with their category, parent, aliases and icon/color, plus category facets. Read-only; supports q/category/parent filters and limit/offset paging. Use catalog/type for one type's full detail and catalog/install to install types.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "blueprints"
+                ],
+                "summary": "Browse the built-in catalog",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Lexical filter over name, label, description, aliases, category, parent",
+                        "name": "q",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Exact category filter (e.g. media)",
+                        "name": "category",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Exact parent-type filter (e.g. CreativeWork)",
+                        "name": "parent",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page size (default 200, max 1000)",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page offset",
+                        "name": "offset",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Catalog page and facets",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_domain_catalog.ListResult"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/blueprints/catalog/install": {
+            "post": {
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ],
+                "description": "Projects the bundled schema.org taxonomy catalog onto the caller's project: materializes only the requested types plus relationships whose BOTH endpoints are installed. Re-running with more types reconciles and activates previously deferred relationships. A requested type whose name another pack already provides is refused (400) unless it is listed in \"extend\", because a project resolves one type per name from the newest install: installing it replaces that pack's definition with the catalog's and moves the type to the catalog pack.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "blueprints"
+                ],
+                "summary": "Install catalog types into the project",
+                "parameters": [
+                    {
+                        "description": "Types to install",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/domain_blueprints.CatalogInstallRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Install result",
+                        "schema": {
+                            "$ref": "#/definitions/domain_blueprints.CatalogInstallResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request / project context required",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/blueprints/catalog/resolve": {
+            "get": {
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ],
+                "description": "Ranks the built-in schema.org catalog types for a free-text query using lexical signals (name, label, alias, category, parent, description). Read-only; use the returned names with catalog/install.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "blueprints"
+                ],
+                "summary": "Resolve catalog types for a query",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Free-text concept",
+                        "name": "q",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Maximum matches (default 10, max 50)",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "lexical | semantic | hybrid (default hybrid)",
+                        "name": "mode",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Ranked matches",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_emergent-company_emergent_memory_domain_catalog.TypeMatch"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Missing query",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/blueprints/catalog/type": {
+            "get": {
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ],
+                "description": "Returns a catalog type with its ancestors, direct subtypes and the candidate relationships that touch it. Read-only taxonomy browsing.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "blueprints"
+                ],
+                "summary": "Get one catalog type",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Catalog type name (e.g. Movie)",
+                        "name": "name",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Type detail",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_domain_catalog.TypeDetail"
+                        }
+                    },
+                    "400": {
+                        "description": "Missing name",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Unknown catalog type",
                         "schema": {
                             "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
                         }
@@ -31473,6 +31700,9 @@
                 "errorMessage": {
                     "type": "string"
                 },
+                "failureClass": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -31481,6 +31711,10 @@
                 },
                 "model": {
                     "description": "Model used for this run (resolved at execution time)",
+                    "type": "string"
+                },
+                "orderedByUserId": {
+                    "description": "OrderedByUserID names the person who ordered this run, so a caller can\nshow the human behind an agent's work. Absent when nobody did.",
                     "type": "string"
                 },
                 "parentRunId": {
@@ -32432,6 +32666,9 @@
             "type": "object",
             "properties": {
                 "assignee": {
+                    "type": "string"
+                },
+                "blockFailureClass": {
                     "type": "string"
                 },
                 "blockReason": {
@@ -33497,6 +33734,94 @@
                 }
             }
         },
+        "domain_blueprints.CatalogInstallRequest": {
+            "type": "object",
+            "properties": {
+                "author": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "extend": {
+                    "description": "Extend names requested types the caller accepts installing under the\ncatalog's definition even though another pack already provides the name.\nWithout it such a request is refused: the project resolves one type per\nname from the newest install, so installing the name replaces the live\ndefinition with the catalog's declaration and moves the type to the\ncatalog pack. The registry schema is merged additively (existing property\ndefinitions win), but properties only the other pack declared are not\npart of the catalog's version.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "replace": {
+                    "description": "Replace makes Types authoritative: catalog types omitted from Types are\nremoved from the pack, deactivating their relationships.",
+                    "type": "boolean"
+                },
+                "types": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "domain_blueprints.CatalogInstallResult": {
+            "type": "object",
+            "properties": {
+                "created": {
+                    "type": "boolean"
+                },
+                "deferred": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "merged": {
+                    "description": "Merged are the requested types the caller named in Extend, which the\ncatalog pack now owns: its declaration became the live definition and the\nproperty definitions both packs declare were merged additively.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "packId": {
+                    "type": "string"
+                },
+                "problems": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "relationships": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "removed": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "types": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "unknown": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "domain_blueprints.CreateBlueprintRequest": {
             "type": "object",
             "properties": {
@@ -33926,7 +34251,6 @@
         "domain_chat.CreateConversationRequest": {
             "type": "object",
             "required": [
-                "message",
                 "title"
             ],
             "properties": {
@@ -34595,6 +34919,12 @@
         "domain_discoveryjobs.JobListItem": {
             "type": "object",
             "properties": {
+                "applied_report": {
+                    "$ref": "#/definitions/domain_discoveryjobs.JSONMap"
+                },
+                "auto_applied": {
+                    "type": "boolean"
+                },
                 "cancellable": {
                     "description": "Cancellable is the server's answer to \"may this job be cancelled now?\".\nA client renders the cancel action from it instead of re-deriving the\nstatus set, so the card and the API cannot drift apart.",
                     "type": "boolean"
@@ -34643,6 +34973,13 @@
         "domain_discoveryjobs.JobStatusResponse": {
             "type": "object",
             "properties": {
+                "applied_report": {
+                    "$ref": "#/definitions/domain_discoveryjobs.JSONMap"
+                },
+                "auto_applied": {
+                    "description": "AutoApplied is set only for pipeline_mode=auto runs: whether the run's\npack was installed automatically. AppliedReport carries the per-type\ndecisions and, on a decline, the reason, so a caller can surface what the\npipeline decided (and left for review) instead of a bare \"completed\".",
+                    "type": "boolean"
+                },
                 "completed_at": {
                     "type": "string"
                 },
@@ -34673,6 +35010,9 @@
                     "type": "string"
                 },
                 "status": {
+                    "type": "string"
+                },
+                "trace_id": {
                     "type": "string"
                 }
             }
@@ -35652,6 +35992,10 @@
                 },
                 "resolution": {
                     "description": "\"enriched\", \"overwritten\", \"skipped\", \"absorbed\"",
+                    "type": "string"
+                },
+                "same_entity_target_id": {
+                    "description": "SameEntityTargetID is the target-branch canonical_id an exact (type,key)\nsame-entity source collapses into. Non-nil when Status is \"fast_forward\" or\n\"conflict\" but the source carried a different canonical ID (a re-extraction\nof an entity that already exists on the target). The merge resolves the\ntarget head across this canonical boundary and remaps source-referencing\nrelationships onto it.",
                     "type": "string"
                 },
                 "similar_target_id": {
@@ -39821,14 +40165,14 @@
         "domain_mcpregistry.MCPServerTarget": {
             "type": "string",
             "enum": [
-                "auto",
                 "server",
-                "device"
+                "device",
+                "auto"
             ],
             "x-enum-varnames": [
-                "importTargetAuto",
                 "TargetServer",
-                "TargetDevice"
+                "TargetDevice",
+                "importTargetAuto"
             ]
         },
         "domain_mcpregistry.MCPServerToolDTO": {
@@ -41361,6 +41705,10 @@
                 "branchCount": {
                     "type": "integer"
                 },
+                "leftForReviewCount": {
+                    "description": "LeftForReviewCount is how many objects the most recent auto-merge left on\nthe project's unmerged extraction branches (the merge journal's\nleft_for_review_count, summed over branches). A non-zero value means\nauto-merge ran but deliberately parked work for a human; surfacing it here\nmakes a stalled unattended ingest visible without reading merge logs\n(#1074).",
+                    "type": "integer"
+                },
                 "mainGraphObjectCount": {
                     "type": "integer"
                 },
@@ -41452,8 +41800,23 @@
                 "organizationId": {
                     "type": "string"
                 },
+                "pipeline_mode": {
+                    "description": "PipelineMode is the human-facing selector for the knowledge-pipeline\npolicy (off | suggest | auto). The resolved knobs live in PipelinePolicy.\nAdded in migration 00319.",
+                    "type": "string"
+                },
+                "pipeline_policy": {
+                    "description": "PipelinePolicy is the fully-resolved knowledge-pipeline policy JSON\n(domain/pipeline.Policy). Added in migration 00319.",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
                 "project_info": {
                     "type": "string"
+                },
+                "schema_generation": {
+                    "description": "SchemaGeneration is a monotonic counter bumped whenever the project's\neffective installed schema set changes; it fingerprints extraction jobs\nfor incremental backfill. Added in migration 00319.",
+                    "type": "integer"
                 },
                 "skill_capture": {
                     "description": "SkillCapture is the project-level automatic skill-capture policy (added in\nmigration 00270_add_agent_skill_capture.sql). The zero value means \"off\",\nso the feature is opt-in.",
@@ -41534,8 +41897,23 @@
                 "orgId": {
                     "type": "string"
                 },
+                "pipeline_mode": {
+                    "description": "PipelineMode is the stored preset selector, always emitted.",
+                    "type": "string"
+                },
+                "pipeline_policy": {
+                    "description": "PipelinePolicy is the stored resolved policy, emitted verbatim.",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
                 "project_info": {
                     "type": "string"
+                },
+                "schema_generation": {
+                    "description": "SchemaGeneration is the schema fingerprint generation, always emitted.",
+                    "type": "integer"
                 },
                 "skill_capture": {
                     "$ref": "#/definitions/github_com_emergent-company_emergent_memory_domain_skills.ProjectSkillCaptureConfig"
@@ -41705,6 +42083,17 @@
                 "name": {
                     "type": "string",
                     "minLength": 1
+                },
+                "pipeline_mode": {
+                    "description": "PipelineMode switches the knowledge-pipeline preset. When set without a\npolicy, the stored policy resets to that mode's defaults.",
+                    "type": "string"
+                },
+                "pipeline_policy": {
+                    "description": "PipelinePolicy replaces the fully-resolved policy JSON. Validated by\ndomain/pipeline.Validate before it is stored.",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
                 },
                 "project_info": {
                     "type": "string"
@@ -43814,6 +44203,13 @@
                 "merge": {
                     "description": "Merge, when true, additively merges incoming type schemas into types\nowned by OTHER packs rather than skipping them. A pack's own types are\nalways replaced on re-assign (an upgrade), with or without Merge. When\nmerging across packs, existing property definitions win and the newest\ninstall becomes the owning definition.",
                     "type": "boolean"
+                },
+                "mergeTypes": {
+                    "description": "MergeTypes names cross-pack type names to merge while Merge stays false,\nso a caller accepts the merge for the collisions it chose explicitly\n(catalog install's `extend`) without merging every same-named type. A\nlisted name is treated exactly as Merge treats it; Merge still wins for\nevery type when it is true.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "schema_id": {
                     "type": "string"
@@ -48088,6 +48484,210 @@
                 "priority": {
                     "description": "Priority orders queued runs inside their queue (lower runs first).",
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_emergent-company_emergent_memory_domain_catalog.CategoryCount": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "key": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_emergent-company_emergent_memory_domain_catalog.ListResult": {
+            "type": "object",
+            "properties": {
+                "categories": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_emergent-company_emergent_memory_domain_catalog.CategoryCount"
+                    }
+                },
+                "limit": {
+                    "type": "integer"
+                },
+                "offset": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "types": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_emergent-company_emergent_memory_domain_catalog.Summary"
+                    }
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_emergent-company_emergent_memory_domain_catalog.Relationship": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "properties": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "required": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "sourceType": {
+                    "type": "string"
+                },
+                "sourceTypes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "targetType": {
+                    "type": "string"
+                },
+                "targetTypes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "github_com_emergent-company_emergent_memory_domain_catalog.Summary": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "labels": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "parent": {
+                    "type": "string"
+                },
+                "ui": {
+                    "type": "object",
+                    "additionalProperties": {}
+                }
+            }
+        },
+        "github_com_emergent-company_emergent_memory_domain_catalog.Type": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "labels": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "parent": {
+                    "type": "string"
+                },
+                "properties": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "required": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "ui": {
+                    "type": "object",
+                    "additionalProperties": {}
+                }
+            }
+        },
+        "github_com_emergent-company_emergent_memory_domain_catalog.TypeDetail": {
+            "type": "object",
+            "properties": {
+                "ancestors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "children": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "relatedRelationships": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_emergent-company_emergent_memory_domain_catalog.Relationship"
+                    }
+                },
+                "type": {
+                    "$ref": "#/definitions/github_com_emergent-company_emergent_memory_domain_catalog.Type"
+                }
+            }
+        },
+        "github_com_emergent-company_emergent_memory_domain_catalog.TypeMatch": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "matched": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "parent": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
                 }
             }
         },
