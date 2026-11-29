@@ -45,6 +45,16 @@ type agentDashboardData struct {
 	ProviderNames []string
 }
 
+// agentObjectsSearchHref is the summary card's "Objects" destination: the
+// project-wide search page with this agent already picked as the actor filter,
+// so the list opens on the objects this agent created or updated. The filter is
+// a picker on /search, not a fixed scope — the reader can widen it (to "Any
+// actor") without leaving the page, which the old per-agent objects sub-page
+// could not offer.
+func agentObjectsSearchHref(agentID string) string {
+	return "/search?actor=agent:" + url.QueryEscape(agentID)
+}
+
 // uiAgent renders the per-agent dashboard: summary, configured tools, and
 // recent chats, with a link to the objects this agent created or updated.
 func (s *Server) uiAgent(c echo.Context) error {
