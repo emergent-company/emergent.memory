@@ -1351,9 +1351,10 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	// Fetch the project's existing types up front so the discovery prompt can
 	// tell the model to reuse a name for the same concept instead of minting a
 	// near duplicate (e.g. "Person" beside "Character") that would split the
-	// graph.
+	// graph. The registered read carries each type's parent so the prompt can
+	// show where an existing type already sits in the project's tree.
 	existingTypes := []ExistingType{}
-	if registered, err := s.repo.RegisteredTypeNames(ctx, projectID); err == nil {
+	if registered, err := s.repo.RegisteredTypes(ctx, projectID); err == nil {
 		if current, err := s.repo.CurrentDiscoveredSchema(ctx, projectID); err == nil {
 			existingTypes = buildExistingTypes(registered, current)
 		}
@@ -1877,7 +1878,8 @@ func (s *Service) effectiveTypeBudget(typeBudget int) int {
 // retry a single document whose answer overflowed the output limit.
 // existingTypes are the project's already-installed types: the prompt names them
 // so the model reuses a name for the same concept instead of minting a near
-// duplicate (e.g. "Person" beside "Character") that would split the graph.
+// duplicate (e.g. "Person" beside "Character") that would split the graph, and
+// shows each type's parent where it has one.
 func (s *Service) buildTypeDiscoveryPrompt(docs []DocumentContent, kbPurpose string, typeBudget int, existingTypes, hints []ExistingType) string {
 	budget := s.effectiveTypeBudget(typeBudget)
 	var combinedContent strings.Builder
@@ -1890,9 +1892,17 @@ func (s *Service) buildTypeDiscoveryPrompt(docs []DocumentContent, kbPurpose str
 		var eb strings.Builder
 		eb.WriteString("The knowledge base already tracks these entity types. Reuse one of these names when the documents describe the same kind of entity; only propose a NEW type name for a genuinely new kind of entity:\n")
 		for _, e := range existingTypes {
-			if e.Description != "" {
+			// The parent is context, not an instruction: the model is told where
+			// an existing type already sits, and still never chooses a parent for
+			// a type it proposes (the catalogue owns that edge — applyCatalogParents).
+			switch {
+			case e.Parent != "" && e.Description != "":
+				fmt.Fprintf(&eb, "- %s (parent: %s): %s\n", e.Name, e.Parent, e.Description)
+			case e.Parent != "":
+				fmt.Fprintf(&eb, "- %s (parent: %s)\n", e.Name, e.Parent)
+			case e.Description != "":
 				fmt.Fprintf(&eb, "- %s: %s\n", e.Name, e.Description)
-			} else {
+			default:
 				fmt.Fprintf(&eb, "- %s\n", e.Name)
 			}
 		}

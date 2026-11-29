@@ -582,23 +582,61 @@ type DiscoveredSchemaSnapshot struct {
 
 // RegisteredTypeNames returns the project's reviewed/registered object type
 // names. Discovery uses these as the canonical spelling for near-duplicates.
+//
+// It is RegisteredTypes' names, so the two cannot order or filter the same rows
+// differently; a caller that needs the parent edge reads RegisteredTypes instead.
 func (r *Repository) RegisteredTypeNames(ctx context.Context, projectID uuid.UUID) ([]string, error) {
-	var names []string
+	types, err := r.RegisteredTypes(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(types))
+	for _, t := range types {
+		names = append(names, t.Name)
+	}
+	return names, nil
+}
+
+// RegisteredType is one live registered object type and its parent edge.
+//
+// Parent is the row's stored parent_type, or "" when the row holds none (NULL):
+// a NULL parent means the type sits directly under the reserved root Thing,
+// which is implicit and never a registry row of its own (design D3), so there is
+// nothing to name. A row may also spell the root out, which the prompt drops for
+// the same reason.
+type RegisteredType struct {
+	Name   string `bun:"type_name"`
+	Parent string `bun:"parent_type"`
+}
+
+// RegisteredTypes returns the project's live registered object types with their
+// parent edge, ordered by type name.
+//
+// It returns a slice, not a map, on purpose: discovery renders these types into
+// its prompt, and a map would make the rendered order depend on Go's randomised
+// iteration, i.e. make the prompt differ between two runs over the same project.
+// The ordering therefore comes from this ORDER BY, never from the caller.
+func (r *Repository) RegisteredTypes(ctx context.Context, projectID uuid.UUID) ([]RegisteredType, error) {
+	var rows []RegisteredType
 	err := r.db.NewSelect().
 		Table("kb.project_object_schema_registry").
 		Column("type_name").
+		// COALESCE keeps a NULL parent scanable into a plain string without a
+		// nullable field at every call site; "" is "no parent", exactly as the
+		// NULL means.
+		ColumnExpr("COALESCE(parent_type, '') AS parent_type").
 		Where("project_id = ?", projectID).
 		// A retired row keeps its definition history under a `~superseded`
 		// spelling; offering it would tell the model that spelling is a type to
 		// reuse, and the semantic reconcile would fold a new type into it.
 		Where("superseded_at IS NULL").
 		Order("type_name ASC").
-		Scan(ctx, &names)
+		Scan(ctx, &rows)
 	if err != nil {
-		r.log.Error("failed to list registered type names", logger.Error(err))
+		r.log.Error("failed to list registered types", logger.Error(err))
 		return nil, apperror.ErrInternal.WithInternal(err)
 	}
-	return names, nil
+	return rows, nil
 }
 
 // CurrentDiscoveredSchema returns the newest pending discovered pack for a
