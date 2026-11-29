@@ -149,10 +149,14 @@ func (r *Repository) terminalRunOutcome(ctx context.Context, runID string) {
 //
 // A write counts as an artifact when the tool was workspace_write or
 // workspace_edit, or when it was a workspace_git commit -- a commit counts even
-// if no file tool ran, because the agent may have edited through bash. The tool
-// names live in the query below rather than in a Go slice: a slice could only be
-// interpolated as a parameter, and the two filters here must stay a literal
-// `IN` list for the lateral subquery to be planned once.
+// if no file tool ran, because the agent may have edited through bash.
+//
+// The tool names are listed literally below rather than bound from a Go slice.
+// Binding is possible (bun's `In` appends the slice as parameters) but this
+// filter appears twice in the query -- once for "ever wrote", once for "wrote
+// within the window" -- so binding would restate the list twice and change the
+// SQL shape without changing behaviour. #1452 declared a writeToolNames slice
+// for this and never referenced it; the rule lives here.
 func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (runOutcomeFacts, AgentRunStatus, string, error) {
 	var row struct {
 		WorkRun      bool   `bun:"work_run"`
