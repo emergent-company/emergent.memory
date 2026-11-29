@@ -283,9 +283,24 @@ type EmbedResult struct {
 // BatchEmbedResult contains batch embedding results with usage data
 type BatchEmbedResult struct {
 	Embeddings [][]float32
-	Usage      *Usage
-	Model      string // the model name that produced these embeddings
-	Provider   string // "vertex", "googleai", or "openai"
+	// Errors is parallel to Embeddings and is nil when every input was
+	// embedded. A non-nil Errors[i] means input i could not be embedded (for
+	// example it exceeds the provider context window) while the rest of the
+	// batch succeeded; Embeddings[i] is then nil and must be treated as absent.
+	// It lets a caller fail one row without discarding the rest of the batch.
+	Errors   []error
+	Usage    *Usage
+	Model    string // the model name that produced these embeddings
+	Provider string // "vertex", "googleai", or "openai"
+}
+
+// ItemError returns the error for the i-th input of the batch, or nil when it
+// was embedded successfully (or the batch carries no per-item errors).
+func (r *BatchEmbedResult) ItemError(i int) error {
+	if r == nil || i < 0 || i >= len(r.Errors) {
+		return nil
+	}
+	return r.Errors[i]
 }
 
 // Usage contains token usage information
