@@ -24,11 +24,12 @@
   repaired rather than left to block the server: a catalogue parent is
   re-projected from the shipped catalogue, and a parent the catalogue does not
   define is adopted by `Thing`; both repairs are logged. The pass is idempotent
-  and refuses to serve when a project's tree cannot be proved — a cycle, a second
-  root, or a root row that declares a parent — naming the offending types. A
-  root row whose definition conflicts with the catalogue's is reported and left
-  unchanged rather than stopping the server. `emergent-type-tree` reports a
-  project's tree without writing, and reconciles it on demand with `-apply`.
+  and refuses to serve when a project's tree cannot be proved — a cycle or a
+  second root — naming the offending types. A root row that declares a parent has
+  it cleared, and one whose definition conflicts with the catalogue's is reported
+  and left unchanged, rather than either stopping the server.
+  `emergent-type-tree` reports a project's tree without writing, and reconciles
+  it on demand with `-apply`.
 - Discovery's `max_total_types` default is raised from 40 to 200, so a project
   converging onto a large part of the 71-type shipped catalogue is no longer
   declined by the auto-apply gate. The startup reconciliation lifts a project
