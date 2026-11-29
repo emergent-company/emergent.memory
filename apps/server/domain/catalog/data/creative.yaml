@@ -168,3 +168,377 @@ objectTypeSchemas:
       title: Author Name
   required:
   - headline
+- name: Comment
+  label: Comment
+  description: A written comment or reply on a creative work, post or discussion.
+  category: knowledge
+  parent: CreativeWork
+  labels:
+  - comment
+  - remark
+  - reply
+  - annotation
+  ui:
+    icon: lucide--message-circle
+    color: '#0EA5E9'
+  properties:
+    text:
+      type: string
+      description: The comment text.
+    author_name:
+      type: string
+      title: Author
+      description: Name of the person who wrote the comment.
+    date_created:
+      type: date
+      title: Created
+      description: Date written (YYYY-MM-DD).
+    upvote_count:
+      type: integer
+      title: Upvotes
+      description: Number of upvotes or likes.
+      minimum: 0
+  required:
+  - text
+- name: Question
+  label: Question
+  description: A question posed in a discussion, FAQ or support thread.
+  category: knowledge
+  parent: CreativeWork
+  labels:
+  - question
+  - query
+  - faq
+  ui:
+    icon: lucide--message-circle
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      title: Question
+      description: Short form of the question.
+    text:
+      type: string
+      description: Full question text.
+    answer_count:
+      type: integer
+      title: Answers
+      description: Number of answers given.
+      minimum: 0
+    date_created:
+      type: date
+      title: Asked
+      description: Date asked (YYYY-MM-DD).
+  required:
+  - name
+- name: Answer
+  label: Answer
+  description: An answer to a question in a discussion or FAQ.
+  category: knowledge
+  parent: Comment
+  labels:
+  - answer
+  - response
+  ui:
+    icon: lucide--message-circle
+    color: '#10B981'
+  properties:
+    text:
+      type: string
+      description: The answer text.
+    author_name:
+      type: string
+      title: Author
+      description: Name of the person who answered.
+    date_created:
+      type: date
+      title: Answered
+      description: Date answered (YYYY-MM-DD).
+    upvote_count:
+      type: integer
+      title: Upvotes
+      description: Number of upvotes or likes.
+      minimum: 0
+    is_accepted:
+      type: boolean
+      title: Accepted
+      description: Whether this is the accepted answer.
+  required:
+  - text
+- name: DiscussionForumPosting
+  label: Forum Post
+  description: A post or thread in a discussion forum or community board.
+  category: media
+  parent: Article
+  labels:
+  - thread
+  - forum post
+  - discussion
+  - forum thread
+  - discussion thread
+  ui:
+    icon: tabler--message-star
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Thread or post title.
+    text:
+      type: string
+      description: Post body.
+    author_name:
+      type: string
+      title: Author
+      description: Name of the person who posted.
+    date_published:
+      type: date
+      title: Posted
+      description: Date posted (YYYY-MM-DD).
+    comment_count:
+      type: integer
+      title: Comments
+      description: Number of replies in the thread.
+      minimum: 0
+  required:
+  - name
+- name: Chapter
+  label: Chapter
+  description: A chapter or numbered section of a book or other long work.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - chapter
+  - section
+  ui:
+    icon: tabler--book
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Chapter title.
+    page_start:
+      type: integer
+      title: First page
+      description: First page number.
+      minimum: 0
+    page_end:
+      type: integer
+      title: Last page
+      description: Last page number.
+      minimum: 0
+    position:
+      type: integer
+      description: Order of the chapter within the work.
+      minimum: 1
+  required:
+  - name
+- name: CreativeWorkSeries
+  label: Creative Work Series
+  description: A series of creative works such as a book series, journal run or anthology.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - series
+  - work series
+  - creative work series
+  ui:
+    icon: tabler--album
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: The series' name.
+    description:
+      type: string
+      description: What the series covers.
+    start_date:
+      type: date
+      title: Start date
+      description: When the series began (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: End date
+      description: When the series ended (YYYY-MM-DD), if applicable.
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: Periodical
+  label: Periodical
+  description: A periodical publication such as a journal, magazine or newspaper.
+  category: media
+  parent: CreativeWorkSeries
+  labels:
+  - journal
+  - magazine
+  - newspaper
+  - periodical
+  ui:
+    icon: tabler--article
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: The periodical's name.
+    issn:
+      type: string
+      description: ISSN, if assigned.
+    publisher_name:
+      type: string
+      title: Publisher
+      description: Publishing organization.
+    frequency:
+      type: string
+      description: Publication frequency.
+      enum:
+      - daily
+      - weekly
+      - monthly
+      - quarterly
+      - annual
+      - irregular
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: PublicationIssue
+  label: Publication Issue
+  description: One issue or edition of a periodical.
+  category: media
+  parent: CreativeWork
+  labels:
+  - issue
+  - edition
+  - publication issue
+  ui:
+    icon: tabler--article
+    color: '#C2410C'
+  properties:
+    name:
+      type: string
+      description: The issue's name or label.
+    issue_number:
+      type: string
+      title: Issue number
+      description: Issue number or label, e.g. 3 or Spring.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    page_start:
+      type: integer
+      title: First page
+      description: First page number.
+      minimum: 0
+    page_end:
+      type: integer
+      title: Last page
+      description: Last page number.
+      minimum: 0
+  required:
+  - name
+- name: PublicationVolume
+  label: Publication Volume
+  description: One volume of a periodical, usually covering a year of issues.
+  category: media
+  parent: CreativeWork
+  labels:
+  - volume
+  - publication volume
+  ui:
+    icon: tabler--book
+    color: '#9A3412'
+  properties:
+    name:
+      type: string
+      description: The volume's name or label.
+    volume_number:
+      type: string
+      title: Volume number
+      description: Volume number or label.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    number_of_issues:
+      type: integer
+      title: Issues
+      description: Number of issues in the volume.
+      minimum: 0
+  required:
+  - name
+- name: CreativeWorkSeason
+  label: Season
+  description: A season of a television or podcast series.
+  category: media
+  parent: CreativeWork
+  labels:
+  - season
+  - tv season
+  - series season
+  ui:
+    icon: tabler--device-tv
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Season title or label.
+    season_number:
+      type: integer
+      title: Season number
+      description: Position of the season in the series.
+      minimum: 1
+    number_of_episodes:
+      type: integer
+      title: Episodes
+      description: Number of episodes in the season.
+      minimum: 0
+    start_date:
+      type: date
+      title: Start date
+      description: First air date (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: End date
+      description: Last air date (YYYY-MM-DD).
+  required:
+  - name
+- name: MusicPlaylist
+  label: Music Playlist
+  description: A curated list of music recordings or tracks.
+  category: media
+  parent: CreativeWork
+  labels:
+  - playlist
+  - mixtape
+  - music playlist
+  ui:
+    icon: tabler--music
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The playlist's name.
+    description:
+      type: string
+      description: What the playlist is for.
+    num_tracks:
+      type: integer
+      title: Tracks
+      description: Number of tracks.
+      minimum: 0
+    genre:
+      type: array
+      description: Music genres in the playlist.
+      items:
+        type: string
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name

@@ -259,3 +259,50 @@ relationshipTypeSchemas:
   description: The episode belongs to this series.
   sourceType: Episode
   targetType: TVSeries
+- name: in_reply_to
+  label: In reply to
+  description: The comment or answer replies to this work or question.
+  sourceType: Comment
+  targetType: CreativeWork
+- name: has_answer
+  label: Has answer
+  description: The question has this answer.
+  sourceType: Question
+  targetType: Answer
+- name: part_of_event_series
+  label: Part of event series
+  description: The event belongs to this recurring event series.
+  sourceType: Event
+  targetType: EventSeries
+- name: works_on
+  label: Works on
+  description: The person contributes to this project.
+  sourceType: Person
+  targetType: Project
+- name: chapter_of
+  label: Chapter of
+  description: The chapter is part of this book.
+  sourceType: Chapter
+  targetType: Book
+- name: season_of
+  label: Season of
+  description: The season belongs to this series.
+  sourceType: CreativeWorkSeason
+  targetTypes:
+  - CreativeWorkSeries
+  - TVSeries
+- name: issue_of
+  label: Issue of
+  description: The issue is part of this periodical.
+  sourceType: PublicationIssue
+  targetType: Periodical
+- name: volume_of
+  label: Volume of
+  description: The volume is part of this periodical.
+  sourceType: PublicationVolume
+  targetType: Periodical
+- name: published_in
+  label: Published in
+  description: The article was published in this periodical.
+  sourceType: Article
+  targetType: Periodical

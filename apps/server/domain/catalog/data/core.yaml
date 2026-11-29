@@ -298,6 +298,53 @@ objectTypeSchemas:
       description: When the role ended (YYYY-MM-DD), if applicable.
   required:
   - name
+# schema.org models Project as an Organization subtype. The catalog anchors it at
+# Thing so a project does not inherit employment, membership or founder edges.
+- name: Project
+  label: Project
+  description: 'A planned effort with a defined goal, scope, timeframe and participants.
+
+    '
+  category: work
+  parent: Thing
+  labels:
+  - project
+  - initiative
+  - programme
+  - engagement
+  - venture
+  ui:
+    icon: tabler--briefcase
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: The project's name.
+    description:
+      type: string
+      description: Goal and scope of the project.
+    status:
+      type: string
+      description: Lifecycle status.
+      enum:
+      - planned
+      - active
+      - on_hold
+      - completed
+      - cancelled
+    start_date:
+      type: date
+      title: Start date
+      description: When the project began (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: End date
+      description: When the project ended or is due to end (YYYY-MM-DD).
+    url:
+      type: url
+      description: Project page or repository URL.
+  required:
+  - name
 - name: Device
   label: Device
   description: 'A piece of hardware or electronic equipment.
