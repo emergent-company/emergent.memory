@@ -1136,3 +1136,34 @@ func TestWorkBoardQueueReadout(t *testing.T) {
 		t.Errorf("an unknown queue read must not render a strip:\n%s", unknown)
 	}
 }
+
+// TestWorkPreviewActionButtonsForOutcomeClass pins the retry/continue verbs the
+// attention state offers (issue #1416): a terminal run class retries, and a
+// recoverable park continues, without a block being present.
+func TestWorkPreviewActionButtonsForOutcomeClass(t *testing.T) {
+	sm := defaultBoardStatusMap()
+
+	failed := renderHTML(t, workPreviewActionButtons(&WorkItem{
+		CanonicalID: "w1", Status: "in_progress",
+		LatestRunStatus: "failed", LatestRunFailureClass: "step_watchdog",
+	}, sm, nil))
+	if !strings.Contains(failed, "/work/items/w1/retry") {
+		t.Errorf("a terminal failure must expose retry:\n%s", failed)
+	}
+
+	parked := renderHTML(t, workPreviewActionButtons(&WorkItem{
+		CanonicalID: "w1", Status: "in_progress",
+		LatestRunStatus: "cancelled", LatestRunFailureClass: "step_limit",
+	}, sm, nil))
+	if !strings.Contains(parked, "/work/items/w1/continue") || strings.Contains(parked, "/work/items/w1/retry") {
+		t.Errorf("a step-limit park must expose continue, not retry:\n%s", parked)
+	}
+
+	live := renderHTML(t, workPreviewActionButtons(&WorkItem{
+		CanonicalID: "w1", Status: "in_progress", IsWorking: true,
+		LatestRunStatus: "working", LatestRunFailureClass: "no_artifact",
+	}, sm, nil))
+	if strings.Contains(live, "/work/items/w1/retry") || strings.Contains(live, "/work/items/w1/continue") {
+		t.Errorf("a live run must not expose retry or continue:\n%s", live)
+	}
+}

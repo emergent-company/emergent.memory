@@ -508,7 +508,7 @@ func (h *Handler) AddWorkItemComment(c echo.Context) error {
 // RetryWorkItem handles POST /api/projects/:projectId/work-items/:canonicalId/retry
 //
 // @Summary      Retry a work item
-// @Description  Returns a blocked work item to ready and enqueues it
+// @Description  Returns a blocked work item to ready and enqueues it; also retries an unblocked item whose latest run is terminal with no live run
 // @Tags         agents
 // @Accept       json
 // @Produce      json
