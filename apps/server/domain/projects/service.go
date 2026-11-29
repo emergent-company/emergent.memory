@@ -91,9 +91,15 @@ type deletionRepository interface {
 
 // AgentTriggerSyncer reconciles the in-memory trigger registrations of a
 // project's agents with the project's current deletion state. Satisfied by
-// *agents.TriggerService via fx injection; nil disables the hook (tests,
-// standalone wiring). Without it, deleting a project would leave its scheduled
-// agents firing until the next process start (#1287).
+// *agents.TriggerService; nil disables the hook (tests, standalone wiring).
+// Without it, deleting a project would leave its scheduled agents firing until
+// the next process start (#1287).
+//
+// It is installed with SetAgentTriggerSyncer rather than a NewService
+// parameter on purpose: *agents.TriggerService needs *mcp.Service, and
+// *mcp.Service needs *projects.Service, so taking it as a constructor
+// dependency makes the fx graph cyclic and the server refuses to start
+// (fixed in the same change that introduced it, 18d3041e7).
 type AgentTriggerSyncer interface {
 	SyncProjectAgents(ctx context.Context, projectID string) error
 }
@@ -127,7 +133,6 @@ type ServiceParams struct {
 	OrgMembershipReader OrgMembershipReader     `optional:"true"`
 	NotificationsSvc    *notifications.Service  `optional:"true"`
 	IngestionUnparker   IngestionBudgetUnparker `optional:"true"`
-	AgentTriggerSyncer  AgentTriggerSyncer      `optional:"true"`
 }
 
 // NewService creates a new project service
@@ -143,7 +148,6 @@ func NewService(p ServiceParams) *Service {
 		branchReader:        p.BranchReader,
 		orgMembershipReader: p.OrgMembershipReader,
 		deletionRepo:        p.Repo,
-		agentTriggerSyncer:  p.AgentTriggerSyncer,
 		notificationsSvc:    n,
 		ingestionUnparker:   p.IngestionUnparker,
 		gracePeriod:         DefaultDeletionGracePeriod,
@@ -158,6 +162,18 @@ func (s *Service) ConfigureDeletionGracePeriod(d time.Duration) {
 		return
 	}
 	s.gracePeriod = d
+}
+
+// SetAgentTriggerSyncer installs the agent-trigger reconciler after
+// construction. fx wires it from cmd/server once the agents feature has built
+// *agents.TriggerService; it is a setter and not a ServiceParams field because
+// TriggerService (via *mcp.Service) depends on *projects.Service, so injecting
+// it through the constructor closes a cycle in the fx graph (#1287).
+//
+// Nil is accepted and disables the hook. Called once during app construction,
+// before any request is served, so no locking is needed.
+func (s *Service) SetAgentTriggerSyncer(syncer AgentTriggerSyncer) {
+	s.agentTriggerSyncer = syncer
 }
 
 // unparkIngestionAfterBudgetChange makes a project's budget-blocked ingestion

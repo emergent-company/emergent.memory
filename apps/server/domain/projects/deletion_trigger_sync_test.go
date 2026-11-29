@@ -33,7 +33,7 @@ func TestRequestDeletion_StopsProjectAgents(t *testing.T) {
 	}
 	svc := newDeletionTestService(repo)
 	syncer := &fakeAgentTriggerSyncer{}
-	svc.agentTriggerSyncer = syncer
+	svc.SetAgentTriggerSyncer(syncer)
 
 	_, err := svc.RequestDeletion(context.Background(), testProjectUUID, "user-1")
 	require.NoError(t, err)
@@ -52,7 +52,7 @@ func TestRequestDeletion_ReconcilesOnIdempotentRetry(t *testing.T) {
 	}
 	svc := newDeletionTestService(repo)
 	syncer := &fakeAgentTriggerSyncer{}
-	svc.agentTriggerSyncer = syncer
+	svc.SetAgentTriggerSyncer(syncer)
 
 	info, err := svc.RequestDeletion(context.Background(), testProjectUUID, "user-1")
 	require.NoError(t, err)
@@ -68,7 +68,7 @@ func TestCancelDeletion_ReRegistersProjectAgents(t *testing.T) {
 	}
 	svc := newDeletionTestService(repo)
 	syncer := &fakeAgentTriggerSyncer{}
-	svc.agentTriggerSyncer = syncer
+	svc.SetAgentTriggerSyncer(syncer)
 
 	require.NoError(t, svc.CancelDeletion(context.Background(), testProjectUUID))
 	assert.Equal(t, []string{testProjectUUID}, syncer.projects)
@@ -82,7 +82,7 @@ func TestCancelDeletion_NotPendingDoesNotTouchAgents(t *testing.T) {
 	}
 	svc := newDeletionTestService(repo)
 	syncer := &fakeAgentTriggerSyncer{}
-	svc.agentTriggerSyncer = syncer
+	svc.SetAgentTriggerSyncer(syncer)
 
 	require.Error(t, svc.CancelDeletion(context.Background(), testProjectUUID))
 	assert.Empty(t, syncer.projects)
@@ -102,7 +102,7 @@ func TestRequestDeletion_SyncFailureDoesNotFailTheDelete(t *testing.T) {
 	}
 	svc := newDeletionTestService(repo)
 	syncer := &fakeAgentTriggerSyncer{err: assert.AnError}
-	svc.agentTriggerSyncer = syncer
+	svc.SetAgentTriggerSyncer(syncer)
 
 	info, err := svc.RequestDeletion(context.Background(), testProjectUUID, "user-1")
 	require.NoError(t, err)
@@ -111,13 +111,14 @@ func TestRequestDeletion_SyncFailureDoesNotFailTheDelete(t *testing.T) {
 	assert.Equal(t, []string{testProjectUUID}, syncer.projects)
 }
 
-// TestServiceWithoutTriggerSyncerIsNilSafe keeps the optional fx dependency
-// honest: an unwired service (tests, standalone) performs the deletion with no
-// panic and no reconcile call.
+// TestServiceWithoutTriggerSyncerIsNilSafe keeps the optional hook honest: an
+// unwired service (tests, standalone) performs the deletion with no panic and
+// no reconcile call, and an explicit nil setter is the same as no setter.
 func TestServiceWithoutTriggerSyncerIsNilSafe(t *testing.T) {
 	repo := &fakeDeletionRepo{
 		cancelFn: func(_ context.Context, _ string) (bool, error) { return true, nil },
 	}
 	svc := newDeletionTestService(repo)
+	svc.SetAgentTriggerSyncer(nil)
 	require.NoError(t, svc.CancelDeletion(context.Background(), testProjectUUID))
 }

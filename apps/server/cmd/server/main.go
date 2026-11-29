@@ -274,11 +274,15 @@ func featureFxOptions(f config.FeatureSet) []fx.Option {
 		opts = append(opts, fx.Provide(func(agentRepo *agents.Repository) blueprints.AgentRepo {
 			return agentRepo
 		}))
-		// Expose agents.TriggerService as projects.AgentTriggerSyncer (agents
-		// feature only) so a project soft-delete stops its scheduled agents in
-		// the same request instead of at the next process start (#1287).
-		opts = append(opts, fx.Provide(func(triggerSvc *agents.TriggerService) projects.AgentTriggerSyncer {
-			return triggerSvc
+		// Wire agents.TriggerService into projects.Service as the
+		// AgentTriggerSyncer (agents feature only) so a project soft-delete stops
+		// its scheduled agents in the same request instead of at the next
+		// process start (#1287). Installed through a setter in an fx.Invoke, not
+		// an fx.Provide: *agents.TriggerService needs *mcp.Service, which needs
+		// *projects.Service, so resolving it as a projects constructor argument
+		// closes a cycle and the server refuses to start (18d3041e7).
+		opts = append(opts, fx.Invoke(func(projectsSvc *projects.Service, triggerSvc *agents.TriggerService) {
+			projectsSvc.SetAgentTriggerSyncer(triggerSvc)
 		}))
 	}
 	if f.MCP {
