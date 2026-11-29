@@ -646,6 +646,14 @@ definitions:
         type: array
       productId:
         type: string
+      profiles:
+        description: |-
+          Profiles is the computed, selectable profile list (built-in plan plus any
+          configured in Config["profiles"]). Read-only: profiles are written through
+          Config, so this field never round-trips a write.
+        items:
+          $ref: '#/definitions/domain_agents.AgentProfile'
+        type: array
       projectId:
         type: string
       relationshipTypes:
@@ -839,6 +847,44 @@ definitions:
           $ref: '#/definitions/domain_agents.AgentWorkTrigger'
         type: array
     type: object
+  domain_agents.AgentProfile:
+    properties:
+      bannedTools:
+        description: |-
+          BannedTools are added to the definition's BannedTools for a run in this
+          profile. Banning is what removes a tool from the model's schema; a
+          toolPolicies deny only fails the call after the model has chosen it.
+        items:
+          type: string
+        type: array
+      description:
+        type: string
+      disabled:
+        description: Disabled removes a profile (including a built-in one) from the
+          definition.
+        type: boolean
+      id:
+        type: string
+      label:
+        type: string
+      noWriteCredentials:
+        description: |-
+          NoWriteCredentials strips every git credential the definition could
+          provision with, so the run can read the repository but cannot push. This
+          is the capability boundary: the sandbox is per run, so a local write is
+          discarded, and without a credential there is nothing to deliver with.
+
+          It is a capability narrowing, not a network sandbox: bash still runs
+          repository code, and the run keeps the Memory API token it needs to call
+          tools. A hostile repository is not made safe by plan mode.
+        type: boolean
+      systemPromptSuffix:
+        description: |-
+          SystemPromptSuffix is appended to the definition's system prompt for a run
+          in this profile, so the agent is told what it may not do instead of
+          discovering it by a refused tool call.
+        type: string
+    type: object
   domain_agents.AgentQuestionDTO:
     properties:
       agentId:
@@ -943,12 +989,24 @@ definitions:
         type: boolean
       name:
         type: string
+      oldestPendingSeconds:
+        description: |-
+          OldestPendingSeconds is how long the longest-waiting pending job has
+          waited. Depth alone cannot separate a queue draining a backlog from one
+          nothing is claiming.
+        type: integer
       pending:
         type: integer
       priority:
         type: integer
       processing:
         type: integer
+      stalled:
+        description: |-
+          Stalled is true when work is due on this queue and nothing is processing
+          it — the starvation shape, decided server-side so the board and the
+          reaper's log agree.
+        type: boolean
       updatedAt:
         type: string
     type: object
@@ -1745,12 +1803,23 @@ definitions:
         type: boolean
       key:
         type: string
+      latestRunAgeSeconds:
+        type: integer
       latestRunAgentName:
         type: string
       latestRunFailureClass:
         type: string
       latestRunId:
         type: string
+      latestRunQueued:
+        description: |-
+          LatestRunQueued is true while the latest run waits for a worker (the run
+          is queued and no worker has claimed its newest dispatch job), and
+          LatestRunAgeSeconds is how long that run has existed. Together they are
+          the difference between "queued · 49m" (a backlog draining) and a stuck
+          item; the card cannot infer either from LatestRunStatus, which reads
+          "submitted" for both.
+        type: boolean
       latestRunStatus:
         type: string
       name:
@@ -2520,6 +2589,15 @@ definitions:
       packId:
         type: string
       problems:
+        items:
+          type: string
+        type: array
+      projectedTypes:
+        description: |-
+          ProjectedTypes are the catalogue ancestors the install materialised so a
+          named type's declared parent resolves — types the caller did not ask for
+          (design D5). The install result reports them under the same name the
+          registry's batch and pack-install results use.
         items:
           type: string
         type: array
@@ -3315,6 +3393,12 @@ definitions:
         type: array
       frequency:
         type: integer
+      parent:
+        description: |-
+          Parent is the canonical supertype the type was discovered under, carried
+          from the job's discovered types so a finalized pack keeps the catalog's
+          tree edge (see DiscoveredType.Parent).
+        type: string
       properties:
         additionalProperties: {}
         type: object
@@ -4117,8 +4201,15 @@ definitions:
         items:
           type: string
         type: array
+      judge_verdict:
+        allOf:
+        - $ref: '#/definitions/domain_graph.MergeJudgeRecord'
+        description: |-
+          JudgeVerdict is the optional decision-model answer for this pair, when a
+          judge ran. Decided is false when the answer was below the threshold.
       resolution:
-        description: '"enriched", "overwritten", "skipped", "absorbed"'
+        description: '"enriched", "overwritten", "newest_source", "newest_target",
+          "skipped", "absorbed"'
         type: string
       same_entity_target_id:
         description: |-
@@ -4136,7 +4227,10 @@ definitions:
         description: display name of matched target
         type: string
       similarity_score:
-        description: Similarity fields — populated when Status == "similar"
+        description: |-
+          Similarity fields — populated for a similarity-probe candidate. They stay
+          set on an "added" object the judge ruled a distinct entity, as the reason
+          it was probed.
         type: number
       source_head_id:
         type: string
@@ -4206,10 +4300,23 @@ definitions:
       conflict_strategy:
         description: |-
           ConflictStrategy is the legacy field, used when Policy is empty.
-          "enrich" (default), "overwrite", "preserve_target", "block"
+          "enrich" (default), "overwrite", "preserve_target", "block", "newest"
         type: string
       execute:
         type: boolean
+      judge_max_per_run:
+        description: |-
+          JudgeMaxPerRun caps judge calls per merge. 0 inherits the project policy
+          (default 50, hard ceiling 1000). A request may lower the cap but never
+          raise it above the policy value. Only consulted when SameEntityJudge is
+          set and the project policy enables the judge.
+        type: integer
+      judge_threshold:
+        description: |-
+          JudgeThreshold is the minimum calibrated confidence for acting on a
+          judge verdict (0–1). 0 inherits the project policy (default 0.85). A
+          request may raise the floor but never lower it.
+        type: number
       limit:
         description: Override enumeration limit (testing)
         type: integer
@@ -4218,6 +4325,22 @@ definitions:
           Policy is a named preset that bundles similarity + conflict resolution behaviour.
           Takes precedence over ConflictStrategy when non-empty.
         type: string
+      reconcile_max_per_run:
+        description: |-
+          ReconcileMaxPerRun caps how many ConflictReconciler calls a single merge
+          may make before subsequent "reconcile" conflicts fall back to
+          deterministic newest-wins. 0 uses the default (50). Only consulted when
+          the resolved conflict action is "reconcile".
+        type: integer
+      same_entity_judge:
+        description: |-
+          SameEntityJudge requests the optional decision-model judge over objects
+          the cosine similarity probe classified as "similar". A confident verdict
+          absorbs a duplicate or lets a distinct sibling through as an addition;
+          an uncertain one leaves the pair for review. This is a request, not an
+          override: the project's knowledge-pipeline policy must also enable the
+          judge, and these fields are clamped to it.
+        type: boolean
       similarity_threshold:
         description: |-
           SimilarityThreshold overrides the policy default (0–1). Values closer to 1 are stricter.
@@ -4256,6 +4379,20 @@ definitions:
       fast_forward_count:
         type: integer
       hard_limit:
+        type: integer
+      judge_calls:
+        type: integer
+      judge_distinct_count:
+        type: integer
+      judge_enabled:
+        description: |-
+          JudgeEnabled reports whether the optional decision-model judge ran for
+          this merge. JudgeCalls is how many similarity pairs it judged;
+          JudgeSameEntityCount and JudgeDistinctCount split the confident verdicts
+          into absorbed duplicates and distinct additions. Pairs below the
+          confidence threshold appear in JudgeCalls only.
+        type: boolean
+      judge_same_entity_count:
         type: integer
       left_for_review_count:
         description: |-
@@ -5468,6 +5605,21 @@ definitions:
         type: number
     required:
     - query
+    type: object
+  domain_graph.MergeJudgeRecord:
+    properties:
+      confidence:
+        type: number
+      decided:
+        type: boolean
+      model:
+        type: string
+      preferred_version:
+        type: string
+      prompt_injection_suspected:
+        type: boolean
+      same_entity:
+        type: boolean
     type: object
   domain_graph.MergeReadinessResponse:
     properties:
@@ -7103,14 +7255,14 @@ definitions:
     type: object
   domain_mcpregistry.MCPServerTarget:
     enum:
+    - auto
     - server
     - device
-    - auto
     type: string
     x-enum-varnames:
+    - importTargetAuto
     - TargetServer
     - TargetDevice
-    - importTargetAuto
   domain_mcpregistry.MCPServerToolDTO:
     properties:
       config:
@@ -7765,6 +7917,12 @@ definitions:
       project_id:
         type: string
       project_name:
+        type: string
+      project_scope:
+        description: |-
+          ProjectScope is the consent model the grant was approved under (#1163):
+          "project" (bound to project_id) or "account" (the app may switch to any
+          project the user belongs to). Older grants report "project".
         type: string
       revoked_at:
         type: string
@@ -9751,6 +9909,16 @@ definitions:
         type: object
       namespace:
         type: string
+      parent:
+        description: |-
+          Parent is the type this one specializes, e.g. "CreativeWork". It is a
+          pointer so "omitted" is distinguishable from "": an omitted parent (or one
+          that is only whitespace, which reads as omitted) is the reserved root, and
+          a parent that is a case variant of the root is normalised to the root. The
+          repository resolves it against the project's live types and the shipped
+          catalogue before storing, so the row carries the spelling the tree walks
+          (design D7).
+        type: string
       type_name:
         type: string
       ui_config:
@@ -9831,6 +9999,13 @@ definitions:
         type: string
       schema_version:
         type: integer
+      type_name:
+        description: |-
+          TypeName is the spelling of the type name stored with this snapshot —
+          the one in force when the version was written. It can differ from the
+          live registry row's type_name when a repair carries history across a
+          rename, so clients can show when the spelling changed (#1236).
+        type: string
       ui_config:
         description: |-
           UIConfig is the snapshot of the registry's ui_config: one type's
@@ -9876,14 +10051,49 @@ definitions:
         description: Relations - for joining
       namespace:
         type: string
+      parentType:
+        description: |-
+          ParentType is the immediate parent in the object-type tree, resolving
+          within the project's live types and terminating at the reserved root
+          Thing. NULL until the hierarchy reconciliation backfills it; a legacy
+          unparented non-root row reads as a child of Thing.
+        type: string
       projectId:
         type: string
+      projected:
+        description: |-
+          Projected marks a row that exists only so a descendant's ancestor chain is
+          resolvable (an ancestor projected from the catalogue rather than requested
+          or installed). Projected rows are not offered to extraction.
+        type: boolean
+      projectedAncestors:
+        description: |-
+          ProjectedAncestors names the catalogue ancestors a write projected to make
+          this type's parent chain resolvable (design D5). It is a response-only
+          field, not a column: it is populated by the write that did the projection
+          so the caller learns which rows were added on its behalf.
+        items:
+          type: string
+        type: array
       schemaId:
         type: string
       schemaVersion:
         type: integer
       source:
         description: '''template'', ''custom'', ''discovered'''
+        type: string
+      supersededAt:
+        description: |-
+          SupersededAt marks a retired row. `superseded_at IS NULL` is the
+          definition of a live row: a retired row is never listed, counted or
+          resolved as a live type, but is kept so its definition history survives.
+        type: string
+      supersededBy:
+        description: |-
+          SupersededBy is the live row that replaced this one when a duplicate
+          spelling or name collision was resolved in its favour. A type retired
+          without a replacement points at itself: the definition is preserved under
+          this row's archived spelling, and no other live row claims it.
         type: string
       typeName:
         type: string
@@ -9919,6 +10129,24 @@ definitions:
           type: string
         type: array
       type:
+        type: string
+    type: object
+  domain_schemaregistry.RetiredType:
+    properties:
+      archivedTypeName:
+        type: string
+      supersededAt:
+        type: string
+      typeName:
+        type: string
+    type: object
+  domain_schemaregistry.RetiredTypeEntry:
+    properties:
+      archivedTypeName:
+        type: string
+      id:
+        type: string
+      supersededAt:
         type: string
     type: object
   domain_schemaregistry.SchemaRegistryEntryDTO:
@@ -9958,6 +10186,19 @@ definitions:
         items:
           $ref: '#/definitions/domain_schemaregistry.RelationshipTypeInfo'
         type: array
+      parentType:
+        description: |-
+          ParentType is the type's immediate parent in the object-type tree. The key
+          is the registry entity's (`parentType`, not `parent_type`) on purpose: one
+          field then reads the parent out of a list, a get and the create/update
+          response, which returns the entity.
+        type: string
+      projected:
+        description: |-
+          Projected marks a row that exists only to make a descendant's ancestor
+          chain resolvable (an ancestor projected from the catalogue rather than
+          requested or installed). Projected rows are not offered to extraction.
+        type: boolean
       schema_id:
         type: string
       schema_name:
@@ -10011,6 +10252,14 @@ definitions:
           unmarshal that column as an object, so an array is not a valid shape.
         type: object
       namespace:
+        type: string
+      parent:
+        description: |-
+          Parent is the type's new parent. It is a pointer so an omitted field (or
+          one that is only whitespace, which reads as omitted) preserves the stored
+          edge instead of clearing it — an older client that has never heard of
+          "parent" must not be able to empty a tree it did not know about (design
+          D7). A re-parent bumps schema_version (design D14).
         type: string
       ui_config:
         description: |-
@@ -10121,11 +10370,28 @@ definitions:
           MigrationStatus describes the auto-migration state:
           "pending", "skipped", "blocked", "chain_unresolvable"
         type: string
+      projected_types:
+        description: |-
+          ProjectedTypes are the catalogue ancestors this install materialised so a
+          declared parent resolves — types the caller did not name (design D5). They
+          are rows with source 'catalog' and projected true.
+        items:
+          type: string
+        type: array
       replaced_types:
         description: |-
           ReplacedTypes are type names already registered by this same pack (an
           upgrade) whose definitions were replaced by the incoming version. A pack
           owns its types: refreshing them on upgrade is not a cross-pack conflict.
+        items:
+          type: string
+        type: array
+      retired_types:
+        description: |-
+          RetiredTypes are declarations the project has retired. The pack still
+          declares them, but a retirement stops offering the type and must survive a
+          re-install, so no live registry row is written for them and the readers
+          filter the declaration (#1327).
         items:
           type: string
         type: array
@@ -10601,6 +10867,14 @@ definitions:
         items:
           type: string
         type: array
+      ancestors:
+        description: |-
+          Ancestors is the resolved ancestor chain, nearest-first, ending at the
+          reserved root (or at a parent the project does not define). It is
+          derived, never stored.
+        items:
+          type: string
+        type: array
       boardEnabled:
         description: |-
           Object-driven work configuration (P4): board-enabled flag, allowed work
@@ -10616,9 +10890,45 @@ definitions:
         type: string
       name:
         type: string
+      parent:
+        description: |-
+          Parent is the type's single supertype as declared by its pack (canonical
+          schema.org subClassOf). It is empty when the pack declares none; a type
+          with no declared parent is resolved as a child of the reserved root
+          (RootTypeName), which is why reads tolerate the legacy unparented state.
+        type: string
+      projected:
+        description: |-
+          Projected marks a type that exists only to make a descendant's ancestor
+          chain resolvable (design D3, D5). The compiled-types path marks it; a
+          pack-declared type is never projected. Populated from the registry once
+          migration 00329 lands; always false in the dark phase.
+        type: boolean
       properties:
         items:
           type: integer
+        type: array
+      required:
+        description: |-
+          Required lists the property names the pack marks required on this type
+          itself. It is the type's own declaration, not the resolved union.
+        items:
+          type: string
+        type: array
+      resolvedProperties:
+        description: |-
+          ResolvedProperties is the effective property set: the type's own
+          declarations merged over its ancestors' (child-first, own wins on a
+          collision). Properties keeps the type's own declarations, so a caller
+          that needs only those is unaffected (design D9).
+        type: object
+      resolvedRequired:
+        description: |-
+          ResolvedRequired is the union of the type's own required list and every
+          ancestor's: a required property inherited from an ancestor stays
+          required.
+        items:
+          type: string
         type: array
       schemaId:
         type: string
@@ -13595,7 +13905,7 @@ info:
     name: MIT
     url: https://opensource.org/licenses/MIT
   title: Memory API
-  version: 0.105.1
+  version: 0.106.0
 paths:
   /.well-known/oauth-authorization-server:
     get:
@@ -25564,11 +25874,12 @@ paths:
       - api-tokens
   /api/projects/{projectId}/work-items:
     get:
-      description: 'Returns the Kanban projection of board-enabled work items (object
-        HEAD joined to latest run), filterable by status and type. Property bags are
-        only included on request (`include=properties`): a board page renders a card
-        excerpt from them, while a caller that only needs identities (a run→item join
-        over 1000 items) should not pay for the full text.'
+      description: 'Returns the board projection of board-enabled work items (object
+        HEAD joined to latest run), newest first, with `limit` applied per object
+        type. Filterable by status, type, or the agent definition currently working
+        on them (`workingAgent`). Property bags are only included on request (`include=properties`):
+        a board page renders a card excerpt from them, while a caller that only needs
+        identities (a run→item join over 1000 items) should not pay for the full text.'
       parameters:
       - description: Project ID
         in: path
@@ -25583,7 +25894,13 @@ paths:
         in: query
         name: type
         type: string
-      - description: Max items (default 200, max 1000)
+      - description: Only items with a live run owned by this agent definition ID
+          (newest first, a plain cap)
+        in: query
+        name: workingAgent
+        type: string
+      - description: Max items per type (default 200, max 1000); 10 (max 100) when
+          workingAgent is set
         in: query
         name: limit
         type: integer
@@ -26090,6 +26407,52 @@ paths:
       summary: List project types
       tags:
       - schema-registry
+  /api/schema-registry/projects/{projectId}/retired-types:
+    get:
+      consumes:
+      - application/json
+      description: 'Returns the project''s retired registry rows, newest retirement
+        first. A retired row is never offered as a type: this read is the only route
+        back to one, and each entry reports the archived spelling the version-history
+        read accepts and when the row was retired. A row retired by RetireType or
+        by the hierarchy migration embeds the name it was declared under in that spelling,
+        so search can find it from the original name as well as the archived one.'
+      parameters:
+      - description: Project ID (UUID)
+        in: path
+        name: projectId
+        required: true
+        type: string
+      - description: Only rows whose archived spelling contains this substring (case-insensitive)
+        in: query
+        name: search
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Retired rows, newest retirement first
+          schema:
+            items:
+              $ref: '#/definitions/domain_schemaregistry.RetiredTypeEntry'
+            type: array
+        "400":
+          description: Bad request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "500":
+          description: Internal server error
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: List retired object types
+      tags:
+      - schema-registry
   /api/schema-registry/projects/{projectId}/stats:
     get:
       consumes:
@@ -26176,7 +26539,9 @@ paths:
     delete:
       consumes:
       - application/json
-      description: Removes a type from the project schema registry
+      description: Removes a leaf type from the project schema registry. A type that
+        still has live child types is refused with 409 naming them, and its version
+        history is deleted with it.
       parameters:
       - description: Project ID (UUID)
         in: path
@@ -26203,6 +26568,10 @@ paths:
             $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
         "404":
           description: Type not found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "409":
+          description: Type still has live children
           schema:
             $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
         "500":
@@ -26308,12 +26677,68 @@ paths:
       summary: Update registered type
       tags:
       - schema-registry
+  /api/schema-registry/projects/{projectId}/types/{typeName}/retire:
+    post:
+      consumes:
+      - application/json
+      description: 'Retires a leaf type in place: it stops being offered, its definition
+        history is kept, and its original spelling is freed for a new declaration.
+        A pack-contributed type is retired the same way; because the pack keeps declaring
+        it, the compiled-types view, extraction/validation and the classifier prompt
+        filter that declaration against the retirement record, and a pack re-install
+        does not resurrect the type. A type that still has live child types is refused
+        with 409 naming them, and an already-retired type is reported as a conflict
+        rather than silently retired twice.'
+      parameters:
+      - description: Project ID (UUID)
+        in: path
+        name: projectId
+        required: true
+        type: string
+      - description: Object type name
+        in: path
+        name: typeName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The archived spelling the type now holds
+          schema:
+            $ref: '#/definitions/domain_schemaregistry.RetiredType'
+        "400":
+          description: Bad request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Type not found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "409":
+          description: Type still has live children, or is already retired
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "500":
+          description: Internal server error
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: Retire registered type
+      tags:
+      - schema-registry
   /api/schema-registry/projects/{projectId}/types/{typeName}/versions:
     get:
       consumes:
       - application/json
       description: Returns the persisted version history for a registered object type,
-        newest first
+        newest first. A retired type's history is readable under the archived spelling
+        RetireType returned; its definition read remains a 404.
       parameters:
       - description: Project ID (UUID)
         in: path

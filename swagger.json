@@ -16,7 +16,7 @@
             "name": "MIT",
             "url": "https://opensource.org/licenses/MIT"
         },
-        "version": "0.105.1"
+        "version": "0.106.0"
     },
     "basePath": "/",
     "paths": {
@@ -18140,7 +18140,7 @@
                         "bearerAuth": []
                     }
                 ],
-                "description": "Returns the Kanban projection of board-enabled work items (object HEAD joined to latest run), filterable by status and type. Property bags are only included on request (`include=properties`): a board page renders a card excerpt from them, while a caller that only needs identities (a run→item join over 1000 items) should not pay for the full text.",
+                "description": "Returns the board projection of board-enabled work items (object HEAD joined to latest run), newest first, with `limit` applied per object type. Filterable by status, type, or the agent definition currently working on them (`workingAgent`). Property bags are only included on request (`include=properties`): a board page renders a card excerpt from them, while a caller that only needs identities (a run→item join over 1000 items) should not pay for the full text.",
                 "produces": [
                     "application/json"
                 ],
@@ -18169,8 +18169,14 @@
                         "in": "query"
                     },
                     {
+                        "type": "string",
+                        "description": "Only items with a live run owned by this agent definition ID (newest first, a plain cap)",
+                        "name": "workingAgent",
+                        "in": "query"
+                    },
+                    {
                         "type": "integer",
-                        "description": "Max items (default 200, max 1000)",
+                        "description": "Max items per type (default 200, max 1000); 10 (max 100) when workingAgent is set",
                         "name": "limit",
                         "in": "query"
                     },
@@ -18889,6 +18895,70 @@
                 }
             }
         },
+        "/api/schema-registry/projects/{projectId}/retired-types": {
+            "get": {
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ],
+                "description": "Returns the project's retired registry rows, newest retirement first. A retired row is never offered as a type: this read is the only route back to one, and each entry reports the archived spelling the version-history read accepts and when the row was retired. A row retired by RetireType or by the hierarchy migration embeds the name it was declared under in that spelling, so search can find it from the original name as well as the archived one.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "schema-registry"
+                ],
+                "summary": "List retired object types",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Project ID (UUID)",
+                        "name": "projectId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Only rows whose archived spelling contains this substring (case-insensitive)",
+                        "name": "search",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Retired rows, newest retirement first",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/domain_schemaregistry.RetiredTypeEntry"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/api/schema-registry/projects/{projectId}/stats": {
             "get": {
                 "security": [
@@ -19162,7 +19232,7 @@
                         "bearerAuth": []
                     }
                 ],
-                "description": "Removes a type from the project schema registry",
+                "description": "Removes a leaf type from the project schema registry. A type that still has live child types is refused with 409 naming them, and its version history is deleted with it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -19211,6 +19281,86 @@
                             "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
                         }
                     },
+                    "409": {
+                        "description": "Type still has live children",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/schema-registry/projects/{projectId}/types/{typeName}/retire": {
+            "post": {
+                "security": [
+                    {
+                        "bearerAuth": []
+                    }
+                ],
+                "description": "Retires a leaf type in place: it stops being offered, its definition history is kept, and its original spelling is freed for a new declaration. A pack-contributed type is retired the same way; because the pack keeps declaring it, the compiled-types view, extraction/validation and the classifier prompt filter that declaration against the retirement record, and a pack re-install does not resurrect the type. A type that still has live child types is refused with 409 naming them, and an already-retired type is reported as a conflict rather than silently retired twice.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "schema-registry"
+                ],
+                "summary": "Retire registered type",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Project ID (UUID)",
+                        "name": "projectId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Object type name",
+                        "name": "typeName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The archived spelling the type now holds",
+                        "schema": {
+                            "$ref": "#/definitions/domain_schemaregistry.RetiredType"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Type not found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Type still has live children, or is already retired",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error"
+                        }
+                    },
                     "500": {
                         "description": "Internal server error",
                         "schema": {
@@ -19227,7 +19377,7 @@
                         "bearerAuth": []
                     }
                 ],
-                "description": "Returns the persisted version history for a registered object type, newest first",
+                "description": "Returns the persisted version history for a registered object type, newest first. A retired type's history is readable under the archived spelling RetireType returned; its definition read remains a 404.",
                 "consumes": [
                     "application/json"
                 ],
@@ -31268,6 +31418,13 @@
                 "productId": {
                     "type": "string"
                 },
+                "profiles": {
+                    "description": "Profiles is the computed, selectable profile list (built-in plan plus any\nconfigured in Config[\"profiles\"]). Read-only: profiles are written through\nConfig, so this field never round-trips a write.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/domain_agents.AgentProfile"
+                    }
+                },
                 "projectId": {
                     "type": "string"
                 },
@@ -31507,6 +31664,39 @@
                 }
             }
         },
+        "domain_agents.AgentProfile": {
+            "type": "object",
+            "properties": {
+                "bannedTools": {
+                    "description": "BannedTools are added to the definition's BannedTools for a run in this\nprofile. Banning is what removes a tool from the model's schema; a\ntoolPolicies deny only fails the call after the model has chosen it.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "description": {
+                    "type": "string"
+                },
+                "disabled": {
+                    "description": "Disabled removes a profile (including a built-in one) from the definition.",
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "noWriteCredentials": {
+                    "description": "NoWriteCredentials strips every git credential the definition could\nprovision with, so the run can read the repository but cannot push. This\nis the capability boundary: the sandbox is per run, so a local write is\ndiscarded, and without a credential there is nothing to deliver with.\n\nIt is a capability narrowing, not a network sandbox: bash still runs\nrepository code, and the run keeps the Memory API token it needs to call\ntools. A hostile repository is not made safe by plan mode.",
+                    "type": "boolean"
+                },
+                "systemPromptSuffix": {
+                    "description": "SystemPromptSuffix is appended to the definition's system prompt for a run\nin this profile, so the agent is told what it may not do instead of\ndiscovering it by a refused tool call.",
+                    "type": "string"
+                }
+            }
+        },
         "domain_agents.AgentQuestionDTO": {
             "type": "object",
             "properties": {
@@ -31648,6 +31838,10 @@
                 "name": {
                     "type": "string"
                 },
+                "oldestPendingSeconds": {
+                    "description": "OldestPendingSeconds is how long the longest-waiting pending job has\nwaited. Depth alone cannot separate a queue draining a backlog from one\nnothing is claiming.",
+                    "type": "integer"
+                },
                 "pending": {
                     "type": "integer"
                 },
@@ -31656,6 +31850,10 @@
                 },
                 "processing": {
                     "type": "integer"
+                },
+                "stalled": {
+                    "description": "Stalled is true when work is due on this queue and nothing is processing\nit — the starvation shape, decided server-side so the board and the\nreaper's log agree.",
+                    "type": "boolean"
                 },
                 "updatedAt": {
                     "type": "string"
@@ -32689,6 +32887,9 @@
                 "key": {
                     "type": "string"
                 },
+                "latestRunAgeSeconds": {
+                    "type": "integer"
+                },
                 "latestRunAgentName": {
                     "type": "string"
                 },
@@ -32697,6 +32898,10 @@
                 },
                 "latestRunId": {
                     "type": "string"
+                },
+                "latestRunQueued": {
+                    "description": "LatestRunQueued is true while the latest run waits for a worker (the run\nis queued and no worker has claimed its newest dispatch job), and\nLatestRunAgeSeconds is how long that run has existed. Together they are\nthe difference between \"queued · 49m\" (a backlog draining) and a stuck\nitem; the card cannot infer either from LatestRunStatus, which reads\n\"submitted\" for both.",
+                    "type": "boolean"
                 },
                 "latestRunStatus": {
                     "type": "string"
@@ -33791,6 +33996,13 @@
                     "type": "string"
                 },
                 "problems": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "projectedTypes": {
+                    "description": "ProjectedTypes are the catalogue ancestors the install materialised so a\nnamed type's declared parent resolves — types the caller did not ask for\n(design D5). The install result reports them under the same name the\nregistry's batch and pack-install results use.",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -34897,6 +35109,10 @@
                 "frequency": {
                     "type": "integer"
                 },
+                "parent": {
+                    "description": "Parent is the canonical supertype the type was discovered under, carried\nfrom the job's discovered types so a finalized pack keeps the catalog's\ntree edge (see DiscoveredType.Parent).",
+                    "type": "string"
+                },
                 "properties": {
                     "type": "object",
                     "additionalProperties": {}
@@ -35990,8 +36206,16 @@
                         "type": "string"
                     }
                 },
+                "judge_verdict": {
+                    "description": "JudgeVerdict is the optional decision-model answer for this pair, when a\njudge ran. Decided is false when the answer was below the threshold.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/domain_graph.MergeJudgeRecord"
+                        }
+                    ]
+                },
                 "resolution": {
-                    "description": "\"enriched\", \"overwritten\", \"skipped\", \"absorbed\"",
+                    "description": "\"enriched\", \"overwritten\", \"newest_source\", \"newest_target\", \"skipped\", \"absorbed\"",
                     "type": "string"
                 },
                 "same_entity_target_id": {
@@ -36007,7 +36231,7 @@
                     "type": "string"
                 },
                 "similarity_score": {
-                    "description": "Similarity fields — populated when Status == \"similar\"",
+                    "description": "Similarity fields — populated for a similarity-probe candidate. They stay\nset on an \"added\" object the judge ruled a distinct entity, as the reason\nit was probed.",
                     "type": "number"
                 },
                 "source_head_id": {
@@ -36105,11 +36329,19 @@
             ],
             "properties": {
                 "conflict_strategy": {
-                    "description": "ConflictStrategy is the legacy field, used when Policy is empty.\n\"enrich\" (default), \"overwrite\", \"preserve_target\", \"block\"",
+                    "description": "ConflictStrategy is the legacy field, used when Policy is empty.\n\"enrich\" (default), \"overwrite\", \"preserve_target\", \"block\", \"newest\"",
                     "type": "string"
                 },
                 "execute": {
                     "type": "boolean"
+                },
+                "judge_max_per_run": {
+                    "description": "JudgeMaxPerRun caps judge calls per merge. 0 inherits the project policy\n(default 50, hard ceiling 1000). A request may lower the cap but never\nraise it above the policy value. Only consulted when SameEntityJudge is\nset and the project policy enables the judge.",
+                    "type": "integer"
+                },
+                "judge_threshold": {
+                    "description": "JudgeThreshold is the minimum calibrated confidence for acting on a\njudge verdict (0–1). 0 inherits the project policy (default 0.85). A\nrequest may raise the floor but never lower it.",
+                    "type": "number"
                 },
                 "limit": {
                     "description": "Override enumeration limit (testing)",
@@ -36118,6 +36350,14 @@
                 "policy": {
                     "description": "Policy is a named preset that bundles similarity + conflict resolution behaviour.\nTakes precedence over ConflictStrategy when non-empty.",
                     "type": "string"
+                },
+                "reconcile_max_per_run": {
+                    "description": "ReconcileMaxPerRun caps how many ConflictReconciler calls a single merge\nmay make before subsequent \"reconcile\" conflicts fall back to\ndeterministic newest-wins. 0 uses the default (50). Only consulted when\nthe resolved conflict action is \"reconcile\".",
+                    "type": "integer"
+                },
+                "same_entity_judge": {
+                    "description": "SameEntityJudge requests the optional decision-model judge over objects\nthe cosine similarity probe classified as \"similar\". A confident verdict\nabsorbs a duplicate or lets a distinct sibling through as an addition;\nan uncertain one leaves the pair for review. This is a request, not an\noverride: the project's knowledge-pipeline policy must also enable the\njudge, and these fields are clamped to it.",
+                    "type": "boolean"
                 },
                 "similarity_threshold": {
                     "description": "SimilarityThreshold overrides the policy default (0–1). Values closer to 1 are stricter.\nOnly used when the resolved policy enables similarity.",
@@ -36164,6 +36404,19 @@
                     "type": "integer"
                 },
                 "hard_limit": {
+                    "type": "integer"
+                },
+                "judge_calls": {
+                    "type": "integer"
+                },
+                "judge_distinct_count": {
+                    "type": "integer"
+                },
+                "judge_enabled": {
+                    "description": "JudgeEnabled reports whether the optional decision-model judge ran for\nthis merge. JudgeCalls is how many similarity pairs it judged;\nJudgeSameEntityCount and JudgeDistinctCount split the confident verdicts\ninto absorbed duplicates and distinct additions. Pairs below the\nconfidence threshold appear in JudgeCalls only.",
+                    "type": "boolean"
+                },
+                "judge_same_entity_count": {
                     "type": "integer"
                 },
                 "left_for_review_count": {
@@ -37807,6 +38060,29 @@
                 },
                 "vectorWeight": {
                     "type": "number"
+                }
+            }
+        },
+        "domain_graph.MergeJudgeRecord": {
+            "type": "object",
+            "properties": {
+                "confidence": {
+                    "type": "number"
+                },
+                "decided": {
+                    "type": "boolean"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "preferred_version": {
+                    "type": "string"
+                },
+                "prompt_injection_suspected": {
+                    "type": "boolean"
+                },
+                "same_entity": {
+                    "type": "boolean"
                 }
             }
         },
@@ -40165,14 +40441,14 @@
         "domain_mcpregistry.MCPServerTarget": {
             "type": "string",
             "enum": [
+                "auto",
                 "server",
-                "device",
-                "auto"
+                "device"
             ],
             "x-enum-varnames": [
+                "importTargetAuto",
                 "TargetServer",
-                "TargetDevice",
-                "importTargetAuto"
+                "TargetDevice"
             ]
         },
         "domain_mcpregistry.MCPServerToolDTO": {
@@ -41139,6 +41415,10 @@
                     "type": "string"
                 },
                 "project_name": {
+                    "type": "string"
+                },
+                "project_scope": {
+                    "description": "ProjectScope is the consent model the grant was approved under (#1163):\n\"project\" (bound to project_id) or \"account\" (the app may switch to any\nproject the user belongs to). Older grants report \"project\".",
                     "type": "string"
                 },
                 "revoked_at": {
@@ -43852,6 +44132,10 @@
                 "namespace": {
                     "type": "string"
                 },
+                "parent": {
+                    "description": "Parent is the type this one specializes, e.g. \"CreativeWork\". It is a\npointer so \"omitted\" is distinguishable from \"\": an omitted parent (or one\nthat is only whitespace, which reads as omitted) is the reserved root, and\na parent that is a case variant of the root is normalised to the root. The\nrepository resolves it against the project's live types and the shipped\ncatalogue before storing, so the row carries the spelling the tree walks\n(design D7).",
+                    "type": "string"
+                },
                 "type_name": {
                     "type": "string"
                 },
@@ -43943,6 +44227,10 @@
                 "schema_version": {
                     "type": "integer"
                 },
+                "type_name": {
+                    "description": "TypeName is the spelling of the type name stored with this snapshot —\nthe one in force when the version was written. It can differ from the\nlive registry row's type_name when a repair carries history across a\nrename, so clients can show when the spelling changed (#1236).",
+                    "type": "string"
+                },
                 "ui_config": {
                     "description": "UIConfig is the snapshot of the registry's ui_config: one type's\npresentation config object copied from the pack's ui_configs[typeName]\n({\"icon\":\"...\",\"color\":\"...\"}) or supplied verbatim by the HTTP\nCreateType/UpdateType handlers. It is not a map keyed by control name or\nby type name.",
                     "type": "object"
@@ -43989,8 +44277,23 @@
                 "namespace": {
                     "type": "string"
                 },
+                "parentType": {
+                    "description": "ParentType is the immediate parent in the object-type tree, resolving\nwithin the project's live types and terminating at the reserved root\nThing. NULL until the hierarchy reconciliation backfills it; a legacy\nunparented non-root row reads as a child of Thing.",
+                    "type": "string"
+                },
                 "projectId": {
                     "type": "string"
+                },
+                "projected": {
+                    "description": "Projected marks a row that exists only so a descendant's ancestor chain is\nresolvable (an ancestor projected from the catalogue rather than requested\nor installed). Projected rows are not offered to extraction.",
+                    "type": "boolean"
+                },
+                "projectedAncestors": {
+                    "description": "ProjectedAncestors names the catalogue ancestors a write projected to make\nthis type's parent chain resolvable (design D5). It is a response-only\nfield, not a column: it is populated by the write that did the projection\nso the caller learns which rows were added on its behalf.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "schemaId": {
                     "type": "string"
@@ -44000,6 +44303,14 @@
                 },
                 "source": {
                     "description": "'template', 'custom', 'discovered'",
+                    "type": "string"
+                },
+                "supersededAt": {
+                    "description": "SupersededAt marks a retired row. `superseded_at IS NULL` is the\ndefinition of a live row: a retired row is never listed, counted or\nresolved as a live type, but is kept so its definition history survives.",
+                    "type": "string"
+                },
+                "supersededBy": {
+                    "description": "SupersededBy is the live row that replaced this one when a duplicate\nspelling or name collision was resolved in its favour. A type retired\nwithout a replacement points at itself: the definition is preserved under\nthis row's archived spelling, and no other live row claims it.",
                     "type": "string"
                 },
                 "typeName": {
@@ -44049,6 +44360,34 @@
                 }
             }
         },
+        "domain_schemaregistry.RetiredType": {
+            "type": "object",
+            "properties": {
+                "archivedTypeName": {
+                    "type": "string"
+                },
+                "supersededAt": {
+                    "type": "string"
+                },
+                "typeName": {
+                    "type": "string"
+                }
+            }
+        },
+        "domain_schemaregistry.RetiredTypeEntry": {
+            "type": "object",
+            "properties": {
+                "archivedTypeName": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "supersededAt": {
+                    "type": "string"
+                }
+            }
+        },
         "domain_schemaregistry.SchemaRegistryEntryDTO": {
             "type": "object",
             "properties": {
@@ -44092,6 +44431,14 @@
                     "items": {
                         "$ref": "#/definitions/domain_schemaregistry.RelationshipTypeInfo"
                     }
+                },
+                "parentType": {
+                    "description": "ParentType is the type's immediate parent in the object-type tree. The key\nis the registry entity's (`parentType`, not `parent_type`) on purpose: one\nfield then reads the parent out of a list, a get and the create/update\nresponse, which returns the entity.",
+                    "type": "string"
+                },
+                "projected": {
+                    "description": "Projected marks a row that exists only to make a descendant's ancestor\nchain resolvable (an ancestor projected from the catalogue rather than\nrequested or installed). Projected rows are not offered to extraction.",
+                    "type": "boolean"
                 },
                 "schema_id": {
                     "type": "string"
@@ -44162,6 +44509,10 @@
                     "type": "object"
                 },
                 "namespace": {
+                    "type": "string"
+                },
+                "parent": {
+                    "description": "Parent is the type's new parent. It is a pointer so an omitted field (or\none that is only whitespace, which reads as omitted) preserves the stored\nedge instead of clearing it — an older client that has never heard of\n\"parent\" must not be able to empty a tree it did not know about (design\nD7). A re-parent bumps schema_version (design D14).",
                     "type": "string"
                 },
                 "ui_config": {
@@ -44276,8 +44627,22 @@
                     "description": "MigrationStatus describes the auto-migration state:\n\"pending\", \"skipped\", \"blocked\", \"chain_unresolvable\"",
                     "type": "string"
                 },
+                "projected_types": {
+                    "description": "ProjectedTypes are the catalogue ancestors this install materialised so a\ndeclared parent resolves — types the caller did not name (design D5). They\nare rows with source 'catalog' and projected true.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "replaced_types": {
                     "description": "ReplacedTypes are type names already registered by this same pack (an\nupgrade) whose definitions were replaced by the incoming version. A pack\nowns its types: refreshing them on upgrade is not a cross-pack conflict.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "retired_types": {
+                    "description": "RetiredTypes are declarations the project has retired. The pack still\ndeclares them, but a retirement stops offering the type and must survive a\nre-install, so no live registry row is written for them and the readers\nfilter the declaration (#1327).",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -44833,6 +45198,13 @@
                         "type": "string"
                     }
                 },
+                "ancestors": {
+                    "description": "Ancestors is the resolved ancestor chain, nearest-first, ending at the\nreserved root (or at a parent the project does not define). It is\nderived, never stored.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "boardEnabled": {
                     "description": "Object-driven work configuration (P4): board-enabled flag, allowed work\nstatus values, and operational pipeline skip-flags.",
                     "type": "boolean"
@@ -44852,10 +45224,36 @@
                 "name": {
                     "type": "string"
                 },
+                "parent": {
+                    "description": "Parent is the type's single supertype as declared by its pack (canonical\nschema.org subClassOf). It is empty when the pack declares none; a type\nwith no declared parent is resolved as a child of the reserved root\n(RootTypeName), which is why reads tolerate the legacy unparented state.",
+                    "type": "string"
+                },
+                "projected": {
+                    "description": "Projected marks a type that exists only to make a descendant's ancestor\nchain resolvable (design D3, D5). The compiled-types path marks it; a\npack-declared type is never projected. Populated from the registry once\nmigration 00329 lands; always false in the dark phase.",
+                    "type": "boolean"
+                },
                 "properties": {
                     "type": "array",
                     "items": {
                         "type": "integer"
+                    }
+                },
+                "required": {
+                    "description": "Required lists the property names the pack marks required on this type\nitself. It is the type's own declaration, not the resolved union.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "resolvedProperties": {
+                    "description": "ResolvedProperties is the effective property set: the type's own\ndeclarations merged over its ancestors' (child-first, own wins on a\ncollision). Properties keeps the type's own declarations, so a caller\nthat needs only those is unaffected (design D9).",
+                    "type": "object"
+                },
+                "resolvedRequired": {
+                    "description": "ResolvedRequired is the union of the type's own required list and every\nancestor's: a required property inherited from an ancestor stays\nrequired.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
                     }
                 },
                 "schemaId": {
