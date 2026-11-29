@@ -164,10 +164,10 @@ obj = client.graph.create_object(
     }
 )
 
-# Upsert (create-or-update by external id)
+# Upsert (create-or-update by internal key — the key is required here)
 client.graph.upsert_object(
     {
-        "externalId": "user-alice",
+        "key": "user-alice",
         "name": "Alice",
         "type": "Person",
     }
