@@ -88,14 +88,44 @@ templ workBoardCount(data workData) {
 	</span>
 }
 
-// workBoardHealthRegion wraps the circuit-breaker readout in a stable swap
-// target. workBoardHealth renders nothing when every agent is healthy, so the
-// wrapper is what keeps the frame non-empty and lets a later frame clear a stale
-// alert.
-templ workBoardHealthRegion(unhealthy []ScheduledAgent) {
+// workBoardHealthRegion wraps the circuit-breaker and queue-depth readouts in a
+// stable swap target. workBoardHealth and workBoardQueues render nothing when
+// everything is healthy, so the wrapper is what keeps the frame non-empty and
+// lets a later frame clear a stale alert.
+templ workBoardHealthRegion(unhealthy []ScheduledAgent, queues []AgentQueueStat) {
 	<div id="work-board-health" data-testid="work-board-health">
 		@workBoardHealth(unhealthy)
+		@workBoardQueues(queues)
 	</div>
+}
+
+// workBoardQueues renders the dispatch-queue depth: per queue, how much work is
+// waiting, how long the oldest has waited, how many jobs are processing and when
+// work last completed. It is the readout that makes a busy agent and a stopped
+// one distinguishable without opening the database — "3 waiting, 49m" with a run
+// in flight is a queue working through a backlog, the same numbers with nothing
+// processing is a consumer that is gone.
+templ workBoardQueues(queues []AgentQueueStat) {
+	if len(queues) > 0 {
+		<div class="mb-6" data-testid="board-agent-queues">
+			for _, q := range boardStalledQueues(queues) {
+				@ui.Alert(ui.AlertProps{
+					Type:    ui.AlertWarning,
+					Style:   ui.AlertStyleOutline,
+					Icon:    "lucide--hourglass",
+					Message: "Work is waiting on the " + q.Queue + " queue and nothing is processing it.",
+				})
+			}
+			<div class="mt-2 flex flex-wrap items-center gap-2">
+				for _, q := range queues {
+					@ui.Badge(ui.BadgeProps{Label: boardQueueLabel(q), Variant: boardQueueIntent(q), Size: ui.BadgeSizeXS, Dot: true})
+					if q.Processing > 0 {
+						@ui.Badge(ui.BadgeProps{Label: strconv.Itoa(q.Processing) + " processing", Variant: ui.BadgeInfo, Size: ui.BadgeSizeXS})
+					}
+				}
+			</div>
+		</div>
+	}
 }
 
 // workBoardHealth renders the agent circuit-breaker readout: a warning listing

@@ -299,13 +299,21 @@ func (st *workStreamState) pushHealth() error {
 		captureError(err)
 		return nil
 	}
-	sig := boardHealthSignature(agents)
+	// The queue readout shares the frame but not the failure rule: a failed
+	// queue read is also "unknown", so it renders no queue strip (nil) rather
+	// than an empty one, while the agent health it did read still goes out.
+	queues, qerr := st.s.memory.QueueStats(st.ctx)
+	if qerr != nil {
+		captureError(qerr)
+		queues = nil
+	}
+	sig := boardHealthSignature(agents) + "\x00" + boardQueueSignature(queues)
 	if st.healthSent && sig == st.lastHealth {
 		return nil
 	}
 	st.healthSent = true
 	st.lastHealth = sig
-	healthHTML, herr := st.render(workBoardHealthRegion(boardUnhealthyAgents(agents)))
+	healthHTML, herr := st.render(workBoardHealthRegion(boardUnhealthyAgents(agents), queues))
 	if herr != nil {
 		return herr
 	}

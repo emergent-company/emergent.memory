@@ -274,3 +274,73 @@ func TestBoardRunOutcomeIgnoresStaleErrorOnCompleted(t *testing.T) {
 		t.Errorf("boardRunOutcome = %q/%q, want the completed summary", outcome, tone)
 	}
 }
+
+// TestWorkWaitLabel pins the compact wait format a queued card shows. The board
+// prints it next to the run state, so it must stay short and must not round a
+// long wait down to something that reads as recent.
+func TestWorkWaitLabel(t *testing.T) {
+	cases := map[int]string{
+		-1:            "",
+		0:             "0s",
+		45:            "45s",
+		60:            "1m",
+		49 * 60:       "49m",
+		3599:          "59m",
+		3600:          "1h",
+		2*3600 + 5*60: "2h 5m",
+	}
+	for in, want := range cases {
+		if got := workWaitLabel(in); got != want {
+			t.Errorf("workWaitLabel(%d) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestWorkCardRunLabel pins the observation that separates a healthy backlog
+// from a stuck item: a live run's chip carries how long it has been live. A bare
+// "queued" is what made the two indistinguishable on the board.
+func TestWorkCardRunLabel(t *testing.T) {
+	cases := []struct {
+		name string
+		item WorkItem
+		want string
+	}{
+		{
+			name: "queued run shows its wait",
+			item: WorkItem{LatestRunStatus: "submitted", LatestRunQueued: true, LatestRunAgeSeconds: 49 * 60},
+			want: "queued · 49m",
+		},
+		{
+			name: "executing run shows its runtime",
+			item: WorkItem{LatestRunStatus: "working", LatestRunAgeSeconds: 12 * 60},
+			want: "running · 12m",
+		},
+		{
+			// A claimed job means the worker has it, even while the run row
+			// still reads submitted.
+			name: "claimed job reads as running",
+			item: WorkItem{LatestRunStatus: "submitted", LatestRunQueued: false, LatestRunAgeSeconds: 12 * 60},
+			want: "running · 12m",
+		},
+		{
+			name: "terminal run shows no age",
+			item: WorkItem{LatestRunStatus: "completed", LatestRunAgeSeconds: 3600},
+			want: "completed",
+		},
+		{
+			name: "paused run shows no age",
+			item: WorkItem{LatestRunStatus: "input-required", LatestRunAgeSeconds: 600},
+			want: "paused",
+		},
+		{
+			name: "no run",
+			item: WorkItem{},
+			want: "unknown",
+		},
+	}
+	for _, c := range cases {
+		if got := workCardRunLabel(c.item); got != c.want {
+			t.Errorf("%s: workCardRunLabel() = %q, want %q", c.name, got, c.want)
+		}
+	}
+}

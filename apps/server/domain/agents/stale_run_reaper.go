@@ -34,6 +34,14 @@ const (
 	// on a human (question, tool confirmation, child run) is never reaped; this
 	// window only bounds a pause nothing can wake, such as a step-limit park.
 	pausedWorkRunParkThreshold = 30 * time.Minute
+
+	// stalledQueueGrace is the wait after which a queue holding pending work
+	// with no job processing is reported as stalled. It is a flap guard, not a
+	// budget: a worker claims the next job within a second of the previous run
+	// ending, and the reaper sweeps every five minutes, so the window only has
+	// to be longer than the gap between a run ending and its successor being
+	// claimed.
+	stalledQueueGrace = 3 * time.Minute
 )
 
 // StaleRunReaper periodically scans for agent runs stuck in "running" status
@@ -198,6 +206,32 @@ func (r *StaleRunReaper) reap(ctx context.Context) {
 	}
 
 	r.reapAbandonedPausedWorkRuns(ctx)
+	r.reportStalledQueues(ctx)
+}
+
+// reportStalledQueues logs the queues that hold waiting work with nothing
+// processing it. Nothing is mutated: a stall is a property of the worker, not of
+// the queued runs, so cancelling or retrying them would destroy real work to
+// make a dashboard look better. The signal is the point — a queue that is
+// claimed from normally drains on its own, so a report here means no worker is
+// claiming, which used to be indistinguishable from a long queue and therefore
+// went unreported.
+func (r *StaleRunReaper) reportStalledQueues(ctx context.Context) {
+	stalls, err := r.repo.StalledQueues(ctx, stalledQueueGrace)
+	if err != nil {
+		r.log.Warn("failed to list stalled agent queues",
+			slog.String("error", err.Error()),
+		)
+		return
+	}
+	for _, s := range stalls {
+		r.log.Warn("agent queue is stalled: work is waiting and nothing is processing it",
+			slog.String("project_id", s.ProjectID),
+			slog.String("queue", s.Queue),
+			slog.Int("pending", s.Pending),
+			slog.Int("oldest_pending_seconds", s.OldestPendingSeconds),
+		)
+	}
 }
 
 // reapAbandonedPausedWorkRuns cancels paused work runs with nothing pending and

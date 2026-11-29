@@ -77,6 +77,7 @@ func (r *Repository) ListQueues(ctx context.Context, projectID string) ([]AgentQ
 		if d, ok := depths[queues[i].Name]; ok {
 			queues[i].Pending = d.pending
 			queues[i].Processing = d.processing
+			queues[i].OldestPendingSeconds = d.oldestPendingSeconds
 		}
 	}
 	return queues, nil
@@ -166,19 +167,33 @@ func (r *Repository) CountQueueJobs(ctx context.Context, projectID, name string)
 type queueDepth struct {
 	pending    int
 	processing int
+	// oldestPendingSeconds is how long the longest-waiting pending job has
+	// waited. Depth alone cannot separate a queue draining a backlog from one
+	// nothing is claiming; the age of the oldest waiter can.
+	oldestPendingSeconds int
 }
 
 func (r *Repository) queueDepths(ctx context.Context, projectID string) (map[string]queueDepth, error) {
 	type row struct {
-		Queue      string `bun:"queue"`
-		Pending    int    `bun:"pending"`
-		Processing int    `bun:"processing"`
+		Queue                string `bun:"queue"`
+		Pending              int    `bun:"pending"`
+		Processing           int    `bun:"processing"`
+		OldestPendingSeconds int    `bun:"oldest_pending_seconds"`
 	}
 	var rows []row
+	// The scan is deliberately limited to live jobs (pending / processing). It
+	// renders on every board frame, and the live set is bounded by the one-live-
+	// job-per-run index (00312) however large the job history grows. Liveness
+	// ("has this queue completed anything lately") is not derived here: the
+	// stalled-queue sweep answers the actionable half of it — work waiting with
+	// nothing processing — without reading history on a render path.
 	if err := r.db.NewRaw(`
 		SELECT arj.queue AS queue,
 		       COUNT(*) FILTER (WHERE arj.status = 'pending')    AS pending,
-		       COUNT(*) FILTER (WHERE arj.status = 'processing') AS processing
+		       COUNT(*) FILTER (WHERE arj.status = 'processing') AS processing,
+		       COALESCE(EXTRACT(EPOCH FROM (
+		           now() - MIN(arj.created_at) FILTER (WHERE arj.status = 'pending')
+		       ))::int, 0) AS oldest_pending_seconds
 		FROM kb.agent_run_jobs arj
 		JOIN kb.agent_runs ar ON ar.id = arj.run_id
 		JOIN kb.agents a ON a.id = ar.agent_id
@@ -189,9 +204,61 @@ func (r *Repository) queueDepths(ctx context.Context, projectID string) (map[str
 	}
 	m := make(map[string]queueDepth, len(rows))
 	for _, rw := range rows {
-		m[rw.Queue] = queueDepth{pending: rw.Pending, processing: rw.Processing}
+		m[rw.Queue] = queueDepth{
+			pending:              rw.Pending,
+			processing:           rw.Processing,
+			oldestPendingSeconds: rw.OldestPendingSeconds,
+		}
 	}
 	return m, nil
+}
+
+// AgentQueueStall is a queue whose work is waiting with nothing processing it:
+// the starvation shape, across every project. It is what a queue looks like when
+// the worker that claims from it is not running — the state that reads on a
+// board as "the agent never picks anything up" and, before this, as a work item
+// that hangs with no error and no log line.
+type AgentQueueStall struct {
+	ProjectID            string `json:"projectId" bun:"project_id"`
+	Queue                string `json:"queue" bun:"queue"`
+	Pending              int    `json:"pending" bun:"pending"`
+	OldestPendingSeconds int    `json:"oldestPendingSeconds" bun:"oldest_pending_seconds"`
+}
+
+// StalledQueues lists the queues that hold waiting work with no job in
+// processing and whose oldest wait has passed grace.
+//
+// The test is structural rather than a tuned budget: a healthy queue drains
+// because a worker claims the next job the moment a run ends, so waiting work
+// with nothing processing means no claimer, whatever the queue's normal
+// throughput. The grace window only absorbs the sub-second gap between one run
+// finishing and the worker claiming the next.
+//
+// It reads live jobs only, so it stays cheap enough to run on every reaper
+// sweep regardless of how much job history a project has accumulated.
+func (r *Repository) StalledQueues(ctx context.Context, grace time.Duration) ([]AgentQueueStall, error) {
+	out := make([]AgentQueueStall, 0)
+	err := r.db.NewRaw(`
+		SELECT a.project_id::text AS project_id,
+		       arj.queue AS queue,
+		       COUNT(*) FILTER (WHERE arj.status = 'pending') AS pending,
+		       EXTRACT(EPOCH FROM (
+		           now() - MIN(arj.created_at) FILTER (WHERE arj.status = 'pending')
+		       ))::int AS oldest_pending_seconds
+		  FROM kb.agent_run_jobs arj
+		  JOIN kb.agent_runs ar ON ar.id = arj.run_id
+		  JOIN kb.agents a ON a.id = ar.agent_id
+		 WHERE arj.status IN ('pending', 'processing')
+		 GROUP BY a.project_id, arj.queue
+		HAVING COUNT(*) FILTER (WHERE arj.status = 'pending') > 0
+		   AND COUNT(*) FILTER (WHERE arj.status = 'processing') = 0
+		   AND MIN(arj.created_at) FILTER (WHERE arj.status = 'pending') < now() - make_interval(secs => ?)`,
+		grace.Seconds(),
+	).Scan(ctx, &out)
+	if err != nil {
+		return nil, fmt.Errorf("stalled queues: %w", err)
+	}
+	return out, nil
 }
 
 // resolveAgentRouting resolves the project, dispatch queue, and priority for an

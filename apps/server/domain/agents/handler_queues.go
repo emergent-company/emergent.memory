@@ -31,16 +31,20 @@ func workConfigOrDefault(c *AgentWorkConfig) AgentWorkConfig {
 
 // AgentQueueDTO is the response representation of a named work queue.
 type AgentQueueDTO struct {
-	Name        string    `json:"name"`
-	DisplayName string    `json:"displayName"`
-	Description string    `json:"description"`
-	Concurrency int       `json:"concurrency"`
-	Priority    int       `json:"priority"`
-	Enabled     bool      `json:"enabled"`
-	Pending     int       `json:"pending"`
-	Processing  int       `json:"processing"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	Description string `json:"description"`
+	Concurrency int    `json:"concurrency"`
+	Priority    int    `json:"priority"`
+	Enabled     bool   `json:"enabled"`
+	Pending     int    `json:"pending"`
+	Processing  int    `json:"processing"`
+	// OldestPendingSeconds is how long the longest-waiting pending job has
+	// waited. Depth alone cannot separate a queue draining a backlog from one
+	// nothing is claiming.
+	OldestPendingSeconds int       `json:"oldestPendingSeconds"`
+	CreatedAt            time.Time `json:"createdAt"`
+	UpdatedAt            time.Time `json:"updatedAt"`
 }
 
 // CreateAgentQueueDTO is the request body for creating a queue.
@@ -81,16 +85,17 @@ type EnqueueWorkItemResponseDTO struct {
 
 func toAgentQueueDTO(q *AgentQueue) *AgentQueueDTO {
 	return &AgentQueueDTO{
-		Name:        q.Name,
-		DisplayName: q.DisplayName,
-		Description: q.Description,
-		Concurrency: q.Concurrency,
-		Priority:    q.Priority,
-		Enabled:     q.Enabled,
-		Pending:     q.Pending,
-		Processing:  q.Processing,
-		CreatedAt:   q.CreatedAt,
-		UpdatedAt:   q.UpdatedAt,
+		Name:                 q.Name,
+		DisplayName:          q.DisplayName,
+		Description:          q.Description,
+		Concurrency:          q.Concurrency,
+		Priority:             q.Priority,
+		Enabled:              q.Enabled,
+		Pending:              q.Pending,
+		Processing:           q.Processing,
+		OldestPendingSeconds: q.OldestPendingSeconds,
+		CreatedAt:            q.CreatedAt,
+		UpdatedAt:            q.UpdatedAt,
 	}
 }
 

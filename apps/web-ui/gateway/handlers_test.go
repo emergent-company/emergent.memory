@@ -585,6 +585,9 @@ type fakeMemory struct {
 
 	scheduledAgents          []ScheduledAgent               // returned by ListScheduledAgents
 	listScheduledAgentsCalls int                            // number of ListScheduledAgents invocations
+	queues                   []AgentQueueStat               // returned by QueueStats
+	queueStatsCalls          int                            // number of QueueStats invocations
+	queuesErr                error                          // failure for QueueStats
 	scheduledRuns            map[string][]ScheduledAgentRun // runs per agent id, returned by ListScheduledAgentRuns
 	schedErr                 error                          // failure for any scheduled-agent method
 	createdScheduled         []ScheduledAgent               // agents passed to CreateScheduledAgent
@@ -881,6 +884,14 @@ func (f *fakeMemory) ListScheduledAgents(ctx context.Context) ([]ScheduledAgent,
 		return nil, f.schedErr
 	}
 	return f.scheduledAgents, nil
+}
+
+func (f *fakeMemory) QueueStats(ctx context.Context) ([]AgentQueueStat, error) {
+	f.queueStatsCalls++
+	if f.queuesErr != nil {
+		return nil, f.queuesErr
+	}
+	return f.queues, nil
 }
 
 func (f *fakeMemory) GetScheduledAgent(ctx context.Context, id string) (*ScheduledAgent, error) {
