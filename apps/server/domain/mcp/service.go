@@ -32,6 +32,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/domain/journal"
 	"github.com/emergent-company/emergent.memory/domain/provider"
+	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
 	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/domain/search"
 	"github.com/emergent-company/emergent.memory/domain/sessiontodos"
@@ -147,6 +148,16 @@ type Service struct {
 	// Schemas service (for schema migration tools)
 	schemasSvc *schemas.Service
 
+	// schemaRegistryRepo is the object-type registry write path this service
+	// shares with the HTTP type endpoints (design D7). schema-create validates
+	// and projects parent edges through it instead of inserting registry rows
+	// directly (#1301). When it is not injected it is built on first use from db
+	// and the shipped catalogue, so a Service constructed in a test validates the
+	// same tree a running server does.
+	schemaRegistryRepo *schemaregistry.Repository
+	schemaRegistryOnce sync.Once
+	schemaRegistryErr  error
+
 	// projectOrgAdminAuthorizer is the shared org_admin authority seam for
 	// project creation (projects.Service.AuthorizeOrgAdmin). Wired via fx to
 	// avoid a circular import. Nil when not configured; callers fail closed.
@@ -261,6 +272,11 @@ type ServiceParams struct {
 	SchemasSvc         *schemas.Service
 	SessionTodoSvc     *sessiontodos.Service
 
+	// SchemaRegistryRepo is the registry write path schema-create shares with
+	// the HTTP type endpoints. Optional: nil builds one from DB and the shipped
+	// catalogue on first use.
+	SchemaRegistryRepo *schemaregistry.Repository `optional:"true"`
+
 	// ProjectOrgAdminAuthorizer is the shared org_admin authority for
 	// project-create (projects.Service.AuthorizeOrgAdmin). Wired via fx to avoid
 	// a circular import (projects → agents → mcp). Nil-safe: a nil authorizer is
@@ -324,6 +340,7 @@ func NewService(p ServiceParams) *Service {
 		journalSvc:                p.JournalSvc,
 		schemasSvc:                p.SchemasSvc,
 		sessionTodoSvc:            p.SessionTodoSvc,
+		schemaRegistryRepo:        p.SchemaRegistryRepo,
 		projectOrgAdminAuthorizer: p.ProjectOrgAdminAuthorizer,
 		blueprintToolHandler:      p.BlueprintToolHandler,
 		sessionTitleHandler:       p.SessionTitleHandler,

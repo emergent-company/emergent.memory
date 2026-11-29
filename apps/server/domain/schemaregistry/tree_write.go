@@ -35,6 +35,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/schemas"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
 // NewShippedCatalogue builds the catalogue view the registry needs from the
@@ -158,6 +159,100 @@ func (r *Repository) validateWrite(wt *writeTree, writes ...schemas.TypeNode) ([
 	return schemas.ValidateTypeTree(wt.nodes, r.catalogueNodes, writes)
 }
 
+// PrepareTypeBatch validates a set of object types a caller is about to insert
+// as one batch, and returns the nodes to persist with their parents normalised.
+// The catalogue chain above every parent is projected through the same
+// resolveAncestor the reconciliation and CreateType use (design D5), so a batch
+// that names a catalogue parent leaves the project with the hierarchy the
+// caller declared, not a dangling edge repaired at the next startup.
+//
+// It is the batch counterpart of CreateType's first half. The create-schema MCP
+// tool installs a whole pack's registry rows itself, outside the repository, and
+// used to insert them with no parent_type at all (#1301): the declared hierarchy
+// was dropped, and nothing validated the write. Running the same validator over
+// the same live tree, in the caller's transaction and under the same per-project
+// advisory lock, closes that bypass.
+//
+// The returned slice is in the order the caller passed, with one entry per name:
+// ValidateTypeTree collapses a name written twice under the same parent (D10).
+// A write that names no parent is parented to the reserved root, as a registry
+// create is (D7). A name the project already holds live is refused here rather
+// than left to the unique index, so the caller gets a validation error instead
+// of a 500 and the batch writes nothing.
+//
+// q must be a transaction: the advisory lock is transaction-scoped and the reads
+// must see the tree the inserts are about to change. The caller owns that
+// transaction and the insert of the returned rows.
+func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID string, writes []schemas.TypeNode) ([]schemas.TypeNode, []string, error) {
+	if len(writes) == 0 {
+		return nil, nil, nil
+	}
+
+	// Validate the spellings and apply the create default before reading the
+	// tree, so a request that cannot be stored at all does no work under the
+	// lock. A create that names no parent is a child of the reserved root
+	// (D7); the root is the one type that may have none.
+	writes = append([]schemas.TypeNode(nil), writes...)
+	for i := range writes {
+		if writes[i].Name == "" {
+			return nil, nil, apperror.NewValidation("a type write has an empty name")
+		}
+		// Validated before any trimming: a padded name is a different name to the
+		// registry's folded uniqueness, and the caller's stored definition is
+		// keyed by the spelling it passed, so silently trimming it here would
+		// write a row under a key the caller's own pack does not carry.
+		if err := schemas.ValidateTypeName(writes[i].Name); err != nil {
+			return nil, nil, apperror.NewBadRequest(err.Error())
+		}
+		if strings.TrimSpace(writes[i].Parent) == "" && writes[i].Name != schemas.RootTypeName {
+			writes[i].Parent = schemas.RootTypeName
+		}
+	}
+
+	if err := takeTreeLock(ctx, q, projectID); err != nil {
+		return nil, nil, err
+	}
+	wt, err := r.loadWriteTree(ctx, q, projectID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, w := range writes {
+		if _, exists := wt.live[strings.ToLower(w.Name)]; exists {
+			return nil, nil, apperror.NewValidationf("type %q is already registered in this project", w.Name)
+		}
+	}
+
+	normalised, err := r.validateWrite(wt, writes...)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// The batch's types are live as soon as the caller's transaction commits, so
+	// they resolve one another's parents and must not be projected as ancestors:
+	// the caller's own insert would collide with the projected row.
+	for _, w := range normalised {
+		wt.live[strings.ToLower(w.Name)] = w.Name
+	}
+
+	projected := make([]string, 0)
+	resolved := make(map[string]bool, len(normalised))
+	for i := range normalised {
+		parent := strings.TrimSpace(normalised[i].Parent)
+		if parent == "" || resolved[parent] {
+			continue
+		}
+		spelling, added, err := r.projectParent(ctx, q, projectID, parent, wt.live)
+		if err != nil {
+			return nil, nil, err
+		}
+		normalised[i].Parent = spelling
+		resolved[parent] = true
+		projected = append(projected, added...)
+	}
+
+	return normalised, projected, nil
+}
+
 // projectParent projects the catalogue chain above parent and returns the
 // spelling to store plus the ancestors that were added, in the order the chain
 // was walked (deepest ancestor first). An empty parent (the reserved root has
@@ -165,7 +260,7 @@ func (r *Repository) validateWrite(wt *writeTree, writes ...schemas.TypeNode) ([
 // spelling without a write.
 func (r *Repository) projectParent(
 	ctx context.Context,
-	tx bun.Tx,
+	q bun.IDB,
 	projectID, parent string,
 	live map[string]string,
 ) (string, []string, error) {
@@ -173,7 +268,7 @@ func (r *Repository) projectParent(
 		return "", nil, nil
 	}
 	result := &TreeReconcileResult{}
-	resolved, err := r.tree.resolveAncestor(ctx, tx, projectID, parent, live, 0, result)
+	resolved, err := r.tree.resolveAncestor(ctx, q, projectID, parent, live, 0, result)
 	if err != nil {
 		return "", nil, err
 	}
