@@ -1628,14 +1628,36 @@ func (r *Repository) FindHeadByTypeAndKeyNS(ctx context.Context, db bun.IDB, pro
 // lane for a work lane) instead of a key. It is the keyless counterpart of
 // FindHeadByTypeAndKey for source-synced objects. Returns nil, nil if not found.
 func (r *Repository) FindHeadByExternalRef(ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, objType string, ref ExternalRefIdentity) (*GraphObject, error) {
-	ref = ref.normalized()
 	var obj GraphObject
+	q := newFindHeadByExternalRefQuery(db, &obj, projectID, branchID, objType, ref)
+	if err := q.Scan(ctx); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil // Not found is not an error for this method
+		}
+		return nil, apperror.ErrDatabase.WithInternal(err)
+	}
+
+	return &obj, nil
+}
+
+// newFindHeadByExternalRefQuery builds the keyless HEAD lookup. It is separate
+// from the scan so a unit test can pin the predicate that makes the partial
+// index usable: Postgres does not infer `properties ? 'external_id'` from
+// `properties->>'external_id' = ?`, so without the explicit existence test the
+// planner sequentially scans kb.graph_objects on every GitHub webhook.
+func newFindHeadByExternalRefQuery(db bun.IDB, dest *GraphObject, projectID uuid.UUID, branchID *uuid.UUID, objType string, ref ExternalRefIdentity) *bun.SelectQuery {
+	ref = ref.normalized()
 	q := db.NewSelect().
-		Model(&obj).
+		Model(dest).
 		Where("project_id = ?", projectID).
 		Where("type = ?", objType).
 		Where("properties->>'"+ExternalRefSourceIDProperty+"' = ?", ref.SourceID).
 		Where("properties->>'"+ExternalRefExternalIDProperty+"' = ?", ref.ExternalID).
+		// The jsonb key-existence test is what makes the partial index predicate
+		// (properties ? 'external_id') provable to the planner. It is implied by
+		// the equality above, so it changes no result — without it the lookup is
+		// a sequential scan on every GitHub webhook.
+		Where("properties \\? ?", ExternalRefExternalIDProperty).
 		Where("COALESCE(properties->>'"+ExternalRefLaneProperty+"', '') = ?", ref.Lane).
 		Where("supersedes_id IS NULL").
 		OrderExpr("version DESC").
@@ -1647,14 +1669,7 @@ func (r *Repository) FindHeadByExternalRef(ctx context.Context, db bun.IDB, proj
 		q = q.Where("branch_id IS NULL")
 	}
 
-	if err := q.Scan(ctx); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil // Not found is not an error for this method
-		}
-		return nil, apperror.ErrDatabase.WithInternal(err)
-	}
-
-	return &obj, nil
+	return q
 }
 
 // FindHeadsByTypeAndKeys returns HEAD rows (supersedes_id IS NULL) for the given
