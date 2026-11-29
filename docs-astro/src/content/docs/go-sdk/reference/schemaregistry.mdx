@@ -91,7 +91,7 @@ func (c *Client) DeleteType(ctx context.Context, projectID, typeName string) err
 
 Removes a type from the project registry, and its version history with it. Note: only `source: "custom"` or `source: "discovered"` types can be deleted; schema types must be removed by uninstalling the schema.
 
-A type that still has live child types is refused with `409` naming them, because the children's parent edge would then point at a type no live row holds. Re-parent or delete the children first. A type whose definition history must survive is retired (`RetireType`) instead.
+A type that still has live child types is refused with `409` naming them, because the children's parent edge would then point at a type no live row holds. Re-parent or delete the children first. A type whose definition history must survive is retired (`RetireType`) instead — the snapshots are retained on the row and stay readable under the archived spelling (see `RetireType` below).
 
 `DELETE /api/schema-registry/projects/:projectId/types/:typeName`
 
@@ -103,11 +103,13 @@ A type that still has live child types is refused with `409` naming them, becaus
 func (c *Client) RetireType(ctx context.Context, projectID, typeName string) (*RetiredType, error)
 ```
 
-Retires a leaf type in place instead of deleting it. The registry row is kept — so every version snapshot it holds stays readable — and loses only its live spelling: it is renamed to `<name>~superseded-<id>`, marked superseded, and disabled, so it is no longer listed, resolved as a parent, or offered to extraction. The live spelling is freed, so a later `CreateType` may declare it again as a new type with its own history.
+Retires a leaf type in place instead of deleting it. The registry row is kept, so every version snapshot it holds is retained, and loses only its live spelling: it is renamed to `<name>~superseded-<first 8 hex of the row id>`, marked superseded, and disabled, so it is no longer listed, resolved as a parent, or offered to extraction. The live spelling is freed, so a later `CreateType` may declare it again as a new type with its own history.
 
-The archived spelling is chosen by the server, which is why the call returns the retired row rather than a `204`: a caller that wants to address the row again (its preserved history, say) needs that spelling. Type names may not contain `~`, so the archived spelling can never be declared by a client.
+The snapshots stay readable: `GET /api/schema-registry/projects/:projectId/types/<archived spelling>/versions` answers `200`, because the version history read falls back to an exact-spelling lookup of the retired row. The type definition read is the one that stays a `404` for the archived spelling — a retired type is not a definition for consumers.
 
-A type that still has live child types is refused with `409` naming them — retiring it is the same harm as deleting it. A second retire of the same spelling is also `409`, naming the archived spelling the row now holds.
+The archived spelling is chosen by the server, which is why the call returns the retired row rather than a `204`: it is the only name that addresses the retained row, so a caller that needs to point at the row later needs that spelling. Its suffix is the first 8 hex characters of the row id, lengthened four characters at a time and then nonce-suffixed if the result collides with an existing spelling. Type names may not contain `~`, so the archived spelling can never be declared by a client.
+
+An unknown type is `404`. A type that still has live child types is refused with `409` naming them — retiring it is the same harm as deleting it. A second retire of the same spelling is also `409`, naming the archived spelling the row now holds.
 
 `POST /api/schema-registry/projects/:projectId/types/:typeName/retire`
 
@@ -119,7 +121,7 @@ The server exposes a type version history endpoint that has no SDK method yet:
 
 `GET /api/schema-registry/projects/:projectId/types/:typeName/versions`
 
-Returns `{ project_id, type_name, current_version, versions: [...] }`, newest first. Each version entry is `{ registry_id, schema_version, json_schema, ui_config, extraction_config, enabled, description, namespace, created_by, created_at, active }`, where `active` is `true` on the current version. One persisted snapshot per `schema_version` is maintained automatically by a DB trigger and backfilled for existing types. Returns `404` if the type does not exist. A retired type's preserved history is readable under the archived spelling `RetireType` returned (for example `Person~superseded-9f2c1a44`); its definition read (`GET .../types/:typeName`) remains a `404`, because a retired type is not a type definition for consumers. Uses the same Bearer auth as the other endpoints.
+Returns `{ project_id, type_name, current_version, versions: [...] }`, newest first. Each version entry is `{ registry_id, schema_version, json_schema, ui_config, extraction_config, enabled, description, namespace, created_by, created_at, active }`, where `active` is `true` on the current version. One persisted snapshot per `schema_version` is maintained automatically by a DB trigger and backfilled for existing types. Returns `404` if the type does not exist. A retired type's preserved history is readable under the archived spelling `RetireType` returned (for example `Person~superseded-9f2c1a44`): that spelling answers `200` on this read, while its definition read (`GET .../types/:typeName`) remains a `404`, because a retired type is not a type definition for consumers. Uses the same Bearer auth as the other endpoints.
 
 Call it directly with an HTTP client until a `GetTypeVersionHistory` method is added.
 
