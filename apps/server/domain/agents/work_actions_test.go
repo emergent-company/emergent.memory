@@ -557,3 +557,99 @@ func TestWorkActionsRequestChanges_SkipsForeignClaimedIssue(t *testing.T) {
 	require.Equal(t, 0, countWorkFeedback(t, ctx, repo, projectID, canonicalID))
 	require.Equal(t, 0, countQueuedSubjectRuns(t, ctx, repo, canonicalID))
 }
+
+// TestWorkActionsRequestChanges_SupersedesPausedRun is the #1359 regression: the
+// item's most recent run is parked in input-required (the step-budget park), so
+// it holds the subject's single live-run claim. request-changes must supersede
+// that parked run and enqueue the rework run, instead of committing
+// review→revision and then failing to record the feedback against an empty run
+// id (which stranded the item in revision with no run and no feedback).
+func TestWorkActionsRequestChanges_SupersedesPausedRun(t *testing.T) {
+	ctx, db, repo, gSvc, projectID := setupWorkActions(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "researcher", `{"requiresReview":true}`)
+	agentID := insertWorkAgent(t, db, ctx, projectID, "researcher", defID)
+
+	canonicalID := createWorkObject(t, ctx, gSvc, projectID, "k-paused-rework", "review", "researcher")
+	pausedRunID := seedWorkRun(t, ctx, db, agentID, canonicalID, RunStatusPaused, 120, 120, string(SuspendReasonStepLimit))
+
+	res, err := newWorkActions(repo, gSvc).RequestChanges(ctx, projectID, canonicalID, "reviewer-1", "please fix the summary")
+	require.NoError(t, err)
+	require.Equal(t, "revision", res.Head.Status)
+	require.NotEmpty(t, res.RunID)
+
+	// The parked run is cancelled, freeing the subject's claim.
+	var pausedStatus string
+	require.NoError(t, repo.db.NewRaw(`SELECT status FROM kb.agent_runs WHERE id = ?`, pausedRunID).Scan(ctx, &pausedStatus))
+	require.Equal(t, string(RunStatusCancelled), pausedStatus)
+
+	// runCount +1: the item now has the superseded run plus the rework run.
+	var runCount int
+	require.NoError(t, repo.db.NewRaw(`SELECT COUNT(*) FROM kb.agent_runs WHERE subject_object_id = ?::uuid`, canonicalID).Scan(ctx, &runCount))
+	require.Equal(t, 2, runCount)
+	require.Equal(t, 1, countQueuedSubjectRuns(t, ctx, repo, canonicalID))
+	requireRunCarriesFeedback(t, ctx, repo, res.RunID)
+
+	// One feedback row, bound to the enqueued run (never an empty id).
+	fb, err := repo.ListWorkFeedback(ctx, projectID, canonicalID)
+	require.NoError(t, err)
+	require.Len(t, fb, 1)
+	require.NotNil(t, fb[0].RunID)
+	require.Equal(t, res.RunID, *fb[0].RunID)
+}
+
+// TestWorkActionsRequestChanges_LiveRunConflictLeavesReview pins the safe half
+// of #1359: when a genuinely live (queued/working) run owns the subject, the
+// action returns 409 *before* the review→revision transition, so the item is not
+// stranded in revision.
+func TestWorkActionsRequestChanges_LiveRunConflictLeavesReview(t *testing.T) {
+	ctx, db, repo, gSvc, projectID := setupWorkActions(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "researcher", `{"requiresReview":true}`)
+	agentID := insertWorkAgent(t, db, ctx, projectID, "researcher", defID)
+
+	canonicalID := createWorkObject(t, ctx, gSvc, projectID, "k-live-rework", "review", "researcher")
+	objType := "ResearchRequest"
+	live, err := repo.CreateRunQueued(ctx, agentID, 1, CreateRunQueuedOptions{
+		SubjectObjectID:   &canonicalID,
+		SubjectObjectType: &objType,
+	})
+	require.NoError(t, err)
+
+	_, err = newWorkActions(repo, gSvc).RequestChanges(ctx, projectID, canonicalID, "reviewer-1", "please fix")
+	require.Error(t, err)
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, http.StatusConflict, appErr.HTTPStatus)
+
+	require.Equal(t, "review", workHeadStatus(t, ctx, gSvc, projectID, canonicalID))
+	require.Equal(t, 0, countWorkFeedback(t, ctx, repo, projectID, canonicalID))
+	var liveStatus string
+	require.NoError(t, repo.db.NewRaw(`SELECT status FROM kb.agent_runs WHERE id = ?`, live.ID).Scan(ctx, &liveStatus))
+	require.Equal(t, string(RunStatusQueued), liveStatus)
+	require.Equal(t, 1, countQueuedSubjectRuns(t, ctx, repo, canonicalID))
+}
+
+// TestEnqueueWorkRun_LiveRunReturnsBusyNotEmptyID is the #1359 unit guard: an
+// enqueue blocked by the subject's live-run claim returns ErrWorkItemBusy and an
+// empty id, so a caller can never persist that empty id as a successful run.
+func TestEnqueueWorkRun_LiveRunReturnsBusyNotEmptyID(t *testing.T) {
+	ctx, db, repo, gSvc, projectID := setupWorkActions(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "researcher", `{}`)
+	agentID := insertWorkAgent(t, db, ctx, projectID, "researcher", defID)
+
+	canonicalID := createWorkObject(t, ctx, gSvc, projectID, "k-enqueue-busy", "ready", "researcher")
+	objType := "ResearchRequest"
+	_, err := repo.CreateRunQueued(ctx, agentID, 1, CreateRunQueuedOptions{
+		SubjectObjectID:   &canonicalID,
+		SubjectObjectType: &objType,
+	})
+	require.NoError(t, err)
+
+	svc := newWorkActions(repo, gSvc)
+	head, agent, def, err := svc.resolveWorkContext(ctx, projectID, canonicalID)
+	require.NoError(t, err)
+	require.NotNil(t, agent)
+
+	runID, err := svc.enqueueWorkRun(ctx, head, agent, def, nil)
+	require.ErrorIs(t, err, ErrWorkItemBusy)
+	require.Empty(t, runID)
+}

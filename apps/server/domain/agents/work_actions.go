@@ -144,14 +144,6 @@ func (s *WorkActionService) RequestChanges(ctx context.Context, projectID, canon
 		id := uuid.MustParse(agent.ID)
 		reworkAgentID = &id
 	}
-	ok, err := s.workObjects.RequestChangesWorkObject(ctx, projectID, canonicalID, st.Review, st.Revision, reworkAgentID)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, apperror.New(http.StatusConflict, "conflict", "work item is not in the review status")
-	}
-
 	round, err := s.repo.FeedbackRoundCount(ctx, projectID, canonicalID)
 	if err != nil {
 		return nil, apperror.NewInternal("failed to resolve feedback round", err)
@@ -171,12 +163,21 @@ func (s *WorkActionService) RequestChanges(ctx context.Context, projectID, canon
 	}
 	feedbackList = append(feedbackList, currentFeedback)
 
-	res := &WorkActionResult{Round: round}
-	res.Head, err = s.workObjects.GetHeadObject(ctx, projectID, canonicalID)
-	if err != nil {
-		return nil, err
+	// toRevision performs the review→revision move every non-refused path of this
+	// action implies. Each path calls it only once its own preconditions hold, so
+	// a refused action leaves the item in review.
+	toRevision := func() error {
+		ok, err := s.workObjects.RequestChangesWorkObject(ctx, projectID, canonicalID, st.Review, st.Revision, reworkAgentID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return apperror.New(http.StatusConflict, "conflict", "work item is not in the review status")
+		}
+		return nil
 	}
 
+	res := &WorkActionResult{Round: round}
 	escalate := func() {
 		if _, err := s.repo.AppendWorkFeedback(ctx, projectID, canonicalID, author, text, nil); err != nil {
 			s.log.Warn("failed to record escalated feedback", slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
@@ -186,18 +187,58 @@ func (s *WorkActionService) RequestChanges(ctx context.Context, projectID, canon
 	}
 
 	if round >= wc.RevisionLimitValue() {
+		if err := toRevision(); err != nil {
+			return nil, err
+		}
 		escalate()
-		return res, nil
+		return s.finishRequestChanges(ctx, projectID, canonicalID, res)
 	}
 	if agent == nil {
 		s.log.Warn("request-changes: no agent resolved to rework the item; escalating",
 			slog.String("canonical_id", canonicalID))
+		if err := toRevision(); err != nil {
+			return nil, err
+		}
 		escalate()
-		return res, nil
+		return s.finishRequestChanges(ctx, projectID, canonicalID, res)
+	}
+	if head.Status != st.Review {
+		return nil, apperror.New(http.StatusConflict, "conflict", "work item is not in the review status")
+	}
+
+	// A paused (input-required) prior run counts as live for the subject's single
+	// claim slot, so it would block the rework enqueue *after* the status already
+	// moved — stranding the item in revision with no run and no feedback
+	// (issue #1359). A human asking for changes supersedes that parked run: the
+	// cancel is guarded, so a run that resumed in the meantime is reported as a
+	// blocker instead of being clobbered.
+	blockingRunID, err := s.supersedePausedRunsForSubject(ctx, canonicalID)
+	if err != nil {
+		return nil, apperror.NewInternal("failed to supersede the paused run", err)
+	}
+	if blockingRunID != "" {
+		return nil, apperror.New(http.StatusConflict, "conflict",
+			fmt.Sprintf("work item already has live run %s; cancel it before requesting changes", blockingRunID))
+	}
+
+	if err := toRevision(); err != nil {
+		return nil, err
+	}
+	res.Head, err = s.workObjects.GetHeadObject(ctx, projectID, canonicalID)
+	if err != nil {
+		return nil, err
 	}
 
 	runIDEnqueued, err := s.enqueueWorkRun(ctx, head, agent, def, feedbackList)
 	if err != nil {
+		if errors.Is(err, ErrWorkItemBusy) {
+			// A live run won the race between the supersede check and the
+			// enqueue. Restore the review status so the conflict does not strand
+			// the item in revision with no rework run and no feedback.
+			s.revertRequestChanges(ctx, projectID, canonicalID, st.Review)
+			return nil, apperror.New(http.StatusConflict, "conflict",
+				"work item already has a live run; cancel it before requesting changes")
+		}
 		// Preserve an app error (notably the peer-claim 409) so the handler
 		// surfaces the real status instead of a generic 500.
 		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
@@ -211,6 +252,65 @@ func (s *WorkActionService) RequestChanges(ctx context.Context, projectID, canon
 	}
 	res.RunID = runIDEnqueued
 	return res, nil
+}
+
+// finishRequestChanges reloads the HEAD after a terminal (escalating) path and
+// returns the action result.
+func (s *WorkActionService) finishRequestChanges(ctx context.Context, projectID, canonicalID string, res *WorkActionResult) (*WorkActionResult, error) {
+	head, err := s.workObjects.GetHeadObject(ctx, projectID, canonicalID)
+	if err != nil {
+		return nil, err
+	}
+	res.Head = head
+	return res, nil
+}
+
+// supersedePausedRunsForSubject cancels the paused (input-required) runs linked
+// to a work item so a human action can take the subject's single live-run claim,
+// and returns the id of any genuinely live run (queued or working) that still
+// blocks the action. The cancel is guarded (CancelRunIfPaused): a run resumed
+// between the listing and the cancel is reported as the blocker, never clobbered.
+func (s *WorkActionService) supersedePausedRunsForSubject(ctx context.Context, canonicalID string) (string, error) {
+	runs, err := s.repo.FindLiveRunsForSubject(ctx, canonicalID)
+	if err != nil {
+		return "", err
+	}
+	var blocker string
+	for _, r := range runs {
+		if r == nil {
+			continue
+		}
+		if r.Status != RunStatusPaused {
+			if blocker == "" {
+				blocker = r.ID
+			}
+			continue
+		}
+		cancelled, err := s.repo.CancelRunIfPaused(ctx, r.ID)
+		if err != nil {
+			return "", err
+		}
+		if !cancelled && blocker == "" {
+			blocker = r.ID
+		}
+	}
+	return blocker, nil
+}
+
+// revertRequestChanges restores a work item's review status after a rework
+// enqueue lost a race to another live run, so the 409 the caller receives leaves
+// the item where it found it instead of stranding it in revision (issue #1359).
+// Best-effort: the conflict is already being returned, and a failed revert is
+// logged for the operator/reconciler.
+func (s *WorkActionService) revertRequestChanges(ctx context.Context, projectID, canonicalID, reviewStatus string) {
+	ok, err := s.workObjects.UpdateWorkObjectStatus(ctx, projectID, canonicalID, reviewStatus, reviewStatus)
+	if err != nil || !ok {
+		attrs := []any{slog.String("canonical_id", canonicalID)}
+		if err != nil {
+			attrs = append(attrs, slog.String("error", err.Error()))
+		}
+		s.log.Warn("request-changes: failed to restore the review status after an enqueue race", attrs...)
+	}
 }
 
 // Unblock clears a durable block and re-enqueues the item from its current
@@ -331,7 +431,9 @@ func (s *WorkActionService) Retry(ctx context.Context, projectID, canonicalID st
 	res := &WorkActionResult{}
 	if agent != nil {
 		if runID, err := s.enqueueWorkRun(ctx, head, agent, def, nil); err != nil {
-			s.log.Warn("retry: enqueue failed; reconciler will retry", slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
+			if !errors.Is(err, ErrWorkItemBusy) {
+				s.log.Warn("retry: enqueue failed; reconciler will retry", slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
+			}
 		} else {
 			res.RunID = runID
 		}
@@ -545,7 +647,9 @@ func foreignIssueClaimConflict(head *graph.WorkObjectHead) error {
 }
 
 // enqueueWorkRun enqueues a fresh run for the subject work object, optionally
-// carrying the full rework feedback history in the trigger metadata.
+// carrying the full rework feedback history in the trigger metadata. It returns
+// ErrWorkItemBusy when a live run already covers the item; callers must never
+// treat an empty run id as a successful enqueue (issue #1359).
 func (s *WorkActionService) enqueueWorkRun(ctx context.Context, head *graph.WorkObjectHead, agent *Agent, agentDef *AgentDefinition, feedback []map[string]any) (string, error) {
 	if agent == nil {
 		return "", fmt.Errorf("no agent to enqueue work run")
@@ -588,9 +692,14 @@ func (s *WorkActionService) enqueueWorkRun(ctx context.Context, head *graph.Work
 	run, err := s.repo.CreateRunQueued(ctx, agent.ID, maxAttempts, opts)
 	if err != nil {
 		if errors.Is(err, ErrWorkItemBusy) {
-			return "", nil // a live run already covers the item
+			// A live run already covers the item. Surface it as an error so no
+			// caller can persist the empty run id this used to return as success.
+			return "", ErrWorkItemBusy
 		}
 		return "", err
+	}
+	if run == nil || run.ID == "" {
+		return "", fmt.Errorf("enqueue returned no run id")
 	}
 	return run.ID, nil
 }
