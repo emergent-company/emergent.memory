@@ -131,7 +131,9 @@ templ workBoardQueues(queues []AgentQueueStat) {
 }
 
 // workBoardHealth renders the agent circuit-breaker readout: a warning listing
-// disabled or repeatedly-failing reaction agents. Renders nothing when healthy.
+// the agents that are disabled or repeatedly failing, whichever trigger type they
+// use — a scheduled agent fails with nobody watching, which is exactly the case
+// the readout missed (#1279). Renders nothing when healthy.
 templ workBoardHealth(unhealthy []ScheduledAgent) {
 	if len(unhealthy) > 0 {
 		<div class="mb-6" data-testid="board-agent-health">
@@ -139,15 +141,20 @@ templ workBoardHealth(unhealthy []ScheduledAgent) {
 				Type:    ui.AlertWarning,
 				Style:   ui.AlertStyleOutline,
 				Icon:    "lucide--heart-pulse",
-				Message: "Some work agents are unhealthy and may not pick up new items.",
+				Message: "Some agents are unhealthy and their work is not running.",
 			})
 			<div class="mt-2 flex flex-wrap gap-2">
 				for _, a := range unhealthy {
-					{{ label := a.Name
-					if !a.Enabled {
-						label = a.Name + " · disabled"
-					} else {
+					{{ // The two facts are reported as two facts. "disabled after N
+					// failures" looked like a diagnosis but was inferred from
+					// !Enabled && failures > 0, which is also an operator
+					// disabling an agent that happened to have failed before.
+					label := a.Name + " · disabled"
+					if a.ConsecutiveFailures > 0 {
 						label = a.Name + " · " + strconv.Itoa(a.ConsecutiveFailures) + " failure" + plural(a.ConsecutiveFailures)
+						if !a.Enabled {
+							label = label + " · disabled"
+						}
 					} }}
 					@ui.Badge(ui.BadgeProps{Label: label, Variant: ui.BadgeError, Size: ui.BadgeSizeXS, Dot: true})
 				}

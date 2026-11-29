@@ -142,6 +142,13 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 	agents := []ScheduledAgent{
 		{Name: "researcher", TriggerType: "reaction", Enabled: true, ConsecutiveFailures: 3},
 		{Name: "coder", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 0},
+		// A scheduled agent that is failing belongs here too: it fires with
+		// nobody asking, so it is the shape most likely to fail unseen (#1279).
+		{Name: "hourly-monitor", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 4},
+		// A breaker-disabled agent shows why it stopped, not just that it did.
+		{Name: "triage", TriggerType: "reaction", Enabled: false, ConsecutiveFailures: 5},
+		// A deliberately disabled manual agent is operator intent, not a fault.
+		{Name: "scratch", TriggerType: "manual", Enabled: false, ConsecutiveFailures: 0},
 	}
 	body := renderHTML(t, workBoardHealthRegion(boardUnhealthyAgents(agents), nil))
 	if !strings.Contains(body, `data-testid="work-board-health"`) {
@@ -150,8 +157,20 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 	if !strings.Contains(body, "board-agent-health") || !strings.Contains(body, "researcher") {
 		t.Errorf("unhealthy agent not listed:\n%s", body)
 	}
+	if !strings.Contains(body, "hourly-monitor · 4 failures") {
+		t.Errorf("a failing schedule agent must be listed with its failure count:\n%s", body)
+	}
+	// Both facts, neither inferred from the other: an operator can disable an
+	// agent that happens to be carrying old failures, so "disabled after N
+	// failures" claimed a cause the readout cannot know.
+	if !strings.Contains(body, "triage · 5 failures · disabled") {
+		t.Errorf("a disabled agent must show its failure count too:\n%s", body)
+	}
 	if strings.Contains(body, "coder") {
 		t.Errorf("healthy schedule agent must not be listed as unhealthy:\n%s", body)
+	}
+	if strings.Contains(body, "scratch") {
+		t.Errorf("a deliberately disabled manual agent must not be listed:\n%s", body)
 	}
 
 	// All healthy: the region exists, the alert does not.
