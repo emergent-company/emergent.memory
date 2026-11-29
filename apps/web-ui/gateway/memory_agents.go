@@ -9,8 +9,16 @@ import (
 // AgentSandboxConfig mirrors memory's per-agent workspace config (JSONB
 // workspace_config). Field names are snake_case on the wire.
 type AgentSandboxConfig struct {
-	Enabled        bool              `json:"enabled"`
-	Provider       string            `json:"provider,omitempty"`
+	Enabled  bool   `json:"enabled"`
+	Provider string `json:"provider,omitempty"`
+	// RunMode selects the agent loop's tool surface: "structured" (or "" /
+	// omitted) keeps the fine-grained workspace_* tools, "mini" exposes only
+	// workspace_bash plus a submit tool.
+	RunMode string `json:"run_mode,omitempty"`
+	// OutputProxy enables server-side tool-output proxying: "off" (or "") does
+	// nothing, "rtk" rewrites simple read-only commands, "sqz" compresses
+	// oversized bash output, "auto" does both.
+	OutputProxy    string            `json:"output_proxy,omitempty"`
 	RepoSource     *RepoSourceConfig `json:"repo_source,omitempty"`
 	Tools          []string          `json:"tools,omitempty"`
 	ResourceLimits *ResourceLimits   `json:"resource_limits,omitempty"`
