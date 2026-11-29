@@ -84,12 +84,12 @@ func TestReapOrphanedRunJobs_RetiresJobsOfTerminalRuns(t *testing.T) {
 	_, agentID := seedReaperAgent(t, ctx, tdb, "job-reap")
 
 	failedRun := seedWorkRun(t, ctx, tdb.DB, agentID, "", RunStatusError, 3, 120, "")
-	failedRunPending := seedWorkRun(t, ctx, tdb.DB, agentID, "", RunStatusCancelled, 3, 120, "")
+	cancelledRunPending := seedWorkRun(t, ctx, tdb.DB, agentID, "", RunStatusCancelled, 3, 120, "")
 	runningRun := seedWorkRun(t, ctx, tdb.DB, agentID, "", RunStatusRunning, 3, 120, "")
 	pausedRun := seedWorkRun(t, ctx, tdb.DB, agentID, "", RunStatusPaused, 3, 120, "")
 
 	processingForFailed := insertRunJob(t, ctx, tdb.DB, failedRun, string(JobStatusProcessing))
-	pendingForFailed := insertRunJob(t, ctx, tdb.DB, failedRunPending, string(JobStatusPending))
+	pendingForCancelled := insertRunJob(t, ctx, tdb.DB, cancelledRunPending, string(JobStatusPending))
 	processingForRunning := insertRunJob(t, ctx, tdb.DB, runningRun, string(JobStatusProcessing))
 	processingForPaused := insertRunJob(t, ctx, tdb.DB, pausedRun, string(JobStatusProcessing))
 
@@ -110,7 +110,7 @@ func TestReapOrphanedRunJobs_RetiresJobsOfTerminalRuns(t *testing.T) {
 	require.Equal(t, string(JobStatusCompleted), status)
 	require.NotNil(t, completedAt, "a retired job must be stamped, not merely moved")
 
-	status, _ = statusOf(pendingForFailed)
+	status, _ = statusOf(pendingForCancelled)
 	require.Equal(t, string(JobStatusCompleted), status)
 
 	status, completedAt = statusOf(processingForRunning)
