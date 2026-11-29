@@ -8,8 +8,8 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
-	"log/slog"
 	"sort"
 	"strings"
 
@@ -47,9 +47,11 @@ type Relationship struct {
 	Required    []string       `json:"required,omitempty"`
 }
 
-// Catalog is the loaded reference vocabulary. Types are unique by name
-// (first file in lexical order wins); relationships are unique by
-// (name, source, target) after plural expansion.
+// Catalog is the loaded reference vocabulary. Type names are unique
+// case-insensitively — a dataset that declares two spellings of one name is
+// refused, naming both spellings and the files, because every consumer of a
+// name folds its case — and relationships are unique by (name, source, target)
+// after plural expansion.
 type Catalog struct {
 	Version       string
 	Types         []Type
@@ -83,8 +85,10 @@ func Load() (*Catalog, error) {
 		return nil, err
 	}
 	// The type model compares against RootTypeName, so the shipped vocabulary
-	// must anchor its tree at exactly that name. load() stays permissive for
-	// fixtures; the assertion is about the data this build ships.
+	// must anchor its tree at exactly that name. The structural rules a dataset
+	// cannot make optional — resolvable parents, no cycle, unique names — are
+	// enforced in load(), so fixtures get them too; this assertion is only about
+	// the data this build ships.
 	if err := cat.validateRoot(); err != nil {
 		return nil, err
 	}
@@ -121,7 +125,16 @@ func load(fsys fs.FS, dir string) (*Catalog, error) {
 	// Pass 1: version and types. Types must be known before relationships can be
 	// expanded along the is-a hierarchy.
 	cat := &Catalog{}
-	seenType := make(map[string]string)
+	// Keyed by the folded name, holding the first spelling seen and the file it
+	// came from. Every consumer of a catalogue name folds case (the registry's
+	// lower(type_name) unique index, the pack collision check, NewCatalogueView's
+	// spelling map), so "Person" and "person" are one name downstream; a dataset
+	// that declares both is ambiguous no matter which definition load() keeps.
+	type typeSource struct {
+		name string
+		file string
+	}
+	seenType := make(map[string]typeSource)
 	for i, doc := range docs {
 		if cat.Version == "" {
 			cat.Version = doc.Version
@@ -134,16 +147,34 @@ func load(fsys fs.FS, dir string) (*Catalog, error) {
 			if t.Name == "" {
 				continue
 			}
-			if prev, ok := seenType[t.Name]; ok {
-				slog.Debug("catalog: skipping duplicate type",
-					slog.String("type", t.Name),
-					slog.String("kept", prev),
-					slog.String("skipped", names[i]))
-				continue
+			key := strings.ToLower(strings.TrimSpace(t.Name))
+			if prev, ok := seenType[key]; ok {
+				// A duplicate name would make the tree ambiguous: one of the two
+				// definitions would win by file order, and every parent edge
+				// naming it would silently mean the other. Refuse the dataset
+				// instead of choosing for it.
+				switch {
+				case prev.name == t.Name && prev.file == names[i]:
+					return nil, fmt.Errorf("catalog: duplicate type %q appears twice in %s", t.Name, names[i])
+				case prev.name == t.Name:
+					return nil, fmt.Errorf("catalog: duplicate type %q in %s and %s", t.Name, prev.file, names[i])
+				case prev.file == names[i]:
+					return nil, fmt.Errorf("catalog: duplicate type %q and %q (case-insensitively equal) appears twice in %s", prev.name, t.Name, names[i])
+				default:
+					return nil, fmt.Errorf("catalog: duplicate type %q and %q (case-insensitively equal) in %s and %s", prev.name, t.Name, prev.file, names[i])
+				}
 			}
-			seenType[t.Name] = names[i]
+			seenType[key] = typeSource{name: t.Name, file: names[i]}
 			cat.Types = append(cat.Types, t)
 		}
+	}
+
+	// The relationships below are expanded along the hierarchy, so the hierarchy
+	// has to be sound first: every parent resolvable, no cycle. This runs in
+	// load() rather than Load() so fixtures are held to the same rule as the
+	// shipped data (see validateTree).
+	if err := validateTree(cat.Types); err != nil {
+		return nil, err
 	}
 
 	// Pass 2: relationships, expanded to concrete endpoint subtypes. A declared

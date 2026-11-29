@@ -404,3 +404,175 @@ objectTypeSchemas:
       description: Business website.
   required:
   - name
+- name: NewsMediaOrganization
+  label: News Media Organization
+  description: A news organization, newspaper, broadcaster or other news publisher.
+  category: organization
+  parent: Organization
+  labels:
+  - news organization
+  - media company
+  - news outlet
+  - news publisher
+  ui:
+    icon: tabler--building
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: The organization's name.
+    description:
+      type: string
+      description: What the organization publishes and for whom.
+    media_type:
+      type: string
+      title: Media type
+      description: Kind of outlet, e.g. newspaper, magazine, broadcast or online.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: PerformingGroup
+  label: Performing Group
+  description: A group that performs for an audience, such as a theater, dance or music company.
+  category: organization
+  parent: Organization
+  labels:
+  - performing group
+  - performing arts group
+  ui:
+    icon: tabler--users
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The group's name.
+    description:
+      type: string
+      description: What the group performs and where it is based.
+    genre:
+      type: array
+      title: Genre
+      description: Performance genres the group works in.
+      items:
+        type: string
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: TheaterGroup
+  label: Theater Group
+  description: A theater or theatre company that stages plays and other live productions.
+  category: organization
+  parent: PerformingGroup
+  labels:
+  - theater company
+  - theatre company
+  - theatre troupe
+  ui:
+    icon: tabler--users
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The company's name.
+    description:
+      type: string
+      description: What the company stages and where it performs.
+    founding_date:
+      type: date
+      title: Founding date
+      description: Date founded (YYYY-MM-DD).
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: DanceGroup
+  label: Dance Group
+  description: A dance company or troupe that performs choreography for an audience.
+  category: organization
+  parent: PerformingGroup
+  labels:
+  - dance group
+  - dance company
+  - ballet company
+  ui:
+    icon: tabler--users
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The company's name.
+    description:
+      type: string
+      description: What the company performs and where it is based.
+    founding_date:
+      type: date
+      title: Founding date
+      description: Date founded (YYYY-MM-DD).
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: WorkersUnion
+  label: Workers Union
+  description: A labor union or trade union that represents workers in collective bargaining.
+  category: organization
+  parent: Organization
+  labels:
+  - union
+  - labor union
+  - trade union
+  ui:
+    icon: tabler--users
+    color: '#16A34A'
+  properties:
+    name:
+      type: string
+      description: The union's name.
+    description:
+      type: string
+      description: The workers and sector the union represents.
+    membership_count:
+      type: integer
+      title: Membership count
+      description: Number of members, if known.
+      minimum: 0
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: Consortium
+  label: Consortium
+  description: A consortium or alliance of organizations cooperating on a shared goal.
+  category: organization
+  parent: Organization
+  labels:
+  - consortium
+  - alliance
+  ui:
+    icon: tabler--building
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: The consortium's name.
+    description:
+      type: string
+      description: The shared goal and how the members cooperate.
+    member_organizations:
+      type: array
+      title: Member organizations
+      description: Names of the member organizations.
+      items:
+        type: string
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name

@@ -1,0 +1,12 @@
+name: fixture
+version: 1.0.0
+objectTypeSchemas:
+  - name: Thing
+  - name: CreativeWork
+    parent: Thing
+  - name: Person
+    parent: Thing
+relationshipTypeSchemas:
+  - name: authored_by
+    sourceType: CreativeWork
+    targetType: Person

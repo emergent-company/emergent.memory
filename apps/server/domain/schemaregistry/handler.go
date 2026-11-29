@@ -378,7 +378,7 @@ func (h *Handler) DeleteType(c echo.Context) error {
 
 // RetireType handles POST /api/schema-registry/projects/:projectId/types/:typeName/retire
 // @Summary      Retire registered type
-// @Description  Retires a leaf type in place: it stops being offered, its definition history is kept, and its original spelling is freed for a new declaration. A type that still has live child types is refused with 409 naming them, and an already-retired type is reported as a conflict rather than silently retired twice.
+// @Description  Retires a leaf type in place: it stops being offered, its definition history is kept, and its original spelling is freed for a new declaration. A pack-contributed type is retired the same way; because the pack keeps declaring it, the compiled-types view, extraction/validation and the classifier prompt filter that declaration against the retirement record, and a pack re-install does not resurrect the type. A type that still has live child types is refused with 409 naming them, and an already-retired type is reported as a conflict rather than silently retired twice.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json

@@ -25,6 +25,7 @@ func TestGraph_CreateObject_Success(t *testing.T) {
 
 	resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type":   "Requirement",
+		"name":   "User Authentication",
 		"status": "draft",
 		"properties": map[string]any{
 			"title":       "User Authentication",
@@ -108,8 +109,9 @@ func TestGraph_CreateObject_MinimalFields(t *testing.T) {
 
 	resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type": "Task",
-		// Task is board-enabled, so a stable key is required (object-driven-agent-work spec).
-		"key": "TASK-MINIMAL",
+		// A board-enabled Task needs no caller key: the server mints an internal
+		// one from the name (#1399, object-driven-agent-work spec).
+		"name": "Minimal Task",
 	}))
 	body := mustStatus(t, resp, http.StatusCreated)
 
@@ -139,6 +141,7 @@ func TestGraph_GetObject_Success(t *testing.T) {
 	// Create an object first
 	createResp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type":   "Decision",
+		"name":   "Approved Decision",
 		"status": "approved",
 	}))
 	createBody := mustStatus(t, createResp, http.StatusCreated)
@@ -212,6 +215,7 @@ func TestGraph_ListObjects_WithObjects(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 			"type": "Requirement",
+			"name": fmt.Sprintf("Requirement %d", i),
 		}))
 		b := mustStatus(t, resp, http.StatusCreated)
 		var obj map[string]any
@@ -240,9 +244,10 @@ func TestGraph_ListObjects_FilterByType(t *testing.T) {
 
 	projectID, _ := setupProjectLogged(t, rl)
 
-	for _, objType := range []string{"Requirement", "Decision", "Requirement"} {
+	for i, objType := range []string{"Requirement", "Decision", "Requirement"} {
 		resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 			"type": objType,
+			"name": fmt.Sprintf("%s %d", objType, i),
 		}))
 		b := mustStatus(t, resp, http.StatusCreated)
 		var obj map[string]any
@@ -280,6 +285,7 @@ func TestGraph_ListObjects_Pagination_Limit(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 			"type": "Requirement",
+			"name": fmt.Sprintf("Pagination Requirement %d", i),
 			"properties": map[string]any{
 				"index": i,
 			},
@@ -321,6 +327,7 @@ func TestGraph_ListObjects_Pagination_Cursor(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 			"type": "Requirement",
+			"name": fmt.Sprintf("Pagination Requirement %d", i),
 			"properties": map[string]any{
 				"index": i,
 			},
@@ -418,6 +425,7 @@ func TestGraph_PatchObject_Success(t *testing.T) {
 	// Create an object
 	createResp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type":   "Requirement",
+		"name":   "Original Title",
 		"status": "draft",
 		"properties": map[string]any{
 			"title": "Original Title",
@@ -472,6 +480,7 @@ func TestGraph_PatchObject_MergesProperties(t *testing.T) {
 	// Create an object with multiple properties
 	createResp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type": "Requirement",
+		"name": "Original Title",
 		"properties": map[string]any{
 			"title":       "Original Title",
 			"description": "Original Description",
@@ -519,6 +528,7 @@ func TestGraph_DeleteObject_Success(t *testing.T) {
 	// Create an object
 	createResp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type": "Requirement",
+		"name": "Requirement object",
 	}))
 	createBody := mustStatus(t, createResp, http.StatusCreated)
 	var created map[string]any
@@ -565,6 +575,7 @@ func TestGraph_RestoreObject_Success(t *testing.T) {
 	// Create and delete an object
 	createResp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type": "Requirement",
+		"name": "Requirement object",
 	}))
 	createBody := mustStatus(t, createResp, http.StatusCreated)
 	var created map[string]any
@@ -616,6 +627,7 @@ func TestGraph_GetObjectHistory_Success(t *testing.T) {
 	// Create an object
 	createResp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type":   "Requirement",
+		"name":   "History Requirement",
 		"status": "draft",
 	}))
 	createBody := mustStatus(t, createResp, http.StatusCreated)
@@ -665,6 +677,7 @@ func TestGraph_GetObjectEdges_Empty(t *testing.T) {
 	// Create an object
 	createResp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type": "Requirement",
+		"name": "Requirement object",
 	}))
 	createBody := mustStatus(t, createResp, http.StatusCreated)
 	var created map[string]any
@@ -917,7 +930,7 @@ func TestGraph_ListRelationships_FilterByType(t *testing.T) {
 	projectID, _ := setupProjectLogged(t, rl)
 	srcID := createGraphObject(t, projectID, "Requirement", "", nil)
 	dstID := createGraphObject(t, projectID, "Decision", "", nil)
-	dst2ID := createGraphObjectKeyed(t, projectID, "Task", "TASK-FILTER-BY-TYPE", nil)
+	dst2ID := createGraphObject(t, projectID, "Task", "Task filter by type", nil)
 
 	rel1ID := createRelationship(t, projectID, srcID, dstID, "DEPENDS_ON", nil)
 	rel2ID := createRelationship(t, projectID, srcID, dst2ID, "IMPLEMENTS", nil)
@@ -1307,6 +1320,7 @@ func TestGraph_FTSSearch_WithFilters(t *testing.T) {
 
 	doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type":   "Requirement",
+		"name":   "Filtered Requirement",
 		"labels": []string{"important"},
 	}))
 

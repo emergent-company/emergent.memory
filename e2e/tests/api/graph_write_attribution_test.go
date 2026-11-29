@@ -39,6 +39,7 @@ func TestGraphWriteAttribution_HTTP(t *testing.T) {
 	rl.Section("Write one object with the project token")
 	tokenResp := doAPILogged(t, rl, "POST", "/api/graph/objects", rawToken, projectID, jsonBody(map[string]any{
 		"type":       "StampE2EObject",
+		"name":       "written by a project token",
 		"properties": map[string]any{"title": "written by a project token"},
 	}))
 	tokenBody := mustStatus(t, tokenResp, http.StatusCreated)
@@ -66,6 +67,7 @@ func TestGraphWriteAttribution_HTTP(t *testing.T) {
 	rl.Section("Write one object with the session token")
 	sessionResp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 		"type":       "StampE2EObject",
+		"name":       "written by a human session",
 		"properties": map[string]any{"title": "written by a human session"},
 	}))
 	sessionBody := mustStatus(t, sessionResp, http.StatusCreated)

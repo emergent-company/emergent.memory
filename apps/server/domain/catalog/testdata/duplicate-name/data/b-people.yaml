@@ -1,0 +1,6 @@
+name: fixture
+version: 1.0.0
+objectTypeSchemas:
+  - name: Person
+    parent: Thing
+    description: A second definition of the same type name.

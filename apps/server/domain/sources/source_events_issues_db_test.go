@@ -102,7 +102,7 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 			_, _ = w.Write([]byte(`{}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/737/labels":
 			labelsPath = r.URL.Path
-			_, _ = w.Write([]byte(`[{"name":"status: in-progress"},{"name":"manager: memory-coding"}]`))
+			_, _ = w.Write([]byte(`[{"name":"status: in-progress"},{"name":"manager: memory-coding"},{"name":"claimed-by: ` + sourceID.String() + `"}]`))
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/737/comments":
 			commentPath = r.URL.Path
 			body, _ := io.ReadAll(r.Body)

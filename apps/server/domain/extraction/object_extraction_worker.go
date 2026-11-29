@@ -1541,7 +1541,14 @@ func (w *ObjectExtractionWorker) persistResults(
 		if project, perr := w.projectsRepo.GetByID(ctx, job.ProjectID, false); perr == nil && project != nil {
 			if pol, polerr := pipeline.Resolve(project.PipelineMode, project.PipelinePolicy); polerr == nil {
 				strict = pol.Extract.StrictTypes
-				quarantine = pol.Apply.QuarantineUnknownTypes
+				// The resolved fallback, not the legacy flag directly: an unset
+				// fallback resolves to the flag's value, so this is the same
+				// answer for every policy stored before extract.unknown_type_fallback
+				// existed. It is deliberately "!= drop" rather than
+				// "== quarantine" because a `thing` fallback has no write branch
+				// yet and must retain the payload (quarantine) instead of
+				// discarding it until that branch exists.
+				quarantine = pol.Extract.ResolveUnknownTypeFallback(pol.Apply) != pipeline.UnknownTypeDrop
 			}
 		}
 	}

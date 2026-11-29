@@ -20,6 +20,12 @@ package schemaregistry
 // deleting one is (tree_delete.go): the children's parent edges would name a
 // type no live row holds, and the next reconciliation would silently re-project
 // or adopt the orphans.
+//
+// A pack-contributed type is retired the same way, even though the pack keeps
+// declaring it in kb.graph_schemas.object_type_schemas. Every reader that takes
+// the pack's JSON at face value filters the declaration against this retirement
+// record (pkg/typeretirement), and a pack re-install skips a retired
+// declaration, so retirement still stops the type being offered (#1327).
 
 import (
 	"context"
@@ -29,15 +35,16 @@ import (
 
 	"github.com/uptrace/bun"
 
-	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
+	"github.com/emergent-company/emergent.memory/pkg/typeretirement"
 )
 
 // archiveInfix is the retirement marker 00330 writes between a type's declared
 // spelling and the start of its id. It is not a public name fragment: `~` is
 // reserved from declared names (schemas.TypeNameArchiveMarker), so a live type
-// can never be spelled this way.
-const archiveInfix = schemas.TypeNameArchiveMarker + "superseded-"
+// can never be spelled this way. The writer and the readers share the definition
+// through pkg/typeretirement so a format change cannot leave one behind (#1327).
+const archiveInfix = typeretirement.Infix
 
 // archivedSpellingNonceLimit mirrors 00330's bound on nonce-suffixed candidates.
 // Reaching it means the project's name space is exhausted for this type, which

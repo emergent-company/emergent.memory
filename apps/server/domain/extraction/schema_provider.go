@@ -14,6 +14,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
+	"github.com/emergent-company/emergent.memory/pkg/typeretirement"
 	"github.com/uptrace/bun"
 )
 
@@ -265,6 +266,21 @@ func (p *MemorySchemaProvider) GetProjectSchemas(
 			slog.Int("relationship_types", len(relSchemas)))
 	}
 
+	// A retired type is still declared by the pack that contributes it:
+	// retirement archives the registry row and leaves the pack's JSON alone. The
+	// extraction and validation reads below take those declarations at face
+	// value, so the declared names a retirement still hides are removed here
+	// before the model can be offered a type the project stopped offering (#1327).
+	hidden, err := typeretirement.HiddenNames(ctx, p.db, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("read retired type names: %w", err)
+	}
+	for typeName := range objectSchemas {
+		if _, retired := hidden[strings.ToLower(typeName)]; retired {
+			delete(objectSchemas, typeName)
+		}
+	}
+
 	p.log.Info("loaded project schemas",
 		slog.String("project_id", projectID),
 		slog.Int("memory_schemas", len(assignments)),
@@ -298,6 +314,15 @@ func (p *MemorySchemaProvider) GetInstalledSchemaSummaries(
 		return nil, fmt.Errorf("query schema summaries: %w", err)
 	}
 
+	// The declared names the project's retirement record still hides. The
+	// classifier prompt lists the pack's declared types, so a retired type the
+	// pack still declares would otherwise be suggested to the model and keep
+	// being emitted (#1327).
+	hidden, err := typeretirement.HiddenNames(ctx, p.db, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("read retired type names: %w", err)
+	}
+
 	summaries := make([]InstalledSchemaSummary, 0, len(assignments))
 	for _, a := range assignments {
 		if a.MemorySchema == nil {
@@ -310,6 +335,15 @@ func (p *MemorySchemaProvider) GetInstalledSchemaSummaries(
 		}
 		// Parse object type schemas once; pass the result to all helpers to avoid triple-parse.
 		parsedObjTypes := parseObjectTypeSchemas(ms.ObjectTypeSchemas)
+		// A retired declaration is not part of what this pack offers: drop it
+		// before the keyword, prompt and embedding helpers read the map, so the
+		// classifier never sees the type and its words do not pull documents
+		// toward the pack.
+		for typeName := range parsedObjTypes {
+			if _, retired := hidden[strings.ToLower(typeName)]; retired {
+				delete(parsedObjTypes, typeName)
+			}
+		}
 		// Build keyword list from schema name and installed object type names.
 		keywords := buildKeywordsFromParsed(ms, parsedObjTypes)
 		var ep *SchemaExtractionPrompts
@@ -332,6 +366,9 @@ func (p *MemorySchemaProvider) GetInstalledSchemaSummaries(
 				typeNames = regNames
 			}
 		}
+		// The prompt's type list is also fed by the pack's extraction-prompts
+		// type hints, which need the same filter as the declarations above.
+		typeNames = dropHiddenTypeNames(typeNames, hidden)
 		summary := InstalledSchemaSummary{
 			ID:                ms.ID,
 			Name:              ms.Name,
@@ -405,6 +442,23 @@ func (p *MemorySchemaProvider) registryTypeNames(ctx context.Context, projectID,
 		names = append(names, r.TypeName)
 	}
 	return names, nil
+}
+
+// dropHiddenTypeNames removes the type names a retirement still hides from a
+// prompt's type list. The list is folded-name keyed on the hidden side because
+// the registry's uniqueness folds case.
+func dropHiddenTypeNames(names []string, hidden map[string]string) []string {
+	if len(hidden) == 0 {
+		return names
+	}
+	kept := names[:0]
+	for _, name := range names {
+		if _, retired := hidden[strings.ToLower(name)]; retired {
+			continue
+		}
+		kept = append(kept, name)
+	}
+	return kept
 }
 
 // buildTypeNamesFromParsed returns the object type names defined in a schema pack,

@@ -125,7 +125,7 @@ func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []Dis
 		return types
 	}
 
-	existing := buildExistingTypes(registered, current)
+	existing := buildExistingTypes(registeredTypesFromNames(registered), current)
 	installed := make(map[string]bool, len(existing))
 	for _, e := range existing {
 		installed[e.Name] = true
@@ -274,14 +274,21 @@ func clonePropertyValue(v any) any {
 	}
 }
 
-// buildExistingTypes assembles the comparison set: registered names first, then
+// buildExistingTypes assembles the comparison set: registered types first, then
 // the current discovered pack's names plus their descriptions.
-func buildExistingTypes(registered []string, current *DiscoveredSchemaSnapshot) []ExistingType {
+//
+// registered arrives in the order the query returned it (type name ascending),
+// so the rendered list is stable across runs; the pack's own names come from
+// sortedMapKeys for the same reason. No branch here may iterate a map.
+func buildExistingTypes(registered []RegisteredType, current *DiscoveredSchemaSnapshot) []ExistingType {
 	existing := make([]ExistingType, 0, len(registered))
 	seen := make(map[string]bool, len(registered))
-	for _, name := range registered {
-		seen[name] = true
-		existing = append(existing, ExistingType{Name: name})
+	for _, reg := range registered {
+		seen[reg.Name] = true
+		existing = append(existing, ExistingType{
+			Name:   reg.Name,
+			Parent: promptParent(reg.Parent),
+		})
 	}
 	if current != nil {
 		for _, name := range sortedMapKeys(current.UIConfigs) {
@@ -299,6 +306,33 @@ func buildExistingTypes(registered []string, current *DiscoveredSchemaSnapshot) 
 		}
 	}
 	return existing
+}
+
+// promptParent returns the parent a discovery prompt may name for a type, or ""
+// when it has none to name.
+//
+// The reserved root is never named: it is implicit, it is not a registry row
+// unless a type needed it projected, and it must not be offered to discovery as
+// a name to reuse (design D3). The registry backfill writes it explicitly on a
+// top-level type, so a row can hold it as readily as hold NULL — both mean "a
+// child of the root", and neither is information the model can act on. Matched
+// case-insensitively because a name is only offered here, never resolved.
+func promptParent(parent string) string {
+	if strings.EqualFold(parent, catalog.RootTypeName) {
+		return ""
+	}
+	return parent
+}
+
+// registeredTypesFromNames adapts a bare name list to the entry shape, for the
+// semantic merge, which compares names and never the tree. The parent is left
+// empty on purpose: that path has no parent edge to offer.
+func registeredTypesFromNames(names []string) []RegisteredType {
+	out := make([]RegisteredType, 0, len(names))
+	for _, name := range names {
+		out = append(out, RegisteredType{Name: name})
+	}
+	return out
 }
 
 // classifierTypeSimilarity judges type equivalence with a generative model: one

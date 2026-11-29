@@ -26,8 +26,9 @@ const RootTypeName = "Thing"
 // a type-model bug at read time instead of a failing load.
 //
 // The rest of the catalogue's structural validation — every parent resolvable,
-// no cycle, unique names — is task 4.1 and does not run here yet: Load still
-// skips a duplicate name with a debug log rather than refusing the file.
+// no cycle, unique names — runs in load() (see validateTree), so it applies to
+// fixtures as well as to the shipped data; a duplicate name is refused there
+// because only the loader knows which files a name came from.
 func (c *Catalog) validateRoot() error {
 	var roots []string
 	for _, t := range c.Types {

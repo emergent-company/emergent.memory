@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -474,6 +475,27 @@ func assertContains(t *testing.T, s, substr string) {
 // Graph helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
+// derivedObjectSeq makes the fallback display name unique when a fixture
+// creates several otherwise-nameless objects of one type.
+var derivedObjectSeq atomic.Uint64
+
+// singleCreateDisplayName resolves the top-level display name for a single
+// object create. Since #1399 the human single-create surfaces require a name and
+// reject a caller-supplied key, so a fixture derives the name from the
+// properties it already sets, then from an explicit fallback (the fixture's old
+// key or a test-local label), then from the object type.
+func singleCreateDisplayName(objectType string, properties map[string]any, fallback string) string {
+	for _, k := range []string{"name", "title"} {
+		if v, ok := properties[k].(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	if s := strings.TrimSpace(fallback); s != "" {
+		return s
+	}
+	return fmt.Sprintf("%s %d", objectType, derivedObjectSeq.Add(1))
+}
+
 // createGraphObject creates a graph object via POST /api/graph/objects and
 // registers t.Cleanup to delete it. Returns the object ID.
 func createGraphObject(t *testing.T, projectID, objectType, name string, properties map[string]any) string {
@@ -489,29 +511,7 @@ func createGraphObject(t *testing.T, projectID, objectType, name string, propert
 
 	body := jsonBody(map[string]any{
 		"type":       objectType,
-		"properties": properties,
-	})
-	resp := doAPI(t, "POST", "/api/graph/objects", token, projectID, body)
-	b := mustStatus(t, resp, http.StatusCreated)
-	objID := parseIDFromBody(t, b)
-	t.Cleanup(func() { deleteGraphObject(t, projectID, objID) })
-	return objID
-}
-
-// createGraphObjectKeyed creates a graph object with an explicit top-level key
-// (required for board-enabled types such as Task) and registers t.Cleanup to
-// delete it. Returns the object ID.
-func createGraphObjectKeyed(t *testing.T, projectID, objectType, key string, properties map[string]any) string {
-	t.Helper()
-	token := e2eTestToken()
-
-	if properties == nil {
-		properties = map[string]any{}
-	}
-
-	body := jsonBody(map[string]any{
-		"type":       objectType,
-		"key":        key,
+		"name":       singleCreateDisplayName(objectType, properties, name),
 		"properties": properties,
 	})
 	resp := doAPI(t, "POST", "/api/graph/objects", token, projectID, body)
