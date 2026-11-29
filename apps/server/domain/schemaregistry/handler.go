@@ -137,7 +137,7 @@ func (h *Handler) GetObjectType(c echo.Context) error {
 
 // GetTypeVersionHistory handles GET /api/schema-registry/projects/:projectId/types/:typeName/versions
 // @Summary      Get object type version history
-// @Description  Returns the persisted version history for a registered object type, newest first
+// @Description  Returns the persisted version history for a registered object type, newest first. A retired type's history is readable under the archived spelling RetireType returned; its definition read remains a 404.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json

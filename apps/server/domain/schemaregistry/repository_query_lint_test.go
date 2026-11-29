@@ -73,6 +73,33 @@ func isSQLIdentByte(c byte) bool {
 		(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
+// readsLiveOrDeliberatelyRetiredRows reports whether a statement names the
+// live-row predicate or its deliberate complement. `superseded_at IS NOT NULL`
+// is not a missing filter: it selects retired rows on purpose, which is exactly
+// what the version-history read of a retired type's archived spelling does
+// (#1319). Anything else is a live-row read that forgot the predicate.
+func readsLiveOrDeliberatelyRetiredRows(statement string) bool {
+	return strings.Contains(statement, "superseded_at IS NULL") ||
+		strings.Contains(statement, "superseded_at IS NOT NULL")
+}
+
+// TestRegistryReadPredicateAcceptsTheDeliberateRetiredRead pins the distinction
+// the walk below relies on: a statement that names the complement is a retired
+// read, not a live read with the filter dropped.
+func TestRegistryReadPredicateAcceptsTheDeliberateRetiredRead(t *testing.T) {
+	for _, statement := range []string{
+		"SELECT ... FROM kb.project_object_schema_registry WHERE superseded_at IS NULL",
+		"SELECT ... FROM kb.project_object_schema_registry WHERE superseded_at IS NOT NULL",
+	} {
+		if !readsLiveOrDeliberatelyRetiredRows(statement) {
+			t.Errorf("statement should pass the predicate check:\n%s", statement)
+		}
+	}
+	if readsLiveOrDeliberatelyRetiredRows("SELECT ... FROM kb.project_object_schema_registry WHERE project_id = ?") {
+		t.Error("a statement with no liveness predicate must fail the check")
+	}
+}
+
 // TestDomainRegistryReadsCarryTheSupersededPredicate is task 2.11's lint half:
 // a raw query in the server's domain code that reads kb.project_object_schema_registry
 // must exclude retired rows, so a new list/count/resolve cannot silently offer a
@@ -147,11 +174,11 @@ func TestDomainRegistryReadsCarryTheSupersededPredicate(t *testing.T) {
 			}
 			checked++
 			window := text[loc[0]:sqlStatementEnd(text, loc[0])]
-			if strings.Contains(window, "superseded_at IS NULL") {
+			if readsLiveOrDeliberatelyRetiredRows(window) {
 				continue
 			}
 			line := 1 + strings.Count(text[:loc[0]], "\n")
-			t.Errorf("%s:%d reads kb.project_object_schema_registry without superseded_at IS NULL in the same statement:\n%s", rel, line, strings.TrimSpace(window))
+			t.Errorf("%s:%d reads kb.project_object_schema_registry without a liveness predicate (superseded_at IS NULL, or the deliberate IS NOT NULL retired read) in the same statement:\n%s", rel, line, strings.TrimSpace(window))
 		}
 		return nil
 	})
