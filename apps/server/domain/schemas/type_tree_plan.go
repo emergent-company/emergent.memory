@@ -60,7 +60,17 @@ func (p TypeTreePlan) ProjectedNames() []string {
 // resolves nowhere is refused, because a write must not store an edge the resolver
 // cannot walk.
 func PlanTypeTree(existing, catalogue, writes []TypeNode) (TypeTreePlan, error) {
-	normalised, err := ValidateTypeTree(existing, catalogue, writes)
+	return planTypeTree(existing, catalogue, writes, nil)
+}
+
+// planTypeTree is PlanTypeTree for a caller that keeps some names' stored
+// definitions instead of writing them: a preserved name is still proved as a
+// write — its parent must resolve and the tree must stay acyclic — but its
+// definition is left out of the property check, because re-validating a stored
+// definition nothing writes would let a pre-existing conflict refuse a change
+// that touches no row (the pack install's skip action, #1325).
+func planTypeTree(existing, catalogue, writes []TypeNode, preserved map[string]bool) (TypeTreePlan, error) {
+	normalised, err := validateTypeTree(existing, catalogue, writes, preserved)
 	if err != nil {
 		return TypeTreePlan{}, err
 	}

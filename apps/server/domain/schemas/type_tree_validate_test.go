@@ -633,3 +633,57 @@ func TestDeclarationsCompatible(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateTypeTreePreservedDefinitionIsNotRevalidated pins the pack install's
+// skip contract (#1325): a preserved write's stored definition is not re-validated
+// — a pre-existing conflict must not refuse an install that writes no row — but
+// its declared edge still has to resolve and the tree still has to stay acyclic.
+func TestValidateTypeTreePreservedDefinitionIsNotRevalidated(t *testing.T) {
+	installed := []TypeNode{
+		{Name: RootTypeName},
+		{Name: "Note", Parent: RootTypeName},
+	}
+	// A definition that redeclares CreativeWork's inherited "author" as an integer.
+	conflicting := map[string]json.RawMessage{
+		"author": rawJSON(`{"type":"integer"}`),
+	}
+
+	t.Run("a preserved definition is accepted", func(t *testing.T) {
+		writes := []TypeNode{{Name: "Movie", Parent: "CreativeWork", Properties: conflicting}}
+		if _, err := ValidateTypeTree(installed, catalogueTree(), writes); err == nil {
+			t.Fatal("ValidateTypeTree accepted a conflicting write; the fixture no longer exercises the rule")
+		}
+		if _, err := validateTypeTree(installed, catalogueTree(), writes, map[string]bool{"movie": true}); err != nil {
+			t.Fatalf("validateTypeTree refused a preserved definition nothing writes: %v", err)
+		}
+	})
+
+	t.Run("a preserved write still needs a resolvable parent", func(t *testing.T) {
+		writes := []TypeNode{{Name: "Movie", Parent: "Nowhere", Properties: conflicting}}
+		_, err := validateTypeTree(installed, catalogueTree(), writes, map[string]bool{"movie": true})
+		if err == nil {
+			t.Fatal("validateTypeTree accepted a preserved write whose parent resolves nowhere")
+		}
+		for _, want := range []string{`"Movie"`, `"Nowhere"`} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not name %s", err, want)
+			}
+		}
+	})
+
+	t.Run("a preserved write still keeps the tree acyclic", func(t *testing.T) {
+		existing := []TypeNode{
+			{Name: RootTypeName},
+			{Name: "A", Parent: "B"},
+			{Name: "B", Parent: RootTypeName},
+		}
+		writes := []TypeNode{{Name: "B", Parent: "A"}}
+		_, err := validateTypeTree(existing, catalogueTree(), writes, map[string]bool{"b": true})
+		if err == nil {
+			t.Fatal("validateTypeTree accepted a preserved write that makes the tree cyclic")
+		}
+		if !strings.Contains(err.Error(), "cycle") {
+			t.Errorf("error %q does not report the cycle", err)
+		}
+	})
+}

@@ -77,15 +77,22 @@ func refuseShadowedParentConflict(packName string, actions []typeAction, plan *i
 		}
 		ownerName := ""
 		if a.shadowed != nil {
-			ownerName = a.shadowed.RegistryOwnerPack
+			ownerName = strings.TrimSpace(a.shadowed.RegistryOwnerPack)
+		}
+		// A registry row whose schema_id is NULL is the project's own type, not a
+		// pack's: naming `pack ""` in the refusal would report a bug with no
+		// subject (#1325).
+		provider := fmt.Sprintf("pack %q", ownerName)
+		if ownerName == "" {
+			provider = "the project's own type"
 		}
 		ownedParent := fmt.Sprintf("%q", a.ownedParent)
 		if strings.TrimSpace(a.ownedParent) == "" {
 			ownedParent = fmt.Sprintf("none (implicitly %q)", RootTypeName)
 		}
 		return apperror.NewBadRequest(fmt.Sprintf(
-			"type %q is already provided by pack %q with parent %s; pack %q declares parent %q — installing it would shadow the type under a different parent, so the project would resolve one tree and store another. Install it with merge to take the type over, or declare the same parent",
-			a.name, ownerName, ownedParent, packName, planned))
+			"type %q is already provided by %s with parent %s; pack %q declares parent %q — installing it would shadow the type under a different parent, so the project would resolve one tree and store another. Install it with merge to take the type over, or declare the same parent",
+			a.name, provider, ownedParent, packName, planned))
 	}
 	return nil
 }
@@ -221,7 +228,9 @@ func PreparePackTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 	if err := LockTypeTree(ctx, q, projectID); err != nil {
 		return nil, err
 	}
-	plan, err := planInstallTypeTree(ctx, q, projectID, declarations, declarations)
+	// This path installs every declaration it was given: nothing is preserved, so
+	// the whole set's definitions are proved.
+	plan, err := planInstallTypeTree(ctx, q, projectID, declarations, declarations, nil)
 	if err != nil {
 		return nil, asTreeRefusal(err)
 	}
@@ -250,14 +259,16 @@ func PreparePackTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 // declarations are the pack's definitions as stored; effective overrides them per
 // type with the definition this install actually writes (the merged schema for a
 // merge, the kept row for a skip), because that is what the tree must be proved
-// against. The edge always comes from the declaration: a stored row's json_schema
-// carries no parent, and a merge takes the declared parent over.
+// against. preserved names the types this install writes no row for (a skip): their
+// declared edge is proved, their definition is not re-validated (#1325). The edge
+// always comes from the declaration: a stored row's json_schema carries no parent,
+// and a merge takes the declared parent over.
 //
 // A type the pack declares with no parent is a child of the reserved root (D7's
 // create default), which is what the reconciliation would adopt it to anyway; a
 // type the project already holds keeps its stored edge, and a declared parent must
 // resolve in the live tree, in the catalogue, or in this pack's own declarations.
-func planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, declarations, effective map[string]json.RawMessage) (*installTreePlan, error) {
+func planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, declarations, effective map[string]json.RawMessage, preserved map[string]bool) (*installTreePlan, error) {
 	state, err := LoadTypeTreeState(ctx, q, projectID)
 	if err != nil {
 		return nil, apperror.NewDatabase("read the project's object types", err)
@@ -304,7 +315,7 @@ func planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 	// normalised to the spellings the registry holds, and the ancestors are the
 	// catalogue chain a declared parent needs, with this pack's own names held so a
 	// type it declares is never projected as its own ancestor.
-	plan, err := PlanTypeTree(state.Nodes, view.TypeNodes(), writes)
+	plan, err := planTypeTree(state.Nodes, view.TypeNodes(), writes, preserved)
 	if err != nil {
 		return nil, err
 	}
