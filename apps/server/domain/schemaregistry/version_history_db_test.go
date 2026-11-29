@@ -6,7 +6,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
 	"github.com/emergent-company/emergent.memory/internal/testutil"
 )
 
@@ -51,7 +50,7 @@ func (s *TypeVersionHistorySuite) TestHistoryIncludesVersionsWrittenUnderOldSpel
 		s.Require().NoError(err)
 	}
 
-	repo := schemaregistry.NewRepository(s.DB())
+	repo := newRegistryRepository(s.T(), s.DB())
 	history, err := repo.GetTypeVersionHistory(s.Ctx, s.ProjectID, "Person")
 	s.Require().NoError(err)
 

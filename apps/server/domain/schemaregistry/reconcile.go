@@ -233,11 +233,11 @@ func NewTreeReconciler(db bun.IDB, catalogue Catalogue) *TreeReconciler {
 
 // NewShippedTreeReconciler builds a reconciler over the embedded catalogue.
 func NewShippedTreeReconciler(db bun.IDB) (*TreeReconciler, error) {
-	cat, err := catalog.Load()
+	catalogue, err := NewShippedCatalogue()
 	if err != nil {
-		return nil, fmt.Errorf("load the shipped catalogue: %w", err)
+		return nil, err
 	}
-	return NewTreeReconciler(db, CatalogueFrom(cat)), nil
+	return NewTreeReconciler(db, catalogue), nil
 }
 
 // ReconcileAll reconciles every live project, one transaction each, in a stable
@@ -849,12 +849,9 @@ const startupReconcileTimeout = 10 * time.Minute
 // runs every Invoke before any lifecycle hook, so this pass commits — or refuses
 // — before a listener exists. It is idempotent, so an ordinary boot on a
 // reconciled database writes nothing.
-func RegisterTreeReconcile(db bun.IDB, log *slog.Logger) error {
+func RegisterTreeReconcile(db bun.IDB, catalogue Catalogue, log *slog.Logger) error {
 	log = log.With(logger.Scope("schemaregistry.tree_reconcile"))
-	reconciler, err := NewShippedTreeReconciler(db)
-	if err != nil {
-		return err
-	}
+	reconciler := NewTreeReconciler(db, catalogue)
 	ctx, cancel := context.WithTimeout(context.Background(), startupReconcileTimeout)
 	defer cancel()
 	report, err := reconciler.ReconcileAll(ctx)

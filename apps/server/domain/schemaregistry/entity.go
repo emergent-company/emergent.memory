@@ -59,6 +59,12 @@ type ProjectObjectSchemaRegistry struct {
 	// resolved as a live type, but is kept so its definition history survives.
 	SupersededAt *time.Time `bun:"superseded_at" json:"supersededAt,omitempty"`
 
+	// ProjectedAncestors names the catalogue ancestors a write projected to make
+	// this type's parent chain resolvable (design D5). It is a response-only
+	// field, not a column: it is populated by the write that did the projection
+	// so the caller learns which rows were added on its behalf.
+	ProjectedAncestors []string `bun:"-" json:"projectedAncestors,omitempty"`
+
 	// Relations - for joining
 	MemorySchema *GraphMemorySchema `bun:"rel:belongs-to,join:schema_id=id" json:"memorySchema,omitempty"`
 }

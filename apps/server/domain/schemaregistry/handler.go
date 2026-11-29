@@ -3,6 +3,7 @@ package schemaregistry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -249,6 +250,16 @@ func (h *Handler) CreateType(c echo.Context) error {
 
 	entry, err := h.repo.CreateType(c.Request().Context(), projectID, user.ID, &req)
 	if err != nil {
+		// The repository's tree validation returns an apperror already — a 422
+		// naming the types involved. The schema-registry endpoints document 400
+		// for an invalid request (and no 422), so it is surfaced as a bad request
+		// with the validator's message intact (design D7).
+		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
+			if appErr.HTTPStatus == http.StatusUnprocessableEntity {
+				return apperror.NewBadRequest(appErr.Message)
+			}
+			return appErr
+		}
 		if strings.Contains(err.Error(), "project not found") {
 			return apperror.NewBadRequest("Project not found")
 		}
@@ -295,6 +306,16 @@ func (h *Handler) UpdateType(c echo.Context) error {
 
 	entry, err := h.repo.UpdateType(c.Request().Context(), projectID, typeName, &req)
 	if err != nil {
+		// Tree validation is an apperror validation error naming the types; the
+		// endpoint documents 400 for an invalid request, so pass the message
+		// through as a bad request rather than a 422 the contract does not list
+		// (design D7).
+		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
+			if appErr.HTTPStatus == http.StatusUnprocessableEntity {
+				return apperror.NewBadRequest(appErr.Message)
+			}
+			return appErr
+		}
 		if strings.Contains(err.Error(), "project not found") {
 			return apperror.NewBadRequest("Project not found")
 		}

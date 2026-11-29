@@ -6,7 +6,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
 	"github.com/emergent-company/emergent.memory/internal/testutil"
 )
 
@@ -66,7 +65,7 @@ func (s *RemovedAssignmentReadSuite) TestReadsIgnoreSupersededAssignments() {
 	`, uuid.NewString(), s.ProjectID).Exec(s.Ctx)
 	s.Require().NoError(err)
 
-	repo := schemaregistry.NewRepository(s.DB())
+	repo := newRegistryRepository(s.T(), s.DB())
 
 	dto, err := repo.GetTypeByName(s.Ctx, s.ProjectID, "Person")
 	s.Require().NoError(err)

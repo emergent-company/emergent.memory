@@ -76,7 +76,7 @@ func (s *RelationshipTypeUpsertSuite) TestUpsertPreservesPropertyDefinitions() {
 		}
 	}`)
 
-	repo := schemaregistry.NewRepository(s.DB())
+	repo := newRegistryRepository(s.T(), s.DB())
 	info, err := repo.UpsertRelationshipType(s.Ctx, s.ProjectID, &schemaregistry.CreateRelationshipTypeRequest{
 		Name:  "MEMBER_OF",
 		Label: "Member of",
