@@ -17,6 +17,16 @@
   definition history is preserved rather than cascade-deleted. `~` is now
   reserved in a declared type name.
 
+### Fixed
+
+- Creating an object type whose name differs only in case from one the project
+  already has now reports a name clash instead of an internal error, and
+  installing a schema pack whose declaration differs in case from a type the
+  project already holds no longer aborts the whole install.
+- A type retired by the hierarchy upgrade (`<name>~superseded-<id>`) is no
+  longer offered as a live type by discovery or by the schema tools; previously
+  its preserved spelling could be suggested to the model as a type to reuse.
+
 ### Upgrade notes — run before the next release
 
 - **Run the object-type collision report before upgrading.** The upcoming

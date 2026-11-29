@@ -3,10 +3,12 @@ package schemaregistry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/domain/schemas"
@@ -576,7 +578,7 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 	exists, err := r.db.NewSelect().
 		Model((*ProjectObjectSchemaRegistry)(nil)).
 		Where("project_id = ?", projectID).
-		Where("type_name = ?", req.TypeName).
+		Where("lower(type_name) = lower(?)", req.TypeName).
 		Exists(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check type existence: %w", err)
@@ -610,10 +612,29 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 
 	_, err = r.db.NewInsert().Model(entry).Returning("id, created_at, updated_at").Exec(ctx)
 	if err != nil {
+		if isDuplicateTypeName(err) {
+			// The pre-check above is a race window, not a guard: a concurrent
+			// create, or one that landed between this request's read and its
+			// insert, still reaches the index. Reporting the same conflict here
+			// keeps the handler's 409 mapping instead of turning a name
+			// collision into a 500.
+			return nil, fmt.Errorf("type already exists: %s", req.TypeName)
+		}
 		return nil, fmt.Errorf("failed to create type: %w", err)
 	}
 
 	return entry, nil
+}
+
+// isDuplicateTypeName reports whether err is the per-project, case-insensitive
+// name-uniqueness violation added by the hierarchy migration
+// (uq_object_schema_registry_project_type_lower).
+func isDuplicateTypeName(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	if !ok || pgErr.Code != "23505" {
+		return false
+	}
+	return pgErr.ConstraintName == "uq_object_schema_registry_project_type_lower"
 }
 
 // UpdateType updates an existing type in the project schema registry

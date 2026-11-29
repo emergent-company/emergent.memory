@@ -394,7 +394,7 @@ func (p *MemorySchemaProvider) registryTypeNames(ctx context.Context, projectID,
 	_, err := p.db.NewRaw(`
 		SELECT type_name
 		FROM kb.project_object_schema_registry
-		WHERE project_id = ? AND schema_id = ? AND enabled = true
+		WHERE project_id = ? AND schema_id = ? AND enabled = true AND superseded_at IS NULL
 		ORDER BY type_name ASC
 	`, projectID, schemaID).Exec(ctx, &rows)
 	if err != nil {

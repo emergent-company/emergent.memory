@@ -3431,6 +3431,7 @@ func (s *Service) executeListEntityTypes(ctx context.Context, projectID string, 
 				AND ps.active = true
 				AND ps.removed_at IS NULL
 			WHERE tr.enabled = true 
+				AND tr.superseded_at IS NULL
 				AND tr.project_id = ?
 				AND (tr.schema_id IS NULL OR ps.id IS NOT NULL)
 				`+namespaceClause+`
@@ -3746,7 +3747,7 @@ func (s *Service) enforceEntityQueryScope(ctx context.Context, tx bun.Tx, projec
 	err := tx.NewRaw(`
 		SELECT json_schema
 		FROM kb.project_object_schema_registry
-		WHERE project_id = ? AND type_name = ?
+		WHERE project_id = ? AND type_name = ? AND superseded_at IS NULL
 		ORDER BY schema_version DESC, updated_at DESC
 		LIMIT 1
 	`, projectID, typeName).Scan(ctx, &raw)
@@ -4146,7 +4147,7 @@ func (s *Service) executeQueryEntities(ctx context.Context, projectID string, ar
 				go.type as type_name,
 				COALESCE(tr.description, '') as type_description
 			FROM kb.graph_objects go
-			LEFT JOIN kb.project_object_schema_registry tr ON tr.type_name = go.type AND tr.project_id = go.project_id
+			LEFT JOIN kb.project_object_schema_registry tr ON tr.type_name = go.type AND tr.project_id = go.project_id AND tr.superseded_at IS NULL
 			WHERE go.deleted_at IS NULL
 				AND go.project_id = ?
 				AND go.supersedes_id IS NULL
@@ -4846,14 +4847,14 @@ func (s *Service) executeSearchEntities(ctx context.Context, projectID string, a
 		}
 
 		namespaceFilter, _ := args["namespace"].(string)
-		namespaceJoin := `LEFT JOIN kb.project_object_schema_registry tr ON tr.type_name = go.type AND tr.project_id = go.project_id`
+		namespaceJoin := `LEFT JOIN kb.project_object_schema_registry tr ON tr.type_name = go.type AND tr.project_id = go.project_id AND tr.superseded_at IS NULL`
 		namespaceClause := "AND (tr.namespace IS NULL OR tr.id IS NULL)"
 		// Also exclude types that are registered with ANY non-null namespace (defense-in-depth:
 		// catches objects whose type IS in the registry with namespace='system' but the LEFT JOIN
 		// matched a registry row from a different project, or any future namespace value).
 		systemExclusionClause := `AND go.type NOT IN (
 				SELECT type_name FROM kb.project_object_schema_registry
-				WHERE project_id = ? AND namespace IS NOT NULL AND enabled = true
+				WHERE project_id = ? AND namespace IS NOT NULL AND enabled = true AND superseded_at IS NULL
 			)`
 		if namespaceFilter == "all" {
 			namespaceClause = ""
@@ -7629,6 +7630,7 @@ func (s *Service) getMemoryGuidePrompt(ctx context.Context, projectID string) (*
 			AND go.deleted_at IS NULL
 			AND go.project_id = ?
 		WHERE tr.enabled = true
+			AND tr.superseded_at IS NULL
 			AND tr.project_id = ?
 		GROUP BY tr.type_name, tr.description
 		ORDER BY tr.type_name

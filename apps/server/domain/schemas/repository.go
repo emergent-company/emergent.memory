@@ -525,7 +525,8 @@ func (r *Repository) PreviewMerge(ctx context.Context, projectID string, packs [
 				       gs.project_id AS owner_project_id
 				FROM kb.project_object_schema_registry por
 				LEFT JOIN kb.graph_schemas gs ON gs.id = por.schema_id
-				WHERE por.project_id = ? AND por.type_name = ?
+				WHERE por.project_id = ? AND lower(por.type_name) = lower(?)
+				  AND por.superseded_at IS NULL
 				LIMIT 1
 			`, projectID, typeName).Scan(ctx, &row)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -1472,9 +1473,12 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		// Read the existing registry entry and the pack that owns it (schema_id
 		// -> graph_schemas). Ownership — and therefore the replace/skip decision
 		// below — is by name + registry scope (builtin vs project), the same
-		// signal PreviewMerge uses. There is no unique index on
-		// (project_id, type_name), so the read is ordered newest-row-first to
-		// stay deterministic if duplicates ever exist.
+		// signal PreviewMerge uses. The lookup folds case because the registry's
+		// uniqueness does (uq_object_schema_registry_project_type_lower): a pack
+		// declaring "Person" must see the row a project already holds as
+		// "person", or the insert below would fail the unique index and abort
+		// the whole install. Retired rows are excluded, so a preserved history
+		// row can never be mistaken for a live type.
 		var existingRow struct {
 			JSONSchema     json.RawMessage `bun:"json_schema"`
 			SchemaID       *string         `bun:"schema_id"`
@@ -1486,7 +1490,8 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 			       gs.project_id AS owner_project_id
 			FROM kb.project_object_schema_registry por
 			LEFT JOIN kb.graph_schemas gs ON gs.id = por.schema_id
-			WHERE por.project_id = ? AND por.type_name = ?
+			WHERE por.project_id = ? AND lower(por.type_name) = lower(?)
+			  AND por.superseded_at IS NULL
 			ORDER BY por.updated_at DESC, por.id DESC
 			LIMIT 1
 		`, projectID, typeName).Scan(ctx, &existingRow)
@@ -1736,10 +1741,15 @@ func (r *Repository) assignPackWithTypesTx(
 			args := []any{string(a.incomingSchema), schemaID, now}
 			set, args = appendDeclaredConfigColumns(set, args, a.name, uiConfigs, extractionPrompts, uiConfigJSON, extractionConfigJSON)
 			args = append(args, projectID, a.name)
+			// The name match folds case, like the uniqueness it mirrors
+			// (uq_object_schema_registry_project_type_lower): the row the
+			// action was computed from may spell the name differently, and an
+			// exact-case UPDATE would then affect nothing while the install
+			// still reported success.
 			if _, err := tx.NewRaw(`
 				UPDATE kb.project_object_schema_registry
 				SET `+set+`
-				WHERE project_id = ? AND type_name = ?
+				WHERE project_id = ? AND lower(type_name) = lower(?)
 			`, args...).Exec(ctx); err != nil {
 				return err
 			}
@@ -1755,10 +1765,12 @@ func (r *Repository) assignPackWithTypesTx(
 				args := []any{string(a.mergedSchema), schemaID, now}
 				set, args = appendDeclaredConfigColumns(set, args, a.name, uiConfigs, extractionPrompts, uiConfigJSON, extractionConfigJSON)
 				args = append(args, projectID, a.name)
+				// Folded for the same reason as the replace above: the merged
+				// row may hold the name in another case.
 				if _, err := tx.NewRaw(`
 					UPDATE kb.project_object_schema_registry
 					SET `+set+`
-					WHERE project_id = ? AND type_name = ?
+					WHERE project_id = ? AND lower(type_name) = lower(?)
 				`, args...).Exec(ctx); err != nil {
 					return err
 				}
@@ -1781,7 +1793,7 @@ func (r *Repository) assignPackWithTypesTx(
 			var count int
 			if err := tx.NewRaw(`
 				SELECT COUNT(*) FROM kb.project_object_schema_registry
-				WHERE project_id = ? AND type_name = ?
+				WHERE project_id = ? AND lower(type_name) = lower(?) AND superseded_at IS NULL
 			`, projectID, a.name).Scan(ctx, &count); err != nil {
 				return err
 			}
