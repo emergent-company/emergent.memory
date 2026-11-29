@@ -936,9 +936,9 @@ func (r *Repository) UpdateType(ctx context.Context, projectID, typeName string,
 //
 // Deleting a leaf removes the row, and the version history cascades with it:
 // kb.project_object_schema_registry_versions.registry_id is ON DELETE CASCADE
-// (00149). A leaf whose history must survive is therefore not deleted — this path
-// has no retirement of its own, and the only retirement in the schema is the
-// hierarchy migration's in-place archiving of a duplicate row.
+// (00149). A leaf whose history must survive is retired instead (RetireType):
+// retirement renames the row to an archived spelling, stamps it, and keeps every
+// version row, so the delete is only for a leaf whose history may go.
 func (r *Repository) DeleteType(ctx context.Context, projectID, typeName string) error {
 	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		// Validate project exists

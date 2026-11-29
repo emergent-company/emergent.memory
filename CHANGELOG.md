@@ -26,6 +26,18 @@
   history cascades with it; a retired row is not a child, and the endpoint does not
   delete a retired row either, so the history a retirement preserves survives.
 
+- Object types can now be retired instead of deleted: `POST`
+  `/api/schema-registry/projects/:projectId/types/:typeName/retire` stops
+  offering a type while keeping its definition history. The row is renamed to an
+  archived spelling (`<name>~superseded-<id>`, the probe migration 00330 uses),
+  stamped `superseded_at`, disabled, and left in place, so every version snapshot
+  survives; the original spelling is freed for a new declaration. A type that
+  still has live children is refused with `409` naming them, for the same reason
+  the delete path refuses one, and retiring an already-retired type is reported
+  as a conflict naming the archived spelling rather than silently retired twice.
+  The response is the archived spelling the row now holds, and the Go SDK mirrors
+  the endpoint.
+
 - `emergent-schemaregistry`: an operator command that resolves legacy
   object-type names differing only in case (for example `Person` and `person`).
   It reports what it will do and changes nothing without `-confirm`; when it
