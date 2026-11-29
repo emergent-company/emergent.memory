@@ -42,9 +42,10 @@ func TestValidateTypeTreeRefusals(t *testing.T) {
 		{Name: "Person", Parent: RootTypeName},
 	}
 
-	// A chain just past MaxTypeTreeDepth, all installed.
+	// A legal chain of the maximum depth, all installed: the write below is what
+	// pushes it past MaxTypeTreeDepth, so the refusal is about the write.
 	deep := []TypeNode{{Name: RootTypeName}}
-	for i := 0; i <= MaxTypeTreeDepth; i++ {
+	for i := 0; i < MaxTypeTreeDepth; i++ {
 		parent := RootTypeName
 		if i > 0 {
 			parent = fmt.Sprintf("Level%02d", i-1)
@@ -74,19 +75,19 @@ func TestValidateTypeTreeRefusals(t *testing.T) {
 			name:     "self parent",
 			existing: installed,
 			writes:   []TypeNode{{Name: "Note", Parent: "Note"}},
-			want:     []string{`"Note"`, "own ancestor"},
+			want:     []string{`"Note"`, "cycle"},
 		},
 		{
 			name:     "two-type cycle",
 			existing: []TypeNode{{Name: RootTypeName}, {Name: "A", Parent: "B"}, {Name: "B", Parent: RootTypeName}},
 			writes:   []TypeNode{{Name: "B", Parent: "A"}},
-			want:     []string{`"B"`, "own ancestor"},
+			want:     []string{`"B"`, "cycle"},
 		},
 		{
 			name:     "depth past the limit",
 			existing: deep,
-			writes:   []TypeNode{{Name: "TooDeep", Parent: fmt.Sprintf("Level%02d", MaxTypeTreeDepth)}},
-			want:     []string{`"TooDeep"`, fmt.Sprint(MaxTypeTreeDepth)},
+			writes:   []TypeNode{{Name: "TooDeep", Parent: fmt.Sprintf("Level%02d", MaxTypeTreeDepth-1)}},
+			want:     []string{`"TooDeep"`, "deeper than", fmt.Sprint(MaxTypeTreeDepth)},
 		},
 		{
 			name:     "incompatible property override",
@@ -233,6 +234,124 @@ func TestValidateTypeTreeIsCaseInsensitive(t *testing.T) {
 	}
 	if err := ValidateTypeTree(installed, catalogueTree(), []TypeNode{{Name: "REPORT", Parent: "Person"}}); err != nil {
 		t.Fatalf("a write whose name differs in case from a live row was refused: %v", err)
+	}
+}
+
+// TestValidateTypeTreeRefusesAMultiHopCatalogueConflict is the regression test for
+// a check-6 gap found in review: the ancestor walk stopped at the first
+// uninstalled ancestor, so a property declared two catalogue hops up was invisible
+// and an incompatible override was accepted. D5 projects the whole chain, so the
+// read path does inherit it.
+func TestValidateTypeTreeRefusesAMultiHopCatalogueConflict(t *testing.T) {
+	catalogue := []TypeNode{
+		{Name: RootTypeName, Properties: map[string]json.RawMessage{
+			"name": rawJSON(t, `{"type":"string"}`),
+		}},
+		{Name: "CreativeWork", Parent: RootTypeName, Properties: map[string]json.RawMessage{
+			"author_name": rawJSON(t, `{"type":"string"}`),
+		}},
+		{Name: "Article", Parent: "CreativeWork", Properties: map[string]json.RawMessage{
+			"author_name": rawJSON(t, `{"type":"string"}`),
+		}},
+		{Name: "ScholarlyArticle", Parent: "Article"},
+	}
+
+	// Two hops above the written type's parent, and on the parent itself.
+	for _, parent := range []string{"CreativeWork", "ScholarlyArticle"} {
+		t.Run(parent, func(t *testing.T) {
+			err := ValidateTypeTree(nil, catalogue, []TypeNode{{
+				Name:   "Paper",
+				Parent: parent,
+				Properties: map[string]json.RawMessage{
+					"author_name": rawJSON(t, `{"type":"integer"}`),
+				},
+			}})
+			if err == nil {
+				t.Fatal("an incompatible override of an ancestor two catalogue hops up was accepted")
+			}
+			for _, want := range []string{`"Paper"`, `"author_name"`, "integer", "string"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q does not name %q", err.Error(), want)
+				}
+			}
+		})
+	}
+
+	// The same property declared compatibly is accepted, so the check did not
+	// simply become a refusal of inheritance.
+	if err := ValidateTypeTree(nil, catalogue, []TypeNode{{
+		Name:   "Paper",
+		Parent: "ScholarlyArticle",
+		Properties: map[string]json.RawMessage{
+			"author_name": rawJSON(t, `{"type":"string","description":"the byline"}`),
+		},
+	}}); err != nil {
+		t.Fatalf("a compatible override through the catalogue chain was refused: %v", err)
+	}
+}
+
+// TestValidateTypeTreeRefusesAReparentThatOverflowsADescendant is the other review
+// gap: check 5 measured only the written type's own chain, so re-parenting a type
+// that has descendants could push them past MaxTypeTreeDepth and the validator
+// accepted it. The write is refused here; the resolver would otherwise fail to
+// build and the whole project's derived fields would be left unset.
+func TestValidateTypeTreeRefusesAReparentThatOverflowsADescendant(t *testing.T) {
+	// The longest legal chain, so the new parent's own edge is legal and only the
+	// descendants overflow: that is the shape the review found accepted.
+	existing := []TypeNode{{Name: RootTypeName}}
+	for i := 1; i < MaxTypeTreeDepth; i++ {
+		parent := RootTypeName
+		if i > 1 {
+			parent = fmt.Sprintf("Level%02d", i-1)
+		}
+		existing = append(existing, TypeNode{Name: fmt.Sprintf("Level%02d", i), Parent: parent})
+	}
+	existing = append(existing,
+		TypeNode{Name: "S1", Parent: RootTypeName},
+		TypeNode{Name: "S2", Parent: "S1"},
+		TypeNode{Name: "S3", Parent: "S2"},
+	)
+
+	err := ValidateTypeTree(existing, catalogueTree(), []TypeNode{
+		{Name: "S1", Parent: fmt.Sprintf("Level%02d", MaxTypeTreeDepth-1)},
+	})
+	if err == nil {
+		t.Fatal("a re-parent that overflows its own descendants was accepted")
+	}
+	if !strings.Contains(err.Error(), "deeper than") {
+		t.Fatalf("error %q does not report the depth overflow", err.Error())
+	}
+}
+
+// TestValidateTypeTreeDepthBoundaryAgreesWithTheResolver pins the boundary the
+// validator inherits: one chain of every length around MaxTypeTreeDepth must get
+// the same verdict from the validator as from the resolver, because they are the
+// same walk. An off-by-one here would accept a write the read path refuses.
+func TestValidateTypeTreeDepthBoundaryAgreesWithTheResolver(t *testing.T) {
+	for length := MaxTypeTreeDepth - 2; length <= MaxTypeTreeDepth+1; length++ {
+		t.Run(fmt.Sprint(length), func(t *testing.T) {
+			existing := []TypeNode{{Name: RootTypeName}}
+			for i := 0; i < length; i++ {
+				parent := RootTypeName
+				if i > 0 {
+					parent = fmt.Sprintf("Level%02d", i-1)
+				}
+				existing = append(existing, TypeNode{Name: fmt.Sprintf("Level%02d", i), Parent: parent})
+			}
+			existing = append(existing, TypeNode{Name: "Leaf", Parent: fmt.Sprintf("Level%02d", length-1)})
+
+			_, resolverErr := NewTypeTreeResolver(existing)
+
+			// A write that touches nothing structural must be refused exactly when
+			// the resolver cannot build the same set.
+			writeErr := ValidateTypeTree(existing, catalogueTree(), []TypeNode{
+				{Name: "Leaf", Properties: map[string]json.RawMessage{"extra": rawJSON(t, `{"type":"string"}`)}},
+			})
+
+			if (resolverErr != nil) != (writeErr != nil) {
+				t.Fatalf("resolver err = %v, validator err = %v", resolverErr, writeErr)
+			}
+		})
 	}
 }
 
