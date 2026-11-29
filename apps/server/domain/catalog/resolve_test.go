@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"context"
 	"testing"
 	"testing/fstest"
 
@@ -160,9 +161,9 @@ objectTypeSchemas:
 }
 
 // TestEveryCatalogTypeNameResolvesToItself is the catalogue-wide regression
-// contract: every shipped type name, resolved against its own catalogue, must
-// return that type first. It failed for Event -> BusinessEvent and
-// Service -> FinancialService before #1389, and it is what stops a future
+// contract for names: every shipped type name, resolved against its own
+// catalogue, must return that type first. It failed for Event -> BusinessEvent
+// and Service -> FinancialService before #1389, and it is what stops a future
 // catalogue batch from silently re-introducing the saturation tie.
 func TestEveryCatalogTypeNameResolvesToItself(t *testing.T) {
 	cat := loadCat(t)
@@ -172,4 +173,162 @@ func TestEveryCatalogTypeNameResolvesToItself(t *testing.T) {
 		require.Equalf(t, ty.Name, got[0].Name,
 			"catalog type %q resolved to %q first", ty.Name, got[0].Name)
 	}
+}
+
+// shadowedField is one catalogue exact field that does not resolve to its owner,
+// with the type that currently wins instead. The winner is recorded so a change
+// to which type steals a shadowed word fails as loudly as a new collision.
+type shadowedField struct {
+	kind   string // "name", "label" or "alias"
+	value  string
+	owner  string
+	winner string
+}
+
+func (s shadowedField) key() string {
+	return s.kind + "\x00" + s.value + "\x00" + s.owner
+}
+
+// shadowedExactFields is the exhaustive allowlist of catalogue exact fields that
+// resolved to the wrong owner when the contract was introduced (#1398). It may
+// only shrink: a fix removes the duplicate alias and its entry, and a new
+// collision is a failing test rather than a silent ranking change. Names are
+// absent because every one of them resolves to itself.
+var shadowedExactFields = []shadowedField{
+	{kind: "alias", value: "app", owner: "SoftwareApplication", winner: "MobileApplication"},
+	{kind: "alias", value: "business", owner: "Organization", winner: "LocalBusiness"},
+	{kind: "alias", value: "class", owner: "EducationEvent", winner: "Course"},
+	{kind: "alias", value: "clinic", owner: "Hospital", winner: "MedicalOrganization"},
+	{kind: "alias", value: "dish", owner: "Recipe", winner: "MenuItem"},
+	{kind: "alias", value: "hospital", owner: "MedicalOrganization", winner: "Hospital"},
+	{kind: "alias", value: "machine", owner: "Equipment", winner: "Device"},
+	{kind: "alias", value: "medical", owner: "MedicalOrganization", winner: "MedicalEntity"},
+	{kind: "alias", value: "position", owner: "JobPosting", winner: "Role"},
+	{kind: "alias", value: "site", owner: "TouristAttraction", winner: "WebSite"},
+}
+
+// TestEveryCatalogExactFieldResolvesToItsOwner extends the #1390 name contract to
+// every exact field a type declares: its name, its label and each alias. Because
+// #1390 made ranking deterministic (name > label > alias > partial), a new type
+// whose name or label equals an existing alias now steals it deterministically;
+// the name-only test cannot see that. The allowlist above is the measured
+// shadowed set and is asserted to never grow.
+func TestEveryCatalogExactFieldResolvesToItsOwner(t *testing.T) {
+	cat := loadCat(t)
+
+	allowed := make(map[string]shadowedField, len(shadowedExactFields))
+	for _, s := range shadowedExactFields {
+		key := s.key()
+		_, dup := allowed[key]
+		require.Falsef(t, dup, "duplicate allowlist entry for %s %q owned by %s", s.kind, s.value, s.owner)
+		allowed[key] = s
+	}
+
+	seen := make(map[string]bool, len(allowed))
+	counts := map[string]int{}
+	for _, ty := range cat.Types {
+		fields := make([]shadowedField, 0, 2+len(ty.Labels))
+		fields = append(fields, shadowedField{kind: "name", value: ty.Name, owner: ty.Name})
+		if ty.Label != "" {
+			fields = append(fields, shadowedField{kind: "label", value: ty.Label, owner: ty.Name})
+		}
+		for _, alias := range ty.Labels {
+			fields = append(fields, shadowedField{kind: "alias", value: alias, owner: ty.Name})
+		}
+
+		for _, f := range fields {
+			counts[f.kind]++
+			got := ResolveTypes(cat, f.value, 3)
+			require.NotEmptyf(t, got, "catalog %s %q owned by %s resolved to nothing", f.kind, f.value, f.owner)
+			if got[0].Name == f.owner {
+				continue
+			}
+			entry, ok := allowed[f.key()]
+			if !ok {
+				t.Errorf("catalog %s %q owned by %s resolves to %s first and is not in the allowlist; "+
+					"remove the duplicate field or promote it to a documented exception",
+					f.kind, f.value, f.owner, got[0].Name)
+				continue
+			}
+			seen[f.key()] = true
+			require.Equalf(t, entry.winner, got[0].Name,
+				"catalog %s %q owned by %s used to resolve to %s and now resolves to %s",
+				f.kind, f.value, f.owner, entry.winner, got[0].Name)
+		}
+	}
+
+	for _, s := range shadowedExactFields {
+		if !seen[s.key()] {
+			t.Errorf("allowlist entry %s %q owned by %s (winner %s) no longer mismatches; "+
+				"remove it so the allowlist only shrinks", s.kind, s.value, s.owner, s.winner)
+		}
+	}
+
+	// The contract must actually cover all three field kinds; an empty field kind
+	// would make the loop above vacuous for it.
+	for _, kind := range []string{"name", "label", "alias"} {
+		require.NotZerof(t, counts[kind], "no catalogue %s fields were checked", kind)
+	}
+}
+
+// docEmbedder is a deterministic TextEmbedder keyed by the exact document text,
+// so a semantic-ordering test can give an exact-field match a lower cosine than
+// a merely similar type.
+type docEmbedder struct {
+	enabled bool
+	byDoc   map[string][]float32
+	query   []float32
+}
+
+func (e docEmbedder) IsEnabled() bool { return e.enabled }
+
+func (e docEmbedder) EmbedQuery(context.Context, string) ([]float32, error) {
+	return e.query, nil
+}
+
+func (e docEmbedder) EmbedDocuments(_ context.Context, docs []string) ([][]float32, error) {
+	out := make([][]float32, len(docs))
+	for i, d := range docs {
+		out[i] = e.byDoc[d]
+	}
+	return out, nil
+}
+
+// TestSemanticExactLabelBeatsSemanticNeighbor pins the exact-field tier in the
+// pure-semantic path: an exact label match outranks a type with a strictly
+// higher cosine similarity, because blueprints.Service.ResolveCatalogSemantic
+// calls Semantic directly, without Hybrid's lexical ordering.
+func TestSemanticExactLabelBeatsSemanticNeighbor(t *testing.T) {
+	cat := loadFixture(t, `
+name: fixture
+version: 1.0.0
+objectTypeSchemas:
+  - name: Thing
+  - name: Picture
+    label: Movie
+    parent: Thing
+    category: creative
+  - name: MotionPicture
+    parent: Thing
+    category: movie
+`)
+
+	embedder := docEmbedder{
+		enabled: true,
+		query:   []float32{1, 0},
+		byDoc: map[string][]float32{
+			"Thing":                           {0, 0},
+			"Picture. Movie. creative. Thing": {1, 1},
+			"MotionPicture. movie. Thing":     {1, 0},
+		},
+	}
+
+	got, err := Semantic(context.Background(), cat, embedder, "movie", 5)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Equal(t, "Picture", got[0].Name, "the exact label match must win on tier")
+	require.Equal(t, "MotionPicture", got[1].Name)
+	require.Lessf(t, got[0].Score, got[1].Score,
+		"the exact label match (%v) must outrank the closer neighbour (%v) on tier, not score",
+		got[0].Score, got[1].Score)
 }
