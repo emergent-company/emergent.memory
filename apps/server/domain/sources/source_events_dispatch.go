@@ -69,8 +69,15 @@ func (d *SourceEventDispatcher) SetWorkItemReworker(r WorkItemReworker) {
 // SourceWorkObjectStore is the graph upsert surface the workflow dispatcher
 // needs. A source without a workflow keeps the direct trigger path.
 type SourceWorkObjectStore interface {
-	CreateOrUpdate(ctx context.Context, projectID uuid.UUID, req *graph.CreateGraphObjectRequest, actorID *uuid.UUID) (*graph.GraphObjectResponse, bool, error)
-	FindHeadObjectByTypeAndKey(ctx context.Context, projectID, objType, key string) (*graph.GraphObject, error)
+	CreateOrUpdateByExternalRef(ctx context.Context, projectID uuid.UUID, req *graph.CreateGraphObjectRequest, actorID *uuid.UUID, ref graph.ExternalRefIdentity) (*graph.GraphObjectResponse, bool, error)
+	FindHeadObjectByExternalRef(ctx context.Context, projectID, objType string, ref graph.ExternalRefIdentity) (*graph.GraphObject, error)
+}
+
+// githubRef is the keyless identity of a GitHub record: the source registration
+// that owns it, the provider coordinate (`owner/repo#123`), and the review lane
+// when the record is a lane. It replaces the encoded `github:<source>:...` key.
+func githubRef(sourceID uuid.UUID, repo string, number int, lane string) graph.ExternalRefIdentity {
+	return graph.NewExternalRef(sourceID, fmt.Sprintf("%s#%d", repo, number), lane)
 }
 
 // WireSourceWorkObjectStore injects the graph service into the dispatcher.
@@ -365,15 +372,7 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 			return fmt.Errorf("sources: ensure review subject schema: %w", err)
 		}
 	}
-	key := fmt.Sprintf("github:%s:%s#%d", src.ID.String(), repoName, p.PullNumber())
-	previousHead := ""
-	if prev, perr := d.workObjects.FindHeadObjectByTypeAndKey(ctx, src.ProjectID.String(), "GitHubPullRequest", key); perr != nil {
-		if d.log != nil {
-			d.log.Warn("sources: could not read previous review subject head", "error", perr)
-		}
-	} else if prev != nil {
-		previousHead, _ = prev.Properties["head_sha"].(string)
-	}
+	ref := githubRef(src.ID, repoName, p.PullNumber(), "")
 	// The author identity is part of the review subject: a bot author marks a
 	// source-trigger run, and the gate needs a second independent reviewer agent
 	// before it may approve (#1005).
@@ -392,9 +391,9 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 		"state": p.PullRequest.State, "labels": reviewSubjectLabels(labels), "status": "open",
 		"author": authorLogin, "author_type": authorType,
 	}
-	resp, _, err := d.workObjects.CreateOrUpdate(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
-		Type: "GitHubPullRequest", Key: &key, Name: &title, Properties: props,
-	}, nil)
+	resp, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
+		Type: "GitHubPullRequest", Name: &title, Properties: props,
+	}, nil, ref)
 	if err != nil {
 		return fmt.Errorf("sources: upsert review subject: %w", err)
 	}
@@ -415,7 +414,7 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 				}
 			}
 		case len(gate.RequiredReviewers) > 0:
-			if err := d.ensureReviewLanes(ctx, src, p, state, subject, previousHead, headSHA, gate); err != nil {
+			if err := d.ensureReviewLanes(ctx, src, p, state, subject, headSHA, gate); err != nil {
 				return fmt.Errorf("sources: ensure review lanes: %w", err)
 			}
 			if gate.Status == ReviewGatePending && v != nil && v.App != nil {
@@ -431,53 +430,38 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 // ensureReviewLanes materializes one claimable work item per required reviewer.
 // The parent GitHubPullRequest is shared state, so reviewer agents cannot use it
 // as their work subject: the work claim permits one live run per subject.
-func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Source, p *githubapp.WebhookPayload, state *githubapp.PullRequestState, subject, previousHead, headSHA string, gate *ReviewGate) error {
+func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Source, p *githubapp.WebhookPayload, state *githubapp.PullRequestState, subject, headSHA string, gate *ReviewGate) error {
 	repoName := p.Repository.FullName
 	title := strings.TrimSpace(p.PullRequest.Title)
 	if title == "" {
 		title = subject
 	}
-	parentKey := fmt.Sprintf("github:%s:%s#%d", src.ID.String(), repoName, p.PullNumber())
 	for _, reviewer := range gate.RequiredReviewers {
 		if strings.TrimSpace(reviewer.AgentID) == "" || strings.TrimSpace(reviewer.Name) == "" {
 			continue
 		}
-		laneKey := parentKey + ":review:" + reviewer.AgentID + ":" + headSHA
+		// One lane per (pull request, reviewer): the head is a mutable property,
+		// not part of the identity, so a new commit updates the same lane instead
+		// of minting a second one that then has to be cancelled separately.
+		laneRef := githubRef(src.ID, repoName, p.PullNumber(), reviewer.Name)
 		laneName := title + " · " + reviewer.Name
 		status := "ready"
-		if previousHead != "" && previousHead != headSHA {
-			oldKey := parentKey + ":review:" + reviewer.AgentID + ":" + previousHead
-			if old, oerr := d.workObjects.FindHeadObjectByTypeAndKey(ctx, src.ProjectID.String(), "GitHubReviewLane", oldKey); oerr == nil && old != nil {
-				// New head: retire the stale reviewer run and lane. A cancelled
-				// lane is not re-enqueued by the work reconciler.
-				d.cancelSubjectRuns(ctx, old.CanonicalID.String())
-				cancelled := "cancelled"
-				props := make(map[string]any, len(old.Properties)+1)
-				for k, val := range old.Properties {
-					props[k] = val
-				}
-				props["status"] = cancelled
-				if _, _, cerr := d.workObjects.CreateOrUpdate(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
-					Type: "GitHubReviewLane", Key: &oldKey, Name: old.Name, Status: &cancelled,
-					Properties: props,
-				}, nil); cerr != nil {
-					return cerr
-				}
-			}
-		}
-		existing, err := d.workObjects.FindHeadObjectByTypeAndKey(ctx, src.ProjectID.String(), "GitHubReviewLane", laneKey)
+		existing, err := d.workObjects.FindHeadObjectByExternalRef(ctx, src.ProjectID.String(), "GitHubReviewLane", laneRef)
 		if err != nil {
 			return err
 		}
 		if existing != nil {
 			oldHead, _ := existing.Properties["head_sha"].(string)
-			if oldHead == headSHA {
+			switch {
+			case oldHead == headSHA:
 				// A label/comment replay on the same head must not reset a lane
 				// that is already reviewed or running.
 				if existing.Status != nil && *existing.Status != "" {
 					status = *existing.Status
 				}
-			} else if oldHead != "" {
+			case oldHead != "":
+				// New head: retire the stale reviewer run. The same lane object
+				// is updated to the new head below, so nothing is re-created.
 				d.cancelSubjectRuns(ctx, existing.CanonicalID.String())
 			}
 		}
@@ -488,10 +472,10 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 			"status": status, "lane": reviewer.Name, "agent": reviewer.Name,
 			"source_id": src.ID.String(),
 		}
-		if _, _, err := d.workObjects.CreateOrUpdate(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
-			Type: "GitHubReviewLane", Key: &laneKey, Name: &laneName, Status: &status,
+		if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
+			Type: "GitHubReviewLane", Name: &laneName, Status: &status,
 			Assignee: &assignee, Properties: props,
-		}, nil); err != nil {
+		}, nil, laneRef); err != nil {
 			return err
 		}
 	}
@@ -677,8 +661,8 @@ func (d *SourceEventDispatcher) ensureIssuePRLink(ctx context.Context, src *Sour
 	var issue *graph.GraphObject
 	var issueSourceID uuid.UUID
 	for i := range candidates {
-		key := fmt.Sprintf("github:%s:%s#%d", candidates[i].ID, repoName, issueNumber)
-		found, ferr := d.workObjects.FindHeadObjectByTypeAndKey(ctx, src.ProjectID.String(), "GitHubIssue", key)
+		ref := githubRef(candidates[i].ID, repoName, issueNumber, "")
+		found, ferr := d.workObjects.FindHeadObjectByExternalRef(ctx, src.ProjectID.String(), "GitHubIssue", ref)
 		if ferr != nil {
 			return nil, ferr
 		}
@@ -738,10 +722,10 @@ func (d *SourceEventDispatcher) ensureIssuePRLink(ctx context.Context, src *Sour
 		issueStatus = *issue.Status
 	}
 	issueProps["status"] = issueStatus
-	issueKey := fmt.Sprintf("github:%s:%s#%d", issueSourceID, repoName, issueNumber)
-	if _, _, err := d.workObjects.CreateOrUpdate(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
-		Type: "GitHubIssue", Key: &issueKey, Name: issue.Name, Status: &issueStatus, Properties: issueProps,
-	}, nil); err != nil {
+	issueRef := githubRef(issueSourceID, repoName, issueNumber, "")
+	if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
+		Type: "GitHubIssue", Name: issue.Name, Status: &issueStatus, Properties: issueProps,
+	}, nil, issueRef); err != nil {
 		return nil, err
 	}
 	return link, nil
@@ -1003,12 +987,12 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 		agentName = d.triggerAgentName(ctx, src.ProjectID, trigger.AgentID)
 	}
 	closed := p.Action == "closed" || p.Action == "deleted" || strings.EqualFold(issue.State, "closed")
-	key := fmt.Sprintf("github:%s:%s#%d", src.ID.String(), repoName, issue.Number)
+	ref := githubRef(src.ID, repoName, issue.Number, "")
 	title := issue.Title
 	if title == "" {
 		title = subject
 	}
-	existing, err := d.workObjects.FindHeadObjectByTypeAndKey(ctx, src.ProjectID.String(), "GitHubIssue", key)
+	existing, err := d.workObjects.FindHeadObjectByExternalRef(ctx, src.ProjectID.String(), "GitHubIssue", ref)
 	if err != nil {
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		return err
@@ -1098,10 +1082,10 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 	if assignee != "" {
 		assigneePtr = &assignee
 	}
-	resp, _, err := d.workObjects.CreateOrUpdate(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
-		Type: "GitHubIssue", Key: &key, Name: &title, Status: &status,
+	resp, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
+		Type: "GitHubIssue", Name: &title, Status: &status,
 		Assignee: assigneePtr, Properties: props,
-	}, nil)
+	}, nil, ref)
 	if err != nil {
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		return err
@@ -1370,7 +1354,7 @@ func (d *SourceEventDispatcher) processWorkflowEvent(ctx context.Context, src *S
 		return false, fmt.Errorf("sources: workflow config is invalid: %w", err)
 	}
 	repoName := p.Repository.FullName
-	parentKey := fmt.Sprintf("github:%s:%s#%d", src.ID.String(), repoName, p.PullNumber())
+	parentRef := githubRef(src.ID, repoName, p.PullNumber(), "")
 	title := p.PullRequest.Title
 	if title == "" {
 		title = subject
@@ -1398,19 +1382,19 @@ func (d *SourceEventDispatcher) processWorkflowEvent(ctx context.Context, src *S
 		"base_sha": p.PullRequest.Base.SHA, "title": title, "state": p.PullRequest.State,
 		"labels": reviewSubjectLabels(labels), "status": parentStatus,
 	}
-	if _, _, err := d.workObjects.CreateOrUpdate(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
-		Type: "GitHubPullRequest", Key: &parentKey, Name: &title, Status: &parentStatus, Properties: parentProps,
-	}, nil); err != nil {
+	if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
+		Type: "GitHubPullRequest", Name: &title, Status: &parentStatus, Properties: parentProps,
+	}, nil, parentRef); err != nil {
 		if ev != nil {
 			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		}
 		return true, err
 	}
 	for _, reviewer := range cfg.Reviewers {
-		laneKey := parentKey + ":" + reviewer.Lane
+		laneRef := githubRef(src.ID, repoName, p.PullNumber(), reviewer.Lane)
 		laneName := title + " · " + reviewer.Lane
 		status := laneStatus
-		existing, ferr := d.workObjects.FindHeadObjectByTypeAndKey(ctx, src.ProjectID.String(), "GitHubReviewLane", laneKey)
+		existing, ferr := d.workObjects.FindHeadObjectByExternalRef(ctx, src.ProjectID.String(), "GitHubReviewLane", laneRef)
 		if ferr != nil {
 			if ev != nil {
 				d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, ferr)
@@ -1443,10 +1427,10 @@ func (d *SourceEventDispatcher) processWorkflowEvent(ctx context.Context, src *S
 			"state": p.PullRequest.State, "status": status,
 		}
 		assignee := reviewer.Agent
-		if _, _, err := d.workObjects.CreateOrUpdate(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
-			Type: "GitHubReviewLane", Key: &laneKey, Name: &laneName, Status: &status,
+		if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
+			Type: "GitHubReviewLane", Name: &laneName, Status: &status,
 			Assignee: &assignee, Properties: laneProps,
-		}, nil); err != nil {
+		}, nil, laneRef); err != nil {
 			if ev != nil {
 				d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 			}

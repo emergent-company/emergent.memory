@@ -85,9 +85,10 @@ func TestClaimWorkObject_TransitionsReadyToInProgress(t *testing.T) {
 	require.Equal(t, 2, headAfter.Version)
 }
 
-// TestClaimWorkObject_MissingKeyNotClaimed verifies a work object without a key
-// is not claimable (board-enabled work requires a stable identity).
-func TestClaimWorkObject_MissingKeyNotClaimed(t *testing.T) {
+// TestClaimWorkObject_KeylessIsClaimed verifies a work object without a key is
+// claimable: the transition serializes on the canonical ID, so a key is not a
+// prerequisite for the board.
+func TestClaimWorkObject_KeylessIsClaimed(t *testing.T) {
 	ctx, svc, projectID := setupWorkObjectTest(t)
 
 	ready := "ready"
@@ -99,7 +100,14 @@ func TestClaimWorkObject_MissingKeyNotClaimed(t *testing.T) {
 
 	claimed, err := svc.ClaimWorkObject(ctx, projectID.String(), obj.CanonicalID.String(), "ready", "in_progress")
 	require.NoError(t, err)
-	require.False(t, claimed)
+	require.True(t, claimed)
+
+	head, err := svc.GetHeadObject(ctx, projectID.String(), obj.CanonicalID.String())
+	require.NoError(t, err)
+	require.NotNil(t, head)
+	require.Equal(t, "in_progress", head.Status)
+	require.Equal(t, 2, head.Version)
+	require.Empty(t, head.Key, "a keyless object stays keyless after the transition")
 }
 
 // TestClaimWorkObject_NotReadyNotClaimed verifies a claim only succeeds from

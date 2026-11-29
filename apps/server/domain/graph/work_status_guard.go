@@ -195,18 +195,19 @@ func workStatusNotAllowed(status string) error {
 }
 
 // workStatusKeyRequired is the rejection error for a board-enabled object
-// created without a key. The claim lock keys on (project, type, key), so a
-// keyless board-enabled object could be dispatched but never claimed.
+// created without a key on a path that keeps requiring one.
 func workStatusKeyRequired() error {
 	return apperror.New(http.StatusBadRequest, "work_status_key_required", "board-enabled work objects require a non-empty key")
 }
 
-// requireBoardEnabledKey enforces the board-enabled stable-key rule for a single
-// object. The claim lock keys on (project, type, key), so a board-enabled object
-// created without a key could be dispatched but never claimed. Shared by every
-// create entry point (single Create and the atomic subgraph/bulk path) so the
-// rule cannot drift. Returns nil when the type is not board-enabled (or its
-// config is unknown) or the object carries a non-empty key.
+// requireBoardEnabledKey enforces the stable-key rule for a single object on a
+// create path that keeps the rule. A key is no longer needed to claim or
+// transition a board item — that path serializes on the canonical ID — so the
+// rule is a batch/import contract: a re-run of a bulk create upserts by key
+// instead of minting duplicates. Shared by every such entry point (single Create
+// and the atomic subgraph/bulk path) so the rule cannot drift. Returns nil when
+// the type is not board-enabled (or its config is unknown) or the object carries
+// a non-empty key.
 func requireBoardEnabledKey(cfg *agents.ObjectTypeWorkConfig, key *string) error {
 	if isBoardEnabledConfig(cfg) && (key == nil || *key == "") {
 		return workStatusKeyRequired()

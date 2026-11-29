@@ -1513,6 +1513,7 @@ Table "kb"."graph_objects" {
     (project_id, type, key) [name: "IDX_graph_objects_upsert_main", unique, note: '((key IS NOT NULL) AND (supersedes_id IS NULL) AND (deleted_at IS NULL) AND (branch_id IS NULL))']
     (actor_type, actor_id) [name: "idx_graph_objects_actor", note: '(actor_type IS NOT NULL)']
     (project_id) [name: "idx_graph_objects_embedding_coverage", note: '((embedding_v2 IS NOT NULL) AND (deleted_at IS NULL))']
+    (project_id, type, `(properties ->> 'source_id'::text)`, `(properties ->> 'external_id'::text)`) [name: "idx_graph_objects_external_ref", note: '((supersedes_id IS NULL) AND (branch_id IS NULL) AND (properties ? \'external_id\'::text))']
     (fts) [name: "idx_graph_objects_fts"]
     (`(migration_archive <> '[]'::jsonb)`) [name: "idx_graph_objects_has_archive", note: '(migration_archive <> \'[]\'::jsonb)']
     (project_id, created_at, id) [name: "idx_graph_objects_head_main", note: '((supersedes_id IS NULL) AND (branch_id IS NULL) AND (deleted_at IS NULL))']
