@@ -100,12 +100,6 @@ templ agentSummaryCard(data agentDashboardData) {
 				@agentIconTile(agentIcon(data.Agent.UIConfig), agentColor(data.Agent.UIConfig))
 				<h2 class="text-lg font-semibold">{ data.Agent.Name }</h2>
 			</div>
-			@ui.Badge(ui.BadgeProps{
-				Label:   visibilityLabel(data.Agent.Visibility),
-				Variant: visibilityIntent(data.Agent.Visibility),
-				Size:    ui.BadgeSizeSM,
-				Dot:     true,
-			})
 		</div>
 		<div class="mt-5 grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
 			@agentSummaryField("Model") {
