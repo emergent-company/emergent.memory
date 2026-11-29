@@ -329,8 +329,18 @@ func planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 		// refreshes against the parent the row will still have, not a parent
 		// the pack declared and this call discards (D14).
 		if keepStoredEdges {
-			if stored, live := state.ParentOf(node.Name); live && strings.TrimSpace(stored) != "" {
-				node.Parent = stored
+			if stored, live := state.ParentOf(node.Name); live {
+				// The row keeps the edge it has, including none: a row installed
+				// before the hierarchy has parent_type NULL, and its stored state
+				// is "no edge", not the pack's declaration. Taking the declaration
+				// here would prove the definition against a parent the row will
+				// never have and project that ancestor for nothing, so an
+				// edge-less row is resolved the way the create default resolves
+				// it — a child of the reserved root (D7).
+				node.Parent = strings.TrimSpace(stored)
+				if node.Parent == "" && node.Name != RootTypeName {
+					node.Parent = RootTypeName
+				}
 			}
 		}
 		writes = append(writes, node)
