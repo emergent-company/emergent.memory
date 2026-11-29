@@ -82,6 +82,19 @@ func liveChildrenOf(target treeRow, liveRows []treeRow, live, catalogue map[stri
 // names a type that exists — the registry's state is what refuses it, the same
 // way a case-insensitive duplicate name is a conflict on create (design D4).
 func deleteRefusal(typeName string, children []string) error {
+	return childrenRefusal("delete", typeName, children)
+}
+
+// retireRefusal is the same refusal for retirement. Retiring a parent would
+// leave its children's edges naming an archived spelling no live type resolves,
+// so retirement is refused for exactly the reason deletion is.
+func retireRefusal(typeName string, children []string) error {
+	return childrenRefusal("retire", typeName, children)
+}
+
+// childrenRefusal renders the 409 both leaf-removal paths share, naming the
+// blocking children in a deterministic order.
+func childrenRefusal(action, typeName string, children []string) error {
 	named := children
 	if len(named) > deleteBlockerLimit {
 		named = named[:deleteBlockerLimit]
@@ -95,7 +108,7 @@ func deleteRefusal(typeName string, children []string) error {
 		list += fmt.Sprintf(", and %d more", omitted)
 	}
 	return apperror.NewConflict(fmt.Sprintf(
-		"cannot delete type %q: %d live child types resolve their parent to it (%s); re-parent or delete them first",
-		typeName, len(children), list,
+		"cannot %s type %q: %d live child types resolve their parent to it (%s); re-parent or delete them first",
+		action, typeName, len(children), list,
 	))
 }

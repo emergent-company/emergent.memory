@@ -369,6 +369,44 @@ func (c *Client) DeleteType(ctx context.Context, projectID, typeName string) err
 	return nil
 }
 
+// RetiredType is the archived form a retirement leaves behind.
+type RetiredType struct {
+	TypeName         string    `json:"typeName"`
+	ArchivedTypeName string    `json:"archivedTypeName"`
+	SupersededAt     time.Time `json:"supersededAt"`
+}
+
+// RetireType retires a type in place, preserving its definition history and
+// freeing the original spelling for a new declaration.
+// POST /api/schema-registry/projects/:projectId/types/:typeName/retire
+func (c *Client) RetireType(ctx context.Context, projectID, typeName string) (*RetiredType, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.base+"/api/schema-registry/projects/"+url.PathEscape(projectID)+"/types/"+url.PathEscape(typeName)+"/retire", nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	if err := c.setHeaders(httpReq); err != nil {
+		return nil, err
+	}
+
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return nil, sdkerrors.ParseErrorResponse(resp)
+	}
+
+	var retired RetiredType
+	if err := json.NewDecoder(resp.Body).Decode(&retired); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+
+	return &retired, nil
+}
+
 // CreateRelationshipTypeRequest is the request to create or update a relationship type.
 type CreateRelationshipTypeRequest struct {
 	Name         string `json:"name"`

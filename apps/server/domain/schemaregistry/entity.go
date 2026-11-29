@@ -52,7 +52,9 @@ type ProjectObjectSchemaRegistry struct {
 	// or installed). Projected rows are not offered to extraction.
 	Projected bool `bun:"projected,notnull,default:false" json:"projected"`
 	// SupersededBy is the live row that replaced this one when a duplicate
-	// spelling or name collision was resolved in its favour.
+	// spelling or name collision was resolved in its favour. A type retired
+	// without a replacement points at itself: the definition is preserved under
+	// this row's archived spelling, and no other live row claims it.
 	SupersededBy *string `bun:"superseded_by,type:uuid" json:"supersededBy,omitempty"`
 	// SupersededAt marks a retired row. `superseded_at IS NULL` is the
 	// definition of a live row: a retired row is never listed, counted or

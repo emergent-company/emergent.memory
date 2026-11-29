@@ -35,6 +35,10 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	// Delete a registered type (requires schema:write scope for API tokens)
 	g.DELETE("/projects/:projectId/types/:typeName", h.DeleteType, authMiddleware.RequireAPITokenScopes("schema:write"))
 
+	// Retire a registered type in place, keeping its definition history (requires
+	// schema:write scope for API tokens)
+	g.POST("/projects/:projectId/types/:typeName/retire", h.RetireType, authMiddleware.RequireAPITokenScopes("schema:write"))
+
 	// Relationship type CRUD (requires schema:write scope for API tokens)
 	g.GET("/projects/:projectId/relationship-types", h.ListRelationshipTypes)
 	g.POST("/projects/:projectId/relationship-types", h.CreateRelationshipType, authMiddleware.RequireAPITokenScopes("schema:write"))
