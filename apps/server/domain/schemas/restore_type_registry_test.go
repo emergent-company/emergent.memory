@@ -2,8 +2,11 @@ package schemas
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
 func TestPriorFromSchemaID(t *testing.T) {
@@ -146,5 +149,43 @@ func TestBuildRestoreTypeRegistryPlanNilPacks(t *testing.T) {
 	}
 	if actions, fromTypeNames := buildRestoreTypeRegistryPlan(&GraphMemorySchema{ID: "from"}, nil); actions != nil || fromTypeNames != nil {
 		t.Fatalf("expected nil plan for nil to-pack, got %v / %v", actions, fromTypeNames)
+	}
+}
+
+// TestRefuseArchiveMarkedTypeDeclarations pins the restore's two name rules:
+// padding is allowed through (it is restored verbatim and warned), while a
+// spelling carrying the archive marker is refused before any write, with a
+// 400-shaped message naming the spelling and why a live row cannot carry it
+// (#1363). Letting it through reached the registry's CHECK and aborted the
+// rollback with a raw constraint violation.
+func TestRefuseArchiveMarkedTypeDeclarations(t *testing.T) {
+	if err := refuseArchiveMarkedTypeDeclarations(json.RawMessage(`[
+		{"name":" Gadget","properties":{"label":{"type":"string"}}}
+	]`)); err != nil {
+		t.Fatalf("a padded name is restored verbatim, not refused: %v", err)
+	}
+
+	err := refuseArchiveMarkedTypeDeclarations(json.RawMessage(`[
+		{"name":"Gadget~superseded-abc12345","properties":{"label":{"type":"string"}}}
+	]`))
+	if err == nil {
+		t.Fatal("a declared spelling carrying the archive marker must be refused")
+	}
+	appErr, ok := errors.AsType[*apperror.Error](err)
+	if !ok {
+		t.Fatalf("the refusal must be an app error, got %T: %v", err, err)
+	}
+	if appErr.HTTPStatus != 400 {
+		t.Errorf("a pack the operator cannot fix is a 400-shaped refusal, got %d", appErr.HTTPStatus)
+	}
+	for _, want := range []string{
+		"a rollback cannot restore",            // why this rollback is impossible
+		`"Gadget~superseded-abc12345"`,         // the offending spelling, so the pack is identifiable
+		"reserved for archived type spellings", // the rule the pack breaks
+		"live registry row cannot carry",       // the constraint it would fail
+	} {
+		if !strings.Contains(appErr.Message, want) {
+			t.Errorf("the refusal should mention %q, got %q", want, appErr.Message)
+		}
 	}
 }

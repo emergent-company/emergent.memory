@@ -1382,9 +1382,12 @@ type invalidTypeDeclaration struct {
 // invalidTypeDeclarations returns the declared spellings ValidateTypeName
 // refuses, in declaration order, with the reason for each. Two callers want
 // different things from the same scan: the install gate turns each into a
-// validation problem, and the restore restores them anyway (#1324, a rollback
-// reproduces what the project held) and names them in one warning, so the
-// padding stays visible without one log line per name.
+// validation problem, and the restore restores the padded ones anyway (#1324, a
+// rollback reproduces what the project held) and names them in one warning, so
+// the padding stays visible without one log line per name. A spelling carrying
+// the archive marker never reaches that warning: the restore refuses it up
+// front (refuseArchiveMarkedTypeDeclarations), because a live registry row
+// cannot carry the marker.
 func invalidTypeDeclarations(objectTypeSchemas json.RawMessage) []invalidTypeDeclaration {
 	var invalid []invalidTypeDeclaration
 	for _, name := range schemanorm.DeclaredTypeNames(objectTypeSchemas) {
@@ -1393,6 +1396,35 @@ func invalidTypeDeclarations(objectTypeSchemas json.RawMessage) []invalidTypeDec
 		}
 	}
 	return invalid
+}
+
+// refuseArchiveMarkedTypeDeclarations is the restore's refusal for a from-pack
+// that declares a spelling carrying TypeNameArchiveMarker. Padding is restored
+// verbatim (#1324), but the marker is not: it is how a retired row's archived
+// spelling is recognised (retire.go), and the registry's CHECK rejects a live
+// row that carries it (00330), so inserting the pack's declaration would fail
+// the constraint and roll back the whole object-data rollback after the
+// operator was told the types were being restored. Refuse before any write,
+// naming the spelling and the reason, so the rollback fails legibly.
+func refuseArchiveMarkedTypeDeclarations(objectTypeSchemas json.RawMessage) error {
+	var marked []string
+	for _, name := range schemanorm.DeclaredTypeNames(objectTypeSchemas) {
+		if strings.Contains(name, TypeNameArchiveMarker) {
+			marked = append(marked, name)
+		}
+	}
+	if len(marked) == 0 {
+		return nil
+	}
+	declarations := make([]string, len(marked))
+	for i, name := range marked {
+		declarations[i] = fmt.Sprintf("object type %q", name)
+	}
+	return apperror.NewBadRequest(fmt.Sprintf(
+		"a rollback cannot restore this pack's types as written: %s contains %q, which is reserved for archived type spellings. "+
+			"A live registry row cannot carry the archive marker, so restoring this declaration would fail the registry's constraint "+
+			"and abort the rollback; the from-pack version has to be replaced by one that declares the live type name.",
+		strings.Join(declarations, ", "), TypeNameArchiveMarker))
 }
 
 // planTypeActions computes the per-type registry writes an install performs by
@@ -2145,16 +2177,25 @@ func (r *Repository) RestoreTypeRegistryTx(ctx context.Context, tx bun.Tx, proje
 	// recorded pack row is immutable and the operator has no way to edit a bad
 	// declaration out of it. Running the whole install name gate here would
 	// abort the rollback for a project that stored a padded name before the
-	// write-time guard existed (#1324), with no remedy. The gate's two rules
-	// are therefore separated, because they fail differently:
+	// write-time guard existed (#1324), with no remedy. The gate's rules are
+	// therefore separated, because they fail differently:
 	//
-	//   * a padded or archive-marked spelling is restored verbatim and named in
-	//     a warning. The row comes back exactly as the pack declared it, which
-	//     is what a rollback means, and refusing it would strand the project.
+	//   * a padded spelling is restored verbatim and named in a warning. The
+	//     row comes back exactly as the pack declared it, which is what a
+	//     rollback means, and refusing it would strand the project.
+	//   * a spelling carrying the archive marker is refused before any write.
+	//     Unlike padding it cannot be stored: the registry's CHECK rejects a
+	//     live row carrying the marker, so the insert would abort the whole
+	//     rollback after the operator was told the types were restored. The
+	//     marker also has to stay unambiguous for readers resolving archived
+	//     spellings, so the refusal is the only legible answer (#1363).
 	//   * a pair of declarations differing only in case is still refused. The
 	//     registry's uniqueness folds case, so only one of the two can be
 	//     written, and choosing by map order would silently drop a definition
 	//     while this function reports the pack restored verbatim.
+	if err := refuseArchiveMarkedTypeDeclarations(fromPack.ObjectTypeSchemas); err != nil {
+		return err
+	}
 	if err := refuseCaseVariantTypeDeclarations(fromPack.ObjectTypeSchemas); err != nil {
 		// The rollback converts an *apperror.Error back to the caller unchanged,
 		// dropping any fmt.Errorf wrapper on the way, so the context an operator

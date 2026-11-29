@@ -348,6 +348,58 @@ func TestRestoreTypeRegistryTxRefusesACaseVariantPack(t *testing.T) {
 	}
 }
 
+// TestRestoreTypeRegistryTxRefusesAnArchiveMarkerPack pins the restore rule
+// that cannot be papered over by "restore verbatim": a live registry row cannot
+// carry the archive marker (the hierarchy migration's CHECK enforces it), so a
+// from-pack declaring an archived spelling would abort the whole rollback with
+// a raw constraint violation after the operator was told its types were being
+// restored. The refusal must happen before any write and name the spelling
+// (#1363), while padding keeps its verbatim restore (the test above).
+func TestRestoreTypeRegistryTxRefusesAnArchiveMarkerPack(t *testing.T) {
+	ctx, repo, db, projectID, _ := setupRollbackTest(t)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Archive Marker Pack", "1.0.0", `[
+		{"name":"Gadget~superseded-abc12345","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Archive Marker Pack", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return repo.RestoreTypeRegistryTx(ctx, tx, projectID, "", fromPack, toPack)
+	})
+	if err == nil {
+		t.Fatal("a from-pack declaring a spelling carrying the archive marker must not be restored")
+	}
+
+	appErr, ok := errors.AsType[*apperror.Error](err)
+	if !ok {
+		t.Fatalf("the refusal must be an app error, got %T: %v", err, err)
+	}
+	if appErr.HTTPStatus != 400 {
+		t.Errorf("a pack the operator cannot fix is a 400-shaped refusal, got %d", appErr.HTTPStatus)
+	}
+	for _, want := range []string{
+		"a rollback cannot restore",            // why this rollback is impossible
+		`"Gadget~superseded-abc12345"`,         // the offending spelling, so the pack is identifiable
+		"reserved for archived type spellings", // the rule the pack breaks
+	} {
+		if !strings.Contains(appErr.Message, want) {
+			t.Errorf("the refusal should mention %q, got %q", want, appErr.Message)
+		}
+	}
+
+	// The refusal happens before the reconciliation delete and the restore
+	// write, so the to-pack row is untouched and no archived spelling exists.
+	if rows := registryRows(t, ctx, db, projectID, "Gadget"); len(rows) != 1 || rows[0].SchemaID == nil || *rows[0].SchemaID != toPack.ID {
+		t.Fatalf("refused restore must leave the to-pack row alone, got %+v", rows)
+	}
+	if rows := registryRows(t, ctx, db, projectID, "Gadget~superseded-abc12345"); len(rows) != 0 {
+		t.Fatalf("refused restore must write no archived spelling, got %+v", rows)
+	}
+}
+
 // TestRollbackSchemaMigrationReportsTheCaseVariantRefusal is the same refusal
 // through the service an operator actually calls. The rollback converts an
 // *apperror.Error back to the caller unchanged, dropping any fmt.Errorf wrapper,
