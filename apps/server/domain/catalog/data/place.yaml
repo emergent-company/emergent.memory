@@ -570,3 +570,174 @@ objectTypeSchemas:
       description: Year the house was built.
   required:
   - name
+- name: BedAndBreakfast
+  label: Bed and Breakfast
+  description: A small guesthouse offering an overnight stay with breakfast.
+  category: travel
+  parent: Accommodation
+  labels:
+  - bed and breakfast
+  - bnb
+  - guesthouse
+  ui:
+    icon: tabler--bed
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The property's name.
+    price_per_night:
+      type: number
+      title: Price per night
+      description: Nightly rate.
+      minimum: 0
+    room_count:
+      type: integer
+      title: Rooms
+      description: Number of guest rooms.
+      minimum: 0
+    breakfast_included:
+      type: boolean
+      title: Breakfast included
+      description: Whether breakfast is part of the rate.
+  required:
+  - name
+- name: Hostel
+  label: Hostel
+  description: A budget lodging with shared dormitories and optionally private rooms.
+  category: travel
+  parent: Accommodation
+  labels:
+  - hostel
+  - backpacker hostel
+  ui:
+    icon: tabler--bed
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The hostel's name.
+    price_per_night:
+      type: number
+      title: Price per night
+      description: Nightly rate for a bed.
+      minimum: 0
+    dorm_beds:
+      type: integer
+      title: Dorm beds
+      description: Number of beds in shared dormitories.
+      minimum: 0
+    private_rooms:
+      type: integer
+      title: Private rooms
+      description: Number of private rooms available.
+      minimum: 0
+  required:
+  - name
+- name: Motel
+  label: Motel
+  description: A roadside lodging with direct access to parking from each room.
+  category: travel
+  parent: Accommodation
+  labels:
+  - motel
+  - motor inn
+  ui:
+    icon: tabler--bed
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The motel's name.
+    price_per_night:
+      type: number
+      title: Price per night
+      description: Nightly rate.
+      minimum: 0
+    room_count:
+      type: integer
+      title: Rooms
+      description: Number of rooms.
+      minimum: 0
+    parking_available:
+      type: boolean
+      title: Parking available
+      description: Whether on-site parking is provided.
+  required:
+  - name
+- name: Resort
+  label: Resort
+  description: A holiday resort offering lodging and on-site leisure facilities.
+  category: travel
+  parent: Accommodation
+  labels:
+  - resort
+  - holiday resort
+  - vacation resort
+  ui:
+    icon: tabler--bed
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The resort's name.
+    price_per_night:
+      type: number
+      title: Price per night
+      description: Nightly rate.
+      minimum: 0
+    amenities:
+      type: array
+      title: Amenities
+      description: Leisure and service amenities offered on site.
+      items:
+        type: string
+    star_rating:
+      type: integer
+      title: Star rating
+      description: Star rating.
+      minimum: 1
+      maximum: 5
+  required:
+  - name
+- name: Campground
+  label: Campground
+  description: A campground or campsite with pitches for tents, caravans or recreational vehicles.
+  category: travel
+  parent: Accommodation
+  labels:
+  - campground
+  - campsite
+  - camping ground
+  - rv park
+  ui:
+    icon: tabler--map-2
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The campground's name.
+    price_per_night:
+      type: number
+      title: Price per night
+      description: Nightly rate per pitch.
+      minimum: 0
+    site_type:
+      type: string
+      title: Site type
+      description: Kind of pitch the campground offers.
+      enum:
+      - tent
+      - rv
+      - caravan
+      - cabin
+      - glamping
+      - mixed
+    hookups:
+      type: array
+      title: Hookups
+      description: Utility hookups available at a pitch.
+      items:
+        type: string
+  required:
+  - name

@@ -114,3 +114,66 @@ objectTypeSchemas:
       description: Short description.
   required:
   - name
+- name: Menu
+  label: Menu
+  description: A menu of dishes and drinks offered by a food establishment.
+  category: food
+  parent: CreativeWork
+  labels:
+  - menu
+  - food menu
+  - drinks menu
+  ui:
+    icon: tabler--tools-kitchen-2
+    color: '#16A34A'
+  properties:
+    name:
+      type: string
+      description: The menu's name.
+    menu_type:
+      type: string
+      description: Meal or service the menu covers.
+      enum:
+      - breakfast
+      - lunch
+      - dinner
+      - drinks
+      title: Menu Type
+    cuisine:
+      type: array
+      description: Cuisines represented on the menu.
+      items:
+        type: string
+    description:
+      type: string
+      description: Short description of the menu.
+    url:
+      type: url
+      description: Link to the published menu.
+  required:
+  - name
+- name: MenuSection
+  label: Menu Section
+  description: One ordered section within a menu, such as starters or desserts.
+  category: food
+  parent: CreativeWork
+  labels:
+  - menu section
+  - menu category
+  ui:
+    icon: lucide--list
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: The section's name.
+    section_order:
+      type: integer
+      description: Position of the section within its menu.
+      minimum: 0
+      title: Section Order
+    description:
+      type: string
+      description: Short description of the section.
+  required:
+  - name

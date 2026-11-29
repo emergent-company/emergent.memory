@@ -324,3 +324,154 @@ objectTypeSchemas:
       description: ISO 4217 currency code.
   required:
   - name
+- name: ProductModel
+  label: Product Model
+  description: A specific model of a product, identified by its model number.
+  category: commerce
+  parent: Product
+  labels:
+  - product model
+  - model number
+  - sku
+  ui:
+    icon: tabler--package
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: Model name.
+    model_number:
+      type: string
+      description: Manufacturer model number.
+      title: Model Number
+    brand_name:
+      type: string
+      description: Brand the model is sold under.
+      title: Brand Name
+    release_date:
+      type: date
+      description: When the model was released (YYYY-MM-DD).
+      title: Release Date
+  required:
+  - model_number
+- name: IndividualProduct
+  label: Individual Product
+  description: One physical unit of a product, traceable by its own serial number.
+  category: commerce
+  parent: Product
+  labels:
+  - individual product
+  - single product
+  ui:
+    icon: tabler--package
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: Product name.
+    sku:
+      type: string
+      description: Stock-keeping unit or internal product code.
+    serial_number:
+      type: string
+      description: Manufacturer serial number of this unit.
+      title: Serial Number
+    condition:
+      type: string
+      description: Physical condition of the unit.
+      enum:
+      - new
+      - used
+      - refurbished
+      - for_parts
+  required:
+  - sku
+- name: ProductGroup
+  label: Product Group
+  description: A family or line of related product variants.
+  category: commerce
+  parent: Product
+  labels:
+  - product group
+  - product family
+  - product line
+  ui:
+    icon: tabler--package
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: Group or line name.
+    product_group_type:
+      type: string
+      description: Kind of grouping, e.g. size range or colourway set.
+      title: Product Group Type
+    variant_count:
+      type: integer
+      description: Number of variants in the group.
+      minimum: 0
+      title: Variant Count
+  required:
+  - name
+- name: AggregateOffer
+  label: Aggregate Offer
+  description: A price range summarising several offers for the same product.
+  category: commerce
+  parent: Offer
+  labels:
+  - aggregate offer
+  - price range
+  ui:
+    icon: tabler--tag
+    color: '#D97706'
+  properties:
+    low_price:
+      type: number
+      description: Lowest price in the range.
+      minimum: 0
+      title: Low Price
+    high_price:
+      type: number
+      description: Highest price in the range.
+      minimum: 0
+      title: High Price
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+    offer_count:
+      type: integer
+      description: Number of offers aggregated.
+      minimum: 0
+      title: Offer Count
+  required:
+  - low_price
+- name: Ticket
+  label: Ticket
+  description: An admission ticket or entry pass for an event or venue.
+  category: commerce
+  parent: Thing
+  labels:
+  - ticket
+  - admission ticket
+  - entry pass
+  ui:
+    icon: tabler--receipt
+    color: '#D97706'
+  properties:
+    ticket_type:
+      type: string
+      description: Kind of ticket, e.g. general admission or VIP.
+      title: Ticket Type
+    price:
+      type: number
+      description: Ticket price.
+      minimum: 0
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+    seat_number:
+      type: string
+      description: Seat, row or section reference.
+      title: Seat Number
+  required:
+  - ticket_type

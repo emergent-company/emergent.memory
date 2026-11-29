@@ -1,0 +1,31 @@
+name: schemaorg
+relationshipTypeSchemas:
+- name: has_menu
+  label: Has menu
+  description: The restaurant offers this menu.
+  sourceType: Restaurant
+  targetType: Menu
+- name: menu_section
+  label: Menu section
+  description: The menu is organised into this section.
+  sourceType: Menu
+  targetType: MenuSection
+- name: ticket_for
+  label: Ticket for
+  description: The ticket admits the holder to this event.
+  sourceType: Ticket
+  targetType: Event
+- name: funding_round_of
+  label: Funding round of
+  description: The funding round raised capital for this organization or project.
+  sourceType: FundingRound
+  targetTypes:
+  - Organization
+  - Project
+- name: grant_to
+  label: Grant to
+  description: The grant was awarded to this organization or person.
+  sourceType: Grant
+  targetTypes:
+  - Organization
+  - Person
