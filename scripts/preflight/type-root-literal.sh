@@ -33,7 +33,8 @@ run_self_test() {
   tmp="$(mktemp -d)"
 
   mkdir -p "$tmp/clean/domain/catalog" "$tmp/clean/domain/schemas" \
-           "$tmp/dirty/domain/schemas" "$tmp/allowed/domain/schemas" "$tmp/stale/domain/schemas"
+           "$tmp/dirty/domain/schemas" "$tmp/allowed/domain/schemas" "$tmp/stale/domain/schemas" \
+           "$tmp/pathmention/domain/schemas"
 
   # A clean tree: the literal only where it is defined, plus a test file (a test
   # may name the root to assert against it).
@@ -53,6 +54,12 @@ run_self_test() {
   printf 'package schemas\n\nconst prompt = "the catalogue %s is the root"\n' '"Thing"' >"$tmp/allowed/domain/schemas/prompt.go"
   printf 'domain/schemas/prompt.go: prompt text naming the root to the model\n' >"$tmp/allowed/allow.txt"
 
+  # A dirty file whose *only* hit sits on a line that also names domain/catalog/
+  # is still a hit: the exclusion must match the path, not the text, or the whole
+  # line — and any literal on it — is silently waived.
+  printf 'package schemas\n\nconst note = `the root "Thing" lives in domain/catalog/root.go`\n' \
+    >"$tmp/pathmention/domain/schemas/mention.go"
+
   # A stale allowlist (a waiver whose literal is gone) fails.
   printf 'package schemas\n\nfunc f() {}\n' >"$tmp/stale/domain/schemas/clean.go"
   printf 'domain/schemas/clean.go: waiver for a literal that no longer exists\n' >"$tmp/stale/allow.txt"
@@ -70,6 +77,9 @@ run_self_test() {
     rc=1
   elif ( cd "$tmp/stale" && scan_tree . "$tmp/stale/allow.txt" >/dev/null 2>&1 ); then
     echo "self-test: a stale allowlist entry was not reported" >&2
+    rc=1
+  elif ( cd "$tmp/pathmention" && scan_tree . /dev/null >/dev/null 2>&1 ); then
+    echo "self-test: a hit in a file whose text names domain/catalog/ was exempted by content" >&2
     rc=1
   fi
 
@@ -110,7 +120,7 @@ scan_tree() {
   local base="$1" allow="$2" hits hit file bad="" entry stale=""
   hits="$(grep -rHnE --include='*.go' "$literal_pattern" "$base" 2>/dev/null \
     | grep -v '_test\.go:' \
-    | grep -v 'domain/catalog/' || true)"
+    | grep -vE '^[^:]*domain/catalog/' || true)"
 
   if [ -n "$hits" ]; then
     while IFS= read -r hit; do
