@@ -63,12 +63,13 @@ func TestEntityCreateInlineRelationshipsSecondPassResolvesForwardKey(t *testing.
 		"entities": []any{
 			map[string]any{
 				"type": "Law",
+				"name": "Law source",
 				"key":  "law-source",
 				"relationships": []any{map[string]any{
 					"type": "CITES", "target_id": "law-target",
 				}},
 			},
-			map[string]any{"type": "Law", "key": "law-target"},
+			map[string]any{"type": "Law", "name": "Law target", "key": "law-target"},
 		},
 	})
 	require.NoError(t, err)
@@ -112,6 +113,7 @@ func TestEntityCreateInlineRelationshipsMalformedSpecIsReported(t *testing.T) {
 	res, err := svc.executeBatchCreateEntities(ctx, projectID, map[string]any{
 		"entities": []any{map[string]any{
 			"type":          "Law",
+			"name":          "Law malformed",
 			"key":           "law-malformed",
 			"relationships": "CITES some-other-law",
 		}},
@@ -144,6 +146,7 @@ func TestEntityCreateInlineRelationshipsSimilarSkipReportsSkipped(t *testing.T) 
 	res, err := svc.executeBatchCreateEntities(ctx, projectID, map[string]any{
 		"entities": []any{map[string]any{
 			"type":       "Note",
+			"name":       "Ice cream preference",
 			"properties": map[string]any{"content": "The user really likes ice cream."},
 			"relationships": []any{
 				map[string]any{"type": "CITES", "target_id": "some-note"},

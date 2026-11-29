@@ -452,21 +452,20 @@ memory graph objects update <id> \
 
 ---
 
-## Idempotent creates with `key`
+## Idempotent creates with `key` (create-batch)
 
-Use `key` when a script may re-run and you want skip-or-update semantics. Works in both subgraph format (as a field on each object) and single-create:
+Use `key` in a **batch import** when a script may re-run and you want skip-or-update semantics. `graph objects create-batch` accepts a key per object in both the flat-array and subgraph formats. The single-object `graph objects create` does not: the server assigns the identity there, and the object must carry `--name`.
 
 ```bash
-# Single-create with key (skip if already exists):
-memory graph objects create \
-  --type Service --key "svc-auth" --name "auth-service" --description "..."
-
-# Single-create with key + upsert (create-or-update):
-memory graph objects create \
-  --type Service --key "svc-auth" --name "auth-service" --description "..." --upsert
+cat > /tmp/service.json <<'JSON'
+[
+  {"type": "Service", "key": "svc-auth", "name": "auth-service", "properties": {"description": "..."}}
+]
+JSON
+memory graph objects create-batch --file /tmp/service.json
 ```
 
-Keys are stable identifiers you control — use slugs like `svc-auth`, `db-postgres`, `dep-stripe`.
+Keys are stable identifiers you control — use slugs like `svc-auth`, `db-postgres`, `dep-stripe`. Never show a key as an object's title: pass `name`.
 
 ---
 
@@ -549,7 +548,7 @@ To scope writes to a branch, pass `--branch <branch-id>` to any write command. W
 ```bash
 # Create an object on a branch:
 memory graph objects create \
-  --type Service --key "svc-auth" --name "auth-service" \
+  --type Service --name "auth-service" \
   --status planned --branch "$BRANCH_ID"
 
 # List objects on a branch:

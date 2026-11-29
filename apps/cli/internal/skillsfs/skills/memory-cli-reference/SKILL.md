@@ -3573,13 +3573,11 @@ Create a graph object
 
 ### Synopsis
 
-Create a new graph object with the given type and optional properties.
+Create a new graph object with the given type and name.
 
-When --key is given, the object is keyed for idempotent operations:
-  - By default (skip): if an object with that key already exists, the command
-    exits successfully without modifying it.
-  - With --upsert: if an object with that key already exists, it is updated
-    (create-or-update semantics matching blueprint behavior).
+The object must carry a name: it is the title the app shows. The internal
+identity/key is assigned by the server, so --key and --upsert are not accepted
+here. To import many objects with stable keys, use 'graph objects create-batch'.
 
 ```
 memory graph objects create [flags]
@@ -3591,12 +3589,12 @@ memory graph objects create [flags]
       --branch string        Branch ID to create the object on (omit for main branch)
       --description string   Shorthand for --properties '{"description": "..."}' (subject to schema validation)
   -h, --help                 help for create
-      --key string           Stable key for idempotent operations
+      --key string           Not accepted: object keys are assigned by the server
       --name string          The object's title (also mirrored into properties.name, subject to schema validation)
       --properties string    JSON properties object
       --status string        Object status (e.g. active, planned, deprecated)
       --type string          Object type (required)
-      --upsert               Update existing object if key already exists (requires --key)
+      --upsert               Not accepted on create: use 'graph objects update <id>'
 ```
 
 ## memory graph objects delete

@@ -730,13 +730,11 @@ Examples:
 var graphObjectsCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Create a graph object",
-	Long: `Create a new graph object with the given type and optional properties.
+	Long: `Create a new graph object with the given type and name.
 
-When --key is given, the object is keyed for idempotent operations:
-  - By default (skip): if an object with that key already exists, the command
-    exits successfully without modifying it.
-  - With --upsert: if an object with that key already exists, it is updated
-    (create-or-update semantics matching blueprint behavior).`,
+The object must carry a name: it is the title the app shows. The internal
+identity/key is assigned by the server, so --key and --upsert are not accepted
+here. To import many objects with stable keys, use 'graph objects create-batch'.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if graphTypeFlag == "" {
 			return fmt.Errorf("--type is required")
@@ -744,8 +742,17 @@ When --key is given, the object is keyed for idempotent operations:
 		if strings.EqualFold(graphTypeFlag, "Relationship") {
 			return fmt.Errorf("cannot create a Relationship via 'graph objects create'.\n\nRelationships are graph edges and require explicit source and destination entity IDs.\nUse instead:\n  memory graph relationships create --type <rel-type> --from <src-entity-id> --to <dst-entity-id>\n\nTo find entity IDs: memory graph objects list --type <type>")
 		}
-		if graphUpsertFlag && graphKeyFlag == "" {
-			return fmt.Errorf("--upsert requires --key")
+		// A hand-created object is identified by the server: the caller supplies a
+		// title, never an internal key. The batch/import command keeps the keyed
+		// contract because a re-run needs a stable identity.
+		if graphKeyFlag != "" {
+			return fmt.Errorf("--key is not accepted on 'graph objects create': object keys are assigned by the server; pass --name instead (use 'graph objects create-batch' for keyed imports)")
+		}
+		if graphUpsertFlag {
+			return fmt.Errorf("--upsert is not supported on 'graph objects create': object identity is assigned by the server; use 'graph objects update <id>' to change an existing object")
+		}
+		if strings.TrimSpace(graphNameFlag) == "" {
+			return fmt.Errorf("--name is required")
 		}
 
 		g, err := getGraphClient(cmd)
@@ -757,9 +764,6 @@ When --key is given, the object is keyed for idempotent operations:
 			Type: graphTypeFlag,
 		}
 
-		if graphKeyFlag != "" {
-			req.Key = &graphKeyFlag
-		}
 		if graphStatusFlag != "" {
 			req.Status = &graphStatusFlag
 		}
@@ -794,26 +798,8 @@ When --key is given, the object is keyed for idempotent operations:
 
 		out := cmd.OutOrStdout()
 
-		if graphUpsertFlag {
-			// --upsert: create-or-update by (type, key)
-			obj, err := g.UpsertObject(context.Background(), req)
-			if err != nil {
-				return fmt.Errorf("failed to upsert object: %w", err)
-			}
-			if graphOutputFlag == "json" {
-				return json.NewEncoder(out).Encode(obj)
-			}
-			_, _ = fmt.Fprintf(out, "%s\t%s\t%s\n", obj.EntityID, obj.Type, objectName(obj.Name))
-			return nil
-		}
-
 		obj, err := g.CreateObject(context.Background(), req)
 		if err != nil {
-			// --key with no --upsert: treat a 409 conflict as "already exists, skip"
-			if graphKeyFlag != "" && sdkerrors.IsConflict(err) {
-				_, _ = fmt.Fprintf(out, "Object with type %q and key %q already exists, skipping.\n", graphTypeFlag, graphKeyFlag)
-				return nil
-			}
 			return fmt.Errorf("failed to create object: %w", err)
 		}
 
@@ -2648,10 +2634,10 @@ func init() {
 	graphObjectsCreateCmd.Flags().StringVar(&graphNameFlag, "name", "", "The object's title (also mirrored into properties.name, subject to schema validation)")
 	graphObjectsCreateCmd.Flags().StringVar(&graphDescFlag, "description", "", "Shorthand for --properties '{\"description\": \"...\"}' (subject to schema validation)")
 	graphObjectsCreateCmd.Flags().StringVar(&graphPropsFlag, "properties", "", "JSON properties object")
-	graphObjectsCreateCmd.Flags().StringVar(&graphKeyFlag, "key", "", "Stable key for idempotent operations")
+	graphObjectsCreateCmd.Flags().StringVar(&graphKeyFlag, "key", "", "Not accepted: object keys are assigned by the server")
 	graphObjectsCreateCmd.Flags().StringVar(&graphStatusFlag, "status", "", "Object status (e.g. active, planned, deprecated)")
 	graphObjectsCreateCmd.Flags().StringVar(&graphBranchFlag, "branch", "", "Branch ID to create the object on (omit for main branch)")
-	graphObjectsCreateCmd.Flags().BoolVar(&graphUpsertFlag, "upsert", false, "Update existing object if key already exists (requires --key)")
+	graphObjectsCreateCmd.Flags().BoolVar(&graphUpsertFlag, "upsert", false, "Not accepted on create: use 'graph objects update <id>'")
 
 	graphObjectsCreateBatchCmd.Flags().StringVar(&graphBatchFile, "file", "", "JSON file (array or subgraph), blueprint dump directory, or seed .jsonl file (required)")
 	graphObjectsCreateBatchCmd.Flags().StringVar(&graphBranchFlag, "branch", "", "Branch name or UUID to import into (omit for main branch)")

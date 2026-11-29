@@ -632,7 +632,7 @@ templ ObjectCreatePage(objectTypes []CompiledType, propDefs []objectPropertyDef,
 						<div class="flex flex-col gap-4">
 							<input type="hidden" name="type" value={ form.Type }/>
 							@fm.FormControl("object-name", "Name", fm.LabelAbove, "Human-readable title. The object's reference and ID are assigned automatically.", "", nil) {
-								<input id="object-name" name="name" type="text" value={ form.Name } class="input w-full"/>
+								<input id="object-name" name="name" type="text" value={ form.Name } class="input w-full" required/>
 							}
 							if status != nil && status.Show {
 								@fm.FormControl("object-status", "Workflow status", fm.LabelAbove, "", "", nil) {

@@ -23,7 +23,7 @@ func TestTypeScopeFollowup_EntityCreateRejectsExcludedType(t *testing.T) {
 	ctx := scopedCtx([]string{"Law"}, nil)
 
 	res, err := svc.executeBatchCreateEntities(ctx, projectID, map[string]any{
-		"entities": []any{map[string]any{"type": "Person", "key": "p1"}},
+		"entities": []any{map[string]any{"type": "Person", "name": "Person One", "key": "p1"}},
 	})
 	require.NoError(t, err)
 	text := toolResultText(t, res, nil)
@@ -49,7 +49,7 @@ func TestTypeScopeFollowup_EntityCreateAllowsScopedType(t *testing.T) {
 	ctx := scopedCtx([]string{"Law"}, nil)
 
 	res, err := svc.executeBatchCreateEntities(ctx, projectID, map[string]any{
-		"entities": []any{map[string]any{"type": "Law", "key": "law-1"}},
+		"entities": []any{map[string]any{"type": "Law", "name": "Law One", "key": "law-1"}},
 	})
 	require.NoError(t, err)
 	text := toolResultText(t, res, nil)
@@ -74,7 +74,7 @@ func TestTypeScopeFollowup_EntityCreateUnrestrictedCreatesPerson(t *testing.T) {
 	ctx := context.Background()
 
 	res, err := svc.executeBatchCreateEntities(ctx, projectID, map[string]any{
-		"entities": []any{map[string]any{"type": "Person", "key": "p1"}},
+		"entities": []any{map[string]any{"type": "Person", "name": "Person One", "key": "p1"}},
 	})
 	require.NoError(t, err)
 	text := toolResultText(t, res, nil)
@@ -241,6 +241,7 @@ func TestTypeScopeFollowup_EntityCreateSkipsExcludedInlineRelationship(t *testin
 	res, err := svc.executeBatchCreateEntities(ctx, projectID, map[string]any{
 		"entities": []any{map[string]any{
 			"type": "Law",
+			"name": "Law source",
 			"key":  "law-source",
 			"relationships": []any{map[string]any{
 				"type":      "OWNS", // excluded relationship type
