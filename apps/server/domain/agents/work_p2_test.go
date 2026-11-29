@@ -435,12 +435,18 @@ func TestWorkReconciler_SkipsUnassignedGitHubIssue(t *testing.T) {
 
 	unassignedID := uuid.NewString()
 	assignedID := uuid.NewString()
+	// A source-trigger item whose mirrored assignee was lost is still ours: the
+	// server-written trigger id and dispatched_by lane say so (issue #1438).
+	sourceDispatchedID := uuid.NewString()
 	insertGitHubIssueObject(t, db, ctx, projectID, unassignedID, "issue-1", "")
 	insertGitHubIssueObject(t, db, ctx, projectID, assignedID, "issue-2", "coder")
+	insertGitHubIssueObject(t, db, ctx, projectID, sourceDispatchedID, "issue-3", "")
 
 	store := &fakeListStore{heads: []*graph.WorkObjectHead{
 		{ProjectID: projectID, CanonicalID: unassignedID, Status: "ready", Type: "GitHubIssue"},
 		{ProjectID: projectID, CanonicalID: assignedID, Status: "ready", Type: "GitHubIssue", Assignee: "coder"},
+		{ProjectID: projectID, CanonicalID: sourceDispatchedID, Status: "ready", Type: "GitHubIssue",
+			Properties: map[string]any{"source_trigger_id": "trigger-1", SourceDispatchedByProperty: "coder"}},
 	}}
 	rc := NewWorkReconciler(repo, testAgentLogger(), time.Minute)
 	rc.SetWorkObjectStore(store)
@@ -449,6 +455,8 @@ func TestWorkReconciler_SkipsUnassignedGitHubIssue(t *testing.T) {
 
 	require.Equal(t, 0, countQueuedRuns(t, db, ctx, agentID, unassignedID))
 	require.Equal(t, 1, countQueuedRuns(t, db, ctx, agentID, assignedID))
+	require.Equal(t, 1, countQueuedRuns(t, db, ctx, agentID, sourceDispatchedID),
+		"an item a source trigger dispatched must not be skipped as an unassigned backfill")
 }
 
 func insertGitHubIssueObject(t *testing.T, db *bun.DB, ctx context.Context, projectID, canonicalID, key, assignee string) {

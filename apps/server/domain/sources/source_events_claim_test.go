@@ -27,10 +27,11 @@ func claimTestRSAKeyPEM(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 }
 
-// TestClaimIssueFailsClosedOnPartialLabelWrite is the regression test for the
-// review blocker: a successful HTTP response that omits a requested label must
-// roll back the claim instead of leaving a status label with no manager label.
-func TestClaimIssueFailsClosedOnPartialLabelWrite(t *testing.T) {
+// TestClaimIssueDegradesOnPartialLabelWrite is the regression test for issue
+// #1438. A successful HTTP response that omits a requested claim label used to
+// abort the whole delivery. It must instead retry once, roll the mirror back and
+// degrade: the claim result carries the reason and the caller keeps dispatching.
+func TestClaimIssueDegradesOnPartialLabelWrite(t *testing.T) {
 	keyHex, err := cryptoutil.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +45,7 @@ func TestClaimIssueFailsClosedOnPartialLabelWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var labelCreates, removedLabels, removedAssignees int
+	var labelCreates, labelAdds, removedLabels, removedAssignees int
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
@@ -63,8 +64,10 @@ func TestClaimIssueFailsClosedOnPartialLabelWrite(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/7/labels":
+			labelAdds++
 			// Deliberately omit manager: memory-coding to simulate GitHub
-			// silently dropping an unknown label.
+			// silently dropping an unknown label. The retry gets the same
+			// answer, so the claim must degrade rather than abort.
 			_, _ = w.Write([]byte(`[{"name":"status: in-progress"}]`))
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/issues/7/labels/"):
 			removedLabels++
@@ -92,16 +95,30 @@ func TestClaimIssueFailsClosedOnPartialLabelWrite(t *testing.T) {
 	p.Installation.ID = 42
 	p.Issue.Number = 7
 
-	if _, err := d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true); err == nil {
-		t.Fatal("expected a partial label write to fail the claim")
+	claim, err := d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true)
+	if err != nil {
+		t.Fatalf("a dropped claim label must degrade, not abort the dispatch: %v", err)
 	}
-	if labelCreates != 2 {
-		t.Fatalf("label creates = %d, want 2", labelCreates)
+	if claim.degraded == "" {
+		t.Fatal("expected the degraded claim to carry the failure reason")
 	}
+	if !strings.Contains(claim.degraded, "add issue claim labels") {
+		t.Fatalf("degraded reason = %q, want the claim-label failure", claim.degraded)
+	}
+	if labelAdds != 2 {
+		t.Fatalf("label adds = %d, want 1 attempt + 1 retry", labelAdds)
+	}
+	if labelCreates != 4 {
+		t.Fatalf("label creates = %d, want 2 labels ensured twice", labelCreates)
+	}
+	// The mirror stays honest: the partial claim is rolled back.
 	if removedLabels != 2 {
 		t.Fatalf("removed labels = %d, want 2", removedLabels)
 	}
 	if removedAssignees != 1 {
 		t.Fatalf("removed assignees = %d, want 1", removedAssignees)
+	}
+	if claim.foreign {
+		t.Fatal("a degraded claim is ours, not a peer's")
 	}
 }

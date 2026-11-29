@@ -44,10 +44,60 @@ func workRunTrustedType(objectType string) bool {
 	return objectType != "GitHubIssue"
 }
 
+// SourceDispatchedByProperty is the server-written board marker naming the lane
+// a source trigger dispatched an item to. It is the board-owned counterpart of
+// the mirrored GitHub assignee: dispatch eligibility must be a property the
+// platform owns, not a value read back from GitHub (issue #1438).
+const SourceDispatchedByProperty = "dispatched_by"
+
 // skipUnassignedIssue keeps a bulk GitHub issue backfill idle: ready items wait
 // for a human assignment, and only an assigned item may dispatch a coding run.
-func skipUnassignedIssue(objectType, assignee string) bool {
-	return objectType == "GitHubIssue" && assignee == ""
+//
+// An item a source trigger created is ours by construction, so it is never a
+// backfill: the dispatcher writes `source_trigger_id` (and the board-owned
+// `dispatched_by` lane) independently of the mirrored GitHub assignee, so a
+// failed claim-label write cannot make the item look like an unassigned
+// historical issue (issue #1438). Only an item carrying neither marker waits
+// for a human.
+func skipUnassignedIssue(objectType, assignee string, head *graph.WorkObjectHead) bool {
+	if objectType != "GitHubIssue" || assignee != "" {
+		return false
+	}
+	return !sourceDispatchedWorkObject(head)
+}
+
+// sourceDispatchedWorkObject reports whether the board item carries the
+// server-owned markers a source-trigger dispatch writes. Both properties are
+// written by the platform, never by a client, so they cannot be forged to make
+// a backfilled issue dispatch.
+func sourceDispatchedWorkObject(head *graph.WorkObjectHead) bool {
+	if head == nil || head.Properties == nil {
+		return false
+	}
+	for _, key := range []string{"source_trigger_id", SourceDispatchedByProperty} {
+		if value, _ := head.Properties[key].(string); strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// workObjectDispatchAssignee is the lane a board item dispatches to: its
+// assignee when set, else the lane the source trigger dispatched (an item whose
+// mirrored assignee was lost still has exactly one owner). Empty when neither
+// marker is present.
+func workObjectDispatchAssignee(head *graph.WorkObjectHead) string {
+	if head == nil {
+		return ""
+	}
+	if head.Assignee != "" {
+		return head.Assignee
+	}
+	if head.Properties != nil {
+		by, _ := head.Properties[SourceDispatchedByProperty].(string)
+		return strings.TrimSpace(by)
+	}
+	return ""
 }
 
 // IssueClaimLane is the `manager:` lane the platform writes when its own coding
