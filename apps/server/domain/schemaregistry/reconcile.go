@@ -478,7 +478,7 @@ func liveType(live map[string]string, name string) (string, bool) {
 // refuses and -apply could not clear.
 func (r *TreeReconciler) resolveAncestor(
 	ctx context.Context,
-	tx bun.Tx,
+	q bun.IDB,
 	projectID, name string,
 	live map[string]string,
 	depth int,
@@ -515,14 +515,14 @@ func (r *TreeReconciler) resolveAncestor(
 	if len(ct.definition) == 0 {
 		return "", fmt.Errorf("the shipped catalogue has no definition for %q, so its projection cannot be written", ct.spelling)
 	}
-	parent, err := r.resolveAncestor(ctx, tx, projectID, ct.parent, live, depth+1, result)
+	parent, err := r.resolveAncestor(ctx, q, projectID, ct.parent, live, depth+1, result)
 	if err != nil {
 		return "", err
 	}
 	if parent == "" {
 		parent = catalog.RootTypeName
 	}
-	if _, err := tx.NewRaw(`
+	if _, err := q.NewRaw(`
 		INSERT INTO kb.project_object_schema_registry
 			(project_id, type_name, source, schema_version, json_schema, parent_type, projected, enabled)
 		VALUES (?, ?, 'catalog', 1, ?, ?, true, true)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/apps/server/pkg/sdk/schemaicon"
 	"github.com/emergent-company/emergent.memory/domain/graph"
+	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
 	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/internal/database"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -713,6 +715,21 @@ func (s *Service) executeCreateSchema(ctx context.Context, projectID string, arg
 		return nil, apperror.ErrBadRequest.WithMessage("object_type_schemas is required")
 	}
 
+	// The object types as the tree writer sees them. Read before the definitions
+	// are serialised: a definition that spells its parent `parent_type` is
+	// normalised to the canonical `parent`, so the stored pack carries the same
+	// edge the registry row is about to carry.
+	typeWrites := make([]schemas.TypeNode, 0, len(objectTypes))
+	for _, ot := range objectTypes {
+		node, nodeErr := createSchemaTypeNode(ot)
+		if nodeErr != nil {
+			return nil, nodeErr
+		}
+		if node.Name != "" {
+			typeWrites = append(typeWrites, node)
+		}
+	}
+
 	objTypeSchemasJSON, _ := json.Marshal(objTypeSchemasMap)
 	relTypeSchemasJSON, _ := json.Marshal(relTypeSchemasMap)
 
@@ -749,11 +766,25 @@ func (s *Service) executeCreateSchema(ctx context.Context, projectID string, arg
 			return err
 		}
 
+		// Validate the declared hierarchy and project the catalogue chain above
+		// every parent, in this transaction and under the same tree lock the
+		// HTTP type endpoints take (#1301). Before this, the registry rows below
+		// were inserted with no parent_type, so every type this tool created was
+		// unparented until the next startup reconciliation repaired it.
+		registry, err := s.schemaRegistry()
+		if err != nil {
+			return err
+		}
+		preparedTypes, _, err := registry.PrepareTypeBatch(ctx, tx, projectID, typeWrites)
+		if err != nil {
+			return err
+		}
+
 		// Insert schema
 		var createdSchema struct {
 			ID string `bun:"id"`
 		}
-		err := tx.NewRaw(`
+		err = tx.NewRaw(`
 			INSERT INTO kb.graph_schemas (id, project_id, name, version, description, author, ui_configs, extraction_prompts, source, object_type_schemas, relationship_type_schemas)
 			VALUES (gen_random_uuid(), ?, ?, ?, ?, NULLIF(?, ''), ?::jsonb, ?::jsonb, 'custom', ?::jsonb, ?::jsonb)
 			RETURNING id
@@ -763,18 +794,26 @@ func (s *Service) executeCreateSchema(ctx context.Context, projectID string, arg
 		}
 		schemaID = createdSchema.ID
 
-		// Insert object types
-		for _, ot := range objectTypes {
-			typeName, _ := ot["type_name"].(string)
-			typeSchemaJSON, _ := json.Marshal(ot)
-			if typeName != "" {
-				_, err := tx.NewRaw(`
-					INSERT INTO kb.project_object_schema_registry (project_id, schema_id, type_name, source, json_schema)
-					VALUES (?, ?, ?, 'custom', ?::jsonb)
-				`, projectUUID, schemaID, typeName, string(typeSchemaJSON)).Exec(ctx)
-				if err != nil {
-					return fmt.Errorf("insert object type %s: %w", typeName, err)
-				}
+		// Insert object types, with the parent the validator resolved. A type
+		// with no declared parent was defaulted to the reserved root, which is
+		// where the read path would have shown it anyway; a declared parent is
+		// stored, and a catalogue ancestor was projected above it.
+		for _, prepared := range preparedTypes {
+			ot, _ := objTypeSchemasMap[prepared.Name].(map[string]any)
+			typeSchemaJSON, mErr := json.Marshal(ot)
+			if mErr != nil {
+				return fmt.Errorf("marshal object type %s: %w", prepared.Name, mErr)
+			}
+			var parent any
+			if prepared.Parent != "" {
+				parent = prepared.Parent
+			}
+			_, err := tx.NewRaw(`
+				INSERT INTO kb.project_object_schema_registry (project_id, schema_id, type_name, source, parent_type, json_schema)
+				VALUES (?, ?, ?, 'custom', ?, ?::jsonb)
+			`, projectUUID, schemaID, prepared.Name, parent, string(typeSchemaJSON)).Exec(ctx)
+			if err != nil {
+				return fmt.Errorf("insert object type %s: %w", prepared.Name, err)
 			}
 		}
 
@@ -802,6 +841,70 @@ func (s *Service) executeCreateSchema(ctx context.Context, projectID string, arg
 	return &ToolResult{
 		Content: []ContentBlock{{Type: "text", Text: fmt.Sprintf("Schema \"%s\" created successfully with ID: %s", name, schemaID)}},
 	}, nil
+}
+
+// createSchemaTypeNode reads the tree-relevant half of one object-type
+// definition and normalises how the definition spells its parent.
+//
+// `parent` is the canonical field: it is what pack installation parses and what
+// the compiled-types DTO exposes. `parent_type` is accepted as an alias — the
+// registry column and the report that filed #1301 name the edge that way — and
+// is rewritten to `parent` in the definition, so a later read of the stored pack
+// (compiled types, a reinstall) sees the same hierarchy the registry row does.
+func createSchemaTypeNode(definition map[string]any) (schemas.TypeNode, error) {
+	name, _ := definition["type_name"].(string)
+	raw, err := json.Marshal(definition)
+	if err != nil {
+		return schemas.TypeNode{}, toolArgErrorf("invalid object type %q definition: %w", name, err)
+	}
+	var def struct {
+		TypeName   string                     `json:"type_name"`
+		Parent     string                     `json:"parent"`
+		ParentType string                     `json:"parent_type"`
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	if err := json.Unmarshal(raw, &def); err != nil {
+		return schemas.TypeNode{}, toolArgErrorf("invalid object type %q definition: %w", name, err)
+	}
+	parent := strings.TrimSpace(def.Parent)
+	if parent == "" {
+		if parent = strings.TrimSpace(def.ParentType); parent != "" {
+			definition["parent"] = parent
+		}
+	}
+	return schemas.TypeNode{
+		Name:       def.TypeName,
+		Parent:     parent,
+		Properties: def.Properties,
+		Required:   def.Required,
+	}, nil
+}
+
+// schemaRegistry returns the registry write path schema-create shares with the
+// HTTP type endpoints. A Service built without the injected dependency resolves
+// it lazily from its DB and the shipped catalogue, so the tool cannot fall back
+// to the unvalidated insert this issue fixed.
+func (s *Service) schemaRegistry() (*schemaregistry.Repository, error) {
+	s.schemaRegistryOnce.Do(func() {
+		if s.schemaRegistryRepo != nil {
+			return
+		}
+		if s.db == nil {
+			s.schemaRegistryErr = fmt.Errorf("schema registry unavailable: no database")
+			return
+		}
+		catalogue, err := schemaregistry.NewShippedCatalogue()
+		if err != nil {
+			s.schemaRegistryErr = fmt.Errorf("load the shipped catalogue: %w", err)
+			return
+		}
+		s.schemaRegistryRepo = schemaregistry.NewRepository(s.db, catalogue)
+	})
+	if s.schemaRegistryErr != nil {
+		return nil, s.schemaRegistryErr
+	}
+	return s.schemaRegistryRepo, nil
 }
 
 func (s *Service) executeDeleteSchema(ctx context.Context, projectID string, args map[string]any) (*ToolResult, error) {
