@@ -809,6 +809,15 @@ type EmbeddingQueueConfig struct {
 	// AdaptiveScaling enables dynamic concurrency adjustment based on system health.
 	// Default: true.
 	AdaptiveScaling bool `env:"EMBEDDING_ADAPTIVE_SCALING" envDefault:"true"`
+	// MaxInputChars caps the characters of a single embedding input before it is
+	// sent to the provider. 0 (the default) leaves inputs untouched. Set it when
+	// the provider's context window is smaller than the text Memory sends (for
+	// example a 2048-token llama.cpp embedding server): an input over the limit
+	// is truncated at a rune boundary instead of being rejected with HTTP 400.
+	// The OpenAI-compatible client also splits a rejected batch so one oversized
+	// input cannot fail the rest; this setting stops the oversized input from
+	// being rejected in the first place.
+	MaxInputChars int `env:"EMBEDDING_MAX_INPUT_CHARS" envDefault:"0"`
 }
 
 // GovernorConfig holds configuration for the resource governor / admission

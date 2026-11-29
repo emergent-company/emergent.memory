@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"unicode/utf8"
 
 	"go.uber.org/fx"
 
+	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/adk"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 	embgenai "github.com/emergent-company/emergent.memory/pkg/embeddings/genai"
@@ -57,6 +59,10 @@ type serviceParams struct {
 	Log      *slog.Logger
 	Resolver EmbeddingResolver `optional:"true"`
 	TestLLM  TestLLMChecker    `optional:"true"`
+	// Cfg is optional so unit tests and non-server callers can build the
+	// service without a full application config. When present it supplies
+	// EMBEDDING_MAX_INPUT_CHARS.
+	Cfg *config.Config `optional:"true"`
 }
 
 // Service provides embedding generation. The client is always created
@@ -68,6 +74,9 @@ type Service struct {
 	log      *slog.Logger
 	testLLM  TestLLMChecker // optional; nil → no test-LLM mode
 	enabled  bool
+	// maxInputChars caps each embedding input before it is sent to the
+	// provider. 0 disables truncation. See config.EmbeddingQueueConfig.
+	maxInputChars int
 
 	// warned deduplicates the "no embedding model configured" warning per
 	// project, so a search loop does not emit one line per query.
@@ -81,6 +90,9 @@ func NewService(p serviceParams) *Service {
 		resolver: p.Resolver,
 		log:      p.Log,
 		testLLM:  p.TestLLM,
+	}
+	if p.Cfg != nil {
+		svc.maxInputChars = p.Cfg.EmbeddingQueue.MaxInputChars
 	}
 
 	// Without a resolver (or test-LLM mode) every embedding call would have to
@@ -109,7 +121,7 @@ func (s *Service) EmbedQuery(ctx context.Context, query string) ([]float32, erro
 	if err != nil {
 		return nil, err
 	}
-	return client.EmbedQuery(ctx, query)
+	return client.EmbedQuery(ctx, truncateInput(query, s.maxInputChars))
 }
 
 // EmbedDocuments generates embeddings for multiple documents.
@@ -126,7 +138,7 @@ func (s *Service) EmbedDocuments(ctx context.Context, documents []string) ([][]f
 	if err != nil {
 		return nil, err
 	}
-	return client.EmbedDocuments(ctx, documents)
+	return client.EmbedDocuments(ctx, truncateInputs(documents, s.maxInputChars))
 }
 
 // usageReportingClient is implemented by embedding clients whose responses
@@ -157,6 +169,7 @@ func (s *Service) EmbedQueryWithUsage(ctx context.Context, query string) (*verte
 	if err != nil {
 		return nil, err
 	}
+	query = truncateInput(query, s.maxInputChars)
 	if c, ok := client.(usageReportingClient); ok {
 		return c.EmbedQueryWithUsage(ctx, query)
 	}
@@ -181,6 +194,7 @@ func (s *Service) EmbedDocumentsWithUsage(ctx context.Context, documents []strin
 	if err != nil {
 		return nil, err
 	}
+	documents = truncateInputs(documents, s.maxInputChars)
 	if c, ok := client.(usageReportingClient); ok {
 		return c.EmbedDocumentsWithUsage(ctx, documents)
 	}
@@ -205,6 +219,14 @@ func (s *Service) EmbedDocumentWithUsage(ctx context.Context, text string) (*ver
 		return nil, err
 	}
 	if result == nil || len(result.Embeddings) == 0 {
+		return nil, fmt.Errorf("no embedding returned")
+	}
+	// The batch API reports a per-item failure for an input over the provider's
+	// context window without failing the whole call; surface it for this input.
+	if itemErr := result.ItemError(0); itemErr != nil {
+		return nil, itemErr
+	}
+	if len(result.Embeddings[0]) == 0 {
 		return nil, fmt.Errorf("no embedding returned")
 	}
 	return &vertex.EmbedResult{
@@ -337,4 +359,35 @@ func (s *Service) resolveClientWithMeta(ctx context.Context) (Client, string, st
 	// Google provider with no API key). Fail closed rather than quietly sending
 	// the request to some other credential.
 	return nil, "", "", fmt.Errorf("%w: provider %q has no usable credentials — configure it with 'memory provider configure-project %s --api-key ...'", ErrEmbeddingCredentialUnusable, cred.ProviderSlug, cred.ProviderSlug)
+}
+
+// truncateInputs caps every input at maxInputChars runes. It returns the input
+// slice untouched when the cap is disabled.
+func truncateInputs(documents []string, maxInputChars int) []string {
+	if maxInputChars <= 0 {
+		return documents
+	}
+	out := make([]string, len(documents))
+	for i, doc := range documents {
+		out[i] = truncateInput(doc, maxInputChars)
+	}
+	return out
+}
+
+// truncateInput caps text at maxInputChars runes, walking rune boundaries so a
+// multi-byte character is never split. The cap is a plain character budget, not
+// a tokenizer count: it exists so an operator can keep inputs inside a
+// provider's context window when the provider rejects anything longer.
+func truncateInput(text string, maxInputChars int) string {
+	if maxInputChars <= 0 || utf8.RuneCountInString(text) <= maxInputChars {
+		return text
+	}
+	count := 0
+	for i := range text {
+		if count == maxInputChars {
+			return text[:i]
+		}
+		count++
+	}
+	return text
 }

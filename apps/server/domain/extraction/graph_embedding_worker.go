@@ -16,6 +16,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings"
+	"github.com/emergent-company/emergent.memory/pkg/embeddings/embederr"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings/vertex"
 	"github.com/emergent-company/emergent.memory/pkg/embeddingtext"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
@@ -534,12 +535,36 @@ func (w *GraphEmbeddingWorker) processProjectGroup(ctx context.Context, projectI
 	}
 
 	for i, it := range items {
+		// A batch can carry per-item errors (one input over the provider's
+		// context window) while the rest embedded successfully: fail only that
+		// job, and keep the other rows' vectors (issue #1409).
+		if itemErr := embeddingItemError(result, i); itemErr != nil {
+			w.markJobFailed(batchCtx, it.job, fmt.Errorf("generate embedding: %w", itemErr))
+			continue
+		}
 		if err := w.storeEmbedding(batchCtx, it, result.Embeddings[i], embeddingDurationMs); err != nil {
 			w.log.Warn("store embedding failed",
 				slog.String("job_id", it.job.ID),
 				slog.String("error", err.Error()))
 		}
 	}
+}
+
+// embeddingItemError returns the error to fail one item of a batch with, or nil
+// when that item produced a usable vector. A per-item error (for example an
+// input over the provider's context window) fails only its own row, so the rest
+// of the batch is still stored.
+func embeddingItemError(result *vertex.BatchEmbedResult, i int) error {
+	if result == nil {
+		return fmt.Errorf("embedding batch returned no result")
+	}
+	if itemErr := result.ItemError(i); itemErr != nil {
+		return itemErr
+	}
+	if i < 0 || i >= len(result.Embeddings) || len(result.Embeddings[i]) == 0 {
+		return fmt.Errorf("no embedding returned")
+	}
+	return nil
 }
 
 // embeddingVectorCount is a nil-safe length helper.
@@ -921,6 +946,12 @@ func isPermanentEmbeddingError(err error) bool {
 	// historical substring check stays as a fallback for errors that crossed a
 	// boundary that dropped the wrapping.
 	if embeddings.IsNotConfigured(err) {
+		return true
+	}
+	// A single input over the provider's context window can never succeed by
+	// retrying the same text. It is permanent for that input; the rest of its
+	// batch is embedded by the per-item path (issue #1409).
+	if embederr.IsInputTooLong(err) {
 		return true
 	}
 	if strings.Contains(msg, "no embedding model configured") {

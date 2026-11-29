@@ -275,8 +275,17 @@ func (c *CachedEmbeddingService) EmbedDocumentsWithUsage(ctx context.Context, do
 		return nil, fmt.Errorf("embedding batch returned %d vectors for %d documents", embeddingVectorCount(result), len(missTexts))
 	}
 
-	// Place miss vectors back at their original positions and persist them.
+	// Place miss vectors back at their original positions and persist them. A
+	// per-item error (one input over the provider context window) is carried to
+	// its original index and never cached, so the caller fails only that row.
+	outErrs := make([]error, len(documents))
+	var anyItemErr bool
 	for k, i := range missIdx {
+		if itemErr := result.ItemError(k); itemErr != nil {
+			outErrs[i] = itemErr
+			anyItemErr = true
+			continue
+		}
 		out[i] = result.Embeddings[k]
 		key := c.cacheKey(model, cacheFormatDocument, missTexts[k])
 		if putErr := c.store.Put(ctx, key, model, result.Embeddings[k]); putErr != nil {
@@ -284,12 +293,16 @@ func (c *CachedEmbeddingService) EmbedDocumentsWithUsage(ctx context.Context, do
 		}
 	}
 
-	return &vertex.BatchEmbedResult{
+	outResult := &vertex.BatchEmbedResult{
 		Embeddings: out,
 		Usage:      result.Usage,
 		Model:      result.Model,
 		Provider:   result.Provider,
-	}, nil
+	}
+	if anyItemErr {
+		outResult.Errors = outErrs
+	}
+	return outResult, nil
 }
 
 // Embedding formats. They are part of the cache key because the same text
