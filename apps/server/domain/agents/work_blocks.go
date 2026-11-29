@@ -142,11 +142,16 @@ func (r *Repository) RunExhaustedStepBudget(ctx context.Context, runID string) (
 // written without it, so the reconciler derives the verdict once rather than on
 // every pass. It never overwrites a class another writer recorded: a budget or
 // protocol block keeps its own meaning.
-func (r *Repository) ClassifyWorkBlockStepLimit(ctx context.Context, canonicalID string) error {
+//
+// It reports whether this call is the one that recorded the class. A false
+// return with a nil error means the row was already classed — by a writer that
+// won the race, or by an earlier pass — and the caller must honour that class
+// rather than the verdict it derived from its own stale read.
+func (r *Repository) ClassifyWorkBlockStepLimit(ctx context.Context, canonicalID string) (bool, error) {
 	if r == nil || canonicalID == "" {
-		return nil
+		return false, nil
 	}
-	_, err := r.db.NewRaw(`
+	res, err := r.db.NewRaw(`
 		UPDATE kb.work_blocks
 		   SET failure_class = ?,
 		       updated_at = ?
@@ -154,7 +159,11 @@ func (r *Repository) ClassifyWorkBlockStepLimit(ctx context.Context, canonicalID
 		   AND failure_class IS NULL`,
 		string(FailureClassStepLimit), time.Now(), canonicalID,
 	).Exec(ctx)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // GetWorkBlock returns the block row, or nil when not blocked.
