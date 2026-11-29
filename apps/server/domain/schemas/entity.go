@@ -296,7 +296,7 @@ type ObjectTypeSchema struct {
 	// declarations merged over its ancestors' (child-first, own wins on a
 	// collision). Properties keeps the type's own declarations, so a caller
 	// that needs only those is unaffected (design D9).
-	ResolvedProperties json.RawMessage `json:"resolvedProperties,omitempty"`
+	ResolvedProperties json.RawMessage `json:"resolvedProperties,omitempty" swaggertype:"object"`
 	// ResolvedRequired is the union of the type's own required list and every
 	// ancestor's: a required property inherited from an ancestor stays
 	// required.

@@ -78,7 +78,7 @@ type ObjectTypeSchema struct {
 	Ancestors []string `json:"ancestors,omitempty"`
 	// ResolvedProperties is the effective property set: the type's own
 	// declarations merged over its ancestors' (own wins on a collision).
-	ResolvedProperties json.RawMessage `json:"resolvedProperties,omitempty"`
+	ResolvedProperties json.RawMessage `json:"resolvedProperties,omitempty" swaggertype:"object"`
 	// ResolvedRequired is the union of the type's and its ancestors' required
 	// lists.
 	ResolvedRequired []string `json:"resolvedRequired,omitempty"`
