@@ -52,7 +52,7 @@ func trimTestEvent(id string, ts time.Time, author, text string, promptTokens in
 		},
 	}
 	if promptTokens > 0 {
-		ev.LLMResponse.UsageMetadata = &genai.GenerateContentResponseUsageMetadata{
+		ev.UsageMetadata = &genai.GenerateContentResponseUsageMetadata{
 			PromptTokenCount: promptTokens,
 		}
 	}

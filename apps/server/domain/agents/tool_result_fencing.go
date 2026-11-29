@@ -433,8 +433,10 @@ func fenceAndBoundUntrustedResult(source string, resp map[string]any, maxBytes i
 			// the raw payload instead would hand the model unfenced third-party
 			// text, so an over-cap-by-a-constant envelope is the safer outcome.
 			env = buildEnv(0, "")
-			b, err = json.Marshal(env)
-			if err != nil {
+			// The marshalled bytes are deliberately unused: this branch returns
+			// the envelope whatever its size, so the marshal only guards that
+			// the fixed overhead encodes at all.
+			if _, err := json.Marshal(env); err != nil {
 				return resp, false
 			}
 			return env, true
