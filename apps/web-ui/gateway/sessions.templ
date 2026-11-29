@@ -126,6 +126,39 @@ templ sessionTimelineEmpty() {
 	})
 }
 
+// RunSessionPage renders a recorded agent run on the session detail route: the
+// page is headed by the run's own agent and status, and its timeline is the
+// run's own items grouped by run, with the run's trace waterfall when it has
+// spans. It is the run half of SessionPage — an id that resolves to a run, not
+// a conversation, so there is no conversation to title or date the page with.
+templ RunSessionPage(run *ScheduledAgentRun, groups []runGroup) {
+	@layout.Container(layout.ContainerLG, nil) {
+		@runSessionHeader(run)
+		if len(groups) == 0 {
+			@sessionTimelineEmpty()
+		} else {
+			@sectionCount(countLabel(timelineMessageCount(groups), "message", "messages"))
+			@sessionTimeline(agentUI{}, groups)
+		}
+	}
+}
+
+// runSessionHeader heads a run-on-the-session-route page: the sessions trail,
+// the run's agent as the title, the run's own description, and its status
+// beside the agent's name.
+templ runSessionHeader(run *ScheduledAgentRun) {
+	@detailHeader(crumbsActive(nav.Crumbs("Sessions", "/sessions", runSessionTitle(run))), "", runSessionTitle(run), runDescription(run), detailHeaderOpts{Margin: "mb-6", Meta: runSessionMeta(run)})
+}
+
+templ runSessionMeta(run *ScheduledAgentRun) {
+	<div class="flex flex-wrap items-center gap-2">
+		if run.AgentName != "" {
+			@agentNameChip(run.AgentName, ui.BadgeGhost, "", "")
+		}
+		@runStatusMeta(run)
+	</div>
+}
+
 // sessionTimeline renders the timeline grouped by run, in first-seen order.
 // When the transcript captured the run's composed system instruction, its card
 // is shown once at the very top; per-run system records are skipped in the run

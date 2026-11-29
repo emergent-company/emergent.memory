@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
@@ -21,22 +22,27 @@ func (s *Server) getConversation(c echo.Context) error {
 	return c.JSON(http.StatusOK, out)
 }
 
-func (s *Server) getConversationHistory(c echo.Context) error {
+// getSessionHistory implements GET /api/sessions/:id/history — the one
+// transcript resolver. The id names either a conversation (resumable) or a
+// recorded agent run (read-only); the payload says which via kind/origin/
+// can_compose, so the workspace renders from the response instead of inferring
+// the surface from the URL.
+func (s *Server) getSessionHistory(c echo.Context) error {
 	ctx := c.Request().Context()
-	id := c.Param("id")
-	out, err := s.conversationTimeline(ctx, id)
+	id := sessionParam(c)
+	out, err := s.sessionTimeline(ctx, id)
 	if err != nil {
-		// A conversation the caller cannot see — another project's, another
-		// user's private one, or a deleted id — is a 404, not an outage. Memory
-		// answers 404 for them under its owner-or-shared scope, and the device
-		// contract is "the token's own visible conversations only". Mapping this
-		// to 502 made a foreign id look like a memory failure a client would
-		// retry.
-		if isSessionNotFound(err) {
-			return c.JSON(http.StatusNotFound, map[string]string{"error": "conversation not found"})
+		// A transcript the caller cannot see — another project's, another user's
+		// private one, a deleted id, or a run outside the project — is a 404, not
+		// an outage. Memory answers 404 for them under its owner-or-shared scope,
+		// and the device contract is "the token's own visible sessions only".
+		// Mapping this to 502 made a foreign id look like a memory failure a
+		// client would retry.
+		if errors.Is(err, errSessionNotFound) || isSessionNotFound(err) {
+			return c.JSON(http.StatusNotFound, map[string]string{"error": "session not found"})
 		}
 		if isMemoryStatus(err, http.StatusForbidden) {
-			return c.JSON(http.StatusForbidden, map[string]string{"error": "conversation forbidden"})
+			return c.JSON(http.StatusForbidden, map[string]string{"error": "session forbidden"})
 		}
 		captureError(err)
 		return c.JSON(http.StatusBadGateway, map[string]string{"error": "memory service unavailable"})
@@ -49,17 +55,20 @@ func (s *Server) getConversationHistory(c echo.Context) error {
 		out.Items = items
 	}
 	// Surface pending tool approvals (run paused awaiting a decision) so the
-	// transcript shows the interactive Approve/Reject/Cancel card. Non-fatal:
-	// on failure the history still renders, just without the approval cards.
+	// transcript shows the interactive Approve/Reject/Cancel card. A conversation
+	// approval names the conversation, a run approval names the run, so the
+	// resolved id matches whichever the record is. Non-fatal: on failure the
+	// history still renders, just without the approval cards.
 	if approvals, aerr := s.memory.ListToolApprovals(ctx); aerr == nil {
 		for _, a := range approvals {
-			if a.ConversationID == id && a.Decision == "pending" {
-				out.PendingApprovals = append(out.PendingApprovals, PendingApprovalItem{
-					QuestionID: a.QuestionID,
-					Tool:       a.ToolName,
-					Input:      a.ArgsSummary,
-				})
+			if a.Decision != "pending" || (a.ConversationID != id && a.RunID != id) {
+				continue
 			}
+			out.PendingApprovals = append(out.PendingApprovals, PendingApprovalItem{
+				QuestionID: a.QuestionID,
+				Tool:       a.ToolName,
+				Input:      a.ArgsSummary,
+			})
 		}
 	}
 	data, err := marshalNoEscape(out)
@@ -69,6 +78,24 @@ func (s *Server) getConversationHistory(c echo.Context) error {
 	}
 	return c.Blob(http.StatusOK, echo.MIMEApplicationJSON, data)
 }
+
+// sessionParam is the transcript id of the three history routes: the canonical
+// /api/sessions/:id/history names it `id`, the run alias `runId`.
+func sessionParam(c echo.Context) string {
+	if id := c.Param("id"); id != "" {
+		return id
+	}
+	return c.Param("runId")
+}
+
+// getConversationHistory and getRunHistory are the legacy spellings of
+// getSessionHistory: a bookmark, a rail row or a notification that names the
+// kind keeps working and answers the same payload. Successful responses are
+// unchanged; the one deliberate failure-path difference is the run alias, where
+// a missing or foreign run is now a 404 (through the resolver) instead of the
+// old 502, so it no longer looks retryable.
+func (s *Server) getConversationHistory(c echo.Context) error { return s.getSessionHistory(c) }
+func (s *Server) getRunHistory(c echo.Context) error          { return s.getSessionHistory(c) }
 
 func (s *Server) listMCPServers(c echo.Context) error {
 	out, err := s.memory.ListMCPServers(c.Request().Context())

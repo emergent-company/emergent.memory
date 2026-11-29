@@ -291,3 +291,51 @@ func TestRenderRunPageCancelledHasNoFailureAlert(t *testing.T) {
 		t.Errorf("cancelled run must not render the recorded error:\n%s", html)
 	}
 }
+
+// TestRunViewTraceTargetRendersTheRun pins the link's destination, not just its
+// label: the run page's "View trace" href is /sessions/<run id>, and that route
+// serves a run id, so following it renders that run's timeline and trace rather
+// than a conversation-shaped page that cannot resolve the id.
+func TestRunViewTraceTargetRendersTheRun(t *testing.T) {
+	f := (&fakeMemory{
+		runFull: sampleRunFull(),
+		agentRuns: map[string]*AgentRun{
+			"run-42": {TraceID: "tr_1", Spans: []TraceSpan{{SpanID: "s1", Name: "agent.run"}}},
+		},
+	}).asRun("run-42")
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/runs/:runId", s.uiRun)
+	e.GET("/sessions/:id", s.uiSession)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/runs/run-42", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("run page status = %d", rec.Code)
+	}
+	runBody := rec.Body.String()
+	const target = `href="/sessions/run-42"`
+	if !strings.Contains(runBody, target) {
+		t.Fatalf("run page is missing its trace link %s:\n%s", target, runBody)
+	}
+
+	// Follow that link with the same backend.
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sessions/run-42", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("trace target status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"Daily briefing run",  // headed by the run's own agent
+		"Summarize yesterday", // that run's transcript
+		">Trace<",             // and the trace the link promised
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the View trace target does not render the run: missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "Session unavailable") || strings.Contains(body, "No timeline") {
+		t.Errorf("the View trace target must render the run, not an empty page:\n%s", body)
+	}
+}
