@@ -287,7 +287,11 @@ relationshipTypeSchemas:
 		"a declared edge on the parent must apply to its subtype")
 }
 
-func TestLoadAncestryCycleSafe(t *testing.T) {
+// TestLoadRefusesAncestryCycle is the load-time half of the cycle rule: a
+// dataset whose parent edges loop is refused, naming the members in order, so
+// ancestry expansion can never see one. (The walk's own depth guard is covered
+// by TestTreeWalkIsBoundedOnACycle in tree_test.go.)
+func TestLoadRefusesAncestryCycle(t *testing.T) {
 	fsys := fstest.MapFS{
 		"data/x.yaml": &fstest.MapFile{Data: []byte(`
 name: x
@@ -303,9 +307,10 @@ relationshipTypeSchemas:
     targetType: A
 `)},
 	}
-	cat, err := load(fsys, "data")
-	require.NoError(t, err)
-	require.NotEmpty(t, cat.Relationships)
+	_, err := load(fsys, "data")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "cycle")
+	require.Contains(t, err.Error(), "A -> B -> A")
 }
 
 func TestLoadManifestAndSplitCount(t *testing.T) {

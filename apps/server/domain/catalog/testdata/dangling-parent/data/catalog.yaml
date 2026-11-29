@@ -1,0 +1,6 @@
+name: fixture
+version: 1.0.0
+objectTypeSchemas:
+  - name: Thing
+  - name: Movie
+    parent: CreativeWork
