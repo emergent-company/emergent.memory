@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -1336,6 +1337,31 @@ func samePackScope(ownerProjectID *string, incomingSource *string) bool {
 	return (ownerProjectID == nil) == incomingBuiltin
 }
 
+// refuseInvalidTypeDeclarations is the install-path gate for the type names a
+// stored pack declares. It applies the two rules the write path already
+// enforces: every declared spelling must pass ValidateTypeName (so no archive
+// marker and no leading/trailing whitespace), and no two spellings may collide
+// when case is folded. A padded name is not the name it looks like — the
+// registry's uniqueness folds case, not space, so " Gadget" and "Gadget" would
+// be two live rows, and a child whose parent is "Gadget" would resolve to no
+// row (#1307). Both refusals are 400-shaped: the pack, not the request, is what
+// has to be fixed.
+func refuseInvalidTypeDeclarations(objectTypeSchemas json.RawMessage) error {
+	if err := refuseCaseVariantTypeDeclarations(objectTypeSchemas); err != nil {
+		return err
+	}
+	var problems []string
+	for _, name := range schemanorm.DeclaredTypeNames(objectTypeSchemas) {
+		if err := ValidateTypeName(name); err != nil {
+			problems = append(problems, fmt.Sprintf("object type %q: %v", name, err))
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return apperror.NewBadRequest("invalid schema definitions: " + strings.Join(problems, "; "))
+}
+
 // AssignPackWithTypes assigns a schema to a project AND populates the type registry.
 // When req.DryRun is true, no database changes are made — only the preview is returned.
 //
@@ -1403,13 +1429,15 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 			slog.String("packId", pack.ID))
 	}
 
-	// Refuse a pack that declares one case-folded name under two spellings.
-	// Both declarations resolve to one folded registry row, so the map folded
-	// out of the pack gives the install loop one entry and the stored
-	// definition would be whichever declaration map iteration reached last
-	// (#1289). Checked before the dry-run return, because a preview of a plan
-	// this install will refuse is not a preview of anything.
-	if err := refuseCaseVariantTypeDeclarations(pack.ObjectTypeSchemas); err != nil {
+	// Refuse a stored pack whose declared type names the write path would not
+	// accept: a padded spelling is a second live registry row that no parent
+	// lookup resolves (#1307), and a case-folded collision makes the stored
+	// definition depend on map iteration order (#1289). A pack row can predate
+	// the write-time guard (a builtin raw insert, or a pack created before the
+	// rule existed), so the install re-checks what it is about to write.
+	// Checked before the dry-run return, because a preview of a plan this
+	// install will refuse is not a preview of anything.
+	if err := refuseInvalidTypeDeclarations(pack.ObjectTypeSchemas); err != nil {
 		return nil, err
 	}
 
