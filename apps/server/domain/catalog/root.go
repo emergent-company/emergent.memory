@@ -1,14 +1,49 @@
 package catalog
 
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+)
+
 // RootTypeName is the single reserved root of every project's object-type tree.
 //
 // It is the one literal in the server: the type model aliases it
-// (schemas.RootTypeName), catalog.Load verifies the shipped vocabulary has
-// exactly one parentless type and that it is this name, and
-// scripts/preflight/type-root-literal.sh fails the build when a comparison
-// against "Thing" appears outside this package (or the alias that names it).
+// (schemas.RootTypeName), Load refuses a shipped vocabulary whose root is not
+// this name, and scripts/preflight/type-root-literal.sh fails the build when the
+// string appears anywhere else outside this package and test files (a small,
+// reason-pinned allowlist covers prose).
 //
 // The root is reserved by name and implicit: it resolves as a parent and as a
 // terminal ancestor in every project whether or not it is installed, and it is
 // never offered to extraction merely because it is the root (design D3).
 const RootTypeName = "Thing"
+
+// validateRoot refuses a shipped vocabulary that does not have exactly one
+// parentless type, or whose parentless type is not the reserved root. Without
+// it a data edit that adds a second root, or renames the root, would surface as
+// a type-model bug at read time instead of a failing load.
+//
+// The rest of the catalogue's structural validation — every parent resolvable,
+// no cycle, unique names — is task 4.1 and does not run here yet: Load still
+// skips a duplicate name with a debug log rather than refusing the file.
+func (c *Catalog) validateRoot() error {
+	var roots []string
+	for _, t := range c.Types {
+		if strings.TrimSpace(t.Parent) == "" {
+			roots = append(roots, t.Name)
+		}
+	}
+	switch {
+	case len(roots) == 0:
+		return errors.New("catalog: no parentless type: the tree must have exactly one root")
+	case len(roots) > 1:
+		sort.Strings(roots)
+		return fmt.Errorf("catalog: %d parentless types (%s): the tree must have exactly one root, %q",
+			len(roots), strings.Join(roots, ", "), RootTypeName)
+	case roots[0] != RootTypeName:
+		return fmt.Errorf("catalog: root type is %q, want %q", roots[0], RootTypeName)
+	}
+	return nil
+}

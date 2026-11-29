@@ -1,0 +1,6 @@
+# Reason-pinned waivers for the reserved-root literal gate.
+#
+# One "<repo-relative path>: <reason>" per line. A waiver is only valid while the
+# file still contains the literal, so removing the prose without removing the
+# line fails the gate. Keep this list short: the rule is a constant, not a string.
+apps/server/domain/discoveryjobs/service.go: prompt prose that tells the model the catalogue's root is the only acceptable generic type (design D3); it names the type to the model, it is not a tree comparison

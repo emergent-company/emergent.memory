@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -146,20 +147,17 @@ func (r *TypeTreeResolver) Ancestors(name string) ([]string, error) {
 // name. A type is not its own descendant.
 func (r *TypeTreeResolver) Descendants(name string) []string {
 	var out []string
-	for _, candidate := range r.order {
-		if candidate == name {
+	seen := map[string]bool{name: true}
+	queue := append([]string(nil), r.children[name]...)
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		if seen[current] {
 			continue
 		}
-		ancestors, err := r.walk(candidate)
-		if err != nil {
-			continue
-		}
-		for _, a := range ancestors {
-			if a == name {
-				out = append(out, candidate)
-				break
-			}
-		}
+		seen[current] = true
+		out = append(out, current)
+		queue = append(queue, r.children[current]...)
 	}
 	sort.Strings(out)
 	return out
@@ -264,8 +262,13 @@ func applyTypeInheritance(resolver *TypeTreeResolver, types []ObjectTypeSchema) 
 
 // TypeParityDiff is one type whose resolved property set differs from its own
 // declarations. Inherited lists the keys the resolver adds (expected: they come
-// from ancestors) and Missing lists own keys the resolved set dropped (a
-// failure: resolution must never lose a local declaration).
+// from ancestors) and Missing lists own keys the resolved set dropped.
+//
+// Missing is unreachable by construction — applyTypeInheritance starts from the
+// type's own declarations and lets an ancestor fill only a key the child has not
+// declared — and it is kept as an assertion: a future change to the precedence
+// rule that drops a local declaration shows up as a parity failure instead of a
+// silently thinner schema.
 type TypeParityDiff struct {
 	Name      string
 	Inherited []string
@@ -333,10 +336,12 @@ func parsePropertyMap(raw json.RawMessage) map[string]json.RawMessage {
 //   - the generation is the project's existing schema_generation counter, so a
 //     BumpSchemaGeneration invalidates the entry even when the type set is
 //     unchanged;
-//   - the fingerprint covers the names and parents the resolver was built from,
-//     because that counter is today bumped only by the discovery apply path — a
-//     catalogue install or a registry write does not move it, and a stale tree
-//     would then answer for a type set it never saw.
+//   - the fingerprint covers everything the resolver's answer depends on (each
+//     type's name, parent, required list and property declarations), because
+//     that counter is today bumped only by the discovery apply path — a
+//     catalogue install, a registry write or a property-only pack update does
+//     not move it, and a stale tree would then answer for a type set it never
+//     saw.
 type typeTreeCache struct {
 	mu      sync.Mutex
 	entries map[string]typeTreeCacheEntry
@@ -383,13 +388,26 @@ func (c *typeTreeCache) built() int {
 	return c.builds
 }
 
-// typeSetFingerprint hashes the names and parents the resolver is built from.
-// Order-independent (compiled types arrive in assignment order, which is not
-// part of the answer), so the same set always fingerprints the same.
+// typeSetFingerprint hashes everything the resolver's answer depends on: each
+// type's name, parent, required list and own property declarations. It is
+// order-independent (compiled types arrive in assignment order, which is not
+// part of the answer).
+//
+// Properties are in it for a reason a names+parents fingerprint missed: a pack
+// update that changes only a property (or its required list) leaves every name
+// and parent identical, so a fingerprint without them would keep serving the
+// previous resolved set. The schema-generation counter does not save us there
+// either — only the discovery apply path bumps it.
 func typeSetFingerprint(nodes []TypeNode) string {
 	lines := make([]string, 0, len(nodes))
 	for _, n := range nodes {
-		lines = append(lines, n.Name+"\x00"+n.Parent)
+		props := make([]string, 0, len(n.Properties))
+		for key, raw := range n.Properties {
+			props = append(props, key+"="+string(raw))
+		}
+		sort.Strings(props)
+		lines = append(lines, n.Name+"\x00"+n.Parent+"\x00"+
+			strings.Join(n.Required, ",")+"\x00"+strings.Join(props, "\x01"))
 	}
 	sort.Strings(lines)
 	sum := md5.Sum([]byte(fmt.Sprint(lines)))
