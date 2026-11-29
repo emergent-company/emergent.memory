@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+**Schema registry type hierarchy:**
+
+- **`parent` on `CreateTypeRequest` / `UpdateTypeRequest`** — create a type under a parent and re-parent an existing one. The server validates the object-type tree, rejects a cycle or an unresolved parent as a `400`, and projects an uninstalled catalogue parent's ancestor chain. A re-parent writes a new `schema_version` snapshot.
+- **`ParentType`, `Projected`, `ProjectedAncestors` on `SchemaRegistryEntry`** — read back the stored parent, whether the row exists only to make a chain resolvable, and (on a create/update response) which catalogue types the write projected.
+
 **Graph ID Model Reform (Issues #43–#47):**
 
 - **`graphutil` package** — New `pkg/sdk/graph/graphutil/` with `IDSet`, `ObjectIndex`, and `UniqueByEntity` helpers for canonical-aware ID comparison, O(1) lookup by either ID variant, and query result deduplication

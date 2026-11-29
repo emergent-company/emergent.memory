@@ -59,6 +59,11 @@ Registers a new custom object type.
 
 `POST /api/schema-registry/projects/:projectId/types`
 
+Set `Parent` to place the type under another type. An omitted or empty parent
+puts it at the root. If the named parent is a catalogue type the project has not
+installed, the server projects it and its ancestors; `SchemaRegistryEntry.ProjectedAncestors`
+reports them, and `ParentType` reports the stored edge.
+
 ---
 
 ### UpdateType
@@ -70,6 +75,11 @@ func (c *Client) UpdateType(ctx context.Context, projectID, typeName string, req
 Updates an existing type definition.
 
 `PUT /api/schema-registry/projects/:projectId/types/:typeName`
+
+Set `Parent` to re-parent the type; omit it to leave the stored parent unchanged.
+A re-parent is a versioned write: the previous `schema_version` snapshot keeps
+the old edge and a new snapshot records the new one. An unknown or cyclic parent
+is a `400` naming the types involved.
 
 ---
 
@@ -105,7 +115,8 @@ Call it directly with an HTTP client until a `GetTypeVersionHistory` method is a
 type SchemaRegistryEntry struct {
     ID                    string                 `json:"id"`
     Type                  string                 `json:"type"`
-    Source                string                 `json:"source"` // "schema" | "custom" | "discovered"
+    Source                string                 `json:"source"` // "template" | "custom" | "discovered"
+    Namespace             *string                `json:"namespace,omitempty"`
     SchemaID              *string                `json:"schema_id,omitempty"`
     SchemaName            *string                `json:"schema_name,omitempty"`
     SchemaVersion         int                    `json:"schema_version"`
@@ -116,6 +127,15 @@ type SchemaRegistryEntry struct {
     DiscoveryConfidence   *float64               `json:"discovery_confidence,omitempty"`
     Description           *string                `json:"description,omitempty"`
     ObjectCount           int                    `json:"object_count,omitempty"`
+    // ParentType is the immediate parent in the object-type tree; nil for the
+    // reserved root and for a row the hierarchy has not parented yet.
+    ParentType            *string                `json:"parentType,omitempty"`
+    // Projected marks a row created only to make a descendant's ancestor chain
+    // resolvable; projected rows are not offered to extraction.
+    Projected             bool                   `json:"projected"`
+    // ProjectedAncestors is set on a create/update response only: the catalogue
+    // types the write installed, deepest ancestor first.
+    ProjectedAncestors    []string               `json:"projectedAncestors,omitempty"`
     CreatedAt             time.Time              `json:"created_at"`
     UpdatedAt             time.Time              `json:"updated_at"`
     OutgoingRelationships []RelationshipTypeInfo `json:"outgoing_relationships,omitempty"`
@@ -165,19 +185,27 @@ type ListTypesOptions struct {
 ```go
 type CreateTypeRequest struct {
     TypeName         string          `json:"type_name"`
+    Namespace        *string         `json:"namespace,omitempty"`
     Description      *string         `json:"description,omitempty"`
     JSONSchema       json.RawMessage `json:"json_schema"`
     UIConfig         json.RawMessage `json:"ui_config,omitempty"`
     ExtractionConfig json.RawMessage `json:"extraction_config,omitempty"`
     Enabled          *bool           `json:"enabled,omitempty"` // defaults true
+    // Parent is the immediate parent in the object-type tree. Omitted or empty
+    // means the reserved root. Naming a type the project has not installed
+    // projects its catalogue ancestor chain (reported as ProjectedAncestors).
+    Parent           *string         `json:"parent,omitempty"`
 }
 
 type UpdateTypeRequest struct {
+    Namespace        *string         `json:"namespace,omitempty"`
     Description      *string         `json:"description,omitempty"`
     JSONSchema       json.RawMessage `json:"json_schema,omitempty"`
     UIConfig         json.RawMessage `json:"ui_config,omitempty"`
     ExtractionConfig json.RawMessage `json:"extraction_config,omitempty"`
     Enabled          *bool           `json:"enabled,omitempty"`
+    // Parent re-parents the type. Omitted leaves the stored parent unchanged.
+    Parent           *string         `json:"parent,omitempty"`
 }
 ```
 
@@ -200,4 +228,14 @@ entry, err := client.SchemaRegistry.CreateType(ctx, "proj-abc", &schemaregistry.
     JSONSchema:  json.RawMessage(`{"title":{"type":"string"},"abstract":{"type":"string"}}`),
 })
 fmt.Println("Registered:", entry.Type)
+
+// Register it under a parent. Article is a catalogue type the project has not
+// installed, so the create projects it (and its own ancestors) and reports them.
+parent := "Article"
+entry, err = client.SchemaRegistry.CreateType(ctx, "proj-abc", &schemaregistry.CreateTypeRequest{
+    TypeName:   "Preprint",
+    Parent:     &parent,
+    JSONSchema: json.RawMessage(`{"title":{"type":"string"}}`),
+})
+fmt.Println("Parent:", *entry.ParentType, "projected:", entry.ProjectedAncestors)
 ```

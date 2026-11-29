@@ -2,29 +2,22 @@ package schemaregistry_test
 
 // Task 3.2: the registry create/update path accepts a parent, enforces the
 // object-type tree, projects a catalogue parent's chain, and maps a name
-// collision to a conflict. These tests drive the repository directly (the
-// database is the assertion surface) and, for the HTTP status mappings, the
-// handler with an in-process echo context.
+// collision to a conflict. These tests drive the repository directly — the
+// database is the assertion surface. The HTTP status mappings live with the
+// other handler tests in handler_create_type_test.go.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 	"go.uber.org/fx"
 
 	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
 	"github.com/emergent-company/emergent.memory/internal/testutil"
-	"github.com/emergent-company/emergent.memory/pkg/apperror"
-	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
 
 func stringPtr(s string) *string { return &s }
@@ -109,6 +102,43 @@ func TestCreateTypeProjectsCatalogueParent(t *testing.T) {
 	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Thing"))
 }
 
+// TestReadsReportTheStoredParent covers the read side of the same field. A
+// create/update response returns the entity, which already carries parentType;
+// the list and get reads return SchemaRegistryEntryDTO, and these two reads used
+// to select neither parent_type nor projected, so an API or SDK caller could
+// write a hierarchy and then not read it back.
+func TestReadsReportTheStoredParent(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Write Read Parent")
+	repo := newRegistryRepository(t, db)
+
+	_, err := repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+		TypeName:   "Movie",
+		Parent:     stringPtr("CreativeWork"),
+		JSONSchema: emptyTypeSchema(),
+	})
+	require.NoError(t, err)
+
+	entry, err := repo.GetTypeByName(ctx, projectID, "Movie")
+	require.NoError(t, err)
+	require.NotNil(t, entry.ParentType)
+	require.Equal(t, "CreativeWork", *entry.ParentType)
+	require.False(t, entry.Projected)
+
+	list, err := repo.GetProjectTypes(ctx, projectID, schemaregistry.ListTypesQuery{})
+	require.NoError(t, err)
+	byType := make(map[string]schemaregistry.SchemaRegistryEntryDTO, len(list))
+	for _, e := range list {
+		byType[e.Type] = e
+	}
+	require.Len(t, byType, 2, "the requested type and the projected ancestor")
+	require.Equal(t, "CreativeWork", *byType["Movie"].ParentType)
+	require.False(t, byType["Movie"].Projected)
+	require.Equal(t, "Thing", *byType["CreativeWork"].ParentType)
+	require.True(t, byType["CreativeWork"].Projected,
+		"a projected ancestor is reported as projected by the list read too")
+}
+
 // TestCreateTypeProjectsAWholeCatalogueChain pins the multi-ancestor case: a
 // parent whose own catalogue parent is not the reserved root projects both, in
 // chain order, so the stored edge is resolvable all the way to the root.
@@ -133,57 +163,6 @@ func TestCreateTypeProjectsAWholeCatalogueChain(t *testing.T) {
 	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "CreativeWork"))
 	require.Equal(t, 1, liveTypeCount(t, ctx, db, projectID, "Article"))
 	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Thing"))
-}
-
-// TestCreateTypeUnresolvedParent is task 3.2's "an unresolved parent" case: a 400
-// that names both the type and the parent, not a 500 and not a stored edge. It
-// goes through the handler because the 400 is the endpoint's documented status;
-// the shared validator reports 422 and the handler maps it (see handler.go).
-func TestCreateTypeUnresolvedParent(t *testing.T) {
-	db, ctx := requireReconcileDatabase(t)
-	projectID := createReconcileProject(t, ctx, db, "Write Unresolved Parent")
-
-	handler := schemaregistry.NewHandler(newRegistryRepository(t, db))
-	body, err := json.Marshal(schemaregistry.CreateTypeRequest{
-		TypeName:   "Movie",
-		Parent:     stringPtr("Nonsense"),
-		JSONSchema: emptyTypeSchema(),
-	})
-	require.NoError(t, err)
-
-	createErr := handler.CreateType(newSchemaRegistryContext(t, http.MethodPost, body, projectID, ""))
-	require.Error(t, createErr)
-
-	appErr, ok := errors.AsType[*apperror.Error](createErr)
-	require.True(t, ok, "expected *apperror.Error, got %T", createErr)
-	require.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
-	require.Contains(t, appErr.Message, `"Movie"`)
-	require.Contains(t, appErr.Message, `"Nonsense"`)
-	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Movie"), "a refused create writes nothing")
-}
-
-// TestHandlerCreateTypeMapsCaseDuplicateTo409 is the duplicate-name verification:
-// a create whose name differs from a live type only in case is a conflict, and the
-// handler returns 409 rather than a 500. The unique index is the guarantee; the
-// pre-check is the friendlier early error.
-func TestHandlerCreateTypeMapsCaseDuplicateTo409(t *testing.T) {
-	db, ctx := requireReconcileDatabase(t)
-	projectID := createReconcileProject(t, ctx, db, "Write Case Duplicate")
-	seedRegistryRow(t, ctx, db, projectID, "Person", "Thing", `{"type":"object"}`)
-
-	handler := schemaregistry.NewHandler(newRegistryRepository(t, db))
-	body, err := json.Marshal(schemaregistry.CreateTypeRequest{
-		TypeName:   "person",
-		JSONSchema: emptyTypeSchema(),
-	})
-	require.NoError(t, err)
-
-	createErr := handler.CreateType(newSchemaRegistryContext(t, http.MethodPost, body, projectID, ""))
-	require.Error(t, createErr)
-
-	appErr, ok := errors.AsType[*apperror.Error](createErr)
-	require.True(t, ok, "expected *apperror.Error, got %T", createErr)
-	require.Equal(t, http.StatusConflict, appErr.HTTPStatus)
 }
 
 // TestCreateTypeDefaultsParentToRoot covers task 3.2's create default and both of
@@ -417,23 +396,4 @@ func TestTheWritePathIsReachableOnlyWhenTheStartupAssertionPasses(t *testing.T) 
 	require.Error(t, err, "a refused tree must not build an app that can serve the write path")
 	require.Contains(t, err.Error(), projectID)
 	require.Contains(t, err.Error(), "cycle")
-}
-
-// newSchemaRegistryContext builds the echo context a schema-registry handler test
-// needs: the path params, the JSON content type, and the authenticated user.
-func newSchemaRegistryContext(t *testing.T, method string, body []byte, projectID, typeName string) echo.Context {
-	t.Helper()
-	e := echo.New()
-	req := httptest.NewRequest(method, "/api/schema-registry/projects/"+projectID+"/types", bytes.NewReader(body))
-	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	c := e.NewContext(req, httptest.NewRecorder())
-	if typeName == "" {
-		c.SetParamNames("projectId")
-		c.SetParamValues(projectID)
-	} else {
-		c.SetParamNames("projectId", "typeName")
-		c.SetParamValues(projectID, typeName)
-	}
-	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: testutil.AdminUser.ID})
-	return c
 }
