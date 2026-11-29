@@ -17,8 +17,11 @@ import (
 const MaxTypeTreeDepth = 32
 
 // ResolveTypeName returns the spelling the registry holds for name, and whether it
-// resolves at all. It is the one place the name order is written down, because two
-// callers depend on it agreeing:
+// resolves at all. It is the one place the *edge* resolution order is written down,
+// because two callers depend on it agreeing. (A caller that only asks "is there a
+// live row for this name" — schemaregistry.liveType, used by the reconciliation's
+// assertion — answers the first two steps below; a change to them has to be
+// mirrored there.)
 //
 //   - a live row's spelling wins, since the project's row is what stands for the
 //     type (the registry's uniqueness is case-insensitive, the resolver's identity

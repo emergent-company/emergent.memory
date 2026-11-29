@@ -26,6 +26,12 @@ import (
 // walks past (the registry is case-insensitive, the resolver is exact), and D5
 // would project the catalogue's spelling beside an edge that names another.
 //
+// The returned set is the rows to write and nothing else. A write that changes an
+// existing row's spelling resolves other rows' edges to the new spelling so the
+// checks here see one tree, but those rows are not in the return value: a caller
+// that persists a case-only rename has to re-point them itself, or leave the
+// stored spelling alone.
+//
 // existing is the project's live registry as the resolver sees it: names as
 // stored, parents as stored (empty when none), properties as declared.
 // catalogue is the shipped catalogue the same way; a parent found only there is
@@ -66,8 +72,9 @@ func ValidateTypeTree(existing, catalogue, writes []TypeNode) ([]TypeNode, error
 	}
 
 	// Checks 1, 2 and the root half of 4, write by write, producing the set to
-	// persist. A duplicate write that agrees is redundant rather than
-	// contradictory: it is dropped, and the survivor is the row the caller stores.
+	// persist. One type written twice is refused when the parents differ; with the
+	// same parent the last definition wins (D10's precedence), and the caller stores
+	// that one row.
 	normalised := make([]TypeNode, 0, len(writes))
 	seen := make(map[string]int, len(writes))
 	for _, w := range writes {
@@ -88,6 +95,11 @@ func ValidateTypeTree(existing, catalogue, writes []TypeNode) ([]TypeNode, error
 					"type %q is written twice with different parents (%q and %q)",
 					normalised[at].Name, normalised[at].Parent, parent)
 			}
+			// Same parent: the last definition wins, which is the precedence the
+			// compiled view and the install path apply to one name (D10), so a write
+			// set fed through here cannot disagree with the definition an install of
+			// the same set would keep.
+			normalised[at] = w
 			continue
 		}
 		seen[key] = len(normalised)
@@ -108,6 +120,14 @@ func ValidateTypeTree(existing, catalogue, writes []TypeNode) ([]TypeNode, error
 			return nil, apperror.NewValidationf("type %q cannot be written: %v", w.Name, err)
 		}
 		if len(w.Properties) == 0 || w.Parent == "" {
+			continue
+		}
+		if _, known := set[w.Parent]; !known {
+			// A stored parent that resolves nowhere is a dangling edge: the read path
+			// treats it as a terminal ancestor (D10), so there is nothing to inherit,
+			// and the reconciliation reports the edge. Refusing here would make the
+			// row un-updatable until that pass runs, which is how a property fix and a
+			// repair end up blocked by each other.
 			continue
 		}
 		effective, err := resolver.Effective(w.Parent)
