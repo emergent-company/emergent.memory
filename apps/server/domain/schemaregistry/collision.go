@@ -11,6 +11,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/domain/catalog"
+	"github.com/emergent-company/emergent.memory/domain/schemas"
 )
 
 // Case-insensitive type-name collisions, and their one supported repair.
@@ -884,22 +885,17 @@ func looksLikePropertyMap(doc map[string]any) bool {
 // declarationsCompatible compares the two fields D9 names: a property that both
 // sides declare with a different type or format is a conflict. A field only one
 // side declares is unconstrained, so it is compatible.
+// declarationsCompatible is the install path's view of the compatibility rule. It
+// delegates to schemas so a definition the write validator accepts cannot be one
+// this merge later calls incompatible: two copies of this rule is how a write
+// passes and an install of the same definitions fails.
 func declarationsCompatible(a, b any) bool {
 	am, aok := a.(map[string]any)
 	bm, bok := b.(map[string]any)
 	if !aok || !bok {
 		return true
 	}
-	return sameDeclarationField(am, bm, "type") && sameDeclarationField(am, bm, "format")
-}
-
-func sameDeclarationField(a, b map[string]any, field string) bool {
-	av, aok := a[field]
-	bv, bok := b[field]
-	if !aok || !bok {
-		return true
-	}
-	return fmt.Sprint(av) == fmt.Sprint(bv)
+	return schemas.DeclarationMapsCompatible(am, bm)
 }
 
 func describeDeclaration(decl any) string {
