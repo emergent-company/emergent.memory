@@ -527,7 +527,89 @@ type ModelLimitsLookup interface {
 // be asserted with a fake in tests.
 type ephemeralTokenSvc interface {
 	CreateEphemeral(ctx context.Context, projectID, orgID, userID string, ttl time.Duration) (tokenID, rawToken string, err error)
+	// CreateEphemeralReadOnly mints the downscoped credential a
+	// credential-denying run uses. It carries no scope that can mutate state or
+	// start a run, so a bash/curl step in the sandbox cannot escalate the write
+	// the profile denied. The scope set is hardcoded in domain/apitoken.
+	CreateEphemeralReadOnly(ctx context.Context, projectID, orgID, userID string, ttl time.Duration) (tokenID, rawToken string, err error)
 	RevokeEphemeral(ctx context.Context, tokenID string)
+}
+
+// ephemeralRunTokenTTL is the lifetime of a token minted for a run. It matches
+// the sandbox lifetime ceiling, so the credential cannot outlive the container.
+const ephemeralRunTokenTTL = 2 * time.Hour
+
+// runDeniesWriteCredentials reports whether the persisted run row selects a
+// profile that denies write credentials. It reads the row directly rather than
+// relying on the overlay having been applied: the token must be minted before
+// provisioning, and ApplyRunProfile runs inside provisionWorkspace (see
+// profiles.go). A run with no profile is a build run and is not narrowed.
+func runDeniesWriteCredentials(run *AgentRun, def *AgentDefinition) bool {
+	if run == nil || def == nil {
+		return false
+	}
+	id := strings.TrimSpace(derefString(run.Profile))
+	if id == "" {
+		return false
+	}
+	profile, ok := def.ProfileByID(id)
+	return ok && profile.NoWriteCredentials
+}
+
+// runAuthToken resolves the credential the run's tools use, both for the
+// in-process loopback context and for the sandbox's MEMORY_ACCOUNT_API_KEY.
+//
+// A credential-denying run must never keep the caller's token: a transport
+// supplies the caller's write-capable token, and injecting it into the sandbox
+// would hand back through bash exactly the write the profile denied (a curl to
+// the API could start another run — issue #1402). Such a run is minted a
+// read-only ephemeral token instead. If that mint is impossible it runs with no
+// token rather than falling back to a wider one; the bool reports whether the
+// caller must overwrite the context token, including with the empty string.
+//
+// A build run keeps the existing behaviour: use the request token, else the
+// transport token, else mint the full ephemeral token for background runs.
+func (ae *AgentExecutor) runAuthToken(ctx context.Context, req *ExecuteRequest, run *AgentRun) (string, bool) {
+	if req.NoWriteCredentials || runDeniesWriteCredentials(run, req.AgentDefinition) {
+		hadSandboxToken := req.AuthToken != ""
+		req.AuthToken = ""
+		if req.DisableAuthMint || ae.apiTokenSvc == nil || req.ProjectID == "" || req.OrgID == "" {
+			return "", true
+		}
+		tokenID, rawToken, err := ae.apiTokenSvc.CreateEphemeralReadOnly(ctx, req.ProjectID, req.OrgID, "", ephemeralRunTokenTTL)
+		if err != nil {
+			ae.log.Warn("failed to mint read-only ephemeral token for credential-denying run",
+				slog.String("project_id", req.ProjectID),
+				slog.String("error", err.Error()),
+			)
+			return "", true
+		}
+		req.EphemeralTokenID = tokenID
+		if hadSandboxToken {
+			// The caller's token was going to be injected into the sandbox, so
+			// replace it with the narrowed one. A background run that had no
+			// sandbox token must not gain one: read-only is still a new grant.
+			req.AuthToken = rawToken
+		}
+		return rawToken, true
+	}
+
+	effectiveToken := req.AuthToken
+	if effectiveToken == "" {
+		effectiveToken = auth.RawTokenFromContext(ctx)
+	}
+	if effectiveToken == "" && !req.DisableAuthMint && ae.apiTokenSvc != nil && req.ProjectID != "" && req.OrgID != "" {
+		if tokenID, rawToken, err := ae.apiTokenSvc.CreateEphemeral(ctx, req.ProjectID, req.OrgID, "", ephemeralRunTokenTTL); err == nil {
+			effectiveToken = rawToken
+			req.EphemeralTokenID = tokenID
+		} else {
+			ae.log.Warn("failed to mint ephemeral token for background agent run",
+				slog.String("project_id", req.ProjectID),
+				slog.String("error", err.Error()),
+			)
+		}
+	}
+	return effectiveToken, effectiveToken != ""
 }
 
 // budgetChecker is the narrow budget surface every execution entry point (and
@@ -1567,24 +1649,11 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 
 	// Inject auth token into context so internal loopback calls (e.g. search-knowledge → /query)
 	// can authenticate. For HTTP-triggered runs the raw token is already in ctx via auth middleware;
-	// for background/scheduled runs there is none, so mint a short-lived ephemeral token.
+	// for background/scheduled runs there is none, so mint a short-lived ephemeral token. A
+	// credential-denying run is minted a read-only token instead (see runAuthToken).
 	{
-		effectiveToken := req.AuthToken
-		if effectiveToken == "" {
-			effectiveToken = auth.RawTokenFromContext(ctx)
-		}
-		if effectiveToken == "" && !req.DisableAuthMint && ae.apiTokenSvc != nil && req.ProjectID != "" && req.OrgID != "" {
-			if ephID, ephToken, mintErr := ae.apiTokenSvc.CreateEphemeral(ctx, req.ProjectID, req.OrgID, "", 2*time.Hour); mintErr == nil {
-				effectiveToken = ephToken
-				req.EphemeralTokenID = ephID
-			} else {
-				ae.log.Warn("failed to mint ephemeral token for background agent run",
-					slog.String("project_id", req.ProjectID),
-					slog.String("error", mintErr.Error()),
-				)
-			}
-		}
-		if effectiveToken != "" {
+		effectiveToken, replaceCtxToken := ae.runAuthToken(ctx, &req, run)
+		if replaceCtxToken {
 			ctx = auth.ContextWithRawToken(ctx, effectiveToken)
 		}
 	}
@@ -1833,24 +1902,11 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 	// AuthToken and the context may carry none, so mint a short-lived ephemeral
 	// token here — before provisioning — so the run-lifetime teardown closure in
 	// this function can revoke it via req.EphemeralTokenID. The DisableAuthMint
-	// guard keeps anonymous/share paths from minting owner credentials.
+	// guard keeps anonymous/share paths from minting owner credentials, and a
+	// credential-denying run is minted read-only (see runAuthToken).
 	{
-		effectiveToken := req.AuthToken
-		if effectiveToken == "" {
-			effectiveToken = auth.RawTokenFromContext(ctx)
-		}
-		if effectiveToken == "" && !req.DisableAuthMint && ae.apiTokenSvc != nil && req.ProjectID != "" && req.OrgID != "" {
-			if ephID, ephToken, mintErr := ae.apiTokenSvc.CreateEphemeral(ctx, req.ProjectID, req.OrgID, "", 2*time.Hour); mintErr == nil {
-				effectiveToken = ephToken
-				req.EphemeralTokenID = ephID
-			} else {
-				ae.log.Warn("failed to mint ephemeral token for background agent run",
-					slog.String("project_id", req.ProjectID),
-					slog.String("error", mintErr.Error()),
-				)
-			}
-		}
-		if effectiveToken != "" {
+		effectiveToken, replaceCtxToken := ae.runAuthToken(ctx, &req, run)
+		if replaceCtxToken {
 			ctx = auth.ContextWithRawToken(ctx, effectiveToken)
 		}
 	}
@@ -2313,23 +2369,10 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 	)
 
 	// Inject auth token into context (same logic as Execute — handles background/scheduled resumes).
+	// The resumed turn keeps the prior run's profile, so a plan resume is minted read-only too.
 	{
-		effectiveToken := req.AuthToken
-		if effectiveToken == "" {
-			effectiveToken = auth.RawTokenFromContext(ctx)
-		}
-		if effectiveToken == "" && !req.DisableAuthMint && ae.apiTokenSvc != nil && req.ProjectID != "" && req.OrgID != "" {
-			if ephID, ephToken, mintErr := ae.apiTokenSvc.CreateEphemeral(ctx, req.ProjectID, req.OrgID, "", 2*time.Hour); mintErr == nil {
-				effectiveToken = ephToken
-				req.EphemeralTokenID = ephID
-			} else {
-				ae.log.Warn("failed to mint ephemeral token for background agent resume",
-					slog.String("project_id", req.ProjectID),
-					slog.String("error", mintErr.Error()),
-				)
-			}
-		}
-		if effectiveToken != "" {
+		effectiveToken, replaceCtxToken := ae.runAuthToken(ctx, &req, newRun)
+		if replaceCtxToken {
 			ctx = auth.ContextWithRawToken(ctx, effectiveToken)
 		}
 	}
@@ -3741,7 +3784,7 @@ func (ae *AgentExecutor) runPipeline(
 	// coordination, workspace, ask and work tools are appended after the pool
 	// resolves, and a ban that only ran on the pool would leave a profile's
 	// write tools (workspace_write/workspace_edit/workspace_git) and its
-	// delegation side door (spawn_agents) visible to the model.
+	// delegation side doors (spawn_agents, trigger_agent) visible to the model.
 	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req))
 
 	// Persist the final tool list on the run record for observability
@@ -5875,7 +5918,7 @@ func bannedToolsOf(req ExecuteRequest) []string {
 		banned = req.AgentDefinition.BannedTools
 	}
 	if req.NoWriteCredentials {
-		banned = unionToolNames(banned, delegationTools)
+		banned = unionToolNames(banned, credentialDeniedTools)
 	}
 	return banned
 }

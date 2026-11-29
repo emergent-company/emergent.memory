@@ -23,6 +23,12 @@ type TextEmbedder interface {
 // Semantic ranks catalog types by embedding cosine similarity. The catalog is
 // small, so it embeds each type descriptor and the query per call and scores
 // linearly; an ANN index is deliberately deferred until the catalog grows.
+//
+// Ranking applies the same exact-field tier as the lexical path: an exact name,
+// label or alias match outranks a type that is merely semantically close. Without
+// it the pure-semantic path (blueprints.Service.ResolveCatalogSemantic calls this
+// directly, without Hybrid's lexical ordering) would hand an exact query to the
+// alphabetically earlier of two similar types.
 func Semantic(ctx context.Context, cat *Catalog, embedder TextEmbedder, query string, limit int) ([]TypeMatch, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -62,27 +68,38 @@ func Semantic(ctx context.Context, cat *Catalog, embedder TextEmbedder, query st
 		}
 	}
 
-	matches := make([]TypeMatch, 0, len(cat.Types))
+	qJoined := strings.Join(tokenize(q), " ")
+	scored := make([]scoredMatch, 0, len(cat.Types))
 	for i, t := range cat.Types {
 		sim := cosineSimilarity(qVec, docVecs[i])
 		if sim <= 0 {
 			continue
 		}
-		matches = append(matches, TypeMatch{
-			Name:     t.Name,
-			Label:    t.Label,
-			Category: t.Category,
-			Parent:   t.Parent,
-			Score:    round3(sim),
-			Matched:  []string{"semantic"},
+		scored = append(scored, scoredMatch{
+			match: TypeMatch{
+				Name:     t.Name,
+				Label:    t.Label,
+				Category: t.Category,
+				Parent:   t.Parent,
+				Score:    round3(sim),
+				Matched:  []string{"semantic"},
+			},
+			tier: exactTier(t, qJoined),
 		})
 	}
-	sort.SliceStable(matches, func(i, j int) bool {
-		if matches[i].Score != matches[j].Score {
-			return matches[i].Score > matches[j].Score
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].tier != scored[j].tier {
+			return scored[i].tier > scored[j].tier
 		}
-		return matches[i].Name < matches[j].Name
+		if scored[i].match.Score != scored[j].match.Score {
+			return scored[i].match.Score > scored[j].match.Score
+		}
+		return scored[i].match.Name < scored[j].match.Name
 	})
+	matches := make([]TypeMatch, len(scored))
+	for i, s := range scored {
+		matches[i] = s.match
+	}
 	if len(matches) > limit {
 		matches = matches[:limit]
 	}

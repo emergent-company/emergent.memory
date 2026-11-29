@@ -309,6 +309,30 @@ var ephemeralScopes = []string{
 	"documents:read", "documents:write",
 }
 
+// ephemeralReadOnlyScopes is the scope set minted for a credential-denying run
+// (an agent profile with noWriteCredentials). Such a run keeps the token it
+// needs to read through the API — the plan-mode investigation path — but must
+// not be able to mutate state or start another run from its sandbox: a bash
+// step can curl the API with MEMORY_ACCOUNT_API_KEY, so the tool bans alone are
+// not a capability boundary (issue #1402).
+//
+// It is a strict subset of ephemeralScopes with every write family,
+// schema:migrate and the branch/graph write half removed. No platform or
+// reserved marker scope is present (nor may it ever be: CreateEphemeralReadOnly
+// takes no scopes parameter, so no caller can widen it).
+var ephemeralReadOnlyScopes = []string{
+	"data:read",
+	"schema:read",
+	"agents:read",
+	"projects:read",
+	"graph:read",
+	"branches:read",
+	"search",
+	"journal:read",
+	"skills:read",
+	"documents:read",
+}
+
 // Create creates a user-facing API token. It rejects the reserved agent-share
 // marker scope; the internal per-agent share mint path uses
 // CreateAgentShareToken instead.
@@ -726,6 +750,23 @@ func (s *Service) GetAccountToken(ctx context.Context, tokenID, userID string) (
 // Returns (tokenID, rawToken, error). rawToken must be injected into the container
 // as MEMORY_ACCOUNT_API_KEY; it is never stored in plaintext.
 func (s *Service) CreateEphemeral(ctx context.Context, projectID, orgID, userID string, ttl time.Duration) (tokenID, rawToken string, err error) {
+	return s.createEphemeral(ctx, projectID, orgID, userID, ttl, ephemeralScopes)
+}
+
+// CreateEphemeralReadOnly mints the credential a credential-denying agent run
+// (a profile with noWriteCredentials) uses inside its sandbox. It differs from
+// CreateEphemeral only in the scope set: the read-only set above, with no
+// state-mutating or run-starting scope. The caller is the executor, which
+// substitutes it for any broader caller token before the sandbox is
+// provisioned, so a bash/curl step cannot escalate the denied write.
+//
+// There is deliberately no scopes parameter: the ceiling is hardcoded so no
+// caller can mint a "read-only" token wider than the set this method promises.
+func (s *Service) CreateEphemeralReadOnly(ctx context.Context, projectID, orgID, userID string, ttl time.Duration) (tokenID, rawToken string, err error) {
+	return s.createEphemeral(ctx, projectID, orgID, userID, ttl, ephemeralReadOnlyScopes)
+}
+
+func (s *Service) createEphemeral(ctx context.Context, projectID, orgID, userID string, ttl time.Duration, scopes []string) (tokenID, rawToken string, err error) {
 	// Generate a new emt_* token
 	raw, genErr := generateToken()
 	if genErr != nil {
@@ -749,7 +790,7 @@ func (s *Service) CreateEphemeral(ctx context.Context, projectID, orgID, userID 
 		Name:        fmt.Sprintf("ephemeral-sandbox-%d", time.Now().UnixMilli()),
 		TokenHash:   hashToken(raw),
 		TokenPrefix: getTokenPrefix(raw),
-		Scopes:      ephemeralScopes,
+		Scopes:      append([]string(nil), scopes...),
 		ExpiresAt:   &expiresAt,
 	}
 

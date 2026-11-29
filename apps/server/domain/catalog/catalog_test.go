@@ -76,7 +76,11 @@ func TestProjectGatesByEndpoints(t *testing.T) {
 	onlyMovie := Project(cat, []string{"Movie"})
 	require.True(t, hasType(onlyMovie.Types, "Movie"))
 	require.False(t, hasType(onlyMovie.Types, "Person"))
-	require.False(t, hasType(onlyMovie.Types, "CreativeWork"))
+	// The closure brings the chain in, but the gate below still reads the
+	// requested set, not Types (see TestProjectingAnAncestorDoesNotActivateItsEdge).
+	require.True(t, hasType(onlyMovie.Types, "CreativeWork"))
+	require.True(t, hasType(onlyMovie.Types, "Thing"))
+	require.Equal(t, []string{"Thing", "CreativeWork"}, onlyMovie.Projected)
 	require.Empty(t, onlyMovie.Relationships)
 	require.True(t, hasPair(onlyMovie.Deferred, "directed_by", "Movie", "Person"))
 
@@ -623,4 +627,30 @@ func TestSeriesMembershipStaysBounded(t *testing.T) {
 	t.Logf("part_of_series expanded pairs: %d; catalog total: %d", series, len(cat.Relationships))
 	require.Less(t, series, 500, "part_of_series expanded to %d pairs; the CreativeWork cross-product is wider than expected", series)
 	require.Less(t, len(cat.Relationships), maxAncestryPairs)
+}
+
+// TestEpisodeSeriesMembership pins the membership edge from every episode shape
+// to the series it belongs to. The generic CreativeWork -> CreativeWorkSeries
+// declaration carries podcast and radio episodes to their series; TVEpisode
+// still relies on the explicit Episode -> TVSeries edge because TVSeries is
+// anchored directly at CreativeWork. Before the podcast series was re-anchored
+// at CreativeWorkSeries, a PodcastEpisode had no catalogue edge to its own
+// series and could only record the series_name string.
+func TestEpisodeSeriesMembership(t *testing.T) {
+	cat := loadCat(t)
+	pairs := [][3]string{
+		{"part_of_series", "PodcastEpisode", "PodcastSeries"},
+		{"part_of_series", "RadioEpisode", "RadioSeries"},
+		{"part_of_series", "TVEpisode", "TVSeries"},
+		{"season_of", "PodcastSeason", "PodcastSeries"},
+	}
+	for _, p := range pairs {
+		require.True(t, hasPair(cat.Relationships, p[0], p[1], p[2]), "missing series membership %v", p)
+	}
+
+	// Membership is inherited from the series ancestry, not declared per
+	// episode type, so the series must sit under CreativeWorkSeries.
+	d, ok := Detail(cat, "PodcastSeries")
+	require.True(t, ok)
+	require.Equal(t, []string{"CreativeWorkSeries", "CreativeWork", "Thing"}, d.Ancestors)
 }

@@ -1182,6 +1182,27 @@ templ agentSandboxForm(data agentSandboxData) {
 				}
 			</div>
 		}
+		@ui.Section("Behaviour", ui.SectionProps{
+			Margin:    "mt-6",
+			BodyClass: "memory-density-comfortable",
+		}) {
+			<div class="flex flex-col gap-4">
+				@form.FormControl("agent-sandbox-run-mode", "Run mode", form.LabelAbove, "How the agent loop calls the workspace. Structured exposes the fine-grained workspace tools; Mini exposes only workspace_bash plus a submit tool.", "", nil) {
+					<select id="agent-sandbox-run-mode" name="runMode" class="select w-full">
+						<option value={ sandboxRunModeStructured } selected?={ sandboxRunMode(data.Config) == sandboxRunModeStructured }>structured — fine-grained workspace tools</option>
+						<option value={ sandboxRunModeMini } selected?={ sandboxRunMode(data.Config) == sandboxRunModeMini }>mini — one bash action per turn</option>
+					</select>
+				}
+				@form.FormControl("agent-sandbox-output-proxy", "Output proxy", form.LabelAbove, "Server-side tool-output post-processing.", "", nil) {
+					<select id="agent-sandbox-output-proxy" name="outputProxy" class="select w-full">
+						<option value={ sandboxOutputProxyOff } selected?={ sandboxOutputProxy(data.Config) == sandboxOutputProxyOff }>off — no proxying</option>
+						<option value="rtk" selected?={ sandboxOutputProxy(data.Config) == "rtk" }>rtk — rewrite simple read-only commands</option>
+						<option value="sqz" selected?={ sandboxOutputProxy(data.Config) == "sqz" }>sqz — compress oversized bash output</option>
+						<option value="auto" selected?={ sandboxOutputProxy(data.Config) == "auto" }>auto — both rtk and sqz</option>
+					</select>
+				}
+			</div>
+		}
 		@ui.Section("Repository", ui.SectionProps{
 			Margin:    "mt-6",
 			BodyClass: "memory-density-comfortable",
