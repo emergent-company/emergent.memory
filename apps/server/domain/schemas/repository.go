@@ -1395,6 +1395,205 @@ func invalidTypeDeclarations(objectTypeSchemas json.RawMessage) []invalidTypeDec
 	return invalid
 }
 
+// planTypeActions computes the per-type registry writes an install performs by
+// reading the project's registry through q. AssignPackWithTypes calls it twice:
+// once outside the transaction for the preview the dry-run returns, and again
+// inside the write transaction after LockTypeTree, so every definition the
+// install writes is derived from the rows the lock protects. Re-reading only the
+// tree edges would still let a merge computed from a pre-lock row overwrite a
+// concurrent UpdateType (#1345).
+func (r *Repository) planTypeActions(
+	ctx context.Context,
+	q bun.IDB,
+	projectID string,
+	pack *GraphMemorySchema,
+	objectTypeSchemas map[string]json.RawMessage,
+	req *AssignPackRequest,
+) ([]typeAction, error) {
+	var actions []typeAction
+
+	// MergeTypes is the per-type form of Merge: a caller that must not merge
+	// every same-named type (catalog install) names only the collisions it
+	// accepted. Merge=true still covers every type.
+	mergeTypes := make(map[string]bool, len(req.MergeTypes))
+	for _, n := range req.MergeTypes {
+		mergeTypes[n] = true
+	}
+
+	for typeName, incomingSchema := range objectTypeSchemas {
+		// Read the existing registry entry and the pack that owns it (schema_id
+		// -> graph_schemas). Ownership — and therefore the replace/skip decision
+		// below — is by name + registry scope (builtin vs project), the same
+		// signal PreviewMerge uses. The lookup folds case because the registry's
+		// uniqueness does (uq_object_schema_registry_project_type_lower): a pack
+		// declaring "Person" must see the row a project already holds as
+		// "person", or the insert below would fail the unique index and abort
+		// the whole install. Retired rows are excluded, so a preserved history
+		// row can never be mistaken for a live type.
+		var existingRow struct {
+			JSONSchema     json.RawMessage `bun:"json_schema"`
+			SchemaID       *string         `bun:"schema_id"`
+			SchemaName     *string         `bun:"schema_name"`
+			OwnerProjectID *string         `bun:"owner_project_id"`
+			ParentType     *string         `bun:"parent_type"`
+		}
+		scanErr := q.NewRaw(`
+			SELECT por.json_schema, por.schema_id, gs.name AS schema_name,
+			       gs.project_id AS owner_project_id, por.parent_type
+			FROM kb.project_object_schema_registry por
+			LEFT JOIN kb.graph_schemas gs ON gs.id = por.schema_id
+			WHERE por.project_id = ? AND lower(por.type_name) = lower(?)
+			  AND por.superseded_at IS NULL
+			ORDER BY por.updated_at DESC, por.id DESC
+			LIMIT 1
+		`, projectID, typeName).Scan(ctx, &existingRow)
+
+		typeExists := scanErr == nil
+
+		if !typeExists {
+			actions = append(actions, typeAction{
+				name:           typeName,
+				incomingSchema: incomingSchema,
+				action:         "install",
+			})
+			continue
+		}
+
+		// The pack owns the type — and a same-name version bump replaces the
+		// definition with no merge confirmation — when it shares the owner's name
+		// AND registry scope (#294). Scope distinguishes the one fork case that
+		// is observable without a lineage column: a project-scoped pack reusing a
+		// builtin's name (or vice versa). A cross-scope same-name pack falls
+		// through to merge/skip and needs Merge=true (#338). Migration hints are
+		// an optional upgrade signal, not a lineage gate, so they do not affect
+		// this decision.
+		sameName := existingRow.SchemaName != nil && *existingRow.SchemaName == pack.Name
+		sameScope := samePackScope(existingRow.OwnerProjectID, pack.Source)
+		if sameName && sameScope {
+			actions = append(actions, typeAction{
+				name:           typeName,
+				incomingSchema: incomingSchema,
+				action:         "replace",
+			})
+			continue
+		}
+
+		// Type exists and is owned by another pack — compute the conflict diff
+		// regardless (needed for dry-run + merge output).
+		existing := existingRow.JSONSchema
+		merged, added, propConflicts, mergeErr := mergeSchemas(existing, incomingSchema)
+		conflict := SchemaConflict{
+			TypeName:              typeName,
+			ExistingSchema:        existing,
+			IncomingSchema:        incomingSchema,
+			ConflictingProperties: propConflicts,
+			AddedProperties:       added,
+		}
+		if mergeErr == nil && (req.Merge || mergeTypes[typeName] || req.DryRun) {
+			conflict.MergedSchema = merged
+		}
+
+		if req.Merge || mergeTypes[typeName] {
+			actions = append(actions, typeAction{
+				name:           typeName,
+				incomingSchema: incomingSchema,
+				action:         "merge",
+				conflict:       &conflict,
+				mergedSchema:   merged,
+			})
+		} else {
+			// The registry row keeps its owner and its parent, while the newest
+			// assignment makes the read paths resolve the type from the incoming
+			// declaration. That is only the documented shadow when the two
+			// declarations agree on the parent; the refusal for a disagreeing one
+			// runs after the tree plan, where the declared parent is resolved
+			// (task 3.4).
+			var owned string
+			if existingRow.ParentType != nil {
+				owned = *existingRow.ParentType
+			}
+			shadowed := &ShadowedType{
+				TypeName:          typeName,
+				ShadowingPack:     pack.Name,
+				ShadowingSchemaID: pack.ID,
+			}
+			if existingRow.SchemaName != nil {
+				shadowed.RegistryOwnerPack = *existingRow.SchemaName
+			}
+			if existingRow.SchemaID != nil {
+				shadowed.RegistryOwnerSchemaID = *existingRow.SchemaID
+			}
+			actions = append(actions, typeAction{
+				name:           typeName,
+				incomingSchema: incomingSchema,
+				action:         "skip",
+				conflict:       &conflict,
+				shadowed:       shadowed,
+				ownedParent:    owned,
+			})
+		}
+	}
+
+	return actions, nil
+}
+
+// effectiveInstallDefinitions splits a per-type plan into the definitions the tree
+// gate must prove: the merged schema a merge writes, the stored row a skip
+// preserves, and a preserved marker for the types this install writes no row for.
+// An install and a replace write the pack's declaration, which the plan already
+// receives, so they need no entry here.
+func effectiveInstallDefinitions(actions []typeAction) (map[string]json.RawMessage, map[string]bool) {
+	effective := make(map[string]json.RawMessage, len(actions))
+	preserved := make(map[string]bool, len(actions))
+	for _, a := range actions {
+		switch a.action {
+		case "merge":
+			if len(a.mergedSchema) > 0 {
+				effective[a.name] = a.mergedSchema
+			}
+		case "skip":
+			// Keep the stored definition in the tree, so the pack's other types
+			// still inherit what the project holds, and mark it preserved so only
+			// its edge is proved.
+			if a.conflict != nil {
+				effective[a.name] = a.conflict.ExistingSchema
+			}
+			preserved[strings.ToLower(a.name)] = true
+		}
+	}
+	return effective, preserved
+}
+
+// recordActionSummary reports what a per-type plan does on the install result.
+// AssignPackWithTypes records the preview plan for the dry-run return and records
+// the locked plan again after the write, so the reported decisions are the ones
+// the install persisted.
+func recordActionSummary(result *AssignPackResult, actions []typeAction) {
+	result.InstalledTypes = result.InstalledTypes[:0]
+	result.ReplacedTypes = result.ReplacedTypes[:0]
+	result.SkippedTypes = result.SkippedTypes[:0]
+	result.ShadowedTypes = result.ShadowedTypes[:0]
+	result.MergedTypes = result.MergedTypes[:0]
+	result.Conflicts = result.Conflicts[:0]
+	for _, a := range actions {
+		switch a.action {
+		case "install":
+			result.InstalledTypes = append(result.InstalledTypes, a.name)
+		case "replace":
+			result.ReplacedTypes = append(result.ReplacedTypes, a.name)
+		case "skip":
+			result.SkippedTypes = append(result.SkippedTypes, a.name)
+			if a.shadowed != nil {
+				result.ShadowedTypes = append(result.ShadowedTypes, *a.shadowed)
+			}
+			result.Conflicts = append(result.Conflicts, *a.conflict)
+		case "merge":
+			result.MergedTypes = append(result.MergedTypes, a.name)
+			result.Conflicts = append(result.Conflicts, *a.conflict)
+		}
+	}
+}
+
 // AssignPackWithTypes assigns a schema to a project AND populates the type registry.
 // When req.DryRun is true, no database changes are made — only the preview is returned.
 //
@@ -1538,129 +1737,13 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		result.AssignmentID = existingAssignment.ID
 	}
 
-	// Pre-compute per-type actions: install / skip / merge / replace
-	var actions []typeAction
-
-	// MergeTypes is the per-type form of Merge: a caller that must not merge
-	// every same-named type (catalog install) names only the collisions it
-	// accepted. Merge=true still covers every type.
-	mergeTypes := make(map[string]bool, len(req.MergeTypes))
-	for _, n := range req.MergeTypes {
-		mergeTypes[n] = true
-	}
-
-	for typeName, incomingSchema := range objectTypeSchemas {
-		// Read the existing registry entry and the pack that owns it (schema_id
-		// -> graph_schemas). Ownership — and therefore the replace/skip decision
-		// below — is by name + registry scope (builtin vs project), the same
-		// signal PreviewMerge uses. The lookup folds case because the registry's
-		// uniqueness does (uq_object_schema_registry_project_type_lower): a pack
-		// declaring "Person" must see the row a project already holds as
-		// "person", or the insert below would fail the unique index and abort
-		// the whole install. Retired rows are excluded, so a preserved history
-		// row can never be mistaken for a live type.
-		var existingRow struct {
-			JSONSchema     json.RawMessage `bun:"json_schema"`
-			SchemaID       *string         `bun:"schema_id"`
-			SchemaName     *string         `bun:"schema_name"`
-			OwnerProjectID *string         `bun:"owner_project_id"`
-			ParentType     *string         `bun:"parent_type"`
-		}
-		scanErr := r.db.NewRaw(`
-			SELECT por.json_schema, por.schema_id, gs.name AS schema_name,
-			       gs.project_id AS owner_project_id, por.parent_type
-			FROM kb.project_object_schema_registry por
-			LEFT JOIN kb.graph_schemas gs ON gs.id = por.schema_id
-			WHERE por.project_id = ? AND lower(por.type_name) = lower(?)
-			  AND por.superseded_at IS NULL
-			ORDER BY por.updated_at DESC, por.id DESC
-			LIMIT 1
-		`, projectID, typeName).Scan(ctx, &existingRow)
-
-		typeExists := scanErr == nil
-
-		if !typeExists {
-			actions = append(actions, typeAction{
-				name:           typeName,
-				incomingSchema: incomingSchema,
-				action:         "install",
-			})
-			continue
-		}
-
-		// The pack owns the type — and a same-name version bump replaces the
-		// definition with no merge confirmation — when it shares the owner's name
-		// AND registry scope (#294). Scope distinguishes the one fork case that
-		// is observable without a lineage column: a project-scoped pack reusing a
-		// builtin's name (or vice versa). A cross-scope same-name pack falls
-		// through to merge/skip and needs Merge=true (#338). Migration hints are
-		// an optional upgrade signal, not a lineage gate, so they do not affect
-		// this decision.
-		sameName := existingRow.SchemaName != nil && *existingRow.SchemaName == pack.Name
-		sameScope := samePackScope(existingRow.OwnerProjectID, pack.Source)
-		if sameName && sameScope {
-			actions = append(actions, typeAction{
-				name:           typeName,
-				incomingSchema: incomingSchema,
-				action:         "replace",
-			})
-			continue
-		}
-
-		// Type exists and is owned by another pack — compute the conflict diff
-		// regardless (needed for dry-run + merge output).
-		existing := existingRow.JSONSchema
-		merged, added, propConflicts, mergeErr := mergeSchemas(existing, incomingSchema)
-		conflict := SchemaConflict{
-			TypeName:              typeName,
-			ExistingSchema:        existing,
-			IncomingSchema:        incomingSchema,
-			ConflictingProperties: propConflicts,
-			AddedProperties:       added,
-		}
-		if mergeErr == nil && (req.Merge || mergeTypes[typeName] || req.DryRun) {
-			conflict.MergedSchema = merged
-		}
-
-		if req.Merge || mergeTypes[typeName] {
-			actions = append(actions, typeAction{
-				name:           typeName,
-				incomingSchema: incomingSchema,
-				action:         "merge",
-				conflict:       &conflict,
-				mergedSchema:   merged,
-			})
-		} else {
-			// The registry row keeps its owner and its parent, while the newest
-			// assignment makes the read paths resolve the type from the incoming
-			// declaration. That is only the documented shadow when the two
-			// declarations agree on the parent; the refusal for a disagreeing one
-			// runs after the tree plan, where the declared parent is resolved
-			// (task 3.4).
-			var owned string
-			if existingRow.ParentType != nil {
-				owned = *existingRow.ParentType
-			}
-			shadowed := &ShadowedType{
-				TypeName:          typeName,
-				ShadowingPack:     pack.Name,
-				ShadowingSchemaID: pack.ID,
-			}
-			if existingRow.SchemaName != nil {
-				shadowed.RegistryOwnerPack = *existingRow.SchemaName
-			}
-			if existingRow.SchemaID != nil {
-				shadowed.RegistryOwnerSchemaID = *existingRow.SchemaID
-			}
-			actions = append(actions, typeAction{
-				name:           typeName,
-				incomingSchema: incomingSchema,
-				action:         "skip",
-				conflict:       &conflict,
-				shadowed:       shadowed,
-				ownedParent:    owned,
-			})
-		}
+	// Pre-compute per-type actions: install / skip / merge / replace. This read is
+	// the preview: it runs before the transaction and the tree lock, so it feeds
+	// the dry-run return and the early refusal only. The write re-reads and
+	// re-plans inside the transaction (#1323, #1345).
+	actions, err := r.planTypeActions(ctx, r.db, projectID, &pack, objectTypeSchemas, req)
+	if err != nil {
+		return nil, err
 	}
 
 	// Prove the type tree this install would leave behind, over the definitions it
@@ -1673,24 +1756,7 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	// stored definition nothing writes would let a project whose live row already
 	// carries a conflict (a state with no write-path gate before #1318) refuse an
 	// unrelated pack's install of that name (#1325).
-	effective := make(map[string]json.RawMessage, len(actions))
-	preserved := make(map[string]bool, len(actions))
-	for _, a := range actions {
-		switch a.action {
-		case "merge":
-			if len(a.mergedSchema) > 0 {
-				effective[a.name] = a.mergedSchema
-			}
-		case "skip":
-			// Keep the stored definition in the tree, so the pack's other types
-			// still inherit what the project holds, and mark it preserved so only
-			// its edge is proved.
-			if a.conflict != nil {
-				effective[a.name] = a.conflict.ExistingSchema
-			}
-			preserved[strings.ToLower(a.name)] = true
-		}
-	}
+	effective, preserved := effectiveInstallDefinitions(actions)
 	// All gates above run before the dry-run return: a preview of a plan this
 	// install would refuse is not a preview of anything (#1303).
 	//
@@ -1715,24 +1781,8 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		return nil, err
 	}
 
-	// Populate result summary from actions
-	for _, a := range actions {
-		switch a.action {
-		case "install":
-			result.InstalledTypes = append(result.InstalledTypes, a.name)
-		case "replace":
-			result.ReplacedTypes = append(result.ReplacedTypes, a.name)
-		case "skip":
-			result.SkippedTypes = append(result.SkippedTypes, a.name)
-			if a.shadowed != nil {
-				result.ShadowedTypes = append(result.ShadowedTypes, *a.shadowed)
-			}
-			result.Conflicts = append(result.Conflicts, *a.conflict)
-		case "merge":
-			result.MergedTypes = append(result.MergedTypes, a.name)
-			result.Conflicts = append(result.Conflicts, *a.conflict)
-		}
-	}
+	// Populate result summary from the preview plan (the dry-run answer).
+	recordActionSummary(result, actions)
 
 	// A projected ancestor is part of what this install materialises: report it, so
 	// a caller can tell an ancestor it did not name from one it did (design D5).
@@ -1755,29 +1805,42 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		UpdatedAt:         now,
 	}
 
-	// The write re-plans inside the transaction, under the per-project tree lock,
-	// so the tree it validates is the tree it writes: a concurrent CreateType,
-	// UpdateType or batch write serializes on the same key and cannot move an
-	// edge between the proof and the rows (design D7, #1323). The plan above is
-	// only the preview.
+	// The write re-reads and re-plans inside the transaction, under the
+	// per-project tree lock, so both the tree it validates and the definitions it
+	// writes are the ones the lock protects: a concurrent CreateType, UpdateType
+	// or batch write serializes on the same key and cannot move an edge or change
+	// a documented type between the proof and the rows (design D7, #1323, #1345).
+	// The plan above is only the preview.
 	var lockedPlan *installTreePlan
+	var lockedActions []typeAction
 	err = r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if err := LockTypeTree(ctx, tx, projectID); err != nil {
 			return err
 		}
+		// Re-read the registry and re-derive every definition this transaction
+		// writes, not just the tree edges it proves. A concurrent UpdateType that
+		// won the lock before this install would otherwise leave the install
+		// writing the merge it computed from the pre-lock row over the update
+		// (#1345).
+		planned, err := r.planTypeActions(ctx, tx, projectID, &pack, objectTypeSchemas, req)
+		if err != nil {
+			return err
+		}
+		effective, preserved := effectiveInstallDefinitions(planned)
 		plan, err := planInstallTypeTree(ctx, tx, projectID, objectTypeSchemas, effective, preserved, false)
 		if err != nil {
 			return err
 		}
-		if err := refuseShadowedParentConflict(pack.Name, actions, plan); err != nil {
+		if err := refuseShadowedParentConflict(pack.Name, planned, plan); err != nil {
 			return err
 		}
 		// The parent each action's row stores is the spelling the locked plan
 		// resolves, not the pack's and not the preview's.
-		for i := range actions {
-			actions[i].parent = parentPtr(plan.parentOf(actions[i].name))
+		for i := range planned {
+			planned[i].parent = parentPtr(plan.parentOf(planned[i].name))
 		}
 		lockedPlan = plan
+		lockedActions = planned
 		switch {
 		case alreadyAssigned:
 			// A re-assign refreshes the pack's definitions; bump installed_at so
@@ -1822,7 +1885,7 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		if err := writeProjectedAncestors(ctx, tx, projectID, lockedPlan); err != nil {
 			return err
 		}
-		return r.assignPackWithTypesTx(ctx, tx, projectID, userID, req.SchemaID, actions, uiConfigs, extractionPrompts, now)
+		return r.assignPackWithTypesTx(ctx, tx, projectID, userID, req.SchemaID, lockedActions, uiConfigs, extractionPrompts, now)
 	})
 
 	if err != nil {
@@ -1840,6 +1903,9 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	// contention the two can differ (a parent may have been installed between
 	// them), and the caller is told what this install materialised.
 	result.ProjectedTypes = lockedPlan.projectedNames()
+	// The per-type decisions are the locked plan's too: a type another writer
+	// installed while this install waited is reported as the install wrote it.
+	recordActionSummary(result, lockedActions)
 	result.AssignmentID = assignment.ID
 	return result, nil
 }

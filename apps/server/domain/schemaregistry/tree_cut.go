@@ -26,6 +26,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/domain/catalog"
+	"github.com/emergent-company/emergent.memory/domain/schemas"
 )
 
 // TreeCutResult reports one targeted parent-edge cut and the state of the tree
@@ -58,8 +59,9 @@ type TreeCutResult struct {
 // type that does not exist are refused; cutting an edge that already names the
 // root is reported as unchanged.
 //
-// The cut runs in its own transaction under the same per-project advisory lock the
-// reconciliation takes, so it cannot interleave with a pass or a write, and it is
+// The cut runs in its own transaction under schemas.LockTypeTree, the per-project
+// type-tree key the reconciliation and every registry write take, so it cannot
+// interleave with a pass or a write, and it is
 // committed before the caller reconciles: an operator's explicit action is not
 // rolled back by a later refusal. The caller is expected to run ReconcileProject
 // afterwards, which backfills anything the cut left unset and proves the tree.
@@ -73,8 +75,10 @@ func (r *TreeReconciler) CutParent(ctx context.Context, projectID, typeName stri
 	}
 	result := &TreeCutResult{ProjectID: projectID, ToParent: catalog.RootTypeName}
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewRaw(`SELECT pg_advisory_xact_lock(hashtext(?))`, projectID).Exec(ctx); err != nil {
-			return fmt.Errorf("take the ancestry advisory lock for project %s: %w", projectID, err)
+		// The project's type-tree key has one spelling, schemas.LockTypeTree:
+		// an inline copy is how a lock stops being the same lock (#1345).
+		if err := schemas.LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
 		}
 		rows, err := loadLiveTreeRows(ctx, tx, projectID)
 		if err != nil {
