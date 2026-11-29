@@ -60,6 +60,17 @@ type conversationMetaEntry struct {
 	at           time.Time
 }
 
+// sessionCacheNow returns the clock the session read caches stamp and compare
+// against. The clock is injectable (nil = time.Now) so a test can step past a
+// TTL instead of sleeping ten seconds: the expiry comparison is the whole
+// staleness argument, so dropping it has to fail a test.
+func (s *Server) sessionCacheNow() time.Time {
+	if s.sessionCacheClock != nil {
+		return s.sessionCacheClock()
+	}
+	return time.Now()
+}
+
 // sessionOriginRows merges the run-backed listings the session rail reads —
 // scheduled-agent runs, board (object work) runs and extraction jobs that
 // recorded a transcript — in rail order, each row carrying its origin.
@@ -81,7 +92,7 @@ func (s *Server) sessionOriginRows(ctx context.Context) []sessionSummary {
 	}
 
 	s.sessionOriginMu.Lock()
-	if e, ok := s.sessionOriginCache[projectID]; ok && time.Since(e.at) < sessionOriginCacheTTL {
+	if e, ok := s.sessionOriginCache[projectID]; ok && s.sessionCacheNow().Sub(e.at) < sessionOriginCacheTTL {
 		rows := copySessionSummaries(e.rows)
 		s.sessionOriginMu.Unlock()
 		return rows
@@ -93,7 +104,7 @@ func (s *Server) sessionOriginRows(ctx context.Context) []sessionSummary {
 	v, _, _ := s.sessionOriginGroup.Do(projectID, func() (any, error) {
 		// Another request may have populated the entry while this one waited.
 		s.sessionOriginMu.Lock()
-		if e, ok := s.sessionOriginCache[projectID]; ok && time.Since(e.at) < sessionOriginCacheTTL {
+		if e, ok := s.sessionOriginCache[projectID]; ok && s.sessionCacheNow().Sub(e.at) < sessionOriginCacheTTL {
 			rows := copySessionSummaries(e.rows)
 			s.sessionOriginMu.Unlock()
 			return rows, nil
@@ -106,7 +117,7 @@ func (s *Server) sessionOriginRows(ctx context.Context) []sessionSummary {
 			if s.sessionOriginCache == nil {
 				s.sessionOriginCache = make(map[string]sessionOriginEntry)
 			}
-			s.sessionOriginCache[projectID] = sessionOriginEntry{rows: copySessionSummaries(rows), at: time.Now()}
+			s.sessionOriginCache[projectID] = sessionOriginEntry{rows: copySessionSummaries(rows), at: s.sessionCacheNow()}
 			s.sessionOriginMu.Unlock()
 		}
 		return copySessionSummaries(rows), nil
@@ -157,7 +168,7 @@ func (s *Server) conversationMeta(ctx context.Context, id string) (conversationM
 	if projectID != "" {
 		key = projectID + "\x00" + id
 		s.convMetaMu.Lock()
-		if e, ok := s.convMetaCache[key]; ok && time.Since(e.at) < conversationMetaCacheTTL {
+		if e, ok := s.convMetaCache[key]; ok && s.sessionCacheNow().Sub(e.at) < conversationMetaCacheTTL {
 			s.convMetaMu.Unlock()
 			return s.resolveAgentName(ctx, key, e), true
 		}
@@ -172,7 +183,7 @@ func (s *Server) conversationMeta(ctx context.Context, id string) (conversationM
 		createdAt:    detail.CreatedAt,
 		agentID:      detail.AgentDefinitionID,
 		nameResolved: detail.AgentDefinitionID == "",
-		at:           time.Now(),
+		at:           s.sessionCacheNow(),
 	}
 	e = s.resolveAgentName(ctx, key, e)
 	s.storeConversationMeta(key, e)
@@ -214,12 +225,12 @@ func (s *Server) rememberConversationMeta(ctx context.Context, id string, detail
 		createdAt:    detail.CreatedAt,
 		agentID:      detail.AgentDefinitionID,
 		nameResolved: detail.AgentDefinitionID == "",
-		at:           time.Now(),
+		at:           s.sessionCacheNow(),
 	}
 
 	s.convMetaMu.Lock()
 	// Never downgrade a fresh, fully resolved entry with a partial seed.
-	if old, ok := s.convMetaCache[key]; ok && old.nameResolved && time.Since(old.at) < conversationMetaCacheTTL {
+	if old, ok := s.convMetaCache[key]; ok && old.nameResolved && s.sessionCacheNow().Sub(old.at) < conversationMetaCacheTTL {
 		s.convMetaMu.Unlock()
 		return
 	}
@@ -249,7 +260,7 @@ func (s *Server) putConversationMetaLocked(key string, e conversationMetaEntry) 
 	if len(s.convMetaCache) < convMetaCacheMaxEntries {
 		return
 	}
-	now := time.Now()
+	now := s.sessionCacheNow()
 	for k, old := range s.convMetaCache {
 		if now.Sub(old.at) >= conversationMetaCacheTTL {
 			delete(s.convMetaCache, k)

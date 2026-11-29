@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"golang.org/x/sync/singleflight"
@@ -94,6 +95,11 @@ type Server struct {
 	sessionOriginGroup singleflight.Group
 	convMetaMu         sync.Mutex
 	convMetaCache      map[string]conversationMetaEntry
+	// sessionCacheClock supplies the time those two caches stamp and compare
+	// against. Nil means time.Now; a test sets it to step past a TTL without
+	// sleeping ten seconds (the TTL comparison is the staleness argument, so a
+	// dropped expiry check must have a test that fails).
+	sessionCacheClock func() time.Time
 	// schemaWritePolicy optionally gates schema mutation routes. Nil means every
 	// gateway-authenticated caller is allowed (memory enforces token scopes on
 	// the mutation endpoints); a deployment or test can inject a stricter policy.
