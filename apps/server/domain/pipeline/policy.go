@@ -32,8 +32,26 @@ const (
 	ReExtractFull        = "full"
 )
 
+// Unknown-type fallback values for Extract.UnknownTypeFallback: what an
+// extracted object whose type is outside the effective schema becomes.
+const (
+	// UnknownTypeQuarantine retains the payload in the extraction quarantine
+	// for review and writes no graph object. This is the default, and it was
+	// the only behaviour before the fallback policy existed.
+	UnknownTypeQuarantine = "quarantine"
+	// UnknownTypeThing persists the object as the reserved root type Thing with
+	// an _unclassified marker recording the proposed type.
+	UnknownTypeThing = "thing"
+	// UnknownTypeDrop writes neither a graph object nor a quarantine row.
+	UnknownTypeDrop = "drop"
+)
+
 // ValidModes lists the accepted mode labels in display order.
 var ValidModes = []string{ModeOff, ModeSuggest, ModeAuto}
+
+// ValidUnknownTypeFallbacks lists the accepted unknown-type fallback values in
+// display order.
+var ValidUnknownTypeFallbacks = []string{UnknownTypeQuarantine, UnknownTypeThing, UnknownTypeDrop}
 
 // Policy is the resolved knowledge-pipeline configuration for one project.
 type Policy struct {
@@ -60,8 +78,12 @@ type DiscoveryPolicy struct {
 
 // ApplyPolicy governs auto-applying a discovered schema.
 type ApplyPolicy struct {
-	AdditiveOnly           bool   `json:"additive_only"`
-	MaxNewTypesPerRun      int    `json:"max_new_types_per_run"`
+	AdditiveOnly      bool `json:"additive_only"`
+	MaxNewTypesPerRun int  `json:"max_new_types_per_run"`
+	// QuarantineUnknownTypes is the legacy unknown-type switch. It is retained
+	// as the input ExtractPolicy.ResolveUnknownTypeFallback reads when the
+	// project has not set extract.unknown_type_fallback; removing it is a later
+	// decision with a data migration.
 	QuarantineUnknownTypes bool   `json:"quarantine_unknown_types"`
 	Target                 string `json:"target"` // "auto_pack" only in v1
 }
@@ -72,6 +94,41 @@ type ExtractPolicy struct {
 	BackfillLimitPerRun      int    `json:"backfill_limit_per_run"`
 	HoldExtractionUntilApply bool   `json:"hold_extraction_until_apply"`
 	StrictTypes              bool   `json:"strict_types"`
+	// UnknownTypeFallback decides what happens to an extracted object whose
+	// type is outside the effective schema: quarantine | thing | drop. Empty
+	// means "unset", which resolves from the legacy
+	// Apply.QuarantineUnknownTypes flag — see ResolveUnknownTypeFallback. It is
+	// omitempty so a policy stored before the field existed keeps its wire form.
+	UnknownTypeFallback string `json:"unknown_type_fallback,omitempty"`
+}
+
+// ResolveUnknownTypeFallback returns the unknown-type fallback actually in
+// force. An explicit Extract.UnknownTypeFallback always wins over the legacy
+// Apply.QuarantineUnknownTypes flag; when it is unset the flag decides:
+// true → UnknownTypeQuarantine, false → UnknownTypeDrop.
+//
+// The false → drop mapping is deliberate, and it is what makes the upgrade
+// behaviour-neutral. Before this field existed a stored policy that omitted
+// quarantine_unknown_types unmarshalled the flag to false, and persistResults
+// read false as "discard the unknown type". Mapping false to quarantine would
+// silently start retaining (and writing quarantine rows for) objects that every
+// such project had opted out of. A value that is neither unset nor one of the
+// three legal ones also resolves through the legacy flag rather than being
+// returned: Validate refuses it on write, and an extraction run must fail
+// closed to the documented pre-existing behaviour instead of inventing one.
+//
+// The mode presets in this file set Apply.QuarantineUnknownTypes to true, so a
+// freshly resolved preset answers UnknownTypeQuarantine; the unset-unset case is
+// reachable only from a hand-written or legacy stored policy.
+func (e ExtractPolicy) ResolveUnknownTypeFallback(apply ApplyPolicy) string {
+	switch e.UnknownTypeFallback {
+	case UnknownTypeQuarantine, UnknownTypeThing, UnknownTypeDrop:
+		return e.UnknownTypeFallback
+	}
+	if apply.QuarantineUnknownTypes {
+		return UnknownTypeQuarantine
+	}
+	return UnknownTypeDrop
 }
 
 // MergePolicy governs auto-merging extraction staging branches.
@@ -238,6 +295,14 @@ func Validate(p Policy) error {
 	if p.Extract.BackfillLimitPerRun < 0 || p.Extract.BackfillLimitPerRun > 1000 {
 		return fmt.Errorf("extract.backfill_limit_per_run must be within [0,1000]")
 	}
+	// Unset is valid: it resolves from the legacy apply.quarantine_unknown_types
+	// flag (ResolveUnknownTypeFallback), so refusing it would break every policy
+	// stored before this field existed.
+	switch p.Extract.UnknownTypeFallback {
+	case "", UnknownTypeQuarantine, UnknownTypeThing, UnknownTypeDrop:
+	default:
+		return fmt.Errorf("extract.unknown_type_fallback must be quarantine, thing or drop, got %q", p.Extract.UnknownTypeFallback)
+	}
 	switch p.Merge.Policy {
 	case "partial", "enrich", "partial_newest", "newest", "reconcile":
 	default:
@@ -326,6 +391,12 @@ var parseSectionKeys = []string{"mode", "discovery", "apply", "extract", "merge"
 // allowed, and Mode must be a non-empty known value. It rejects sparse
 // documents so a partial PUT can never silently zero the safety defaults the
 // caller did not mention.
+//
+// A field tagged omitempty is optional instead: omitting it leaves the zero
+// value, which the field's own documentation defines as "unset — resolve it"
+// rather than as a default a sparse write could zero. That is what lets a client
+// round-trip a policy that predates an optional field (e.g.
+// extract.unknown_type_fallback) without naming it.
 func ParseComplete(raw json.RawMessage) (Policy, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
@@ -366,8 +437,13 @@ func ParseComplete(raw json.RawMessage) (Policy, error) {
 		}
 		t := reflect.TypeOf(section.sample)
 		for i := 0; i < t.NumField(); i++ {
-			name := strings.Split(t.Field(i).Tag.Get("json"), ",")[0]
+			tag := t.Field(i).Tag.Get("json")
+			name := strings.Split(tag, ",")[0]
 			if name == "" || name == "-" {
+				continue
+			}
+			if strings.Contains(tag, ",omitempty") {
+				// Optional by declaration: see the ParseComplete doc comment.
 				continue
 			}
 			if _, ok := sub[name]; !ok {

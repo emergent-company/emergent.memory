@@ -1,7 +1,9 @@
 package pipeline
 
 import (
+	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -227,5 +229,163 @@ func TestZeroPolicy(t *testing.T) {
 	}
 	if !got.IsZero() {
 		t.Fatal("Parse(nil) must be zero")
+	}
+}
+
+// TestUnknownTypeFallbackResolution pins the precedence between the new
+// extract.unknown_type_fallback key and the legacy apply.quarantine_unknown_types
+// flag, including the false → drop mapping that keeps the upgrade behaviour
+// neutral.
+func TestUnknownTypeFallbackResolution(t *testing.T) {
+	cases := []struct {
+		name     string
+		explicit string
+		legacy   bool
+		want     string
+	}{
+		{"explicit thing beats legacy true", UnknownTypeThing, true, UnknownTypeThing},
+		{"explicit drop beats legacy true", UnknownTypeDrop, true, UnknownTypeDrop},
+		{"explicit quarantine beats legacy false", UnknownTypeQuarantine, false, UnknownTypeQuarantine},
+		{"legacy true quarantines", "", true, UnknownTypeQuarantine},
+		{"legacy false drops", "", false, UnknownTypeDrop},
+		// A value that never passed Validate (a hand-edited stored policy) must
+		// fail closed to the legacy behaviour, not be returned verbatim.
+		{"invalid explicit falls back to legacy", "sideways", false, UnknownTypeDrop},
+		{"invalid explicit falls back to legacy true", "sideways", true, UnknownTypeQuarantine},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := ExtractPolicy{UnknownTypeFallback: tc.explicit}
+			got := e.ResolveUnknownTypeFallback(ApplyPolicy{QuarantineUnknownTypes: tc.legacy})
+			if got != tc.want {
+				t.Fatalf("resolve(%q, legacy=%v) = %q, want %q", tc.explicit, tc.legacy, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestUnknownTypeFallbackPresetsUnset pins that no mode preset sets the new key:
+// the resolver must reach the legacy flag on every preset, so the auto preset's
+// switch to `thing` is a deliberate later change, not a side effect of this one.
+func TestUnknownTypeFallbackPresetsUnset(t *testing.T) {
+	for _, mode := range []string{ModeOff, ModeSuggest, ModeAuto} {
+		pol := DefaultPolicy(mode)
+		if pol.Extract.UnknownTypeFallback != "" {
+			t.Fatalf("%s preset must leave unknown_type_fallback unset, got %q", mode, pol.Extract.UnknownTypeFallback)
+		}
+		if got := pol.Extract.ResolveUnknownTypeFallback(pol.Apply); got != UnknownTypeQuarantine {
+			t.Fatalf("%s preset must resolve to quarantine (the pre-field behaviour), got %q", mode, got)
+		}
+	}
+}
+
+func TestValidateUnknownTypeFallback(t *testing.T) {
+	// Unset is valid: it resolves from the legacy flag.
+	good := DefaultPolicy(ModeSuggest)
+	good.Extract.UnknownTypeFallback = ""
+	if err := Validate(good); err != nil {
+		t.Fatalf("an unset fallback must validate: %v", err)
+	}
+
+	for _, value := range ValidUnknownTypeFallbacks {
+		p := DefaultPolicy(ModeSuggest)
+		p.Extract.UnknownTypeFallback = value
+		if err := Validate(p); err != nil {
+			t.Fatalf("%q must be an accepted fallback: %v", value, err)
+		}
+	}
+
+	bad := DefaultPolicy(ModeSuggest)
+	bad.Extract.UnknownTypeFallback = "sideways"
+	err := Validate(bad)
+	if err == nil {
+		t.Fatal("expected an invalid fallback value to be refused")
+	}
+	// The refusal names the offending value and the legal set.
+	for _, want := range []string{"sideways", UnknownTypeQuarantine, UnknownTypeThing, UnknownTypeDrop} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q must name %q", err.Error(), want)
+		}
+	}
+}
+
+// TestUnknownTypeFallbackJSON pins the wire form: an unset fallback is absent
+// (so policies stored before the field existed are unchanged), a complete
+// policy without the key is still accepted for a write, and an explicit value
+// round-trips.
+func TestUnknownTypeFallbackJSON(t *testing.T) {
+	legacy := DefaultPolicy(ModeSuggest)
+	legacy.Apply.QuarantineUnknownTypes = false
+	legacyRaw := legacy.Marshal()
+	if bytes.Contains(legacyRaw, []byte("unknown_type_fallback")) {
+		t.Fatalf("an unset fallback must not appear on the wire: %s", legacyRaw)
+	}
+
+	// The write path accepts a policy that predates the field, and stores it
+	// back unchanged: a client that GETs a legacy policy and PUTs it must not be
+	// told its document is incomplete.
+	parsed, err := ParseComplete(legacyRaw)
+	if err != nil {
+		t.Fatalf("a complete policy without unknown_type_fallback must be accepted: %v", err)
+	}
+	if parsed.Extract.UnknownTypeFallback != "" {
+		t.Fatalf("unset fallback parsed as %q", parsed.Extract.UnknownTypeFallback)
+	}
+	if !bytes.Equal(parsed.Marshal(), legacyRaw) {
+		t.Fatalf("legacy policy did not round-trip:\n got=%s\nwant=%s", parsed.Marshal(), legacyRaw)
+	}
+	if got := parsed.Extract.ResolveUnknownTypeFallback(parsed.Apply); got != UnknownTypeDrop {
+		t.Fatalf("legacy quarantine=false must resolve to drop, got %q", got)
+	}
+
+	// An explicit value survives Parse → Marshal → ParseComplete.
+	explicit := DefaultPolicy(ModeAuto)
+	explicit.Extract.UnknownTypeFallback = UnknownTypeThing
+	explicitRaw := explicit.Marshal()
+	if !bytes.Contains(explicitRaw, []byte(`"unknown_type_fallback":"thing"`)) {
+		t.Fatalf("an explicit fallback must appear on the wire: %s", explicitRaw)
+	}
+	round, err := ParseComplete(explicitRaw)
+	if err != nil {
+		t.Fatalf("ParseComplete with an explicit fallback: %v", err)
+	}
+	if round.Extract.UnknownTypeFallback != UnknownTypeThing {
+		t.Fatalf("fallback did not round-trip: %q", round.Extract.UnknownTypeFallback)
+	}
+	if got := round.Extract.ResolveUnknownTypeFallback(round.Apply); got != UnknownTypeThing {
+		t.Fatalf("explicit thing must win over the preset's quarantine flag, got %q", got)
+	}
+
+	// Storing a policy without the key keeps the legacy flag authoritative for
+	// both of its values.
+	for _, quarantine := range []bool{true, false} {
+		p := DefaultPolicy(ModeSuggest)
+		p.Apply.QuarantineUnknownTypes = quarantine
+		stored, err := Parse(p.Marshal())
+		if err != nil {
+			t.Fatalf("parse legacy policy: %v", err)
+		}
+		want := UnknownTypeDrop
+		if quarantine {
+			want = UnknownTypeQuarantine
+		}
+		if got := stored.Extract.ResolveUnknownTypeFallback(stored.Apply); got != want {
+			t.Fatalf("legacy quarantine=%v resolved %q, want %q", quarantine, got, want)
+		}
+	}
+}
+
+// TestUnknownTypeFallbackEmptyIsUnset guards against a client sending the key
+// with an empty string to mean "drop" — it is a synonym for unset and resolves,
+// it does not bypass the legacy flag.
+func TestUnknownTypeFallbackEmptyIsUnset(t *testing.T) {
+	p := DefaultPolicy(ModeSuggest)
+	p.Extract.UnknownTypeFallback = ""
+	p.Apply.QuarantineUnknownTypes = false
+	if err := Validate(p); err != nil {
+		t.Fatalf("empty fallback must validate as unset: %v", err)
+	}
+	if got := p.Extract.ResolveUnknownTypeFallback(p.Apply); got != UnknownTypeDrop {
+		t.Fatalf("empty fallback with legacy false resolved %q, want drop", got)
 	}
 }
