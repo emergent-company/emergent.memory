@@ -10,11 +10,14 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 )
 
-// TestFindHeadByExternalRefQueryPinsIndexPredicate guards the one predicate that
-// makes idx_graph_objects_external_ref usable. The partial index is predicated on
-// `properties ? 'external_id'`, and Postgres's predicate prover does not infer
-// that from `properties->>'external_id' = ?`; without the explicit existence test
-// every GitHub webhook sequentially scans kb.graph_objects.
+// TestFindHeadByExternalRefQueryPinsIndexPredicate guards the predicate that
+// made 00331's partial index usable: it was predicated on
+// `properties ? 'external_id'`, and Postgres does not infer that from
+// `properties->>'external_id' = ?`. 00334 replaced the index with a unique one
+// predicated on the HEAD predicates, so the existence test is now redundant but
+// still implied — keeping it means the lookup is index-usable on either index
+// shape, and dropping it would silently reintroduce a sequential scan on a
+// database where the swap has not run.
 func TestFindHeadByExternalRefQueryPinsIndexPredicate(t *testing.T) {
 	db := bun.NewDB(nil, pgdialect.New())
 	var obj GraphObject
