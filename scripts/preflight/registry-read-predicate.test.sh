@@ -11,7 +11,8 @@
 # it assert:
 #
 #   * the shipped test defines TestDomainRegistryReadsCarryTheSupersededPredicate,
-#     and the guard invokes it with an anchored -run AND -count=1 (the test reads
+#     and the guard invokes the TestDomainRegistry group with an anchored -run AND
+#     -count=1, so the detector's shape fixtures run in `ci` too (the test reads
 #     source through os.ReadFile, which the Go test cache does not model, so a
 #     cached PASS would hide a new unfiltered read in another package);
 #   * a failing lint fails the guard and forwards Go's output;
@@ -151,8 +152,8 @@ fi
 fresh
 run_guard
 expect_status 0 "a tree with a clean registry-read lint passes"
-if invoked "test ./domain/schemaregistry -run ^TestDomainRegistryReadsCarryTheSupersededPredicate$ -count=1 -v -timeout 120s"; then
-  ok "the guard runs the lint anchored and with -count=1"
+if invoked "test ./domain/schemaregistry -run ^TestDomainRegistry -count=1 -v -timeout 120s"; then
+  ok "the guard runs the lint and the detector fixtures, anchored and with -count=1"
 else
   no "the guard runs the lint anchored and with -count=1"
 fi

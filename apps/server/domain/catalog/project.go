@@ -109,6 +109,9 @@ func Detail(cat *Catalog, name string) (*TypeDetail, bool) {
 
 	seen := map[string]bool{name: true}
 	cur := t.Parent
+	// The bound stays although load() now refuses a cyclic dataset: Catalog's
+	// fields are exported, so a hand-built catalog (TestDetailCycleGuard) is
+	// constructible and Detail cannot assume its input was loaded.
 	for depth := 0; cur != "" && depth < maxAncestorDepth; depth++ {
 		if seen[cur] {
 			break

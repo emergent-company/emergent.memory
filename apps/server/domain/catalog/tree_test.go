@@ -54,6 +54,10 @@ func TestLoadValidatesTheTree(t *testing.T) {
 			name: "duplicate-name",
 			want: []string{`duplicate type "Person"`, "a-people.yaml and b-people.yaml"},
 		},
+		{
+			name: "duplicate-name-case",
+			want: []string{"case-insensitively equal", `"Person"`, `"person"`, "core.yaml and people.yaml"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -77,18 +81,36 @@ func TestLoadValidatesTheTree(t *testing.T) {
 // definitions arrive in a single file: there is no second filename to name, so
 // the message says which file holds the pair rather than printing it twice.
 func TestLoadRefusesADuplicateWithinOneFile(t *testing.T) {
-	fsys := fstest.MapFS{"data/people.yaml": &fstest.MapFile{Data: []byte(`
+	tests := []struct {
+		name string
+		// types is the objectTypeSchemas body of a single data/people.yaml.
+		types string
+		want  []string
+	}{
+		{
+			name:  "same spelling",
+			types: "  - name: Thing\n  - name: Person\n    parent: Thing\n  - name: Person\n    parent: Thing\n",
+			want:  []string{`duplicate type "Person" appears twice in people.yaml`},
+		},
+		{
+			name:  "case variant",
+			types: "  - name: Thing\n  - name: Person\n    parent: Thing\n  - name: person\n    parent: Thing\n",
+			want:  []string{"case-insensitively equal", `"Person"`, `"person"`, "appears twice in people.yaml"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fsys := fstest.MapFS{"data/people.yaml": &fstest.MapFile{Data: []byte(`
 name: fixture
 objectTypeSchemas:
-  - name: Thing
-  - name: Person
-    parent: Thing
-  - name: Person
-    parent: Thing
-`)}}
-	_, err := load(fsys, "data")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), `duplicate type "Person" appears twice in people.yaml`)
+` + tt.types)}}
+			_, err := load(fsys, "data")
+			require.Error(t, err)
+			for _, fragment := range tt.want {
+				require.Contains(t, err.Error(), fragment)
+			}
+		})
+	}
 }
 
 // TestTreeWalkIsBoundedOnACycle keeps the defence inside descendants() honest.
@@ -115,17 +137,24 @@ func TestShippedCatalogPassesTheTreeGate(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, cat.Types)
 
-	seen := make(map[string]bool, len(cat.Types))
+	// The loader refuses a duplicate case-insensitively, so the shipped dataset is
+	// re-checked on the same key: a "Person"/"person" pair here would be caught by
+	// load(), and this states that the real data carries no such ambiguity either.
+	names := make(map[string]bool, len(cat.Types))
+	folded := make(map[string]string, len(cat.Types))
 	for _, ty := range cat.Types {
-		require.False(t, seen[ty.Name], "shipped catalogue declares %q twice", ty.Name)
-		seen[ty.Name] = true
+		names[ty.Name] = true
+		key := strings.ToLower(strings.TrimSpace(ty.Name))
+		require.Empty(t, folded[key], "shipped catalogue declares %q and %q, which collide case-insensitively", folded[key], ty.Name)
+		folded[key] = ty.Name
 	}
 	// Load ran validateTree, so this is a re-statement for the reader: names are
-	// unique and every parent named above resolves.
+	// unique and every parent named above resolves exactly (a parent is not
+	// matched case-insensitively; a wrong-case parent fails closed).
 	for _, ty := range cat.Types {
 		if strings.TrimSpace(ty.Parent) == "" {
 			continue
 		}
-		require.True(t, seen[ty.Parent], "shipped type %q has unresolved parent %q", ty.Name, ty.Parent)
+		require.True(t, names[strings.TrimSpace(ty.Parent)], "shipped type %q has unresolved parent %q", ty.Name, ty.Parent)
 	}
 }

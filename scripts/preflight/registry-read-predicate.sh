@@ -23,7 +23,14 @@
 # `Preflight guards` step already executes, on every PR:
 #
 #   cd apps/server && go test ./domain/schemaregistry \
-#     -run '^TestDomainRegistryReadsCarryTheSupersededPredicate$' -count=1 -v
+#     -run '^TestDomainRegistry' -count=1 -v
+#
+# The selector covers the walk *and* the detector's shape fixtures
+# (TestDomainRegistryReadLintDetector), so a change that blinds the detector --
+# a builder read it stops seeing, a write it misclassifies -- fails the required
+# `ci` job instead of waiting for promotion. Both tests read source only; neither
+# needs a database. The `--- PASS:` line required below is the walk's, so the
+# guard still refuses a tree where nothing ran.
 #
 # `-count=1` is load-bearing. The test reads the domain tree through os.ReadFile,
 # which Go's test cache does not model, so a cached PASS would survive a new
@@ -68,7 +75,7 @@ out_file="$(mktemp)"
 trap 'rm -f "$out_file"' EXIT
 
 echo "registry-read-predicate: scanning apps/server/${pkg_dir} (${test_name})"
-if ! "$go_bin" test "./$pkg_dir" -run "^${test_name}$" -count=1 -v -timeout 120s \
+if ! "$go_bin" test "./$pkg_dir" -run "^TestDomainRegistry" -count=1 -v -timeout 120s \
   >"$out_file" 2>&1; then
   cat "$out_file" >&2
   echo "registry-read-predicate: FAIL ${test_name} failed -- a domain query reads" >&2
