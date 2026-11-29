@@ -236,6 +236,35 @@ func (r *Repository) FindRelevant(ctx context.Context, projectID string, orgID s
 	return skills, nil
 }
 
+// AgentDefinitionName resolves the display name of the agent definition with the
+// given id, scoped to projectID. The foreground MCP skill tools stamp
+// Metadata.Author from it so a lifecycle announcement names the producing agent
+// instead of the bare skill. kb.agent_definitions sits outside this repository's
+// own table (as kb.organization_memberships does), but the project filter lives
+// here: routing the read through this method keeps raw SQL out of domain/mcp and
+// makes a definition in another project resolve to "" rather than leak a name
+// the caller's project cannot see.
+func (r *Repository) AgentDefinitionName(ctx context.Context, projectID string, id uuid.UUID) (string, error) {
+	if projectID == "" {
+		return "", nil
+	}
+	var name string
+	err := r.db.NewSelect().
+		TableExpr("kb.agent_definitions").
+		Column("name").
+		Where("id = ?", id).
+		Where("project_id = ?", projectID).
+		Limit(1).
+		Scan(ctx, &name)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return "", nil
+		}
+		return "", apperror.NewInternal("failed to resolve agent definition name", err)
+	}
+	return name, nil
+}
+
 // FindByID returns a single skill by its UUID.
 func (r *Repository) FindByID(ctx context.Context, id uuid.UUID) (*Skill, error) {
 	skill := new(Skill)

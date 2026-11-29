@@ -254,11 +254,13 @@ func coreFxOptions() fx.Option {
 		fx.Provide(newDocumentEventNotifier),
 
 		// Cross-domain wiring: announce skill lifecycle events (created, updated)
-		// and staged capture proposals to a project's members. Provided as two
-		// separate interface bindings because skills declares two seams: the
-		// repository calls the first, the capture loop calls the second.
+		// and staged capture proposals to a project's members, then resolve the
+		// staged row when the proposal is decided. Provided as separate interface
+		// bindings because skills declares three seams: the repository calls the
+		// first, the capture loop the second, the proposal service the third.
 		fx.Provide(newSkillEventNotifier),
 		fx.Provide(newSkillProposalNotifier),
+		fx.Provide(newSkillProposalResolver),
 
 		// Cross-domain wiring: resolve review-ready notifications when a staging
 		// branch is merged. The notifications service satisfies graph's

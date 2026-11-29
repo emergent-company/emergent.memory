@@ -104,6 +104,24 @@ func TestAnnounceMemberActor(t *testing.T) {
 	require.Equal(t, "coding.probe", n.events[0].Message)
 }
 
+// TestAnnounceAgentWriteReachesTriggeringMember pins the actor carve-out for
+// agent-authored writes: only a member-authored write excludes the actor, so an
+// agent skill produced inside a member's session still reaches that member.
+func TestAnnounceAgentWriteReachesTriggeringMember(t *testing.T) {
+	projectID := uuid.NewString()
+	sk := projectSkill(t, projectID)
+	sk.Metadata = &SkillMetadata{Source: SourceAgent, CreatedBy: "agent", Author: "coding"}
+
+	ctx := auth.ContextWithUser(context.Background(), &auth.AuthUser{ID: uuid.NewString()})
+	n := &recordingNotifier{}
+	testRepository(n).announce(ctx, SkillEventCreated, sk)
+
+	require.Len(t, n.events, 1)
+	require.Empty(t, n.events[0].ActorUserID,
+		"an agent write must not exclude the member whose session triggered it")
+	require.Equal(t, "coding.probe — created by agent coding", n.events[0].Message)
+}
+
 // TestAnnounceSwallowsDeliveryFailure pins that a failed announcement never
 // fails the write: the skill is already committed by the time we announce.
 func TestAnnounceSwallowsDeliveryFailure(t *testing.T) {
