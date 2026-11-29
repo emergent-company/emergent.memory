@@ -309,6 +309,30 @@ func TestService_CreateEphemeral_NeverMintsPlatformScopes(t *testing.T) {
 	}
 }
 
+// CreateEphemeralReadOnly must persist exactly the hardcoded read-only ceiling:
+// a credential-denying agent run keeps a token that can read through the API
+// but cannot mutate state or start another run from bash (issue #1402).
+func TestService_CreateEphemeralReadOnly_PersistsReadOnlyScopes(t *testing.T) {
+	db := connectTestDB(t)
+	repo := NewRepository(db, slog.Default())
+	svc := NewService(db, repo, nil, slog.Default())
+	ctx := context.Background()
+
+	userID := uuid.NewString()
+	seedUser(t, db, userID)
+
+	tokenID, raw, err := svc.CreateEphemeralReadOnly(ctx, uuid.NewString(), uuid.NewString(), userID, time.Hour)
+	require.NoError(t, err)
+	require.NotEmpty(t, tokenID)
+	require.NotEmpty(t, raw)
+
+	token, err := repo.GetByIDAndUser(ctx, tokenID, userID)
+	require.NoError(t, err)
+	require.NotNil(t, token)
+	require.ElementsMatch(t, ephemeralReadOnlyScopes, token.Scopes,
+		"the stored scope set must be exactly the hardcoded read-only ceiling")
+}
+
 // Regenerate and RegenerateAccountToken must re-validate scopes through the
 // platform gate: a caller who no longer holds superadmin_full cannot regenerate
 // a token that still carries admin or admin:all. Fail-first: without the
