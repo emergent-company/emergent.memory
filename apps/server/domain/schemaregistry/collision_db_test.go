@@ -656,3 +656,47 @@ func (s *CaseCollisionSuite) TestNewlyRequiredAndDroppedLiveConfigAreReported() 
 	s.Require().Len(live, 1)
 	s.Contains(live[0].Schema, `"required": ["nickname"]`, "the loser's constraint is kept, and reported")
 }
+
+// TestNewlyRequiredIsPerRepair reproduces the three-row group Person, PERSON,
+// person: each loser newly requires its own property, and the second repair must
+// report only its own tightening rather than the first loser's key again. The
+// merged definition still carries the union of both constraints.
+func (s *CaseCollisionSuite) TestNewlyRequiredIsPerRepair() {
+	s.seedType("Person", 1, `{"name":{"type":"string"}}`)
+	upperID := s.seedType("PERSON", 1, `{"badge":{"type":"string"}}`)
+	lowerID := s.seedType("person", 1, `{"nickname":{"type":"string"}}`)
+
+	for _, row := range []struct {
+		id, schema string
+	}{
+		{upperID, `{"type":"object","properties":{"badge":{"type":"string"}},"required":["badge"]}`},
+		{lowerID, `{"type":"object","properties":{"nickname":{"type":"string"}},"required":["nickname"]}`},
+	} {
+		_, err := s.DB().NewRaw(`
+			UPDATE kb.project_object_schema_registry SET json_schema = ?::jsonb WHERE id = ?::uuid
+		`, row.schema, row.id).Exec(s.Ctx)
+		s.Require().NoError(err)
+	}
+
+	plan, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+	s.Require().Len(plan.Repairs, 2, "the three-row group has two losers")
+
+	requiredByLoser := map[string][]string{}
+	for _, repair := range plan.Repairs {
+		requiredByLoser[repair.Loser.TypeName] = repair.NewlyRequired
+	}
+	s.Equal([]string{"badge"}, requiredByLoser["PERSON"], "the first repair reports only its own tightening")
+	s.Equal([]string{"nickname"}, requiredByLoser["person"], "the second must not re-report the first loser's key")
+
+	_, err = s.repairer().Apply(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+
+	live := s.liveTypes()
+	s.Require().Len(live, 1)
+	var merged struct {
+		Required []string `json:"required"`
+	}
+	s.Require().NoError(json.Unmarshal([]byte(live[0].Schema), &merged))
+	s.ElementsMatch([]string{"badge", "nickname"}, merged.Required, "the merged definition keeps both constraints")
+}

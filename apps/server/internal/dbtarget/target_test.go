@@ -1,4 +1,4 @@
-package main
+package dbtarget
 
 import (
 	"strings"
@@ -195,9 +195,9 @@ func TestResolveTargetPrecedence(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := resolveTarget(fakeEnv(tt.env))
+			got, err := Resolve(fakeEnv(tt.env), "memory-migrate")
 			if err != nil {
-				t.Fatalf("resolveTarget() error = %v", err)
+				t.Fatalf("Resolve() error = %v", err)
 			}
 			if got.Host != tt.wantHost {
 				t.Errorf("Host = %q, want %q", got.Host, tt.wantHost)
@@ -229,17 +229,17 @@ func TestResolveTargetPrecedence(t *testing.T) {
 
 func TestResolveTargetErrors(t *testing.T) {
 	t.Run("missing password without DATABASE_URL", func(t *testing.T) {
-		if _, err := resolveTarget(fakeEnv(map[string]string{})); err == nil {
-			t.Fatal("resolveTarget() error = nil, want error about missing password")
+		if _, err := Resolve(fakeEnv(map[string]string{}), "memory-migrate"); err == nil {
+			t.Fatal("Resolve() error = nil, want error about missing password")
 		} else if !strings.Contains(err.Error(), "POSTGRES_PASSWORD") {
 			t.Errorf("error = %q, want it to mention POSTGRES_PASSWORD", err)
 		}
 	})
 
 	t.Run("missing password still returns the resolved target", func(t *testing.T) {
-		got, err := resolveTarget(fakeEnv(map[string]string{"DB_HOST": "db"}))
+		got, err := Resolve(fakeEnv(map[string]string{"DB_HOST": "db"}), "memory-migrate")
 		if err == nil {
-			t.Fatal("resolveTarget() error = nil, want missing-password error")
+			t.Fatal("Resolve() error = nil, want missing-password error")
 		}
 		if got.Host != "db" || got.hostSource != "DB_HOST/DB_PORT" || !got.explicitHost {
 			t.Errorf("target = %+v, want host/db host source resolved so the caller can log it and fail closed", got)
@@ -247,9 +247,9 @@ func TestResolveTargetErrors(t *testing.T) {
 	})
 
 	t.Run("DATABASE_URL without userinfo does not panic", func(t *testing.T) {
-		got, err := resolveTarget(fakeEnv(map[string]string{"DATABASE_URL": "postgres://host:5432/db"}))
+		got, err := Resolve(fakeEnv(map[string]string{"DATABASE_URL": "postgres://host:5432/db"}), "memory-migrate")
 		if err != nil {
-			t.Fatalf("resolveTarget() error = %v", err)
+			t.Fatalf("Resolve() error = %v", err)
 		}
 		if got.Host != "host" || got.User != "" {
 			t.Errorf("target = %+v, want host=host user=\"\"", got)
@@ -257,14 +257,14 @@ func TestResolveTargetErrors(t *testing.T) {
 	})
 
 	t.Run("unparseable DATABASE_URL", func(t *testing.T) {
-		if _, err := resolveTarget(fakeEnv(map[string]string{"DATABASE_URL": "://not-a-url"})); err == nil {
-			t.Fatal("resolveTarget() error = nil, want invalid DATABASE_URL error")
+		if _, err := Resolve(fakeEnv(map[string]string{"DATABASE_URL": "://not-a-url"}), "memory-migrate"); err == nil {
+			t.Fatal("Resolve() error = nil, want invalid DATABASE_URL error")
 		}
 	})
 
 	t.Run("DATABASE_URL without host", func(t *testing.T) {
-		if _, err := resolveTarget(fakeEnv(map[string]string{"DATABASE_URL": "postgres:///db"})); err == nil {
-			t.Fatal("resolveTarget() error = nil, want missing host error")
+		if _, err := Resolve(fakeEnv(map[string]string{"DATABASE_URL": "postgres:///db"}), "memory-migrate"); err == nil {
+			t.Fatal("Resolve() error = nil, want missing host error")
 		}
 	})
 }
@@ -337,7 +337,7 @@ func TestDecideTargetFailClosed(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := decideTarget(tt.target, tt.mutating, tt.allowLocalhost)
+			got := Decide(tt.target, tt.mutating, tt.allowLocalhost)
 			if got.Refuse != tt.wantRefuse {
 				t.Fatalf("Refuse = %v, want %v (reason=%q)", got.Refuse, tt.wantRefuse, got.Reason)
 			}
@@ -353,31 +353,71 @@ func TestDecideTargetFailClosed(t *testing.T) {
 	}
 }
 
+// TestConflictWarning pins the shared operator warning both commands print when a
+// loopback target was resolved ambiguously.
+func TestConflictWarning(t *testing.T) {
+	t.Run("implicit localhost default", func(t *testing.T) {
+		target, err := Resolve(fakeEnv(map[string]string{"POSTGRES_PASSWORD": "pw"}), "memory-schemaregistry")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := target.ConflictWarning()
+		if !strings.Contains(got, "no database host was configured") {
+			t.Errorf("ConflictWarning() = %q, want the unconfigured-host warning", got)
+		}
+	})
+
+	t.Run("host variable points elsewhere", func(t *testing.T) {
+		target, err := Resolve(fakeEnv(map[string]string{
+			"DB_HOST": "localhost", "POSTGRES_HOST": "db", "POSTGRES_PASSWORD": "pw",
+		}), "memory-schemaregistry")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := target.ConflictWarning()
+		if !strings.Contains(got, "POSTGRES_HOST=db points somewhere other than") {
+			t.Errorf("ConflictWarning() = %q, want the conflicting-host warning", got)
+		}
+	})
+
+	t.Run("unambiguous target has no warning", func(t *testing.T) {
+		target, err := Resolve(fakeEnv(map[string]string{
+			"POSTGRES_HOST": "db", "POSTGRES_PASSWORD": "pw",
+		}), "memory-schemaregistry")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := target.ConflictWarning(); got != "" {
+			t.Errorf("ConflictWarning() = %q, want none", got)
+		}
+	})
+}
+
 func TestIsMutatingCommand(t *testing.T) {
 	mutating := []string{"up", "up-to", "down", "mark-applied"}
 	readOnly := []string{"status", "version", "create", "", "bogus"}
 	for _, cmd := range mutating {
-		if !isMutatingCommand(cmd) {
-			t.Errorf("isMutatingCommand(%q) = false, want true", cmd)
+		if !IsMutatingCommand(cmd) {
+			t.Errorf("IsMutatingCommand(%q) = false, want true", cmd)
 		}
 	}
 	for _, cmd := range readOnly {
-		if isMutatingCommand(cmd) {
-			t.Errorf("isMutatingCommand(%q) = true, want false", cmd)
+		if IsMutatingCommand(cmd) {
+			t.Errorf("IsMutatingCommand(%q) = true, want false", cmd)
 		}
 	}
 }
 
 func TestLogLineNeverLeaksPassword(t *testing.T) {
-	target, err := resolveTarget(fakeEnv(map[string]string{
+	target, err := Resolve(fakeEnv(map[string]string{
 		"POSTGRES_PASSWORD": "sup3r-s3cret",
 		"POSTGRES_HOST":     "db.internal",
 		"POSTGRES_PORT":     "6543",
 		"POSTGRES_DB":       "memtest",
 		"POSTGRES_USER":     "migrator",
-	}))
+	}), "memory-migrate")
 	if err != nil {
-		t.Fatalf("resolveTarget() error = %v", err)
+		t.Fatalf("Resolve() error = %v", err)
 	}
 
 	line := target.LogLine()
@@ -405,31 +445,44 @@ func TestDSN(t *testing.T) {
 	}
 }
 
-// TestDSNApplicationName pins that migration connections announce an
-// application_name: memory-migrate by default, overridable via
-// DB_APPLICATION_NAME, and that the DATABASE_URL path appends/preserves one.
+// TestDSNApplicationName pins that connections announce an application_name: the
+// caller's default overridable via DB_APPLICATION_NAME, and that the DATABASE_URL
+// path appends/preserves one.
 func TestDSNApplicationName(t *testing.T) {
 	t.Run("default memory-migrate", func(t *testing.T) {
-		target, err := resolveTarget(fakeEnv(map[string]string{
+		target, err := Resolve(fakeEnv(map[string]string{
 			"POSTGRES_PASSWORD": "pw",
 			"POSTGRES_HOST":     "db",
-		}))
+		}), "memory-migrate")
 		if err != nil {
-			t.Fatalf("resolveTarget() error = %v", err)
+			t.Fatalf("Resolve() error = %v", err)
 		}
 		if !strings.Contains(target.DSN(), "application_name=memory-migrate") {
 			t.Errorf("DSN() = %q, want application_name=memory-migrate", target.DSN())
 		}
 	})
 
+	t.Run("default memory-schemaregistry", func(t *testing.T) {
+		target, err := Resolve(fakeEnv(map[string]string{
+			"POSTGRES_PASSWORD": "pw",
+			"POSTGRES_HOST":     "db",
+		}), "memory-schemaregistry")
+		if err != nil {
+			t.Fatalf("Resolve() error = %v", err)
+		}
+		if !strings.Contains(target.DSN(), "application_name=memory-schemaregistry") {
+			t.Errorf("DSN() = %q, want application_name=memory-schemaregistry", target.DSN())
+		}
+	})
+
 	t.Run("honors DB_APPLICATION_NAME override", func(t *testing.T) {
-		target, err := resolveTarget(fakeEnv(map[string]string{
+		target, err := Resolve(fakeEnv(map[string]string{
 			"POSTGRES_PASSWORD":   "pw",
 			"POSTGRES_HOST":       "db",
 			"DB_APPLICATION_NAME": "my-migrator",
-		}))
+		}), "memory-migrate")
 		if err != nil {
-			t.Fatalf("resolveTarget() error = %v", err)
+			t.Fatalf("Resolve() error = %v", err)
 		}
 		if !strings.Contains(target.DSN(), "application_name=my-migrator") {
 			t.Errorf("DSN() = %q, want application_name=my-migrator", target.DSN())
@@ -437,11 +490,11 @@ func TestDSNApplicationName(t *testing.T) {
 	})
 
 	t.Run("DATABASE_URL lacking application_name gets memory-migrate", func(t *testing.T) {
-		target, err := resolveTarget(fakeEnv(map[string]string{
+		target, err := Resolve(fakeEnv(map[string]string{
 			"DATABASE_URL": "postgres://u:p@host:5432/db",
-		}))
+		}), "memory-migrate")
 		if err != nil {
-			t.Fatalf("resolveTarget() error = %v", err)
+			t.Fatalf("Resolve() error = %v", err)
 		}
 		if !strings.Contains(target.DSN(), "application_name=memory-migrate") {
 			t.Errorf("DSN() = %q, want application_name=memory-migrate", target.DSN())
@@ -449,11 +502,11 @@ func TestDSNApplicationName(t *testing.T) {
 	})
 
 	t.Run("DATABASE_URL application_name preserved", func(t *testing.T) {
-		target, err := resolveTarget(fakeEnv(map[string]string{
+		target, err := Resolve(fakeEnv(map[string]string{
 			"DATABASE_URL": "postgres://u:p@host:5432/db?application_name=from-url",
-		}))
+		}), "memory-migrate")
 		if err != nil {
-			t.Fatalf("resolveTarget() error = %v", err)
+			t.Fatalf("Resolve() error = %v", err)
 		}
 		if !strings.Contains(target.DSN(), "application_name=from-url") {
 			t.Errorf("DSN() = %q, want application_name=from-url", target.DSN())
@@ -461,15 +514,15 @@ func TestDSNApplicationName(t *testing.T) {
 	})
 }
 
-// TestConnectionURL pins the URL actually dialed by the migrate CLI. main.go
-// uses the raw DATABASE_URL when it is set, so target.DSN() alone does not
-// prove application_name reaches the connection on that path.
+// TestConnectionURL pins the URL actually dialed by the commands. Using the raw
+// DATABASE_URL when it is set, so target.DSN() alone does not prove
+// application_name reaches the connection on that path.
 func TestConnectionURL(t *testing.T) {
 	t.Run("component path matches DSN", func(t *testing.T) {
-		target, err := resolveTarget(fakeEnv(map[string]string{
+		target, err := Resolve(fakeEnv(map[string]string{
 			"POSTGRES_PASSWORD": "pw",
 			"POSTGRES_HOST":     "db",
-		}))
+		}), "memory-migrate")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -484,7 +537,7 @@ func TestConnectionURL(t *testing.T) {
 
 	t.Run("DATABASE_URL without application_name gets default", func(t *testing.T) {
 		raw := "postgres://u:p@host:5432/db"
-		target, err := resolveTarget(fakeEnv(map[string]string{"DATABASE_URL": raw}))
+		target, err := Resolve(fakeEnv(map[string]string{"DATABASE_URL": raw}), "memory-migrate")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -499,7 +552,7 @@ func TestConnectionURL(t *testing.T) {
 
 	t.Run("DATABASE_URL application_name preserved", func(t *testing.T) {
 		raw := "postgres://u:p@host:5432/db?application_name=from-url"
-		target, err := resolveTarget(fakeEnv(map[string]string{"DATABASE_URL": raw}))
+		target, err := Resolve(fakeEnv(map[string]string{"DATABASE_URL": raw}), "memory-migrate")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -514,7 +567,7 @@ func TestConnectionURL(t *testing.T) {
 
 	t.Run("DATABASE_URL unmodelled params preserved", func(t *testing.T) {
 		raw := "postgres://u:p@host:5432/db?search_path=kb&sslmode=require"
-		target, err := resolveTarget(fakeEnv(map[string]string{"DATABASE_URL": raw}))
+		target, err := Resolve(fakeEnv(map[string]string{"DATABASE_URL": raw}), "memory-migrate")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -529,10 +582,10 @@ func TestConnectionURL(t *testing.T) {
 
 	t.Run("DB_APPLICATION_NAME override applies on DATABASE_URL path", func(t *testing.T) {
 		raw := "postgres://u:p@host:5432/db"
-		target, err := resolveTarget(fakeEnv(map[string]string{
+		target, err := Resolve(fakeEnv(map[string]string{
 			"DATABASE_URL":        raw,
 			"DB_APPLICATION_NAME": "my-migrator",
-		}))
+		}), "memory-migrate")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -551,7 +604,7 @@ func TestConnectionURL(t *testing.T) {
 // in the startup packet as application_name.
 func TestConnectionURLReachesPgxRuntimeParams(t *testing.T) {
 	raw := "postgres://u:p@host:5432/db"
-	target, err := resolveTarget(fakeEnv(map[string]string{"DATABASE_URL": raw}))
+	target, err := Resolve(fakeEnv(map[string]string{"DATABASE_URL": raw}), "memory-migrate")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -606,5 +659,94 @@ func TestTargetIsLoopback(t *testing.T) {
 		if (Target{Host: host}).IsLoopback() {
 			t.Errorf("IsLoopback(%q) = true, want false", host)
 		}
+	}
+}
+
+// TestResolveAndConnectionURL covers the resolution emergent-schemaregistry
+// depends on: the self-hosted compose sets POSTGRES_HOST/POSTGRES_PORT/POSTGRES_DB
+// and docker exec inherits none of the entrypoint's exports, so both commands must
+// read those spellings and agree.
+func TestResolveAndConnectionURL(t *testing.T) {
+	cases := []struct {
+		name     string
+		env      map[string]string
+		want     string
+		wantWarn string
+		wantErr  bool
+	}{
+		{
+			name: "database url wins",
+			env:  map[string]string{"DATABASE_URL": "postgres://u:p@db:5432/x", "POSTGRES_HOST": "other"},
+			want: "postgres://u:p@db:5432/x?application_name=memory-schemaregistry",
+		},
+		{
+			name: "self-hosted compose spelling",
+			env: map[string]string{
+				"POSTGRES_HOST": "db", "POSTGRES_PORT": "5432", "POSTGRES_DB": "emergent",
+				"POSTGRES_USER": "emergent", "POSTGRES_PASSWORD": "pw",
+			},
+			want: "postgres://emergent:pw@db:5432/emergent?application_name=memory-schemaregistry&sslmode=disable",
+		},
+		{
+			name: "db host wins over postgres host",
+			env: map[string]string{
+				"DB_HOST": "db", "POSTGRES_HOST": "ignored", "POSTGRES_PASSWORD": "pw",
+			},
+			want: "postgres://emergent:pw@db:5432/emergent?application_name=memory-schemaregistry&sslmode=disable",
+		},
+		{
+			name:     "no host defaults to loopback and says so",
+			env:      map[string]string{"POSTGRES_PASSWORD": "pw"},
+			want:     "postgres://emergent:pw@localhost:5432/emergent?application_name=memory-schemaregistry&sslmode=disable",
+			wantWarn: "no database host was configured",
+		},
+		{
+			name: "loopback resolved while postgres host points elsewhere",
+			env: map[string]string{
+				"DB_HOST": "localhost", "POSTGRES_HOST": "db", "POSTGRES_PASSWORD": "pw",
+			},
+			want:     "postgres://emergent:pw@localhost:5432/emergent?application_name=memory-schemaregistry&sslmode=disable",
+			wantWarn: "POSTGRES_HOST=db points somewhere other than",
+		},
+		{
+			name: "credentials escaped",
+			env: map[string]string{
+				"POSTGRES_HOST": "db", "POSTGRES_PASSWORD": "p@ss:w/rd",
+			},
+			want: "postgres://emergent:p%40ss%3Aw%2Frd@db:5432/emergent?application_name=memory-schemaregistry&sslmode=disable",
+		},
+		{
+			name:    "no credential source",
+			env:     map[string]string{"POSTGRES_HOST": "db"},
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := Resolve(fakeEnv(tc.env), "memory-schemaregistry")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			got, err := target.ConnectionURL(tc.env["DATABASE_URL"])
+			if err != nil {
+				t.Fatalf("ConnectionURL: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("dsn = %q,\nwant  %q", got, tc.want)
+			}
+			warning := target.ConflictWarning()
+			if tc.wantWarn != "" && !strings.Contains(warning, tc.wantWarn) {
+				t.Fatalf("warning = %q, want it to contain %q", warning, tc.wantWarn)
+			}
+			if tc.wantWarn == "" && warning != "" {
+				t.Fatalf("unexpected warning: %q", warning)
+			}
+		})
 	}
 }
