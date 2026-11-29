@@ -2,6 +2,7 @@ package schemaregistry_test
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -294,6 +295,22 @@ func TestTreeReconcilerLiftsOnlyTheOldMaxTotalTypes(t *testing.T) {
 		"the gate must read the lifted value")
 	require.Equal(t, 60, effective(keptProject).Discovery.MaxTotalTypes,
 		"a deliberate value is left alone")
+}
+
+// TestRegisterTreeReconcileRefusesABrokenTreeAtStartup pins the startup half of
+// task 2.6: the pass runs during fx construction and returns the integrity error,
+// so the app is never built (and no listener exists) over a tree it cannot prove.
+func TestRegisterTreeReconcileRefusesABrokenTreeAtStartup(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Startup")
+
+	seedRegistryRow(t, ctx, db, projectID, "A", "B", `{"type":"object"}`)
+	seedRegistryRow(t, ctx, db, projectID, "B", "A", `{"type":"object"}`)
+
+	err := schemaregistry.RegisterTreeReconcile(db, slog.Default())
+	require.Error(t, err)
+	require.Contains(t, err.Error(), projectID)
+	require.Contains(t, err.Error(), "cycle")
 }
 
 // TestTreeIntegrityCheckReportsEveryKindOfViolation is the read-only half of

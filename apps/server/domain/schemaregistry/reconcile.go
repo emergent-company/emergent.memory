@@ -41,7 +41,6 @@ import (
 	"strings"
 
 	"github.com/uptrace/bun"
-	"go.uber.org/fx"
 
 	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/pipeline"
@@ -619,35 +618,39 @@ func checkTree(rows []treeRow) []TreeViolation {
 	return out
 }
 
-// RegisterTreeReconcileLifecycle runs the reconciliation at startup and refuses
-// to serve when a project's tree cannot be proved (design D8). It is idempotent,
-// so an ordinary boot on a reconciled database writes nothing.
-func RegisterTreeReconcileLifecycle(lc fx.Lifecycle, db bun.IDB, log *slog.Logger) {
+// RegisterTreeReconcile runs the reconciliation while the fx app is being
+// constructed, not from an OnStart hook (design D8: the server does not begin
+// serving until every project's reconciliation has committed).
+//
+// The ordering is the reason. `server.Module` is registered before
+// `schemaregistry.Module` in cmd/server/main.go, and its OnStart hook starts
+// listening immediately, so an OnStart hook here would leave a window in which
+// the server answers requests over a project whose tree has not been proved. fx
+// runs every Invoke before any lifecycle hook, so this pass commits — or refuses
+// — before a listener exists. It is idempotent, so an ordinary boot on a
+// reconciled database writes nothing.
+func RegisterTreeReconcile(db bun.IDB, log *slog.Logger) error {
 	log = log.With(logger.Scope("schemaregistry.tree_reconcile"))
-	lc.Append(fx.Hook{
-		OnStart: func(ctx context.Context) error {
-			reconciler, err := NewShippedTreeReconciler(db)
-			if err != nil {
-				return err
-			}
-			report, err := reconciler.ReconcileAll(ctx)
-			if err != nil {
-				return fmt.Errorf("object-type ancestry reconciliation: %w", err)
-			}
-			log.Info("object-type ancestry reconciliation complete",
-				"projects", len(report.Projects),
-				"changed", report.Changed(),
-				"parents_set", report.ParentsSet(),
-				"projected", report.ProjectedCount(),
-				"policies_lifted", report.PoliciesLifted(),
-			)
-			for _, project := range report.Projects {
-				if project.PolicyLiftError != "" {
-					log.Warn("stored pipeline policy was left alone by the max_total_types lift",
-						"project", project.ProjectID, "error", project.PolicyLiftError)
-				}
-			}
-			return nil
-		},
-	})
+	reconciler, err := NewShippedTreeReconciler(db)
+	if err != nil {
+		return err
+	}
+	report, err := reconciler.ReconcileAll(context.Background())
+	if err != nil {
+		return fmt.Errorf("object-type ancestry reconciliation: %w", err)
+	}
+	log.Info("object-type ancestry reconciliation complete",
+		"projects", len(report.Projects),
+		"changed", report.Changed(),
+		"parents_set", report.ParentsSet(),
+		"projected", report.ProjectedCount(),
+		"policies_lifted", report.PoliciesLifted(),
+	)
+	for _, project := range report.Projects {
+		if project.PolicyLiftError != "" {
+			log.Warn("stored pipeline policy was left alone by the max_total_types lift",
+				"project", project.ProjectID, "error", project.PolicyLiftError)
+		}
+	}
+	return nil
 }

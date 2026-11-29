@@ -9,5 +9,5 @@ var Module = fx.Module("schemaregistry",
 	fx.Provide(NewRepository),
 	fx.Provide(NewHandler),
 	fx.Invoke(RegisterRoutes),
-	fx.Invoke(RegisterTreeReconcileLifecycle),
+	fx.Invoke(RegisterTreeReconcile),
 )
