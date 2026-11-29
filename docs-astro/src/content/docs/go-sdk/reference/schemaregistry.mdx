@@ -89,9 +89,29 @@ is a `400` naming the types involved.
 func (c *Client) DeleteType(ctx context.Context, projectID, typeName string) error
 ```
 
-Removes a type from the project registry. Note: only `source: "custom"` or `source: "discovered"` types can be deleted; schema types must be removed by uninstalling the schema.
+Removes a type from the project registry, and its version history with it. Note: only `source: "custom"` or `source: "discovered"` types can be deleted; schema types must be removed by uninstalling the schema.
+
+A type that still has live child types is refused with `409` naming them, because the children's parent edge would then point at a type no live row holds. Re-parent or delete the children first. A type whose definition history must survive is retired (`RetireType`) instead of deleted.
 
 `DELETE /api/schema-registry/projects/:projectId/types/:typeName`
+
+---
+
+### RetireType
+
+```go
+func (c *Client) RetireType(ctx context.Context, projectID, typeName string) (*RetiredType, error)
+```
+
+Retires a leaf type in place instead of deleting it. The row is kept — so every version snapshot it holds stays readable — and loses only its live spelling: it is renamed to `<name>~superseded-<id>`, marked superseded, and disabled, so it is no longer listed, resolved as a parent, or offered to extraction. The live spelling is freed, so a later `CreateType` may declare it again as a new type with its own history.
+
+The archived spelling is chosen by the server, which is why the call returns the retired row rather than a `204`: a caller that wants to address the retired row again (its version history, say) needs that spelling. Type names may not contain `~`, so the archived spelling can never be declared by a client.
+
+A type that still has live child types is refused with `409` naming them — retiring it is the same harm as deleting it. A type with no live children may be retired even if it is a projected ancestor, and a projected row is retired by the same call once its children are gone.
+
+A second retire of the same name is `404`: only a live row is addressed by its live spelling, and the archived row is addressed by its own. Because a retirement frees the live spelling, the same name can be declared and retired again later, which is why a repeated retire has no single row to report — read the type list to see what is live.
+
+`POST /api/schema-registry/projects/:projectId/types/:typeName/retire`
 
 ---
 
@@ -140,6 +160,22 @@ type SchemaRegistryEntry struct {
     UpdatedAt             time.Time              `json:"updated_at"`
     OutgoingRelationships []RelationshipTypeInfo `json:"outgoing_relationships,omitempty"`
     IncomingRelationships []RelationshipTypeInfo `json:"incoming_relationships,omitempty"`
+}
+```
+
+### RetiredType
+
+The response of `RetireType`: the retired row under its archived spelling.
+
+```go
+type RetiredType struct {
+    ID            string    `json:"id"`
+    ProjectID     string    `json:"projectId"`
+    TypeName      string    `json:"typeName"`      // the archived spelling
+    SchemaVersion int       `json:"schemaVersion"` // unchanged by the retirement
+    Enabled       bool      `json:"enabled"`       // false
+    SupersededAt  time.Time `json:"supersededAt"`
+    SupersededBy  string    `json:"supersededBy"`  // the row's own id when nothing replaced it
 }
 ```
 

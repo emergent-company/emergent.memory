@@ -376,6 +376,52 @@ func (h *Handler) DeleteType(c echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
+// RetireType handles POST /api/schema-registry/projects/:projectId/types/:typeName/retire
+// @Summary      Retire registered type
+// @Description  Retires a leaf type in place: its spelling is archived as <name>~superseded-<id>, the row is marked superseded and disabled, and every version snapshot is kept. The live spelling is freed for a new type. A type that still has live child types is refused with 409 naming them; a retired or unknown name is 404.
+// @Tags         schema-registry
+// @Accept       json
+// @Produce      json
+// @Param        projectId path string true "Project ID (UUID)"
+// @Param        typeName path string true "Object type name"
+// @Success      200 {object} ProjectObjectSchemaRegistry "Retired type, under its archived spelling"
+// @Failure      400 {object} apperror.Error "Bad request"
+// @Failure      401 {object} apperror.Error "Unauthorized"
+// @Failure      404 {object} apperror.Error "Type not found"
+// @Failure      409 {object} apperror.Error "Type still has live children"
+// @Failure      500 {object} apperror.Error "Internal server error"
+// @Router       /api/schema-registry/projects/{projectId}/types/{typeName}/retire [post]
+// @Security     bearerAuth
+func (h *Handler) RetireType(c echo.Context) error {
+
+	projectID := c.Param("projectId")
+	typeName := c.Param("typeName")
+	if projectID == "" || typeName == "" {
+		return apperror.NewBadRequest("projectId and typeName are required")
+	}
+
+	retired, err := h.repo.RetireType(c.Request().Context(), projectID, typeName)
+	if err != nil {
+		// Same mapping as DeleteType: the live-children conflict already carries
+		// its status and names the children, and only a live row is retirable, so
+		// an unknown or already-archived name is a 404.
+		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
+			return appErr
+		}
+		if strings.Contains(err.Error(), "project not found") {
+			return apperror.NewBadRequest("Project not found")
+		}
+		if strings.Contains(err.Error(), "type not found") {
+			return apperror.NewNotFound("Type", typeName)
+		}
+		return apperror.NewInternal("failed to retire type", err)
+	}
+
+	// 200 with the row, not 204: the archived spelling is chosen by the server, so
+	// the caller cannot address the retired row again without being told it.
+	return c.JSON(http.StatusOK, retired)
+}
+
 // ListRelationshipTypes handles GET /api/schema-registry/projects/:projectId/relationship-types
 func (h *Handler) ListRelationshipTypes(c echo.Context) error {
 	projectID := c.Param("projectId")

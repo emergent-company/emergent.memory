@@ -14,6 +14,7 @@ import (
 var registryReadAllowlist = map[string]string{
 	"domain/schemaregistry/collision.go": "the case-collision repair runs against the PRE-hierarchy schema, which has no superseded_at column to filter on (see the comment on plan)",
 	"domain/blueprints/repository.go":    "the orphaned-pack check is referential integrity, not a live-type read: a pack still referenced only by a retired row must not be treated as orphaned, or deleting it would cascade the preserved definitions away",
+	"domain/schemaregistry/retire.go":    "the archived-spelling probe must see retired rows too: the per-project uniqueness index covers them, so a spelling a retirement already used is not free",
 }
 
 // sqlStatementEnd returns where the SQL statement that starts at offset stops.

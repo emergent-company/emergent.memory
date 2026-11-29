@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -268,4 +269,77 @@ func TestDeleteTypeTreatsAnUnparentedRowAsAChildOfAMaterializedRoot(t *testing.T
 	require.NoError(t, repo.DeleteType(ctx, projectID, "Thing"),
 		"a root row with no children is a leaf; the root stays implicit without it")
 	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Thing"))
+}
+
+// TestDeleteTypeRefusalNamesTenChildrenAndCountsTheRest covers the branch the
+// #1312 review recorded as unproven: a refusal spells out at most ten child names
+// and counts the rest, so a project with dozens of children gets an actionable
+// message rather than a body listing every one.
+func TestDeleteTypeRefusalNamesTenChildrenAndCountsTheRest(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Delete Many Children")
+
+	seedRegistryRow(t, ctx, db, projectID, "CreativeWork", "Thing", `{"type":"object"}`)
+	const children = 12
+	for i := 1; i <= children; i++ {
+		seedRegistryRow(t, ctx, db, projectID, fmt.Sprintf("Child%02d", i), "CreativeWork", `{"type":"object"}`)
+	}
+
+	err := newRegistryRepository(t, db).DeleteType(ctx, projectID, "CreativeWork")
+	require.Error(t, err)
+
+	appErr, ok := errors.AsType[*apperror.Error](err)
+	require.True(t, ok, "expected *apperror.Error, got %T: %v", err, err)
+	require.Equal(t, http.StatusConflict, appErr.HTTPStatus)
+	require.Contains(t, appErr.Message, "12 live child types", "the whole set is counted")
+	for i := 1; i <= 10; i++ {
+		require.Contains(t, appErr.Message, fmt.Sprintf("%q", fmt.Sprintf("Child%02d", i)),
+			"the first ten children are named")
+	}
+	require.NotContains(t, appErr.Message, `"Child11"`, "the eleventh is counted, not named")
+	require.Contains(t, appErr.Message, "and 2 more")
+	require.Equal(t, 1, liveTypeCount(t, ctx, db, projectID, "CreativeWork"))
+}
+
+// TestDeleteTypeNullsARetiredRowsReplacementPointer covers the other gap from the
+// #1312 review: `superseded_by` is ON DELETE SET NULL (00330), so deleting a leaf
+// that retired rows point at must succeed and leave those rows with a NULL
+// pointer and their snapshot intact — the history a retirement preserved must not
+// depend on the row that replaced it.
+func TestDeleteTypeNullsARetiredRowsReplacementPointer(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Delete Replacement Pointer")
+
+	// The shape 00330's duplicate collapse leaves behind: a live winner, and a
+	// retired loser under the archived spelling pointing at it.
+	seedRegistryRow(t, ctx, db, projectID, "Person", "Thing", `{"type":"object"}`)
+	winnerID := registryRowID(t, ctx, db, projectID, "Person")
+	loserID := seedRetiredRow(t, ctx, db, projectID, "Person~superseded-deadbeef", nil)
+	_, err := db.NewRaw(`
+		UPDATE kb.project_object_schema_registry
+		SET superseded_by = ?::uuid
+		WHERE id = ?::uuid
+	`, winnerID, loserID).Exec(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, versionRowCount(t, ctx, db, loserID), "the retired row has a snapshot to keep")
+
+	require.NoError(t, newRegistryRepository(t, db).DeleteType(ctx, projectID, "Person"),
+		"the pointer must not block deleting the row it names")
+
+	var pointer *string
+	require.NoError(t, db.NewRaw(`
+		SELECT superseded_by::text
+		FROM kb.project_object_schema_registry
+		WHERE id = ?::uuid
+	`, loserID).Scan(ctx, &pointer))
+	require.Nil(t, pointer, "ON DELETE SET NULL leaves the retired row pointing at nothing")
+	require.Equal(t, 1, versionRowCount(t, ctx, db, loserID), "and its snapshot is untouched")
+
+	var retiredSpelling string
+	require.NoError(t, db.NewRaw(`
+		SELECT type_name
+		FROM kb.project_object_schema_registry
+		WHERE id = ?::uuid AND superseded_at IS NOT NULL
+	`, loserID).Scan(ctx, &retiredSpelling))
+	require.Equal(t, "Person~superseded-deadbeef", retiredSpelling)
 }

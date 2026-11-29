@@ -1,6 +1,8 @@
 package schemaregistry
 
-// The delete side of the object-type tree (design D10, plan task 3.6).
+// The delete side of the object-type tree (design D10, plan task 3.6). The child
+// refusal below is shared with the retire path (retire.go), which is the same
+// tree write in a different shape.
 //
 // Deleting a type is the one write that can break the tree for rows the request
 // did not mention: every child keeps its stored parent edge, and that edge now
@@ -27,10 +29,10 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
-// deleteBlockerLimit bounds how many child names a refusal spells out. The whole
+// childBlockerLimit bounds how many child names a refusal spells out. The whole
 // set is always counted, so the message stays actionable without turning a
 // project with a hundred children into a hundred-name error body.
-const deleteBlockerLimit = 10
+const childBlockerLimit = 10
 
 // liveChildrenOf returns the live types whose parent edge resolves to target.
 //
@@ -77,14 +79,18 @@ func liveChildrenOf(target treeRow, liveRows []treeRow, live, catalogue map[stri
 	return children
 }
 
-// deleteRefusal is the state-conflict error a delete returns when the type still
-// has live children. It is a 409, not a 400: the request is well formed and
-// names a type that exists — the registry's state is what refuses it, the same
+// childRefusal is the state-conflict error a delete or a retire returns when the
+// type still has live children. It is a 409, not a 400: the request is well formed
+// and names a type that exists — the registry's state is what refuses it, the same
 // way a case-insensitive duplicate name is a conflict on create (design D4).
-func deleteRefusal(typeName string, children []string) error {
+//
+// `action` is the verb of the operation the caller asked for ("delete", "retire"):
+// both leave the children's parent edge pointing at a type no live row holds, so
+// both are refused by the same rule and the message says which one was refused.
+func childRefusal(action, typeName string, children []string) error {
 	named := children
-	if len(named) > deleteBlockerLimit {
-		named = named[:deleteBlockerLimit]
+	if len(named) > childBlockerLimit {
+		named = named[:childBlockerLimit]
 	}
 	quoted := make([]string, len(named))
 	for i, child := range named {
@@ -95,7 +101,7 @@ func deleteRefusal(typeName string, children []string) error {
 		list += fmt.Sprintf(", and %d more", omitted)
 	}
 	return apperror.NewConflict(fmt.Sprintf(
-		"cannot delete type %q: %d live child types resolve their parent to it (%s); re-parent or delete them first",
-		typeName, len(children), list,
+		"cannot %s type %q: %d live child types resolve their parent to it (%s); re-parent or delete them first",
+		action, typeName, len(children), list,
 	))
 }

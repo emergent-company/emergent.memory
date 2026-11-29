@@ -345,6 +345,12 @@ func (c *Client) UpdateType(ctx context.Context, projectID, typeName string, req
 
 // DeleteType removes a type from the project schema registry.
 // DELETE /api/schema-registry/projects/:projectId/types/:typeName
+//
+// Deleting removes the row and, with it, the type's version history. A type that
+// still has live child types is refused with 409 naming them, because retiring
+// or deleting it would leave their parent edge pointing at a type no live row
+// holds; re-parent or delete the children first. A type whose history must
+// survive is retired (RetireType) instead of deleted.
 func (c *Client) DeleteType(ctx context.Context, projectID, typeName string) error {
 	httpReq, err := http.NewRequestWithContext(ctx, "DELETE", c.base+"/api/schema-registry/projects/"+url.PathEscape(projectID)+"/types/"+url.PathEscape(typeName), nil)
 	if err != nil {
@@ -367,6 +373,70 @@ func (c *Client) DeleteType(ctx context.Context, projectID, typeName string) err
 
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
+}
+
+// RetiredType is a type after retirement: the row the API returns from
+// RetireType, under its archived spelling.
+//
+// The spelling is the field that matters: the server chooses it (see
+// RetireType), so a caller that wants to read the retired row again — its
+// version history, say — needs it from this response. Object type names cannot
+// contain the `~superseded-` marker, so the spelling cannot be declared and can
+// only ever name this retired row.
+type RetiredType struct {
+	ID            string `json:"id"`
+	ProjectID     string `json:"projectId"`
+	TypeName      string `json:"typeName"`
+	SchemaVersion int    `json:"schemaVersion"`
+	// Enabled is false on a retired row: it is no longer offered to extraction.
+	Enabled bool `json:"enabled"`
+	// SupersededAt is when the retirement happened. SupersededBy is the id of
+	// the row that replaced it, or the row's own id when it was retired with no
+	// replacement (a type retired by an operator, not by a duplicate collapse).
+	SupersededAt time.Time `json:"supersededAt"`
+	SupersededBy string    `json:"supersededBy"`
+}
+
+// RetireType retires a live type in place, keeping its definition history.
+// POST /api/schema-registry/projects/:projectId/types/:typeName/retire
+//
+// Unlike DeleteType it does not remove the row or its version snapshots: the row
+// is marked superseded, disabled and renamed to `<name>~superseded-<id>`, and
+// every definition it held stays readable through the version history. The live
+// spelling is freed, so a later CreateType may declare it again — as a new type
+// with its own history.
+//
+// A type that still has live child types is refused with 409 naming them; like
+// DeleteType, it can be re-parented or its children deleted first. Retiring an
+// already-retired or unknown name is 404: only a live row is addressed by its
+// live spelling, and the archived row is addressed by the spelling this method
+// returns.
+func (c *Client) RetireType(ctx context.Context, projectID, typeName string) (*RetiredType, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", c.base+"/api/schema-registry/projects/"+url.PathEscape(projectID)+"/types/"+url.PathEscape(typeName)+"/retire", nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	if err := c.setHeaders(req); err != nil {
+		return nil, err
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return nil, sdkerrors.ParseErrorResponse(resp)
+	}
+
+	var retired RetiredType
+	if err := json.NewDecoder(resp.Body).Decode(&retired); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+
+	return &retired, nil
 }
 
 // CreateRelationshipTypeRequest is the request to create or update a relationship type.
