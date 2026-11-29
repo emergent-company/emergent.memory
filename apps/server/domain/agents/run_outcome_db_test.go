@@ -1,0 +1,156 @@
+package agents
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
+
+	"github.com/emergent-company/emergent.memory/internal/testdb"
+)
+
+// insertSubjectRun inserts a run linked to a work object so the outcome
+// classifier sees a work run (`subject_object_id IS NOT NULL`).
+func insertSubjectRun(t *testing.T, db *bun.DB, ctx context.Context, agentID, status, canonicalID string) string {
+	t.Helper()
+	id := uuid.NewString()
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO kb.agent_runs (id, agent_id, status, started_at, subject_object_id) VALUES (?, ?, ?, now(), ?)`,
+		id, agentID, status, canonicalID)
+	require.NoError(t, err)
+	return id
+}
+
+// insertToolCall records one tool invocation for a run.
+func insertToolCall(t *testing.T, db *bun.DB, ctx context.Context, runID, toolName, input string, step int) {
+	t.Helper()
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO kb.agent_run_tool_calls (run_id, tool_name, input, step_number) VALUES (?, ?, ?::jsonb, ?)`,
+		runID, toolName, input, step)
+	require.NoError(t, err)
+}
+
+func runFailureClass(t *testing.T, db *bun.DB, ctx context.Context, runID string) string {
+	t.Helper()
+	var class *string
+	require.NoError(t, db.NewRaw(`SELECT failure_class FROM kb.agent_runs WHERE id = ?`, runID).Scan(ctx, &class))
+	if class == nil {
+		return ""
+	}
+	return *class
+}
+
+// TestRunOutcome_CompletedWithoutWritesIsNoArtifact is the issue's headline
+// case: a completed work run that made no write and no commit must carry
+// no_artifact, not look like success.
+func TestRunOutcome_CompletedWithoutWritesIsNoArtifact(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "agents_run_outcome_no_artifact")
+	t.Cleanup(tdb.Close)
+
+	_, projectID := insertOrgAndProject(t, tdb.DB, ctx)
+	agentID := insertRuntimeAgent(t, tdb.DB, ctx, projectID, "outcome-agent")
+	canonicalID := uuid.NewString()
+	runID := insertSubjectRun(t, tdb.DB, ctx, agentID, string(RunStatusRunning), canonicalID)
+	insertToolCall(t, tdb.DB, ctx, runID, "workspace_read", `{}`, 1)
+
+	repo := NewRepository(tdb.DB)
+	require.NoError(t, repo.CompleteRunWithSteps(ctx, runID, map[string]any{"ok": true}, 2, 100))
+
+	require.Equal(t, string(FailureClassNoArtifact), runFailureClass(t, tdb.DB, ctx, runID))
+}
+
+// TestRunOutcome_CompletedWithWriteIsNotClassified is the negative half: a run
+// that actually wrote must not be labelled no_artifact.
+func TestRunOutcome_CompletedWithWriteIsNotClassified(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "agents_run_outcome_with_write")
+	t.Cleanup(tdb.Close)
+
+	_, projectID := insertOrgAndProject(t, tdb.DB, ctx)
+	agentID := insertRuntimeAgent(t, tdb.DB, ctx, projectID, "outcome-agent")
+	canonicalID := uuid.NewString()
+	runID := insertSubjectRun(t, tdb.DB, ctx, agentID, string(RunStatusRunning), canonicalID)
+	insertToolCall(t, tdb.DB, ctx, runID, "workspace_write", `{}`, 1)
+	insertToolCall(t, tdb.DB, ctx, runID, "workspace_read", `{}`, 2)
+
+	repo := NewRepository(tdb.DB)
+	require.NoError(t, repo.CompleteRunWithSteps(ctx, runID, map[string]any{"ok": true}, 2, 100))
+
+	require.Empty(t, runFailureClass(t, tdb.DB, ctx, runID))
+}
+
+// TestRunOutcome_StoppedWritingIsNonConverging covers the second completed
+// shape: writes happened, but not within the last nonConvergingWindowSteps.
+func TestRunOutcome_StoppedWritingIsNonConverging(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "agents_run_outcome_non_converging")
+	t.Cleanup(tdb.Close)
+
+	_, projectID := insertOrgAndProject(t, tdb.DB, ctx)
+	agentID := insertRuntimeAgent(t, tdb.DB, ctx, projectID, "outcome-agent")
+	canonicalID := uuid.NewString()
+	runID := insertSubjectRun(t, tdb.DB, ctx, agentID, string(RunStatusRunning), canonicalID)
+	insertToolCall(t, tdb.DB, ctx, runID, "workspace_write", `{}`, 1)
+	insertToolCall(t, tdb.DB, ctx, runID, "workspace_read", `{}`, nonConvergingWindowSteps+5)
+
+	repo := NewRepository(tdb.DB)
+	require.NoError(t, repo.CompleteRunWithSteps(ctx, runID, map[string]any{"ok": true}, nonConvergingWindowSteps+5, 100))
+
+	require.Equal(t, string(FailureClassNonConverging), runFailureClass(t, tdb.DB, ctx, runID))
+}
+
+// TestRunOutcome_BlockClassWins verifies the precedence rule: a class already
+// written by a block producer (step_limit) is never overwritten by the
+// finalization classifier.
+func TestRunOutcome_BlockClassWins(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "agents_run_outcome_block_wins")
+	t.Cleanup(tdb.Close)
+
+	_, projectID := insertOrgAndProject(t, tdb.DB, ctx)
+	agentID := insertRuntimeAgent(t, tdb.DB, ctx, projectID, "outcome-agent")
+	canonicalID := uuid.NewString()
+	runID := insertSubjectRun(t, tdb.DB, ctx, agentID, string(RunStatusRunning), canonicalID)
+
+	repo := NewRepository(tdb.DB)
+	require.NoError(t, repo.SetRunFailureClass(ctx, runID, FailureClassStepLimit))
+	require.NoError(t, repo.CompleteRunWithSteps(ctx, runID, map[string]any{"ok": true}, 2, 100))
+
+	require.Equal(t, string(FailureClassStepLimit), runFailureClass(t, tdb.DB, ctx, runID))
+}
+
+// TestRunOutcome_FailureClassifiesInfrastructure covers the measured production
+// errors from the issue: a watchdog kill used to be an unclassified failure.
+func TestRunOutcome_FailureClassifiesInfrastructure(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "agents_run_outcome_infra")
+	t.Cleanup(tdb.Close)
+
+	_, projectID := insertOrgAndProject(t, tdb.DB, ctx)
+	agentID := insertRuntimeAgent(t, tdb.DB, ctx, projectID, "outcome-agent")
+	runID := insertSubjectRun(t, tdb.DB, ctx, agentID, string(RunStatusRunning), uuid.NewString())
+
+	repo := NewRepository(tdb.DB)
+	require.NoError(t, repo.FailRunWithSteps(ctx, runID,
+		"agent stopped: step watchdog timeout — no progress within 10m0s", 20))
+
+	require.Equal(t, string(FailureClassStepWatchdog), runFailureClass(t, tdb.DB, ctx, runID))
+}

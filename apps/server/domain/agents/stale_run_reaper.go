@@ -503,6 +503,11 @@ func (r *StaleRunReaper) reapAbandonedPausedWorkRuns(ctx context.Context) {
 			)
 			continue
 		}
+		// Write the class on the run too, not only on the block: one query on
+		// the run the board displays must answer why the item stopped.
+		if c.PauseReason == string(SuspendReasonStepLimit) {
+			_ = r.repo.SetRunFailureClass(ctx, c.RunID, FailureClassStepLimit)
+		}
 		r.log.Warn("cancelled abandoned paused work run and blocked its work item",
 			slog.String("run_id", c.RunID),
 			slog.String("canonical_id", c.SubjectObjectID),

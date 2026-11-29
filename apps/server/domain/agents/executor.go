@@ -5200,6 +5200,13 @@ func (ae *AgentExecutor) runPipeline(
 			pauseSummary["reason"] = pauseReason
 			pauseSummary["question_id"] = askPauseState.QuestionID()
 		}
+		// A step-limit pause is a run-outcome, not a success: record it on the
+		// run so the board can tell "stopped at its step budget" from "paused
+		// waiting for a human". An awaiting-input pause gets no failure class:
+		// it has its own answer path and must not be offered retry/continue.
+		if pauseReason == "step_limit_reached" {
+			_ = ae.repo.SetRunFailureClass(dbCtx, run.ID, FailureClassStepLimit)
+		}
 		return &ExecuteResult{
 			RunID:    run.ID,
 			Status:   RunStatusPaused,
