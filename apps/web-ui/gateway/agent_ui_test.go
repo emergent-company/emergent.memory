@@ -2977,6 +2977,62 @@ func TestAgentWorkingBox(t *testing.T) {
 	}
 }
 
+// TestUIAgentWorkingHandler covers the htmx refresh endpoint behind the
+// dashboard box: it renders the box fragment alone (never the page) from the
+// requested definition's work items, and a failed work-item read still answers
+// 200 with the degraded box, so a refresh never blanks the section.
+func TestUIAgentWorkingHandler(t *testing.T) {
+	f := &fakeMemory{workingItems: []WorkItem{{
+		CanonicalID: "o1",
+		Type:        "GitHubIssue",
+		Key:         "42",
+		Name:        "Board shows the oldest tickets",
+		Status:      "ready",
+		IsWorking:   true,
+	}}}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/agents/:id/working", s.uiAgentWorking)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/working", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("working partial status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `data-testid="agent-working"`) {
+		t.Errorf("working partial should render the box, got body=%s", body)
+	}
+	if !strings.Contains(body, `data-testid="agent-working-item-o1"`) || !strings.Contains(body, "Board shows the oldest tickets") {
+		t.Errorf("working partial should render the requested definition's live items, got body=%s", body)
+	}
+	if strings.Contains(body, "Agent sections") {
+		t.Errorf("working partial must render the box, not the dashboard page, got body=%s", body)
+	}
+	if f.lastWorkingAgentID != "a1" {
+		t.Errorf("work items should be read for the :id path param, got %q", f.lastWorkingAgentID)
+	}
+
+	// A failed read degrades only the box: 200 with the error state, so htmx
+	// swaps in a degraded section instead of leaving the old one (or blanking).
+	f.workingItemsErr = errTest
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/working", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("degraded working partial status %d", rec.Code)
+	}
+	body = rec.Body.String()
+	if !strings.Contains(body, `data-testid="agent-working-error"`) {
+		t.Errorf("a failed read should render the degraded box, got body=%s", body)
+	}
+	if strings.Contains(body, `data-testid="agent-working-list"`) {
+		t.Errorf("a failed read must not render a stale item list, got body=%s", body)
+	}
+	if f.lastWorkingAgentID != "a1" {
+		t.Errorf("work items should still be read for the :id path param, got %q", f.lastWorkingAgentID)
+	}
+}
+
 // fullSandboxConfig returns a config with every mirror field set, so a
 // round-trip test can detect any field a save drops.
 func fullSandboxConfig() *AgentSandboxConfig {
