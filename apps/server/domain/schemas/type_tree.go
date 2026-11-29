@@ -262,8 +262,13 @@ func applyTypeInheritance(resolver *TypeTreeResolver, types []ObjectTypeSchema) 
 
 // TypeParityDiff is one type whose resolved property set differs from its own
 // declarations. Inherited lists the keys the resolver adds (expected: they come
-// from ancestors) and Missing lists own keys the resolved set dropped (a
-// failure: resolution must never lose a local declaration).
+// from ancestors) and Missing lists own keys the resolved set dropped.
+//
+// Missing is unreachable by construction — applyTypeInheritance starts from the
+// type's own declarations and lets an ancestor fill only a key the child has not
+// declared — and it is kept as an assertion: a future change to the precedence
+// rule that drops a local declaration shows up as a parity failure instead of a
+// silently thinner schema.
 type TypeParityDiff struct {
 	Name      string
 	Inherited []string
