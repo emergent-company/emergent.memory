@@ -55,6 +55,12 @@ struct MemoryQRScannerView: View {
                 scannerContent()
             }
         }
+        // The scanner draws over a live camera feed, never a themed surface,
+        // so its chrome is always dark: this makes the status bar and the home
+        // indicator light and resolves the tokens below against the dark
+        // palette. Inheriting the device appearance drew all three dark over
+        // the feed on a light device (#1284).
+        .preferredColorScheme(Self.chromeColorScheme)
         .task { await startScanning() }
         .onDisappear { session?.stopRunning() }
         #if os(iOS)
@@ -175,15 +181,32 @@ struct MemoryQRScannerView: View {
 
     // MARK: - Chrome
 
-    private func closeButton() -> some View {
+    /// The scanner is chrome over a live camera feed in every phase, so it is
+    /// presented in dark appearance rather than inheriting the device: on a
+    /// light device the sheet took the light palette, so the status bar, the
+    /// home indicator and the close glyph all drew dark over the feed.
+    static let chromeColorScheme: ColorScheme = .dark
+
+    /// Close-glyph tone over the feed: near-white in the forced dark chrome.
+    /// It was `.fg3`, which is black at 54% in light mode, so it disappeared
+    /// into the camera image.
+    static let closeGlyphStyle: Color = .fg1
+
+    /// A dark scrim behind the glyph keeps the control legible over a bright
+    /// part of the feed — a QR printed on white paper fills the frame with
+    /// white, which a bare light glyph alone would not survive.
+    static let closeScrimStyle: Color = .bg2.opacity(0.75)
+
+    func closeButton() -> some View {
         Button {
             dismiss()
         } label: {
             Image(systemName: "xmark")
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(.fg3)
+                .foregroundStyle(Self.closeGlyphStyle)
                 .padding(2 * .grid)
                 .frame(minWidth: 44, minHeight: 44)
+                .background(Self.closeScrimStyle, in: Circle())
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
