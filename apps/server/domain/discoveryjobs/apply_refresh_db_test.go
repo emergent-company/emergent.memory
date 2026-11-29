@@ -135,9 +135,12 @@ func TestMaybeAutoApplyRefreshesAMaterialisedType(t *testing.T) {
 	require.NotContains(t, string(versions[1].JSONSchema), `"email"`, "the v1 snapshot must keep the first definition")
 }
 
-// TestMaybeAutoApplyRefreshesWithoutManufacturingAVersion pins the other side of
-// the versioned update: re-applying an unchanged definition writes nothing, so a
-// periodic re-apply does not grow the registry history for free.
+// TestMaybeAutoApplyRefreshesWithoutManufacturingAVersion pins the two sides of a
+// re-apply whose definition is unchanged: the version is not bumped, so a periodic
+// re-apply does not grow the registry history for free, but the row is still
+// re-pointed at the pack this run installed (#1386). Every discovery run mints a
+// new pack, so leaving schema_id on the first pack would misattribute the type and
+// keep the superseded pack un-reclaimable forever.
 func TestMaybeAutoApplyRefreshesWithoutManufacturingAVersion(t *testing.T) {
 	h := newTreeHarness(t, "autoapply_refresh_noop")
 
@@ -152,6 +155,8 @@ func TestMaybeAutoApplyRefreshesWithoutManufacturingAVersion(t *testing.T) {
 	first := h.pendingPack(t, definition)
 	h.apply(t, first, "Person")
 	before := h.refreshedRow(t, "Person")
+	require.NotNil(t, before.SchemaID)
+	require.Equal(t, first, *before.SchemaID)
 
 	second := h.pendingPack(t, definition)
 	h.apply(t, second, "Person")
@@ -159,7 +164,20 @@ func TestMaybeAutoApplyRefreshesWithoutManufacturingAVersion(t *testing.T) {
 	after := h.refreshedRow(t, "Person")
 	require.Equal(t, before.SchemaVersion, after.SchemaVersion, "an unchanged re-apply must not bump the version")
 	require.Equal(t, string(before.JSONSchema), string(after.JSONSchema))
-	require.Len(t, h.versionHistory(t, "Person"), 1)
+	require.Len(t, h.versionHistory(t, "Person"), 1, "a pointer-only write must manufacture no version row")
+	require.NotNil(t, after.SchemaID)
+	require.Equal(t, second, *after.SchemaID,
+		"an unchanged re-apply must still move the pointer to the newest pack")
+
+	// updated_types means "rows written", so a pointer-only write belongs there;
+	// curated_types is for rows the project took over and must not gain the type.
+	_, report := h.jobReport(t)
+	updated, ok := report["updated_types"].([]any)
+	require.True(t, ok, "a pointer-only write is a row written: %v", report)
+	require.Contains(t, updated, "Person")
+	curated, ok := report["curated_types"].([]any)
+	require.True(t, ok)
+	require.NotContains(t, curated, "Person")
 }
 
 // TestMaybeAutoApplyRefusesARefreshIncompatibleWithTheStoredParent is #1336's

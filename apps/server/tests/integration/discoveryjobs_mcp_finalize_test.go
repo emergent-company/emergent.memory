@@ -134,6 +134,47 @@ func TestFinalizeDiscoveryFromMCP(t *testing.T) {
 		require.JSONEq(t, `{"document_ids":["`+doc.ID+`"]}`, string(configJSON))
 	})
 
+	t.Run("an applied pack cannot be extended in place", func(t *testing.T) {
+		projectID, _, doc := newProject(t)
+
+		resp, err := djSvc.FinalizeDiscoveryFromMCP(authCtx, mcp.DiscoveryFinalizeRequest{
+			DocumentID:    doc.ID,
+			ProjectID:     projectID,
+			Mode:          "create",
+			PackName:      "OrgChartApplied",
+			IncludedTypes: orgChartTypes,
+		})
+		require.NoError(t, err)
+		schemaIDStr, _ := finalizeResponse(t, resp)
+		schemaID, err := uuid.Parse(schemaIDStr)
+		require.NoError(t, err)
+
+		// create mode installs the pack, so it is applied (pending_review=false).
+		applied, err := djRepo.GetMemorySchema(ctx, schemaID)
+		require.NoError(t, err)
+		require.False(t, applied.PendingReview)
+
+		// An applied pack is the record of what was installed, and discovery
+		// proves it still owns a materialised type against these declarations.
+		// Rewriting them in place would strand every row the pack materialised,
+		// so the adapter must refuse rather than mutate (#1386).
+		_, err = djSvc.FinalizeDiscoveryFromMCP(authCtx, mcp.DiscoveryFinalizeRequest{
+			DocumentID:     doc.ID,
+			ProjectID:      projectID,
+			Mode:           "extend",
+			ExistingPackID: schemaID.String(),
+			IncludedTypes:  orgChartTypes,
+		})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "pending_review=false")
+
+		// The refused extend wrote nothing: the pack keeps the definitions it was
+		// installed with.
+		unchanged, err := djRepo.GetMemorySchema(ctx, schemaID)
+		require.NoError(t, err)
+		require.Len(t, unchanged.ObjectTypeSchemas, len(orgChartTypes))
+	})
+
 	t.Run("an explicit job id reuses the job instead of creating one", func(t *testing.T) {
 		projectID, projectUUID, doc := newProject(t)
 
