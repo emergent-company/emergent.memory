@@ -29,12 +29,17 @@ type WorkerPool struct {
 	// refreshInterval is how often the supervisor reconciles queue configuration.
 	refreshInterval time.Duration
 
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	wg     sync.WaitGroup
 
 	mu      sync.Mutex
 	workers map[queueRef]*queueWorkerSet
 	workWG  sync.WaitGroup
+
+	// workerFunc is the body of one queue worker (nil selects runQueueWorker).
+	// Tests install a fake so resize/drain behaviour can be exercised without a
+	// database-backed Repository.
+	workerFunc func(ctx context.Context, set *queueWorkerSet, slot *queueWorkerSlot)
 }
 
 // SetWorkObjectStore injects the graph work-object surface used for the
@@ -48,12 +53,6 @@ func (p *WorkerPool) SetWorkObjectStore(store WorkObjectStore) {
 type queueRef struct {
 	ProjectID string
 	Name      string
-}
-
-// queueWorkerSet is the running worker set for one queue.
-type queueWorkerSet struct {
-	cancel context.CancelFunc
-	count  int
 }
 
 // NewWorkerPool creates a WorkerPool. size=0 disables the pool; otherwise size
@@ -85,7 +84,7 @@ func (p *WorkerPool) Start(ctx context.Context) error {
 		return nil
 	}
 
-	ctx, p.cancel = context.WithCancel(ctx)
+	ctx, p.cancel = context.WithCancelCause(ctx)
 	p.log.Info("starting agent worker pool",
 		slog.Int("default_queue_size", p.globalSize),
 		slog.Duration("poll_interval", p.pollInterval),
@@ -101,7 +100,7 @@ func (p *WorkerPool) Stop() {
 	if p.cancel == nil {
 		return
 	}
-	p.cancel()
+	p.cancel(&QueueTeardownCause{Reason: "worker pool stopping"})
 	p.wg.Wait()
 	p.workWG.Wait()
 	p.log.Info("agent worker pool stopped")
@@ -152,52 +151,226 @@ func (p *WorkerPool) reconcile(ctx context.Context) {
 		desired[queueRef{ProjectID: q.ProjectID, Name: q.Name}] = c
 	}
 
+	p.reconcileDesired(ctx, desired)
+}
+
+// reconcileDesired applies desired queue sizes. Growing a set only starts
+// additional workers and never touches the ones already running; shrinking it
+// drains, retiring idle workers first and letting a busy worker finish its job
+// before its slot is torn down (issue #1360). Removing a queue drains the same
+// way instead of cancelling the run it is executing.
+func (p *WorkerPool) reconcileDesired(ctx context.Context, desired map[queueRef]int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// Stop queues that were removed or disabled.
 	for ref, set := range p.workers {
 		if _, ok := desired[ref]; !ok {
-			set.cancel()
+			set.retireAll(&QueueTeardownCause{
+				ProjectID: ref.ProjectID,
+				Queue:     ref.Name,
+				Reason:    "queue disabled or removed",
+			})
 			delete(p.workers, ref)
 		}
 	}
-	// Start queues that are new, or resize those whose concurrency changed.
 	for ref, count := range desired {
-		if set, ok := p.workers[ref]; ok {
-			if set.count == count {
-				continue
-			}
-			set.cancel()
-			delete(p.workers, ref)
+		set, ok := p.workers[ref]
+		if !ok {
+			set = p.newQueueWorkerSet(ctx, ref)
+			p.workers[ref] = set
 		}
-		qctx, qcancel := context.WithCancel(ctx)
-		p.workers[ref] = &queueWorkerSet{cancel: qcancel, count: count}
-		for i := 0; i < count; i++ {
-			p.workWG.Add(1)
-			go p.runQueueWorker(qctx, ref, i)
+		if set.resize(count) {
+			p.log.Info("adjusted queue workers",
+				slog.String("project_id", ref.ProjectID),
+				slog.String("queue", ref.Name),
+				slog.Int("workers", count),
+			)
 		}
-		p.log.Info("started queue workers",
-			slog.String("project_id", ref.ProjectID),
-			slog.String("queue", ref.Name),
-			slog.Int("workers", count),
-		)
 	}
+}
+
+// newQueueWorkerSet builds an empty worker set for ref whose slots derive from
+// base (the supervisor context, so a pool stop cancels every slot with the
+// teardown cause).
+func (p *WorkerPool) newQueueWorkerSet(base context.Context, ref queueRef) *queueWorkerSet {
+	set := &queueWorkerSet{ref: ref, base: base}
+	set.spawn = func(slot *queueWorkerSlot) {
+		fn := p.workerFunc
+		if fn == nil {
+			fn = p.runQueueWorker
+		}
+		p.workWG.Add(1)
+		go func() {
+			defer p.workWG.Done()
+			defer slot.cancel(nil)
+			fn(slot.ctx, set, slot)
+		}()
+	}
+	return set
+}
+
+// queueWorkerSet is the live worker slots for one queue. Each slot owns its own
+// context so the set can retire a worker without cancelling a run another
+// worker is executing (issue #1360).
+type queueWorkerSet struct {
+	ref  queueRef
+	base context.Context
+
+	mu     sync.Mutex
+	slots  []*queueWorkerSlot
+	nextID int
+
+	// spawn starts one slot's goroutine. Set when the set is created so a test
+	// can install a fake worker that needs no database.
+	spawn func(slot *queueWorkerSlot)
+}
+
+// queueWorkerSlot is one queue worker. busy and draining are guarded by the
+// owning set's mutex: draining is set when the slot has been retired, while
+// busy says whether the slot currently holds a claimed job.
+type queueWorkerSlot struct {
+	id       int
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	busy     bool
+	draining bool
+}
+
+// resize adjusts the set to count live workers and reports whether the size
+// changed. Growing starts workers and leaves the running ones alone. Shrinking
+// retires an idle worker first; when every worker is busy it flags one
+// draining and leaves its context alone so the current job can finish.
+func (s *queueWorkerSet) resize(count int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := len(s.slots) != count
+	for len(s.slots) < count {
+		s.spawnLocked()
+	}
+	for len(s.slots) > count {
+		s.retireLocked(s.idleIndexLocked(), nil)
+	}
+	return changed
+}
+
+func (s *queueWorkerSet) spawnLocked() {
+	ctx, cancel := context.WithCancelCause(s.base)
+	slot := &queueWorkerSlot{id: s.nextID, ctx: ctx, cancel: cancel}
+	s.nextID++
+	s.slots = append(s.slots, slot)
+	s.spawn(slot)
+}
+
+// idleIndexLocked returns the index of an idle slot when there is one, else 0
+// (so a fully busy set still sheds a worker, by draining it).
+func (s *queueWorkerSet) idleIndexLocked() int {
+	for i, slot := range s.slots {
+		if !slot.busy {
+			return i
+		}
+	}
+	return 0
+}
+
+// retireLocked removes slot i from the live set. An idle worker is cancelled to
+// wake it from its claim/sleep wait — safe, because it is not executing a run;
+// a busy worker is only flagged draining and stops after the job it holds.
+func (s *queueWorkerSet) retireLocked(i int, cause error) {
+	slot := s.slots[i]
+	s.slots = append(s.slots[:i], s.slots[i+1:]...)
+	slot.draining = true
+	if !slot.busy {
+		slot.cancel(cause)
+	}
+}
+
+// retireAll drains the whole set, used when the queue is disabled or removed.
+func (s *queueWorkerSet) retireAll(cause error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for len(s.slots) > 0 {
+		s.retireLocked(0, cause)
+	}
+}
+
+// beginTask marks the slot busy before it claims a job. It returns false when
+// the slot has been retired, so the worker exits without claiming.
+func (s *queueWorkerSet) beginTask(slot *queueWorkerSlot) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slot.draining {
+		return false
+	}
+	slot.busy = true
+	return true
+}
+
+// endTask marks the slot idle again after a claim attempt or a finished job.
+func (s *queueWorkerSet) endTask(slot *queueWorkerSlot) {
+	s.mu.Lock()
+	slot.busy = false
+	s.mu.Unlock()
+}
+
+// draining reports whether the slot has been retired.
+func (s *queueWorkerSet) draining(slot *queueWorkerSlot) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slot.draining
+}
+
+// QueueTeardownCause is installed as the context cancellation cause when the
+// worker pool retires the queue workers a run is executing on. A run cancelled
+// by such a teardown records this cause instead of the generic "context
+// cancelled", which is indistinguishable from a user cancel, a restart and a
+// queue disable (issue #1360).
+type QueueTeardownCause struct {
+	ProjectID string
+	Queue     string
+	Reason    string
+}
+
+// Error implements error.
+func (c *QueueTeardownCause) Error() string { return c.RunCancelledMessage() }
+
+// RunCancelledMessage is the terminal error message a run records when this
+// teardown cancelled it.
+func (c *QueueTeardownCause) RunCancelledMessage() string {
+	queue := "agent queue"
+	if c.Queue != "" {
+		queue = fmt.Sprintf("agent queue %q", c.Queue)
+	}
+	reason := c.Reason
+	if reason == "" {
+		reason = "workers retired"
+	}
+	return fmt.Sprintf("Run cancelled: %s workers retired (%s)", queue, reason)
+}
+
+// queueTeardownCancel returns the message naming the queue teardown that
+// cancelled ctx, if any. It lets a run report the real cause rather than the
+// generic context-cancelled text shared by user cancels, restarts and disables.
+func queueTeardownCancel(ctx context.Context) (string, bool) {
+	if cause, ok := context.Cause(ctx).(*QueueTeardownCause); ok {
+		return cause.RunCancelledMessage(), true
+	}
+	return "", false
 }
 
 func (p *WorkerPool) stopAllWorkers() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for name, set := range p.workers {
-		set.cancel()
-		delete(p.workers, name)
+	cause := &QueueTeardownCause{Reason: "worker pool stopping"}
+	for ref, set := range p.workers {
+		set.retireAll(cause)
+		delete(p.workers, ref)
 	}
 }
 
 // runQueueWorker is the main loop for a single queue worker.
-func (p *WorkerPool) runQueueWorker(ctx context.Context, ref queueRef, workerID int) {
-	defer p.workWG.Done()
-	log := p.log.With(slog.String("project_id", ref.ProjectID), slog.String("queue", ref.Name), slog.Int("worker", workerID))
+func (p *WorkerPool) runQueueWorker(ctx context.Context, set *queueWorkerSet, slot *queueWorkerSlot) {
+	ref := set.ref
+	log := p.log.With(slog.String("project_id", ref.ProjectID), slog.String("queue", ref.Name), slog.Int("worker", slot.id))
 	log.Debug("queue worker started")
 
 	for {
@@ -208,8 +381,17 @@ func (p *WorkerPool) runQueueWorker(ctx context.Context, ref queueRef, workerID 
 		default:
 		}
 
+		// Mark the slot busy before claiming so a concurrent resize treats a
+		// worker that may already hold a job as busy and drains it instead of
+		// cancelling it (issue #1360).
+		if !set.beginTask(slot) {
+			log.Debug("queue worker drained; stopping")
+			return
+		}
+
 		job, err := p.repo.ClaimNextJobInQueue(ctx, ref.ProjectID, ref.Name)
 		if err != nil {
+			set.endTask(slot)
 			if ctx.Err() != nil {
 				return
 			}
@@ -220,11 +402,17 @@ func (p *WorkerPool) runQueueWorker(ctx context.Context, ref queueRef, workerID 
 
 		if job == nil {
 			// No job available — idle sleep
+			set.endTask(slot)
 			p.sleep(ctx)
 			continue
 		}
 
 		p.executeJob(ctx, log, job)
+		set.endTask(slot)
+		if set.draining(slot) {
+			log.Debug("queue worker finished its job while draining; stopping")
+			return
+		}
 	}
 }
 

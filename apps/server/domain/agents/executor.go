@@ -3904,6 +3904,11 @@ func (ae *AgentExecutor) runPipeline(
 				// a user stop is not reported as a server fault.
 				if r := cancelHandle.Reason(); r != "" {
 					msg = r
+				} else if teardownMsg, ok := queueTeardownCancel(ctx); ok {
+					// A queue worker teardown names itself instead of
+					// surfacing the generic context-cancelled text shared by
+					// user cancels, restarts and disables (issue #1360).
+					msg = teardownMsg
 				} else if ctx.Err() == context.DeadlineExceeded {
 					msg = "agent stopped: timeout exceeded"
 				} else {
@@ -5016,6 +5021,16 @@ func (ae *AgentExecutor) runPipeline(
 		// loop) overrides the generic message so the failure is self-explanatory.
 		if cancelReason != "" {
 			errMsg = cancelReason
+		}
+
+		// A queue worker teardown records the real cause rather than the
+		// generic context-cancelled text that is indistinguishable from a user
+		// cancel, a restart and a queue disable (issue #1360).
+		if cancelReason == "" {
+			if teardownMsg, ok := queueTeardownCancel(ctx); ok {
+				errMsg = teardownMsg
+				reason = "queue_teardown"
+			}
 		}
 
 		// An explicit cancel request (POST …/runs/:runId/cancel) is not a server
