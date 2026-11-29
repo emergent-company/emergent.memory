@@ -1663,7 +1663,7 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	}
 	// All gates above run before the dry-run return: a preview of a plan this
 	// install would refuse is not a preview of anything (#1303).
-	treePlan, err := r.planInstallTypeTree(ctx, r.db, projectID, objectTypeSchemas, effective)
+	treePlan, err := planInstallTypeTree(ctx, r.db, projectID, objectTypeSchemas, effective)
 	if err != nil {
 		return nil, err
 	}

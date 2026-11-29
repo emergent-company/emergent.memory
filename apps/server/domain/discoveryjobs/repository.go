@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
@@ -665,8 +667,14 @@ func (r *Repository) UpsertDiscoveredMemorySchema(ctx context.Context, params Cr
 
 // GetMemorySchema retrieves a memory schema by ID
 func (r *Repository) GetMemorySchema(ctx context.Context, packID uuid.UUID) (*MemorySchema, error) {
+	return r.getMemorySchema(ctx, r.db, packID)
+}
+
+// getMemorySchema reads a pack through db, so the apply can read the pack it is
+// installing inside its own transaction.
+func (r *Repository) getMemorySchema(ctx context.Context, db bun.IDB, packID uuid.UUID) (*MemorySchema, error) {
 	pack := &MemorySchema{}
-	err := r.db.NewSelect().
+	err := db.NewSelect().
 		Table("kb.graph_schemas").
 		Column("id", "object_type_schemas", "relationship_type_schemas", "ui_configs").
 		Where("id = ?", packID).
@@ -819,12 +827,32 @@ func (r *Repository) deactivateOtherDiscoveredAssignments(ctx context.Context, d
 	return nil
 }
 
-// ApplyDiscoveredSchema fences on the job's auto_applied flag, then reviews,
-// deactivates prior discovered assignments and installs a discovered pack in
-// one transaction, serialized per project with an advisory lock. It returns
-// whether this call performed the install (the caller only bumps the schema
-// generation when it did), so a replay or a concurrent run cannot re-apply an
-// older pack or double-bump.
+// ApplyRefusedError reports that the pending pack's object-type tree could not
+// be proved, so the apply wrote nothing. It is a structural refusal, not a
+// transient failure: the caller records the reason as the job's decision (the
+// existing decline shape) so it is visible and is not retried forever, and it
+// never bumps the schema generation.
+type ApplyRefusedError struct {
+	Reason string
+}
+
+func (e *ApplyRefusedError) Error() string { return e.Reason }
+
+// ApplyDiscoveredSchema fences on the job's auto_applied flag, then proves the
+// pending pack's object-type tree, materialises its types, reviews the pack,
+// deactivates prior discovered assignments and installs it — all in one
+// transaction, serialized per project with an advisory lock.
+//
+// Ordering inside the transaction: fence → read the filtered pack → validate and
+// project (design D7/D5) → write rows → install. A refusal returns
+// *ApplyRefusedError after rolling the transaction back, so the fence, the
+// registry rows, the pack review and the assignment are all absent and the
+// operator can see why; nothing else in the apply can observe a half-applied
+// pack.
+//
+// It returns whether this call performed the install (the caller only bumps the
+// schema generation when it did), so a replay or a concurrent run cannot
+// re-apply an older pack or double-bump.
 func (r *Repository) ApplyDiscoveredSchema(ctx context.Context, projectID, packID, jobID uuid.UUID, report JSONMap) (bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -853,6 +881,58 @@ func (r *Repository) ApplyDiscoveredSchema(ctx context.Context, projectID, packI
 		return false, nil
 	}
 
+	// The pack read is inside the transaction and after filterDiscoveredPack's
+	// rewrite, so the tree is proved over the definitions this apply installs —
+	// the filtered, carried-over pack — not over the raw reconciled one.
+	pack, err := r.getMemorySchema(ctx, tx, packID)
+	if err != nil {
+		return false, err
+	}
+	declarations, err := packDefinitions(pack.ObjectTypeSchemas)
+	if err != nil {
+		return false, err
+	}
+
+	// Validate and project under the same per-project tree lock every registry
+	// write takes (schemas.LockTypeTree), so this validation cannot race a
+	// concurrent create into committing a cycle. The discovery-apply lock above
+	// is taken first and the tree lock second, and no other path takes them in
+	// the opposite order, so the pair cannot deadlock.
+	plan, err := schemas.PreparePackTypeTree(ctx, tx, projectID.String(), declarations)
+	if err != nil {
+		refusal, refused := errors.AsType[*schemas.TypeTreeRefusal](err)
+		if !refused {
+			// A read or lock failure is transient: leave the fence uncommitted and
+			// report it as an error, so the apply is neither recorded as refused
+			// nor retried as if the tree were the problem.
+			return false, err
+		}
+		// Nothing has been written: the plan validates before it projects, and
+		// the row writers below have not run. Roll the fence back with the rest
+		// so a refused apply is not recorded as an attempt that installed.
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			r.log.Warn("auto-apply: roll back a refused apply", logger.Error(rbErr))
+		}
+		return false, &ApplyRefusedError{Reason: refusal.Error()}
+	}
+
+	registered, err := r.materialiseDiscoveredTypes(ctx, tx, projectID, packID, pack.UIConfigs, plan)
+	if err != nil {
+		return false, err
+	}
+	if len(registered) > 0 || len(plan.Projected) > 0 {
+		report["registered_types"] = registered
+		report["projected_types"] = plan.Projected
+		if _, err := tx.NewUpdate().
+			Model((*DiscoveryJob)(nil)).
+			Set("applied_report = ?", report).
+			Where("id = ?", jobID).
+			Exec(ctx); err != nil {
+			r.log.Error("auto-apply: record materialised types", logger.Error(err))
+			return false, apperror.NewDatabase("record the materialised types", err)
+		}
+	}
+
 	if err := r.markDiscoveredSchemaReviewed(ctx, tx, packID); err != nil {
 		return false, err
 	}
@@ -867,6 +947,64 @@ func (r *Repository) ApplyDiscoveredSchema(ctx context.Context, projectID, packI
 		return false, apperror.ErrInternal.WithInternal(err)
 	}
 	return true, nil
+}
+
+// packDefinitions renders a pack's stored object-type map as the definitions the
+// tree gate takes. The map round-trips through JSONB unchanged, so a key the
+// writer put in a definition — including a declared parent — reaches the gate.
+func packDefinitions(objectTypeSchemas JSONMap) (map[string]json.RawMessage, error) {
+	out := make(map[string]json.RawMessage, len(objectTypeSchemas))
+	for name, raw := range objectTypeSchemas {
+		encoded, err := json.Marshal(raw)
+		if err != nil {
+			return nil, apperror.NewInternal("encode a discovered type definition", err)
+		}
+		out[name] = encoded
+	}
+	return out, nil
+}
+
+// materialiseDiscoveredTypes writes one registry row for every accepted type the
+// project does not hold yet, carrying the parent the tree gate normalised. The
+// catalogue ancestors a declared parent needed were already written by the plan.
+//
+// A name the project already holds is left alone: apply is additive-only, so it
+// never retypes, re-parents or removes a registered type. It returns the names it
+// registered, so the apply can report what it materialised.
+func (r *Repository) materialiseDiscoveredTypes(ctx context.Context, db bun.IDB, projectID, packID uuid.UUID, uiConfigs JSONMap, plan *schemas.PackTypePlan) ([]string, error) {
+	registered := make([]string, 0, len(plan.Types))
+	for _, t := range plan.Types {
+		if t.Installed {
+			continue
+		}
+		uiConfig := "{}"
+		if cfg, ok := uiConfigs[t.Name]; ok {
+			if encoded, err := json.Marshal(cfg); err == nil {
+				uiConfig = string(encoded)
+			}
+		}
+		if _, err := db.NewRaw(`
+			INSERT INTO kb.project_object_schema_registry
+				(project_id, type_name, source, schema_id, json_schema, ui_config, extraction_config, enabled, parent_type, projected)
+			VALUES (?, ?, 'template', ?, ?, ?, '{}', true, ?, false)
+		`, projectID, t.Name, packID, string(t.Definition), uiConfig, nullableParent(t.Parent)).Exec(ctx); err != nil {
+			r.log.Error("auto-apply: register discovered type",
+				slog.String("type", t.Name), logger.Error(err))
+			return nil, apperror.NewDatabase("register a discovered type", err)
+		}
+		registered = append(registered, t.Name)
+	}
+	return registered, nil
+}
+
+// nullableParent stores an empty parent as SQL NULL: only the reserved root has
+// no parent, and an empty string is a value the reconciliation would have to
+// clear.
+func nullableParent(parent string) any {
+	if strings.TrimSpace(parent) == "" {
+		return nil
+	}
+	return parent
 }
 
 // MarkAutoApplied records the auto-apply decision on a discovery job, fenced on

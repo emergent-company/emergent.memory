@@ -2,6 +2,7 @@ package discoveryjobs
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"github.com/google/uuid"
@@ -181,10 +182,18 @@ func (s *Service) maybeAutoApply(ctx context.Context, projectID, jobID, schemaID
 		"pack_id":   schemaID.String(),
 	}
 
-	// Apply: fence + review + deactivate + install run in one serialized
-	// transaction; the fence is what makes a replay idempotent.
+	// Apply: fence + validate/project + review + deactivate + install run in one
+	// serialized transaction; the fence is what makes a replay idempotent.
 	applied, err := s.repo.ApplyDiscoveredSchema(ctx, projectID, schemaID, jobID, report)
 	if err != nil {
+		// A structural refusal of the pack's type tree (an unresolvable parent,
+		// a cycle, an incompatible property override) installed nothing and
+		// bumped nothing: record the reason as the decision, so the operator can
+		// see why the pack stayed pending instead of it being retried silently.
+		if refused, ok := errors.AsType[*ApplyRefusedError](err); ok {
+			decline("type tree refused: " + refused.Reason)
+			return
+		}
 		s.log.Warn("auto-apply: failed to apply pack", slog.String("pack_id", schemaID.String()), logger.Error(err))
 		return
 	}
