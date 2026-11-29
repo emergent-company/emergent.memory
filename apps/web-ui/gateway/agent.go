@@ -53,6 +53,16 @@ type agentDashboardData struct {
 	WorkingErr error
 }
 
+// agentObjectsSearchHref is the summary card's "Objects" destination: the
+// project-wide search page with this agent already picked as the actor filter,
+// so the list opens on the objects this agent created or updated. The filter is
+// a picker on /search, not a fixed scope — the reader can widen it (to "Any
+// actor") without leaving the page, which the old per-agent objects sub-page
+// could not offer.
+func agentObjectsSearchHref(agentID string) string {
+	return "/search?actor=agent:" + url.QueryEscape(agentID)
+}
+
 // agentWorkingLimit caps the dashboard's "Working on now" box: an at-a-glance
 // list, with a link to the board for the rest.
 const agentWorkingLimit = 10
