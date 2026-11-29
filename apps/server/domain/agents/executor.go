@@ -3741,7 +3741,7 @@ func (ae *AgentExecutor) runPipeline(
 	// coordination, workspace, ask and work tools are appended after the pool
 	// resolves, and a ban that only ran on the pool would leave a profile's
 	// write tools (workspace_write/workspace_edit/workspace_git) and its
-	// delegation side door (spawn_agents) visible to the model.
+	// delegation side doors (spawn_agents, trigger_agent) visible to the model.
 	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req))
 
 	// Persist the final tool list on the run record for observability

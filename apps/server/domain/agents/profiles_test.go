@@ -34,7 +34,8 @@ func TestProfiles_BuiltinPlanOnlyWhenTheDefinitionHasAWorkspace(t *testing.T) {
 	if !profiles[0].NoWriteCredentials {
 		t.Error("built-in plan must deny write credentials")
 	}
-	for _, want := range []string{"workspace_write", "workspace_edit", "workspace_git", ToolNameSpawnAgents} {
+	wantBanned := append([]string{"workspace_write", "workspace_edit", "workspace_git"}, delegationTools...)
+	for _, want := range wantBanned {
 		if !containsString(profiles[0].BannedTools, want) {
 			t.Errorf("built-in plan bans %v, want %q", profiles[0].BannedTools, want)
 		}
@@ -280,7 +281,8 @@ func TestApplyRunProfile_TakesAuthorityFromTheRunRow(t *testing.T) {
 	if !req.NoWriteCredentials {
 		t.Error("plan run did not tighten the credential gate")
 	}
-	for _, banned := range []string{"workspace_write", "workspace_edit", "workspace_git", ToolNameSpawnAgents} {
+	wantBanned := append([]string{"workspace_write", "workspace_edit", "workspace_git"}, delegationTools...)
+	for _, banned := range wantBanned {
 		if !containsString(req.AgentDefinition.BannedTools, banned) {
 			t.Errorf("effective bans = %v, want %q", req.AgentDefinition.BannedTools, banned)
 		}
@@ -394,5 +396,57 @@ func TestWithProfile_NoWriteCredentialsBansDelegation(t *testing.T) {
 	}
 	if !containsString(names, ToolNameListAvailableAgents) {
 		t.Errorf("assembled tools = %v, want list_available_agents kept (it only reads)", names)
+	}
+}
+
+// TestPlanProfileBansWildcardDelegation pins the concrete escape from #1397 at
+// the tool-pool boundary, not just at the ban filter. A definition with an
+// enabled workspace and tools: ["*"] resolves trigger_agent through
+// applyACPRestrictions (the wildcard is an explicit opt-in), and only the
+// credential-denying profile's ban removes it from the toolset the model sees.
+// Without that ban the run could trigger a build child that provisions its own
+// sandbox and git token, delivering the write the parent was denied.
+func TestPlanProfileBansWildcardDelegation(t *testing.T) {
+	tp := buildTestPool(t, allTestTools)
+	def := workspaceDef()
+	def.Tools = []string{"*"}
+
+	// Precondition: the wildcard opts the definition into the ACP launchers.
+	resolved := tp.filterToolDefs(tp.cache["test-project"], def, 0, DefaultMaxDepth)
+	resolvedNames := toolNames(resolved)
+	for _, launcher := range delegationTools {
+		if !containsString(resolvedNames, launcher) {
+			t.Fatalf("wildcard tool pool = %v, want %q resolved: the escape precondition", resolvedNames, launcher)
+		}
+	}
+
+	plan, ok := def.ProfileByID(ProfilePlanID)
+	if !ok {
+		t.Fatal("built-in plan profile missing")
+	}
+	effective := def.WithProfile(plan)
+	req := ExecuteRequest{AgentDefinition: effective, NoWriteCredentials: true}
+
+	assembled := make([]tool.Tool, 0, len(resolved))
+	for _, d := range resolved {
+		assembled = append(assembled, namedTool{d.Name})
+	}
+	got := filterBannedTools(assembled, bannedToolsOf(req))
+	names := make([]string, 0, len(got))
+	for _, tl := range got {
+		names = append(names, tl.Name())
+	}
+
+	for _, launcher := range delegationTools {
+		if containsString(names, launcher) {
+			t.Errorf("plan toolset = %v, want %q removed on the wildcard path", names, launcher)
+		}
+	}
+	// Reading the agent catalog stays: it cannot start a run.
+	if !containsString(names, ToolNameACPListAgents) {
+		t.Errorf("plan toolset = %v, want %q kept (it only reads)", names, ToolNameACPListAgents)
+	}
+	if !containsString(names, "graph-query") {
+		t.Errorf("plan toolset = %v, want non-delegation tools kept", names)
 	}
 }
