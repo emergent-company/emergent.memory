@@ -1,6 +1,7 @@
 package schemas
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -38,5 +39,37 @@ func TestFilterRetiredObjectTypesFoldsCase(t *testing.T) {
 
 	if got := filterRetiredObjectTypes(compiled, hidden); len(got) != 0 {
 		t.Errorf("a case variant of a retired declaration must be filtered, got %+v", got)
+	}
+}
+
+// TestPlannedInstallDeclarationsDropsRetiredNames pins the tree plan's input: a
+// retired declaration must not be planned over, or the install would validate or
+// project ancestors for a type the project stopped offering (#1327). A name the
+// project declared live again is not in the hidden map, so it stays.
+func TestPlannedInstallDeclarationsDropsRetiredNames(t *testing.T) {
+	declarations := map[string]json.RawMessage{
+		"Person": json.RawMessage(`{"name":"Person"}`),
+		"Gadget": json.RawMessage(`{"name":"Gadget"}`),
+	}
+	hidden := map[string]string{"gadget": "Gadget~superseded-0123abcd"}
+
+	planned := plannedInstallDeclarations(declarations, hidden)
+
+	if len(planned) != 1 {
+		t.Fatalf("plannedInstallDeclarations kept %d declarations, want 1: %+v", len(planned), planned)
+	}
+	if _, ok := planned["Person"]; !ok {
+		t.Errorf("planned declarations = %+v, want Person kept", planned)
+	}
+	if _, ok := planned["Gadget"]; ok {
+		t.Error("a retired declaration must not be planned over")
+	}
+}
+
+func TestPlannedInstallDeclarationsKeepsEverythingWhenNothingIsRetired(t *testing.T) {
+	declarations := map[string]json.RawMessage{"Person": json.RawMessage(`{"name":"Person"}`)}
+
+	if planned := plannedInstallDeclarations(declarations, nil); len(planned) != 1 {
+		t.Fatalf("plannedInstallDeclarations changed a tree with nothing retired: %+v", planned)
 	}
 }

@@ -118,7 +118,9 @@
   that declaration against the project's retirement record. A name the project
   has declared live again is not filtered, so re-creating a retired spelling
   still works. Installing a pack that still declares a retired type reports it
-  in `retired_types` and writes no live row for it.
+  once in `retired_types` and writes no live row for it; the install re-reads the
+  retirement record under the same tree lock it writes under, so a type retired
+  while an install is in flight is not resurrected by that install.
 
 - A declared object-type name with leading or trailing whitespace is now refused
   as a bad request instead of being stored. The registry's uniqueness folds case

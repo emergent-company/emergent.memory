@@ -125,7 +125,8 @@ func TestPackReinstallDoesNotResurrectARetiredType(t *testing.T) {
 	result, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID,
 		&schemas.AssignPackRequest{SchemaID: packID})
 	require.NoError(t, err)
-	assert.Contains(t, result.RetiredTypes, "Gadget", "the install reports the declaration it left retired")
+	assert.Equal(t, []string{"Gadget"}, result.RetiredTypes,
+		"the install reports the declaration it left retired, exactly once")
 	assert.NotContains(t, result.InstalledTypes, "Gadget")
 	assert.NotContains(t, result.ReplacedTypes, "Gadget")
 	assert.Contains(t, append(result.InstalledTypes, result.ReplacedTypes...), "Keep",
