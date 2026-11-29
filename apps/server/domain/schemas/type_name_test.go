@@ -2,8 +2,11 @@ package schemas
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
 // TestValidateTypeNameReservesArchiveMarker proves the marker the hierarchy
@@ -58,4 +61,54 @@ func TestValidatePackDefinitionsRefusesArchiveMarker(t *testing.T) {
 	if err := ValidatePackDefinitions(ok, nil); err != nil {
 		t.Fatalf("ValidatePackDefinitions refused an ordinary name: %v", err)
 	}
+}
+
+// TestRefuseInvalidTypeDeclarationsRefusesPaddedNames covers the install gate
+// (#1307): a stored pack can predate the write-time name guard, so
+// AssignPackWithTypes validates the declarations it is about to install. A
+// padded spelling would otherwise become a second live registry row, and a
+// child declared under the unpadded spelling would name a type no row matches.
+func TestRefuseInvalidTypeDeclarationsRefusesPaddedNames(t *testing.T) {
+	tests := []struct {
+		name          string
+		objectSchemas string
+	}{
+		{
+			name:          "array format",
+			objectSchemas: `[{"name":" Gadget","properties":{}},{"name":"Widget","properties":{}}]`,
+		},
+		{
+			name:          "map format",
+			objectSchemas: `{" Gadget":{"properties":{}},"Widget":{"properties":{}}}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := refuseInvalidTypeDeclarations(json.RawMessage(tc.objectSchemas))
+			if err == nil {
+				t.Fatal("the install gate accepted a pack declaring a padded type name")
+			}
+			for _, want := range []string{"invalid schema definitions", `" Gadget"`, `"Gadget"`, "leading or trailing whitespace"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal %q does not mention %q", err, want)
+				}
+			}
+			if status, _ := apperror.ToHTTPError(err); status != http.StatusBadRequest {
+				t.Errorf("refusal status = %d, want 400", status)
+			}
+		})
+	}
+
+	t.Run("clean declarations are accepted", func(t *testing.T) {
+		if err := refuseInvalidTypeDeclarations(json.RawMessage(`[{"name":"Gadget"},{"name":"Widget"}]`)); err != nil {
+			t.Fatalf("the install gate refused ordinary names: %v", err)
+		}
+	})
+
+	t.Run("case variants are still refused", func(t *testing.T) {
+		if err := refuseInvalidTypeDeclarations(json.RawMessage(`[{"name":"Gadget"},{"name":"gadget"}]`)); err == nil {
+			t.Fatal("the install gate accepted a case-variant collision")
+		}
+	})
 }
