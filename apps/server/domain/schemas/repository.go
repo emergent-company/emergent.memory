@@ -1362,32 +1362,37 @@ func refuseInvalidTypeDeclarations(objectTypeSchemas json.RawMessage) error {
 	if err := refuseCaseVariantTypeDeclarations(objectTypeSchemas); err != nil {
 		return err
 	}
-	var problems []string
-	for _, name := range schemanorm.DeclaredTypeNames(objectTypeSchemas) {
-		if err := ValidateTypeName(name); err != nil {
-			problems = append(problems, fmt.Sprintf("object type %q: %v", name, err))
-		}
-	}
-	if len(problems) == 0 {
+	invalid := invalidTypeDeclarations(objectTypeSchemas)
+	if len(invalid) == 0 {
 		return nil
+	}
+	problems := make([]string, len(invalid))
+	for i, declaration := range invalid {
+		problems[i] = fmt.Sprintf("object type %q: %v", declaration.name, declaration.err)
 	}
 	return apperror.NewBadRequest("invalid schema definitions: " + strings.Join(problems, "; "))
 }
 
-// invalidTypeDeclarationNames returns the declared spellings ValidateTypeName
-// refuses, in declaration order. The restore path restores them anyway (#1324,
-// a rollback reproduces what the project held) and names them in one warning,
-// so the padding stays visible without one log line per name. It exists because
-// that path has to apply the gate's rules separately: its case-variant rule
-// still refuses, while its spelling rule only warns.
-func invalidTypeDeclarationNames(objectTypeSchemas json.RawMessage) []string {
-	var names []string
+// invalidTypeDeclaration is one declared spelling ValidateTypeName refuses.
+type invalidTypeDeclaration struct {
+	name string
+	err  error
+}
+
+// invalidTypeDeclarations returns the declared spellings ValidateTypeName
+// refuses, in declaration order, with the reason for each. Two callers want
+// different things from the same scan: the install gate turns each into a
+// validation problem, and the restore restores them anyway (#1324, a rollback
+// reproduces what the project held) and names them in one warning, so the
+// padding stays visible without one log line per name.
+func invalidTypeDeclarations(objectTypeSchemas json.RawMessage) []invalidTypeDeclaration {
+	var invalid []invalidTypeDeclaration
 	for _, name := range schemanorm.DeclaredTypeNames(objectTypeSchemas) {
 		if err := ValidateTypeName(name); err != nil {
-			names = append(names, name)
+			invalid = append(invalid, invalidTypeDeclaration{name: name, err: err})
 		}
 	}
-	return names
+	return invalid
 }
 
 // AssignPackWithTypes assigns a schema to a project AND populates the type registry.
@@ -2085,13 +2090,33 @@ func (r *Repository) RestoreTypeRegistryTx(ctx context.Context, tx bun.Tx, proje
 	//     written, and choosing by map order would silently drop a definition
 	//     while this function reports the pack restored verbatim.
 	if err := refuseCaseVariantTypeDeclarations(fromPack.ObjectTypeSchemas); err != nil {
-		return fmt.Errorf("restoring the from-pack's type names would drop one of two spellings that differ only in case: %w", err)
+		// The rollback converts an *apperror.Error back to the caller unchanged,
+		// dropping any fmt.Errorf wrapper on the way, so the context an operator
+		// needs has to be in the app error's own message: the gate's text says
+		// "declare the type under a single spelling", which is impossible for a
+		// historic pack version nobody can edit.
+		appErr, ok := errors.AsType[*apperror.Error](err)
+		if !ok {
+			return err
+		}
+		return &apperror.Error{
+			HTTPStatus: appErr.HTTPStatus,
+			Code:       appErr.Code,
+			Message: "a rollback cannot restore this pack's types as written: two of its declarations differ " +
+				"only in case and the registry holds one row per type ignoring case, so restoring both is " +
+				"impossible and restoring one would silently drop the other definition. " + appErr.Message,
+			Internal: appErr.Internal,
+		}
 	}
-	if invalid := invalidTypeDeclarationNames(fromPack.ObjectTypeSchemas); len(invalid) > 0 {
+	if invalid := invalidTypeDeclarations(fromPack.ObjectTypeSchemas); len(invalid) > 0 {
+		names := make([]string, len(invalid))
+		for i, declaration := range invalid {
+			names[i] = declaration.name
+		}
 		r.log.Warn("restoring a type registry with type names the install path would refuse; restoring them verbatim",
 			slog.String("projectId", projectID),
 			slog.String("schemaId", fromPack.ID),
-			slog.String("typeNames", strings.Join(invalid, ", ")))
+			slog.String("typeNames", strings.Join(names, ", ")))
 	}
 
 	actions, fromTypeNames := buildRestoreTypeRegistryPlan(fromPack, toPack)
