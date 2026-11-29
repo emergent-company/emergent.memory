@@ -55,6 +55,37 @@ type StaleRunReaper struct {
 	// warning every five minutes for one unchanged state. Touched only by the
 	// sweep goroutine.
 	stalledQueues map[string]bool
+
+	// Restart/abandon recovery. autoResume switches the "running" sweep from
+	// failing stale runs to putting their resumable ones back on the queue;
+	// recoveryGrace and maxResumeAttempts bound that (see ReclaimPolicy).
+	autoResume        bool
+	recoveryGrace     time.Duration
+	maxResumeAttempts int
+	// workspaces releases the sandbox row of a run that is resumed on a fresh
+	// workspace. Optional: nil skips the release.
+	workspaces runWorkspaceReleaser
+}
+
+// runWorkspaceReleaser is the slice of the sandbox store needed to release the
+// workspace of a run whose executor disappeared.
+type runWorkspaceReleaser interface {
+	StopByRunIDs(ctx context.Context, runIDs []string) (int, error)
+}
+
+// SetResumePolicy configures how the "running" sweep treats a run whose
+// executor is gone. With autoResume false the sweep keeps the historical
+// behaviour and fails the run at staleRunThreshold.
+func (r *StaleRunReaper) SetResumePolicy(autoResume bool, grace time.Duration, maxAttempts int) {
+	r.autoResume = autoResume
+	r.recoveryGrace = grace
+	r.maxResumeAttempts = maxAttempts
+}
+
+// SetWorkspaceReleaser installs the store used to release the workspace left by
+// a dead executor when its run is resumed.
+func (r *StaleRunReaper) SetWorkspaceReleaser(store runWorkspaceReleaser) {
+	r.workspaces = store
 }
 
 // NewStaleRunReaper creates a new reaper.
@@ -110,11 +141,51 @@ func (r *StaleRunReaper) Stop() {
 	<-r.doneCh
 }
 
+// reclaimInterrupted puts runs whose executor disappeared back on the queue
+// (continued on their durable ADK session) instead of failing them, and
+// releases the workspace each one left behind — the resumed execution gets a
+// fresh workspace.
+func (r *StaleRunReaper) reclaimInterrupted(ctx context.Context) {
+	res, err := r.repo.ReclaimInterruptedRuns(ctx, ReclaimPolicy{
+		Grace:       r.recoveryGrace,
+		MaxAttempts: r.maxResumeAttempts,
+	})
+	if err != nil {
+		r.log.Warn("failed to reclaim interrupted agent runs",
+			slog.String("error", err.Error()),
+		)
+		return
+	}
+	if res.Resumed > 0 {
+		r.log.Info("resuming agent runs whose executor disappeared",
+			slog.Int("count", res.Resumed),
+		)
+		if r.workspaces != nil {
+			if n, err := r.workspaces.StopByRunIDs(ctx, res.ResumedRunIDs); err != nil {
+				r.log.Warn("failed to release workspaces of resumed agent runs",
+					slog.String("error", err.Error()),
+				)
+			} else if n > 0 {
+				r.log.Info("released workspaces of resumed agent runs",
+					slog.Int("count", n),
+				)
+			}
+		}
+	}
+	if res.Failed > 0 {
+		r.log.Warn("failed agent runs whose executor disappeared and could not be resumed",
+			slog.Int("count", res.Failed),
+		)
+	}
+}
+
 // reap finds and marks stale runs. Each sweep is independent: a failure in one
 // must not starve the others, because a database error in the running-run sweep
 // has nothing to do with whether queued or cancelling runs can be finalized.
 func (r *StaleRunReaper) reap(ctx context.Context) {
-	if n, err := r.repo.MarkStaleRunsAsError(ctx, staleRunThreshold); err != nil {
+	if r.autoResume {
+		r.reclaimInterrupted(ctx)
+	} else if n, err := r.repo.MarkStaleRunsAsError(ctx, staleRunThreshold); err != nil {
 		r.log.Warn("failed to mark stale runs",
 			slog.String("error", err.Error()),
 		)

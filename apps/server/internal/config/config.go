@@ -71,6 +71,27 @@ type Config struct {
 	// reconciles the named queue configuration (kb.agent_queues).
 	AgentWorkerQueueRefreshInterval time.Duration `env:"AGENT_WORKER_QUEUE_REFRESH_INTERVAL" envDefault:"30s"`
 
+	// Restart recovery for background agent runs. A run whose executor
+	// disappeared (process restart, abandoned execution) is put back on the
+	// queue and continued on its durable ADK session instead of being failed.
+	// AgentAutoResume is the kill switch: off restores the historical behaviour
+	// of failing every interrupted run on boot. AgentResumeMaxAttempts bounds how
+	// many interruptions one run may survive. AgentRunLeaseTTL is how long a run
+	// heartbeat keeps the run's lease alive (must exceed
+	// AGENT_WORKER_POLL_INTERVAL by several times); a lease past its expiry means
+	// the executor is gone. AgentRunRecoveryGrace is the extra slack applied to
+	// runs from a version that predates leases (no lease row) so a rolling
+	// restart cannot reclaim a run another instance is still executing.
+	AgentAutoResume        bool          `env:"AGENT_AUTO_RESUME" envDefault:"true"`
+	AgentResumeMaxAttempts int           `env:"AGENT_RESUME_MAX_ATTEMPTS" envDefault:"3"`
+	AgentRunLeaseTTL       time.Duration `env:"AGENT_RUN_LEASE_TTL" envDefault:"6m"`
+	AgentRunRecoveryGrace  time.Duration `env:"AGENT_RUN_RECOVERY_GRACE" envDefault:"6m"`
+	// AgentRunInstanceID names this process when stamping run ownership. Empty
+	// means the hostname, which is stable across a container restart and
+	// changes with the pod, so a restarted instance can reclaim its own runs at
+	// once without touching another instance's live ones.
+	AgentRunInstanceID string `env:"AGENT_RUN_INSTANCE_ID" envDefault:""`
+
 	// Object-driven work maintenance. The reaper returns stranded in-progress
 	// work objects to ready/blocked; the reconciler enqueues ready objects with
 	// no live run/job. The reaper threshold matches the stale-run reaper's

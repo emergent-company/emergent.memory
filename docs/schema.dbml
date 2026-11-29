@@ -496,9 +496,14 @@ Table "kb"."agent_runs" {
   "run_invocation" jsonb
   "source_trigger_id" uuid
   "ordered_by_user_id" uuid [note: 'Authenticated user who ordered this run; NULL when no person did.']
+  "interrupted_at" timestamptz [note: 'When a restart/abandon sweep put this run back on the queue; the next execution is a continuation turn on the same ADK session']
+  "resume_attempts" integer [not null, default: 0, note: 'How many times this run has been reclaimed after its executor disappeared']
+  "executor_instance_id" text [note: 'Process instance that most recently owned the run, so a restarted instance can reclaim its own runs at once']
+  "lease_expires_at" timestamptz [note: 'Liveness lease refreshed by the run heartbeat while an executor is alive; expired means the executor is gone']
 
   Indexes {
     (agent_id) [name: "idx_agent_runs_agent_id"]
+    (lease_expires_at) [name: "idx_agent_runs_interrupted_reclaim", note: '(status = \'working\'::text)']
     (subject_object_id) [name: "idx_agent_runs_live_subject", unique, note: '((subject_object_id IS NOT NULL) AND (status = ANY (ARRAY[\'submitted\'::text, \'working\'::text, \'input-required\'::text])))']
     (parent_run_id) [name: "idx_agent_runs_parent_run_id", note: '(parent_run_id IS NOT NULL)']
     (resumed_from) [name: "idx_agent_runs_resumed_from", note: '(resumed_from IS NOT NULL)']

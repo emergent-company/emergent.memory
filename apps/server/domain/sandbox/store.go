@@ -103,6 +103,28 @@ func (s *Store) Update(ctx context.Context, ws *AgentSandbox, fields ...string) 
 	return ws, nil
 }
 
+// StopByRunIDs transitions to "stopped" every sandbox row still linked to one
+// of the given runs. A run whose executor disappeared is resumed on a fresh
+// workspace (provisioning never reattaches to the dead run's container), so the
+// old row must be released here or it keeps its container alive until the run
+// finishes. Terminal rows are left untouched, so repeated sweeps are no-ops.
+func (s *Store) StopByRunIDs(ctx context.Context, runIDs []string) (int, error) {
+	if len(runIDs) == 0 {
+		return 0, nil
+	}
+	res, err := s.db.NewUpdate().
+		Model((*AgentSandbox)(nil)).
+		Set("status = ?", StatusStopped).
+		Where("agent_session_id IN (?)", bun.In(runIDs)).
+		Where("status NOT IN (?)", bun.In([]Status{StatusStopped, StatusError})).
+		Exec(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // Delete removes a workspace record by ID.
 func (s *Store) Delete(ctx context.Context, id string) (bool, error) {
 	result, err := s.db.NewDelete().

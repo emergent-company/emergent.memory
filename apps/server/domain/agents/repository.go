@@ -67,11 +67,55 @@ type Repository struct {
 	// at construction by the sources module; nil-safe.
 	workBudgetParkMu        sync.RWMutex
 	workBudgetParkListeners []WorkBudgetParkListener
+
+	// instanceID identifies the process executing runs (see
+	// SetRunRecoveryIdentity); runLeaseTTL is the liveness lease it renews.
+	instanceID  string
+	runLeaseTTL time.Duration
 }
 
 // NewRepository creates a new agents repository
 func NewRepository(db bun.IDB) *Repository {
 	return &Repository{db: db}
+}
+
+// defaultRunLeaseTTL is how long a run heartbeat keeps a run's lease alive. It
+// is three heartbeat intervals (defaultRunHeartbeatInterval), so two
+// consecutive missed ticks are tolerated before a sweep may declare the
+// executor gone — enough slack for a slow database write, far below the
+// 30-minute idle window the pre-lease reaper used.
+const defaultRunLeaseTTL = 3 * defaultRunHeartbeatInterval
+
+// SetRunRecoveryIdentity tells the repository which process it runs in, so a
+// restarted instance can reclaim the runs its predecessor left behind without
+// waiting for the lease to expire. An empty instanceID disables that fast path
+// (only lease expiry and the idle grace reclaim anything). A non-positive
+// leaseTTL keeps the default.
+func (r *Repository) SetRunRecoveryIdentity(instanceID string, leaseTTL time.Duration) {
+	if r == nil {
+		return
+	}
+	r.instanceID = instanceID
+	if leaseTTL > 0 {
+		r.runLeaseTTL = leaseTTL
+	}
+}
+
+// InstanceID is the process identity stamped on runs this process executes.
+// Empty when unknown, in which case the reclaim sweep cannot use the
+// own-instance fast path.
+func (r *Repository) InstanceID() string {
+	if r == nil {
+		return ""
+	}
+	return r.instanceID
+}
+
+func (r *Repository) leaseTTL() time.Duration {
+	if r != nil && r.runLeaseTTL > 0 {
+		return r.runLeaseTTL
+	}
+	return defaultRunLeaseTTL
 }
 
 // SetBudgetGate installs the enqueue-time budget gate. enforce mirrors
@@ -472,6 +516,318 @@ func (r *Repository) MarkOrphanedRunsAsError(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
+// ReclaimPolicy parameterises the interrupted-run sweep.
+type ReclaimPolicy struct {
+	// InstanceID is this process's identity (see SetRunRecoveryIdentity).
+	// Together with ProcessStartedAt it enables the own-instance fast path: a
+	// run stamped with this identity that began before this process started
+	// belongs to the predecessor process, which is gone, so it can be reclaimed
+	// immediately instead of waiting for its lease to expire.
+	InstanceID string
+	// ProcessStartedAt is when the recovering process started. Zero disables
+	// the own-instance fast path (the periodic sweep), leaving only lease
+	// expiry and the idle grace.
+	ProcessStartedAt time.Time
+	// Grace is how idle (no heartbeat, no lease) a run must be before it is
+	// treated as abandoned. It covers rows written before leases existed.
+	Grace time.Duration
+	// MaxAttempts caps how many interruptions one run may survive.
+	MaxAttempts int
+	// Limit bounds one sweep. Zero means 500.
+	Limit int
+}
+
+// ReclaimResult reports what one sweep did: runs put back on the queue, runs
+// failed for good (not resumable, or out of attempts), and candidates another
+// sweep won first.
+type ReclaimResult struct {
+	Resumed int
+	Failed  int
+	Skipped int
+	// ResumedRunIDs are the runs put back on the queue by this sweep, so the
+	// caller can release the workspace they left behind.
+	ResumedRunIDs []string
+}
+
+// ReclaimInterruptedRuns finds runs left in "running" status by an executor
+// that no longer exists and either puts them back on the queue (to be continued
+// on their durable ADK session) or fails them for good.
+//
+// A run is resumable when it was dispatched through the worker pool — the
+// presence of an agent_run_jobs row is the durable proof, and also what the
+// worker poll needs to pick it up again. Interactive (HTTP/streaming) runs have
+// no job and no client waiting for them, so they keep the historical outcome:
+// failed with "server restarted while run was in progress". A run that has
+// already survived MaxAttempts interruptions is failed with an explanation
+// rather than reclaimed forever.
+//
+// Every transition is a single guarded UPDATE: the run must still be "working"
+// and still under the attempt cap. Two instances sweeping at once therefore
+// cannot double-handle a run — the loser's UPDATE affects no rows and the row
+// is reported as skipped.
+func (r *Repository) ReclaimInterruptedRuns(ctx context.Context, p ReclaimPolicy) (ReclaimResult, error) {
+	var out ReclaimResult
+	if p.MaxAttempts <= 0 {
+		p.MaxAttempts = 3
+	}
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 500
+	}
+
+	type candidate struct {
+		ID             string `bun:"id"`
+		ResumeAttempts int    `bun:"resume_attempts"`
+		HasJob         bool   `bun:"has_job"`
+	}
+
+	conds := make([]string, 0, 3)
+	args := make([]any, 0, 5)
+	args = append(args, string(RunStatusRunning))
+	if p.InstanceID != "" && !p.ProcessStartedAt.IsZero() {
+		conds = append(conds, "(ar.executor_instance_id = ? AND ar.started_at < ?)")
+		args = append(args, p.InstanceID, p.ProcessStartedAt)
+	}
+	conds = append(conds, "(ar.lease_expires_at IS NOT NULL AND ar.lease_expires_at < now())")
+	if p.Grace > 0 {
+		conds = append(conds, "(ar.lease_expires_at IS NULL AND COALESCE(ar.last_step_at, ar.started_at) < ?)")
+		args = append(args, time.Now().Add(-p.Grace))
+	}
+	if len(conds) == 0 {
+		return out, nil
+	}
+	args = append(args, limit)
+
+	var candidates []candidate
+	query := `
+		SELECT ar.id,
+		       ar.resume_attempts,
+		       EXISTS (SELECT 1 FROM kb.agent_run_jobs j WHERE j.run_id = ar.id) AS has_job
+		  FROM kb.agent_runs ar
+		 WHERE ar.status = ?
+		   AND (` + strings.Join(conds, " OR ") + `)
+		 ORDER BY ar.started_at
+		 LIMIT ?`
+	if err := r.db.NewRaw(query, args...).Scan(ctx, &candidates); err != nil {
+		return out, fmt.Errorf("find interrupted agent runs: %w", err)
+	}
+
+	for _, c := range candidates {
+		guard := reclaimGuard{
+			Attempts:         c.ResumeAttempts,
+			InstanceID:       p.InstanceID,
+			ProcessStartedAt: p.ProcessStartedAt,
+		}
+		if c.HasJob && c.ResumeAttempts < p.MaxAttempts {
+			resumed, err := r.reclaimRun(ctx, c.ID, p.MaxAttempts, guard)
+			if err != nil {
+				return out, err
+			}
+			if resumed {
+				out.Resumed++
+				out.ResumedRunIDs = append(out.ResumedRunIDs, c.ID)
+				continue
+			}
+			// The row no longer matches the guard: another sweep handled it, or
+			// a heartbeat renewed its lease between the candidate query and the
+			// transaction. Either way it is not abandoned now — leave it to the
+			// next sweep rather than finalizing a run that may be alive.
+			out.Skipped++
+			continue
+		}
+
+		reason := interruptedRunGiveUpReason(c.HasJob, c.ResumeAttempts, p.MaxAttempts)
+		// The run is finalized here rather than through the worker, so its parent
+		// is not woken: the child-terminal wake (and its queue-depth guard) lives
+		// in WorkerPool.reenqueueParent, which the sweep cannot reach. Refs #1355
+		// tracks closing that shape; it is the pre-existing behaviour of
+		// MarkOrphanedRunsAsError, now bounded to the no-job and attempt-cap
+		// cases.
+		failed, err := r.failInterruptedRun(ctx, c.ID, reason, guard)
+		if err != nil {
+			return out, err
+		}
+		if !failed {
+			// Another sweep resumed or finalized it first, or it came back to
+			// life.
+			out.Skipped++
+			continue
+		}
+		out.Failed++
+		if err := r.retireRunJobs(ctx, c.ID); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// interruptedRunGiveUpReason explains why a reclaimed run was not resumed.
+func interruptedRunGiveUpReason(hasJob bool, attempts, maxAttempts int) string {
+	if !hasJob {
+		return "server restarted while run was in progress (or its executor was lost); the run has no dispatch job so it cannot be resumed"
+	}
+	return fmt.Sprintf("run was interrupted %d times without finishing (max %d); not resuming again", attempts, maxAttempts)
+}
+
+// reclaimGuard is what keeps a reclaim (or a give-up) from acting on a stale
+// candidate: it re-asserts the state the sweep observed.
+//
+// Attempts is resume_attempts as read by the candidate query. Any other sweep
+// that gets there first increments it, so this sweep's write misses instead of
+// requeueing a run another sweep already put back on the queue — and that a
+// worker may already have claimed.
+//
+// The lease is the other half: a candidate was selected because its lease had
+// expired, but the executor's heartbeat can renew it between the query and the
+// transaction (a run that was only briefly stalled). A row with a live lease is
+// therefore not abandoned, and a write that requires the lease to still be
+// expired misses. The own-instance fast path is the one exception: a run stamped
+// with this process id that began before this process started belongs to the
+// predecessor, whose lease may still be in the future even though it is gone.
+type reclaimGuard struct {
+	Attempts         int
+	InstanceID       string
+	ProcessStartedAt time.Time
+}
+
+// whereClause is the SQL predicate every reclaim/fail write must satisfy.
+// RunStatusRunning/Attempts come first, so callers append their own arguments
+// after these. The extra disjunct is a literal, not caller input.
+func (g reclaimGuard) whereClause() (string, []any) {
+	clause := "ar.status = ? AND ar.resume_attempts = ? AND (ar.lease_expires_at IS NULL OR ar.lease_expires_at < now()"
+	args := []any{string(RunStatusRunning), g.Attempts}
+	if g.InstanceID != "" && !g.ProcessStartedAt.IsZero() {
+		clause += " OR (ar.executor_instance_id = ? AND ar.started_at < ?)"
+		args = append(args, g.InstanceID, g.ProcessStartedAt)
+	}
+	clause += ")"
+	return clause, args
+}
+
+// reclaimRun atomically puts one interrupted run back on the queue and makes
+// its dispatch row claimable again. Splitting them would leave a window where
+// the run is "submitted" with a job only the dead executor can move, and no
+// other writer would ever repair it.
+func (r *Repository) reclaimRun(ctx context.Context, runID string, maxAttempts int, guard reclaimGuard) (bool, error) {
+	resumed := false
+	resetJob := false
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// The run write is the correctness gate, so it runs first and its miss
+		// aborts before the job row is touched. Resetting the job first would
+		// un-pend the "processing" row of a run a live worker had just claimed.
+		ok, err := markRunResumableInTx(ctx, tx, runID, maxAttempts, guard)
+		if err != nil || !ok {
+			return err
+		}
+		resumed = true
+		reset, err := resetReclaimedJobInTx(ctx, tx, runID)
+		resetJob = reset
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	if !resumed {
+		return false, nil
+	}
+	if !resetJob {
+		// The run's live job row had already been retired; give it a fresh
+		// claimable one. If this fails the run stays queued with no job and the
+		// orphan-requeue sweep (startup and every five minutes) heals it.
+		if _, err := r.CreateRunJob(ctx, runID, 1, "", 0); err != nil {
+			return true, fmt.Errorf("re-create reclaimed run job %s: %w", runID, err)
+		}
+	}
+	return true, nil
+}
+
+// markRunResumableInTx puts an interrupted run back on the queue. It reports
+// false when the run no longer matches the guard (another sweep handled it, or
+// it came back to life) or has reached the attempt cap.
+func markRunResumableInTx(ctx context.Context, tx bun.Tx, runID string, maxAttempts int, guard reclaimGuard) (bool, error) {
+	where, args := guard.whereClause()
+	query := `
+		UPDATE kb.agent_runs ar
+		   SET status = ?,
+		       resume_attempts = ar.resume_attempts + 1,
+		       interrupted_at = now(),
+		       lease_expires_at = NULL,
+		       executor_instance_id = NULL,
+		       last_step_at = now()
+		 WHERE ar.id = ?
+		   AND ar.resume_attempts < ?
+		   AND ` + where
+	full := append([]any{RunStatusQueued, runID, maxAttempts}, args...)
+	res, err := tx.NewRaw(query, full...).Exec(ctx)
+	if err != nil {
+		return false, fmt.Errorf("requeue interrupted run %s: %w", runID, err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// resetReclaimedJobInTx makes the run's stranded "processing" job claimable
+// again. The run was "processing" when its executor died and
+// ClaimNextJobInQueue only takes "pending" rows, so the live row is reset in
+// place — an INSERT would collide with the one-live-job-per-run unique index.
+// It reports false when no live row exists.
+func resetReclaimedJobInTx(ctx context.Context, tx bun.Tx, runID string) (bool, error) {
+	res, err := tx.NewUpdate().
+		Model((*AgentRunJob)(nil)).
+		Set("status = ?", JobStatusPending).
+		Set("attempt_count = 0").
+		Set("next_run_at = ?", time.Now()).
+		Set("completed_at = NULL").
+		Where("run_id = ?", runID).
+		Where("status IN (?)", bun.In([]string{string(JobStatusPending), string(JobStatusProcessing)})).
+		Exec(ctx)
+	if err != nil {
+		return false, fmt.Errorf("reset reclaimed run job %s: %w", runID, err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// failInterruptedRun finalizes a run whose executor is gone and which cannot be
+// resumed. It is guarded like the reclaim: a run another sweep already handled,
+// or one whose heartbeat resumed after the candidate query, is left alone.
+func (r *Repository) failInterruptedRun(ctx context.Context, runID, reason string, guard reclaimGuard) (bool, error) {
+	now := time.Now()
+	where, args := guard.whereClause()
+	query := `
+		UPDATE kb.agent_runs ar
+		   SET status = ?,
+		       completed_at = ?,
+		       duration_ms = (EXTRACT(EPOCH FROM (? - ar.started_at)) * 1000)::int,
+		       error_message = ?
+		 WHERE ar.id = ?
+		   AND ` + where
+	full := append([]any{RunStatusError, now, now, reason, runID}, args...)
+	res, err := r.db.NewRaw(query, full...).Exec(ctx)
+	if err != nil {
+		return false, fmt.Errorf("fail interrupted run %s: %w", runID, err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// retireRunJobs closes the live dispatch row(s) of a run that is now terminal,
+// keeping the ledger invariant that a terminal run never leaves a claimable job
+// behind (issue #906).
+func (r *Repository) retireRunJobs(ctx context.Context, runID string) error {
+	_, err := r.db.NewUpdate().
+		Model((*AgentRunJob)(nil)).
+		Set("status = ?", JobStatusCompleted).
+		Set("completed_at = ?", time.Now()).
+		Where("run_id = ?", runID).
+		Where("status IN (?)", bun.In([]string{string(JobStatusPending), string(JobStatusProcessing)})).
+		Exec(ctx)
+	if err != nil {
+		return fmt.Errorf("retire dispatch jobs of run %s: %w", runID, err)
+	}
+	return nil
+}
+
 // ReapOrphanedRunJobs retires dispatch jobs whose run is already terminal.
 //
 // The ledger invariant (see MarkOrphanedRunsAsError) is that a terminal run
@@ -507,15 +863,17 @@ func (r *Repository) ReapOrphanedRunJobs(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
-// TouchRun bumps the run's last_step_at heartbeat to now. The executor calls
-// this at each pipeline step so the stale-run reaper can distinguish a live run
-// from one that has genuinely stalled (or been abandoned). Only rows still in
-// "running" status are touched, so a heartbeat that races a terminal transition
-// cannot resurrect liveness on a finished run.
+// TouchRun bumps the run's last_step_at heartbeat to now and renews its
+// liveness lease. The executor calls this at each pipeline step so the
+// stale-run reaper can distinguish a live run from one that has genuinely
+// stalled (or been abandoned). Only rows still in "running" status are touched,
+// so a heartbeat that races a terminal transition cannot resurrect liveness on
+// a finished run.
 func (r *Repository) TouchRun(ctx context.Context, runID string) error {
 	_, err := r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("last_step_at = ?", time.Now()).
+		Set("lease_expires_at = ?", time.Now().Add(r.leaseTTL())).
 		Where("id = ?", runID).
 		Where("status = ?", RunStatusRunning).
 		Exec(ctx)
@@ -3684,6 +4042,8 @@ func (r *Repository) ClaimNextJobInQueue(ctx context.Context, projectID, queue s
 		res, err := tx.NewUpdate().
 			Model((*AgentRun)(nil)).
 			Set("status = ?", RunStatusRunning).
+			Set("executor_instance_id = ?", r.instanceID).
+			Set("lease_expires_at = ?", time.Now().Add(r.leaseTTL())).
 			Where("id = ?", j.RunID).
 			Where("status = ?", RunStatusQueued).
 			Exec(ctx)

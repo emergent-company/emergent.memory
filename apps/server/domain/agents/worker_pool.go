@@ -278,6 +278,15 @@ func (p *WorkerPool) executeJob(ctx context.Context, log *slog.Logger, job *Agen
 		userMessage = *agent.Prompt
 	}
 
+	// A run reclaimed after its executor disappeared resumes on the durable ADK
+	// session, which already holds the original trigger as its first user turn.
+	// Re-sending it would read as a second, duplicate request; a continuation
+	// turn instead says what happened and what to do about the call that may
+	// have been cut off.
+	if run.InterruptedAt != nil {
+		userMessage = interruptedRunContinuationMessage(userMessage)
+	}
+
 	// Resolve org ID for the agent's project so the tracking model can attribute
 	// LLM usage events to the correct tenant.
 	orgID, _ := p.repo.GetOrgIDByProjectID(ctx, agent.ProjectID)
@@ -452,6 +461,18 @@ func (p *WorkerPool) executeJob(ctx context.Context, log *slog.Logger, job *Agen
 		return
 	}
 	p.reenqueueParent(ctx, log, run, agent.Name, finalResponse, "completed")
+}
+
+// interruptedRunContinuationMessage is the user turn that resumes a run whose
+// executor disappeared mid-flight. The original task is included so a run whose
+// session was never persisted (killed before its first step) still has its
+// instructions, while a run with history is told not to start over.
+func interruptedRunContinuationMessage(original string) string {
+	return "Your previous turn was interrupted: the server restarted while you were working, and this run has been resumed.\n\n" +
+		"- Continue from where you left off. Do not start the task over from the beginning: the work already recorded in this conversation stands.\n" +
+		"- Any tool call that was in flight has an unknown outcome and was NOT re-run. Re-check its effect before relying on it, and redo it only if the check shows it did not happen.\n" +
+		"- When the task is complete, finish with your normal final answer.\n\n" +
+		"Original task, for reference:\n\n" + original
 }
 
 // claimWorkObject performs the versioned ready→in_progress claim transition for
