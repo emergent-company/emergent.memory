@@ -1254,6 +1254,10 @@ func (ae *AgentExecutor) applyInvocation(ctx context.Context, run *AgentRun, req
 	if err := ValidateInvocation(inv); err != nil {
 		return fmt.Errorf("invalid trigger invocation: %w", err)
 	}
+	// Keep the resolved invocation on the request. A credential-denying profile
+	// re-resolves its read-only credential at provisioning time (after the
+	// profile is applied), and the credential ref it needs lives here.
+	req.Invocation = inv
 
 	if inv.Model != "" && req.Model == "" {
 		req.Model = inv.Model
@@ -1284,6 +1288,17 @@ func (ae *AgentExecutor) applyInvocation(ctx context.Context, run *AgentRun, req
 	}
 
 	if inv.Credential == nil {
+		return nil
+	}
+	// A credential-denying run must never be minted a write token, and the
+	// invocation's permissions are the caller's ask, not the profile's. Skip
+	// here: provisionWorkspace mints the run's read-only token after
+	// ApplyRunProfile has made the profile authoritative, from the same
+	// credential ref (see applyReadOnlyGitCredential).
+	if req.NoWriteCredentials || runProfileDeniesWriteCredentials(run, req.AgentDefinition) {
+		ae.log.Debug("invocation source credential deferred to the read-only provisioning path",
+			slog.String("profile", req.Profile),
+		)
 		return nil
 	}
 	if ae.sourceCredentials == nil {
@@ -3025,36 +3040,64 @@ func sharedWorkspaceResult(lease *sandbox.WorkspaceLease, def *AgentDefinition) 
 	}, ""
 }
 
+// runProfileDeniesWriteCredentials reports whether the run's recorded profile
+// denies write credentials, even though ApplyRunProfile has not run yet. The
+// invocation path resolves credentials before provisioning applies the profile,
+// so without this check a plan run could be minted a write token that only a
+// later strip keeps out of the sandbox.
+func runProfileDeniesWriteCredentials(run *AgentRun, def *AgentDefinition) bool {
+	if run == nil || def == nil || run.Profile == nil {
+		return false
+	}
+	profile, ok := def.ProfileByID(strings.TrimSpace(*run.Profile))
+	return ok && profile.NoWriteCredentials
+}
+
+// readOnlyGitPermissions is the only credential a credential-denying run may
+// hold: contents:read clones and fetches a private repository and grants no
+// push, so the profile's capability boundary survives a private checkout.
+func readOnlyGitPermissions() map[string]string {
+	return map[string]string{PermissionContents: "read"}
+}
+
 // applySourceGitCredential mints a short-lived GitHub App token for a verified
-// issue coding lane and exposes it only to this run's sandbox environment. It
-// is best-effort: a mint failure is logged and the run provisions without a
+// source and exposes it only to this run's sandbox environment. It is
+// best-effort: a mint failure is logged and the run provisions without a
 // credential (the explicit invocation path stays fail-closed in applyInvocation).
 //
-// Trust boundary: the identity comes ONLY from req.SourceSubject, the
-// dispatcher-written run column copied by ExecuteWithRun/Resume. Trigger
-// metadata and work-object properties are model/user-writable and are never
-// consulted here. Only an issue subject gets an implicit write credential; a
-// pull-request subject keeps the narrower explicit-review path.
-func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID string, req *ExecuteRequest) {
+// A credential-denying profile gets a downscoped contents:read token instead of
+// none, so plan mode can clone and read a private repository while keeping the
+// capability boundary intact: a read-only installation token cannot push. The
+// token is minted here, after ApplyRunProfile, because the profile is what
+// decides which credential the run may hold.
+//
+// The bool reports whether a git credential is available to the sandbox: true
+// when one was minted or a caller already supplied one.
+//
+// Trust boundary: the identity comes from req.SourceSubject (the
+// dispatcher-written run column copied by ExecuteWithRun/Resume) and, for a
+// read-only run, the server-written invocation credential ref. Trigger metadata
+// only supplies the repo name, which MintSourceCredential validates against the
+// source's allowlist before a token is minted. Only an issue subject gets an
+// implicit write credential; a pull-request subject keeps the narrower
+// explicit-review path.
+func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID string, run *AgentRun, req *ExecuteRequest) bool {
 	if ae == nil || ae.sourceCredentials == nil || req == nil || req.AgentDefinition == nil || len(req.AgentDefinition.SandboxConfig) == 0 {
-		return
+		return false
 	}
-	// A profile that denies write credentials must not have one minted for it.
-	// This is the one credential the run cannot strip itself: it is created
-	// server-side, after the profile was applied, so the gate belongs here.
+	// A profile that denies write credentials gets a read-only credential (or
+	// none). It must never receive the implicit write token below: the profile
+	// exists to remove push capability, and a contents:read installation token
+	// is the one credential that still allows a private checkout.
 	if req.NoWriteCredentials {
-		ae.log.Debug("implicit source git credential not minted: profile denies write credentials",
-			slog.String("run_id", runID),
-			slog.String("profile", req.Profile),
-		)
-		return
+		return ae.applyReadOnlyGitCredential(ctx, runID, run, req)
 	}
 	if req.EnvVars != nil && req.EnvVars["GH_TOKEN"] != "" {
 		ae.log.Debug("source git credential skipped: caller-supplied GH_TOKEN wins",
 			slog.String("run_id", runID),
 			slog.String("project_id", req.ProjectID),
 		)
-		return
+		return true
 	}
 	if !req.SourceSubject.IssueValid() {
 		if req.SourceSubject.RepositoryValid() {
@@ -3064,7 +3107,7 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 				slog.String("repo", req.SourceSubject.Repo),
 			)
 		}
-		return
+		return false
 	}
 	subject := req.SourceSubject
 	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, subject.SourceID, subject.Repo, map[string]string{
@@ -3080,7 +3123,7 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 			slog.String("repo", subject.Repo),
 			slog.String("error", err.Error()),
 		)
-		return
+		return false
 	}
 	if req.EnvVars == nil {
 		req.EnvVars = map[string]string{}
@@ -3092,6 +3135,97 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 		slog.String("source_id", subject.SourceID),
 		slog.String("repo", subject.Repo),
 	)
+	return true
+}
+
+// applyReadOnlyGitCredential mints a contents:read installation token for a
+// credential-denying run. The target is the run's verified source subject when
+// it has one, otherwise the invocation's source credential ref — the path an
+// ACP/triggered plan run uses.
+//
+// A run with no source-backed credential provisions a credential-free clone
+// instead: a public repository still works, and a private one now fails the run
+// with an explicit message naming the missing read credential rather than
+// coming up as an empty workspace (see provisionWorkspace).
+func (ae *AgentExecutor) applyReadOnlyGitCredential(ctx context.Context, runID string, run *AgentRun, req *ExecuteRequest) bool {
+	sourceID, repo := readOnlyCredentialTarget(run, req)
+	if sourceID == "" || repo == "" {
+		ae.log.Debug("no read-only source git credential available; provisioning a credential-free clone",
+			slog.String("run_id", runID),
+			slog.String("profile", req.Profile),
+		)
+		return false
+	}
+	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, sourceID, repo, readOnlyGitPermissions())
+	if err != nil {
+		// Never log the token; the error text comes from the minter and omits it.
+		ae.log.Warn("failed to mint read-only source git credential; provisioning a credential-free clone",
+			slog.String("run_id", runID),
+			slog.String("project_id", req.ProjectID),
+			slog.String("source_id", sourceID),
+			slog.String("repo", repo),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	if req.EnvVars == nil {
+		req.EnvVars = map[string]string{}
+	}
+	req.EnvVars["GH_TOKEN"] = token
+	ae.log.Info("minted read-only source git credential for run",
+		slog.String("run_id", runID),
+		slog.String("project_id", req.ProjectID),
+		slog.String("source_id", sourceID),
+		slog.String("repo", repo),
+	)
+	return true
+}
+
+// readOnlyCredentialTarget resolves the source/repo a read-only credential can be
+// minted against. The verified source subject wins; otherwise the invocation
+// credential ref supplies the source and the repo comes from the run's source
+// binding or trigger metadata, exactly as applyInvocation resolves a write
+// credential. MintSourceCredential verifies both against the project before it
+// mints, so a forged repo name cannot reach another repository.
+func readOnlyCredentialTarget(run *AgentRun, req *ExecuteRequest) (sourceID, repo string) {
+	if req == nil {
+		return "", ""
+	}
+	subject := req.SourceSubject
+	if subject == nil && run != nil {
+		subject = run.SourceSubject
+	}
+	if subject != nil && subject.SourceID != "" && subject.Repo != "" {
+		return subject.SourceID, subject.Repo
+	}
+
+	inv := req.Invocation
+	if inv == nil && run != nil {
+		inv = run.RunInvocation
+	}
+	if inv == nil || inv.Credential == nil {
+		return "", ""
+	}
+	sourceID = strings.TrimSpace(inv.Credential.SourceID)
+	if subject != nil {
+		if sourceID == "" {
+			sourceID = subject.SourceID
+		}
+		repo = subject.Repo
+	}
+	metadata := req.TriggerMetadata
+	if metadata == nil && run != nil {
+		metadata = run.TriggerMetadata
+	}
+	if metadata != nil {
+		if sourceID == "" {
+			sourceID, _ = metadata["sourceId"].(string)
+		}
+		if repo == "" {
+			repo, _ = metadata["repo"].(string)
+		}
+	}
+	return strings.TrimSpace(sourceID), strings.TrimSpace(repo)
 }
 
 // provisionWorkspace provisions a workspace for the agent run if configured.
@@ -3178,10 +3312,20 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, 
 		req.EnvVars = filtered
 	}
 
-	// Only a run that actually provisions gets an implicit source credential.
-	// A borrowing child returned above and must never mint: its container belongs
-	// to another run and may be bound to a different source/repo entirely.
-	ae.applySourceGitCredential(ctx, runID, req)
+	// Only a run that actually provisions gets a source credential. A borrowing
+	// child returned above and must never mint: its container belongs to another
+	// run and may be bound to a different source/repo entirely.
+	//
+	// A credential-denying run receives a contents:read token when a
+	// source-backed credential exists. When none does, it provisions a
+	// credential-free clone, and a failed clone is fatal (see
+	// requiresCredentialedCheckout): a plan run that cannot see the repository
+	// must say so, not investigate an empty workspace.
+	credentialed := ae.applySourceGitCredential(ctx, runID, run, req)
+	var provisionOpts []sandbox.ProvisionOption
+	if requiresCredentialedCheckout(req, credentialed) {
+		provisionOpts = append(provisionOpts, sandbox.RequireCheckout())
+	}
 
 	// Check image readiness before attempting provisioning.
 	// If the image is still pulling or in error state, fail the run immediately
@@ -3199,7 +3343,7 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, 
 	for k, v := range req.TriggerMetadata {
 		taskMeta[k] = v
 	}
-	result, err := ae.provisioner.ProvisionForSession(ctx, req.AgentDefinition.ID, req.ProjectID, req.AgentDefinition.SandboxConfig, taskMeta, req.AuthToken, req.EnvVars)
+	result, err := ae.provisioner.ProvisionForSession(ctx, req.AgentDefinition.ID, req.ProjectID, req.AgentDefinition.SandboxConfig, taskMeta, req.AuthToken, req.EnvVars, provisionOpts...)
 	if err != nil {
 		ae.log.Error("workspace provisioning failed, failing run",
 			slog.String("run_id", runID),
@@ -3237,6 +3381,16 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, 
 	}
 
 	return result, nil
+}
+
+// requiresCredentialedCheckout reports whether a clone failure must fail the
+// run. That is the credential-denying profile with no git credential: the
+// provisioner deliberately degrades a failed clone to "no workspace", which for
+// plan mode is exactly the silent empty checkout this guard replaces. With a
+// read credential in hand a clone failure is an ordinary transient error and
+// keeps the existing best-effort behaviour.
+func requiresCredentialedCheckout(req *ExecuteRequest, credentialed bool) bool {
+	return req != nil && req.NoWriteCredentials && !credentialed
 }
 
 // teardownWorkspace destroys the provisioned workspace after the agent run completes.

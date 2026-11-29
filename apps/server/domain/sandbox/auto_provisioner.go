@@ -168,6 +168,35 @@ func (ap *AutoProvisioner) CheckoutService() *CheckoutService {
 	return ap.checkoutSvc
 }
 
+// ProvisionOption tunes one provisioning call. It describes the run, not the
+// definition, so it is never persisted and never reaches the sandbox config.
+type ProvisionOption func(*provisionOptions)
+
+type provisionOptions struct {
+	// requireCheckout turns a failed repository clone into a provisioning error.
+	// The default (false) keeps the historical best-effort behaviour: a sandbox
+	// with no checkout is still usable for reading.
+	requireCheckout bool
+}
+
+// RequireCheckout makes a failed repository clone fail provisioning instead of
+// degrading to an empty workspace. A credential-free run (plan mode) uses it: an
+// unreadable private repository must surface as an explicit error naming the
+// missing read credential, not as a run that investigates nothing.
+func RequireCheckout() ProvisionOption {
+	return func(o *provisionOptions) { o.requireCheckout = true }
+}
+
+func resolveProvisionOptions(opts []ProvisionOption) provisionOptions {
+	var out provisionOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&out)
+		}
+	}
+	return out
+}
+
 // ProvisionForSession provisions a workspace based on an agent definition's workspace config.
 // This is called when an agent session starts.
 //
@@ -188,7 +217,9 @@ func (ap *AutoProvisioner) ProvisionForSession(
 	taskMetadata map[string]any,
 	authToken string,
 	runtimeEnvVars map[string]string,
+	opts ...ProvisionOption,
 ) (*ProvisioningResult, error) {
+	provisionOpts := resolveProvisionOptions(opts)
 	// Parse workspace config
 	cfg, err := ParseAgentSandboxConfig(workspaceConfig)
 	if err != nil {
@@ -211,7 +242,7 @@ func (ap *AutoProvisioner) ProvisionForSession(
 	)
 
 	// Attempt provisioning (with one retry on fallback provider)
-	result, err := ap.attemptProvision(ctx, projectID, cfg, repoURL, branch, shouldCheckout, authToken, runtimeEnvVars)
+	result, err := ap.attemptProvision(ctx, projectID, cfg, repoURL, branch, shouldCheckout, authToken, runtimeEnvVars, provisionOpts)
 	if err != nil {
 		ap.log.Warn("first provisioning attempt failed, retrying with fallback",
 			"agent_definition_id", agentDefID,
@@ -224,7 +255,7 @@ func (ap *AutoProvisioner) ProvisionForSession(
 		}
 
 		// Retry once with fallback
-		result, err = ap.attemptProvision(ctx, projectID, cfg, repoURL, branch, shouldCheckout, authToken, runtimeEnvVars)
+		result, err = ap.attemptProvision(ctx, projectID, cfg, repoURL, branch, shouldCheckout, authToken, runtimeEnvVars, provisionOpts)
 		if err != nil {
 			ap.log.Error("workspace provisioning failed after retry, starting in degraded mode",
 				"agent_definition_id", agentDefID,
@@ -324,6 +355,7 @@ func (ap *AutoProvisioner) attemptProvision(
 	shouldCheckout bool,
 	authToken string,
 	runtimeEnvVars map[string]string,
+	opts provisionOptions,
 ) (*ProvisioningResult, error) {
 	ap.log.Info("starting workspace provisioning attempt",
 		"repo_url", repoURL,
@@ -520,6 +552,22 @@ func (ap *AutoProvisioner) attemptProvision(
 				"repo_url", repoURL,
 				"error", cloneErr,
 			)
+			if opts.requireCheckout {
+				// The caller needs the repository and has already established
+				// that it can hold no credential. Tear the unusable sandbox down
+				// and report a Degraded result with no error: retrying with a
+				// fallback provider cannot fix a missing credential, and no
+				// provider health should be blamed for it.
+				_ = provider.Destroy(ctx, containerProviderID)
+				ap.updateStatusBestEffort(ctx, ws.ID)
+				return &ProvisioningResult{
+					ProviderType: providerType,
+					Degraded:     true,
+					Error: fmt.Errorf(
+						"repository %s could not be cloned: the run has no git credential and this repository appears to be private — plan mode provisions a credential-free clone, so reading it needs a contents:read source credential (configure a GitHub App source or an invocation credential): %w",
+						repoURL, cloneErr),
+				}, nil
+			}
 			// Don't fail provisioning on clone error — workspace is still usable
 		} else {
 			ap.log.Info("repository cloned successfully", "workspace_id", ws.ID)

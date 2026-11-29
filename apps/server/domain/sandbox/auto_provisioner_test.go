@@ -1526,6 +1526,7 @@ func TestIntegration_AutoProvision_ConfiguresGitAuthBeforeClone(t *testing.T) {
 		true,
 		"",
 		map[string]string{"GH_TOKEN": token},
+		provisionOptions{},
 	)
 	require.NoError(t, err)
 
@@ -1551,4 +1552,86 @@ func TestIntegration_AutoProvision_ConfiguresGitAuthBeforeClone(t *testing.T) {
 	// may log the command or expose it as a process argument.
 	assert.Equal(t, token, envs[authIdx]["GH_TOKEN"])
 	assert.NotContains(t, calls[authIdx], token)
+}
+
+// A credential-free run that needs the repository must fail provisioning when
+// the clone fails, instead of returning an empty sandbox the agent then
+// investigates (the plan-mode bug #1388). The error names the missing read
+// credential and no provider is blamed: a fallback provider cannot fix it.
+func TestAttemptProvision_RequireCheckout_FailsWhenTheCloneCannotRead(t *testing.T) {
+	pp := &provisioningProvider{
+		mockProvider: mockProvider{name: "gvisor", providerType: ProviderGVisor, healthy: true},
+		execResults: map[string]*ExecResult{
+			"git clone": {
+				ExitCode: 1,
+				Stderr:   "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+			},
+		},
+	}
+	o := NewOrchestrator(testLogger())
+	o.RegisterProvider(ProviderGVisor, pp)
+
+	ap := NewAutoProvisioner(nil, o, NewCheckoutService(nil, testLogger()),
+		nil, NewWarmPool(o, testLogger(), WarmPoolConfig{Size: 0}), testLogger(), nil)
+	ap.createWorkspace = func(_ context.Context, _ *CreateWorkspaceRequest) (*WorkspaceResponse, error) {
+		return &WorkspaceResponse{ID: "ws-private"}, nil
+	}
+
+	result, err := ap.attemptProvision(t.Context(),
+		"proj-1",
+		&AgentSandboxConfig{Enabled: true},
+		"https://github.com/acme/private.git",
+		"main",
+		true,
+		"",
+		nil,
+		provisionOptions{requireCheckout: true},
+	)
+
+	// A Degraded result (not an error) keeps the run on this provider: the
+	// fallback provider would hit the same missing credential.
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.True(t, result.Degraded, "a clone that cannot read must not yield a usable workspace")
+	require.Error(t, result.Error)
+	assert.Contains(t, result.Error.Error(), "contents:read",
+		"the error must name the read credential the run is missing")
+	assert.Contains(t, result.Error.Error(), "https://github.com/acme/private.git")
+	assert.Equal(t, int64(1), pp.destroyCount.Load(), "the unusable sandbox must be torn down")
+}
+
+// The default path is unchanged: a failed clone still degrades to a workspace
+// that can be read (a build run may not care about the checkout).
+func TestAttemptProvision_CloneFailureStaysBestEffortByDefault(t *testing.T) {
+	pp := &provisioningProvider{
+		mockProvider: mockProvider{name: "gvisor", providerType: ProviderGVisor, healthy: true},
+		execResults: map[string]*ExecResult{
+			"git clone": {ExitCode: 1, Stderr: "fatal: could not read Username"},
+		},
+	}
+	o := NewOrchestrator(testLogger())
+	o.RegisterProvider(ProviderGVisor, pp)
+
+	ap := NewAutoProvisioner(nil, o, NewCheckoutService(nil, testLogger()),
+		nil, NewWarmPool(o, testLogger(), WarmPoolConfig{Size: 0}), testLogger(), nil)
+	ap.createWorkspace = func(_ context.Context, _ *CreateWorkspaceRequest) (*WorkspaceResponse, error) {
+		return &WorkspaceResponse{ID: "ws-gitauth-2"}, nil
+	}
+
+	result, err := ap.attemptProvision(t.Context(),
+		"proj-1",
+		&AgentSandboxConfig{Enabled: true},
+		"https://github.com/acme/private.git",
+		"main",
+		true,
+		"",
+		map[string]string{"GH_TOKEN": "ghp_present"},
+		provisionOptions{},
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.False(t, result.Degraded)
+	require.NotNil(t, result.Workspace)
+	assert.Equal(t, int64(0), pp.destroyCount.Load())
 }
