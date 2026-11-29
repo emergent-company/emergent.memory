@@ -76,7 +76,11 @@ func TestProjectGatesByEndpoints(t *testing.T) {
 	onlyMovie := Project(cat, []string{"Movie"})
 	require.True(t, hasType(onlyMovie.Types, "Movie"))
 	require.False(t, hasType(onlyMovie.Types, "Person"))
-	require.False(t, hasType(onlyMovie.Types, "CreativeWork"))
+	// The closure brings the chain in, but the gate below still reads the
+	// requested set, not Types (see TestProjectingAnAncestorDoesNotActivateItsEdge).
+	require.True(t, hasType(onlyMovie.Types, "CreativeWork"))
+	require.True(t, hasType(onlyMovie.Types, "Thing"))
+	require.Equal(t, []string{"Thing", "CreativeWork"}, onlyMovie.Projected)
 	require.Empty(t, onlyMovie.Relationships)
 	require.True(t, hasPair(onlyMovie.Deferred, "directed_by", "Movie", "Person"))
 
