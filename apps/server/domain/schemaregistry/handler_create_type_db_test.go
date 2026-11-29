@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
+	"github.com/emergent-company/emergent.memory/internal/testdb"
 	"github.com/emergent-company/emergent.memory/internal/testutil"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -25,7 +26,7 @@ import (
 // duplicate name is a 409 and never a 500.
 func TestCreateTypeReportsACaseFoldedDuplicateAs409(t *testing.T) {
 	if testing.Short() {
-		t.Skip("skipping database integration test in short mode")
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
 	}
 	ctx := context.Background()
 	testDB := testutil.SetupTestDBOrFail(t, ctx, "schemaregistry_create_type_409")
@@ -45,7 +46,7 @@ func TestCreateTypeReportsACaseFoldedDuplicateAs409(t *testing.T) {
 		t.Fatalf("create project: %v", err)
 	}
 
-	repo := schemaregistry.NewRepository(db)
+	repo := newRegistryRepository(t, db)
 	handler := schemaregistry.NewHandler(repo)
 
 	create := func(typeName string) error {
