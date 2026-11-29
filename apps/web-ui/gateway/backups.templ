@@ -190,18 +190,29 @@ templ backupScheduleCard(schedule *BackupSchedule, scheduleUnavailable bool) {
 				<span class="text-sm font-medium">Enabled</span>
 				<input name="enabled" type="checkbox" class="checkbox checkbox-sm mt-0.5" checked?={ schedule == nil || schedule.Enabled }/>
 			</label>
+			{{ /* #1371: daisyUI's .fieldset inherits its hint paragraph's
+			      white-space: nowrap, so a field's min-content width was the full
+			      hint sentence. In two columns those nowrap fields overflowed
+			      their track and overlapped the neighbouring input on ~700px
+			      viewports. min-w-0 lets the cell shrink and whitespace-normal
+			      lets the hint wrap, so the pair collapses to one column
+			      (grid-cols-1) only when the space genuinely runs out. */ }}
 			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-				@form.FormControl("backup-schedule-cadence", "Cadence", form.LabelAbove, "Presets cover the common cases; choose Custom to enter a cron expression.", "", nil) {
-					<select id="backup-schedule-cadence" name="cadence" class="select w-full">
-						for _, preset := range backupCadencePresets {
-							<option value={ preset.Cron } selected?={ backupCadenceSelected(schedule, preset.Cron) }>{ preset.Label }</option>
-						}
-						<option value="custom" selected?={ backupCadenceIsCustom(schedule) }>Custom cron…</option>
-					</select>
-				}
-				@form.FormControl("backup-schedule-retention", "Retention (days)", form.LabelAbove, "How long each scheduled archive is kept. Default 30, valid 1–365.", "", nil) {
-					<input id="backup-schedule-retention" name="retentionDays" type="number" min="1" max="365" value={ backupScheduleRetentionValue(schedule) } class="input w-full"/>
-				}
+				<div class="flex min-w-0 flex-col [&>fieldset]:min-w-0 [&>fieldset]:grow [&_.label-text-alt]:whitespace-normal">
+					@form.FormControl("backup-schedule-cadence", "Cadence", form.LabelAbove, "Presets cover the common cases; choose Custom to enter a cron expression.", "", nil) {
+						<select id="backup-schedule-cadence" name="cadence" class="select w-full">
+							for _, preset := range backupCadencePresets {
+								<option value={ preset.Cron } selected?={ backupCadenceSelected(schedule, preset.Cron) }>{ preset.Label }</option>
+							}
+							<option value="custom" selected?={ backupCadenceIsCustom(schedule) }>Custom cron…</option>
+						</select>
+					}
+				</div>
+				<div class="flex min-w-0 flex-col [&>fieldset]:min-w-0 [&>fieldset]:grow [&_.label-text-alt]:whitespace-normal">
+					@form.FormControl("backup-schedule-retention", "Retention (days)", form.LabelAbove, "How long each scheduled archive is kept. Default 30, valid 1–365.", "", nil) {
+						<input id="backup-schedule-retention" name="retentionDays" type="number" min="1" max="365" value={ backupScheduleRetentionValue(schedule) } class="input w-full"/>
+					}
+				</div>
 			</div>
 			@form.FormControl("backup-schedule-cron", "Custom cron", form.LabelAbove, "Five fields: minute hour day-of-month month day-of-week, in UTC. Used when Cadence is Custom.", "", nil) {
 				<input id="backup-schedule-cron" name="cron" type="text" value={ backupCustomCronValue(schedule) } placeholder="0 2 * * *" class="input w-full sm:max-w-60"/>
@@ -220,28 +231,35 @@ templ backupScheduleCard(schedule *BackupSchedule, scheduleUnavailable bool) {
 					<input name="includeDeleted" type="checkbox" class="checkbox checkbox-sm mt-0.5" checked?={ schedule != nil && schedule.IncludeDeleted }/>
 				</label>
 			</div>
-			<div class="flex flex-wrap items-center justify-end gap-2">
+			{{ /* #1371: both actions share one row. Delete schedule cannot live
+			      in this form (it posts elsewhere), so it targets the sibling
+			      delete form below via the HTML form= attribute — the same
+			      external-submit shape the profile avatar controls use. */ }}
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				if schedule != nil {
+					@ui.Button(ui.ButtonProps{
+						Type:    ui.ButtonTypeSubmit,
+						Variant: ui.ButtonGhost,
+						Size:    ui.ButtonSM,
+						Icon:    "lucide--trash-2",
+						Attrs:   templ.Attributes{"form": "backup-schedule-delete"},
+					}) {
+						Delete schedule
+					}
+				}
 				@ui.Button(ui.ButtonProps{
-					Type:    ui.ButtonTypeSubmit,
-					Variant: ui.ButtonPrimary,
-					Size:    ui.ButtonSM,
-					Icon:    "lucide--calendar-clock",
+					Type:       ui.ButtonTypeSubmit,
+					Variant:    ui.ButtonPrimary,
+					Size:       ui.ButtonSM,
+					Icon:       "lucide--calendar-clock",
+					ExtraClass: "ms-auto",
 				}) {
 					Save schedule
 				}
 			</div>
 		</form>
 			if schedule != nil {
-				<form class="mt-3 flex justify-end" method="post" action="/backups/schedule/delete">
-					@ui.Button(ui.ButtonProps{
-						Type:    ui.ButtonTypeSubmit,
-						Variant: ui.ButtonGhost,
-						Size:    ui.ButtonSM,
-						Icon:    "lucide--trash-2",
-					}) {
-						Delete schedule
-					}
-				</form>
+				<form id="backup-schedule-delete" method="post" action="/backups/schedule/delete"></form>
 			}
 		}
 	}

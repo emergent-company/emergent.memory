@@ -111,6 +111,14 @@ test('scheduled backups: save, disable, delete, and restore the prior schedule',
   await expect(card(page).getByText(/Next run /)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Delete schedule' })).toBeVisible();
 
+  // #1371: Save schedule and Delete schedule share one action row — Delete
+  // submits the separate delete form through its form= attribute.
+  const [saveBox, deleteBox] = await Promise.all([
+    page.getByRole('button', { name: 'Save schedule' }).boundingBox(),
+    page.getByRole('button', { name: 'Delete schedule' }).boundingBox(),
+  ]);
+  expect(saveBox && deleteBox && Math.abs(saveBox.y - deleteBox.y) < 4).toBe(true);
+
   // The saved values round-trip through the API into the form.
   const saved = await readScheduleForm(page);
   expect(saved.cadence).toBe('0 */6 * * *');

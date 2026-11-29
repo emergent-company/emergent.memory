@@ -1049,3 +1049,95 @@ func TestUIBackupsPageScheduleLoadFailure(t *testing.T) {
 		t.Error("the schedule read failure must not be flashed a second time")
 	}
 }
+
+// --- #1371: scheduled backups card layout ---
+
+// formBlockByAction returns the HTML of the first <form> whose action attribute
+// ends with the given exact value (the closing quote keeps /backups/schedule
+// from also matching /backups/schedule/delete).
+func formBlockByAction(t *testing.T, html, action string) string {
+	t.Helper()
+	marker := `action="` + action + `"`
+	start := strings.Index(html, marker)
+	if start < 0 {
+		t.Fatalf("form action %q not found", action)
+	}
+	open := strings.LastIndex(html[:start], "<form")
+	if open < 0 {
+		t.Fatalf("form action %q has no opening tag", action)
+	}
+	end := strings.Index(html[open:], "</form>")
+	if end < 0 {
+		t.Fatalf("form action %q is not closed", action)
+	}
+	return html[open : open+end]
+}
+
+// TestRenderBackupsPageScheduleActionsShareOneRow pins #1371: Save schedule and
+// Delete schedule render in the same action row instead of Delete in a second
+// row underneath. Delete posts to its own endpoint, so it targets the sibling
+// delete form through the HTML form= attribute.
+func TestRenderBackupsPageScheduleActionsShareOneRow(t *testing.T) {
+	schedule := &BackupSchedule{
+		Enabled:       true,
+		CronSchedule:  "0 2 * * *",
+		RetentionDays: 30,
+		NextRunAt:     time.Date(2026, 11, 8, 2, 0, 0, 0, time.UTC),
+	}
+	html := renderHTML(t, BackupsPage(nil, 0, schedule, false, "", nil, "", nil))
+
+	save := formBlockByAction(t, html, "/backups/schedule")
+	for _, want := range []string{"Save schedule", "Delete schedule", `form="backup-schedule-delete"`} {
+		if !strings.Contains(save, want) {
+			t.Errorf("schedule action row missing %q: %s", want, save)
+		}
+	}
+	deleteForm := formBlock(t, html, "backup-schedule-delete")
+	if !strings.Contains(deleteForm, `action="/backups/schedule/delete"`) {
+		t.Errorf("delete form must post to /backups/schedule/delete: %s", deleteForm)
+	}
+	// The old layout rendered Delete in its own right-aligned row below the form.
+	if strings.Contains(html, "mt-3 flex justify-end") {
+		t.Error("Delete schedule must not render as a second row below the form")
+	}
+}
+
+// TestRenderBackupsPageScheduleActionsAbsentDelete keeps the single-row layout
+// stable when no schedule exists: there is nothing to delete and Save stays the
+// only, still right-aligned, action.
+func TestRenderBackupsPageScheduleActionsAbsentDelete(t *testing.T) {
+	html := renderHTML(t, BackupsPage(nil, 0, nil, false, "", nil, "", nil))
+
+	save := formBlockByAction(t, html, "/backups/schedule")
+	if !strings.Contains(save, "Save schedule") {
+		t.Error("Save schedule missing from the schedule form")
+	}
+	if strings.Contains(save, "Delete schedule") || strings.Contains(html, "backup-schedule-delete") {
+		t.Error("Delete schedule must not render without a stored schedule")
+	}
+	if !strings.Contains(save, "ms-auto") {
+		t.Error("Save schedule must stay right-aligned via ms-auto in the action row")
+	}
+}
+
+// TestRenderBackupsPageScheduleFieldsWrapNarrowScreens pins #1371's responsive
+// half: daisyUI's .fieldset inherits white-space:nowrap from its hint paragraph,
+// so the cadence/retention fields' min-content width was the full hint sentence
+// and the two columns overlapped on a ~700px viewport. Each cell must therefore
+// shrink (min-w-0) and let its hint wrap, while the grid still collapses to one
+// column (grid-cols-1) when the space runs out.
+func TestRenderBackupsPageScheduleFieldsWrapNarrowScreens(t *testing.T) {
+	html := renderHTML(t, BackupsPage(nil, 0, nil, false, "", nil, "", nil))
+
+	if !strings.Contains(html, "grid grid-cols-1 gap-3 sm:grid-cols-2") {
+		t.Error("cadence/retention grid must keep the one-column collapse (grid-cols-1)")
+	}
+	for _, want := range []string{
+		`[&>fieldset]:min-w-0`,
+		`[&_.label-text-alt]:whitespace-normal`,
+	} {
+		if got := strings.Count(html, want); got != 2 {
+			t.Errorf("%q must apply to both cadence and retention fields, got %d", want, got)
+		}
+	}
+}
