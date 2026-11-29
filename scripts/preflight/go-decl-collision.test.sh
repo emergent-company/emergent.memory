@@ -182,6 +182,48 @@ expect_contains "the collision names the base file" "pkg/live_test.go"
 expect_contains "the failure explains the redeclaration" "redeclaration"
 
 # ---------------------------------------------------------------------------
+# 3b. The same patch landed on BOTH sides on purpose: a hotfix that must reach
+#     production goes to `main`, and the same change goes to `dev` so the next
+#     promotion converges instead of reverting it (#1462 / #1461). Both sides
+#     add the identical file, the merge keeps one copy, and the package
+#     compiles -- so an identical blob is not a redeclaration.
+# ---------------------------------------------------------------------------
+fresh
+diverge
+git_ checkout -q live
+put pkg/shared_test.go <<'GO'
+package pkg
+
+func TestDoubleLanded(t *testing.T) {}
+GO
+commit "live lands the hotfix"
+git_ checkout -q head
+put pkg/shared_test.go <<'GO'
+package pkg
+
+func TestDoubleLanded(t *testing.T) {}
+GO
+commit "head lands the same hotfix"
+run_guard --base live --head head
+expect_status 0 "the identical patch on both sides is not a collision"
+expect_contains "the exemption says why" "identical file"
+
+# The exemption is blob equality, not declaration equality: the same path with a
+# different copy on the branch is still a redeclaration.
+git_ checkout -q head
+put pkg/shared_test.go <<'GO'
+package pkg
+
+func TestDoubleLanded(t *testing.T) {}
+
+func OnBranchOnly() {}
+GO
+commit "head diverges from the landed copy"
+run_guard --base live --head head
+expect_status 1 "a differing copy of the same file still collides"
+expect_contains "the differing copy names the file" "pkg/shared_test.go"
+
+# ---------------------------------------------------------------------------
 # 4. Same name, different packages: legal.
 # ---------------------------------------------------------------------------
 fresh

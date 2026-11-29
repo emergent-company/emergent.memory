@@ -50,6 +50,10 @@
 #   * Files under a build constraint (GOOS/GOARCH filename suffix, `//go:build`
 #     or `// +build`) are skipped: the same name in mutually exclusive files is
 #     legal, so comparing them would produce false failures.
+#   * An identical blob on both sides is not a collision. The same patch
+#     deliberately lands twice when a hotfix must reach production AND the
+#     trunk that promotes into it (#1462 on `main`, #1461 on `dev`); git's merge
+#     keeps one copy, so only a differing copy is a redeclaration.
 #   * It is a declaration scan, not a parser. It relies on gofmt, which `ci`
 #     enforces for every tracked Go file, so package-level declarations start in
 #     column 0 and grouped `type`/`var`/`const` entries are indented.
@@ -390,6 +394,24 @@ for pkgdir in $packages; do
     [[ -n "$key" ]] || continue
     head_file=$(unconstrained_file "$head_ref" "$key" "$head_lines") || continue
     base_file=$(unconstrained_file "$base_ref" "$key" "$base_lines") || continue
+    # The same patch can land on both branches on purpose: a hotfix that
+    # production needs is merged to `main` (released) and to `dev` (so the next
+    # promotion converges instead of reverting it) -- #1462 / #1461 were exactly
+    # that. Both sides then add the identical file, git's three-way merge keeps
+    # one copy, and the package compiles: a redeclaration needs the two sides to
+    # DIFFER. Compare the blobs, not the declaration text, so a file that the
+    # two sides changed differently still fails below.
+    #
+    # The path must match too. Git hashes content, not paths, so two different
+    # files that happen to hold the same bytes share a blob id -- and those DO
+    # collide after the merge, because both copies survive.
+    head_blob=$(git rev-parse --verify --quiet "$head_ref:$head_file" 2>/dev/null || true)
+    base_blob=$(git rev-parse --verify --quiet "$base_ref:$base_file" 2>/dev/null || true)
+    if [[ "$head_file" == "$base_file" && -n "$head_blob" && "$head_blob" == "$base_blob" ]]; then
+      printf 'go-decl-collision: note %s: %s is added by both sides in the identical file %s; the merge keeps one copy, so it is not a redeclaration\n' \
+        "$pkgdir" "${key#*:}" "$head_file" >&2
+      continue
+    fi
     collisions=$((collisions + 1))
     printf 'go-decl-collision: FAIL %s: %s is added by both this branch (%s) and %s (%s); merging them is a redeclaration and does not compile\n' \
       "$pkgdir" "${key#*:}" "$head_file" "$base_ref" "$base_file" >&2
