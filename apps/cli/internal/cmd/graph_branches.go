@@ -299,7 +299,7 @@ After creating a branch, capture its ID immediately:
 
 Then use it on all graph writes:
 
-  memory graph objects create --type Service --key "svc-x" --branch "$BRANCH_ID"
+  memory graph objects create --type Service --name "svc-x" --branch "$BRANCH_ID"
   memory graph relationships create --type depends_on --from <id> --to <id> --branch "$BRANCH_ID"
 
 Examples:
