@@ -27,17 +27,6 @@ const (
 	catalogHintTextCap = 4000
 )
 
-// SetCatalog keeps the loaded built-in catalog for the type-phase hints and the
-// relationship endpoint pairs. Nil-safe: without it, hints fall back to the
-// injected taxonomy and relationship normalisation falls back to name-only
-// matching.
-func (s *Service) SetCatalog(cat *catalog.Catalog) {
-	if s == nil {
-		return
-	}
-	s.catalog = cat
-}
-
 // canonicalTypes returns the catalog types discovery aligns against: the loaded
 // catalog when one was wired, otherwise the taxonomy view SetTaxonomy built.
 func (s *Service) canonicalTypes() []catalog.Type {
@@ -145,11 +134,13 @@ func (s *Service) catalogRelationshipPairs() map[string][]catalog.Relationship {
 }
 
 // relationshipPairMatches reports whether the catalog declares name for the
-// discovered endpoint pair. An empty declaration list means the vocabulary does
-// not say (a test fixture, or a catalog relationship with no endpoints), so the
-// name alone is the evidence — matching the vocabulary's own "endpoints are a
-// hint, not a constraint" contract. A discovered edge with no endpoints falls
-// back the same way.
+// discovered endpoint pair. When the catalog has no declaration for name at all
+// (a test fixture with a bare vocabulary, or a name the loaded catalog does not
+// ship) there is no pair evidence to check, so the name alone decides. A
+// declaration that names no endpoints at all is treated as "no pair evidence"
+// too — the catalogue's endpoints are a hint, and refusing a rename the
+// vocabulary cannot contradict would be stricter than the install gate, which
+// accepts an edge whose endpoints the catalog does not know.
 func relationshipPairMatches(declared []catalog.Relationship, source, target string) bool {
 	if len(declared) == 0 {
 		return true
@@ -161,6 +152,10 @@ func relationshipPairMatches(declared []catalog.Relationship, source, target str
 	}
 	for _, r := range declared {
 		if relationshipDeclaresPair(r, src, dst) {
+			return true
+		}
+		if len(r.SourceTypes) == 0 && r.SourceType == "" && len(r.TargetTypes) == 0 && r.TargetType == "" {
+			// A declaration with no endpoints says nothing about the pair.
 			return true
 		}
 	}

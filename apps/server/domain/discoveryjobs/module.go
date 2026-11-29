@@ -132,8 +132,10 @@ func wireTaxonomy(svc *Service) {
 	// The catalog itself is kept on the service, not just its flattened type
 	// list: the type-phase hints and the relationship pair index need the
 	// endpoint pairs the flattened vocabulary drops (it is unique by name).
+	// Assigned directly (same package) — an exported setter would grow the
+	// cross-domain setter ratchet for a value this module owns.
 	if cat, err := catalog.Load(); err == nil {
-		svc.SetCatalog(cat)
+		svc.catalog = cat
 	} else {
 		svc.log.Warn("failed to load the built-in catalog; discovery runs without catalog hints", logger.Error(err))
 	}

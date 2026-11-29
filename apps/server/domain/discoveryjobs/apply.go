@@ -309,7 +309,22 @@ func pruneRelationshipEndpoints(raw any, keep map[string]bool) bool {
 	}
 	m[srcKey] = endpointValue(src, srcPlural)
 	m[dstKey] = endpointValue(dst, dstPlural)
+	// The sibling key was not consulted; leaving it behind would install a
+	// definition whose two endpoint keys disagree.
+	deleteEndpointSibling(m, srcKey)
+	deleteEndpointSibling(m, dstKey)
 	return true
+}
+
+// deleteEndpointSibling removes the other spelling of an endpoint key when a
+// definition carries both, so the pruned value cannot be undercut by a stale
+// singular/plural twin.
+func deleteEndpointSibling(m map[string]any, key string) {
+	if key == "sourceTypes" {
+		delete(m, "sourceType")
+	} else if key == "targetTypes" {
+		delete(m, "targetType")
+	}
 }
 
 // endpointValue writes a pruned endpoint list back in the shape it was read:

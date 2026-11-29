@@ -125,3 +125,29 @@ func TestPruneRelationshipEndpointsKeepsSingularShape(t *testing.T) {
 	require.Equal(t, "A", raw["sourceType"])
 	require.Equal(t, "B", raw["targetType"])
 }
+
+// TestPruneRelationshipEndpointsDropsAnEmptySide pins the drop rule: pruning
+// removes endpoints, and an edge survives only while both sides keep one.
+func TestPruneRelationshipEndpointsDropsAnEmptySide(t *testing.T) {
+	keep := map[string]bool{"Vehicle": true}
+	raw := map[string]any{
+		"sourceTypes": []any{"Vehicle"},
+		"targetTypes": []any{"Dropped"},
+	}
+	require.False(t, pruneRelationshipEndpoints(raw, keep))
+}
+
+// TestPruneRelationshipEndpointsRemovesStaleSibling pins that a definition
+// carrying both spellings cannot keep a stale singular beside the pruned plural.
+func TestPruneRelationshipEndpointsRemovesStaleSibling(t *testing.T) {
+	keep := map[string]bool{"Vehicle": true, "InsurancePolicy": true}
+	raw := map[string]any{
+		"sourceType":  "Dropped",
+		"sourceTypes": []any{"Vehicle", "Dropped"},
+		"targetTypes": []any{"InsurancePolicy"},
+	}
+	require.True(t, pruneRelationshipEndpoints(raw, keep))
+	require.Equal(t, []string{"Vehicle"}, raw["sourceTypes"])
+	_, stale := raw["sourceType"]
+	require.False(t, stale, "the unconsumed singular key must be removed")
+}

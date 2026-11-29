@@ -24,12 +24,16 @@
 - [x] 4.2 Apply the alias rename only when the declared pair matches the discovered pair (single or plural endpoints)
 - [x] 4.3 Union endpoint lists when two pairs normalise onto one relationship name
 - [x] 4.4 Log a skipped rename at debug level
+- [x] 4.5 Union a prior pack's endpoints into the new definition at reconcile instead of replacing it
+- [x] 4.6 Carry the parent through the MCP finalize adapter
 
 ## 5. Apply endpoint pruning
 
 - [x] 5.1 Narrow relationship endpoint lists to the accepted types instead of requiring every endpoint to be accepted
 - [x] 5.2 Preserve the singular/plural shape when writing the pruned endpoints back
 - [x] 5.3 Update the apply tests and add the multi-endpoint and singular-shape cases
+- [x] 5.4 Drop the unconsumed singular/plural sibling key so the pruned value cannot be undercut
+- [x] 5.5 Re-read registered types and the current pack immediately before the pack write
 
 ## 6. Verification
 

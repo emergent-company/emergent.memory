@@ -13,8 +13,10 @@ The relationship side had two correctness gaps of its own: the deterministic ali
 - **Canonicalise before the relationship phase.** The project read and the semantic type merge move before relationship discovery, so the relationship prompt and every stored endpoint name canonical types, and read the catalog properties a canonical type adopts.
 - **Parent projection.** A discovered type that names (or is an alias of) a catalog type the project does not own is installed under the catalog's parent, which the install tree gate then validates and projects. A type the project already holds keeps the edge it shaped.
 - **Endpoint-aware relationship normalisation.** The alias pass applies only when the catalog declares the canonical name for the discovered endpoint pair; otherwise the invented name is kept (and logged at debug) instead of asserting an edge the catalog does not have.
-- **Multi-pair relationship schemas.** Two discovered pairs that normalise onto one catalog name union their endpoint lists in the installed pack rather than overwriting.
-- **Apply endpoint pruning.** Endpoint lists are narrowed to the accepted types (a dropped endpoint is removed; the edge is dropped only when a side empties), so a multi-endpoint relationship survives an incremental apply.
+- **Multi-pair relationship schemas.** Two discovered pairs that normalise onto one catalog name union their endpoint lists in the installed pack rather than overwriting, and the reconcile unions a prior run's endpoints into the new definition instead of replacing it (the pack is keyed by name).
+- **Pre-write state re-read.** The registered-type and current-pack read happens again immediately before the pack write, so an apply that lands while the relationship phase runs is converged onto rather than overwritten from a pre-apply snapshot.
+- **Apply endpoint pruning.** Endpoint lists are narrowed to the accepted types (a dropped endpoint is removed; the edge is dropped only when a side empties), so a multi-endpoint relationship survives an incremental apply. A definition carrying both the singular and plural spelling loses the unconsumed one, so the pruned value cannot be undercut.
+- **MCP finalize keeps the parent.** The MCP finalize adapter carries the type's parent, so a pack finalized over MCP keeps the catalog tree edge.
 
 ## Capabilities
 
@@ -29,7 +31,7 @@ The relationship side had two correctness gaps of its own: the deterministic ali
 ## Impact
 
 - `apps/server/domain/discoveryjobs/catalog_shape.go` — new: hints, parent application, relationship pair index
-- `apps/server/domain/discoveryjobs/service.go` — hint section in the type prompt, merge before relationships, parent in the pack definition, endpoint-aware normalisation, unioned relationship schemas
+- `apps/server/domain/discoveryjobs/service.go` — hint section in the type prompt, merge before relationships, pre-write state re-read, parent in the pack definition, endpoint-aware normalisation, unioned relationship schemas (in-run and against the prior pack)
 - `apps/server/domain/discoveryjobs/module.go` — keep the loaded catalog on the service; `DISCOVERY_CATALOG_HINTS`
 - `apps/server/domain/discoveryjobs/dto.go` — `DiscoveredType.Parent`
 - `apps/server/domain/discoveryjobs/apply.go` — endpoint lists pruned, not required to be wholly accepted

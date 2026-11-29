@@ -155,7 +155,10 @@ type Service struct {
 	// catalog is the loaded built-in reference catalog (nil when it failed to
 	// load or a test does not wire it). The flattened taxonomy loses the
 	// (source, target) pairs one relationship name can carry several of, and the
-	// type-phase hints need the full type definitions; this keeps both.
+	// type-phase hints need the full type definitions; this keeps both. It is
+	// assigned by wireTaxonomy in this package rather than through a setter: a
+	// new exported SetXxx would grow the cross-domain setter ratchet for a value
+	// the fx module owns.
 	catalog *catalog.Catalog
 	// catalogHints seeds the type-phase prompt with the catalog types the batch
 	// lexically resembles, so the model reuses a canonical name instead of
@@ -1424,12 +1427,7 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	//
 	// Reading the project's registered types and its current discovered pack is
 	// also what the reconcile below needs, so one read serves both.
-	registeredTypes, err := s.repo.RegisteredTypeNames(ctx, projectID)
-	if err != nil {
-		s.handleJobError(ctx, jobID, err)
-		return
-	}
-	currentSchema, err := s.repo.CurrentDiscoveredSchema(ctx, projectID)
+	registeredTypes, currentSchema, err := s.projectSchemaState(ctx, projectID)
 	if err != nil {
 		s.handleJobError(ctx, jobID, err)
 		return
@@ -1475,6 +1473,17 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	// discovered pack before writing: the same corpus (and case/plural/synonym
 	// variants of the same type) must converge on one type set, not append a new
 	// near-identical schema version every run.
+	// Re-read immediately before the write. The pack upsert is a
+	// read-modify-write and re-reads only the pending row's id, so a pack applied
+	// while the relationship phase was running would otherwise be replaced from
+	// the pre-apply snapshot taken above. A type installed in that window must
+	// also stop discovery from declaring a parent for it.
+	registeredTypes, currentSchema, err = s.projectSchemaState(ctx, projectID)
+	if err != nil {
+		s.handleJobError(ctx, jobID, err)
+		return
+	}
+
 	reconciled := s.reconcileDiscoveredSchema(registeredTypes, currentSchema, refinedTypes, relationships)
 	refinedTypes = reconciled.Types
 	relationships = reconciled.Relationships
@@ -2866,6 +2875,22 @@ type reconciledDiscoveredSchema struct {
 	UIConfigs               JSONMap
 }
 
+// projectSchemaState reads what discovery must converge onto: the project's
+// registered type names and its current pending discovered pack. One helper so
+// the pre-relationship read (which the semantic merge needs) and the pre-write
+// re-read (which closes the pack upsert's read-modify-write race) cannot drift.
+func (s *Service) projectSchemaState(ctx context.Context, projectID uuid.UUID) ([]string, *DiscoveredSchemaSnapshot, error) {
+	registered, err := s.repo.RegisteredTypeNames(ctx, projectID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read registered type names: %w", err)
+	}
+	current, err := s.repo.CurrentDiscoveredSchema(ctx, projectID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read current discovered schema: %w", err)
+	}
+	return registered, current, nil
+}
+
 // reconcileDiscoveredSchema collapses newly discovered types onto the names the
 // project already uses (registered types first, then the current discovered
 // pack) and merges every duplicate into one type. Existing pack entries are
@@ -2925,6 +2950,12 @@ func (s *Service) reconcileDiscoveredSchema(
 	}
 	relationshipSchemas := rekeyRelationshipSchemas(currentRelationships, resolver)
 	for name, schema := range s.relationshipsToSchemas(canonicalRelationships) {
+		if prior, ok := relationshipSchemas[name]; ok {
+			// The pack is keyed by name: never let this run's narrower pair set
+			// drop an endpoint an earlier run already contributed.
+			relationshipSchemas[name] = mergeRelationshipSchemas(prior, schema)
+			continue
+		}
 		relationshipSchemas[name] = schema
 	}
 
@@ -3296,17 +3327,38 @@ func mergeRelationshipEndpoints(existing, incoming any) any {
 	return out
 }
 
+// mergeRelationshipSchemas folds a prior pack's relationship definition into the
+// one this run discovered. The endpoint lists are unioned (the pack is keyed by
+// name, so a run that rediscovers only one of a name's pairs must not drop the
+// pairs an earlier run contributed), while the description and cardinality stay
+// the fresh run's.
+func mergeRelationshipSchemas(prior, current any) any {
+	priorMap, ok := prior.(map[string]any)
+	if !ok {
+		return current
+	}
+	currentMap, ok := current.(map[string]any)
+	if !ok {
+		return prior
+	}
+	out := make(map[string]any, len(currentMap))
+	for key, value := range currentMap {
+		out[key] = value
+	}
+	for _, key := range []string{"sourceTypes", "targetTypes"} {
+		out[key] = unionEndpoints(priorMap[key], currentMap[key])
+	}
+	return out
+}
+
 // unionEndpoints appends the incoming endpoint names that are not already in the
-// existing list, preserving order and dropping blank names.
+// existing list, preserving order and dropping blank names. Values from a stored
+// JSONB pack are []any, so every shape a definition can carry is accepted.
 func unionEndpoints(existing, incoming any) []string {
 	out := make([]string, 0, 4)
 	seen := make(map[string]bool, 4)
 	for _, list := range []any{existing, incoming} {
-		names, ok := list.([]string)
-		if !ok {
-			continue
-		}
-		for _, name := range names {
+		for _, name := range endpointNames(list) {
 			trimmed := strings.TrimSpace(name)
 			if trimmed == "" || seen[strings.ToLower(trimmed)] {
 				continue
@@ -3316,6 +3368,29 @@ func unionEndpoints(existing, incoming any) []string {
 		}
 	}
 	return out
+}
+
+// endpointNames reads an endpoint value in any of the shapes a relationship
+// definition uses: a plural []string, a JSONB []any, or a single name.
+func endpointNames(value any) []string {
+	switch t := value.(type) {
+	case []string:
+		return t
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		if strings.TrimSpace(t) == "" {
+			return nil
+		}
+		return []string{t}
+	}
+	return nil
 }
 
 func (s *Service) typesToUIConfigs(types []DiscoveredType) JSONMap {
@@ -3490,6 +3565,11 @@ func (s *Service) FinalizeDiscoveryFromMCP(ctx context.Context, req interface{})
 		}
 		if v, ok := t["description"].(string); ok {
 			it.Description = v
+		}
+		// The catalog parent travels with the type so an MCP-finalized pack keeps
+		// the tree edge the reconciler declared.
+		if v, ok := t["parent"].(string); ok {
+			it.Parent = v
 		}
 		if v, ok := t["properties"].(map[string]any); ok {
 			it.Properties = v

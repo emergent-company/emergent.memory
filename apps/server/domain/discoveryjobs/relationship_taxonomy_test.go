@@ -74,10 +74,10 @@ func TestNormalizeRelationshipTypesRequiresMatchingPair(t *testing.T) {
 	svc.SetTaxonomy(nil, []blueprints.RelationshipTypeDef{
 		{Name: "featured_actor"}, {Name: "works_for"},
 	})
-	svc.SetCatalog(&catalog.Catalog{Relationships: []catalog.Relationship{
+	svc.catalog = &catalog.Catalog{Relationships: []catalog.Relationship{
 		{Name: "featured_actor", SourceType: "Movie", TargetType: "Person"},
 		{Name: "works_for", SourceType: "Person", TargetType: "Organization"},
-	}})
+	}}
 
 	out := svc.normalizeRelationshipTypes([]DiscoveredRelationship{
 		{SourceType: "Movie", TargetType: "Person", RelationType: "appears_in"},
@@ -97,11 +97,11 @@ func TestNormalizeRelationshipTypesRequiresMatchingPair(t *testing.T) {
 func TestNormalizeRelationshipTypesMatchesPluralEndpoints(t *testing.T) {
 	svc := &Service{log: quietLogger()}
 	svc.SetTaxonomy(nil, []blueprints.RelationshipTypeDef{{Name: "located_at"}})
-	svc.SetCatalog(&catalog.Catalog{Relationships: []catalog.Relationship{{
+	svc.catalog = &catalog.Catalog{Relationships: []catalog.Relationship{{
 		Name:        "located_at",
 		SourceTypes: []string{"Organization", "Event"},
 		TargetTypes: []string{"Place"},
-	}}})
+	}}}
 
 	out := svc.normalizeRelationshipTypes([]DiscoveredRelationship{
 		{SourceType: "Event", TargetType: "Place", RelationType: "located_in"},

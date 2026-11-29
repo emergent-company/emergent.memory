@@ -83,12 +83,26 @@ An invented relationship name SHALL be renamed onto a catalog name only when the
 
 ### Requirement: Multi-pair relationship schemas
 
-Two discovered pairs that normalise onto one catalog relationship name SHALL union their endpoint lists in the installed pack instead of one overwriting the other.
+Two discovered pairs that normalise onto one catalog relationship name SHALL union their endpoint lists in the installed pack instead of one overwriting the other, and a later run SHALL NOT drop an endpoint an earlier run contributed to the same name.
 
 #### Scenario: Colliding pairs keep both endpoints
 
 - **WHEN** `Movie -> Person` and `TVSeries -> Person` both normalise to `featured_actor`
 - **THEN** the installed `featured_actor` schema SHALL list both `Movie` and `TVSeries` as sources and `Person` as the target
+
+#### Scenario: A later run keeps earlier endpoints
+
+- **WHEN** the current pack already declares `featured_actor` with sources `Movie` and `TVSeries`, and a new run rediscovers only `Episode -> Person`
+- **THEN** the reconciled schema SHALL list `Movie`, `TVSeries` and `Episode` as sources, with the new run's description
+
+### Requirement: Reconcile reads project state immediately before writing
+
+The discovery run SHALL re-read the project's registered type names and current discovered pack immediately before reconciling and writing the pack, so an apply that lands while the relationship phase runs cannot be replaced from a pre-apply snapshot or re-parented by discovery.
+
+#### Scenario: A pack applied mid-run is not overwritten from a stale snapshot
+
+- **WHEN** a pending pack is applied after the run's first state read and before its pack write
+- **THEN** the reconcile SHALL use the post-apply registered types and pack
 
 ### Requirement: Apply prunes relationship endpoints
 

@@ -27,7 +27,7 @@ func hintCatalog() *catalog.Catalog {
 
 func TestCatalogHintsOfferResemblingTypes(t *testing.T) {
 	svc := &Service{log: quietLogger(), catalogHints: true}
-	svc.SetCatalog(hintCatalog())
+	svc.catalog = hintCatalog()
 
 	docs := []DocumentContent{{
 		Filename: "cast.md",
@@ -54,7 +54,7 @@ func TestCatalogHintsOfferResemblingTypes(t *testing.T) {
 
 func TestCatalogHintsSkipInstalledTypes(t *testing.T) {
 	svc := &Service{log: quietLogger(), catalogHints: true}
-	svc.SetCatalog(hintCatalog())
+	svc.catalog = hintCatalog()
 
 	docs := []DocumentContent{{Filename: "cast.md", Content: "A movie about a person."}}
 	hints := svc.catalogHintsForBatch(docs, "film", []ExistingType{{Name: "Person"}})
@@ -67,7 +67,7 @@ func TestCatalogHintsSkipInstalledTypes(t *testing.T) {
 
 func TestCatalogHintsDisabled(t *testing.T) {
 	svc := &Service{log: quietLogger(), catalogHints: false}
-	svc.SetCatalog(hintCatalog())
+	svc.catalog = hintCatalog()
 	if got := svc.catalogHintsForBatch([]DocumentContent{{Filename: "a.md", Content: "A person."}}, "film", nil); got != nil {
 		t.Fatalf("disabled hints returned %+v", got)
 	}
@@ -84,7 +84,7 @@ func TestCatalogHintsCap(t *testing.T) {
 		})
 	}
 	svc := &Service{log: quietLogger(), catalogHints: true}
-	svc.SetCatalog(cat)
+	svc.catalog = cat
 
 	hints := svc.catalogHintsForBatch([]DocumentContent{{Filename: "w.md", Content: "widget widget widget"}}, "widgets", nil)
 	if len(hints) == 0 || len(hints) > catalogHintLimit {
@@ -167,5 +167,59 @@ func TestReconcileWritesCatalogParent(t *testing.T) {
 	}
 	if schema["parent"] != "CreativeWork" {
 		t.Fatalf("schema parent = %v, want CreativeWork", schema["parent"])
+	}
+}
+
+// TestReconcilePreservesPriorRelationshipEndpoints pins the cross-run union: the
+// pack is keyed by relationship name, so a run that rediscovers only one of a
+// name's pairs must not drop an endpoint an earlier run contributed. The prior
+// definition arrives as stored JSONB ([]any), not as a typed slice.
+func TestReconcilePreservesPriorRelationshipEndpoints(t *testing.T) {
+	svc := &Service{log: quietLogger()}
+	prior := &DiscoveredSchemaSnapshot{
+		RelationshipTypeSchemas: JSONMap{
+			"featured_actor": map[string]any{
+				"sourceTypes": []any{"Movie", "TVSeries"},
+				"targetTypes": []any{"Person"},
+				"cardinality": "many_to_many",
+				"description": "prior run",
+			},
+		},
+	}
+
+	reconciled := svc.reconcileDiscoveredSchema(nil, prior, nil, []DiscoveredRelationship{
+		{SourceType: "Episode", TargetType: "Person", RelationType: "featured_actor", Description: "this run"},
+	})
+
+	raw, ok := reconciled.RelationshipTypeSchemas["featured_actor"].(map[string]any)
+	if !ok {
+		t.Fatalf("featured_actor missing from %+v", reconciled.RelationshipTypeSchemas)
+	}
+	sources := endpointNames(raw["sourceTypes"])
+	want := map[string]bool{"Movie": true, "TVSeries": true, "Episode": true}
+	if len(sources) != len(want) {
+		t.Fatalf("sourceTypes = %v, want %d entries", sources, len(want))
+	}
+	for _, name := range sources {
+		if !want[name] {
+			t.Fatalf("sourceTypes = %v, want %v", sources, want)
+		}
+	}
+	if raw["description"] != "this run" {
+		t.Fatalf("description = %v, want the fresh run's", raw["description"])
+	}
+}
+
+// TestRelationshipPairMatchesToleratesEndpointlessDeclaration pins the
+// documented fallback: a declaration with no endpoints is no evidence either way,
+// so the rename still applies on the name alone.
+func TestRelationshipPairMatchesToleratesEndpointlessDeclaration(t *testing.T) {
+	if !relationshipPairMatches([]catalog.Relationship{{Name: "works_for"}}, "Person", "Organization") {
+		t.Fatal("an endpoint-less declaration must fall back to name-only matching")
+	}
+	if relationshipPairMatches([]catalog.Relationship{
+		{Name: "works_for", SourceType: "Person", TargetType: "Organization"},
+	}, "Genre", "Person") {
+		t.Fatal("a declaration with endpoints must reject a pair it does not cover")
 	}
 }
