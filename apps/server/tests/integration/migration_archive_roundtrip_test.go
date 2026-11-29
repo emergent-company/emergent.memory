@@ -103,8 +103,10 @@ func (s *BlueprintRollbackArchiveSuite) TestRollbackRestoresArchivedProperty() {
 		testutil.WithOrgID(s.OrgID),
 		testutil.WithProjectID(s.ProjectID),
 		testutil.WithJSONBody(map[string]any{
-			"type":       "Doc",
-			"key":        "doc-1",
+			"type": "Doc",
+			// The single-create surface assigns identity itself (#1399): a
+			// caller key is rejected, and a display name is required.
+			"name":       "the doc",
 			"properties": map[string]any{"title": "the doc", "alpha": "must survive rollback"},
 			"labels":     []string{},
 		}),

@@ -46,6 +46,7 @@ linters:
             - github.com/emergent-company/emergent.memory/domain/journal     # journal.Service (journal-list/add-note)
             - github.com/emergent-company/emergent.memory/domain/oauthas     # oauthas.SupportedScopes only (protected-resource metadata advertises the AS scope allowlist; no service/repository)
             - github.com/emergent-company/emergent.memory/domain/provider    # provider.CredentialService/ModelCatalogService + DTO types
+            - github.com/emergent-company/emergent.memory/domain/schemaregistry # schemaregistry.Repository + NewRepository/NewShippedCatalogue (schema-create/-delete share the registry's validated write path; the domain exposes no Service, as with skills below)
             - github.com/emergent-company/emergent.memory/domain/schemas     # schemas.Service (schema migration tools)
             - github.com/emergent-company/emergent.memory/domain/search      # search.Service + DTO types
             - github.com/emergent-company/emergent.memory/domain/sessiontodos # sessiontodos.Service (authz via SessionAccessibleQuery)

@@ -104,10 +104,10 @@ func (s *CompiledTypesUISuite) TestCompiledTypesCarryUIMetadata() {
 		"assign schema to project: %s", assignResp.Body)
 
 	// ---- 3. Create sample objects of both types. ------------------------
-	widgetID := s.createSampleObject("widget", "w-1", map[string]any{
+	widgetID := s.createSampleObject("widget", "Sample widget", map[string]any{
 		"title": "Sample widget", "priority": "high",
 	})
-	noteID := s.createSampleObject("notepage", "n-1", map[string]any{
+	noteID := s.createSampleObject("notepage", "Sample note", map[string]any{
 		"content": "This note body is deliberately long so that a UI would render it in a textarea.",
 	})
 
@@ -164,15 +164,17 @@ func (s *CompiledTypesUISuite) TestCompiledTypesCarryUIMetadata() {
 	}
 }
 
-// createSampleObject posts one graph object and returns its id.
-func (s *CompiledTypesUISuite) createSampleObject(typ, key string, props map[string]any) string {
+// createSampleObject posts one graph object and returns its id. Identity is
+// assigned by the server: the single-create surface rejects a caller key and
+// requires a display name (#1399).
+func (s *CompiledTypesUISuite) createSampleObject(typ, name string, props map[string]any) string {
 	resp := s.Client.POST("/api/graph/objects",
 		testutil.WithAuth("e2e-test-user"),
 		testutil.WithOrgID(s.OrgID),
 		testutil.WithProjectID(s.ProjectID),
 		testutil.WithJSONBody(map[string]any{
 			"type":       typ,
-			"key":        key,
+			"name":       name,
 			"properties": props,
 			"labels":     []string{},
 		}),
