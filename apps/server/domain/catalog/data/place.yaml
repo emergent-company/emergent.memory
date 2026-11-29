@@ -2,12 +2,11 @@ name: schemaorg
 objectTypeSchemas:
 - name: AdministrativeArea
   label: Administrative Area
-  description: A country, region, city or district.
+  description: A region, district or other administrative division.
   category: place
   parent: Place
   labels:
   - region
-  - city
   - district
   - area
   ui:
@@ -148,5 +147,597 @@ objectTypeSchemas:
     country:
       type: country
       description: Country (ISO 3166-1).
+  required:
+  - name
+- name: Landform
+  label: Landform
+  description: A natural feature of the landscape such as a mountain, valley, island, desert or plateau.
+  category: place
+  parent: Place
+  labels:
+  - landform
+  - natural feature
+  - terrain
+  ui:
+    icon: tabler--map
+    color: '#15803D'
+  properties:
+    name:
+      type: string
+      description: The feature's name.
+    landform_type:
+      type: string
+      title: Landform type
+      description: Kind of natural feature.
+      enum:
+      - mountain
+      - hill
+      - valley
+      - plateau
+      - plain
+      - island
+      - peninsula
+      - desert
+      - forest
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Approximate area in square kilometres.
+      minimum: 0
+  required:
+  - name
+- name: Continent
+  label: Continent
+  description: One of the major landmasses of the world.
+  category: place
+  parent: Landform
+  labels:
+  - continent
+  - landmass
+  ui:
+    icon: tabler--world-www
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: The continent's name.
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Area in square kilometres.
+      minimum: 0
+    population:
+      type: integer
+      description: Approximate population.
+      minimum: 0
+  required:
+  - name
+- name: BodyOfWater
+  label: Body of Water
+  description: A body of water such as an ocean, sea, lake, river, bay or reservoir.
+  category: place
+  parent: Landform
+  labels:
+  - body of water
+  - lake
+  - sea
+  - ocean
+  - river
+  - bay
+  - reservoir
+  ui:
+    icon: tabler--map
+    color: '#0369A1'
+  properties:
+    name:
+      type: string
+      description: The body of water's name.
+    water_type:
+      type: string
+      title: Water type
+      description: Kind of body of water.
+      enum:
+      - ocean
+      - sea
+      - lake
+      - river
+      - stream
+      - bay
+      - gulf
+      - reservoir
+      - waterfall
+    length_km:
+      type: number
+      title: Length (km)
+      description: Length in kilometres, for a flowing body.
+      minimum: 0
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Surface area in square kilometres.
+      minimum: 0
+    max_depth_m:
+      type: number
+      title: Max depth (m)
+      description: Maximum depth in metres.
+      minimum: 0
+  required:
+  - name
+- name: Mountain
+  label: Mountain
+  description: A mountain, peak, summit or hill.
+  category: place
+  parent: Landform
+  labels:
+  - mountain
+  - peak
+  - summit
+  - hill
+  - volcano
+  ui:
+    icon: tabler--map
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: The mountain's name.
+    elevation_m:
+      type: integer
+      title: Elevation (m)
+      description: Height above sea level in metres.
+      minimum: 0
+    prominence_m:
+      type: integer
+      title: Prominence (m)
+      description: Topographic prominence in metres.
+      minimum: 0
+    range_name:
+      type: string
+      title: Range
+      description: Mountain range or massif it belongs to.
+  required:
+  - name
+- name: Country
+  label: Country
+  description: A sovereign state or country.
+  category: place
+  parent: AdministrativeArea
+  labels:
+  - country
+  - nation
+  - sovereign state
+  ui:
+    icon: tabler--world-www
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The country's name.
+    iso_code:
+      type: string
+      title: ISO code
+      description: ISO 3166-1 alpha-2 or alpha-3 code.
+    capital:
+      type: string
+      description: Capital city.
+    population:
+      type: integer
+      description: Approximate population.
+      minimum: 0
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Area in square kilometres.
+      minimum: 0
+  required:
+  - name
+- name: State
+  label: State
+  description: A state, province, prefecture or other first-level administrative division within a country.
+  category: place
+  parent: AdministrativeArea
+  labels:
+  - state
+  - province
+  - prefecture
+  - territory
+  ui:
+    icon: tabler--map-2
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: The state's name.
+    iso_code:
+      type: string
+      title: ISO code
+      description: ISO 3166-2 subdivision code.
+    country:
+      type: country
+      description: Country the state belongs to.
+    capital:
+      type: string
+      description: Capital city.
+    population:
+      type: integer
+      description: Approximate population.
+      minimum: 0
+  required:
+  - name
+- name: City
+  label: City
+  description: A city, town or municipality.
+  category: place
+  parent: AdministrativeArea
+  labels:
+  - city
+  - town
+  - municipality
+  - metropolis
+  ui:
+    icon: tabler--building
+    color: '#10B981'
+  properties:
+    name:
+      type: string
+      description: The city's name.
+    country:
+      type: country
+      description: Country the city belongs to.
+    region:
+      type: string
+      description: State, province or region the city is in.
+    population:
+      type: integer
+      description: Approximate population.
+      minimum: 0
+  required:
+  - name
+- name: CivicStructure
+  label: Civic Structure
+  description: A public building or civic structure such as a library, museum, stadium or town hall.
+  category: place
+  parent: Place
+  labels:
+  - civic structure
+  - public building
+  - civic building
+  ui:
+    icon: tabler--building
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: The structure's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Reference or visitor-information URL.
+  required:
+  - name
+- name: GovernmentBuilding
+  label: Government Building
+  description: A government building such as a city hall, courthouse, embassy or parliament.
+  category: government
+  parent: CivicStructure
+  labels:
+  - government building
+  - city hall
+  - town hall
+  - courthouse
+  - embassy
+  - parliament
+  - capitol
+  ui:
+    icon: tabler--building-bank
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The building's name.
+    building_type:
+      type: string
+      title: Building type
+      description: Kind of government building.
+      enum:
+      - city_hall
+      - courthouse
+      - embassy
+      - parliament
+      - ministry
+      - other
+    address:
+      type: string
+      description: Street address or human-readable location.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: Room
+  label: Room
+  description: A room or enclosed space such as a hotel room, meeting room or office.
+  category: travel
+  parent: Accommodation
+  labels:
+  - room
+  - meeting room
+  - conference room
+  - hotel room
+  - office
+  ui:
+    icon: tabler--bed
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: The room's name or number.
+    room_type:
+      type: string
+      title: Room type
+      description: Kind of room.
+      enum:
+      - hotel_room
+      - meeting_room
+      - conference_room
+      - office
+      - living_space
+    capacity:
+      type: integer
+      description: How many people the room holds.
+      minimum: 0
+    floor:
+      type: string
+      description: Floor or level.
+  required:
+  - name
+- name: Apartment
+  label: Apartment
+  description: An apartment, flat or condominium unit.
+  category: place
+  parent: Accommodation
+  labels:
+  - apartment
+  - flat
+  - condo
+  - condominium
+  - unit
+  ui:
+    icon: tabler--building
+    color: '#A16207'
+  properties:
+    name:
+      type: string
+      description: The apartment's name or number.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    number_of_rooms:
+      type: integer
+      title: Rooms
+      description: Number of rooms.
+      minimum: 0
+    floor:
+      type: string
+      description: Floor or level.
+    area_m2:
+      type: number
+      title: Area (m2)
+      description: Living area in square metres.
+      minimum: 0
+  required:
+  - name
+- name: House
+  label: House
+  description: A house, home or other residential dwelling.
+  category: place
+  parent: Accommodation
+  labels:
+  - house
+  - home
+  - residence
+  - dwelling
+  - villa
+  ui:
+    icon: tabler--building
+    color: '#78716C'
+  properties:
+    name:
+      type: string
+      description: The house's name or address label.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    number_of_rooms:
+      type: integer
+      title: Rooms
+      description: Number of rooms.
+      minimum: 0
+    area_m2:
+      type: number
+      title: Area (m2)
+      description: Living area in square metres.
+      minimum: 0
+    year_built:
+      type: integer
+      title: Year built
+      description: Year the house was built.
+  required:
+  - name
+- name: BedAndBreakfast
+  label: Bed and Breakfast
+  description: A small guesthouse offering an overnight stay with breakfast.
+  category: travel
+  parent: Accommodation
+  labels:
+  - bed and breakfast
+  - bnb
+  - guesthouse
+  ui:
+    icon: tabler--bed
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The property's name.
+    price_per_night:
+      type: number
+      title: Price per night
+      description: Nightly rate.
+      minimum: 0
+    room_count:
+      type: integer
+      title: Rooms
+      description: Number of guest rooms.
+      minimum: 0
+    breakfast_included:
+      type: boolean
+      title: Breakfast included
+      description: Whether breakfast is part of the rate.
+  required:
+  - name
+- name: Hostel
+  label: Hostel
+  description: A budget lodging with shared dormitories and optionally private rooms.
+  category: travel
+  parent: Accommodation
+  labels:
+  - hostel
+  - backpacker hostel
+  ui:
+    icon: tabler--bed
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The hostel's name.
+    price_per_night:
+      type: number
+      title: Price per night
+      description: Nightly rate for a bed.
+      minimum: 0
+    dorm_beds:
+      type: integer
+      title: Dorm beds
+      description: Number of beds in shared dormitories.
+      minimum: 0
+    private_rooms:
+      type: integer
+      title: Private rooms
+      description: Number of private rooms available.
+      minimum: 0
+  required:
+  - name
+- name: Motel
+  label: Motel
+  description: A roadside lodging with direct access to parking from each room.
+  category: travel
+  parent: Accommodation
+  labels:
+  - motel
+  - motor inn
+  ui:
+    icon: tabler--bed
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The motel's name.
+    price_per_night:
+      type: number
+      title: Price per night
+      description: Nightly rate.
+      minimum: 0
+    room_count:
+      type: integer
+      title: Rooms
+      description: Number of rooms.
+      minimum: 0
+    parking_available:
+      type: boolean
+      title: Parking available
+      description: Whether on-site parking is provided.
+  required:
+  - name
+- name: Resort
+  label: Resort
+  description: A holiday resort offering lodging and on-site leisure facilities.
+  category: travel
+  parent: Accommodation
+  labels:
+  - resort
+  - holiday resort
+  - vacation resort
+  ui:
+    icon: tabler--bed
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The resort's name.
+    price_per_night:
+      type: number
+      title: Price per night
+      description: Nightly rate.
+      minimum: 0
+    amenities:
+      type: array
+      title: Amenities
+      description: Leisure and service amenities offered on site.
+      items:
+        type: string
+    star_rating:
+      type: integer
+      title: Star rating
+      description: Star rating.
+      minimum: 1
+      maximum: 5
+  required:
+  - name
+- name: Campground
+  label: Campground
+  description: A campground or campsite with pitches for tents, caravans or recreational vehicles.
+  category: travel
+  parent: Accommodation
+  labels:
+  - campground
+  - campsite
+  - camping ground
+  - rv park
+  ui:
+    icon: tabler--map-2
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The campground's name.
+    price_per_night:
+      type: number
+      title: Price per night
+      description: Nightly rate per pitch.
+      minimum: 0
+    site_type:
+      type: string
+      title: Site type
+      description: Kind of pitch the campground offers.
+      enum:
+      - tent
+      - rv
+      - caravan
+      - cabin
+      - glamping
+      - mixed
+    hookups:
+      type: array
+      title: Hookups
+      description: Utility hookups available at a pitch.
+      items:
+        type: string
   required:
   - name

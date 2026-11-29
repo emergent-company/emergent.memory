@@ -3,6 +3,7 @@ package schemas_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/internal/testutil"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
 // This file exercises the registry-restoring rollback end to end against a
@@ -267,6 +269,199 @@ func TestRestoreTypeRegistryTxRename(t *testing.T) {
 	}
 	if !strings.Contains(string(agreement[0].JSON), `"ref"`) {
 		t.Errorf("other pack's Agreement row was modified: %s", agreement[0].JSON)
+	}
+}
+
+// TestRestoreTypeRegistryTxRestoresPaddedLegacyType proves a restore is a
+// fidelity operation, not an install: the from-pack version is written back
+// verbatim even when it declares a name the install path refuses (#1324).
+// Refusing here aborted the whole object-data rollback for a project that had
+// stored " Gadget" before the write-time guard existed, and the historic pack
+// row is immutable, so the operator had no remedy.
+func TestRestoreTypeRegistryTxRestoresPaddedLegacyType(t *testing.T) {
+	ctx, repo, db, projectID, _ := setupRollbackTest(t)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Legacy Pack", "1.0.0", `[
+		{"name":" Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Legacy Pack", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+
+	// The forward migration normalised the stored spelling; rollback must
+	// restore the padded one the from-pack actually declared.
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return repo.RestoreTypeRegistryTx(ctx, tx, projectID, "", fromPack, toPack)
+	})
+	if err != nil {
+		t.Fatalf("restore of a legacy padded pack must not be refused: %v", err)
+	}
+
+	padded := registryRows(t, ctx, db, projectID, " Gadget")
+	if len(padded) != 1 || padded[0].SchemaID == nil || *padded[0].SchemaID != fromPack.ID {
+		t.Fatalf("\" Gadget\" should be restored to from-pack, got %+v", padded)
+	}
+	if !padded[0].Enabled {
+		t.Error("restored \" Gadget\" must be enabled")
+	}
+	if rows := registryRows(t, ctx, db, projectID, "Gadget"); len(rows) != 0 {
+		t.Fatalf("normalised to-pack row must be removed by the rollback, got %+v", rows)
+	}
+}
+
+// TestRestoreTypeRegistryTxRefusesACaseVariantPack pins the one install rule the
+// restore keeps fatal. A stored pack that declares "Gadget" and "gadget" cannot
+// be restored: the registry's uniqueness folds case, so only one row can exist,
+// and picking one by map order would drop the other definition while the
+// restore reports the pack restored verbatim. Refusing is the honest answer,
+// and the message names both spellings (#1324).
+func TestRestoreTypeRegistryTxRefusesACaseVariantPack(t *testing.T) {
+	ctx, repo, db, projectID, _ := setupRollbackTest(t)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Case Variant Pack", "1.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}},
+		{"name":"gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Case Variant Pack", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return repo.RestoreTypeRegistryTx(ctx, tx, projectID, "", fromPack, toPack)
+	})
+	if err == nil {
+		t.Fatal("a from-pack declaring one type under two casings must not be restored")
+	}
+	for _, spelling := range []string{`"Gadget"`, `"gadget"`} {
+		if !strings.Contains(err.Error(), spelling) {
+			t.Fatalf("the refusal should name %s, got %v", spelling, err)
+		}
+	}
+	if rows := registryRows(t, ctx, db, projectID, "Gadget"); len(rows) != 1 || rows[0].SchemaID == nil || *rows[0].SchemaID != toPack.ID {
+		t.Fatalf("refused restore must leave the to-pack row alone, got %+v", rows)
+	}
+	if rows := registryRows(t, ctx, db, projectID, "gadget"); len(rows) != 0 {
+		t.Fatalf("refused restore must write no second casing, got %+v", rows)
+	}
+}
+
+// TestRestoreTypeRegistryTxRefusesAnArchiveMarkerPack pins the restore rule
+// that cannot be papered over by "restore verbatim": a live registry row cannot
+// carry the archive marker (the hierarchy migration's CHECK enforces it), so a
+// from-pack declaring an archived spelling would abort the whole rollback with
+// a raw constraint violation after the operator was told its types were being
+// restored. The refusal must happen before any write and name the spelling
+// (#1363), while padding keeps its verbatim restore (the test above).
+func TestRestoreTypeRegistryTxRefusesAnArchiveMarkerPack(t *testing.T) {
+	ctx, repo, db, projectID, _ := setupRollbackTest(t)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Archive Marker Pack", "1.0.0", `[
+		{"name":"Gadget~superseded-abc12345","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Archive Marker Pack", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return repo.RestoreTypeRegistryTx(ctx, tx, projectID, "", fromPack, toPack)
+	})
+	if err == nil {
+		t.Fatal("a from-pack declaring a spelling carrying the archive marker must not be restored")
+	}
+
+	appErr, ok := errors.AsType[*apperror.Error](err)
+	if !ok {
+		t.Fatalf("the refusal must be an app error, got %T: %v", err, err)
+	}
+	if appErr.HTTPStatus != 400 {
+		t.Errorf("a pack the operator cannot fix is a 400-shaped refusal, got %d", appErr.HTTPStatus)
+	}
+	for _, want := range []string{
+		"a rollback cannot restore",            // why this rollback is impossible
+		`"Gadget~superseded-abc12345"`,         // the offending spelling, so the pack is identifiable
+		"reserved for archived type spellings", // the rule the pack breaks
+	} {
+		if !strings.Contains(appErr.Message, want) {
+			t.Errorf("the refusal should mention %q, got %q", want, appErr.Message)
+		}
+	}
+
+	// The refusal happens before the reconciliation delete and the restore
+	// write, so the to-pack row is untouched and no archived spelling exists.
+	if rows := registryRows(t, ctx, db, projectID, "Gadget"); len(rows) != 1 || rows[0].SchemaID == nil || *rows[0].SchemaID != toPack.ID {
+		t.Fatalf("refused restore must leave the to-pack row alone, got %+v", rows)
+	}
+	if rows := registryRows(t, ctx, db, projectID, "Gadget~superseded-abc12345"); len(rows) != 0 {
+		t.Fatalf("refused restore must write no archived spelling, got %+v", rows)
+	}
+}
+
+// TestRollbackSchemaMigrationReportsTheCaseVariantRefusal is the same refusal
+// through the service an operator actually calls. The rollback converts an
+// *apperror.Error back to the caller unchanged, dropping any fmt.Errorf wrapper,
+// so a message built outside the app error would never reach the API response —
+// and the gate's own text ("declare the type under a single spelling") is an
+// impossible instruction for a historic pack version nobody can edit. This
+// pins that the operator sees why a rollback cannot proceed, not only the rule
+// the pack breaks.
+func TestRollbackSchemaMigrationReportsTheCaseVariantRefusal(t *testing.T) {
+	ctx, repo, db, projectID, cfg := setupRollbackTest(t)
+	svc := newRollbackService(t, db, repo, cfg)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Case Variant Rollback", "1.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}},
+		{"name":"gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Case Variant Rollback", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	if err := repo.CreateMigrationJob(ctx, &schemas.SchemaMigrationJob{
+		ProjectID:    projectID,
+		FromSchemaID: fromPack.ID,
+		ToSchemaID:   toPack.ID,
+		Chain:        []schemas.MigrationHop{{FromSchemaID: fromPack.ID, ToSchemaID: toPack.ID}},
+		Status:       "completed",
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		t.Fatalf("create migration job: %v", err)
+	}
+
+	_, err := svc.RollbackSchemaMigration(ctx, projectID, &schemas.SchemaMigrationRollbackRequest{
+		ToVersion:           "2.0.0",
+		RestoreTypeRegistry: true,
+	})
+	if err == nil {
+		t.Fatal("a rollback over a case-variant from-pack must be refused")
+	}
+
+	appErr, ok := errors.AsType[*apperror.Error](err)
+	if !ok {
+		t.Fatalf("the operator needs an app error, got %T: %v", err, err)
+	}
+	if appErr.HTTPStatus != 400 {
+		t.Errorf("a pack the operator cannot fix is a 400-shaped refusal, got %d", appErr.HTTPStatus)
+	}
+	for _, want := range []string{
+		"a rollback cannot restore", // why this rollback is impossible, not just what the pack breaks
+		"ignoring case",             // the gate's own rule, so the cause is named
+		`"Gadget"`, `"gadget"`,      // and both spellings, so the pack can be identified
+	} {
+		if !strings.Contains(appErr.Message, want) {
+			t.Errorf("the refusal should mention %q, got %q", want, appErr.Message)
+		}
+	}
+
+	if rows := registryRows(t, ctx, db, projectID, "Gadget"); len(rows) != 1 || rows[0].SchemaID == nil || *rows[0].SchemaID != toPack.ID {
+		t.Fatalf("a refused rollback must leave the to-pack row alone, got %+v", rows)
+	}
+	if rows := registryRows(t, ctx, db, projectID, "gadget"); len(rows) != 0 {
+		t.Fatalf("a refused rollback must write no second casing, got %+v", rows)
 	}
 }
 

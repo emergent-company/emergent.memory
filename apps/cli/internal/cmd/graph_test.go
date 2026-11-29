@@ -20,22 +20,62 @@ func TestGraphObjectsCreateCmd_Flags(t *testing.T) {
 	}
 }
 
-// TestGraphObjectsCreateCmd_UpsertRequiresKey verifies that --upsert without
-// --key is rejected before any API call is made.
-func TestGraphObjectsCreateCmd_UpsertRequiresKey(t *testing.T) {
+// TestGraphObjectsCreateCmd_RejectsUpsert verifies that --upsert is rejected
+// before any API call is made: identity is assigned by the server.
+func TestGraphObjectsCreateCmd_RejectsUpsert(t *testing.T) {
 	// Reset flags to known state before executing
 	graphTypeFlag = "Belief"
 	graphKeyFlag = ""
 	graphUpsertFlag = true
+	graphNameFlag = "A belief"
 	t.Cleanup(func() {
 		graphTypeFlag = ""
 		graphKeyFlag = ""
 		graphUpsertFlag = false
+		graphNameFlag = ""
 	})
 
 	err := graphObjectsCreateCmd.RunE(graphObjectsCreateCmd, []string{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--upsert requires --key")
+	assert.Contains(t, err.Error(), "--upsert is not supported")
+}
+
+// TestGraphObjectsCreateCmd_RejectsKey verifies that a caller-supplied key is
+// rejected on the human create surface rather than stored.
+func TestGraphObjectsCreateCmd_RejectsKey(t *testing.T) {
+	graphTypeFlag = "Belief"
+	graphKeyFlag = "belief-1"
+	graphUpsertFlag = false
+	graphNameFlag = "A belief"
+	t.Cleanup(func() {
+		graphTypeFlag = ""
+		graphKeyFlag = ""
+		graphUpsertFlag = false
+		graphNameFlag = ""
+	})
+
+	err := graphObjectsCreateCmd.RunE(graphObjectsCreateCmd, []string{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--key is not accepted")
+}
+
+// TestGraphObjectsCreateCmd_NameRequired verifies that a hand-created object
+// must carry a title.
+func TestGraphObjectsCreateCmd_NameRequired(t *testing.T) {
+	graphTypeFlag = "Belief"
+	graphKeyFlag = ""
+	graphUpsertFlag = false
+	graphNameFlag = "  "
+	t.Cleanup(func() {
+		graphTypeFlag = ""
+		graphKeyFlag = ""
+		graphUpsertFlag = false
+		graphNameFlag = ""
+	})
+
+	err := graphObjectsCreateCmd.RunE(graphObjectsCreateCmd, []string{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--name is required")
 }
 
 // TestGraphObjectsCreateCmd_TypeRequired verifies that --type is enforced.

@@ -52,12 +52,20 @@ type ProjectObjectSchemaRegistry struct {
 	// or installed). Projected rows are not offered to extraction.
 	Projected bool `bun:"projected,notnull,default:false" json:"projected"`
 	// SupersededBy is the live row that replaced this one when a duplicate
-	// spelling or name collision was resolved in its favour.
+	// spelling or name collision was resolved in its favour. A type retired
+	// without a replacement points at itself: the definition is preserved under
+	// this row's archived spelling, and no other live row claims it.
 	SupersededBy *string `bun:"superseded_by,type:uuid" json:"supersededBy,omitempty"`
 	// SupersededAt marks a retired row. `superseded_at IS NULL` is the
 	// definition of a live row: a retired row is never listed, counted or
 	// resolved as a live type, but is kept so its definition history survives.
 	SupersededAt *time.Time `bun:"superseded_at" json:"supersededAt,omitempty"`
+
+	// ProjectedAncestors names the catalogue ancestors a write projected to make
+	// this type's parent chain resolvable (design D5). It is a response-only
+	// field, not a column: it is populated by the write that did the projection
+	// so the caller learns which rows were added on its behalf.
+	ProjectedAncestors []string `bun:"-" json:"projectedAncestors,omitempty"`
 
 	// Relations - for joining
 	MemorySchema *GraphMemorySchema `bun:"rel:belongs-to,join:schema_id=id" json:"memorySchema,omitempty"`

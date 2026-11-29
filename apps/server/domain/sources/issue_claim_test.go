@@ -18,6 +18,10 @@ func issueStateFromJSON(t *testing.T, raw string) *githubapp.IssueState {
 }
 
 func TestIssueClaimConflict(t *testing.T) {
+	const (
+		thisSource = "11111111-1111-1111-1111-111111111111"
+		peerSource = "22222222-2222-2222-2222-222222222222"
+	)
 	tests := []struct {
 		name      string
 		labels    string
@@ -26,7 +30,9 @@ func TestIssueClaimConflict(t *testing.T) {
 		foreign   bool
 	}{
 		{name: "unclaimed", labels: `[]`, assignees: `[]`},
-		{name: "our in-progress claim", labels: `[{"name":"status: in-progress"},{"name":"manager: memory-coding"}]`, assignees: `[{"login":"mkucharz"}]`, ours: true},
+		{name: "our in-progress claim", labels: `[{"name":"status: in-progress"},{"name":"manager: memory-coding"},{"name":"claimed-by: ` + thisSource + `"}]`, assignees: `[{"login":"mkucharz"}]`, ours: true},
+		{name: "our legacy claim without a source label", labels: `[{"name":"status: in-progress"},{"name":"manager: memory-coding"}]`, assignees: `[{"login":"mkucharz"}]`, ours: true},
+		{name: "same-lane claim recorded by another source", labels: `[{"name":"status: in-progress"},{"name":"manager: memory-coding"},{"name":"claimed-by: ` + peerSource + `"}]`, assignees: `[{"login":"mkucharz"}]`, foreign: true},
 		{name: "peer manager", labels: `[{"name":"manager: peer"}]`, assignees: `[]`, foreign: true},
 		{name: "peer in-progress", labels: `[{"name":"status: in-progress"},{"name":"manager: peer"}]`, assignees: `[]`, foreign: true},
 		{name: "legacy in-progress", labels: `[{"name":"status: in-progress"}]`, assignees: `[]`, foreign: true},
@@ -37,7 +43,7 @@ func TestIssueClaimConflict(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := issueStateFromJSON(t, `{"labels":`+tc.labels+`,"assignees":`+tc.assignees+`}`)
-			ours, foreign := issueClaimConflict(issue, "mkucharz")
+			ours, foreign := issueClaimConflict(issue, "mkucharz", thisSource)
 			if ours != tc.ours || foreign != tc.foreign {
 				t.Fatalf("ours=%v foreign=%v, want ours=%v foreign=%v", ours, foreign, tc.ours, tc.foreign)
 			}

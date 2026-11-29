@@ -1,0 +1,255 @@
+package schemaregistry
+
+// Retirement of a single object type (design D14, issue #1314).
+//
+// Deleting a leaf takes its definition history with it: every version row
+// references the registry row with ON DELETE CASCADE (00149). An operator who
+// has to stop offering a type while keeping that history therefore retires it
+// instead: the row is renamed to an archived spelling, stamped superseded and
+// disabled, and never deleted, so the versions survive and the original
+// spelling is freed for a new declaration.
+//
+// The archived spelling is the one migration 00330 already uses for exact
+// duplicates -- `<name>~superseded-<first 8 of id>`, lengthened and finally
+// nonce-suffixed until it collides with nothing on lower(type_name) -- because
+// the `~` marker is reserved from declared names and the unique index folds case.
+// This file is the same retirement, driven by an explicit request rather than by
+// a migration.
+//
+// Retiring a type that still has live children is refused for the same reason
+// deleting one is (tree_delete.go): the children's parent edges would name a
+// type no live row holds, and the next reconciliation would silently re-project
+// or adopt the orphans.
+//
+// A pack-contributed type is retired the same way, even though the pack keeps
+// declaring it in kb.graph_schemas.object_type_schemas. Every reader that takes
+// the pack's JSON at face value filters the declaration against this retirement
+// record (pkg/typeretirement), and a pack re-install skips a retired
+// declaration, so retirement still stops the type being offered (#1327).
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/uptrace/bun"
+
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
+	"github.com/emergent-company/emergent.memory/pkg/typeretirement"
+)
+
+// archiveInfix is the retirement marker 00330 writes between a type's declared
+// spelling and the start of its id. It is not a public name fragment: `~` is
+// reserved from declared names (schemas.TypeNameArchiveMarker), so a live type
+// can never be spelled this way. The writer and the readers share the definition
+// through pkg/typeretirement so a format change cannot leave one behind (#1327).
+const archiveInfix = typeretirement.Infix
+
+// archivedSpellingNonceLimit mirrors 00330's bound on nonce-suffixed candidates.
+// Reaching it means the project's name space is exhausted for this type, which
+// is a hard failure rather than an unretirable type served as if it were gone.
+const archivedSpellingNonceLimit = 1000
+
+// RetiredType is the archived form a retirement leaves behind. The original
+// spelling is no longer a live type; ArchivedTypeName is the spelling the row
+// now holds and under which its preserved history is stored.
+type RetiredType struct {
+	TypeName         string    `json:"typeName"`
+	ArchivedTypeName string    `json:"archivedTypeName"`
+	SupersededAt     time.Time `json:"supersededAt"`
+}
+
+// RetireType retires one live type in place, preserving its definition history.
+//
+// It refuses a type that still has live children (the same state conflict the
+// delete path raises), and it reports an already-retired type as a conflict
+// naming the archived spelling the row now holds, so a retried request can tell
+// "already done" from "unknown type" without a second write.
+//
+// The child check, the archived-spelling probe, and the write run in one
+// transaction under the per-project advisory lock the create/update/delete paths
+// take, so a child cannot be created between the probe and the write and two
+// concurrent retirements cannot both claim the same archived spelling.
+func (r *Repository) RetireType(ctx context.Context, projectID, typeName string) (*RetiredType, error) {
+	var retired *RetiredType
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := r.requireProject(ctx, tx, projectID); err != nil {
+			return err
+		}
+		if err := takeTreeLock(ctx, tx, projectID); err != nil {
+			return err
+		}
+
+		rows, err := loadLiveTreeRows(ctx, tx, projectID)
+		if err != nil {
+			return err
+		}
+		live := make(map[string]string, len(rows))
+		var target *treeRow
+		for i := range rows {
+			live[rows[i].Folded] = rows[i].TypeName
+			if rows[i].TypeName == typeName {
+				target = &rows[i]
+			}
+		}
+
+		// Every spelling the project holds, retired rows included. The unique
+		// index folds lower(type_name) over the whole table, so a candidate that
+		// matches a retired spelling is a real collision even though no live type
+		// carries it.
+		spellings, err := loadRegistrySpellings(ctx, tx, projectID)
+		if err != nil {
+			return err
+		}
+
+		if target == nil {
+			if archived, ok := alreadyRetiredSpelling(spellings, typeName); ok {
+				return apperror.NewConflict(fmt.Sprintf(
+					"type %q is already retired (archived as %q)", typeName, archived,
+				))
+			}
+			return fmt.Errorf("type not found: %s", typeName)
+		}
+
+		children := liveChildrenOf(*target, rows, live, r.catalogue.Spelling)
+		if len(children) > 0 {
+			return retireRefusal(target.TypeName, children)
+		}
+
+		taken := make(map[string]struct{}, len(spellings))
+		for _, spelling := range spellings {
+			taken[strings.ToLower(spelling.TypeName)] = struct{}{}
+		}
+		archived, err := archivedTypeName(target.TypeName, target.ID, func(candidate string) bool {
+			_, exists := taken[strings.ToLower(candidate)]
+			return exists
+		})
+		if err != nil {
+			return err
+		}
+
+		retiredAt := time.Now().UTC()
+		result, err := tx.NewUpdate().
+			Model((*ProjectObjectSchemaRegistry)(nil)).
+			Set("type_name = ?", archived).
+			Set("superseded_by = ?", target.ID).
+			Set("superseded_at = ?", retiredAt).
+			Set("enabled = false").
+			Set("updated_at = ?", retiredAt).
+			Where("project_id = ?", projectID).
+			Where("id = ?", target.ID).
+			Where("superseded_at IS NULL").
+			Exec(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to retire type: %w", err)
+		}
+		if affected, _ := result.RowsAffected(); affected == 0 {
+			// The row was still live when it was read inside this transaction, and
+			// the advisory lock keeps another writer out of the same project, so
+			// this is only reachable if the lock is not doing its job.
+			return fmt.Errorf("type not found: %s", typeName)
+		}
+
+		retired = &RetiredType{
+			TypeName:         target.TypeName,
+			ArchivedTypeName: archived,
+			SupersededAt:     retiredAt,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return retired, nil
+}
+
+// registrySpelling is one row's spelling and whether it has been retired. It
+// exists so the retirement can answer both questions with one read.
+type registrySpelling struct {
+	TypeName     string     `bun:"type_name"`
+	SupersededAt *time.Time `bun:"superseded_at"`
+}
+
+// loadRegistrySpellings reads every type spelling a project holds, live and
+// retired. It is deliberately broader than the live-row reads: the archived
+// spelling has to avoid collisions with retired spellings too, and an already
+// retired type is not visible through any live read.
+//
+// The broad read is the one documented exception to
+// TestDomainRegistryReadsCarryTheSupersededPredicate (see the allowlist in
+// repository_query_lint_test.go).
+func loadRegistrySpellings(ctx context.Context, q bun.IDB, projectID string) ([]registrySpelling, error) {
+	var rows []registrySpelling
+	if err := q.NewRaw(`
+		SELECT type_name, superseded_at
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ?
+		ORDER BY created_at, id
+	`, projectID).Scan(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("read the project's type spellings: %w", err)
+	}
+	return rows, nil
+}
+
+// alreadyRetiredSpelling reports the archived spelling a retirement of typeName
+// left behind, if any. A row retired before this endpoint existed (by 00330, or
+// by hand) is recognised the same way: its archived spelling derives from the
+// declared name and the marker.
+//
+// The archived spelling the caller passes is recognised as well, so a retry that
+// reads the archived name back does not report an unknown type.
+func alreadyRetiredSpelling(spellings []registrySpelling, typeName string) (string, bool) {
+	folded := strings.ToLower(typeName)
+	for _, row := range spellings {
+		if row.SupersededAt == nil {
+			continue
+		}
+		archived := strings.ToLower(row.TypeName)
+		if archived == folded || strings.HasPrefix(archived, folded+archiveInfix) {
+			return row.TypeName, true
+		}
+	}
+	return "", false
+}
+
+// archivedTypeName returns the free archived spelling a retirement stores:
+// `<name>~superseded-<first 8 hex of id>`, lengthened by four hex characters at
+// a time -- then nonce-suffixed -- until taken reports it free. It is the probe
+// 00330 uses, so a retirement and the migration cannot disagree about the shape
+// of an archived spelling.
+//
+// taken folds case, like the unique index it must satisfy: two spellings that
+// differ only in case are one name to the registry.
+func archivedTypeName(typeName, id string, taken func(string) bool) (string, error) {
+	hexID := strings.ReplaceAll(id, "-", "")
+	if hexID == "" {
+		return "", fmt.Errorf("cannot archive type %q: its row has no id", typeName)
+	}
+
+	suffixLen := 8
+	nonce := 0
+	for {
+		if suffixLen > len(hexID) {
+			suffixLen = len(hexID)
+		}
+		candidate := typeName + archiveInfix + hexID[:suffixLen]
+		if nonce > 0 {
+			candidate = fmt.Sprintf("%s-%d", candidate, nonce)
+		}
+		if !taken(candidate) {
+			return candidate, nil
+		}
+		if suffixLen < len(hexID) {
+			suffixLen += 4
+			continue
+		}
+		nonce++
+		if nonce > archivedSpellingNonceLimit {
+			return "", fmt.Errorf(
+				"cannot find a free archived spelling for type %q in this project; rename it by hand, then retry",
+				typeName,
+			)
+		}
+	}
+}

@@ -27,16 +27,17 @@ func createDocumentForSearch(t *testing.T, projectID, filename, content string) 
 	return docID
 }
 
-// createGraphObjectForSearch creates a graph object for search tests.
+// createGraphObjectForSearch creates a graph object for search tests. The
+// human single-create surface requires a display name and rejects a caller key
+// (#1399), so key is only a fallback label when the properties set no
+// name/title.
 func createGraphObjectForSearch(t *testing.T, projectID, objType, key string, properties map[string]any) string {
 	t.Helper()
 	token := e2eTestToken()
 	body := map[string]any{
 		"type":       objType,
+		"name":       singleCreateDisplayName(objType, properties, key),
 		"properties": properties,
-	}
-	if key != "" {
-		body["key"] = key
 	}
 	resp := doAPI(t, "POST", "/api/graph/objects", token, projectID, jsonBody(body))
 	b := mustStatus(t, resp, http.StatusCreated)

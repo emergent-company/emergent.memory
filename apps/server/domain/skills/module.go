@@ -7,6 +7,7 @@ import (
 	"github.com/uptrace/bun"
 	"go.uber.org/fx"
 
+	"github.com/emergent-company/emergent.memory/domain/superadmin"
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/adk"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings"
@@ -15,14 +16,32 @@ import (
 // Module provides the skills domain.
 var Module = fx.Module("skills",
 	fx.Provide(
-		func(db bun.IDB, log *slog.Logger, embSvc *embeddings.Service, cfg *config.Config) *Repository {
-			return NewRepository(db, log,
-				WithEmbedder(embSvc),
-				WithMaxContentSize(cfg.Skills.MaxContentSizeBytes),
-			)
-		},
+		fx.Annotate(
+			func(db bun.IDB, log *slog.Logger, embSvc *embeddings.Service, cfg *config.Config, notifier SkillEventNotifier) *Repository {
+				return NewRepository(db, log,
+					WithEmbedder(embSvc),
+					WithMaxContentSize(cfg.Skills.MaxContentSizeBytes),
+					WithNotifier(notifier),
+				)
+			},
+			// notifier is optional: a process built without the notifications
+			// domain (CLI, dev MCP) writes skills silently.
+			fx.ParamTags(``, ``, ``, ``, `optional:"true"`),
+		),
 	),
-	fx.Provide(NewProposalService),
+	// The resolver is optional for the same reason as the repository notifier:
+	// a process without the notifications domain still reviews proposals, it
+	// just has no inbox row to clear.
+	fx.Provide(
+		fx.Annotate(
+			func(repo *Repository, log *slog.Logger, resolver ProposalResolver) *ProposalService {
+				ps := NewProposalService(repo, log)
+				ps.SetResolver(resolver)
+				return ps
+			},
+			fx.ParamTags(``, ``, `optional:"true"`),
+		),
+	),
 	fx.Provide(NewCurator),
 	fx.Provide(func(repo *Repository, mf *adk.ModelFactory, proposals *ProposalService, log *slog.Logger) *CaptureService {
 		cs := NewCaptureService(repo, mf, log)
@@ -31,10 +50,19 @@ var Module = fx.Module("skills",
 	}),
 	// superadmin is optional: when the superadmin feature module is not loaded,
 	// NewHandler receives nil and global skill creation is not superadmin-gated.
+	// The proposal resolver is optional for the same reason as above: the
+	// handler's approve/reject endpoints clear the staged-proposal inbox row
+	// when the notifications domain is present.
 	fx.Provide(
 		fx.Annotate(
-			NewHandler,
-			fx.ParamTags(``, ``, `optional:"true"`),
+			func(repo *Repository, log *slog.Logger, superadmin *superadmin.Repository, resolver ProposalResolver) *Handler {
+				h := NewHandler(repo, log, superadmin)
+				// The handler owns its own ProposalService (tests build a handler
+				// without the fx graph), so install the resolver on that instance.
+				h.proposals.SetResolver(resolver)
+				return h
+			},
+			fx.ParamTags(``, ``, `optional:"true"`, `optional:"true"`),
 		),
 	),
 	fx.Invoke(RegisterRoutes),

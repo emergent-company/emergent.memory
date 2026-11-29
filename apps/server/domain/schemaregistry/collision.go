@@ -41,6 +41,12 @@ import (
 //   - Every definition survives. Losing rows' version snapshots are re-pointed to
 //     the winner and renumbered above the winner's highest version, never
 //     overwritten, and the winner is advanced past them in the same transaction.
+//   - The winner is the spelling that is actually in use, not merely the most
+//     recently written row: a spelling a live pack assignment offers (the one
+//     extraction reads) wins, then a spelling that carries objects (renaming it
+//     would strand data no writer rewrites), then the catalogue spelling, then
+//     the recency/id tiebreak. Picking the empty spelling instead would leave the
+//     repair refusing on its own choice of loser (see chooseWinner).
 
 // Catalogue is the shipped vocabulary the repair needs: the exact spelling for
 // each case-folded name, and each type's definition in the same shape the
@@ -59,29 +65,15 @@ type Catalogue struct {
 // CatalogueFrom builds the repair's Catalogue from the shipped catalogue. The
 // command uses this; tests build a small Catalogue by hand.
 func CatalogueFrom(cat *catalog.Catalog) Catalogue {
-	out := Catalogue{
-		Spelling:    make(map[string]string, len(cat.Types)),
-		Definitions: make(map[string]json.RawMessage, len(cat.Types)),
-		Parents:     make(map[string]string, len(cat.Types)),
+	// The rendering is schemas.NewCatalogueView — the one place the registry-shaped
+	// definition is built — so a definition this repair merges, one a projected
+	// ancestor stores and one the install path writes are the same bytes (D10).
+	view := schemas.NewCatalogueView(cat)
+	return Catalogue{
+		Spelling:    view.Spelling,
+		Definitions: view.Definitions,
+		Parents:     view.Parents,
 	}
-	for _, t := range cat.Types {
-		out.Spelling[strings.ToLower(t.Name)] = t.Name
-		out.Parents[t.Name] = t.Parent
-		def, err := json.Marshal(map[string]any{
-			"type":        "object",
-			"description": t.Description,
-			"properties":  t.Properties,
-			"required":    t.Required,
-		})
-		if err != nil {
-			// The catalogue is embedded and validated at load; an encode failure
-			// here is impossible for its map[string]any payloads, and dropping
-			// one definition would be worse than the zero value.
-			continue
-		}
-		out.Definitions[t.Name] = def
-	}
-	return out
 }
 
 // CaseCollisionRefusalError is returned when the repair cannot proceed without an
@@ -168,15 +160,18 @@ func (r *CaseCollisionRepairer) Plan(ctx context.Context, projectID string) (*Ca
 	return r.plan(ctx, r.db, projectID)
 }
 
-// Apply executes the plan for one project in a single transaction, under the same
-// advisory lock the ancestry reconciliation uses, so two runs cannot interleave.
+// Apply executes the plan for one project in a single transaction, under
+// schemas.LockTypeTree — the project's type-tree key, the same lock the ancestry
+// reconciliation and every registry write take — so two runs cannot interleave.
 // The plan is rebuilt inside the transaction, so what runs is what the database
 // holds now, not what a previous report read.
 func (r *CaseCollisionRepairer) Apply(ctx context.Context, projectID string) (*CaseCollisionPlan, error) {
 	var applied *CaseCollisionPlan
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewRaw(`SELECT pg_advisory_xact_lock(hashtext(?))`, projectID).Exec(ctx); err != nil {
-			return fmt.Errorf("take advisory lock for project %s: %w", projectID, err)
+		// The project's type-tree key has one spelling, schemas.LockTypeTree:
+		// an inline copy is how a lock stops being the same lock (#1345).
+		if err := schemas.LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
 		}
 		plan, err := r.plan(ctx, tx, projectID)
 		if err != nil {
@@ -324,7 +319,7 @@ func (r *CaseCollisionRepairer) plan(ctx context.Context, q bun.IDB, projectID s
 			continue
 		}
 
-		winner, losers := chooseWinner(group, r.catalogueNameIn(group))
+		winner, losers := chooseWinner(group, r.catalogueNameIn(group), assignments, objectsByType)
 		merged := winner.JSONSchema
 		// version is the highest version number the winner owns, counting both
 		// its row and its snapshots. Carried snapshots start above it, so none
@@ -479,22 +474,56 @@ func (r *CaseCollisionRepairer) catalogueNameIn(group []registryRow) string {
 	return ""
 }
 
-// chooseWinner picks the survivor. A row spelled exactly like the catalogue wins,
-// because that is the spelling every other project and the extraction prompt use;
-// otherwise the same tiebreak the migration uses for exact duplicates applies —
-// highest schema_version, then latest updated_at, then highest id — so one rule
-// decides both the exact-duplicate retirement and this one.
-func chooseWinner(group []registryRow, catalogueName string) (registryRow, []registryRow) {
+// chooseWinner picks the survivor. It prefers, in order:
+//
+//  1. the spelling a live pack assignment offers. That is what extraction builds
+//     its offered set from, so it is the spelling new writes and extractions use;
+//     retiring it while the pack keeps declaring it would reintroduce the split
+//     and, worse, make the repair refuse on a loser it chose itself.
+//  2. the spelling that carries graph objects. Renaming it moves data, and
+//     nothing rewrites kb.graph_objects.type outside this repair, so the empty
+//     spelling must not win just because it was written later.
+//  3. the catalogue spelling, which every other project and the extraction prompt
+//     use.
+//  4. the same tiebreak the migration uses for exact duplicates: highest
+//     schema_version, then latest updated_at, then highest id.
+//
+// The object count is the same one the plan reports, so the choice and the
+// operator-facing "N object(s)" line can never disagree.
+func chooseWinner(group []registryRow, catalogueName string, assignments []packAssignment, objects map[string]int64) (registryRow, []registryRow) {
+	offered := make(map[string]bool, len(group))
+	for _, row := range group {
+		offered[row.ID] = offeredByAssignment(row.TypeName, assignments)
+	}
 	ordered := make([]registryRow, len(group))
 	copy(ordered, group)
 	sort.SliceStable(ordered, func(i, j int) bool {
 		a, b := ordered[i], ordered[j]
+		if offered[a.ID] != offered[b.ID] {
+			return offered[a.ID]
+		}
+		if (objects[a.TypeName] > 0) != (objects[b.TypeName] > 0) {
+			return objects[a.TypeName] > 0
+		}
 		if (a.TypeName == catalogueName) != (b.TypeName == catalogueName) {
 			return a.TypeName == catalogueName
 		}
 		return winnerBefore(a, b)
 	})
 	return ordered[0], ordered[1:]
+}
+
+// offeredByAssignment reports whether any live assignment offers name to
+// extraction. An unreadable pack payload is treated as not offering here: the
+// plan still refuses through lostTypeRefusal (which surfaces the parse error)
+// before anything is applied, so the winner choice cannot act on the guess.
+func offeredByAssignment(name string, assignments []packAssignment) bool {
+	for _, a := range assignments {
+		if offers, err := a.offers(name); err == nil && offers {
+			return true
+		}
+	}
+	return false
 }
 
 func winnerBefore(a, b registryRow) bool {
@@ -514,6 +543,11 @@ func winnerBefore(a, b registryRow) bool {
 // "Offers" means what extraction reads: `active = true AND removed_at IS NULL`
 // (extraction.MemorySchemaProvider.GetProjectSchemas). A superseded assignment
 // is retired, so it no longer feeds extraction and cannot block the repair.
+//
+// A built-in pack is a special case: it ships embedded in the server image, so
+// the usual "release a version that stops declaring it" remedy is not available
+// to an operator (issue #1308). Saying so plainly is better than instructing
+// someone to publish a pack they cannot publish.
 func lostTypeRefusal(loser registryRow, assignments []packAssignment) string {
 	for _, a := range assignments {
 		offers, err := a.offers(loser.TypeName)
@@ -523,6 +557,10 @@ func lostTypeRefusal(loser registryRow, assignments []packAssignment) string {
 		}
 		if !offers {
 			continue
+		}
+		if a.builtin() {
+			return fmt.Sprintf("the losing type %q is still offered by built-in pack %q (assignment %s); this collision can only be resolved by the product: a built-in pack ships embedded in the server, so an operator cannot release a version that stops declaring %q; report it to the product team",
+				loser.TypeName, a.PackName, a.ID, loser.TypeName)
 		}
 		return fmt.Sprintf("the losing type %q is still offered by pack %q (assignment %s); release a pack version that stops declaring %q, install it, then re-run",
 			loser.TypeName, a.PackName, a.ID, loser.TypeName)
@@ -676,8 +714,17 @@ type packAssignment struct {
 	ID       string
 	PackName string
 	Types    json.RawMessage
+	// Source is the pack registry scope: "builtin" for a pack shipped in the
+	// server image, empty or "manual" for one an operator can publish.
+	Source *string
 	// Customized is the assignment's customizations column.
 	Customized json.RawMessage
+}
+
+// builtin reports whether the pack is shipped embedded in the server, which
+// means no operator can release a version of it.
+func (a packAssignment) builtin() bool {
+	return a.Source != nil && *a.Source == "builtin"
 }
 
 // offers reports whether the assignment would offer name to extraction: the pack
@@ -723,6 +770,7 @@ func loadPackAssignments(ctx context.Context, q bun.IDB, projectID string) ([]pa
 		ID         string          `bun:"id"`
 		PackName   string          `bun:"pack_name"`
 		Types      json.RawMessage `bun:"object_type_schemas"`
+		Source     *string         `bun:"source"`
 		Customized json.RawMessage `bun:"customizations"`
 	}
 	// The filter matches the extraction provider exactly
@@ -730,7 +778,7 @@ func loadPackAssignments(ctx context.Context, q bun.IDB, projectID string) ([]pa
 	// assignment has removed_at set and no longer feeds extraction, so it must
 	// not block the repair either.
 	if err := q.NewRaw(`
-		SELECT ps.id, gs.name AS pack_name, gs.object_type_schemas, ps.customizations
+		SELECT ps.id, gs.name AS pack_name, gs.object_type_schemas, gs.source, ps.customizations
 		FROM kb.project_schemas ps
 		JOIN kb.graph_schemas gs ON gs.id = ps.schema_id
 		WHERE ps.project_id = ? AND ps.active = true AND ps.removed_at IS NULL
@@ -742,7 +790,7 @@ func loadPackAssignments(ctx context.Context, q bun.IDB, projectID string) ([]pa
 	for _, row := range rows {
 		out = append(out, packAssignment{
 			ID: row.ID, PackName: row.PackName, Types: row.Types,
-			Customized: row.Customized,
+			Source: row.Source, Customized: row.Customized,
 		})
 	}
 	return out, nil

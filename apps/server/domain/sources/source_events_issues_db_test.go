@@ -30,12 +30,12 @@ type fakeIssueWorkStore struct {
 	head *graph.GraphObject
 }
 
-func (f *fakeIssueWorkStore) CreateOrUpdate(_ context.Context, _ uuid.UUID, req *graph.CreateGraphObjectRequest, _ *uuid.UUID) (*graph.GraphObjectResponse, bool, error) {
+func (f *fakeIssueWorkStore) CreateOrUpdateByExternalRef(_ context.Context, _ uuid.UUID, req *graph.CreateGraphObjectRequest, _ *uuid.UUID, _ graph.ExternalRefIdentity) (*graph.GraphObjectResponse, bool, error) {
 	f.req = req
 	return &graph.GraphObjectResponse{CanonicalID: uuid.New()}, true, nil
 }
 
-func (f *fakeIssueWorkStore) FindHeadObjectByTypeAndKey(context.Context, string, string, string) (*graph.GraphObject, error) {
+func (f *fakeIssueWorkStore) FindHeadObjectByExternalRef(context.Context, string, string, graph.ExternalRefIdentity) (*graph.GraphObject, error) {
 	return f.head, nil
 }
 
@@ -102,7 +102,7 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 			_, _ = w.Write([]byte(`{}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/737/labels":
 			labelsPath = r.URL.Path
-			_, _ = w.Write([]byte(`[{"name":"status: in-progress"},{"name":"manager: memory-coding"}]`))
+			_, _ = w.Write([]byte(`[{"name":"status: in-progress"},{"name":"manager: memory-coding"},{"name":"claimed-by: ` + sourceID.String() + `"}]`))
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/737/comments":
 			commentPath = r.URL.Path
 			body, _ := io.ReadAll(r.Body)
@@ -187,14 +187,14 @@ type fakePRLinkStore struct {
 	issueReq *graph.CreateGraphObjectRequest
 }
 
-func (f *fakePRLinkStore) CreateOrUpdate(_ context.Context, _ uuid.UUID, req *graph.CreateGraphObjectRequest, _ *uuid.UUID) (*graph.GraphObjectResponse, bool, error) {
+func (f *fakePRLinkStore) CreateOrUpdateByExternalRef(_ context.Context, _ uuid.UUID, req *graph.CreateGraphObjectRequest, _ *uuid.UUID, _ graph.ExternalRefIdentity) (*graph.GraphObjectResponse, bool, error) {
 	if req.Type == "GitHubIssue" {
 		f.issueReq = req
 	}
 	return &graph.GraphObjectResponse{CanonicalID: uuid.New()}, true, nil
 }
 
-func (f *fakePRLinkStore) FindHeadObjectByTypeAndKey(context.Context, string, string, string) (*graph.GraphObject, error) {
+func (f *fakePRLinkStore) FindHeadObjectByExternalRef(context.Context, string, string, graph.ExternalRefIdentity) (*graph.GraphObject, error) {
 	return f.issue, nil
 }
 

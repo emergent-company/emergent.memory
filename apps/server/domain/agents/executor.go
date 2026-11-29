@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -654,7 +655,12 @@ type ExecuteRequest struct {
 	UserMessage     string
 	// RejectMessage carries an optional human-written reason attached to a
 	// tool-policy rejection, surfaced to the agent in the rejected result.
-	RejectMessage   string
+	RejectMessage string
+	// ChildRunStatus is the terminal status of the child run a parent resume is
+	// delivering for an AwaitingChild suspension. Empty means a successful
+	// child (the normal inline-spawn wake); the reaper sets it to the actual
+	// status when it wakes a parent whose child failed or was cancelled.
+	ChildRunStatus  AgentRunStatus
 	ParentRunID     *string
 	RootRunID       *string // top-level orchestration run ID; propagated unchanged through all sub-agent spawns
 	MaxSteps        *int
@@ -665,6 +671,16 @@ type ExecuteRequest struct {
 	TriggerMetadata map[string]any
 	StreamCallback  StreamCallback // Optional: enables streaming of text deltas and tool call events
 	Model           string         // Optional per-run model override; takes precedence over AgentDefinition.Model
+	// Profile is the agent profile this run executes in (empty = build). The
+	// caller has already applied it to AgentDefinition via WithProfile; it is
+	// carried for provenance and for the credential gate below.
+	Profile string
+	// NoWriteCredentials strips runtime git credentials from the workspace env.
+	// The effective definition's sandbox config is already stripped by
+	// WithProfile; req.EnvVars is the other source provisioning resolves
+	// (sandbox.ResolveGitTokenForRun prefers runtime env over config), so it must
+	// be filtered here or a plan run would still push.
+	NoWriteCredentials bool
 
 	// OnRunCreated, when set, is invoked synchronously with the run ID
 	// immediately after the run row is created (or reused via PreCreatedRun).
@@ -1442,6 +1458,10 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		TrustedInternal: req.TrustedInternal,
 		SourceSubject:   req.SourceSubject,
 		OrderedByUserID: orderedBy,
+		// The profile is fixed at creation and persisted on the row, which is
+		// what a resume/reclaim re-derives from (see ApplyRunProfile). An empty
+		// value is the default build profile (NULL).
+		Profile: strPtrIfNotEmpty(req.Profile),
 		// SubjectObjectID/Type are deliberately not copied here. Execute is also
 		// the inline reaction path, and kb.agent_runs.subject_object_id is reserved
 		// for work-owned queued runs: persisting it for every inline run would put
@@ -1473,6 +1493,21 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		// ordering person is resolved, so write it here rather than leave the run
 		// unattributable for its whole life.
 		ae.persistPreCreatedOrderer(dbCtx, run, req.UserID, nil)
+		// A pre-created row may have been inserted before its profile was known
+		// (the caller only learned it from a transport message). Carry it onto
+		// the row so a later resume re-derives it, exactly as the newly created
+		// path does below.
+		if run.Profile == nil {
+			if p := strPtrIfNotEmpty(req.Profile); p != nil {
+				run.Profile = p
+				if updateErr := ae.repo.UpdateRunProfile(dbCtx, run.ID, *p); updateErr != nil {
+					ae.log.Warn("failed to persist profile on pre-created agent run",
+						slog.String("run_id", run.ID),
+						slog.String("error", updateErr.Error()),
+					)
+				}
+			}
+		}
 	} else {
 		var createErr error
 		run, createErr = ae.repo.CreateRunWithOptions(dbCtx, createOpts)
@@ -1588,7 +1623,7 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 	stopHeartbeat := ae.repo.StartRunHeartbeat(run.ID, defaultRunHeartbeatInterval)
 	defer stopHeartbeat()
 
-	wsResult, wsErr = ae.provisionWorkspace(ctx, run.ID, &req)
+	wsResult, wsErr = ae.provisionWorkspace(ctx, run, &req)
 	if wsErr != nil {
 		// Fatal provisioning failure (e.g. image not ready) — fail the run
 		errMsg := wsErr.Error()
@@ -1839,7 +1874,7 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 	stopHeartbeat := ae.repo.StartRunHeartbeat(run.ID, defaultRunHeartbeatInterval)
 	defer stopHeartbeat()
 
-	wsResult, wsErr = ae.provisionWorkspace(ctx, run.ID, &req)
+	wsResult, wsErr = ae.provisionWorkspace(ctx, run, &req)
 	if wsErr != nil {
 		errMsg := wsErr.Error()
 		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, errMsg, 0)
@@ -1858,9 +1893,18 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 		}, nil
 	}
 
-	result, err := ae.runPipeline(ctx, run, req, maxSteps, 0, startTime, wsResult, nil)
+	// A run reclaimed after its executor disappeared continues a durable
+	// session that already contains its completed steps, so account for them:
+	// counting from zero would under-report the run and hand it a fresh step
+	// budget it has already spent.
+	initialSteps := 0
+	if run.InterruptedAt != nil {
+		initialSteps = int(run.StepCount)
+	}
+
+	result, err := ae.runPipeline(ctx, run, req, maxSteps, initialSteps, startTime, wsResult, nil)
 	if err != nil {
-		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, err.Error(), 0)
+		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, err.Error(), initialSteps)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		span.SetAttributes(
@@ -2159,6 +2203,17 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 				slog.String("error", err.Error()),
 			)
 		}
+		// The resumed turn stays in the profile the paused run started in. The
+		// pre-created row was inserted by a caller that may not know the profile,
+		// so carry it onto the row as well: a second pause reads it back from the
+		// database, and a NULL would reopen build mode's write tools.
+		newRun.Profile = priorRun.Profile
+		if err := ae.repo.UpdateRunProfile(dbCtx, newRun.ID, derefString(priorRun.Profile)); err != nil {
+			ae.log.Warn("failed to persist profile on resumed run",
+				slog.String("run_id", newRun.ID),
+				slog.String("error", err.Error()),
+			)
+		}
 		// The resume continues the prior run, so the orderer continues too: the
 		// answering person when one was resolved, otherwise the prior run's
 		// orderer, so a share or anonymous resume cannot erase attribution.
@@ -2190,6 +2245,8 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 			// are a user, otherwise the orderer already recorded on the run
 			// being resumed, so a share or service principal cannot erase it.
 			OrderedByUserID: OrderedByUserOrPrior(req.UserID, priorRun.OrderedByUserID),
+			// Resume stays in the profile the paused run started in.
+			Profile: priorRun.Profile,
 		}, req.PauseClaimed)
 		if err != nil {
 			return nil, err
@@ -2305,7 +2362,7 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 	stopHeartbeat := ae.repo.StartRunHeartbeat(newRun.ID, defaultRunHeartbeatInterval)
 	defer stopHeartbeat()
 
-	wsResult, wsErr = ae.provisionWorkspace(ctx, newRun.ID, &req)
+	wsResult, wsErr = ae.provisionWorkspace(ctx, newRun, &req)
 	if wsErr != nil {
 		errMsg := wsErr.Error()
 		_ = ae.repo.FailRunWithSteps(dbCtx, newRun.ID, errMsg, priorRun.StepCount)
@@ -2434,7 +2491,11 @@ func (ae *AgentExecutor) injectToolResponse(ctx context.Context, rootRunID, runI
 			},
 		})
 	case SuspendReasonAwaitingChild:
-		responseBody := map[string]any{"child_run_id": sc.WaitingForRunID, "status": "completed"}
+		status := RunStatusSuccess
+		if req.ChildRunStatus != "" {
+			status = req.ChildRunStatus
+		}
+		responseBody := map[string]any{"child_run_id": sc.WaitingForRunID, "status": string(status)}
 		if req.UserMessage != "" {
 			responseBody["output"] = req.UserMessage
 		}
@@ -2525,6 +2586,99 @@ func (ae *AgentExecutor) injectToolResponse(ctx context.Context, rootRunID, runI
 		slog.String("session_id", sessionID),
 		slog.Int("parts", len(parts)),
 		slog.Bool("rebuilt", replaced),
+	)
+	return nil
+}
+
+// interruptedToolCallDetail is the synthetic tool result recorded for a call
+// that was in flight when the process died. It says the outcome is unknown and
+// does not replay the call, because the effect may already have happened.
+const interruptedToolCallDetail = "The server restarted while this tool call was in flight, so its outcome is unknown. " +
+	"The call was NOT re-run. Re-check the effect (read the file or object, list the directory, query the resource) " +
+	"before relying on it, and redo it only if the check shows it did not happen."
+
+// closeInterruptedToolCalls appends one synthetic FunctionResponse for every
+// function call recorded in the session that has no response, so a transcript
+// cut off mid-tool-call stays valid for the model. A call whose outcome is
+// unknown is never replayed: a write that already happened must not happen
+// twice. It is a no-op when every call was answered.
+func (ae *AgentExecutor) closeInterruptedToolCalls(ctx context.Context, sess session.Session, agentName, runID string) error {
+	events := sess.Events()
+	if events == nil || events.Len() == 0 {
+		return nil
+	}
+
+	callNames := make(map[string]string)
+	responded := make(map[string]struct{})
+	for i := 0; i < events.Len(); i++ {
+		ev := events.At(i)
+		if ev == nil || ev.Content == nil {
+			continue
+		}
+		for _, part := range ev.Content.Parts {
+			if part == nil {
+				continue
+			}
+			if fc := part.FunctionCall; fc != nil && fc.ID != "" {
+				callNames[fc.ID] = fc.Name
+			}
+			if fr := part.FunctionResponse; fr != nil && fr.ID != "" {
+				responded[fr.ID] = struct{}{}
+			}
+		}
+	}
+
+	open := make([]string, 0, len(callNames))
+	for id := range callNames {
+		if _, ok := responded[id]; !ok {
+			open = append(open, id)
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	// Deterministic order so the synthetic turn is stable across retries.
+	sort.Strings(open)
+
+	parts := make([]*genai.Part, 0, len(open))
+	for _, id := range open {
+		name := callNames[id]
+		if name == "" {
+			// A nameless call cannot be matched by name at all; keep the
+			// response honest instead of borrowing another tool's name.
+			name = "unknown_tool"
+		}
+		parts = append(parts, &genai.Part{
+			FunctionResponse: &genai.FunctionResponse{
+				ID:   id,
+				Name: name,
+				Response: map[string]any{
+					"error":  "interrupted",
+					"detail": interruptedToolCallDetail,
+				},
+			},
+		})
+	}
+
+	// ADK requires a tool response event's author to be the (sanitized) agent
+	// name; any other author is treated as a foreign reply and the
+	// function-response rearrange is skipped, leaving an invalid transcript.
+	author := "user"
+	if sanitized := sanitizeAgentName(agentName); sanitized != "" {
+		author = sanitized
+	}
+
+	event := session.NewEvent(ctx, "")
+	event.Author = author
+	event.LLMResponse = model.LLMResponse{
+		Content: &genai.Content{Role: "user", Parts: parts},
+	}
+	if err := ae.sessionService.AppendEvent(ctx, sess, event); err != nil {
+		return fmt.Errorf("append interrupted tool responses: %w", err)
+	}
+	ae.log.Info("closed tool calls left open by the interrupted run",
+		slog.String("run_id", runID),
+		slog.Int("count", len(open)),
 	)
 	return nil
 }
@@ -2674,7 +2828,9 @@ func orDefaultToolName(name string) string {
 }
 
 // maybeWakeParent checks whether a parent run is suspended waiting for childRunID.
-// If found, it enqueues a resume for the parent in a background goroutine.
+// If found, it wakes the parent with the child's output. The wake itself is
+// asynchronous (see WakeAwaitingChildParent); this guards the common case where
+// the child finished through the executor's own success path.
 func (ae *AgentExecutor) maybeWakeParent(ctx context.Context, childRunID string, childReq ExecuteRequest, childSummary map[string]any) {
 	parent, err := ae.repo.FindParentAwaitingChild(ctx, childRunID)
 	if err != nil {
@@ -2693,53 +2849,108 @@ func (ae *AgentExecutor) maybeWakeParent(ctx context.Context, childRunID string,
 		slog.String("parent_run_id", parent.ID),
 	)
 
-	// Build output description for injection as tool response
-	outputMsg := ""
-	if v, ok := childSummary["output"].(string); ok {
-		outputMsg = v
-	} else if v, ok := childSummary["text"].(string); ok {
-		outputMsg = v
-	}
+	child := &AgentRun{ID: childRunID, Status: RunStatusSuccess, Summary: childSummary}
+	ae.WakeAwaitingChildParent(parent, child)
+}
 
-	// Look up parent's agent and definition for the resume request
-	parentAgent, _ := ae.repo.FindByID(ctx, parent.AgentID, nil)
-	var parentDef *AgentDefinition
-	if parentAgent != nil {
-		parentDef, _ = ae.repo.ResolveDefinitionForAgent(ctx, parentAgent)
+// WakeAwaitingChildParent resumes a parent run parked on
+// SuspendReasonAwaitingChild on the strength of a child run that has already
+// reached a terminal status. It is the shared wake for both the normal
+// child-completion path and the stale-run reaper's sweep of parents whose child
+// was finalised outside it (issue #1355).
+//
+// The resume runs on its own goroutine, like the original maybeWakeParent: it
+// executes a whole agent turn, and neither a child's completion path nor a
+// reaper sweep may block on it. Concurrent calls are safe — Resume claims the
+// pause (ClaimPausedRunForResume), so exactly one caller wins and the loser
+// observes a benign "already resumed" error.
+func (ae *AgentExecutor) WakeAwaitingChildParent(parentRun, childRun *AgentRun) {
+	if parentRun == nil {
+		return
 	}
-
-	parentProjectID := ""
-	if parentAgent != nil {
-		parentProjectID = parentAgent.ProjectID
-	}
-	parentOrgID := ""
-	if parentProjectID != "" {
-		parentOrgID, _ = ae.repo.GetOrgIDByProjectID(ctx, parentProjectID)
-	}
-
 	go func() {
 		bgCtx := context.Background()
-		// Resume's own deferred teardown always runs before it returns, so the
-		// returned ExecuteResult.Cleanup is already a no-op (sync.Once); no need
-		// to invoke it here.
-		_, err := ae.Resume(bgCtx, parent, ExecuteRequest{
-			Agent:           parentAgent,
-			AgentDefinition: parentDef,
-			ProjectID:       parentProjectID,
-			OrgID:           parentOrgID,
-			UserMessage:     outputMsg,
-			// Preserve the parent's card-rendering surface across the wake, so a
-			// resumed turn keeps the A2UI catalog instruction (issue #414).
-			RenderA2UI: true,
-		})
-		if err != nil {
-			ae.log.Error("maybeWakeParent: parent resume failed",
-				slog.String("parent_run_id", parent.ID),
-				slog.String("child_run_id", childRunID),
+		if err := ae.resumeParentAwaitingChild(bgCtx, parentRun, childRun); err != nil {
+			if errors.Is(err, ErrRunAlreadyResumed) || errors.Is(err, ErrRunPauseNotResumable) {
+				// The normal completion path, another reaper, or a human resume
+				// won the claim: this wake is redundant, not a fault.
+				ae.log.Info("parent wake skipped: the pause was already resolved",
+					slog.String("parent_run_id", parentRun.ID),
+					slog.String("error", err.Error()),
+				)
+				return
+			}
+			ae.log.Error("failed to resume parent run awaiting a terminal child",
+				slog.String("parent_run_id", parentRun.ID),
 				slog.String("error", err.Error()),
 			)
 		}
 	}()
+}
+
+// resumeParentAwaitingChild performs the actual resume for
+// WakeAwaitingChildParent. The resumed turn receives the child's output and its
+// terminal status so a failed or cancelled child is visible to the parent
+// instead of being reported as a successful completion.
+func (ae *AgentExecutor) resumeParentAwaitingChild(ctx context.Context, parentRun, childRun *AgentRun) error {
+	parentAgent, err := ae.repo.FindByID(ctx, parentRun.AgentID, nil)
+	if err != nil {
+		return fmt.Errorf("load parent agent %s: %w", parentRun.AgentID, err)
+	}
+	if parentAgent == nil {
+		return fmt.Errorf("parent agent %s no longer exists", parentRun.AgentID)
+	}
+	var parentDef *AgentDefinition
+	parentDef, _ = ae.repo.ResolveDefinitionForAgent(ctx, parentAgent)
+
+	parentOrgID, _ := ae.repo.GetOrgIDByProjectID(ctx, parentAgent.ProjectID)
+
+	childStatus := RunStatusSuccess
+	outputMsg := ""
+	if childRun != nil {
+		childStatus = childRun.Status
+		outputMsg = childRunOutputText(childRun)
+	}
+
+	// Resume's own deferred teardown always runs before it returns, so the
+	// returned ExecuteResult.Cleanup is already a no-op (sync.Once); no need
+	// to invoke it here.
+	_, err = ae.Resume(ctx, parentRun, ExecuteRequest{
+		Agent:           parentAgent,
+		AgentDefinition: parentDef,
+		ProjectID:       parentAgent.ProjectID,
+		OrgID:           parentOrgID,
+		UserMessage:     outputMsg,
+		ChildRunStatus:  childStatus,
+		// Preserve the parent's card-rendering surface across the wake, so a
+		// resumed turn keeps the A2UI catalog instruction (issue #414).
+		RenderA2UI: true,
+	})
+	return err
+}
+
+// childRunOutputText extracts the model-facing output of a finished child run
+// for the parent's resumed tool response. A non-successful child has no output
+// worth relaying, so it gets a sentence naming the status and cause; success
+// keeps the historical behaviour of relaying only the summary's output/text.
+func childRunOutputText(childRun *AgentRun) string {
+	if childRun == nil {
+		return ""
+	}
+	if v, ok := childRun.Summary["output"].(string); ok && v != "" {
+		return v
+	}
+	if v, ok := childRun.Summary["text"].(string); ok && v != "" {
+		return v
+	}
+	if childRun.Status == RunStatusSuccess {
+		return ""
+	}
+	msg := fmt.Sprintf("child run %s finished with status %s", childRun.ID, childRun.Status)
+	if childRun.ErrorMessage != nil && *childRun.ErrorMessage != "" {
+		msg += ": " + *childRun.ErrorMessage
+	}
+	return msg
 }
 
 // sharedWorkspaceResult turns a lease into the borrowed provisioning result for
@@ -2783,6 +2994,16 @@ func sharedWorkspaceResult(lease *sandbox.WorkspaceLease, def *AgentDefinition) 
 // pull-request subject keeps the narrower explicit-review path.
 func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID string, req *ExecuteRequest) {
 	if ae == nil || ae.sourceCredentials == nil || req == nil || req.AgentDefinition == nil || len(req.AgentDefinition.SandboxConfig) == 0 {
+		return
+	}
+	// A profile that denies write credentials must not have one minted for it.
+	// This is the one credential the run cannot strip itself: it is created
+	// server-side, after the profile was applied, so the gate belongs here.
+	if req.NoWriteCredentials {
+		ae.log.Debug("implicit source git credential not minted: profile denies write credentials",
+			slog.String("run_id", runID),
+			slog.String("profile", req.Profile),
+		)
 		return
 	}
 	if req.EnvVars != nil && req.EnvVars["GH_TOKEN"] != "" {
@@ -2835,7 +3056,21 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 // Returns (result, nil) on success or degraded provisioning.
 // Returns (nil, error) for fatal pre-provisioning failures (e.g. image not ready) —
 // callers must fail the run with RunStatusError.
-func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, runID string, req *ExecuteRequest) (*sandbox.ProvisioningResult, error) {
+func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, req *ExecuteRequest) (*sandbox.ProvisioningResult, error) {
+	// The run row is the authority on the profile (see ApplyRunProfile). This is
+	// the one point every execution path passes through before a workspace, a
+	// credential or a tool is resolved, so a resume/reclaim caller that forgot
+	// the overlay cannot widen a plan run into build. It runs before the
+	// workspace preconditions below: a profile also names the prompt and the tool
+	// bans, which matter even for a definition with no sandbox.
+	if err := req.ApplyRunProfile(run); err != nil {
+		return nil, err
+	}
+	runID := ""
+	if run != nil {
+		runID = run.ID
+	}
+
 	// Check preconditions: feature enabled, provisioner available, definition has workspace config
 	if !ae.wsEnabled || ae.provisioner == nil {
 		return nil, nil
@@ -2881,6 +3116,24 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, runID string, r
 		slog.String("run_id", runID),
 		slog.String("agent_definition_id", req.AgentDefinition.ID),
 	)
+
+	// A credential-denying profile provisions a credential-free clone. The
+	// definition's sandbox config was already stripped by WithProfile, and
+	// req.EnvVars is the other source provisioning resolves
+	// (sandbox.ResolveGitTokenForRun prefers runtime env), so it is cleared here
+	// before the config reaches the provisioner. Build a filtered copy rather
+	// than deleting from the caller-owned map: the request may be reused, and a
+	// silent mutation of an input is the kind of side effect a retry reads as
+	// "the token was never there".
+	if req.NoWriteCredentials && len(req.EnvVars) > 0 {
+		filtered := make(map[string]string, len(req.EnvVars))
+		for key, value := range req.EnvVars {
+			if !sandbox.IsGitTokenEnvKey(key) {
+				filtered[key] = value
+			}
+		}
+		req.EnvVars = filtered
+	}
 
 	// Only a run that actually provisions gets an implicit source credential.
 	// A borrowing child returned above and must never mint: its container belongs
@@ -3373,19 +3626,7 @@ func (ae *AgentExecutor) runPipeline(
 	resolvedTools = ae.toolPool.StripOperatorTools(ctx, resolvedTools)
 
 	// Filter out banned tools
-	if req.AgentDefinition != nil && len(req.AgentDefinition.BannedTools) > 0 {
-		banned := make(map[string]bool)
-		for _, name := range req.AgentDefinition.BannedTools {
-			banned[name] = true
-		}
-		filtered := make([]tool.Tool, 0, len(resolvedTools))
-		for _, t := range resolvedTools {
-			if !banned[t.Name()] {
-				filtered = append(filtered, t)
-			}
-		}
-		resolvedTools = filtered
-	}
+	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req))
 
 	// Add coordination tools (spawn_agents, list_available_agents) for top-level or opted-in agents
 	coordTools, coordDeps, err := ae.buildCoordinationTools(ctx, req, run.ID)
@@ -3495,6 +3736,13 @@ func (ae *AgentExecutor) runPipeline(
 			slog.Int("count", len(resolvedTools)),
 		)
 	}
+
+	// The ban is the schema-level removal, so it is applied to the FINAL set:
+	// coordination, workspace, ask and work tools are appended after the pool
+	// resolves, and a ban that only ran on the pool would leave a profile's
+	// write tools (workspace_write/workspace_edit/workspace_git) and its
+	// delegation side door (spawn_agents) visible to the model.
+	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req))
 
 	// Persist the final tool list on the run record for observability
 	if len(resolvedTools) > 0 {
@@ -3735,6 +3983,11 @@ func (ae *AgentExecutor) runPipeline(
 				// a user stop is not reported as a server fault.
 				if r := cancelHandle.Reason(); r != "" {
 					msg = r
+				} else if teardownMsg, ok := queueTeardownCancel(ctx); ok {
+					// A queue worker teardown names itself instead of
+					// surfacing the generic context-cancelled text shared by
+					// user cancels, restarts and disables (issue #1360).
+					msg = teardownMsg
 				} else if ctx.Err() == context.DeadlineExceeded {
 					msg = "agent stopped: timeout exceeded"
 				} else {
@@ -4301,26 +4554,26 @@ func (ae *AgentExecutor) runPipeline(
 	sessionService := ae.sessionService
 	var sess session.Session
 
-	if sessionID != run.ID {
-		// It's a resumed run — load the existing session and apply the
-		// token-aware sliding window / LLM compression described in
-		// session_trim.go so long-lived sessions don't exceed the model's
-		// context window.
-		loaded, loadErr := ae.loadResumedSession(ctx, sessionID, modelName)
-		if loadErr == nil {
-			sess = loaded
-		} else {
-			ae.log.Warn("failed to load existing ADK session, deleting stale session before creating fresh one",
-				slog.String("session_id", sessionID),
-				logger.Error(loadErr),
-			)
-			// Delete the stale session so the Create below can succeed.
-			_ = sessionService.Delete(ctx, &session.DeleteRequest{
-				AppName:   "agents",
-				UserID:    "system",
-				SessionID: sessionID,
-			})
-		}
+	// Load the durable ADK session with this id if one exists. A resumed run
+	// (sessionID != run.ID) always continues a shared session; a run that is
+	// re-executed after its executor disappeared — or after a failed attempt —
+	// owns its session by run id, so it must load that session too rather than
+	// trying to Create a duplicate. A genuine first execution finds nothing and
+	// creates the session below.
+	loaded, loadErr := ae.loadResumedSession(ctx, sessionID, modelName)
+	if loadErr == nil {
+		sess = loaded
+	} else if sessionID != run.ID {
+		ae.log.Warn("failed to load existing ADK session, deleting stale session before creating fresh one",
+			slog.String("session_id", sessionID),
+			logger.Error(loadErr),
+		)
+		// Delete the stale session so the Create below can succeed.
+		_ = sessionService.Delete(ctx, &session.DeleteRequest{
+			AppName:   "agents",
+			UserID:    "system",
+			SessionID: sessionID,
+		})
 	}
 
 	if sess == nil {
@@ -4334,6 +4587,22 @@ func (ae *AgentExecutor) runPipeline(
 			return nil, fmt.Errorf("failed to create session: %w", err)
 		}
 		sess = createResp.Session
+	}
+
+	// A run reclaimed after its executor disappeared can end mid-tool-call: the
+	// model's function call was persisted, the tool result was not. Every
+	// provider rejects a transcript whose trailing function call has no
+	// response, so close each open call with a synthetic "outcome unknown"
+	// result before continuing. The tool is deliberately not replayed — its
+	// effect may already have happened — and the model is told to re-check.
+	if run.InterruptedAt != nil && sess != nil {
+		if err := ae.closeInterruptedToolCalls(ctx, sess, agentName, run.ID); err != nil {
+			ae.log.Warn("failed to close interrupted tool calls in ADK session",
+				slog.String("run_id", run.ID),
+				slog.String("session_id", sessionID),
+				slog.String("error", err.Error()),
+			)
+		}
 	}
 
 	r, err := runner.New(runner.Config{
@@ -4833,6 +5102,16 @@ func (ae *AgentExecutor) runPipeline(
 			errMsg = cancelReason
 		}
 
+		// A queue worker teardown records the real cause rather than the
+		// generic context-cancelled text that is indistinguishable from a user
+		// cancel, a restart and a queue disable (issue #1360).
+		if cancelReason == "" {
+			if teardownMsg, ok := queueTeardownCancel(ctx); ok {
+				errMsg = teardownMsg
+				reason = "queue_teardown"
+			}
+		}
+
 		// An explicit cancel request (POST …/runs/:runId/cancel) is not a server
 		// fault: record the run as cancelled, not errored, and use the recorded
 		// reason. This is the only path a detached run can be stopped by, so it
@@ -5104,6 +5383,18 @@ func (ae *AgentExecutor) resolveWorkspaceTools(wsResult *sandbox.ProvisioningRes
 	// 2. Runtime env vars from trigger request
 	for k, v := range req.EnvVars {
 		sessionEnv[k] = v
+	}
+
+	// A profile that denies write credentials must not get them back through the
+	// runtime env: provisioning resolves runtime env *before* the definition's
+	// config (sandbox.ResolveGitTokenForRun), so stripping the config alone leaves
+	// the token reachable. Filtering the merged map closes both sources.
+	if req.NoWriteCredentials {
+		for k := range sessionEnv {
+			if sandbox.IsGitTokenEnvKey(k) {
+				delete(sessionEnv, k)
+			}
+		}
 	}
 
 	// 3. System keys — always win
@@ -5568,6 +5859,48 @@ func groupHasOfferedCallableTool(def *AgentDefinition, members []string, scopes 
 		}
 	}
 	return false
+}
+
+// bannedToolsOf returns the bans a run's assembled toolset must obey: the
+// definition's list plus the invariant every credential-denying run carries.
+// A launched agent is provisioned and credentialed on its own, so a delegation
+// tool would hand the write to a child that kept the token the parent was
+// denied. WithProfile adds the same bans when it strips credentials; enforcing
+// them here too means a request that set NoWriteCredentials without passing
+// through a profile is still closed. The request is the parameter (not the
+// definition) so a call site cannot drop that half of the rule.
+func bannedToolsOf(req ExecuteRequest) []string {
+	banned := []string(nil)
+	if req.AgentDefinition != nil {
+		banned = req.AgentDefinition.BannedTools
+	}
+	if req.NoWriteCredentials {
+		banned = unionToolNames(banned, delegationTools)
+	}
+	return banned
+}
+
+// filterBannedTools removes the tools the definition bans from an assembled
+// toolset. BannedTools is a visibility rule (the model never sees the tool), so
+// it is applied to the final list rather than only to the pool result: workspace
+// tools, coordination tools and the ask/work terminators are appended after the
+// pool resolves, and a profile narrows a run precisely by banning those.
+func filterBannedTools(tools []tool.Tool, banned []string) []tool.Tool {
+	if len(banned) == 0 || len(tools) == 0 {
+		return tools
+	}
+	blocked := make(map[string]bool, len(banned))
+	for _, name := range banned {
+		blocked[name] = true
+	}
+	out := make([]tool.Tool, 0, len(tools))
+	for _, t := range tools {
+		if t == nil || blocked[t.Name()] {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // toolOfferedByDefinition mirrors toolpool.filterToolDefs for a single tool: the

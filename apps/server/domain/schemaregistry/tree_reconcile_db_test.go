@@ -307,7 +307,7 @@ func TestRegisterTreeReconcileRefusesABrokenTreeAtStartup(t *testing.T) {
 	seedRegistryRow(t, ctx, db, projectID, "A", "B", `{"type":"object"}`)
 	seedRegistryRow(t, ctx, db, projectID, "B", "A", `{"type":"object"}`)
 
-	err := schemaregistry.RegisterTreeReconcile(db, slog.Default())
+	err := schemaregistry.RegisterTreeReconcile(db, shippedCatalogue(t), slog.Default())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), projectID)
 	require.Contains(t, err.Error(), "cycle")
@@ -354,10 +354,10 @@ func TestTreeReconcilerTreatsACaseVariantRootAsAChild(t *testing.T) {
 }
 
 // TestTreeReconcilerRepairsADeletedParent is the repair half of the assertion: a
-// parent row can be deleted through the ordinary API (DeleteType checks for no
-// children, which is task 3.6's gap), which leaves its children pointing at a name
-// no live row holds. Adopting the orphan under the root is what keeps one tenant's
-// delete from refusing every project's server at startup.
+// parent row can be deleted out from under its children by a direct write (or by
+// a server older than the delete guard, task 3.6), which leaves the children
+// pointing at a name no live row holds. Adopting the orphan under the root is what
+// keeps one tenant's delete from refusing every project's server at startup.
 func TestTreeReconcilerRepairsADeletedParent(t *testing.T) {
 	db, ctx := requireReconcileDatabase(t)
 	projectID := createReconcileProject(t, ctx, db, "Tree Deleted Parent")
@@ -372,8 +372,14 @@ func TestTreeReconcilerRepairsADeletedParent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Gone", parentOfType(t, ctx, db, projectID, "Child"))
 
-	// The same delete the type handler performs: by name, with no child check.
-	require.NoError(t, schemaregistry.NewRepository(db).DeleteType(ctx, projectID, "Gone"))
+	// The ordinary delete now refuses a type with live children (task 3.6), so the
+	// state is created the way a direct writer — or a server older than that guard
+	// — still can: by row, with no child check.
+	_, err = db.NewRaw(`
+		DELETE FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = ?
+	`, projectID, "Gone").Exec(ctx)
+	require.NoError(t, err)
 
 	violations, err := reconciler.CheckProject(ctx, projectID)
 	require.NoError(t, err)
@@ -395,7 +401,7 @@ func TestTreeReconcilerRepairsADeletedParent(t *testing.T) {
 	require.Empty(t, violations)
 
 	// Startup must no longer refuse over the state the delete created.
-	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
+	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, shippedCatalogue(t), slog.Default()))
 
 	second, err := reconciler.ReconcileProject(ctx, projectID)
 	require.NoError(t, err)
@@ -468,7 +474,7 @@ func TestTreeReconcilerReportsARootDefinitionConflictWithoutRefusing(t *testing.
 	require.Equal(t, schemaregistry.TreeViolationRootDefinition, violations[0].Kind)
 
 	// The startup pass logs the skip and serves.
-	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
+	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, shippedCatalogue(t), slog.Default()))
 }
 
 // TestTreeReconcilerReprojectsADeletedCatalogueAncestor is the regression test for
@@ -491,8 +497,14 @@ func TestTreeReconcilerReprojectsADeletedCatalogueAncestor(t *testing.T) {
 	require.Equal(t, []string{"CreativeWork"}, first.Projected)
 	require.Equal(t, "CreativeWork", parentOfType(t, ctx, db, projectID, "Movie"))
 
-	// The same delete the type handler performs: by name, with no child check.
-	require.NoError(t, schemaregistry.NewRepository(db).DeleteType(ctx, projectID, "CreativeWork"))
+	// The state #1263 came from — an ancestor deleted from under a child — is no
+	// longer reachable through the API (task 3.6 refuses a type with live
+	// children), so it is created the way a direct write still can.
+	_, err = db.NewRaw(`
+		DELETE FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = ?
+	`, projectID, "CreativeWork").Exec(ctx)
+	require.NoError(t, err)
 
 	violations, err := reconciler.CheckProject(ctx, projectID)
 	require.NoError(t, err)
@@ -591,7 +603,7 @@ func TestTreeReconcilerFoldsACaseVariantRootParent(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, violations)
 
-	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
+	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, shippedCatalogue(t), slog.Default()))
 
 	second, err := reconciler.ReconcileProject(ctx, projectID)
 	require.NoError(t, err)
@@ -626,7 +638,7 @@ func TestTreeReconcilerRepairsASelfParentedCaseVariantRoot(t *testing.T) {
 	violations, err = reconciler.CheckProject(ctx, projectID)
 	require.NoError(t, err)
 	require.Empty(t, violations)
-	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
+	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, shippedCatalogue(t), slog.Default()))
 
 	second, err := reconciler.ReconcileProject(ctx, projectID)
 	require.NoError(t, err)
@@ -664,7 +676,7 @@ func TestTreeReconcilerRepairsAWhitespaceOnlyParent(t *testing.T) {
 	violations, err = reconciler.CheckProject(ctx, projectID)
 	require.NoError(t, err)
 	require.Empty(t, violations)
-	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
+	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, shippedCatalogue(t), slog.Default()))
 
 	second, err := reconciler.ReconcileProject(ctx, projectID)
 	require.NoError(t, err)

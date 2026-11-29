@@ -45,22 +45,37 @@ func (c *Client) SetContext(orgID, projectID string) {
 	c.projectID = projectID
 }
 
-// SchemaRegistryEntry represents a schema registry entry in the API response.
+// SchemaRegistryEntry is one registered object type as the API reports it.
 type SchemaRegistryEntry struct {
-	ID                    string                 `json:"id"`
-	Type                  string                 `json:"type"`
-	Source                string                 `json:"source"`
-	Namespace             *string                `json:"namespace,omitempty"`
-	SchemaID              *string                `json:"schema_id,omitempty"`
-	SchemaName            *string                `json:"schema_name,omitempty"`
-	SchemaVersion         int                    `json:"schema_version"`
-	JSONSchema            json.RawMessage        `json:"json_schema"`
-	UIConfig              map[string]interface{} `json:"ui_config"`
-	ExtractionConfig      map[string]interface{} `json:"extraction_config"`
-	Enabled               bool                   `json:"enabled"`
-	DiscoveryConfidence   *float64               `json:"discovery_confidence,omitempty"`
-	Description           *string                `json:"description,omitempty"`
-	ObjectCount           int                    `json:"object_count,omitempty"`
+	ID                  string                 `json:"id"`
+	Type                string                 `json:"type"`
+	Source              string                 `json:"source"`
+	Namespace           *string                `json:"namespace,omitempty"`
+	SchemaID            *string                `json:"schema_id,omitempty"`
+	SchemaName          *string                `json:"schema_name,omitempty"`
+	SchemaVersion       int                    `json:"schema_version"`
+	JSONSchema          json.RawMessage        `json:"json_schema"`
+	UIConfig            map[string]interface{} `json:"ui_config"`
+	ExtractionConfig    map[string]interface{} `json:"extraction_config"`
+	Enabled             bool                   `json:"enabled"`
+	DiscoveryConfidence *float64               `json:"discovery_confidence,omitempty"`
+	Description         *string                `json:"description,omitempty"`
+	ObjectCount         int                    `json:"object_count,omitempty"`
+	// ParentType is the type's immediate parent in the object-type tree; nil for
+	// the reserved root and for a row the hierarchy reconciliation has not
+	// parented yet. The key follows the server's registry entity (`parentType`),
+	// so it is populated by CreateType/UpdateType as well as by the list and get
+	// reads.
+	ParentType *string `json:"parentType,omitempty"`
+	// Projected marks a row that exists only to make a descendant's ancestor
+	// chain resolvable. Projected rows are not offered to extraction.
+	Projected bool `json:"projected"`
+	// ProjectedAncestors is set only on a create/update response: it names, in
+	// chain order (deepest ancestor first), the catalogue types the write
+	// installed on the caller's behalf to make the declared parent resolvable.
+	// It is empty when nothing was projected. The list and get reads do not
+	// report it.
+	ProjectedAncestors    []string               `json:"projectedAncestors,omitempty"`
 	CreatedAt             time.Time              `json:"created_at"`
 	UpdatedAt             time.Time              `json:"updated_at"`
 	OutgoingRelationships []RelationshipTypeInfo `json:"outgoing_relationships,omitempty"`
@@ -108,6 +123,11 @@ type CreateTypeRequest struct {
 	UIConfig         json.RawMessage `json:"ui_config,omitempty"`
 	ExtractionConfig json.RawMessage `json:"extraction_config,omitempty"`
 	Enabled          *bool           `json:"enabled,omitempty"` // defaults to true
+	// Parent is the type's immediate parent in the object-type tree. Omitted or
+	// empty means the reserved root, so a top-level type need not name it.
+	// Naming a type the project has not installed projects that type's
+	// catalogue ancestor chain, which the response reports as ProjectedAncestors.
+	Parent *string `json:"parent,omitempty"`
 }
 
 // UpdateTypeRequest is the request to update a registered type.
@@ -118,6 +138,10 @@ type UpdateTypeRequest struct {
 	UIConfig         json.RawMessage `json:"ui_config,omitempty"`
 	ExtractionConfig json.RawMessage `json:"extraction_config,omitempty"`
 	Enabled          *bool           `json:"enabled,omitempty"`
+	// Parent is the type's immediate parent in the object-type tree. Omitted or
+	// empty leaves the stored parent unchanged (it does not mean "no parent"),
+	// which is the same distinction the server makes.
+	Parent *string `json:"parent,omitempty"`
 }
 
 // setHeaders adds auth and context headers to the request.
@@ -343,6 +367,44 @@ func (c *Client) DeleteType(ctx context.Context, projectID, typeName string) err
 
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
+}
+
+// RetiredType is the archived form a retirement leaves behind.
+type RetiredType struct {
+	TypeName         string    `json:"typeName"`
+	ArchivedTypeName string    `json:"archivedTypeName"`
+	SupersededAt     time.Time `json:"supersededAt"`
+}
+
+// RetireType retires a type in place, preserving its definition history and
+// freeing the original spelling for a new declaration.
+// POST /api/schema-registry/projects/:projectId/types/:typeName/retire
+func (c *Client) RetireType(ctx context.Context, projectID, typeName string) (*RetiredType, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.base+"/api/schema-registry/projects/"+url.PathEscape(projectID)+"/types/"+url.PathEscape(typeName)+"/retire", nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	if err := c.setHeaders(httpReq); err != nil {
+		return nil, err
+	}
+
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return nil, sdkerrors.ParseErrorResponse(resp)
+	}
+
+	var retired RetiredType
+	if err := json.NewDecoder(resp.Body).Decode(&retired); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+
+	return &retired, nil
 }
 
 // CreateRelationshipTypeRequest is the request to create or update a relationship type.

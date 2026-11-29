@@ -39,12 +39,20 @@ func WithMaxContentSize(n int) RepositoryOption {
 	return func(r *Repository) { r.maxContentSize = n }
 }
 
+// WithNotifier installs the lifecycle announcer. Absent means this process has
+// no notifications domain (the CLI, the dev MCP, unit tests), so writes are
+// silent by design.
+func WithNotifier(n SkillEventNotifier) RepositoryOption {
+	return func(r *Repository) { r.notifier = n }
+}
+
 // Repository handles database operations for kb.skills.
 type Repository struct {
 	db             bun.IDB
 	log            *slog.Logger
 	embedder       Embedder // nil when embeddings are disabled/unavailable
 	maxContentSize int
+	notifier       SkillEventNotifier // nil when the notifications domain is not loaded
 }
 
 // NewRepository creates a new skills repository.
@@ -228,6 +236,35 @@ func (r *Repository) FindRelevant(ctx context.Context, projectID string, orgID s
 	return skills, nil
 }
 
+// AgentDefinitionName resolves the display name of the agent definition with the
+// given id, scoped to projectID. The foreground MCP skill tools stamp
+// Metadata.Author from it so a lifecycle announcement names the producing agent
+// instead of the bare skill. kb.agent_definitions sits outside this repository's
+// own table (as kb.organization_memberships does), but the project filter lives
+// here: routing the read through this method keeps raw SQL out of domain/mcp and
+// makes a definition in another project resolve to "" rather than leak a name
+// the caller's project cannot see.
+func (r *Repository) AgentDefinitionName(ctx context.Context, projectID string, id uuid.UUID) (string, error) {
+	if projectID == "" {
+		return "", nil
+	}
+	var name string
+	err := r.db.NewSelect().
+		TableExpr("kb.agent_definitions").
+		Column("name").
+		Where("id = ?", id).
+		Where("project_id = ?", projectID).
+		Limit(1).
+		Scan(ctx, &name)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return "", nil
+		}
+		return "", apperror.NewInternal("failed to resolve agent definition name", err)
+	}
+	return name, nil
+}
+
 // FindByID returns a single skill by its UUID.
 func (r *Repository) FindByID(ctx context.Context, id uuid.UUID) (*Skill, error) {
 	skill := new(Skill)
@@ -379,6 +416,7 @@ func (r *Repository) Create(ctx context.Context, s *Skill) error {
 			return r.wrapDBError("failed to set skill embedding", err)
 		}
 	}
+	r.announce(ctx, SkillEventCreated, s)
 	return nil
 }
 
@@ -411,38 +449,35 @@ func (r *Repository) Update(ctx context.Context, id uuid.UUID, dto *UpdateSkillD
 	existing.UpdatedAt = now
 
 	descriptionChanged := dto.Description != nil
+	var writeErr error
 	if descriptionChanged {
 		embedding := r.embedDescription(ctx, existing.Description)
 		if embedding != nil {
 			vectorStr := pgutils.FormatVector(embedding)
-			_, err = r.db.ExecContext(ctx,
+			_, writeErr = r.db.ExecContext(ctx,
 				`UPDATE kb.skills SET description = ?, content = ?, metadata = ?, description_embedding = ?::vector, updated_at = ? WHERE id = ?`,
 				existing.Description, existing.Content, existing.Metadata, vectorStr, now, id,
 			)
-			if err != nil {
-				return nil, r.wrapDBError("failed to update skill", err)
-			}
-			return existing, nil
+		} else {
+			// Description changed but no embedding available: clear the old (stale) embedding.
+			_, writeErr = r.db.ExecContext(ctx,
+				`UPDATE kb.skills SET description = ?, content = ?, metadata = ?, description_embedding = NULL, updated_at = ? WHERE id = ?`,
+				existing.Description, existing.Content, existing.Metadata, now, id,
+			)
 		}
-		// Description changed but no embedding available: clear the old (stale) embedding.
-		_, err = r.db.ExecContext(ctx,
-			`UPDATE kb.skills SET description = ?, content = ?, metadata = ?, description_embedding = NULL, updated_at = ? WHERE id = ?`,
-			existing.Description, existing.Content, existing.Metadata, now, id,
-		)
-		if err != nil {
-			return nil, r.wrapDBError("failed to update skill", err)
-		}
-		return existing, nil
+	} else {
+		// No description change: update other fields with Bun ORM
+		_, writeErr = r.db.NewUpdate().Model(existing).
+			Column("description", "content", "metadata", "updated_at").
+			Where("id = ?", id).
+			Exec(ctx)
 	}
-
-	// No description change: update other fields with Bun ORM
-	_, err = r.db.NewUpdate().Model(existing).
-		Column("description", "content", "metadata", "updated_at").
-		Where("id = ?", id).
-		Exec(ctx)
-	if err != nil {
-		return nil, r.wrapDBError("failed to update skill", err)
+	if writeErr != nil {
+		return nil, r.wrapDBError("failed to update skill", writeErr)
 	}
+	// One announcement per call, on the single exit: the three write shapes above
+	// (embedding, no embedding, plain update) must not each announce.
+	r.announce(ctx, SkillEventUpdated, existing)
 	return existing, nil
 }
 

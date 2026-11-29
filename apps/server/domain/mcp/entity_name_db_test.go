@@ -89,25 +89,45 @@ func TestEntityCreateSetsDisplayName(t *testing.T) {
 	assert.Equal(t, "Button size", prop)
 }
 
-// TestEntityCreateWithoutNameStaysNameless pins the #824 contract: a properties
-// write is not a title. An entity created with only properties.name has no name
-// column, so the UI renders `type · #ref` instead of promoting a property — and
-// the property itself is stored untouched.
-func TestEntityCreateWithoutNameStaysNameless(t *testing.T) {
+// TestEntityCreateWithoutNameIsRejected pins the human-create contract (#1343):
+// every entity spec must carry a display name. properties.name is an ordinary
+// property and cannot stand in for the title, so the spec fails and nothing is
+// created.
+func TestEntityCreateWithoutNameIsRejected(t *testing.T) {
 	db := connectTestDB(t)
 	ctx := context.Background()
 	_, projectID := seedProject(t, db)
 	svc := newEntityCreateDedupService(t, db)
 
-	id := createNamedEntity(t, svc, ctx, projectID, map[string]any{
-		"type":       "UIVariant",
-		"key":        "ui-variant-probe-nameless",
-		"properties": map[string]any{"name": "Not a title", "go_type": "ButtonSize"},
+	res, err := svc.executeBatchCreateEntities(ctx, projectID, map[string]any{
+		"entities": []any{map[string]any{
+			"type":       "UIVariant",
+			"key":        "ui-variant-probe-nameless",
+			"properties": map[string]any{"name": "Not a title", "go_type": "ButtonSize"},
+		}},
 	})
+	require.NoError(t, err)
+	text := toolResultText(t, res, nil)
 
-	column, prop := objectNameParts(t, svc, projectID, id)
-	assert.Empty(t, column, "properties.name must never populate the name column")
-	assert.Equal(t, "Not a title", prop, "the property itself is stored untouched")
+	var top struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Results []struct {
+				OK    bool   `json:"ok"`
+				Error string `json:"error"`
+			} `json:"results"`
+		} `json:"data"`
+		Meta struct {
+			Created int `json:"created"`
+			Failed  int `json:"failed"`
+		} `json:"meta"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(text), &top), "create response: %s", text)
+	assert.False(t, top.OK)
+	assert.Zero(t, top.Meta.Created, "a nameless spec must not be created")
+	assert.Equal(t, 1, top.Meta.Failed)
+	require.Len(t, top.Data.Results, 1)
+	assert.Contains(t, top.Data.Results[0].Error, "name is required")
 }
 
 // TestEntityUpdateSetsDisplayNameFromName is the #718 regression: updating with

@@ -1,9 +1,12 @@
 package schemas
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/emergent-company/emergent.memory/domain/catalog"
@@ -384,5 +387,23 @@ func TestTypeSetFingerprintIsOrderIndependent(t *testing.T) {
 	withRequired := []TypeNode{{Name: "A", Parent: "Thing", Required: []string{"name"}}}
 	if typeSetFingerprint(withRequired) == typeSetFingerprint([]TypeNode{{Name: "A", Parent: "Thing"}}) {
 		t.Fatal("fingerprint must change when the required list changes")
+	}
+}
+
+// TestPreparePackTypeTreeClassifiesARefusedDeclaration pins the distinction the
+// discovery apply relies on: a declaration the row writer cannot store faithfully
+// is a *TypeTreeRefusal — a decision the caller reports — while a failed read or
+// lock stays an error the caller retries. The name check runs before any database
+// work, so a nil handle is enough to exercise it.
+func TestPreparePackTypeTreeClassifiesARefusedDeclaration(t *testing.T) {
+	_, err := PreparePackTypeTree(context.Background(), nil, "project", map[string]json.RawMessage{
+		" Movie": json.RawMessage(`{"type":"object"}`),
+	})
+	refusal, ok := errors.AsType[*TypeTreeRefusal](err)
+	if !ok {
+		t.Fatalf("error = %v, want *TypeTreeRefusal", err)
+	}
+	if !strings.Contains(refusal.Error(), "whitespace") {
+		t.Fatalf("refusal = %q, want it to name the padding", refusal.Error())
 	}
 }

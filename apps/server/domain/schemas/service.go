@@ -472,6 +472,14 @@ func validateSchemaDefinitions(objectTypeSchemas, relationshipTypeSchemas json.R
 		}
 	}
 
+	// A pack must declare each case-folded type name under one spelling: the
+	// registry is unique per project on lower(type_name), so two spellings
+	// would target one row and the install would store whichever one map
+	// iteration reached last (#1289). Refuse at pack write time so the author
+	// fixes the pack, and run the same check on install for packs created
+	// before this guard existed.
+	errs = append(errs, caseVariantDeclarationProblems(objectTypeSchemas)...)
+
 	// Validate relationship types (optional but if present must be well-formed)
 	if len(relationshipTypeSchemas) > 0 {
 		var entries []struct {

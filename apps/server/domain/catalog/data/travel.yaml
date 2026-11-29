@@ -35,3 +35,41 @@ objectTypeSchemas:
       title: Seat Class
   required:
   - flight_number
+- name: Trip
+  label: Trip
+  description: A journey or trip from an origin to a destination, possibly with a schedule.
+  category: travel
+  parent: Thing
+  labels:
+  - trip
+  - journey
+  - itinerary
+  - voyage
+  ui:
+    icon: tabler--plane
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: The trip's name.
+    description:
+      type: string
+      description: What the trip involves.
+    start_date:
+      type: date
+      title: Start date
+      description: When the trip began (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: End date
+      description: When the trip ended (YYYY-MM-DD).
+    origin_name:
+      type: string
+      title: Origin
+      description: Place the trip starts from.
+    destination_name:
+      type: string
+      title: Destination
+      description: Place the trip goes to.
+  required:
+  - name

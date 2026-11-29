@@ -98,7 +98,7 @@ func TestStreamNewTask_DisabledDoesNotCreateRun(t *testing.T) {
 	h := &A2AHandler{repo: repo, executor: disabledExecutor(), log: testAgentLogger()}
 
 	c, rec := newStreamContext(http.MethodPost, "/message:stream")
-	err := h.streamNewTask(c, "proj-1", "user-1", "hello", "", "")
+	err := h.streamNewTask(c, "proj-1", "user-1", "hello", "", "", "")
 	require.NoError(t, err)
 
 	joined := strings.Join(rootDriver.queriesCopy(), "\n")

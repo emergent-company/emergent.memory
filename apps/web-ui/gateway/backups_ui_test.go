@@ -117,16 +117,37 @@ func TestRenderBackupsPage(t *testing.T) {
 func TestRenderBackupsPageCreatingPolls(t *testing.T) {
 	creating := []Backup{{ID: "b2", ProjectName: "Acme", Status: backupStatusCreating, Progress: 40, CreatedAt: time.Now()}}
 	html := renderHTML(t, BackupsPage(creating, 1, nil, false, "", nil, "", nil))
-	if !strings.Contains(html, "window.location.reload") {
-		t.Error("auto-refresh poll missing while a backup is creating")
+	// The list polls itself through htmx; the whole page must never reload (that
+	// is what re-fired the ?created=1 toast on every interval).
+	if strings.Contains(html, "window.location.reload") {
+		t.Error("creating backup must not reload the whole page")
 	}
-	if !strings.Contains(html, "refreshes automatically") {
+	for _, want := range []string{`hx-get="/backups/partial"`, `hx-trigger="every 4s"`, `hx-swap="outerHTML"`, `id="backups-list"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("in-place poll missing %q", want)
+		}
+	}
+	// With a reported percentage the note shows the bar; without one it shows
+	// only the spinner copy (never a misleading 0%-complete bar).
+	if !strings.Contains(html, "40% complete") || !strings.Contains(html, "updates automatically") {
 		t.Error("progress note missing")
+	}
+	if !strings.Contains(html, `<progress class="progress progress-info mt-2 h-1 w-full" value="40" max="100">`) {
+		t.Error("progress bar missing while a percentage is known")
+	}
+
+	sQueued := []Backup{{ID: "b3", ProjectName: "Acme", Status: backupStatusCreating, Progress: 0, CreatedAt: time.Now()}}
+	htmlQueued := renderHTML(t, BackupsPage(sQueued, 1, nil, false, "", nil, "", nil))
+	if !strings.Contains(htmlQueued, "waiting for the first progress update") {
+		t.Error("queued backup should show the spinner copy")
+	}
+	if strings.Contains(htmlQueued, "progress progress-info mt-2") {
+		t.Error("queued backup must not render a zero-percent progress bar")
 	}
 
 	terminal := []Backup{{ID: "b1", ProjectName: "Acme", Status: backupStatusReady, Progress: 100, CreatedAt: time.Now()}}
 	htmlDone := renderHTML(t, BackupsPage(terminal, 1, nil, false, "", nil, "", nil))
-	if strings.Contains(htmlDone, "window.location.reload") {
+	if strings.Contains(htmlDone, "window.location.reload") || strings.Contains(htmlDone, `hx-get="/backups/partial"`) {
 		t.Error("poll must stop once every backup is terminal")
 	}
 }
@@ -285,6 +306,7 @@ func newBackupsEcho(f *fakeMemory) (*Server, *echo.Echo) {
 	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
 	e := echo.New()
 	e.GET("/backups", s.uiBackups)
+	e.GET("/backups/partial", s.uiBackupsPartial)
 	e.GET("/backups/new", s.uiBackupNewPage)
 	e.POST("/backups", s.uiBackupCreate)
 	e.GET("/backups/:id", s.uiBackupDetail)
@@ -409,6 +431,57 @@ func TestUIBackupsPageNon404Error(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "Failed to load backups") {
 		t.Error("non-404 error must surface as a real error state")
+	}
+}
+
+// TestUIBackupsPartial drives the list's own polling fragment: it must return a
+// bare region (no page chrome, no second copy of the schedule card) that keeps
+// the interval while a backup is creating and drops it once every backup is
+// terminal, so polling self-terminates.
+func TestUIBackupsPartial(t *testing.T) {
+	f := &fakeMemory{project: backupProject(), backups: testBackups()}
+	_, e := newBackupsEcho(f)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/backups/partial", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`id="backups-list"`, `hx-get="/backups/partial"`, "40% complete", "Acme"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("partial missing %q: %s", want, body)
+		}
+	}
+	for _, unwanted := range []string{"Scheduled backups", "Create a backup", "<main"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("partial must not render page chrome (%q found)", unwanted)
+		}
+	}
+
+	// A terminal list renders without the interval: htmx stops polling.
+	fTerminal := &fakeMemory{project: backupProject(), backups: []Backup{testBackups()[0]}}
+	_, eTerminal := newBackupsEcho(fTerminal)
+	recTerminal := httptest.NewRecorder()
+	eTerminal.ServeHTTP(recTerminal, httptest.NewRequest(http.MethodGet, "/backups/partial", nil))
+	if recTerminal.Code != http.StatusOK {
+		t.Fatalf("terminal status = %d", recTerminal.Code)
+	}
+	if strings.Contains(recTerminal.Body.String(), `hx-get="/backups/partial"`) {
+		t.Error("terminal partial must not keep the polling interval")
+	}
+
+	// A gated backend degrades to unavailable inside the region and also stops
+	// polling, so a broken backend is not hammered every interval.
+	fGated := &fakeMemory{project: backupProject(), backupErr: fmt.Errorf("memory 404 not_found: route not registered")}
+	_, eGated := newBackupsEcho(fGated)
+	recGated := httptest.NewRecorder()
+	eGated.ServeHTTP(recGated, httptest.NewRequest(http.MethodGet, "/backups/partial", nil))
+	if recGated.Code != http.StatusOK {
+		t.Fatalf("gated status = %d", recGated.Code)
+	}
+	gatedBody := recGated.Body.String()
+	if !strings.Contains(gatedBody, "Backups unavailable") || strings.Contains(gatedBody, `hx-get="/backups/partial"`) {
+		t.Errorf("gated partial should render unavailable and stop polling: %s", gatedBody)
 	}
 }
 
@@ -1047,5 +1120,97 @@ func TestUIBackupsPageScheduleLoadFailure(t *testing.T) {
 	}
 	if strings.Contains(body, memoryUnavailableMessage) {
 		t.Error("the schedule read failure must not be flashed a second time")
+	}
+}
+
+// --- #1371: scheduled backups card layout ---
+
+// formBlockByAction returns the HTML of the first <form> whose action attribute
+// ends with the given exact value (the closing quote keeps /backups/schedule
+// from also matching /backups/schedule/delete).
+func formBlockByAction(t *testing.T, html, action string) string {
+	t.Helper()
+	marker := `action="` + action + `"`
+	start := strings.Index(html, marker)
+	if start < 0 {
+		t.Fatalf("form action %q not found", action)
+	}
+	open := strings.LastIndex(html[:start], "<form")
+	if open < 0 {
+		t.Fatalf("form action %q has no opening tag", action)
+	}
+	end := strings.Index(html[open:], "</form>")
+	if end < 0 {
+		t.Fatalf("form action %q is not closed", action)
+	}
+	return html[open : open+end]
+}
+
+// TestRenderBackupsPageScheduleActionsShareOneRow pins #1371: Save schedule and
+// Delete schedule render in the same action row instead of Delete in a second
+// row underneath. Delete posts to its own endpoint, so it targets the sibling
+// delete form through the HTML form= attribute.
+func TestRenderBackupsPageScheduleActionsShareOneRow(t *testing.T) {
+	schedule := &BackupSchedule{
+		Enabled:       true,
+		CronSchedule:  "0 2 * * *",
+		RetentionDays: 30,
+		NextRunAt:     time.Date(2026, 11, 8, 2, 0, 0, 0, time.UTC),
+	}
+	html := renderHTML(t, BackupsPage(nil, 0, schedule, false, "", nil, "", nil))
+
+	save := formBlockByAction(t, html, "/backups/schedule")
+	for _, want := range []string{"Save schedule", "Delete schedule", `form="backup-schedule-delete"`} {
+		if !strings.Contains(save, want) {
+			t.Errorf("schedule action row missing %q: %s", want, save)
+		}
+	}
+	deleteForm := formBlock(t, html, "backup-schedule-delete")
+	if !strings.Contains(deleteForm, `action="/backups/schedule/delete"`) {
+		t.Errorf("delete form must post to /backups/schedule/delete: %s", deleteForm)
+	}
+	// The old layout rendered Delete in its own right-aligned row below the form.
+	if strings.Contains(html, "mt-3 flex justify-end") {
+		t.Error("Delete schedule must not render as a second row below the form")
+	}
+}
+
+// TestRenderBackupsPageScheduleActionsAbsentDelete keeps the single-row layout
+// stable when no schedule exists: there is nothing to delete and Save stays the
+// only, still right-aligned, action.
+func TestRenderBackupsPageScheduleActionsAbsentDelete(t *testing.T) {
+	html := renderHTML(t, BackupsPage(nil, 0, nil, false, "", nil, "", nil))
+
+	save := formBlockByAction(t, html, "/backups/schedule")
+	if !strings.Contains(save, "Save schedule") {
+		t.Error("Save schedule missing from the schedule form")
+	}
+	if strings.Contains(save, "Delete schedule") || strings.Contains(html, "backup-schedule-delete") {
+		t.Error("Delete schedule must not render without a stored schedule")
+	}
+	if !strings.Contains(save, "ms-auto") {
+		t.Error("Save schedule must stay right-aligned via ms-auto in the action row")
+	}
+}
+
+// TestRenderBackupsPageScheduleFieldsWrapNarrowScreens pins #1371's responsive
+// half: daisyUI's .fieldset inherits white-space:nowrap from its hint paragraph,
+// so the cadence/retention fields' min-content width was the full hint sentence
+// and the two columns overlapped on a ~700px viewport. Each cell must therefore
+// shrink (min-w-0) and let its hint wrap, while the grid still collapses to one
+// column (grid-cols-1) when the space runs out.
+func TestRenderBackupsPageScheduleFieldsWrapNarrowScreens(t *testing.T) {
+	html := renderHTML(t, BackupsPage(nil, 0, nil, false, "", nil, "", nil))
+
+	if !strings.Contains(html, "grid grid-cols-1 gap-3 sm:grid-cols-2") {
+		t.Error("cadence/retention grid must keep the one-column collapse (grid-cols-1)")
+	}
+	for _, want := range []string{
+		`[&>fieldset]:min-w-0`,
+		`[&_.label-text-alt]:whitespace-normal`,
+	} {
+		if got := strings.Count(html, want); got != 2 {
+			t.Errorf("%q must apply to both cadence and retention fields, got %d", want, got)
+		}
 	}
 }

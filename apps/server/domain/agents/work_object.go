@@ -23,16 +23,17 @@ type WorkObjectStore interface {
 	// work-contract deliverable to an existing object (P6).
 	FindHeadByTypeAndKey(ctx context.Context, projectID, objType, key string) (*graph.WorkObjectHead, error)
 	// ClaimWorkObject atomically transitions a work object from readyStatus to
-	// inProgressStatus under the object's advisory upsert lock, creating a new
+	// inProgressStatus under the object's advisory identity lock, creating a new
 	// version. It returns claimed=false (and a nil error) when the object's
-	// current status is not readyStatus, when the object has no key, or when the
-	// object is not found — the caller must then skip the run without consuming
-	// any failure budget.
+	// current status is not readyStatus or when the object is not found — the
+	// caller must then skip the run without consuming any failure budget. A key
+	// is not required: a keyless object is locked by its external reference or
+	// its canonical ID.
 	ClaimWorkObject(ctx context.Context, projectID, canonicalID, readyStatus, inProgressStatus string) (claimed bool, err error)
 	// TransitionWorkObject is the single-work-status write path (advisory lock +
 	// CreateVersion, status and properties["status"] kept consistent). It returns
-	// transitioned=false when the object is missing, has no key, or is not in the
-	// from status.
+	// transitioned=false when the object is missing or is not in the from status.
+	// It does not require a key.
 	TransitionWorkObject(ctx context.Context, projectID, canonicalID string, t graph.WorkObjectTransition) (bool, error)
 	// CompleteWorkObject finalizes a work object: → doneStatus, or → reviewStatus
 	// with needs_review=true when requiresReview.
@@ -60,10 +61,14 @@ type WorkObjectStore interface {
 	// objects currently in the given status (projectID empty = all projects;
 	// olderThan non-zero restricts to objects last written before olderThan).
 	ListWorkObjectsByStatus(ctx context.Context, projectID, status string, olderThan time.Time, limit int) ([]*graph.WorkObjectHead, error)
-	// ListWorkItems returns the Kanban projection of board-enabled work objects
-	// joined to their latest run (status empty = all statuses; typeName empty =
-	// all board-enabled types).
+	// ListWorkItems returns the board projection of board-enabled work objects
+	// joined to their latest run, newest first and capped per (project, type)
+	// (status empty = all statuses; typeName empty = all board-enabled types).
 	ListWorkItems(ctx context.Context, projectID, status, typeName string, limit int) ([]*graph.WorkItem, error)
+	// ListWorkItemsWorkingOn returns the board projection of the items an agent
+	// definition is executing right now: board-enabled objects with a live run
+	// attributed to the definition, newest first, limit a plain cap.
+	ListWorkItemsWorkingOn(ctx context.Context, projectID, agentDefinitionID string, limit int) ([]*graph.WorkItem, error)
 	// GetObjectTypeWorkConfig resolves the per-type object-driven work config for
 	// a project+type (P4). Returns (nil, nil) for unknown/unconfigured types. It
 	// is the surface used to apply per-type failureLimit/retryPolicy overrides

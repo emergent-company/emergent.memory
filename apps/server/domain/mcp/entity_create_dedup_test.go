@@ -129,6 +129,7 @@ func TestEntityCreateCheckSimilarFlagsNearDuplicate(t *testing.T) {
 		"entities": []any{
 			map[string]any{
 				"type": "Note",
+				"name": "Ice cream preference",
 				"properties": map[string]any{
 					"content": "The user really likes ice cream.",
 				},
@@ -160,6 +161,7 @@ func TestEntityCreateCheckSimilarCreatesWhenNoMatch(t *testing.T) {
 		"entities": []any{
 			map[string]any{
 				"type":       "Person",
+				"name":       "Alice",
 				"properties": map[string]any{"content": "Alice"},
 			},
 		},
@@ -184,6 +186,7 @@ func TestEntityCreateBackwardCompatNoCheckSimilar(t *testing.T) {
 		"entities": []any{
 			map[string]any{
 				"type": "Note",
+				"name": "Ice cream preference",
 				"properties": map[string]any{
 					"content": "The user really likes ice cream.",
 				},

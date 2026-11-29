@@ -23,9 +23,32 @@ const (
 	maxResolveLimit     = 50
 )
 
+// Match tiers. An exact match of a field always outranks a merely similar type,
+// because the additive score below saturates at 1.0: a narrower subtype with
+// enough partial signal (name + label + alias + category + parent + description)
+// reaches the same capped 1.0 as an exact name or label match. Without a tier the
+// tie-break is alphabetical, so BusinessEvent would beat Event for the query
+// "Event". Higher wins.
+const (
+	tierPartial = 0
+	tierAlias   = 1
+	tierLabel   = 2
+	tierName    = 3
+)
+
+// scoredMatch carries the rank tier alongside the public match so the sort can
+// compare exactness before the capped score. TypeMatch itself stays unchanged:
+// callers outside this package see no new API.
+type scoredMatch struct {
+	match TypeMatch
+	tier  int
+}
+
 // ResolveTypes ranks catalog types against a free-text query using
 // deterministic lexical signals: exact name, label, alias, normalized token
-// overlap across searchable fields, and a whole-string substring bonus.
+// overlap across searchable fields, and a whole-string substring bonus. An exact
+// name, label or alias match ranks above any partial match, whatever the partial
+// score; see ResolveTypesAgainst.
 func ResolveTypes(cat *Catalog, query string, limit int) []TypeMatch {
 	if cat == nil || len(cat.Types) == 0 {
 		return nil
@@ -60,34 +83,47 @@ func ResolveTypesAgainst(types []Type, query string, limit int) []TypeMatch {
 	qJoined := strings.Join(qTokens, " ")
 	qLower := strings.ToLower(q)
 
-	matches := make([]TypeMatch, 0, len(types))
+	scored := make([]scoredMatch, 0, len(types))
 	for _, t := range types {
-		score, matched := scoreType(t, qLower, qJoined, qTokens)
+		score, tier, matched := scoreType(t, qLower, qJoined, qTokens)
 		if score <= 0 {
 			continue
 		}
-		matches = append(matches, TypeMatch{
-			Name:     t.Name,
-			Label:    t.Label,
-			Category: t.Category,
-			Parent:   t.Parent,
-			Score:    round3(score),
-			Matched:  matched,
+		scored = append(scored, scoredMatch{
+			match: TypeMatch{
+				Name:     t.Name,
+				Label:    t.Label,
+				Category: t.Category,
+				Parent:   t.Parent,
+				Score:    round3(score),
+				Matched:  matched,
+			},
+			tier: tier,
 		})
 	}
-	sort.SliceStable(matches, func(i, j int) bool {
-		if matches[i].Score != matches[j].Score {
-			return matches[i].Score > matches[j].Score
+	// Exactness first, then the weighted score, then name for determinism. The
+	// tier is what makes an exact type name win over a subtype whose partial
+	// signals saturate the 1.0 score cap; the score order below it is unchanged.
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].tier != scored[j].tier {
+			return scored[i].tier > scored[j].tier
 		}
-		return matches[i].Name < matches[j].Name
+		if scored[i].match.Score != scored[j].match.Score {
+			return scored[i].match.Score > scored[j].match.Score
+		}
+		return scored[i].match.Name < scored[j].match.Name
 	})
+	matches := make([]TypeMatch, len(scored))
+	for i, s := range scored {
+		matches[i] = s.match
+	}
 	if len(matches) > limit {
 		matches = matches[:limit]
 	}
 	return matches
 }
 
-func scoreType(t Type, qLower, qJoined string, qTokens []string) (float64, []string) {
+func scoreType(t Type, qLower, qJoined string, qTokens []string) (float64, int, []string) {
 	nameTokens := tokenize(t.Name)
 	nameJoined := strings.Join(nameTokens, " ")
 	labelTokens := tokenize(t.Label)
@@ -99,6 +135,7 @@ func scoreType(t Type, qLower, qJoined string, qTokens []string) (float64, []str
 	}
 
 	var score float64
+	var tier int
 	var matched []string
 	add := func(field string, v float64) {
 		if v <= 0 {
@@ -112,12 +149,15 @@ func scoreType(t Type, qLower, qJoined string, qTokens []string) (float64, []str
 
 	if nameJoined != "" && nameJoined == qJoined {
 		add("name", 1.0)
+		tier = tierName
 	} else if labelJoined != "" && labelJoined == qJoined {
 		add("label", 0.85)
+		tier = tierLabel
 	} else {
 		for _, at := range aliasTokens {
 			if aj := strings.Join(at, " "); aj != "" && aj == qJoined {
 				add("alias", 0.8)
+				tier = tierAlias
 				break
 			}
 		}
@@ -141,7 +181,7 @@ func scoreType(t Type, qLower, qJoined string, qTokens []string) (float64, []str
 	if score > 1 {
 		score = 1
 	}
-	return score, matched
+	return score, tier, matched
 }
 
 func tokenize(s string) []string {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,16 +13,39 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/domain/schemas"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
+
+// errTypeNotFound reports that no registry row addresses the requested
+// spelling. GetTypeByName returns it for a spelling with no live row, and the
+// version-history read uses it to tell "the live type is absent" (fall back to
+// the archived spelling) from any other failure.
+var errTypeNotFound = errors.New("type not found")
 
 // Repository handles database operations for the schema registry
 type Repository struct {
 	db bun.IDB
+	// catalogue is the shipped vocabulary the write path validates a parent
+	// against and projects a missing ancestor from (design D5, D7). It is a
+	// dependency rather than a per-request load: the same value feeds the
+	// ancestry reconciliation, so the two cannot disagree.
+	catalogue Catalogue
+	// catalogueNodes is catalogue rendered once as the tree validator's input.
+	catalogueNodes []schemas.TypeNode
+	// tree is the reconciler whose resolveAncestor the write path calls, so a
+	// registry create projects a catalogue parent's chain through the same code
+	// the reconciliation does instead of a second projection.
+	tree *TreeReconciler
 }
 
 // NewRepository creates a new schema registry repository
-func NewRepository(db bun.IDB) *Repository {
-	return &Repository{db: db}
+func NewRepository(db bun.IDB, catalogue Catalogue) *Repository {
+	return &Repository{
+		db:             db,
+		catalogue:      catalogue,
+		catalogueNodes: catalogue.typeNodes(),
+		tree:           NewTreeReconciler(db, catalogue),
+	}
 }
 
 // TypePropertyNames returns, for every object type registered in the project,
@@ -78,6 +102,8 @@ func (r *Repository) GetProjectTypes(ctx context.Context, projectID string, quer
 			ptr.created_by,
 			ptr.created_at,
 			ptr.updated_at,
+			ptr.parent_type,
+			ptr.projected,
 			tp.name as schema_name,
 			COUNT(go.id) FILTER (WHERE go.deleted_at IS NULL) as object_count
 		FROM kb.project_object_schema_registry ptr
@@ -121,7 +147,8 @@ func (r *Repository) GetProjectTypes(ctx context.Context, projectID string, quer
 		GROUP BY ptr.id, ptr.type_name, ptr.source, ptr.schema_id, 
 			ptr.schema_version, ptr.json_schema, ptr.ui_config, 
 			ptr.extraction_config, ptr.enabled, ptr.discovery_confidence, 
-			ptr.description, ptr.namespace, ptr.created_by, ptr.created_at, ptr.updated_at, tp.name
+			ptr.description, ptr.namespace, ptr.created_by, ptr.created_at, ptr.updated_at,
+			ptr.parent_type, ptr.projected, tp.name
 		ORDER BY ptr.type_name
 	`
 
@@ -325,6 +352,8 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 			ptr.created_by,
 			ptr.created_at,
 			ptr.updated_at,
+			ptr.parent_type,
+			ptr.projected,
 			tp.name as schema_name,
 			COUNT(go.id) FILTER (WHERE go.deleted_at IS NULL) as object_count
 		FROM kb.project_object_schema_registry ptr
@@ -337,7 +366,8 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 		GROUP BY ptr.id, ptr.type_name, ptr.source, ptr.schema_id, 
 			ptr.schema_version, ptr.json_schema, ptr.ui_config, 
 			ptr.extraction_config, ptr.enabled, ptr.discovery_confidence, 
-			ptr.description, ptr.namespace, ptr.created_by, ptr.created_at, ptr.updated_at, tp.name
+			ptr.description, ptr.namespace, ptr.created_by, ptr.created_at, ptr.updated_at,
+			ptr.parent_type, ptr.projected, tp.name
 	`
 
 	var rows []SchemaRegistryRowDTO
@@ -347,7 +377,7 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 	}
 
 	if len(rows) == 0 {
-		return nil, fmt.Errorf("type not found: %s", typeName)
+		return nil, fmt.Errorf("%w: %s", errTypeNotFound, typeName)
 	}
 
 	dto := rows[0].ToDTO()
@@ -375,29 +405,85 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 // would silently drop those carried versions from the history, so instead
 // every version exposes its stored type_name and a client can show when the
 // spelling changed.
+//
+// A retired type is addressable here under the archived spelling RetireType
+// returned, even though the definition read (GET .../types/<name>) stays
+// live-only and answers 404 for it (#1319). Retirement exists to keep the
+// definition history for audit, and the archived spelling is the only name that
+// addresses the retired row, so this read resolves it by exact spelling without
+// letting a retired row resolve as a live type anywhere else.
 func (r *Repository) GetTypeVersionHistory(ctx context.Context, projectID, typeName string) (*ObjectTypeHistoryResponse, error) {
-	// Reuse GetTypeByName to validate project/type existence and read the
-	// current registry id and schema_version.
+	// Resolve the registry row the history belongs to. GetTypeByName keeps its
+	// live-only rule; when it reports the type absent, the archived spelling may
+	// still address a retired row, which is the one read allowed to see it.
+	var (
+		registryID     string
+		currentVersion int
+	)
 	current, err := r.GetTypeByName(ctx, projectID, typeName)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, errTypeNotFound) {
+			return nil, err
+		}
+		retired, retiredErr := r.getRetiredTypeVersionSubject(ctx, projectID, typeName)
+		if retiredErr != nil {
+			return nil, retiredErr
+		}
+		registryID, currentVersion = retired.ID, retired.SchemaVersion
+	} else {
+		registryID, currentVersion = current.ID, current.SchemaVersion
 	}
 
-	rows, err := r.getTypeVersionRows(ctx, projectID, current.ID)
+	rows, err := r.getTypeVersionRows(ctx, projectID, registryID)
 	if err != nil {
 		return nil, err
 	}
 
 	for i := range rows {
-		rows[i].Active = rows[i].SchemaVersion == current.SchemaVersion
+		rows[i].Active = rows[i].SchemaVersion == currentVersion
 	}
 
 	return &ObjectTypeHistoryResponse{
 		ProjectID:      projectID,
 		TypeName:       typeName,
-		CurrentVersion: current.SchemaVersion,
+		CurrentVersion: currentVersion,
 		Versions:       rows,
 	}, nil
+}
+
+// registryVersionSubject is the identity and stored version of the registry row
+// a version-history read addresses. Nothing else is needed from the row: the
+// versions are selected by its stable id, and the active snapshot is the one
+// whose schema_version matches the row's.
+type registryVersionSubject struct {
+	ID            string `bun:"id"`
+	SchemaVersion int    `bun:"schema_version"`
+}
+
+// getRetiredTypeVersionSubject resolves a retired type by its archived spelling.
+//
+// GetTypeByName stays live-only on purpose: a retired row is not a type
+// definition for consumers, so GET .../types/<archived spelling> remains a 404.
+// The version history is the one read that addresses a retired row, because
+// keeping the definitions reachable for audit is the point of a retirement. The
+// lookup is an exact spelling match — the archived name RetireType returned —
+// and it filters superseded_at IS NOT NULL, so it can never turn a live spelling
+// into a retired one.
+func (r *Repository) getRetiredTypeVersionSubject(ctx context.Context, projectID, typeName string) (*registryVersionSubject, error) {
+	var rows []registryVersionSubject
+	_, err := r.db.NewRaw(`
+		SELECT id::text AS id, schema_version
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = ?
+		  AND superseded_at IS NOT NULL
+	`, projectID, typeName).Exec(ctx, &rows)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query retired type: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("%w: %s", errTypeNotFound, typeName)
+	}
+	return &rows[0], nil
 }
 
 // getTypeVersionRows reads every persisted version snapshot of one registry
@@ -562,68 +648,168 @@ func contains(slice []string, item string) bool {
 	return false
 }
 
-// CreateType registers a new custom object type for a project
+// CreateType registers a new custom object type for a project.
+//
+// The tree is validated, and the declared parent's catalogue chain projected, in
+// the same transaction as the insert (design D7, D5): a create that would break
+// the tree writes nothing, and a create under an uninstalled catalogue type
+// projects its ancestors before it reports success. This is the first request
+// path that writes parent_type.
 func (r *Repository) CreateType(ctx context.Context, projectID, userID string, req *CreateTypeRequest) (*ProjectObjectSchemaRegistry, error) {
-	// Validate project exists
-	var project Project
-	err := r.db.NewSelect().
-		Model(&project).
-		Where("id = ?", projectID).
-		Scan(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("project not found: %s", projectID)
-	}
-
-	// Check if type already exists for this project
-	exists, err := r.db.NewSelect().
-		Model((*ProjectObjectSchemaRegistry)(nil)).
-		Where("project_id = ?", projectID).
-		Where("lower(type_name) = lower(?)", req.TypeName).
-		Exists(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check type existence: %w", err)
-	}
-	if exists {
-		return nil, fmt.Errorf("type already exists: %s", req.TypeName)
-	}
-
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-
-	now := time.Now()
-	entry := &ProjectObjectSchemaRegistry{
-		ID:               uuid.New().String(),
-		ProjectID:        projectID,
-		TypeName:         req.TypeName,
-		Source:           "custom",
-		SchemaVersion:    1,
-		JSONSchema:       req.JSONSchema,
-		UIConfig:         req.UIConfig,
-		ExtractionConfig: req.ExtractionConfig,
-		Enabled:          enabled,
-		Description:      req.Description,
-		Namespace:        req.Namespace,
-		CreatedBy:        &userID,
-		CreatedAt:        now,
-		UpdatedAt:        now,
-	}
-
-	_, err = r.db.NewInsert().Model(entry).Returning("id, created_at, updated_at").Exec(ctx)
-	if err != nil {
-		if isDuplicateTypeName(err) {
-			// The pre-check above is a race window, not a guard: a concurrent
-			// create, or one that landed between this request's read and its
-			// insert, still reaches the index. Reporting the same conflict here
-			// keeps the handler's 409 mapping instead of turning a name
-			// collision into a 500.
-			return nil, fmt.Errorf("type already exists: %s", req.TypeName)
+	var entry *ProjectObjectSchemaRegistry
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// Validate project exists
+		if err := r.requireProject(ctx, tx, projectID); err != nil {
+			return err
 		}
-		return nil, fmt.Errorf("failed to create type: %w", err)
-	}
+		// The name rule is the same one the HTTP handler applies, enforced here so
+		// a caller that reaches the repository directly (an internal path, a test,
+		// a future MCP write) cannot store a spelling the tree cannot resolve.
+		// apperror keeps this a 400 rather than a 500 whatever the caller is.
+		if err := schemas.ValidateTypeName(req.TypeName); err != nil {
+			return apperror.NewBadRequest(err.Error())
+		}
+		if err := takeTreeLock(ctx, tx, projectID); err != nil {
+			return err
+		}
 
+		// Check if type already exists for this project. This is a friendlier
+		// early error; the case-insensitive unique index is the guarantee, and
+		// isDuplicateTypeName below maps its violation to the same message.
+		exists, err := tx.NewSelect().
+			Model((*ProjectObjectSchemaRegistry)(nil)).
+			Where("project_id = ?", projectID).
+			Where("lower(type_name) = lower(?)", req.TypeName).
+			// Retired rows are history, not live types, so they do not make a
+			// name unavailable: re-creating a retired spelling is allowed (#1259).
+			Where("superseded_at IS NULL").
+			Exists(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to check type existence: %w", err)
+		}
+		if exists {
+			return fmt.Errorf("type already exists: %s", req.TypeName)
+		}
+
+		properties, required := decodeTypeDefinition(req.JSONSchema)
+		declared, named := trimmedParent(req.Parent)
+		node := schemas.TypeNode{
+			Name:       req.TypeName,
+			Parent:     declared,
+			Properties: properties,
+			Required:   required,
+		}
+		if !named && req.TypeName != schemas.RootTypeName {
+			// A create that names no parent is a child of the reserved root (D7).
+			// The root itself is the one type that may have none.
+			node.Parent = schemas.RootTypeName
+		}
+
+		wt, err := r.loadWriteTree(ctx, tx, projectID)
+		if err != nil {
+			return err
+		}
+		// Validate the tree this create leaves behind and project the catalogue
+		// chain its parent needs, through the one implementation every write path
+		// shares (schemas.PlanTypeTree, design D10). The plan's write carries the
+		// resolved parent, so the row stores the spelling the resolver walks.
+		plan, err := schemas.PlanTypeTree(wt.nodes, r.catalogueNodes, []schemas.TypeNode{node})
+		if err != nil {
+			return err
+		}
+		write, err := singleWrite(plan.Writes)
+		if err != nil {
+			return err
+		}
+		if err := schemas.WriteProjectedAncestors(ctx, tx, projectID, r.catalogue.view(), plan.Ancestors); err != nil {
+			return err
+		}
+		parent := write.Parent
+		projected := plan.ProjectedNames()
+
+		enabled := true
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+
+		now := time.Now()
+		entry = &ProjectObjectSchemaRegistry{
+			ID:                 uuid.New().String(),
+			ProjectID:          projectID,
+			TypeName:           req.TypeName,
+			Source:             "custom",
+			SchemaVersion:      1,
+			JSONSchema:         req.JSONSchema,
+			UIConfig:           req.UIConfig,
+			ExtractionConfig:   req.ExtractionConfig,
+			Enabled:            enabled,
+			Description:        req.Description,
+			Namespace:          req.Namespace,
+			CreatedBy:          &userID,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+			ParentType:         nullableParent(parent),
+			ProjectedAncestors: projected,
+		}
+
+		_, err = tx.NewInsert().Model(entry).Returning("id, created_at, updated_at").Exec(ctx)
+		if err != nil {
+			if isDuplicateTypeName(err) {
+				// The pre-check above is a race window, not a guard: a concurrent
+				// create, or one that landed between this request's read and its
+				// insert, still reaches the index. Reporting the same conflict here
+				// keeps the handler's 409 mapping instead of turning a name
+				// collision into a 500.
+				return fmt.Errorf("type already exists: %s", req.TypeName)
+			}
+			return fmt.Errorf("failed to create type: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	return entry, nil
+}
+
+// requireProject turns an absent project into the message the handler maps to a
+// 400, inside the caller's transaction.
+func (r *Repository) requireProject(ctx context.Context, q bun.IDB, projectID string) error {
+	var project Project
+	if err := q.NewSelect().Model(&project).Where("id = ?", projectID).Scan(ctx); err != nil {
+		return fmt.Errorf("project not found: %s", projectID)
+	}
+	return nil
+}
+
+// takeTreeLock serializes type-tree writes for one project, against each other
+// and against the ancestry reconciliation, which takes the same key. Without it
+// two concurrent creates could each validate a tree that does not yet contain the
+// other and commit a cycle that only the next startup refuses.
+//
+// The key lives in the schemas package so the pack install path (which validates
+// and writes a whole tree) takes the very same lock instead of a parallel one.
+func takeTreeLock(ctx context.Context, q bun.IDB, projectID string) error {
+	return schemas.LockTypeTree(ctx, q, projectID)
+}
+
+// nullableParent stores an empty parent as SQL NULL: the reserved root is the only
+// type with no parent, and every other row's edge is non-empty.
+func nullableParent(parent string) *string {
+	if parent == "" {
+		return nil
+	}
+	return &parent
+}
+
+// singleWrite enforces the one-write contract the create/update paths call
+// PlanTypeTree with, so a validator change cannot turn a write into a silent
+// no-op.
+func singleWrite(writes []schemas.TypeNode) (schemas.TypeNode, error) {
+	if len(writes) != 1 {
+		return schemas.TypeNode{}, fmt.Errorf("type tree validation returned %d writes for a single-type request", len(writes))
+	}
+	return writes[0], nil
 }
 
 // isDuplicateTypeName reports whether err is the per-project, case-insensitive
@@ -637,110 +823,250 @@ func isDuplicateTypeName(err error) bool {
 	return pgErr.ConstraintName == "uq_object_schema_registry_project_type_lower"
 }
 
-// UpdateType updates an existing type in the project schema registry
+// UpdateType updates an existing type in the project schema registry.
+//
+// A parent the request names is validated and persisted in the same transaction
+// as the rest of the update (design D7). A re-parent bumps schema_version so the
+// trigger records the new edge as a new version instead of overwriting the
+// snapshot already held at the current one (design D14). An update that omits
+// the parent preserves the stored edge, which the validator fills in; a
+// whitespace-only parent reads as omitted.
 func (r *Repository) UpdateType(ctx context.Context, projectID, typeName string, req *UpdateTypeRequest) (*ProjectObjectSchemaRegistry, error) {
-	// Validate project exists
-	var project Project
-	err := r.db.NewSelect().
-		Model(&project).
-		Where("id = ?", projectID).
-		Scan(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("project not found: %s", projectID)
-	}
-
-	q := r.db.NewUpdate().
-		Model((*ProjectObjectSchemaRegistry)(nil)).
-		Where("project_id = ?", projectID).
-		Where("type_name = ?", typeName).
-		Set("updated_at = ?", time.Now())
-
-	hasUpdates := false
-
-	if req.Description != nil {
-		q = q.Set("description = ?", *req.Description)
-		hasUpdates = true
-	}
-	if req.Namespace != nil {
-		if *req.Namespace == "" {
-			q = q.Set("namespace = NULL")
-		} else {
-			q = q.Set("namespace = ?", *req.Namespace)
-		}
-		hasUpdates = true
-	}
-	if len(req.JSONSchema) > 0 {
-		q = q.Set("json_schema = ?", string(req.JSONSchema))
-		q = q.Set("schema_version = schema_version + 1")
-		hasUpdates = true
-	}
-	if len(req.UIConfig) > 0 {
-		q = q.Set("ui_config = ?", string(req.UIConfig))
-		hasUpdates = true
-	}
-	if len(req.ExtractionConfig) > 0 {
-		q = q.Set("extraction_config = ?", string(req.ExtractionConfig))
-		hasUpdates = true
-	}
-	if req.Enabled != nil {
-		q = q.Set("enabled = ?", *req.Enabled)
-		hasUpdates = true
-	}
-
-	if !hasUpdates {
-		return nil, fmt.Errorf("no update fields provided")
-	}
-
-	result, err := q.Exec(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to update type: %w", err)
-	}
-	rowsAffected, _ := result.RowsAffected()
-	if rowsAffected == 0 {
-		return nil, fmt.Errorf("type not found: %s", typeName)
-	}
-
-	// Fetch and return the updated entry
 	var entry ProjectObjectSchemaRegistry
-	err = r.db.NewSelect().
-		Model(&entry).
-		Where("project_id = ?", projectID).
-		Where("type_name = ?", typeName).
-		Scan(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch updated type: %w", err)
-	}
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// Validate project exists
+		if err := r.requireProject(ctx, tx, projectID); err != nil {
+			return err
+		}
+		if err := takeTreeLock(ctx, tx, projectID); err != nil {
+			return err
+		}
 
+		wt, err := r.loadWriteTree(ctx, tx, projectID)
+		if err != nil {
+			return err
+		}
+		stored, ok := wt.stored(typeName)
+		if !ok {
+			return fmt.Errorf("type not found: %s", typeName)
+		}
+
+		// The definition the update leaves in force: the request's when it carries
+		// one, the stored one otherwise. Both the property-compatibility check and
+		// the returned write set need it.
+		properties, required := stored.Properties, stored.Required
+		if len(req.JSONSchema) > 0 {
+			properties, required = decodeTypeDefinition(req.JSONSchema)
+		}
+		declared, named := trimmedParent(req.Parent)
+
+		// A stored row with no parent is one the reconciliation has not repaired
+		// yet: it backfills at startup, and a pack install or an MCP write that
+		// lands afterwards leaves parent_type NULL until the next run. This update
+		// did not create that state, so it is not refused for it — the missing edge
+		// is the reconciliation's finding (schemas.ValidateTypeTree says the same of
+		// a break elsewhere in the project), and refusing here would make such a
+		// type un-updatable until the next restart. Everything else is validated: a
+		// named parent is an edge this request proposes, and a stored edge is the
+		// one it preserves.
+		treeInPlay := named || strings.TrimSpace(stored.Parent) != ""
+
+		parent := stored.Parent
+		var projected []string
+		var plan schemas.TypeTreePlan
+		if treeInPlay {
+			node := schemas.TypeNode{Name: typeName, Parent: declared, Properties: properties, Required: required}
+			// Validate and plan through the one implementation every write path
+			// shares (PlanTypeTree, design D10).
+			plan, err = schemas.PlanTypeTree(wt.nodes, r.catalogueNodes, []schemas.TypeNode{node})
+			if err != nil {
+				return err
+			}
+			write, err := singleWrite(plan.Writes)
+			if err != nil {
+				return err
+			}
+			// The stored edge is preserved when the request names no parent, and the
+			// validator has already resolved the edge it will keep.
+			parent = write.Parent
+		}
+
+		// Only a real change is written, so a description-only update of a canonical
+		// edge touches no parent and writes no version row.
+		parentChanged := parent != stored.Parent
+		if parentChanged {
+			// The plan's ancestors are the catalogue chain the resolved edge needs;
+			// nothing is projected when the edge is unchanged.
+			if err := schemas.WriteProjectedAncestors(ctx, tx, projectID, r.catalogue.view(), plan.Ancestors); err != nil {
+				return err
+			}
+			projected = plan.ProjectedNames()
+		}
+
+		q := tx.NewUpdate().
+			Model((*ProjectObjectSchemaRegistry)(nil)).
+			Where("project_id = ?", projectID).
+			Where("type_name = ?", typeName).
+			// An update addresses the live type only: a preserved history row
+			// must never be edited as if it were current (#1259).
+			Where("superseded_at IS NULL").
+			Set("updated_at = ?", time.Now())
+
+		hasUpdates := false
+		bumpVersion := false
+
+		if req.Description != nil {
+			q = q.Set("description = ?", *req.Description)
+			hasUpdates = true
+		}
+		if req.Namespace != nil {
+			if *req.Namespace == "" {
+				q = q.Set("namespace = NULL")
+			} else {
+				q = q.Set("namespace = ?", *req.Namespace)
+			}
+			hasUpdates = true
+		}
+		if len(req.JSONSchema) > 0 {
+			q = q.Set("json_schema = ?", string(req.JSONSchema))
+			bumpVersion = true
+			hasUpdates = true
+		}
+		if len(req.UIConfig) > 0 {
+			q = q.Set("ui_config = ?", string(req.UIConfig))
+			hasUpdates = true
+		}
+		if len(req.ExtractionConfig) > 0 {
+			q = q.Set("extraction_config = ?", string(req.ExtractionConfig))
+			hasUpdates = true
+		}
+		if req.Enabled != nil {
+			q = q.Set("enabled = ?", *req.Enabled)
+			hasUpdates = true
+		}
+		if parentChanged {
+			if parent == "" {
+				q = q.Set("parent_type = NULL")
+			} else {
+				q = q.Set("parent_type = ?", parent)
+			}
+			// A re-parent changes the type's effective property set, and
+			// parent_type is in the snapshot trigger's condition, so the trigger
+			// writes a version row. Bumping the version is what keeps that row from
+			// overwriting the snapshot already recorded at the current version.
+			bumpVersion = true
+			hasUpdates = true
+		} else if named {
+			// The request named the parent the row already has. That is a no-op, not
+			// a missing field: a client that sends only an unchanged parent should
+			// not be told the request carried no update.
+			hasUpdates = true
+		}
+
+		if !hasUpdates {
+			return fmt.Errorf("no update fields provided")
+		}
+		if bumpVersion {
+			q = q.Set("schema_version = schema_version + 1")
+		}
+
+		result, err := q.Exec(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to update type: %w", err)
+		}
+		rowsAffected, _ := result.RowsAffected()
+		if rowsAffected == 0 {
+			return fmt.Errorf("type not found: %s", typeName)
+		}
+
+		// Fetch and return the updated entry
+		if err := tx.NewSelect().
+			Model(&entry).
+			Where("project_id = ?", projectID).
+			Where("type_name = ?", typeName).
+			Where("superseded_at IS NULL").
+			Scan(ctx); err != nil {
+			return fmt.Errorf("failed to fetch updated type: %w", err)
+		}
+		entry.ProjectedAncestors = projected
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &entry, nil
 }
 
-// DeleteType removes a type from the project schema registry
+// DeleteType removes a live type from the project schema registry.
+//
+// A type that still has live children is refused (plan task 3.6): its children
+// keep a parent edge naming it, so deleting it would leave every one of them
+// pointing at a type no live row holds, and the next reconciliation would repair
+// the orphans by re-projecting or adopting them — changing their effective
+// property set without the caller asking. The child set is answered by
+// schemas.ResolveTypeName over the project's live rows (see liveChildrenOf), the
+// same spelling rule the write path normalises with, so a child stored under
+// another case is a child of the row it resolves to (design D8).
+//
+// The check and the delete run in one transaction under the per-project advisory
+// lock the create/update paths take, so a child cannot be created between them.
+//
+// Deleting a leaf removes the row, and the version history cascades with it:
+// kb.project_object_schema_registry_versions.registry_id is ON DELETE CASCADE
+// (00149). A leaf whose history must survive is retired instead (RetireType):
+// retirement renames the row to an archived spelling, stamps it, and keeps every
+// version row, so the delete is only for a leaf whose history may go.
 func (r *Repository) DeleteType(ctx context.Context, projectID, typeName string) error {
-	// Validate project exists
-	var project Project
-	err := r.db.NewSelect().
-		Model(&project).
-		Where("id = ?", projectID).
-		Scan(ctx)
-	if err != nil {
-		return fmt.Errorf("project not found: %s", projectID)
-	}
+	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// Validate project exists
+		if err := r.requireProject(ctx, tx, projectID); err != nil {
+			return err
+		}
+		if err := takeTreeLock(ctx, tx, projectID); err != nil {
+			return err
+		}
 
-	result, err := r.db.NewDelete().
-		Model((*ProjectObjectSchemaRegistry)(nil)).
-		Where("project_id = ?", projectID).
-		Where("type_name = ?", typeName).
-		Exec(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to delete type: %w", err)
-	}
+		rows, err := loadLiveTreeRows(ctx, tx, projectID)
+		if err != nil {
+			return err
+		}
+		live := make(map[string]string, len(rows))
+		var target *treeRow
+		for i := range rows {
+			live[rows[i].Folded] = rows[i].TypeName
+			if rows[i].TypeName == typeName {
+				target = &rows[i]
+			}
+		}
+		// Only a live row is deletable. A retired row is addressed by its archived
+		// spelling, and deleting it would cascade away exactly the history the
+		// retirement keeps.
+		if target == nil {
+			return fmt.Errorf("type not found: %s", typeName)
+		}
 
-	rowsAffected, _ := result.RowsAffected()
-	if rowsAffected == 0 {
-		return fmt.Errorf("type not found: %s", typeName)
-	}
+		children := liveChildrenOf(*target, rows, live, r.catalogue.Spelling)
+		if len(children) > 0 {
+			return deleteRefusal(target.TypeName, children)
+		}
 
-	return nil
+		result, err := tx.NewDelete().
+			Model((*ProjectObjectSchemaRegistry)(nil)).
+			Where("project_id = ?", projectID).
+			Where("id = ?", target.ID).
+			Where("superseded_at IS NULL").
+			Exec(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to delete type: %w", err)
+		}
+
+		rowsAffected, _ := result.RowsAffected()
+		if rowsAffected == 0 {
+			return fmt.Errorf("type not found: %s", typeName)
+		}
+
+		return nil
+	})
 }
 
 // ListRelationshipTypes returns all relationship types from all active schemas for a project.

@@ -7,30 +7,48 @@ import "fmt"
 // Deferred holds the rest (activate them later by re-projecting with the
 // missing type added). Unknown names requested and Problems in the catalog
 // itself are reported rather than silently dropped.
+//
+// Types is the closure: the requested types the catalog defines plus, for each
+// of them, the ancestors the request did not name (Project adds them so every
+// projected type's parent edge resolves). Both lists are in the catalog's own
+// order, so Projected is the ancestor subsequence of Types and an install sees
+// one deterministic order whatever order the caller named its types in.
 type Projection struct {
 	Types         []Type
 	Relationships []Relationship
 	Deferred      []Relationship
 	Unknown       []string
 	Problems      []string
+	// Projected names the ancestors the closure added — the entries of Types the
+	// caller did not request — so an install can report them separately from the
+	// types it was asked for. It is empty when every requested type's chain is
+	// already requested.
+	Projected []string
 }
 
 // Project returns the projection for the requested type names. It is also the
 // reconcile operation: call it with installed ∪ newly-requested types.
+//
+// A requested type's ancestors that are not themselves requested are included in
+// Types up to and including the root, and named in Projected. An ancestor that
+// IS requested is not duplicated and is not projected: the caller already asked
+// for it. The relationship gate reads the requested set only, never the closure,
+// so projecting an ancestor cannot activate an edge whose other endpoint was not
+// requested.
 func Project(cat *Catalog, requested []string) Projection {
 	var proj Projection
 	if cat == nil {
 		return proj
 	}
-	inCatalog := make(map[string]bool, len(cat.Types))
+	byName := make(map[string]Type, len(cat.Types))
 	for _, t := range cat.Types {
-		inCatalog[t.Name] = true
+		byName[t.Name] = t
 	}
 
 	chosen := make(map[string]bool, len(requested))
 	seenUnknown := make(map[string]bool)
 	for _, name := range requested {
-		if !inCatalog[name] {
+		if _, ok := byName[name]; !ok {
 			if !seenUnknown[name] {
 				seenUnknown[name] = true
 				proj.Unknown = append(proj.Unknown, name)
@@ -39,10 +57,35 @@ func Project(cat *Catalog, requested []string) Projection {
 		}
 		chosen[name] = true
 	}
+
+	// The closure set: an ancestor is projected only when the caller did not
+	// request it. An unknown requested name contributes no walk — it has no
+	// definition to start from — so Unknown keeps its meaning and order.
+	projected := make(map[string]bool)
+	for _, name := range requested {
+		if !chosen[name] {
+			continue
+		}
+		for _, ancestor := range ancestorsInCatalog(byName, name) {
+			if chosen[ancestor] || projected[ancestor] {
+				continue
+			}
+			projected[ancestor] = true
+		}
+	}
+
 	for _, t := range cat.Types {
-		if chosen[t.Name] {
+		if chosen[t.Name] || projected[t.Name] {
 			proj.Types = append(proj.Types, t)
 		}
+	}
+	named := make(map[string]bool, len(projected))
+	for _, t := range cat.Types {
+		if !projected[t.Name] || named[t.Name] {
+			continue
+		}
+		named[t.Name] = true
+		proj.Projected = append(proj.Projected, t.Name)
 	}
 
 	seenEdge := make(map[string]bool)
@@ -53,7 +96,9 @@ func Project(cat *Catalog, requested []string) Projection {
 			continue
 		}
 		for _, pair := range pairs {
-			if !inCatalog[pair.SourceType] || !inCatalog[pair.TargetType] {
+			_, sourceKnown := byName[pair.SourceType]
+			_, targetKnown := byName[pair.TargetType]
+			if !sourceKnown || !targetKnown {
 				proj.Problems = append(proj.Problems, fmt.Sprintf(
 					"relationship %q references a type not in the catalog: %s -> %s",
 					pair.Name, pair.SourceType, pair.TargetType))
@@ -85,6 +130,35 @@ type TypeDetail struct {
 
 const maxAncestorDepth = 32
 
+// ancestorsInCatalog returns the catalog-defined ancestors of name, nearest
+// first, up to and including the root. It stops at the first parent the catalog
+// does not define: a dangling edge is a catalog defect load() refuses, and there
+// is no definition here to put in a projection. The walk is bounded the way
+// Detail's is — Catalog's fields are exported, so a hand-built catalog can be
+// cyclic and Project must not assume its input came from load (see
+// TestProjectClosureCycleGuard).
+func ancestorsInCatalog(byName map[string]Type, name string) []string {
+	t, ok := byName[name]
+	if !ok {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{name: true}
+	for cur := t.Parent; cur != "" && len(out) < maxAncestorDepth; {
+		if seen[cur] {
+			break
+		}
+		parent, ok := byName[cur]
+		if !ok {
+			break
+		}
+		seen[cur] = true
+		out = append(out, parent.Name)
+		cur = parent.Parent
+	}
+	return out
+}
+
 // Detail returns the detail for a catalog type by name. ok is false when the
 // name is not in the catalog.
 func Detail(cat *Catalog, name string) (*TypeDetail, bool) {
@@ -109,6 +183,9 @@ func Detail(cat *Catalog, name string) (*TypeDetail, bool) {
 
 	seen := map[string]bool{name: true}
 	cur := t.Parent
+	// The bound stays although load() now refuses a cyclic dataset: Catalog's
+	// fields are exported, so a hand-built catalog (TestDetailCycleGuard) is
+	// constructible and Detail cannot assume its input was loaded.
 	for depth := 0; cur != "" && depth < maxAncestorDepth; depth++ {
 		if seen[cur] {
 			break

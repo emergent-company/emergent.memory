@@ -34,8 +34,9 @@ const cancelTaskTimeout = 5 * time.Second
 type Agent struct {
 	client  *a2a.Client
 	skill   string // default Memory agent skill id (RFC1123 slug)
+	profile string // default agent profile id; empty is the default (build) profile
 	version string // CLI version advertised on initialize
-	modes   []Mode // selectable external agents; empty degrades to the default skill
+	modes   []Mode // selectable modes (agent + profile pairs); empty degrades to the default skill
 
 	mu          sync.Mutex
 	sessions    map[string]*session
@@ -66,6 +67,7 @@ type promptTurn struct {
 // session is the per-session state tracked by the agent.
 type session struct {
 	skill         string // selected skill slug; defaults to the agent's default skill
+	profile       string // selected profile id; empty is the default (build) profile
 	contextID     string
 	pendingTaskID string // set when the last turn paused for HITL input
 	// cancels holds one entry per in-flight prompt turn, keyed by the turn
@@ -95,11 +97,14 @@ func (s *session) inFlight() int { return len(s.cancels) }
 // selectable (external) agents advertised to clients; when empty it degrades to
 // the default skill (see ensureDefaultMode).
 func NewAgent(client *a2a.Client, skill, version string, modes []Mode) *Agent {
+	modes = ensureDefaultMode(modes, skill)
+	defaultSkill, defaultProfile := resolveModeTarget(modes, skill)
 	return &Agent{
 		client:      client,
-		skill:       skill,
+		skill:       defaultSkill,
+		profile:     defaultProfile,
 		version:     version,
-		modes:       ensureDefaultMode(modes, skill),
+		modes:       modes,
 		sessions:    make(map[string]*session),
 		maxSessions: defaultMaxSessions,
 	}
@@ -114,9 +119,45 @@ func NewAgent(client *a2a.Client, skill, version string, modes []Mode) *Agent {
 // prepended (the server refuses non-external agents at the first prompt).
 func ensureDefaultMode(modes []Mode, skill string) []Mode {
 	if len(modes) == 0 {
-		return []Mode{{ID: skill, Name: skill}}
+		return []Mode{{ID: skill, Name: skill, Skill: skill}}
 	}
 	return modes
+}
+
+// resolveModeTarget maps a mode id to the (skill, profile) pair an A2A message
+// addresses. A bare skill slug — MEMORY_AGENT, --agent, or a client that never
+// set a mode — resolves to that skill in the default (build) profile.
+func resolveModeTarget(modes []Mode, id string) (skill, profile string) {
+	for _, m := range modes {
+		if m.ID != id {
+			continue
+		}
+		skill = m.Skill
+		if skill == "" {
+			skill = m.ID
+		}
+		return skill, m.Profile
+	}
+	return id, ""
+}
+
+// modeIDFor returns the mode id a (skill, profile) pair is advertised under, so
+// current_mode_update names a mode the client already has in its list. An
+// unadvertised pair falls back to the composed form.
+func (a *Agent) modeIDFor(skill, profile string) string {
+	for _, m := range a.modes {
+		s := m.Skill
+		if s == "" {
+			s = m.ID
+		}
+		if s == skill && m.Profile == profile {
+			return m.ID
+		}
+	}
+	if profile == "" {
+		return skill
+	}
+	return skill + "-" + profile
 }
 
 // hasMode reports whether id is one of the advertised modes.
@@ -129,14 +170,15 @@ func (a *Agent) hasMode(id string) bool {
 	return false
 }
 
-// modeStateFor builds the session-modes payload for the given current skill.
-func (a *Agent) modeStateFor(skill string) *SessionModeState {
-	return &SessionModeState{CurrentModeID: skill, AvailableModes: a.modes}
+// modeStateFor builds the session-modes payload for the given current skill and
+// profile.
+func (a *Agent) modeStateFor(skill, profile string) *SessionModeState {
+	return &SessionModeState{CurrentModeID: a.modeIDFor(skill, profile), AvailableModes: a.modes}
 }
 
 // configOptionsFor builds the session config-options payload for the given
-// current skill.
-func (a *Agent) configOptionsFor(skill string) []ConfigOption {
+// current skill and profile.
+func (a *Agent) configOptionsFor(skill, profile string) []ConfigOption {
 	values := make([]ConfigOptionValue, 0, len(a.modes))
 	for _, m := range a.modes {
 		values = append(values, ConfigOptionValue{Value: m.ID, Name: m.Name, Description: m.Description})
@@ -144,10 +186,10 @@ func (a *Agent) configOptionsFor(skill string) []ConfigOption {
 	return []ConfigOption{{
 		ID:           agentConfigOptionID,
 		Name:         "Agent",
-		Description:  "Memory agent to converse with",
+		Description:  "Memory agent (and profile) to converse with",
 		Category:     "model",
 		Type:         "select",
-		CurrentValue: skill,
+		CurrentValue: a.modeIDFor(skill, profile),
 		Options:      values,
 	}}
 }
@@ -194,11 +236,11 @@ func (a *Agent) newSession() (SessionNewResponse, error) {
 			"session limit reached: %d sessions tracked, every one with an in-flight turn", len(a.sessions))
 	}
 	a.seq++
-	a.sessions[id] = &session{lastUsed: a.seq, skill: a.skill}
+	a.sessions[id] = &session{lastUsed: a.seq, skill: a.skill, profile: a.profile}
 	return SessionNewResponse{
 		SessionID:     id,
-		Modes:         a.modeStateFor(a.skill),
-		ConfigOptions: a.configOptionsFor(a.skill),
+		Modes:         a.modeStateFor(a.skill, a.profile),
+		ConfigOptions: a.configOptionsFor(a.skill, a.profile),
 	}, nil
 }
 
@@ -291,7 +333,7 @@ func (a *Agent) setMode(p SetModeParams) error {
 	if sess == nil {
 		return fmt.Errorf("session %q not found", p.SessionID)
 	}
-	sess.skill = p.ModeID
+	sess.skill, sess.profile = resolveModeTarget(a.modes, p.ModeID)
 	return nil
 }
 
@@ -310,8 +352,8 @@ func (a *Agent) setConfigOption(p SetConfigOptionParams) ([]ConfigOption, error)
 	if sess == nil {
 		return nil, fmt.Errorf("session %q not found", p.SessionID)
 	}
-	sess.skill = p.Value
-	return a.configOptionsFor(p.Value), nil
+	sess.skill, sess.profile = resolveModeTarget(a.modes, p.Value)
+	return a.configOptionsFor(sess.skill, sess.profile), nil
 }
 
 // prompt answers the ACP session/prompt method by running one Memory agent turn
@@ -335,7 +377,7 @@ func (a *Agent) prompt(ctx context.Context, p PromptParams, send func(any) error
 			return nil, fmt.Errorf(
 				"session limit reached: %d sessions tracked, every one with an in-flight turn", n)
 		}
-		sess = &session{skill: a.skill}
+		sess = &session{skill: a.skill, profile: a.profile}
 		a.sessions[p.SessionID] = sess
 	}
 	a.seq++
@@ -343,6 +385,7 @@ func (a *Agent) prompt(ctx context.Context, p PromptParams, send func(any) error
 	resumeTaskID := sess.pendingTaskID
 	contextID := sess.contextID
 	skill := sess.skill
+	profile := sess.profile
 	hook := a.testHookAfterLookup
 	a.mu.Unlock()
 
@@ -410,7 +453,11 @@ func (a *Agent) prompt(ctx context.Context, p PromptParams, send func(any) error
 		// Resume the paused task; the server infers the agent and context.
 		req.Message.TaskID = resumeTaskID
 	} else {
-		req.Message.Metadata = map[string]any{a2a.SkillIDMetadataKey: skill}
+		meta := map[string]any{a2a.SkillIDMetadataKey: skill}
+		if profile != "" {
+			meta[a2a.ProfileMetadataKey] = profile
+		}
+		req.Message.Metadata = meta
 		if contextID != "" {
 			req.Message.ContextID = contextID
 		}

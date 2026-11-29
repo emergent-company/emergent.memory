@@ -31,11 +31,13 @@ func trimName(s string) *string {
 }
 
 // autoWorkKey mints the internal dedup key for a board-enabled object created
-// without one. The claim lock keys on (project, type, key), so a work item must
-// have a key; it is never shown to users. The trailing 12 hex characters match
-// the machine-key shape (`<type>-<12 hex>`) that the display layer and the
-// migration 00280 backfill recognise as a non-title, so a minted key never
-// becomes the object's label.
+// without one. The object does not need it to be claimed — a keyless object is
+// claimable through its canonical ID — but a bulk re-run upserts by key rather
+// than minting duplicates, so the single create path gives a work item a stable
+// key too. It is never shown to users: the trailing 12 hex characters match the
+// machine-key shape (`<type>-<12 hex>`) that the display layer and the migration
+// 00280 backfill recognise as a non-title, so a minted key never becomes the
+// object's label.
 func autoWorkKey(typeName string, name *string) string {
 	base := ""
 	if name != nil {

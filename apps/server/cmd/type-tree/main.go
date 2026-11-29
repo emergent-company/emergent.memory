@@ -9,10 +9,11 @@
 //
 // Usage:
 //
-//	type-tree -project <uuid>               # report tree violations
-//	type-tree -all-projects                 # report every project
-//	type-tree -project <uuid> -apply        # reconcile, then assert
-//	type-tree -all-projects -apply          # reconcile every live project
+//	type-tree -project <uuid>                        # report tree violations
+//	type-tree -all-projects                          # report every project
+//	type-tree -project <uuid> -apply                 # reconcile, then assert
+//	type-tree -all-projects -apply                   # reconcile every live project
+//	type-tree -project <uuid> -apply -cut <type>     # cut one parent edge, then reconcile
 //
 // Re-running -apply is idempotent: a reconciled project changes nothing, and the
 // one-time discovery.max_total_types lift only moves a stored value of 40. An
@@ -20,6 +21,14 @@
 // which does not check for children — is repaired to the reserved root and
 // reported, so the tool can clear a state the server would otherwise refuse to
 // start on.
+//
+// A cycle is the one state -apply cannot repair by itself: every parent is
+// already set, and an already-set parent is untouched. -cut names the type whose
+// edge to cut, reparents it to the reserved root and reports what it cut and
+// which violations remain. That keeps the startup refusal (design D8) survivable
+// without hand SQL, so a violation that predates the write gate does not require
+// weakening the assertion every tenant relies on. A cut is a write, so -cut
+// requires -apply and one project; it is never applied to every project at once.
 //
 // Exit codes: 0 clean or applied; 1 error, or a tree violation (the offenders are
 // named); 2 refusal; 3 usage.
@@ -65,11 +74,13 @@ func run(args []string, getenv func(string) string) int {
 		projectID   string
 		allProjects bool
 		apply       bool
+		cutType     string
 		allowLocal  bool
 	)
 	fs.StringVar(&projectID, "project", "", "project ID to reconcile or check (one project)")
 	fs.BoolVar(&allProjects, "all-projects", false, "reconcile or check every live project")
 	fs.BoolVar(&apply, "apply", false, "reconcile the tree; without it the command only reports violations")
+	fs.StringVar(&cutType, "cut", "", "cut this type's parent edge and reparent it to the reserved root (requires -apply and -project)")
 	fs.BoolVar(&allowLocal, "allow-localhost", false, "permit a loopback database (a mutating run refuses one by default)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -93,6 +104,22 @@ func run(args []string, getenv func(string) string) int {
 	if projectID != "" {
 		if _, err := uuid.Parse(projectID); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: invalid project ID %q: %v\n", projectID, err)
+			return exitUsage
+		}
+	}
+	if cutType != "" {
+		// A cut rewrites storage, so it is never implied by a read-only run and
+		// never fanned out across every project by a single name.
+		if !apply {
+			fmt.Fprintln(os.Stderr, "Error: -cut rewrites a parent edge; pass -apply to write it")
+			return exitUsage
+		}
+		if allProjects || projectID == "" {
+			fmt.Fprintln(os.Stderr, "Error: -cut names one type in one project; pass -project <uuid>")
+			return exitUsage
+		}
+		if strings.TrimSpace(cutType) == "" {
+			fmt.Fprintln(os.Stderr, "Error: -cut needs a type name")
 			return exitUsage
 		}
 	}
@@ -148,6 +175,15 @@ func run(args []string, getenv func(string) string) int {
 		return check(ctx, reconciler, projectIDs, projectID, allProjects)
 	}
 
+	if cutType != "" {
+		cut, err := reconciler.CutParent(ctx, projectID, cutType)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error cutting the parent edge in project %s: %v\n", projectID, err)
+			return exitError
+		}
+		printCut(cut)
+	}
+
 	report := &schemaregistry.TreeReconcileReport{}
 	for _, id := range projectIDs {
 		res, err := reconciler.ReconcileProject(ctx, id)
@@ -191,6 +227,24 @@ func check(ctx context.Context, reconciler *schemaregistry.TreeReconciler, proje
 	}
 	fmt.Printf("object-type trees are valid in %s\n", scope(projectID, allProjects))
 	return exitOK
+}
+
+// printCut reports the edge that was cut, or that there was nothing to cut, plus
+// any violation the tree still has: a cut that does not break a cycle must not
+// read like a repair.
+func printCut(cut *schemaregistry.TreeCutResult) {
+	fmt.Printf("project %s\n", cut.ProjectID)
+	if cut.Changed {
+		fmt.Printf("  cut %s: parent %q -> %q\n", cut.Type, cut.FromParent, cut.ToParent)
+	} else {
+		fmt.Printf("  %s already declares %q as its parent; nothing to cut\n", cut.Type, cut.ToParent)
+	}
+	if len(cut.Remaining) > 0 {
+		fmt.Printf("  %d violation(s) remain after the cut:\n", len(cut.Remaining))
+		for _, violation := range cut.Remaining {
+			fmt.Printf("    [%s] %s\n", violation.Kind, violation.Detail)
+		}
+	}
 }
 
 func printResult(res *schemaregistry.TreeReconcileResult) {
@@ -257,14 +311,17 @@ func scope(projectID string, allProjects bool) string {
 
 func printUsage() {
 	fmt.Fprintln(os.Stderr, `Usage:
-  type-tree -project <uuid>               report tree violations
-  type-tree -all-projects                 report every project
-  type-tree -project <uuid> -apply        reconcile, then assert
-  type-tree -all-projects -apply          reconcile every live project
+  type-tree -project <uuid>                        report tree violations
+  type-tree -all-projects                          report every project
+  type-tree -project <uuid> -apply                 reconcile, then assert
+  type-tree -all-projects -apply                   reconcile every live project
+  type-tree -project <uuid> -apply -cut <type>     cut one parent edge, then reconcile
 
 Flags:
   -project <uuid>    project to act on
   -all-projects      act on every live project
   -apply             reconcile (writes); without it the command only reports
+  -cut <type>        reparent one type to the reserved root (needs -apply and
+                     -project); use it to break a cycle -apply cannot repair
   -allow-localhost   permit a loopback database for -apply`)
 }

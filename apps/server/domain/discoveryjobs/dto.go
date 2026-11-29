@@ -130,7 +130,11 @@ type FinalizeDiscoveryRequest struct {
 
 // IncludedType represents a type selected for the schema
 type IncludedType struct {
-	TypeName           string         `json:"type_name"`
+	TypeName string `json:"type_name"`
+	// Parent is the canonical supertype the type was discovered under, carried
+	// from the job's discovered types so a finalized pack keeps the catalog's
+	// tree edge (see DiscoveredType.Parent).
+	Parent             string         `json:"parent,omitempty"`
 	Description        string         `json:"description"`
 	Properties         map[string]any `json:"properties"`
 	RequiredProperties []string       `json:"required_properties"`
@@ -155,9 +159,14 @@ type FinalizeDiscoveryResponse struct {
 
 // DiscoveredType represents a type discovered by the LLM
 type DiscoveredType struct {
-	TypeName           string         `json:"type_name"`
-	Description        string         `json:"description"`
-	Confidence         float32        `json:"confidence"`
+	TypeName    string  `json:"type_name"`
+	Description string  `json:"description"`
+	Confidence  float32 `json:"confidence"`
+	// Parent is the canonical supertype the type is installed under, filled in
+	// from the built-in catalog when the discovered type aligns onto a catalog
+	// type (Movie -> CreativeWork). The model never supplies it: a discovered
+	// name the catalog does not know stays a child of the reserved root.
+	Parent             string         `json:"parent,omitempty"`
 	Properties         map[string]any `json:"properties"`
 	RequiredProperties []string       `json:"required_properties"`
 	ExampleInstances   []any          `json:"example_instances"`

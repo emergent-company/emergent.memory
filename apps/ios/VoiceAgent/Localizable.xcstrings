@@ -3680,6 +3680,29 @@
         }
       }
     },
+    "share.inbox.attempts %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld attempt"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld attempts"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "share.inbox.retry": {
       "extractionState": "manual",
       "localizations": {

@@ -53,6 +53,13 @@ import (
 // already broken somewhere else in the project is the reconciliation's finding and
 // does not refuse every write in the project.
 func ValidateTypeTree(existing, catalogue, writes []TypeNode) ([]TypeNode, error) {
+	return validateTypeTree(existing, catalogue, writes, nil)
+}
+
+// validateTypeTree is ValidateTypeTree with the names whose stored definition the
+// caller keeps (see planTypeTree). Their edges are proved like any other write's;
+// their definitions are not.
+func validateTypeTree(existing, catalogue, writes []TypeNode, preserved map[string]bool) ([]TypeNode, error) {
 	if len(writes) == 0 {
 		return nil, nil
 	}
@@ -118,6 +125,12 @@ func ValidateTypeTree(existing, catalogue, writes []TypeNode) ([]TypeNode, error
 		resolver, err := NewTypeTreeResolver(treeNeighbourhood(set, children, w.Name))
 		if err != nil {
 			return nil, apperror.NewValidationf("type %q cannot be written: %v", w.Name, err)
+		}
+		if preserved[strings.ToLower(w.Name)] {
+			// The caller keeps this row's stored definition (the pack install's
+			// skip writes nothing): its edge is proved above, and its place in the
+			// tree, but the definition is not this call's to re-validate.
+			continue
 		}
 		if len(w.Properties) == 0 || w.Parent == "" {
 			continue

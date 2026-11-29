@@ -431,7 +431,11 @@ func TestHierarchyMigrationDownAndUp(t *testing.T) {
 	seedType(t, ctx, pool, projectID, loserID, "Person", 1, time.Now().Add(-time.Hour))
 	seedType(t, ctx, pool, projectID, "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff", "Person", 2, time.Now())
 
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	// Pin the target: this test pairs one up with one down, so it must not
+	// apply migrations that landed after 330 — an unpinned UpContext would take
+	// the schema to head, and the single DownContext below would then revert
+	// only the newest file, leaving the hierarchy columns in place.
+	if err := goose.UpToContext(ctx, sqlDB, ".", hierarchyMigrationVersion); err != nil {
 		t.Fatalf("apply %d: %v", hierarchyMigrationVersion, err)
 	}
 	var retired int
@@ -443,7 +447,7 @@ func TestHierarchyMigrationDownAndUp(t *testing.T) {
 		t.Fatalf("retired rows = %d, want 1", retired)
 	}
 
-	if err := goose.DownContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.DownToContext(ctx, sqlDB, ".", hierarchyPredecessor); err != nil {
 		t.Fatalf("roll back %d: %v", hierarchyMigrationVersion, err)
 	}
 
@@ -484,7 +488,7 @@ func TestHierarchyMigrationDownAndUp(t *testing.T) {
 		t.Fatalf("update after down (trigger must not reference dropped columns): %v", err)
 	}
 
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, ".", hierarchyMigrationVersion); err != nil {
 		t.Fatalf("re-apply %d: %v", hierarchyMigrationVersion, err)
 	}
 	if !indexExists(ctx, pool, "kb", "uq_object_schema_registry_project_type_lower") {

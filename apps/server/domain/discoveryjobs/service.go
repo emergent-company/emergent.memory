@@ -152,6 +152,19 @@ type Service struct {
 	// name (works_for, located_at, home_location, …) instead of inventing a
 	// synonym (see SetTaxonomy).
 	relationshipTaxonomy []blueprints.RelationshipTypeDef
+	// catalog is the loaded built-in reference catalog (nil when it failed to
+	// load or a test does not wire it). The flattened taxonomy loses the
+	// (source, target) pairs one relationship name can carry several of, and the
+	// type-phase hints need the full type definitions; this keeps both. It is
+	// assigned by wireTaxonomy in this package rather than through a setter: a
+	// new exported SetXxx would grow the cross-domain setter ratchet for a value
+	// the fx module owns.
+	catalog *catalog.Catalog
+	// catalogHints seeds the type-phase prompt with the catalog types the batch
+	// lexically resembles, so the model reuses a canonical name instead of
+	// inventing one that alignment has to undo (DISCOVERY_CATALOG_HINTS, on by
+	// default — see catalogHintsFromEnv).
+	catalogHints bool
 }
 
 // documentCap is the effective per-run document cap.
@@ -721,6 +734,28 @@ func (s *Service) requireJobAccess(ctx context.Context, jobID uuid.UUID) (*Disco
 	return job, nil
 }
 
+// requireDraftPack refuses an in-place rewrite of a pack that has already been
+// applied (pending_review = false). An applied discovered pack is the record of
+// what was installed: the discovery refresh proves it still owns a materialised
+// type by comparing the live row against this pack's declarations, so mutating
+// those declarations in place would make every row the pack materialised look
+// project-curated and stop it refreshing forever — the #1336 drift in the other
+// direction (#1386). A pack still under review is a working draft and may be
+// extended or enriched in place. The mode names the refused operation.
+func requireDraftPack(pack *MemorySchema, mode string) error {
+	if pack.PendingReview {
+		return nil
+	}
+	// A direct, self-describing refusal built with apperror.New, which keeps the
+	// apperror "Style A" ratchet (apps/server/scripts/lint-ratchet.sh) at its
+	// pinned count.
+	return apperror.New(http.StatusConflict, "pack_applied", fmt.Sprintf(
+		"memory schema pack %s is applied (pending_review=false) and cannot be %sed in place: "+
+			"an applied pack records what was installed, and discovery proves it still owns a "+
+			"materialised type against these declarations — create a new pack instead",
+		pack.ID, mode))
+}
+
 // FinalizeDiscovery finalizes discovery and creates/extends a memory schema
 func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.UUID, req *FinalizeDiscoveryRequest) (*FinalizeDiscoveryResponse, error) {
 	s.log.Info("finalizing discovery",
@@ -773,11 +808,18 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 				slog.String("type_name", t.TypeName))
 			continue
 		}
-		objectTypeSchemas[t.TypeName] = map[string]any{
+		definition := map[string]any{
 			"type":       "object",
 			"required":   t.RequiredProperties,
 			"properties": t.Properties,
 		}
+		// A type the catalog placed under a canonical supertype carries that edge
+		// into the installed pack, exactly as the reconciler's own schemas do;
+		// the install tree gate validates and projects it.
+		if t.Parent != "" {
+			definition["parent"] = t.Parent
+		}
+		objectTypeSchemas[t.TypeName] = definition
 		icon := s.suggestIconForType(t.TypeName)
 		color := s.generateColorForType(t.TypeName)
 		// A type aligned onto a canonical taxonomy entry inherits its curated UI
@@ -899,6 +941,9 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		if err != nil {
 			return nil, err
 		}
+		if err := requireDraftPack(existingPack, "extend"); err != nil {
+			return nil, err
+		}
 
 		// Merge schemas — new type wins over existing when keys collide.
 		mergedObjectSchemas := existingPack.ObjectTypeSchemas
@@ -961,6 +1006,9 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 
 		existingPack, err := s.repo.GetMemorySchema(ctx, *req.ExistingPackID)
 		if err != nil {
+			return nil, err
+		}
+		if err := requireDraftPack(existingPack, "enrich"); err != nil {
 			return nil, err
 		}
 
@@ -1331,9 +1379,10 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	// Fetch the project's existing types up front so the discovery prompt can
 	// tell the model to reuse a name for the same concept instead of minting a
 	// near duplicate (e.g. "Person" beside "Character") that would split the
-	// graph.
+	// graph. The registered read carries each type's parent so the prompt can
+	// show where an existing type already sits in the project's tree.
 	existingTypes := []ExistingType{}
-	if registered, err := s.repo.RegisteredTypeNames(ctx, projectID); err == nil {
+	if registered, err := s.repo.RegisteredTypes(ctx, projectID); err == nil {
 		if current, err := s.repo.CurrentDiscoveredSchema(ctx, projectID); err == nil {
 			existingTypes = buildExistingTypes(registered, current)
 		}
@@ -1398,6 +1447,26 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 		return
 	}
 
+	// Converge on the project's existing names before the relationship phase, not
+	// after it: the relationship prompt lists the discovered types (their names,
+	// descriptions and properties are the evidence that links two types) and the
+	// edges it returns name those types, so a near-duplicate the classifier is
+	// about to merge (Employee -> Person) would otherwise be offered as a distinct
+	// type and installed as a distinct relationship endpoint.
+	//
+	// Reading the project's registered types and its current discovered pack is
+	// also what the reconcile below needs, so one read serves both.
+	registeredTypes, currentSchema, err := s.projectSchemaState(ctx, projectID)
+	if err != nil {
+		s.handleJobError(ctx, jobID, err)
+		return
+	}
+
+	// Semantic merge: map discovered types onto existing project types by
+	// embedding similarity, so discovery converges without a hardcoded synonym
+	// table. Best-effort and nil-safe.
+	refinedTypes = s.mergeSemanticallySimilarTypes(ctx, refinedTypes, registeredTypes, currentSchema)
+
 	// Step 4: Discover relationships (if enabled and we have types)
 	var relationships []DiscoveredRelationship
 	if relationshipDiscoveryEnabled(config.IncludeRelationships, len(refinedTypes)) {
@@ -1433,21 +1502,16 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	// discovered pack before writing: the same corpus (and case/plural/synonym
 	// variants of the same type) must converge on one type set, not append a new
 	// near-identical schema version every run.
-	registeredTypes, err := s.repo.RegisteredTypeNames(ctx, projectID)
+	// Re-read immediately before the write. The pack upsert is a
+	// read-modify-write and re-reads only the pending row's id, so a pack applied
+	// while the relationship phase was running would otherwise be replaced from
+	// the pre-apply snapshot taken above. A type installed in that window must
+	// also stop discovery from declaring a parent for it.
+	registeredTypes, currentSchema, err = s.projectSchemaState(ctx, projectID)
 	if err != nil {
 		s.handleJobError(ctx, jobID, err)
 		return
 	}
-	currentSchema, err := s.repo.CurrentDiscoveredSchema(ctx, projectID)
-	if err != nil {
-		s.handleJobError(ctx, jobID, err)
-		return
-	}
-
-	// Semantic merge: map discovered types onto existing project types by
-	// embedding similarity, before the spelling-only reconcile, so discovery
-	// converges without a hardcoded synonym table. Best-effort and nil-safe.
-	refinedTypes = s.mergeSemanticallySimilarTypes(ctx, refinedTypes, registeredTypes, currentSchema)
 
 	reconciled := s.reconcileDiscoveredSchema(registeredTypes, currentSchema, refinedTypes, relationships)
 	refinedTypes = reconciled.Types
@@ -1456,15 +1520,7 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	// Convert reconciled types and relationships to JSONArray for storage
 	typesArray := make(JSONArray, len(refinedTypes))
 	for i, t := range refinedTypes {
-		typesArray[i] = map[string]any{
-			"type_name":           t.TypeName,
-			"description":         t.Description,
-			"confidence":          t.Confidence,
-			"properties":          t.Properties,
-			"required_properties": t.RequiredProperties,
-			"example_instances":   t.ExampleInstances,
-			"frequency":           t.Frequency,
-		}
+		typesArray[i] = discoveredTypeJSON(t)
 	}
 
 	relsArray := make(JSONArray, len(relationships))
@@ -1726,7 +1782,11 @@ func documentIDs(docs []DocumentContent) []uuid.UUID {
 // failure. Taking loaded documents (rather than ids) keeps the retry
 // decision-testable without a database.
 func (s *Service) discoverBatchTypes(ctx context.Context, docs []DocumentContent, batchNum int, kbPurpose string, typeBudget int, existingTypes []ExistingType) ([]discoveredGroup, error) {
-	prompt := s.buildTypeDiscoveryPrompt(docs, kbPurpose, typeBudget, existingTypes)
+	// Offer the canonical catalog names these documents resemble, so the model
+	// reuses one instead of inventing a synonym the alignment phase has to undo.
+	// Recomputed for a split half, so a smaller batch gets its own hints.
+	hints := s.catalogHintsForBatch(docs, kbPurpose, existingTypes)
+	prompt := s.buildTypeDiscoveryPrompt(docs, kbPurpose, typeBudget, existingTypes, hints)
 
 	response, callErr := s.completeWithLLM(ctx, prompt)
 	if callErr != nil && !errors.Is(callErr, ErrOutputTruncated) {
@@ -1846,8 +1906,9 @@ func (s *Service) effectiveTypeBudget(typeBudget int) int {
 // retry a single document whose answer overflowed the output limit.
 // existingTypes are the project's already-installed types: the prompt names them
 // so the model reuses a name for the same concept instead of minting a near
-// duplicate (e.g. "Person" beside "Character") that would split the graph.
-func (s *Service) buildTypeDiscoveryPrompt(docs []DocumentContent, kbPurpose string, typeBudget int, existingTypes []ExistingType) string {
+// duplicate (e.g. "Person" beside "Character") that would split the graph, and
+// shows each type's parent where it has one.
+func (s *Service) buildTypeDiscoveryPrompt(docs []DocumentContent, kbPurpose string, typeBudget int, existingTypes, hints []ExistingType) string {
 	budget := s.effectiveTypeBudget(typeBudget)
 	var combinedContent strings.Builder
 	for _, doc := range docs {
@@ -1859,13 +1920,40 @@ func (s *Service) buildTypeDiscoveryPrompt(docs []DocumentContent, kbPurpose str
 		var eb strings.Builder
 		eb.WriteString("The knowledge base already tracks these entity types. Reuse one of these names when the documents describe the same kind of entity; only propose a NEW type name for a genuinely new kind of entity:\n")
 		for _, e := range existingTypes {
-			if e.Description != "" {
+			// The parent is context, not an instruction: the model is told where
+			// an existing type already sits, and still never chooses a parent for
+			// a type it proposes (the catalogue owns that edge — applyCatalogParents).
+			switch {
+			case e.Parent != "" && e.Description != "":
+				fmt.Fprintf(&eb, "- %s (parent: %s): %s\n", e.Name, e.Parent, e.Description)
+			case e.Parent != "":
+				fmt.Fprintf(&eb, "- %s (parent: %s)\n", e.Name, e.Parent)
+			case e.Description != "":
 				fmt.Fprintf(&eb, "- %s: %s\n", e.Name, e.Description)
-			} else {
+			default:
 				fmt.Fprintf(&eb, "- %s\n", e.Name)
 			}
 		}
 		existingSection = eb.String()
+	}
+
+	hintSection := ""
+	if len(hints) > 0 {
+		var hb strings.Builder
+		hb.WriteString("\nThese canonical types are available and lexically match these documents. When the documents describe one of them, reuse the exact name and do not invent a synonym; propose a new name only when none of them fits:\n")
+		for _, h := range hints {
+			switch {
+			case h.Parent != "" && h.Description != "":
+				fmt.Fprintf(&hb, "- %s (parent: %s): %s\n", h.Name, h.Parent, h.Description)
+			case h.Parent != "":
+				fmt.Fprintf(&hb, "- %s (parent: %s)\n", h.Name, h.Parent)
+			case h.Description != "":
+				fmt.Fprintf(&hb, "- %s: %s\n", h.Name, h.Description)
+			default:
+				fmt.Fprintf(&hb, "- %s\n", h.Name)
+			}
+		}
+		hintSection = hb.String()
 	}
 
 	return fmt.Sprintf(`You are analyzing a knowledge base with the following purpose:
@@ -1881,7 +1969,7 @@ Rules for type discovery:
 - Prefer fewer, cleaner types over many overlapping types. Merge similar types (e.g., "Employee" and "Person" → just "Person").
 - Do NOT create vague umbrella types such as "Object", "Item", "Group", "Entity", "Element", or "Misc" — they lump unrelated entities under one label and add no information. The catalog's "Thing" is the only acceptable generic; otherwise pick the most specific type the documents support.
 - %s
-
+%s
 For each type, provide:
 - type_name: A clear, singular name (e.g., "Customer", "Product", "Issue")
 - description: What this type represents
@@ -1905,7 +1993,7 @@ Return ONLY a JSON object with this structure (no markdown, no code blocks):
       "occurrences": 5
     }
   ]
-}`, kbPurpose, budget, existingSection, combinedContent.String())
+}`, kbPurpose, budget, existingSection, hintSection, combinedContent.String())
 }
 
 // extractJSON strips prose and markdown fences, returning the JSON object found.
@@ -2327,15 +2415,7 @@ func (s *Service) refineAndMergeTypes(ctx context.Context, jobID uuid.UUID, minC
 	// Save refined types
 	typesArray := make(JSONArray, len(refinedTypes))
 	for i, t := range refinedTypes {
-		typesArray[i] = map[string]any{
-			"type_name":           t.TypeName,
-			"description":         t.Description,
-			"confidence":          t.Confidence,
-			"properties":          t.Properties,
-			"required_properties": t.RequiredProperties,
-			"example_instances":   t.ExampleInstances,
-			"frequency":           t.Frequency,
-		}
+		typesArray[i] = discoveredTypeJSON(t)
 	}
 	if err := s.repo.SaveDiscoveredTypes(ctx, jobID, typesArray); err != nil {
 		return nil, err
@@ -2596,6 +2676,12 @@ var relationshipTypeAliases = map[string]string{
 // normalizeRelationshipTypes deterministically renames invented edge names onto
 // the catalog vocabulary (located_in → located_at, employed_by → works_for, …).
 // No-op without the vocabulary.
+//
+// A rename is only applied when the catalog also declares the canonical name for
+// the discovered endpoint pair: `appears_in` between an episode and a person is
+// the catalog's featured_actor, but the same invented name between two types the
+// catalog does not relate that way must keep its own name, or the pack would
+// assert an edge the catalog never declared.
 func (s *Service) normalizeRelationshipTypes(rels []DiscoveredRelationship) []DiscoveredRelationship {
 	if len(rels) == 0 || len(s.relationshipTaxonomy) == 0 {
 		return rels
@@ -2604,14 +2690,25 @@ func (s *Service) normalizeRelationshipTypes(rels []DiscoveredRelationship) []Di
 	for _, r := range s.relationshipTaxonomy {
 		known[r.Name] = true
 	}
+	pairs := s.catalogRelationshipPairs()
 	for i := range rels {
 		name := strings.TrimSpace(rels[i].RelationType)
 		if name == "" || known[name] {
 			continue
 		}
-		if canonical, ok := relationshipTypeAliases[strings.ToLower(name)]; ok && known[canonical] {
-			rels[i].RelationType = canonical
+		canonical, ok := relationshipTypeAliases[strings.ToLower(name)]
+		if !ok || !known[canonical] {
+			continue
 		}
+		if !relationshipPairMatches(pairs[canonical], rels[i].SourceType, rels[i].TargetType) {
+			s.log.Debug("keeping invented relationship name: the catalog does not declare it for this endpoint pair",
+				slog.String("relation", name),
+				slog.String("canonical", canonical),
+				slog.String("source", rels[i].SourceType),
+				slog.String("target", rels[i].TargetType))
+			continue
+		}
+		rels[i].RelationType = canonical
 	}
 	return rels
 }
@@ -2816,6 +2913,22 @@ type reconciledDiscoveredSchema struct {
 	UIConfigs               JSONMap
 }
 
+// projectSchemaState reads what discovery must converge onto: the project's
+// registered type names and its current pending discovered pack. One helper so
+// the pre-relationship read (which the semantic merge needs) and the pre-write
+// re-read (which closes the pack upsert's read-modify-write race) cannot drift.
+func (s *Service) projectSchemaState(ctx context.Context, projectID uuid.UUID) ([]string, *DiscoveredSchemaSnapshot, error) {
+	registered, err := s.repo.RegisteredTypeNames(ctx, projectID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read registered type names: %w", err)
+	}
+	current, err := s.repo.CurrentDiscoveredSchema(ctx, projectID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read current discovered schema: %w", err)
+	}
+	return registered, current, nil
+}
+
 // reconcileDiscoveredSchema collapses newly discovered types onto the names the
 // project already uses (registered types first, then the current discovered
 // pack) and merges every duplicate into one type. Existing pack entries are
@@ -2848,6 +2961,10 @@ func (s *Service) reconcileDiscoveredSchema(
 		canonicalTypes = append(canonicalTypes, t)
 	}
 	mergedTypes := mergeDiscoveredTypes(canonicalTypes)
+	// Install an aligned type under the catalog's own parent, so the tree the
+	// registry stores is the catalog's tree rather than a flat set of roots. The
+	// model never chooses a parent; a type the project already owns keeps its edge.
+	mergedTypes = s.applyCatalogParents(mergedTypes, registered)
 
 	canonicalRelationships := make([]DiscoveredRelationship, 0, len(relationships))
 	for _, rel := range relationships {
@@ -2871,6 +2988,12 @@ func (s *Service) reconcileDiscoveredSchema(
 	}
 	relationshipSchemas := rekeyRelationshipSchemas(currentRelationships, resolver)
 	for name, schema := range s.relationshipsToSchemas(canonicalRelationships) {
+		if prior, ok := relationshipSchemas[name]; ok {
+			// The pack is keyed by name: never let this run's narrower pair set
+			// drop an endpoint an earlier run already contributed.
+			relationshipSchemas[name] = mergeRelationshipSchemas(prior, schema)
+			continue
+		}
 		relationshipSchemas[name] = schema
 	}
 
@@ -2955,6 +3078,7 @@ func mergeDiscoveredTypes(types []DiscoveredType) []DiscoveredType {
 			TypeName:           best.TypeName,
 			Description:        best.Description,
 			Confidence:         best.Confidence,
+			Parent:             best.Parent,
 			Properties:         properties,
 			RequiredProperties: required,
 			ExampleInstances:   examples,
@@ -3157,14 +3281,39 @@ func sortedMapKeys[V any](m map[string]V) []string {
 	return keys
 }
 
+// discoveredTypeJSON is the stored shape of one discovered type in the job's
+// refined-types array. The parent is omitted when the catalog declared none, so
+// the stored job does not carry an empty edge.
+func discoveredTypeJSON(t DiscoveredType) map[string]any {
+	entry := map[string]any{
+		"type_name":           t.TypeName,
+		"description":         t.Description,
+		"confidence":          t.Confidence,
+		"properties":          t.Properties,
+		"required_properties": t.RequiredProperties,
+		"example_instances":   t.ExampleInstances,
+		"frequency":           t.Frequency,
+	}
+	if t.Parent != "" {
+		entry["parent"] = t.Parent
+	}
+	return entry
+}
+
 func (s *Service) typesToObjectSchemas(types []DiscoveredType) JSONMap {
 	schemas := make(JSONMap)
 	for _, t := range types {
-		schemas[t.TypeName] = map[string]any{
+		definition := map[string]any{
 			"type":       "object",
 			"required":   t.RequiredProperties,
 			"properties": t.Properties,
 		}
+		// The catalog parent is written into the definition, which is where the
+		// install tree gate reads a declared edge (schemas.TypeNodeFromDefinition).
+		if t.Parent != "" {
+			definition["parent"] = t.Parent
+		}
+		schemas[t.TypeName] = definition
 	}
 	return schemas
 }
@@ -3172,14 +3321,114 @@ func (s *Service) typesToObjectSchemas(types []DiscoveredType) JSONMap {
 func (s *Service) relationshipsToSchemas(relationships []DiscoveredRelationship) JSONMap {
 	schemas := make(JSONMap)
 	for _, r := range relationships {
-		schemas[r.RelationType] = map[string]any{
+		incoming := map[string]any{
 			"sourceTypes": []string{r.SourceType},
 			"targetTypes": []string{r.TargetType},
 			"cardinality": r.Cardinality,
 			"description": r.Description,
 		}
+		existing, ok := schemas[r.RelationType]
+		if !ok {
+			schemas[r.RelationType] = incoming
+			continue
+		}
+		// The pack keys relationships by name, so two discovered pairs that
+		// normalise onto one catalog name (an invented episode→person edge and a
+		// movie→person one both becoming featured_actor) must union their
+		// endpoints. Letting the later pair win would silently drop the earlier
+		// edge from the installed pack.
+		schemas[r.RelationType] = mergeRelationshipEndpoints(existing, incoming)
 	}
 	return schemas
+}
+
+// mergeRelationshipEndpoints unions the endpoint lists of two relationship
+// definitions that share one name, keeping the first definition's description
+// and cardinality. Empty endpoint names are dropped, and duplicates collapse, so
+// the result is deterministic for a given input order.
+func mergeRelationshipEndpoints(existing, incoming any) any {
+	existingMap, ok := existing.(map[string]any)
+	if !ok {
+		return incoming
+	}
+	incomingMap, ok := incoming.(map[string]any)
+	if !ok {
+		return existing
+	}
+	out := make(map[string]any, len(existingMap))
+	for key, value := range existingMap {
+		out[key] = value
+	}
+	for _, key := range []string{"sourceTypes", "targetTypes"} {
+		out[key] = unionEndpoints(existingMap[key], incomingMap[key])
+	}
+	return out
+}
+
+// mergeRelationshipSchemas folds a prior pack's relationship definition into the
+// one this run discovered. The endpoint lists are unioned (the pack is keyed by
+// name, so a run that rediscovers only one of a name's pairs must not drop the
+// pairs an earlier run contributed), while the description and cardinality stay
+// the fresh run's.
+func mergeRelationshipSchemas(prior, current any) any {
+	priorMap, ok := prior.(map[string]any)
+	if !ok {
+		return current
+	}
+	currentMap, ok := current.(map[string]any)
+	if !ok {
+		return prior
+	}
+	out := make(map[string]any, len(currentMap))
+	for key, value := range currentMap {
+		out[key] = value
+	}
+	for _, key := range []string{"sourceTypes", "targetTypes"} {
+		out[key] = unionEndpoints(priorMap[key], currentMap[key])
+	}
+	return out
+}
+
+// unionEndpoints appends the incoming endpoint names that are not already in the
+// existing list, preserving order and dropping blank names. Values from a stored
+// JSONB pack are []any, so every shape a definition can carry is accepted.
+func unionEndpoints(existing, incoming any) []string {
+	out := make([]string, 0, 4)
+	seen := make(map[string]bool, 4)
+	for _, list := range []any{existing, incoming} {
+		for _, name := range endpointNames(list) {
+			trimmed := strings.TrimSpace(name)
+			if trimmed == "" || seen[strings.ToLower(trimmed)] {
+				continue
+			}
+			seen[strings.ToLower(trimmed)] = true
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// endpointNames reads an endpoint value in any of the shapes a relationship
+// definition uses: a plural []string, a JSONB []any, or a single name.
+func endpointNames(value any) []string {
+	switch t := value.(type) {
+	case []string:
+		return t
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, e := range t {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		if strings.TrimSpace(t) == "" {
+			return nil
+		}
+		return []string{t}
+	}
+	return nil
 }
 
 func (s *Service) typesToUIConfigs(types []DiscoveredType) JSONMap {
@@ -3354,6 +3603,11 @@ func (s *Service) FinalizeDiscoveryFromMCP(ctx context.Context, req interface{})
 		}
 		if v, ok := t["description"].(string); ok {
 			it.Description = v
+		}
+		// The catalog parent travels with the type so an MCP-finalized pack keeps
+		// the tree edge the reconciler declared.
+		if v, ok := t["parent"].(string); ok {
+			it.Parent = v
 		}
 		if v, ok := t["properties"].(map[string]any); ok {
 			it.Properties = v

@@ -89,6 +89,21 @@ type deletionRepository interface {
 	CancelPendingDeletion(ctx context.Context, id string) (bool, error)
 }
 
+// AgentTriggerSyncer reconciles the in-memory trigger registrations of a
+// project's agents with the project's current deletion state. Satisfied by
+// *agents.TriggerService; nil disables the hook (tests, standalone wiring).
+// Without it, deleting a project would leave its scheduled agents firing until
+// the next process start (#1287).
+//
+// It is installed with SetAgentTriggerSyncer rather than a NewService
+// parameter on purpose: *agents.TriggerService needs *mcp.Service, and
+// *mcp.Service needs *projects.Service, so taking it as a constructor
+// dependency makes the fx graph cyclic and the server refuses to start
+// (fixed in the same change that introduced it, 18d3041e7).
+type AgentTriggerSyncer interface {
+	SyncProjectAgents(ctx context.Context, projectID string) error
+}
+
 // Service handles business logic for projects
 type Service struct {
 	repo                *Repository
@@ -97,6 +112,7 @@ type Service struct {
 	branchReader        BranchReader            // optional; nil is safe
 	orgMembershipReader OrgMembershipReader     // optional; nil is safe
 	deletionRepo        deletionRepository      // optional; nil is safe
+	agentTriggerSyncer  AgentTriggerSyncer      // optional; nil is safe
 	notificationsSvc    notifier                // optional; nil is safe
 	ingestionUnparker   IngestionBudgetUnparker // optional; nil is safe
 	gracePeriod         time.Duration
@@ -146,6 +162,18 @@ func (s *Service) ConfigureDeletionGracePeriod(d time.Duration) {
 		return
 	}
 	s.gracePeriod = d
+}
+
+// SetAgentTriggerSyncer installs the agent-trigger reconciler after
+// construction. fx wires it from cmd/server once the agents feature has built
+// *agents.TriggerService; it is a setter and not a ServiceParams field because
+// TriggerService (via *mcp.Service) depends on *projects.Service, so injecting
+// it through the constructor closes a cycle in the fx graph (#1287).
+//
+// Nil is accepted and disables the hook. Called once during app construction,
+// before any request is served, so no locking is needed.
+func (s *Service) SetAgentTriggerSyncer(syncer AgentTriggerSyncer) {
+	s.agentTriggerSyncer = syncer
 }
 
 // unparkIngestionAfterBudgetChange makes a project's budget-blocked ingestion
@@ -631,6 +659,23 @@ type DeletionInfo struct {
 	AlreadyPending bool
 }
 
+// syncAgentTriggersAfterDeletionStateChange reconciles the project's agent
+// trigger registrations after deleted_at changed. The row write is already
+// committed when this runs, so a reconciliation failure is logged rather than
+// returned: reporting an error would tell the caller the deletion did not
+// happen even though it did. The startup sync (which filters deleted projects)
+// and a retry of the same request are the backstops.
+func (s *Service) syncAgentTriggersAfterDeletionStateChange(ctx context.Context, projectID string) {
+	if s.agentTriggerSyncer == nil {
+		return
+	}
+	if err := s.agentTriggerSyncer.SyncProjectAgents(ctx, projectID); err != nil {
+		s.log.Error("failed to reconcile agent triggers after project deletion state change",
+			slog.String("projectID", projectID),
+			slog.String("error", err.Error()))
+	}
+}
+
 // RequestDeletion synchronously marks a project as pending deletion and schedules
 // it for hard purge after the configured grace period. It is idempotent: if the
 // project is already pending deletion the existing schedule is returned with
@@ -648,6 +693,9 @@ func (s *Service) RequestDeletion(ctx context.Context, id string, userID string)
 		return nil, err
 	}
 	if found && scheduledFor != nil {
+		// Reconcile even on the idempotent path: a previous request whose
+		// trigger teardown failed heals on retry.
+		s.syncAgentTriggersAfterDeletionStateChange(ctx, id)
 		return &DeletionInfo{ScheduledFor: *scheduledFor, AlreadyPending: true}, nil
 	}
 
@@ -669,10 +717,16 @@ func (s *Service) RequestDeletion(ctx context.Context, id string, userID string)
 			return nil, rerr
 		}
 		if found && scheduledFor != nil {
+			s.syncAgentTriggersAfterDeletionStateChange(ctx, id)
 			return &DeletionInfo{ScheduledFor: *scheduledFor, AlreadyPending: true}, nil
 		}
 		return nil, apperror.ErrNotFound.WithMessage("Project not found")
 	}
+
+	// The project is now soft-deleted: stop its enabled agents in the same
+	// request, otherwise their cron and reaction registrations keep firing
+	// until the next process start (#1287).
+	s.syncAgentTriggersAfterDeletionStateChange(ctx, id)
 
 	s.log.Info("project marked pending deletion",
 		slog.String("projectID", id),
@@ -698,6 +752,11 @@ func (s *Service) CancelDeletion(ctx context.Context, id string) error {
 	if !cancelled {
 		return apperror.ErrNotFound.WithMessage("Project not pending deletion")
 	}
+
+	// The project is active again: re-register the agents the delete stopped.
+	// Symmetry matters — a restore that leaves agents dormant would be the same
+	// silent failure in reverse.
+	s.syncAgentTriggersAfterDeletionStateChange(ctx, id)
 
 	s.log.Info("project deletion cancelled, project restored", slog.String("projectID", id))
 	return nil

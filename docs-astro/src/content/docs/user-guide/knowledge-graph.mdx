@@ -49,25 +49,25 @@ GET /api/type-registry/projects/{projectId}
 <TabItem label="CLI">
 
 ```bash
+# A hand-created object: you supply the title, the server assigns the identity.
 memory graph objects create \
   --type Decision \
-  --properties '{"title": "Use PostgreSQL", "status": "approved", "rationale": "Existing expertise"}' \
+  --name "Use PostgreSQL" \
+  --status approved \
+  --properties '{"rationale": "Existing expertise"}' \
   --project my-project
 
-# With a stable key for idempotent operations (skip if already exists):
-memory graph objects create \
-  --type Decision \
-  --key "decision-use-postgresql" \
-  --properties '{"title": "Use PostgreSQL", "status": "approved"}' \
-  --project my-project
+# Many objects, or a re-runnable import that needs a stable key per object:
+# the batch form keeps the keyed contract.
+memory graph objects create-batch --file decisions.json --project my-project
 
-# --upsert creates-or-updates by key:
-memory graph objects create \
-  --type Decision \
-  --key "decision-use-postgresql" \
-  --properties '{"title": "Use PostgreSQL", "status": "approved"}' \
-  --upsert --project my-project
+# Change an object you already created — identity comes from the server.
+memory graph objects update <object-id> --status superseded
 ```
+
+`--key` and `--upsert` are refused on `objects create`: a key is an internal
+dedup identity the server mints, and the batch/import surfaces are the ones that
+accept a caller-supplied one.
 
 </TabItem>
 <TabItem label="API">
@@ -78,6 +78,7 @@ Content-Type: application/json
 
 {
   "type": "Decision",
+  "name": "Use PostgreSQL as primary database",
   "properties": {
     "title": "Use PostgreSQL as primary database",
     "status": "approved",
@@ -99,10 +100,10 @@ Response includes both `id` (version) and `canonical_id` (stable reference).
 | `properties` | Key-value map of typed properties per the type schema |
 | `labels` | Free-form string tags for filtering and organization |
 | `status` | Optional status flag (e.g. `draft`, `approved`, `archived`) |
-| `name` | Human-readable title shown in the UI and ranked first in search |
+| `name` | Human-readable title shown in the UI and ranked first in search. **Required** on a single hand-created object; the server assigns the internal `key` |
 | `ref` | Read-only display reference (`#` + last 12 hex of the canonical ID); never used for writes |
 | `canonical_id` / `entity_id` | Stable canonical UUID — the addressable handle for reads, writes, and relationships (`id` is the version id) |
-| `key` | Internal dedup/upsert identity; not a display label |
+| `key` | Internal dedup/upsert identity; not a display label. A single create assigns it and rejects a caller-supplied value (`400 object_key_not_accepted`) — only the batch/subgraph and keyed-upsert surfaces accept one |
 
 ---
 

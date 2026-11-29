@@ -194,12 +194,12 @@ type fakeCheckWorkStore struct {
 	lastReq *graph.CreateGraphObjectRequest
 }
 
-func (f *fakeCheckWorkStore) CreateOrUpdate(_ context.Context, _ uuid.UUID, req *graph.CreateGraphObjectRequest, _ *uuid.UUID) (*graph.GraphObjectResponse, bool, error) {
+func (f *fakeCheckWorkStore) CreateOrUpdateByExternalRef(_ context.Context, _ uuid.UUID, req *graph.CreateGraphObjectRequest, _ *uuid.UUID, _ graph.ExternalRefIdentity) (*graph.GraphObjectResponse, bool, error) {
 	f.lastReq = req
 	return &graph.GraphObjectResponse{CanonicalID: uuid.New()}, true, nil
 }
 
-func (f *fakeCheckWorkStore) FindHeadObjectByTypeAndKey(context.Context, string, string, string) (*graph.GraphObject, error) {
+func (f *fakeCheckWorkStore) FindHeadObjectByExternalRef(context.Context, string, string, graph.ExternalRefIdentity) (*graph.GraphObject, error) {
 	return f.head, nil
 }
 

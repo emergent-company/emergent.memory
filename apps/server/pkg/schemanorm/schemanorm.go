@@ -15,6 +15,7 @@ package schemanorm
 import (
 	"bytes"
 	"encoding/json"
+	"sort"
 )
 
 // ObjectTypeSchemasToMap converts the stored objectTypeSchemas JSON into a map of
@@ -127,6 +128,64 @@ func ObjectTypeSchemasToMap(data json.RawMessage) map[string]json.RawMessage {
 	var objMap map[string]json.RawMessage
 	if err := json.Unmarshal(data, &objMap); err == nil && len(objMap) > 0 {
 		return objMap
+	}
+
+	return nil
+}
+
+// DeclaredTypeNames returns the object type names data declares, in the same
+// two storage formats ObjectTypeSchemasToMap accepts:
+//
+//   - Array format: each entry's non-empty "name", in declaration order. Array
+//     order is meaningful — ObjectTypeSchemasToMap applies last-wins when one
+//     name is declared twice — so a caller that refuses or reports a collision
+//     can name the declarations in the order the author wrote them.
+//   - Map format: the non-empty keys, sorted. encoding/json does not preserve
+//     JSON object order, so sorting is the only deterministic order available and
+//     callers must not depend on the author's order for this format.
+//
+// Empty or invalid input yields nil, matching ObjectTypeSchemasToMap.
+func DeclaredTypeNames(data json.RawMessage) []string {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+
+	switch trimmed[0] {
+	case '[':
+		var arr []struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(trimmed, &arr); err != nil {
+			return nil
+		}
+		names := make([]string, 0, len(arr))
+		for _, item := range arr {
+			if item.Name != "" {
+				names = append(names, item.Name)
+			}
+		}
+		if len(names) == 0 {
+			return nil
+		}
+		return names
+
+	case '{':
+		var objMap map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &objMap); err != nil || len(objMap) == 0 {
+			return nil
+		}
+		names := make([]string, 0, len(objMap))
+		for name := range objMap {
+			if name != "" {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		if len(names) == 0 {
+			return nil
+		}
+		return names
 	}
 
 	return nil

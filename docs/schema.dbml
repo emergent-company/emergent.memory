@@ -496,9 +496,15 @@ Table "kb"."agent_runs" {
   "run_invocation" jsonb
   "source_trigger_id" uuid
   "ordered_by_user_id" uuid [note: 'Authenticated user who ordered this run; NULL when no person did.']
+  "interrupted_at" timestamptz [note: 'When a restart/abandon sweep put this run back on the queue; the next execution is a continuation turn on the same ADK session']
+  "resume_attempts" integer [not null, default: 0, note: 'How many times this run has been reclaimed after its executor disappeared']
+  "executor_instance_id" text [note: 'Process instance that most recently owned the run, so a restarted instance can reclaim its own runs at once']
+  "lease_expires_at" timestamptz [note: 'Liveness lease refreshed by the run heartbeat while an executor is alive; expired means the executor is gone']
+  "profile" text [note: 'Agent profile the run executes in (see kb.agent_definitions.config->profiles). NULL is the default build profile. Fixed at run creation and inherited by resume.']
 
   Indexes {
     (agent_id) [name: "idx_agent_runs_agent_id"]
+    (lease_expires_at) [name: "idx_agent_runs_interrupted_reclaim", note: '(status = \'working\'::text)']
     (subject_object_id) [name: "idx_agent_runs_live_subject", unique, note: '((subject_object_id IS NOT NULL) AND (status = ANY (ARRAY[\'submitted\'::text, \'working\'::text, \'input-required\'::text])))']
     (parent_run_id) [name: "idx_agent_runs_parent_run_id", note: '(parent_run_id IS NOT NULL)']
     (resumed_from) [name: "idx_agent_runs_resumed_from", note: '(resumed_from IS NOT NULL)']
@@ -1513,6 +1519,7 @@ Table "kb"."graph_objects" {
     (project_id, type, key) [name: "IDX_graph_objects_upsert_main", unique, note: '((key IS NOT NULL) AND (supersedes_id IS NULL) AND (deleted_at IS NULL) AND (branch_id IS NULL))']
     (actor_type, actor_id) [name: "idx_graph_objects_actor", note: '(actor_type IS NOT NULL)']
     (project_id) [name: "idx_graph_objects_embedding_coverage", note: '((embedding_v2 IS NOT NULL) AND (deleted_at IS NULL))']
+    (project_id, type, `(properties ->> 'source_id'::text)`, `(properties ->> 'external_id'::text)`, `COALESCE(properties ->> 'lane'::text, ''::text)`) [name: "idx_graph_objects_external_ref", unique, note: '((supersedes_id IS NULL) AND (branch_id IS NULL))']
     (fts) [name: "idx_graph_objects_fts"]
     (`(migration_archive <> '[]'::jsonb)`) [name: "idx_graph_objects_has_archive", note: '(migration_archive <> \'[]\'::jsonb)']
     (project_id, created_at, id) [name: "idx_graph_objects_head_main", note: '((supersedes_id IS NULL) AND (branch_id IS NULL) AND (deleted_at IS NULL))']

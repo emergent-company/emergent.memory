@@ -118,6 +118,36 @@ func TestParseIncomingObjectTypesStrict(t *testing.T) {
 			wantErr:   true,
 			wantInErr: []string{"objectTypes", `objectTypes["Person"]`, "JSON object schema"},
 		},
+		{
+			// A preview must not report a plan for a pack the install refuses:
+			// two spellings of one case-folded name target one registry row,
+			// so which definition would land is map-order luck (#1289).
+			name:      "array with case-variant duplicate names",
+			data:      json.RawMessage(`[{"name":"Person"},{"name":"person"}]`),
+			wantErr:   true,
+			wantInErr: []string{"invalid schema definitions", `"Person"`, `"person"`, "ignoring case"},
+		},
+		{
+			name:      "map with case-variant duplicate keys",
+			data:      json.RawMessage(`{"Person":{},"person":{}}`),
+			wantErr:   true,
+			wantInErr: []string{"invalid schema definitions", `"Person"`, `"person"`, "ignoring case"},
+		},
+		{
+			// The install refuses a padded spelling (#1307), so the preview must
+			// too: a preview of a plan the install will not apply is not a preview
+			// of anything (#1303).
+			name:      "array with a padded name",
+			data:      json.RawMessage(`[{"name":" Gadget"},{"name":"Widget"}]`),
+			wantErr:   true,
+			wantInErr: []string{"invalid schema definitions", `" Gadget"`, "leading or trailing whitespace"},
+		},
+		{
+			name:      "map with a padded key",
+			data:      json.RawMessage(`{"Gadget ":{},"Widget":{}}`),
+			wantErr:   true,
+			wantInErr: []string{"invalid schema definitions", `"Gadget "`, "leading or trailing whitespace"},
+		},
 	}
 
 	for _, tc := range tests {

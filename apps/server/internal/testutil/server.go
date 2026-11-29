@@ -601,7 +601,11 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 	superadmin.RegisterRoutes(e, superadminHandler, authMiddleware)
 
 	// Register type registry routes
-	schemaregistryRepo := schemaregistry.NewRepository(db)
+	catalogue, err := schemaregistry.NewShippedCatalogue()
+	if err != nil {
+		panic("load the shipped catalogue for the test server: " + err.Error())
+	}
+	schemaregistryRepo := schemaregistry.NewRepository(db, catalogue)
 	schemaregistryHandler := schemaregistry.NewHandler(schemaregistryRepo)
 	schemaregistry.RegisterRoutes(e, schemaregistryHandler, authMiddleware)
 

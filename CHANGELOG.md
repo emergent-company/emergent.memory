@@ -4,6 +4,78 @@
 
 ### Added
 
+- `emergent-type-tree -project <uuid> -apply -cut <type>` cuts one object type's
+  parent edge and reparents it to the reserved root `Thing`, reporting the edge it
+  cut and any violation that remains. The startup reconciliation keeps refusing to
+  serve over a tree it cannot prove (design D8) — the write paths validate every
+  new edge, so the remaining source of a violation is state written before that
+  gate existed — and this is the operator repair that makes the refusal survivable
+  without hand SQL. A cycle is the one state `-apply` cannot fix on its own,
+  because every parent is already set and an already-set parent is untouched;
+  `-cut` requires one project and `-apply`, and is never fanned out across a fleet.
+
+- A retired object type can now be found again: `GET
+  /api/schema-registry/projects/:projectId/retired-types` lists the project's
+  retired rows, newest retirement first, reporting the archived spelling the row
+  holds and when it was retired. Before this read the archived spelling a
+  retirement returned was the only string that addressed the row — the type list
+  offers live rows only and the definition read resolves live types — so an
+  operator who did not capture it had no API route back and had to reach for
+  `psql`. The read is its own route rather than a flag on the live list, so no
+  existing read's `superseded_at IS NULL` predicate is loosened, and it is a
+  sibling of the type routes rather than `/types/retired`, which would shadow a
+  live type declared under that name. An optional `search` narrows the list to
+  archived spellings containing a substring; the archived spelling a retirement
+  writes embeds the name it was declared under, so the name in an operator's logs
+  finds the row. The row's original name is not reported, because it is not
+  stored — recovering it from the spelling is an inference, and making it a fact
+  is a column and a migration of its own. The Go SDK mirrors the endpoint.
+- A type's parent is now part of the schema-registry write API. `POST` and `PUT`
+  `/api/schema-registry/projects/:projectId/types` accept `parent`, and the write
+  is refused unless the resulting tree is sound: one parent per type, exactly one
+  root, no cycle, depth within 32, and no property declared against the
+  incompatible type or format of an ancestor's. An omitted parent means the
+  reserved root on create and the stored parent on update, so a client that has
+  never heard of `parent` cannot detach a tree; a parent the project does not hold
+  but the shipped catalogue defines has its ancestors projected from the
+  catalogue, and the names added are returned as `projectedAncestors`. The Go SDK
+  mirrors the field, and the type reads now report `parentType` and `projected`.
+
+- Deleting an object type that still has live children is now refused with `409`
+  naming the children. The delete would otherwise leave every child's parent edge
+  naming a type no live row holds, and the next startup reconciliation would
+  re-project or adopt the orphans — changing their effective property set without
+  the caller asking. A child is matched by the same name resolution the tree uses,
+  so a row stored under a different case blocks the delete of the row it resolves
+  to, and a row that declares no parent belongs to the implicit root rather than to
+  any deletable type. Deleting a leaf still removes the row, and its version
+  history cascades with it; a retired row is not a child, and the endpoint does not
+  delete a retired row either, so the history a retirement preserves survives.
+
+- Object types can now be retired instead of deleted: `POST`
+  `/api/schema-registry/projects/:projectId/types/:typeName/retire` stops
+  offering a type while keeping its definition history. The row is renamed to an
+  archived spelling (`<name>~superseded-<id>`, the probe migration 00330 uses),
+  stamped `superseded_at`, disabled, and left in place, so every version snapshot
+  survives; the original spelling is freed for a new declaration. A type that
+  still has live children is refused with `409` naming them, for the same reason
+  the delete path refuses one, and retiring an already-retired type is reported
+  as a conflict naming the archived spelling rather than silently retired twice.
+  The response is the archived spelling the row now holds, and the Go SDK mirrors
+  the endpoint.
+
+- Rolling back an object-data migration now restores the type registry from the
+  historic pack version **as it was declared**, even when today's write rules
+  would refuse that declaration. A project that stored a type name with leading
+  or trailing whitespace before those rules existed can roll back again: the row
+  comes back with the spelling the pack holds, untrimmed, and the padded names
+  are logged with the project and the pack so the state is visible. The one
+  declaration a rollback still refuses is a pack that declares the same type
+  under two spellings differing only in case: the registry keeps one row per
+  type ignoring case, so restoring both is impossible and restoring one would
+  silently drop the other definition — the refusal says so, naming both
+  spellings, because a historic pack version cannot be edited.
+
 - `emergent-schemaregistry`: an operator command that resolves legacy
   object-type names differing only in case (for example `Person` and `person`).
   It reports what it will do and changes nothing without `-confirm`; when it
@@ -38,6 +110,31 @@
 
 ### Fixed
 
+- Retiring a type a schema pack contributes now stops it being offered, and a
+  pack re-install no longer resurrects it. Retirement keeps the definition
+  history but the pack keeps declaring the type in
+  `kb.graph_schemas.object_type_schemas`, so the compiled-types view, the
+  extraction/validation schema provider and the classifier prompt now filter
+  that declaration against the project's retirement record. A name the project
+  has declared live again is not filtered, so re-creating a retired spelling
+  still works. Installing a pack that still declares a retired type reports it
+  once in `retired_types` and writes no live row for it; the install re-reads the
+  retirement record under the same tree lock it writes under, so a type retired
+  while an install is in flight is not resurrected by that install.
+
+- A declared object-type name with leading or trailing whitespace is now refused
+  as a bad request instead of being stored. The registry's uniqueness folds case
+  and not space, so `Movie` and `" Movie"` could both exist as live types, and a
+  child declared under one of them named a type the tree resolver — which trims —
+  could never match.
+
+- Installing a schema pack that declares the same type under two spellings
+  differing only in case (for example `Person` and `person`) is now refused with
+  a message naming both declarations, instead of silently storing whichever one
+  map iteration reached last. The registry's uniqueness is case-insensitive, so
+  only one of the declarations could ever be registered; the pack author is
+  asked to pick a single spelling. Preview and dry-run refuse for the same
+  reason, and the check also runs at pack create/update.
 - Creating an object type whose name differs only in case from one the project
   already has now reports a name clash instead of an internal error, and
   installing a schema pack whose declaration differs in case from a type the

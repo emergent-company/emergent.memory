@@ -59,7 +59,7 @@ func (s *RepositoryLivenessSuite) seedLiveAndRetired() {
 // must not list a retired row even when it is enabled.
 func (s *RepositoryLivenessSuite) TestGetProjectTypesExcludesRetiredRow() {
 	s.seedLiveAndRetired()
-	repo := schemaregistry.NewRepository(s.DB())
+	repo := newRegistryRepository(s.T(), s.DB())
 
 	rows, err := repo.GetProjectTypes(s.Ctx, s.ProjectID, schemaregistry.ListTypesQuery{})
 	s.Require().NoError(err)
@@ -70,7 +70,7 @@ func (s *RepositoryLivenessSuite) TestGetProjectTypesExcludesRetiredRow() {
 // TestGetTypeStatsExcludesRetiredRow: the counters must not count a retired row.
 func (s *RepositoryLivenessSuite) TestGetTypeStatsExcludesRetiredRow() {
 	s.seedLiveAndRetired()
-	repo := schemaregistry.NewRepository(s.DB())
+	repo := newRegistryRepository(s.T(), s.DB())
 
 	stats, err := repo.GetTypeStats(s.Ctx, s.ProjectID)
 	s.Require().NoError(err)
@@ -84,7 +84,7 @@ func (s *RepositoryLivenessSuite) TestGetTypeStatsExcludesRetiredRow() {
 // spelling.
 func (s *RepositoryLivenessSuite) TestTypePropertyNamesExcludesRetiredRow() {
 	s.seedLiveAndRetired()
-	repo := schemaregistry.NewRepository(s.DB())
+	repo := newRegistryRepository(s.T(), s.DB())
 
 	known, err := repo.TypePropertyNames(s.Ctx, s.ProjectID)
 	s.Require().NoError(err)
@@ -101,7 +101,7 @@ func (s *RepositoryLivenessSuite) TestTypePropertyNamesExcludesRetiredRow() {
 // live type.
 func (s *RepositoryLivenessSuite) TestGetTypeByNameExcludesRetiredRow() {
 	s.seedLiveAndRetired()
-	repo := schemaregistry.NewRepository(s.DB())
+	repo := newRegistryRepository(s.T(), s.DB())
 
 	if _, err := repo.GetTypeByName(s.Ctx, s.ProjectID, "Person"); err != nil {
 		s.T().Fatalf("the live type must still resolve: %v", err)

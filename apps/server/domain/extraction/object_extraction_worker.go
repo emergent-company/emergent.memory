@@ -1030,6 +1030,25 @@ func (w *ObjectExtractionWorker) autoMergeSimilarityThreshold(ctx context.Contex
 	return resolveAutoMergeThreshold(pol.Merge.SimilarityThreshold)
 }
 
+// autoMergeJudgeSettings resolves the project's optional decision-model judge
+// configuration for the auto-merge. The judge is off unless the project's
+// knowledge-pipeline policy opts in. A zero threshold or cap means "use the
+// graph default", matching the request contract.
+func (w *ObjectExtractionWorker) autoMergeJudgeSettings(ctx context.Context, projectID uuid.UUID) (enabled bool, threshold float32, maxPerRun int) {
+	if w.projectsRepo == nil {
+		return false, 0, 0
+	}
+	project, err := w.projectsRepo.GetByID(ctx, projectID.String(), false)
+	if err != nil || project == nil {
+		return false, 0, 0
+	}
+	pol, err := pipeline.Resolve(project.PipelineMode, project.PipelinePolicy)
+	if err != nil {
+		return false, 0, 0
+	}
+	return pol.Merge.SameEntityJudge, pol.Merge.JudgeThreshold, pol.Merge.JudgeMaxPerRun
+}
+
 // autoMergeReconcileMaxPerRun resolves the project's per-run reconciler cap for
 // the auto-merge. 0 means "use the graph preset default" (the graph merge reads
 // a zero cap as the defaultReconcileMaxPerRun).
@@ -1068,6 +1087,7 @@ func (w *ObjectExtractionWorker) autoMergeExtractionBranch(ctx context.Context, 
 		return false
 	}
 
+	judgeEnabled, judgeThreshold, judgeMaxPerRun := w.autoMergeJudgeSettings(ctx, projectID)
 	req := &graph.BranchMergeRequest{
 		SourceBranchID:      branchID,
 		Execute:             true,
@@ -1075,6 +1095,9 @@ func (w *ObjectExtractionWorker) autoMergeExtractionBranch(ctx context.Context, 
 		WaitForEmbeddings:   true,
 		SimilarityThreshold: w.autoMergeSimilarityThreshold(ctx, projectID),
 		ReconcileMaxPerRun:  w.autoMergeReconcileMaxPerRun(ctx, projectID),
+		SameEntityJudge:     judgeEnabled,
+		JudgeThreshold:      judgeThreshold,
+		JudgeMaxPerRun:      judgeMaxPerRun,
 	}
 	result, err := w.graphService.MergeBranch(ctx, projectID, nil, req)
 	if err != nil {
@@ -1092,6 +1115,9 @@ func (w *ObjectExtractionWorker) autoMergeExtractionBranch(ctx context.Context, 
 		slog.Int("fast_forward", result.FastForwardCount),
 		slog.Int("conflicts", result.ConflictCount),
 		slog.Int("similar", result.SimilarCount),
+		slog.Int("judge_calls", result.JudgeCalls),
+		slog.Int("judge_same_entity", result.JudgeSameEntityCount),
+		slog.Int("judge_distinct", result.JudgeDistinctCount),
 		slog.Int("left_for_review", result.LeftForReviewCount))
 
 	// A partial merge that left objects for review did not fully replace the
@@ -1515,7 +1541,14 @@ func (w *ObjectExtractionWorker) persistResults(
 		if project, perr := w.projectsRepo.GetByID(ctx, job.ProjectID, false); perr == nil && project != nil {
 			if pol, polerr := pipeline.Resolve(project.PipelineMode, project.PipelinePolicy); polerr == nil {
 				strict = pol.Extract.StrictTypes
-				quarantine = pol.Apply.QuarantineUnknownTypes
+				// The resolved fallback, not the legacy flag directly: an unset
+				// fallback resolves to the flag's value, so this is the same
+				// answer for every policy stored before extract.unknown_type_fallback
+				// existed. It is deliberately "!= drop" rather than
+				// "== quarantine" because a `thing` fallback has no write branch
+				// yet and must retain the payload (quarantine) instead of
+				// discarding it until that branch exists.
+				quarantine = pol.Extract.ResolveUnknownTypeFallback(pol.Apply) != pipeline.UnknownTypeDrop
 			}
 		}
 	}

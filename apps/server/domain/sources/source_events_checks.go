@@ -417,8 +417,8 @@ func (d *SourceEventDispatcher) resolveCheckLink(ctx context.Context, src *Sourc
 }
 
 func (d *SourceEventDispatcher) mirrorCheckState(ctx context.Context, src *Source, link *SourceIssuePRLink, obs checkObservation) error {
-	issueKey := fmt.Sprintf("github:%s:%s#%d", link.IssueSourceID, link.Repo, link.IssueNumber)
-	issue, err := d.workObjects.FindHeadObjectByTypeAndKey(ctx, src.ProjectID.String(), "GitHubIssue", issueKey)
+	issueRef := githubRef(link.IssueSourceID, link.Repo, link.IssueNumber, "")
+	issue, err := d.workObjects.FindHeadObjectByExternalRef(ctx, src.ProjectID.String(), "GitHubIssue", issueRef)
 	if err != nil {
 		return err
 	}
@@ -454,9 +454,9 @@ func (d *SourceEventDispatcher) mirrorCheckState(ctx context.Context, src *Sourc
 
 	// Preserve the item's current status: mirroring CI must never move an item
 	// on its own. The rework transition below is the only status write.
-	if _, _, err := d.workObjects.CreateOrUpdate(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
-		Type: "GitHubIssue", Key: &issueKey, Name: issue.Name, Status: issue.Status, Properties: props,
-	}, nil); err != nil {
+	if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
+		Type: "GitHubIssue", Name: issue.Name, Status: issue.Status, Properties: props,
+	}, nil, issueRef); err != nil {
 		return fmt.Errorf("sources: mirror pull request check state: %w", err)
 	}
 

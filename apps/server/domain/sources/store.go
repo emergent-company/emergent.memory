@@ -28,6 +28,29 @@ func NewRepository(db bun.IDB, log *slog.Logger) *Repository {
 	}
 }
 
+// WithSubjectLock runs fn while holding a transaction-scoped PostgreSQL advisory
+// lock keyed on subject. Concurrent callers — sibling webhook deliveries for the
+// same external record, in this process or another replica — queue behind each
+// other, so the second one observes the first one's committed writes instead of
+// the pre-write state (issue #1378). The lock is released when fn returns, on
+// both the success and the error path, because it is tied to the transaction.
+//
+// fn runs outside that transaction: it performs external (GitHub) and
+// graph-service writes that cannot share this connection. The lock still covers
+// them; only the lock holder holds the transaction.
+func (r *Repository) WithSubjectLock(ctx context.Context, subject string, fn func(context.Context) error) error {
+	if r == nil || r.db == nil {
+		return fn(ctx)
+	}
+	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", subject); err != nil {
+			r.log.Error("failed to acquire subject lock", logger.Error(err))
+			return apperror.NewDatabase("failed to acquire subject lock", err)
+		}
+		return fn(ctx)
+	})
+}
+
 // Create inserts a new source and returns it. The encrypted_credentials column
 // is written but never selected back into the returned row.
 func (r *Repository) Create(ctx context.Context, src *Source) (*Source, error) {

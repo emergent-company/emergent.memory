@@ -32,6 +32,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/domain/journal"
 	"github.com/emergent-company/emergent.memory/domain/provider"
+	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
 	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/domain/search"
 	"github.com/emergent-company/emergent.memory/domain/sessiontodos"
@@ -147,6 +148,16 @@ type Service struct {
 	// Schemas service (for schema migration tools)
 	schemasSvc *schemas.Service
 
+	// schemaRegistryRepo is the object-type registry write path this service
+	// shares with the HTTP type endpoints (design D7). schema-create validates
+	// and projects parent edges through it instead of inserting registry rows
+	// directly (#1301). When it is not injected it is built on first use from db
+	// and the shipped catalogue, so a Service constructed in a test validates the
+	// same tree a running server does.
+	schemaRegistryRepo *schemaregistry.Repository
+	schemaRegistryOnce sync.Once
+	schemaRegistryErr  error
+
 	// projectOrgAdminAuthorizer is the shared org_admin authority seam for
 	// project creation (projects.Service.AuthorizeOrgAdmin). Wired via fx to
 	// avoid a circular import. Nil when not configured; callers fail closed.
@@ -261,6 +272,11 @@ type ServiceParams struct {
 	SchemasSvc         *schemas.Service
 	SessionTodoSvc     *sessiontodos.Service
 
+	// SchemaRegistryRepo is the registry write path schema-create shares with
+	// the HTTP type endpoints. Optional: nil builds one from DB and the shipped
+	// catalogue on first use.
+	SchemaRegistryRepo *schemaregistry.Repository `optional:"true"`
+
 	// ProjectOrgAdminAuthorizer is the shared org_admin authority for
 	// project-create (projects.Service.AuthorizeOrgAdmin). Wired via fx to avoid
 	// a circular import (projects → agents → mcp). Nil-safe: a nil authorizer is
@@ -324,6 +340,7 @@ func NewService(p ServiceParams) *Service {
 		journalSvc:                p.JournalSvc,
 		schemasSvc:                p.SchemasSvc,
 		sessionTodoSvc:            p.SessionTodoSvc,
+		schemaRegistryRepo:        p.SchemaRegistryRepo,
 		projectOrgAdminAuthorizer: p.ProjectOrgAdminAuthorizer,
 		blueprintToolHandler:      p.BlueprintToolHandler,
 		sessionTitleHandler:       p.SessionTitleHandler,
@@ -886,14 +903,14 @@ func (s *Service) legacyToolDefinitions() []ToolDefinition {
 		{
 			Name:         "entity-create",
 			OutputSchema: envelopeOutputSchema(),
-			Description:  "Create one or more entities (graph objects) in the project. Always pass an 'entities' array — use a single-element array for one entity. Each entity type should match a type defined in an installed schema. Returns slim {id, type, key} per entity. Each entity spec may include an optional 'relationships' array to create relationships in the same call, avoiding a separate create_relationship call. Each inline relationship reports its own result in 'relationship_results' ({ok, relationship|reason, error, index}); the batch returns ok=false if any entity or inline relationship failed, even though entities that were created remain created. meta.relationships_total counts the inline specs actually attempted: specs belonging to an entity skipped as a near-duplicate are reported on that item as relationships_skipped and are not attempted.",
+			Description:  "Create one or more entities (graph objects) in the project. Always pass an 'entities' array — use a single-element array for one entity. Each entity type should match a type defined in an installed schema. Returns slim {id, type, key, name} per entity. Every entity spec MUST carry a display `name`; a spec without one is rejected. `key` is an internal dedup identity: batch specs may pass it to make an import re-run upsert in place, but the flat single-entity form (type at the top level) is a human create and rejects a caller-supplied key. Each entity spec may include an optional 'relationships' array to create relationships in the same call, avoiding a separate create_relationship call. Each inline relationship reports its own result in 'relationship_results' ({ok, relationship|reason, error, index}); the batch returns ok=false if any entity or inline relationship failed, even though entities that were created remain created. meta.relationships_total counts the inline specs actually attempted: specs belonging to an entity skipped as a near-duplicate are reported on that item as relationships_skipped and are not attempted.",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertySchema{
 					"entities": {
 						Type:        "array",
 						Items:       &PropertySchema{Type: "object"},
-						Description: "Array of entity specifications to create. Each item: {type (required), name, properties, key, status, labels, relationships?: [{type, exactly one of source_id or target_id, properties}]}. `name` is the entity's display name — the title the app and entity-query show. It is the ONLY source of the title: properties.name and properties.title are ordinary properties and never name the object. Omit it and the entity is created nameless and displays as `type · #ref`, so pass the display name whenever the record has one (especially when it differs from the key, e.g. \"Table head cell alignment\" for a variant keyed ui-variant-table-…). Use source_id when the pre-existing entity should be the relationship source (source_id→new_entity). Use target_id when the new entity should be the source (new_entity→target_id). A spec with both is reported as invalid_spec; a spec with neither is reported as missing_endpoint.",
+						Description: "Array of entity specifications to create. Each item: {type (required), name (required), properties, key, status, labels, relationships?: [{type, exactly one of source_id or target_id, properties}]}. `name` is the entity's display name — the title the app and entity-query show, and the ONLY source of the title: properties.name and properties.title are ordinary properties and never name the object. A spec without `name` is rejected rather than created nameless. `key` is an internal dedup identity and may be passed on a batch item for idempotent upserts; the flat single-entity form rejects it. Use source_id when the pre-existing entity should be the relationship source (source_id→new_entity). Use target_id when the new entity should be the source (new_entity→target_id). A spec with both is reported as invalid_spec; a spec with neither is reported as missing_endpoint.",
 					},
 					"branch": {
 						Type:        "string",
@@ -6610,6 +6627,18 @@ func buildEntityEmbedText(typeName string, name *string, key *string, properties
 //	    {"type": "has_result", "target_id": "<existing-entity-id>", "properties": {}}
 //	  ]
 //	}
+//
+// manualEntitySpecError enforces the human-create contract on one entity-create
+// spec: every spec needs a display name, and the flat single-entity form (the
+// human create surface) rejects a caller-supplied key. Batch specs pass nil for
+// the key so the keyed upsert contract is preserved.
+func manualEntitySpecError(name, key *string, flat bool) error {
+	if !flat {
+		key = nil
+	}
+	return graph.ValidateManualCreateFields(name, key)
+}
+
 func (s *Service) executeBatchCreateEntities(ctx context.Context, projectID string, args map[string]any) (*ToolResult, error) {
 	projectUUID, err := uuid.Parse(projectID)
 	if err != nil {
@@ -6627,12 +6656,17 @@ func (s *Service) executeBatchCreateEntities(ctx context.Context, projectID stri
 		return nil, fmt.Errorf("resolve branch: %w", err)
 	}
 
-	// Support flat single-entity form for backward compat
+	// Support flat single-entity form for backward compat. That form is the
+	// human single-object create surface: it requires a name and rejects a
+	// caller-supplied key. The entities array is the batch/import contract and
+	// keeps the keyed upsert semantics.
 	var entitiesRaw []any
+	flatForm := false
 	if arr, ok := args["entities"].([]any); ok {
 		entitiesRaw = arr
 	} else if _, hasType := args["type"]; hasType {
 		entitiesRaw = []any{args}
+		flatForm = true
 	}
 
 	if len(entitiesRaw) == 0 {
@@ -6784,6 +6818,20 @@ func (s *Service) executeBatchCreateEntities(ctx context.Context, projectID stri
 		var name *string
 		if n, ok := entityMap["name"].(string); ok && strings.TrimSpace(n) != "" {
 			name = &n
+		}
+
+		// Every entity spec must carry a display name: a nameless object renders
+		// as `type · #ref`, and the hand-create flat form additionally rejects a
+		// caller-supplied key (identity is server-assigned there). Batch specs
+		// keep their key so an import re-run updates in place.
+		if err := manualEntitySpecError(name, key, flatForm); err != nil {
+			results = append(results, batchResult{
+				Ok:    false,
+				Error: apperror.PublicMessage(err),
+				Index: i,
+			})
+			failedCount++
+			continue
 		}
 
 		properties, _ := entityMap["properties"].(map[string]any)

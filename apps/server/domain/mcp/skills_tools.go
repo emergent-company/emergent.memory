@@ -233,6 +233,7 @@ func (s *Service) executeCreateSkill(ctx context.Context, projectID string, args
 		sk.Metadata = &skills.SkillMetadata{
 			Source:         skills.SourceAgent,
 			CreatedBy:      "agent",
+			Author:         s.actingAgentName(ctx, projectID),
 			LifecycleState: skills.SkillLifecycleActive,
 		}
 	}
@@ -382,4 +383,29 @@ func (s *Service) executePatchSkill(ctx context.Context, args map[string]any) (*
 func isAgentActor(ctx context.Context) bool {
 	actorType, _, ok := auth.ActorFromContext(ctx)
 	return ok && strings.EqualFold(actorType, "agent")
+}
+
+// actingAgentName returns the display name of the agent definition this call is
+// attributed to, or "" when there is no agent actor or it cannot be resolved.
+// The foreground skill tools must carry it into Metadata.Author: the lifecycle
+// announcement names the producer from there, and without it an agent-written
+// skill is announced as a bare skill name instead of "created by agent <name>".
+func (s *Service) actingAgentName(ctx context.Context, projectID string) string {
+	actorType, actorID, ok := auth.ActorFromContext(ctx)
+	if !ok || actorID == nil || !strings.EqualFold(actorType, "agent") || s.skillsRepo == nil {
+		return ""
+	}
+	// Routed through the skills repository, which owns the project filter: the
+	// MCP layer must not issue raw SQL against another domain's tables, because
+	// nothing there can prove the read is scoped to the caller's project. A
+	// definition in another project resolves to "" (unattributed).
+	name, err := s.skillsRepo.AgentDefinitionName(ctx, projectID, *actorID)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("create_skill: failed to resolve acting agent name",
+				"agent_id", actorID.String(), "error", err)
+		}
+		return ""
+	}
+	return name
 }

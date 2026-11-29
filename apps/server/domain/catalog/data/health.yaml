@@ -206,3 +206,240 @@ objectTypeSchemas:
       description: Contact phone number.
   required:
   - name
+- name: DrugClass
+  label: Drug Class
+  description: A class or category of pharmaceutical drugs that share a mechanism of action or a therapeutic use.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - drug class
+  - drug category
+  ui:
+    icon: tabler--pill
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The drug class name.
+    description:
+      type: string
+      description: Description of the class and what its members have in common.
+    drug_class_type:
+      type: string
+      title: Drug class type
+      description: Kind of classification, e.g. mechanism, therapeutic use or chemical structure.
+  required:
+  - name
+- name: Substance
+  label: Substance
+  description: A chemical substance or compound, including a drug ingredient or a material.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - substance
+  - chemical compound
+  ui:
+    icon: tabler--pill
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The substance name.
+    description:
+      type: string
+      description: Description of the substance.
+    chemical_formula:
+      type: string
+      title: Chemical formula
+      description: Molecular or empirical formula, e.g. C9H8O4.
+    substance_type:
+      type: string
+      title: Substance type
+      description: Kind of substance, e.g. small molecule, protein, polymer or element.
+  required:
+  - name
+- name: DietarySupplement
+  label: Dietary Supplement
+  description: A dietary supplement, vitamin or other product taken to supplement the diet.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - dietary supplement
+  - supplement
+  - vitamin
+  ui:
+    icon: tabler--pill
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The supplement name.
+    description:
+      type: string
+      description: Description of the supplement and its intended use.
+    supplement_type:
+      type: string
+      title: Supplement type
+      description: Kind of supplement, e.g. vitamin, mineral, herbal or protein.
+    serving_size:
+      type: string
+      title: Serving size
+      description: Label serving size, e.g. one capsule or 500 mg.
+  required:
+  - name
+- name: MedicalDevice
+  label: Medical Device
+  description: A medical device, implant or prosthesis used in diagnosis, monitoring or treatment.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - medical device
+  - implant
+  - prosthesis
+  ui:
+    icon: tabler--stethoscope
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The device name.
+    description:
+      type: string
+      description: Description of the device and what it does.
+    device_type:
+      type: string
+      title: Device type
+      description: Kind of device, e.g. diagnostic, implant, prosthesis or monitor.
+    manufacturer:
+      type: string
+      description: Organization that manufactures the device.
+  required:
+  - name
+- name: MedicalTest
+  label: Medical Test
+  description: A medical test, laboratory test or diagnostic procedure performed on a sample or a patient.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - medical test
+  - lab test
+  - diagnostic test
+  ui:
+    icon: tabler--stethoscope
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The test name.
+    description:
+      type: string
+      description: Description of what the test measures.
+    test_type:
+      type: string
+      title: Test type
+      description: Kind of test, e.g. blood, imaging, genetic or physical.
+    sample_type:
+      type: string
+      title: Sample type
+      description: Specimen the test is performed on, e.g. blood, urine or tissue.
+    normal_range:
+      type: string
+      title: Normal range
+      description: Expected reference range, including units.
+  required:
+  - name
+- name: MedicalStudy
+  label: Medical Study
+  description: A medical study or clinical trial that investigates a health intervention or observation.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - medical study
+  - clinical trial
+  ui:
+    icon: tabler--file-text
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The study title.
+    description:
+      type: string
+      description: Description of the study question and design.
+    study_type:
+      type: string
+      title: Study type
+      description: Kind of study.
+      enum:
+      - observational
+      - interventional
+      - clinical_trial
+    sponsor_name:
+      type: string
+      title: Sponsor name
+      description: Organization or person sponsoring the study.
+    start_date:
+      type: date
+      title: Start date
+      description: Date the study started (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: End date
+      description: Date the study ended (YYYY-MM-DD).
+  required:
+  - name
+- name: AnatomicalStructure
+  label: Anatomical Structure
+  description: An anatomical structure such as an organ, tissue or body part.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - anatomical structure
+  - body part
+  - organ
+  ui:
+    icon: tabler--user-heart
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The structure name.
+    description:
+      type: string
+      description: Description of the structure and its function.
+    body_system:
+      type: string
+      title: Body system
+      description: Anatomical system the structure belongs to.
+    location_in_body:
+      type: string
+      title: Location in body
+      description: Where in the body the structure is found.
+  required:
+  - name
+- name: AnatomicalSystem
+  label: Anatomical System
+  description: An anatomical system such as the cardiovascular or nervous system that groups related structures.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - anatomical system
+  - organ system
+  ui:
+    icon: tabler--user-heart
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The system name.
+    description:
+      type: string
+      description: Description of the system and its function.
+    organs:
+      type: array
+      title: Organs
+      description: Organs and structures that make up the system.
+      items:
+        type: string
+  required:
+  - name

@@ -24,16 +24,19 @@ package schemaregistry
 //     no live row is in a cycle. A violation aborts the project's transaction,
 //     names the offenders, and (at startup) stops the server from serving.
 //
-// Each project runs in its own transaction under pg_advisory_xact_lock(hashtext(
-// project_id)), the same lock the case-collision repair takes, so two instances
-// starting together cannot interleave.
+// Each project runs in its own transaction under schemas.LockTypeTree — the
+// project's type-tree key, hashtext(project_id) — the same lock every registry
+// write and the case-collision repair take, so two instances starting together
+// cannot interleave. That function is the only place the key may be spelled; a
+// second inline copy is how a lock stops being the same lock (#1345).
 //
-// The one-time policy lift also lives here (task 2.7): the shipped catalogue is
-// 71 types and discovery's `max_total_types` default rises to the validate cap,
-// so a project that stored the old default 40 is lifted to 200. Any other stored
-// value is a deliberate setting and is left alone. A stored 40 cannot be told
-// apart from the old default — the row does not record whether it was written or
-// inherited — so it is lifted; a project that wants 40 sets another cap.
+// The one-time policy lift also lives here (task 2.7): the shipped catalogue far
+// exceeds the old 40-type default and discovery's `max_total_types` default rises
+// to the validate cap, so a project that stored the old default 40 is lifted to
+// 200. Any other stored value is a deliberate setting and is left alone. A stored
+// 40 cannot be told apart from the old default — the row does not record whether
+// it was written or inherited — so it is lifted; a project that wants 40 sets
+// another cap.
 
 import (
 	"context"
@@ -59,8 +62,8 @@ const (
 	// than a deliberate choice, so the reconciliation lifts it.
 	legacyMaxTotalTypes = 40
 	// raisedMaxTotalTypes is the current validate cap, and the lifted value: the
-	// shipped catalogue alone is 71 types, so a 40-type ceiling would decline the
-	// auto-apply path for a project converging onto a large part of it.
+	// shipped catalogue alone is far past 40 types, so a 40-type ceiling would
+	// decline the auto-apply path for a project converging onto a large part of it.
 	raisedMaxTotalTypes = 200
 )
 
@@ -233,17 +236,25 @@ func NewTreeReconciler(db bun.IDB, catalogue Catalogue) *TreeReconciler {
 
 // NewShippedTreeReconciler builds a reconciler over the embedded catalogue.
 func NewShippedTreeReconciler(db bun.IDB) (*TreeReconciler, error) {
-	cat, err := catalog.Load()
+	catalogue, err := NewShippedCatalogue()
 	if err != nil {
-		return nil, fmt.Errorf("load the shipped catalogue: %w", err)
+		return nil, err
 	}
-	return NewTreeReconciler(db, CatalogueFrom(cat)), nil
+	return NewTreeReconciler(db, catalogue), nil
 }
 
 // ReconcileAll reconciles every live project, one transaction each, in a stable
 // order. It stops at the first project whose tree it cannot prove: the projects
 // already reconciled stay committed (the run is idempotent), and the caller is
 // expected to refuse to serve.
+//
+// The refusal is the recorded decision (design D8) and is kept, because the write
+// paths validate every new edge and a tree the database cannot prove is not a
+// state a request may read. What the decision did not have is an operator repair
+// for a violation that predates the write gate: the pass leaves an already-set
+// parent untouched, so it cannot break a cycle. CutParent is that repair, reported
+// and scoped to one named edge, so the refusal is survivable rather than a reason
+// to hand-write SQL.
 func (r *TreeReconciler) ReconcileAll(ctx context.Context) (*TreeReconcileReport, error) {
 	if err := r.requireHierarchySchema(ctx); err != nil {
 		return nil, err
@@ -295,8 +306,10 @@ func (r *TreeReconciler) CheckProject(ctx context.Context, projectID string) ([]
 func (r *TreeReconciler) reconcileOne(ctx context.Context, projectID string) (*TreeReconcileResult, error) {
 	result := &TreeReconcileResult{ProjectID: projectID}
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewRaw(`SELECT pg_advisory_xact_lock(hashtext(?))`, projectID).Exec(ctx); err != nil {
-			return fmt.Errorf("take the ancestry advisory lock for project %s: %w", projectID, err)
+		// The project's type-tree key has one spelling, schemas.LockTypeTree:
+		// an inline copy is how a lock stops being the same lock (#1345).
+		if err := schemas.LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
 		}
 		if err := r.reconcileTx(ctx, tx, projectID, result); err != nil {
 			return err
@@ -478,7 +491,7 @@ func liveType(live map[string]string, name string) (string, bool) {
 // refuses and -apply could not clear.
 func (r *TreeReconciler) resolveAncestor(
 	ctx context.Context,
-	tx bun.Tx,
+	q bun.IDB,
 	projectID, name string,
 	live map[string]string,
 	depth int,
@@ -515,14 +528,14 @@ func (r *TreeReconciler) resolveAncestor(
 	if len(ct.definition) == 0 {
 		return "", fmt.Errorf("the shipped catalogue has no definition for %q, so its projection cannot be written", ct.spelling)
 	}
-	parent, err := r.resolveAncestor(ctx, tx, projectID, ct.parent, live, depth+1, result)
+	parent, err := r.resolveAncestor(ctx, q, projectID, ct.parent, live, depth+1, result)
 	if err != nil {
 		return "", err
 	}
 	if parent == "" {
 		parent = catalog.RootTypeName
 	}
-	if _, err := tx.NewRaw(`
+	if _, err := q.NewRaw(`
 		INSERT INTO kb.project_object_schema_registry
 			(project_id, type_name, source, schema_version, json_schema, parent_type, projected, enabled)
 		VALUES (?, ?, 'catalog', 1, ?, ?, true, true)
@@ -849,17 +862,19 @@ const startupReconcileTimeout = 10 * time.Minute
 // runs every Invoke before any lifecycle hook, so this pass commits — or refuses
 // — before a listener exists. It is idempotent, so an ordinary boot on a
 // reconciled database writes nothing.
-func RegisterTreeReconcile(db bun.IDB, log *slog.Logger) error {
+func RegisterTreeReconcile(db bun.IDB, catalogue Catalogue, log *slog.Logger) error {
 	log = log.With(logger.Scope("schemaregistry.tree_reconcile"))
-	reconciler, err := NewShippedTreeReconciler(db)
-	if err != nil {
-		return err
-	}
+	reconciler := NewTreeReconciler(db, catalogue)
 	ctx, cancel := context.WithTimeout(context.Background(), startupReconcileTimeout)
 	defer cancel()
 	report, err := reconciler.ReconcileAll(ctx)
 	if err != nil {
-		return fmt.Errorf("object-type ancestry reconciliation: %w", err)
+		// Name the remedy. The pass cannot repair an edge it did not create (an
+		// already-set parent is untouched), so a pre-existing cycle would
+		// otherwise read as "fix it in SQL" — and CutParent is exactly that fix.
+		return fmt.Errorf("object-type ancestry reconciliation: %w; "+
+			"inspect with `emergent-type-tree -all-projects`, then cut the offending edge with "+
+			"`emergent-type-tree -project <uuid> -apply -cut <type>`", err)
 	}
 	log.Info("object-type ancestry reconciliation complete",
 		"projects", len(report.Projects),

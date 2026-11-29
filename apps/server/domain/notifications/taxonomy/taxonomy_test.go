@@ -114,3 +114,39 @@ func TestDefaultEnabled(t *testing.T) {
 }
 
 func boolPtr(b bool) *bool { return &b }
+
+// TestSkillEventKeys pins the three skill lifecycle registrations: routine skill
+// activity is opt-out (on by default, suppressible), while a staged proposal is
+// required and actionable so suggest mode — and every agent's first proposal
+// under auto — cannot be silent or unsubscribable.
+func TestSkillEventKeys(t *testing.T) {
+	for _, key := range []string{EventSkillCreated, EventSkillUpdated} {
+		e, ok := Lookup(key)
+		if !ok {
+			t.Fatalf("%s is not registered", key)
+		}
+		if e.Scope != ScopeProject || e.Delivery != DeliveryOptOut || e.Category != "skills" {
+			t.Fatalf("%s = %+v, want project/optout/skills", key, e)
+		}
+		if !DefaultEnabled(e) || !ResolveDelivery(e, nil) {
+			t.Fatalf("%s must be delivered with no preference row", key)
+		}
+		if ResolveDelivery(e, boolPtr(false)) {
+			t.Fatalf("%s must be suppressible", key)
+		}
+	}
+
+	staged, ok := Lookup(EventSkillProposalStaged)
+	if !ok {
+		t.Fatalf("%s is not registered", EventSkillProposalStaged)
+	}
+	if staged.Scope != ScopeProject || staged.Delivery != DeliveryRequired || staged.Category != "skills" {
+		t.Fatalf("%s = %+v, want project/required/skills", EventSkillProposalStaged, staged)
+	}
+	if !staged.RequiresAction || !staged.Actionable {
+		t.Fatalf("%s must be actionable and require action", EventSkillProposalStaged)
+	}
+	if !ResolveDelivery(staged, boolPtr(false)) {
+		t.Fatalf("%s must be delivered even when explicitly disabled", EventSkillProposalStaged)
+	}
+}

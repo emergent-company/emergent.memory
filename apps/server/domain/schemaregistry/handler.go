@@ -3,6 +3,7 @@ package schemaregistry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -136,7 +137,7 @@ func (h *Handler) GetObjectType(c echo.Context) error {
 
 // GetTypeVersionHistory handles GET /api/schema-registry/projects/:projectId/types/:typeName/versions
 // @Summary      Get object type version history
-// @Description  Returns the persisted version history for a registered object type, newest first
+// @Description  Returns the persisted version history for a registered object type, newest first. A retired type's history is readable under the archived spelling RetireType returned; its definition read remains a 404.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -249,6 +250,16 @@ func (h *Handler) CreateType(c echo.Context) error {
 
 	entry, err := h.repo.CreateType(c.Request().Context(), projectID, user.ID, &req)
 	if err != nil {
+		// The repository's tree validation returns an apperror already — a 422
+		// naming the types involved. The schema-registry endpoints document 400
+		// for an invalid request (and no 422), so it is surfaced as a bad request
+		// with the validator's message intact (design D7).
+		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
+			if appErr.HTTPStatus == http.StatusUnprocessableEntity {
+				return apperror.NewBadRequest(appErr.Message)
+			}
+			return appErr
+		}
 		if strings.Contains(err.Error(), "project not found") {
 			return apperror.NewBadRequest("Project not found")
 		}
@@ -295,6 +306,16 @@ func (h *Handler) UpdateType(c echo.Context) error {
 
 	entry, err := h.repo.UpdateType(c.Request().Context(), projectID, typeName, &req)
 	if err != nil {
+		// Tree validation is an apperror validation error naming the types; the
+		// endpoint documents 400 for an invalid request, so pass the message
+		// through as a bad request rather than a 422 the contract does not list
+		// (design D7).
+		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
+			if appErr.HTTPStatus == http.StatusUnprocessableEntity {
+				return apperror.NewBadRequest(appErr.Message)
+			}
+			return appErr
+		}
 		if strings.Contains(err.Error(), "project not found") {
 			return apperror.NewBadRequest("Project not found")
 		}
@@ -312,7 +333,7 @@ func (h *Handler) UpdateType(c echo.Context) error {
 
 // DeleteType handles DELETE /api/schema-registry/projects/:projectId/types/:typeName
 // @Summary      Delete registered type
-// @Description  Removes a type from the project schema registry
+// @Description  Removes a leaf type from the project schema registry. A type that still has live child types is refused with 409 naming them, and its version history is deleted with it.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -322,6 +343,7 @@ func (h *Handler) UpdateType(c echo.Context) error {
 // @Failure      400 {object} apperror.Error "Bad request"
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Failure      404 {object} apperror.Error "Type not found"
+// @Failure      409 {object} apperror.Error "Type still has live children"
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/types/{typeName} [delete]
 // @Security     bearerAuth
@@ -335,6 +357,13 @@ func (h *Handler) DeleteType(c echo.Context) error {
 
 	err := h.repo.DeleteType(c.Request().Context(), projectID, typeName)
 	if err != nil {
+		// A type that still has live children is a state conflict (409), the same
+		// status a duplicate name gets on create: the request is well formed, the
+		// registry's state is what refuses it. The repository returns the conflict
+		// already, naming the children so the caller knows what to re-parent.
+		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
+			return appErr
+		}
 		if strings.Contains(err.Error(), "project not found") {
 			return apperror.NewBadRequest("Project not found")
 		}
@@ -345,6 +374,51 @@ func (h *Handler) DeleteType(c echo.Context) error {
 	}
 
 	return c.NoContent(http.StatusNoContent)
+}
+
+// RetireType handles POST /api/schema-registry/projects/:projectId/types/:typeName/retire
+// @Summary      Retire registered type
+// @Description  Retires a leaf type in place: it stops being offered, its definition history is kept, and its original spelling is freed for a new declaration. A pack-contributed type is retired the same way; because the pack keeps declaring it, the compiled-types view, extraction/validation and the classifier prompt filter that declaration against the retirement record, and a pack re-install does not resurrect the type. A type that still has live child types is refused with 409 naming them, and an already-retired type is reported as a conflict rather than silently retired twice.
+// @Tags         schema-registry
+// @Accept       json
+// @Produce      json
+// @Param        projectId path string true "Project ID (UUID)"
+// @Param        typeName path string true "Object type name"
+// @Success      200 {object} RetiredType "The archived spelling the type now holds"
+// @Failure      400 {object} apperror.Error "Bad request"
+// @Failure      401 {object} apperror.Error "Unauthorized"
+// @Failure      404 {object} apperror.Error "Type not found"
+// @Failure      409 {object} apperror.Error "Type still has live children, or is already retired"
+// @Failure      500 {object} apperror.Error "Internal server error"
+// @Router       /api/schema-registry/projects/{projectId}/types/{typeName}/retire [post]
+// @Security     bearerAuth
+func (h *Handler) RetireType(c echo.Context) error {
+
+	projectID := c.Param("projectId")
+	typeName := c.Param("typeName")
+	if projectID == "" || typeName == "" {
+		return apperror.NewBadRequest("projectId and typeName are required")
+	}
+
+	retired, err := h.repo.RetireType(c.Request().Context(), projectID, typeName)
+	if err != nil {
+		// A type with live children and an already-retired type are both state
+		// conflicts (409), the same status a duplicate name gets on create: the
+		// request is well formed and names a type the registry knows about, and
+		// the registry's state is what refuses it.
+		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
+			return appErr
+		}
+		if strings.Contains(err.Error(), "project not found") {
+			return apperror.NewBadRequest("Project not found")
+		}
+		if strings.Contains(err.Error(), "type not found") {
+			return apperror.NewNotFound("Type", typeName)
+		}
+		return apperror.NewInternal("failed to retire type", err)
+	}
+
+	return c.JSON(http.StatusOK, retired)
 }
 
 // ListRelationshipTypes handles GET /api/schema-registry/projects/:projectId/relationship-types

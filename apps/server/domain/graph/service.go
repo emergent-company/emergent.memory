@@ -111,6 +111,16 @@ type Service struct {
 	// deterministic newest-wins instead (see SetConflictReconciler).
 	conflictReconciler ConflictReconciler
 
+	// mergeJudge is the optional decision-model judge for similarity-probe
+	// pairs. Nil disables judging; the pairs are then left for review exactly
+	// as the merge policy dictates (see WithMergeJudge).
+	mergeJudge MergeJudge
+
+	// mergeJudgePolicy resolves the project's stored merge-policy judge
+	// settings. It is the authority a request is clamped to; nil disables the
+	// judge because a request must never bypass project policy.
+	mergeJudgePolicy MergeJudgePolicySource
+
 	// bulkUpdateMaxItems caps the number of items accepted by a bulk-update
 	// request (default 100, overridden from config).
 	bulkUpdateMaxItems int
@@ -268,6 +278,25 @@ func (s *Service) WithBranchNotificationResolver(resolver BranchNotificationReso
 // residual conflicts instead of asking an LLM to combine them.
 func (s *Service) SetConflictReconciler(r ConflictReconciler) {
 	s.conflictReconciler = r
+}
+
+// WithMergeJudge injects the optional decision-model judge for
+// similarity-probe pairs. Nil-safe: without it, a "similar" pair is resolved by
+// the merge policy alone (under "partial" that means it is left for review).
+// Returns the service so the wiring reads like the other optional graph hooks.
+func (s *Service) WithMergeJudge(j MergeJudge) *Service {
+	s.mergeJudge = j
+	return s
+}
+
+// WithMergeJudgePolicySource supplies the project-policy authority for the
+// optional judge. Without it a merge request can never enable the judge: the
+// request fields are clamped to this policy, so a caller cannot turn judging on
+// for a project whose policy leaves it off, lower its confidence floor, or
+// raise its billed-call cap.
+func (s *Service) WithMergeJudgePolicySource(p MergeJudgePolicySource) *Service {
+	s.mergeJudgePolicy = p
+	return s
 }
 
 // emitObjectCreated emits a graph_object entity.created event (no-op if events not wired).
@@ -1430,7 +1459,60 @@ func (s *Service) CreateOrUpdate(ctx context.Context, projectID uuid.UUID, req *
 	if req.Key == nil || *req.Key == "" {
 		return nil, false, apperror.ErrBadRequest.WithMessage("key is required for upsert")
 	}
+	key := *req.Key
+	return s.upsertObject(ctx, projectID, req, actorID, upsertIdentity{
+		find: func(db bun.IDB) (*GraphObject, error) {
+			return s.repo.FindHeadByTypeAndKeyNS(ctx, db, projectID, req.BranchID, req.Namespace, req.Type, key)
+		},
+		lock: func(tx bun.Tx) error {
+			return s.repo.AcquireObjectUpsertLock(ctx, tx, projectID, req.Type, key)
+		},
+	})
+}
 
+// CreateOrUpdateByExternalRef is CreateOrUpdate for an object that carries no
+// internal key: the caller names the source-scoped external coordinate, the
+// identity is stamped into properties, and the existing HEAD is resolved from
+// those properties. Source-synced objects (GitHub issues, pull requests, review
+// lanes) use it so they never need a user-visible or encoded key.
+func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uuid.UUID, req *CreateGraphObjectRequest, actorID *uuid.UUID, ref ExternalRefIdentity) (*GraphObjectResponse, bool, error) {
+	ref = ref.normalized()
+	if !ref.Valid() {
+		return nil, false, apperror.ErrBadRequest.WithMessage("external reference requires source_id and external_id")
+	}
+	// Stamp the identity into a copy: the caller's request and property map are
+	// left untouched, so reusing either for another record cannot leak a stale
+	// identity onto it.
+	props := make(map[string]any, len(req.Properties)+3)
+	for k, v := range req.Properties {
+		props[k] = v
+	}
+	for k, v := range ref.Properties() {
+		props[k] = v
+	}
+	reqCopy := *req
+	reqCopy.Properties = props
+	req = &reqCopy
+	return s.upsertObject(ctx, projectID, req, actorID, upsertIdentity{
+		find: func(db bun.IDB) (*GraphObject, error) {
+			return s.repo.FindHeadByExternalRef(ctx, db, projectID, req.BranchID, req.Type, ref)
+		},
+		lock: func(tx bun.Tx) error {
+			return s.repo.AcquireObjectUpsertLock(ctx, tx, projectID, req.Type, ref.LockKey())
+		},
+	})
+}
+
+// upsertIdentity is how an upsert resolves the existing HEAD and serializes
+// concurrent writers — by (type, key) or by external reference.
+type upsertIdentity struct {
+	find func(bun.IDB) (*GraphObject, error)
+	lock func(bun.Tx) error
+}
+
+// upsertObject is the shared body of the upserts. The identity decides which
+// existing HEAD is updated and which advisory lock serializes the write.
+func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *CreateGraphObjectRequest, actorID *uuid.UUID, ident upsertIdentity) (*GraphObjectResponse, bool, error) {
 	// Validate properties against schema
 	validatedProps, err := s.validateObjectProperties(ctx, projectID, req.Type, req.Properties)
 	if err != nil {
@@ -1446,13 +1528,13 @@ func (s *Service) CreateOrUpdate(ctx context.Context, projectID uuid.UUID, req *
 	}
 	defer s.rollbackTx(tx)
 
-	// Acquire advisory lock for this (project_id, type, key) identity
-	if err := s.repo.AcquireObjectUpsertLock(ctx, tx.Tx, projectID, req.Type, *req.Key); err != nil {
+	// Serialize concurrent upserts on the same identity.
+	if err := ident.lock(tx.Tx); err != nil {
 		return nil, false, err
 	}
 
 	// Check if object already exists
-	existing, err := s.repo.FindHeadByTypeAndKeyNS(ctx, tx.Tx, projectID, req.BranchID, req.Namespace, req.Type, *req.Key)
+	existing, err := ident.find(tx.Tx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -5302,6 +5384,28 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		// (Rels with remapped endpoints are checked there.)
 	}
 
+	// ── Optional decision-model judge for similarity pairs ─────────────────
+	// The cosine probe only says "these two embed close together". A judge
+	// answers the closed question the probe cannot: same real-world entity, or
+	// two siblings? A confident "same" lets the pair be absorbed (no reviewer);
+	// a confident "different" lets it through as an ordinary addition; an
+	// uncertain answer keeps the preset's review behaviour. Off unless the
+	// caller (or the project's pipeline policy) opts in.
+	judgeEnabled, judgeThreshold, judgeMaxPerRun := s.effectiveMergeJudgeSettings(ctx, projectID, req)
+	judgeCalls, judgeSame, judgeDistinct := 0, 0, 0
+	if judgeEnabled {
+		judgeCalls, judgeSame, judgeDistinct = s.judgeSimilarObjects(
+			ctx, projectID, judgeThreshold, judgeMaxPerRun,
+			objectSummaries, sourceObjects, targetObjects)
+		if judgeDistinct > 0 {
+			// The judge turned these parked "similar" pairs into ordinary
+			// additions; keep the response counts consistent with the statuses
+			// the caller will see.
+			similarCount -= judgeDistinct
+			addedCount += judgeDistinct
+		}
+	}
+
 	// Pre-compute resolution labels for dry-run display.
 	resolvedCount := 0
 	skippedCount := 0
@@ -5391,7 +5495,7 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 				}
 			}
 		case "similar":
-			switch settings.SimilarityAction {
+			switch similarityActionForSummary(sum, settings.SimilarityAction) {
 			case "enrich", "theirs":
 				sum.Resolution = "absorbed-enrich"
 				resolvedCount++
@@ -5460,6 +5564,10 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		ResolvedCount:                 resolvedCount,
 		SkippedCount:                  skippedCount,
 		SimilarCount:                  similarCount,
+		JudgeEnabled:                  judgeEnabled,
+		JudgeCalls:                    judgeCalls,
+		JudgeSameEntityCount:          judgeSame,
+		JudgeDistinctCount:            judgeDistinct,
 		LeftForReviewCount:            leftForReview,
 		Objects:                       responseObjectSummaries,
 		Truncated:                     truncated,
@@ -6064,10 +6172,13 @@ func (s *Service) applyMerge(
 			appliedCount++
 
 		case "similar":
-			// A semantically similar target object was found. "suggest" policy leaves
-			// the object on the staging branch (no write to target); all other policies
-			// absorb the source object into the existing target entity.
-			if settings.SimilarityAction == "suggest" || settings.SimilarityAction == "" {
+			// A semantically similar target object was found. A confident
+			// same-entity judge verdict overrides the preset's action; otherwise
+			// "suggest" policy leaves the object on the staging branch (no write
+			// to target), and all other policies absorb the source object into
+			// the existing target entity.
+			similarityAction := similarityActionForSummary(summary, settings.SimilarityAction)
+			if similarityAction == "suggest" || similarityAction == "" {
 				// Flag for human review — no structural change.
 				continue
 			}
@@ -6089,9 +6200,9 @@ func (s *Service) applyMerge(
 			}
 
 			// Merge properties per policy.
-			mergedProps, changedKeys := applyPropsPolicy(src.Properties, existingTarget.Properties, settings.SimilarityAction)
+			mergedProps, changedKeys := applyPropsPolicy(src.Properties, existingTarget.Properties, similarityAction)
 			summary.EnrichedKeys = changedKeys
-			summary.Resolution = "absorbed-" + settings.SimilarityAction
+			summary.Resolution = "absorbed-" + similarityAction
 
 			// Provenance is exempt from policy: union the target and source
 			// provenance so absorbing a similar entity retains both documents'
@@ -6111,8 +6222,11 @@ func (s *Service) applyMerge(
 				changeSummary := map[string]any{
 					"source":           "similarity-merge",
 					"similarity_score": summary.SimilarityScore,
-					"action":           settings.SimilarityAction,
+					"action":           similarityAction,
 					"enriched_keys":    changedKeys,
+				}
+				if summary.JudgeVerdict != nil {
+					changeSummary["judge"] = summary.JudgeVerdict
 				}
 				newVersion := &GraphObject{
 					Type:          existingTarget.Type,

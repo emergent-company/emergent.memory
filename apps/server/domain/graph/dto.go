@@ -1009,6 +1009,23 @@ type BranchMergeRequest struct {
 	// deterministic newest-wins. 0 uses the default (50). Only consulted when
 	// the resolved conflict action is "reconcile".
 	ReconcileMaxPerRun int `json:"reconcile_max_per_run,omitempty"`
+
+	// SameEntityJudge requests the optional decision-model judge over objects
+	// the cosine similarity probe classified as "similar". A confident verdict
+	// absorbs a duplicate or lets a distinct sibling through as an addition;
+	// an uncertain one leaves the pair for review. This is a request, not an
+	// override: the project's knowledge-pipeline policy must also enable the
+	// judge, and these fields are clamped to it.
+	SameEntityJudge bool `json:"same_entity_judge,omitempty"`
+	// JudgeThreshold is the minimum calibrated confidence for acting on a
+	// judge verdict (0–1). 0 inherits the project policy (default 0.85). A
+	// request may raise the floor but never lower it.
+	JudgeThreshold float32 `json:"judge_threshold,omitempty"`
+	// JudgeMaxPerRun caps judge calls per merge. 0 inherits the project policy
+	// (default 50, hard ceiling 1000). A request may lower the cap but never
+	// raise it above the policy value. Only consulted when SameEntityJudge is
+	// set and the project policy enables the judge.
+	JudgeMaxPerRun int `json:"judge_max_per_run,omitempty"`
 }
 
 // BranchMergeResponse is the response for branch merge endpoint.
@@ -1033,6 +1050,15 @@ type BranchMergeResponse struct {
 	ResolvedCount int `json:"resolved_count,omitempty"`
 	SkippedCount  int `json:"skipped_count,omitempty"`
 	SimilarCount  int `json:"similar_count,omitempty"` // objects matched by similarity
+	// JudgeEnabled reports whether the optional decision-model judge ran for
+	// this merge. JudgeCalls is how many similarity pairs it judged;
+	// JudgeSameEntityCount and JudgeDistinctCount split the confident verdicts
+	// into absorbed duplicates and distinct additions. Pairs below the
+	// confidence threshold appear in JudgeCalls only.
+	JudgeEnabled         bool `json:"judge_enabled,omitempty"`
+	JudgeCalls           int  `json:"judge_calls,omitempty"`
+	JudgeSameEntityCount int  `json:"judge_same_entity_count,omitempty"`
+	JudgeDistinctCount   int  `json:"judge_distinct_count,omitempty"`
 	// LeftForReviewCount is the number of source objects that were NOT merged and
 	// remain on the source branch for human decision (conflicts preserved and
 	// similarity "suggest" matches). Non-zero implies a partial merge.
@@ -1145,10 +1171,15 @@ type BranchMergeObjectSummary struct {
 	TargetPaths  []string   `json:"target_paths,omitempty"`
 	Conflicts    []string   `json:"conflicts,omitempty"`
 	EnrichedKeys []string   `json:"enriched_keys,omitempty"` // keys added/updated from source
-	// Similarity fields — populated when Status == "similar"
+	// Similarity fields — populated for a similarity-probe candidate. They stay
+	// set on an "added" object the judge ruled a distinct entity, as the reason
+	// it was probed.
 	SimilarityScore   float32    `json:"similarity_score,omitempty"`    // 0–1, higher = more similar
 	SimilarTargetID   *uuid.UUID `json:"similar_target_id,omitempty"`   // canonical_id of matched target
 	SimilarTargetName string     `json:"similar_target_name,omitempty"` // display name of matched target
+	// JudgeVerdict is the optional decision-model answer for this pair, when a
+	// judge ran. Decided is false when the answer was below the threshold.
+	JudgeVerdict *MergeJudgeRecord `json:"judge_verdict,omitempty"`
 	// SameEntityTargetID is the target-branch canonical_id an exact (type,key)
 	// same-entity source collapses into. Non-nil when Status is "fast_forward" or
 	// "conflict" but the source carried a different canonical ID (a re-extraction

@@ -253,6 +253,15 @@ func coreFxOptions() fx.Option {
 		// interface it needs.
 		fx.Provide(newDocumentEventNotifier),
 
+		// Cross-domain wiring: announce skill lifecycle events (created, updated)
+		// and staged capture proposals to a project's members, then resolve the
+		// staged row when the proposal is decided. Provided as separate interface
+		// bindings because skills declares three seams: the repository calls the
+		// first, the capture loop the second, the proposal service the third.
+		fx.Provide(newSkillEventNotifier),
+		fx.Provide(newSkillProposalNotifier),
+		fx.Provide(newSkillProposalResolver),
+
 		// Cross-domain wiring: resolve review-ready notifications when a staging
 		// branch is merged. The notifications service satisfies graph's
 		// BranchNotificationResolver interface directly (no adapter needed).
@@ -273,6 +282,16 @@ func featureFxOptions(f config.FeatureSet) []fx.Option {
 		// Expose agents.Repository as blueprints.AgentRepo (agents feature only).
 		opts = append(opts, fx.Provide(func(agentRepo *agents.Repository) blueprints.AgentRepo {
 			return agentRepo
+		}))
+		// Wire agents.TriggerService into projects.Service as the
+		// AgentTriggerSyncer (agents feature only) so a project soft-delete stops
+		// its scheduled agents in the same request instead of at the next
+		// process start (#1287). Installed through a setter in an fx.Invoke, not
+		// an fx.Provide: *agents.TriggerService needs *mcp.Service, which needs
+		// *projects.Service, so resolving it as a projects constructor argument
+		// closes a cycle and the server refuses to start (18d3041e7).
+		opts = append(opts, fx.Invoke(func(projectsSvc *projects.Service, triggerSvc *agents.TriggerService) {
+			projectsSvc.SetAgentTriggerSyncer(triggerSvc)
 		}))
 	}
 	if f.MCP {

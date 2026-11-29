@@ -26,6 +26,7 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/ftsquery"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 	"github.com/emergent-company/emergent.memory/pkg/pgutils"
+	"github.com/emergent-company/emergent.memory/pkg/runstatus"
 )
 
 // Repository handles database operations for graph objects and relationships.
@@ -1623,6 +1624,64 @@ func (r *Repository) FindHeadByTypeAndKeyNS(ctx context.Context, db bun.IDB, pro
 	return &obj, nil
 }
 
+// FindHeadByExternalRef returns the HEAD version of an object identified by its
+// source-scoped external coordinate (properties.source_id + external_id, plus
+// lane for a work lane) instead of a key. It is the keyless counterpart of
+// FindHeadByTypeAndKey for source-synced objects. Returns nil, nil if not found.
+//
+// At most one row can match: idx_graph_objects_external_ref is unique on the
+// identity for HEAD rows, so a duplicate cannot be stored. Deleted rows are NOT
+// filtered out (the keyed finders do not filter them either), so the upsert
+// restore path sees a tombstoned HEAD instead of creating a second object; the
+// tombstone keeps the identity slot until the restore supersedes it.
+func (r *Repository) FindHeadByExternalRef(ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, objType string, ref ExternalRefIdentity) (*GraphObject, error) {
+	var obj GraphObject
+	q := newFindHeadByExternalRefQuery(db, &obj, projectID, branchID, objType, ref)
+	if err := q.Scan(ctx); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil // Not found is not an error for this method
+		}
+		return nil, apperror.ErrDatabase.WithInternal(err)
+	}
+
+	return &obj, nil
+}
+
+// newFindHeadByExternalRefQuery builds the keyless HEAD lookup. It is separate
+// from the scan so a unit test can pin its predicate. The `properties ?
+// 'external_id'` existence test it carries is redundant under 00334's unique
+// index — an equality already implies key existence — but it is kept because it
+// is what made 00331's partial index usable, and Postgres does not infer it from
+// the equality. Dropping it would silently reintroduce a sequential scan on a
+// database where the index swap has not run yet.
+func newFindHeadByExternalRefQuery(db bun.IDB, dest *GraphObject, projectID uuid.UUID, branchID *uuid.UUID, objType string, ref ExternalRefIdentity) *bun.SelectQuery {
+	ref = ref.normalized()
+	q := db.NewSelect().
+		Model(dest).
+		Where("project_id = ?", projectID).
+		Where("type = ?", objType).
+		Where("properties->>'"+ExternalRefSourceIDProperty+"' = ?", ref.SourceID).
+		Where("properties->>'"+ExternalRefExternalIDProperty+"' = ?", ref.ExternalID).
+		// Kept so the lookup can use the index on either shape: 00331's partial
+		// index was predicated on this existence test (Postgres does not infer it
+		// from the equality above), and 00334 replaces the predicate with the HEAD
+		// predicates. The test is implied by the equality either way, so it
+		// changes no result.
+		Where("properties \\? ?", ExternalRefExternalIDProperty).
+		Where("COALESCE(properties->>'"+ExternalRefLaneProperty+"', '') = ?", ref.Lane).
+		Where("supersedes_id IS NULL").
+		OrderExpr("version DESC").
+		Limit(1)
+
+	if branchID != nil {
+		q = q.Where("branch_id = ?", *branchID)
+	} else {
+		q = q.Where("branch_id IS NULL")
+	}
+
+	return q
+}
+
 // FindHeadsByTypeAndKeys returns HEAD rows (supersedes_id IS NULL) for the given
 // project + type + branch (main graph when branchID is nil) whose key is one of keys.
 // It matches FindHeadByTypeAndKeyNS semantics: the type IS filtered, deleted_at is
@@ -1789,9 +1848,11 @@ func boardEnabledTypeNamesFromRaw(raw json.RawMessage) []string {
 
 // listBoardWorkObjects returns the HEAD rows of board-enabled work objects on
 // the main graph, optionally filtered by status and/or type, ordered by
-// updated_at ascending. refs is the set of per-project board-enabled
-// (project_id, type) pairs. status empty means all statuses; typeName empty
-// means all board-enabled types.
+// updated_at descending (canonical_id as the tiebreak, so the order is total).
+// limit is applied per (project_id, type): each type contributes its newest
+// limit rows, so one busy type cannot crowd every other type off the board.
+// refs is the set of per-project board-enabled (project_id, type) pairs. status
+// empty means all statuses; typeName empty means all board-enabled types.
 func (r *Repository) listBoardWorkObjects(ctx context.Context, refs []boardEnabledTypeRef, status, typeName string, limit int) ([]*GraphObject, error) {
 	if len(refs) == 0 {
 		return []*GraphObject{}, nil
@@ -1804,15 +1865,90 @@ func (r *Repository) listBoardWorkObjects(ctx context.Context, refs []boardEnabl
 	}
 
 	cols := make([]string, 0, len(graphObjectDetailColumns))
+	outerCols := make([]string, 0, len(graphObjectDetailColumns))
 	for _, c := range graphObjectDetailColumns {
 		cols = append(cols, "go."+c)
+		outerCols = append(outerCols, "t."+c)
 	}
 	values := make([]string, 0, len(refs))
-	args := make([]any, 0, len(refs)*2+3)
+	args := make([]any, 0, len(refs)*2+4)
 	for _, ref := range refs {
 		values = append(values, "(?::uuid, ?)")
 		args = append(args, ref.ProjectID.String(), ref.Type)
 	}
+
+	// The window ranks each type's rows on its own before the cap is applied;
+	// a plain ORDER BY ... LIMIT would let the busiest type fill the whole
+	// page. The outer select drops the rank column and restores a single
+	// newest-first order across types.
+	query := fmt.Sprintf(`
+		SELECT %s
+		FROM (
+			SELECT %s,
+			  row_number() OVER (
+			    PARTITION BY go.project_id, go.type
+			    ORDER BY go.updated_at DESC, go.canonical_id DESC
+			  ) AS board_rank
+			FROM kb.graph_objects go
+			JOIN (VALUES %s) AS bt(project_id, type)
+			  ON go.project_id = bt.project_id AND go.type = bt.type
+			WHERE go.branch_id IS NULL
+			  AND go.supersedes_id IS NULL
+			  AND go.deleted_at IS NULL`,
+		strings.Join(outerCols, ", "), strings.Join(cols, ", "), strings.Join(values, ", "))
+	if status != "" {
+		query += "\n\t\t\t  AND go.status = ?"
+		args = append(args, status)
+	}
+	if typeName != "" {
+		query += "\n\t\t\t  AND go.type = ?"
+		args = append(args, typeName)
+	}
+	query += `
+		) AS t
+		WHERE t.board_rank <= ?
+		ORDER BY t.updated_at DESC, t.canonical_id DESC`
+	args = append(args, limit)
+
+	objs := make([]*GraphObject, 0)
+	if err := r.db.NewRaw(query, args...).Scan(ctx, &objs); err != nil {
+		return nil, fmt.Errorf("list board work objects: %w", err)
+	}
+	return objs, nil
+}
+
+// listWorkingWorkObjects returns the HEAD rows of board-enabled work objects an
+// agent definition currently owns — the objects with at least one live run on
+// their subject attributed to it. Attribution is
+// COALESCE(run.agent_definition_id, agent.agent_definition_id): a run created
+// before the definition column was populated carries the definition only on its
+// agent row (see #873), and in production that is every live run.
+//
+// It is an at-a-glance list for one agent, not a board page: rows are newest
+// first and limit is a plain cap, not a per-type one. refs is the project's
+// board-enabled (project_id, type) set.
+func (r *Repository) listWorkingWorkObjects(ctx context.Context, refs []boardEnabledTypeRef, agentDefinitionID string, limit int) ([]*GraphObject, error) {
+	if len(refs) == 0 || agentDefinitionID == "" {
+		return []*GraphObject{}, nil
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	cols := make([]string, 0, len(graphObjectDetailColumns))
+	for _, c := range graphObjectDetailColumns {
+		cols = append(cols, "go."+c)
+	}
+	values := make([]string, 0, len(refs))
+	args := make([]any, 0, len(refs)*2+4)
+	for _, ref := range refs {
+		values = append(values, "(?::uuid, ?)")
+		args = append(args, ref.ProjectID.String(), ref.Type)
+	}
+	args = append(args, bun.In(runstatus.LiveStrings()), agentDefinitionID, limit)
 
 	query := fmt.Sprintf(`
 		SELECT %s
@@ -1821,22 +1957,22 @@ func (r *Repository) listBoardWorkObjects(ctx context.Context, refs []boardEnabl
 		  ON go.project_id = bt.project_id AND go.type = bt.type
 		WHERE go.branch_id IS NULL
 		  AND go.supersedes_id IS NULL
-		  AND go.deleted_at IS NULL`,
+		  AND go.deleted_at IS NULL
+		  AND EXISTS (
+		    SELECT 1
+		    FROM kb.agent_runs ar
+		    JOIN kb.agents ag ON ag.id = ar.agent_id AND ag.project_id = go.project_id
+		    WHERE ar.subject_object_id = go.canonical_id
+		      AND ar.status IN (?)
+		      AND COALESCE(ar.agent_definition_id, ag.agent_definition_id) = ?
+		  )
+		ORDER BY go.updated_at DESC, go.canonical_id DESC
+		LIMIT ?`,
 		strings.Join(cols, ", "), strings.Join(values, ", "))
-	if status != "" {
-		query += "\n\t\t  AND go.status = ?"
-		args = append(args, status)
-	}
-	if typeName != "" {
-		query += "\n\t\t  AND go.type = ?"
-		args = append(args, typeName)
-	}
-	query += "\n\t\tORDER BY go.updated_at ASC\n\t\tLIMIT ?"
-	args = append(args, limit)
 
 	objs := make([]*GraphObject, 0)
 	if err := r.db.NewRaw(query, args...).Scan(ctx, &objs); err != nil {
-		return nil, fmt.Errorf("list board work objects: %w", err)
+		return nil, fmt.Errorf("list work objects worked by agent definition: %w", err)
 	}
 	return objs, nil
 }

@@ -154,3 +154,501 @@ objectTypeSchemas:
       title: Location Name
   required:
   - course_mode
+- name: EventSeries
+  label: Event Series
+  description: A recurring series of events such as an annual conference or a concert tour.
+  category: event
+  parent: Event
+  labels:
+  - event series
+  - recurring event
+  - series of events
+  ui:
+    icon: tabler--calendar
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The series' name.
+    description:
+      type: string
+      description: What the series covers.
+    start_date:
+      type: date
+      title: Start date
+      description: When the series began (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: End date
+      description: When the series ended (YYYY-MM-DD), if applicable.
+    frequency:
+      type: string
+      description: How often the series recurs.
+      enum:
+      - daily
+      - weekly
+      - monthly
+      - quarterly
+      - annual
+      - irregular
+    url:
+      type: url
+      description: Series page or schedule URL.
+  required:
+  - name
+- name: Festival
+  label: Festival
+  description: A festival, fair or gala that gathers people over one or more days.
+  category: event
+  parent: Event
+  labels:
+  - festival
+  - fair
+  - gala
+  - carnival
+  ui:
+    icon: tabler--calendar-event
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The festival's name.
+    start_date:
+      type: date
+      description: When the festival starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the festival ends (YYYY-MM-DD).
+      title: End Date
+    festival_type:
+      type: string
+      description: Kind of festival.
+      enum:
+      - music
+      - film
+      - arts
+      - food
+      - cultural
+      - religious
+      - seasonal
+      - other
+      title: Festival Type
+    venue_name:
+      type: string
+      description: Venue or host location for the festival.
+      title: Venue Name
+    url:
+      type: url
+      description: Festival page, programme or ticket URL.
+  required:
+  - name
+- name: SportsEvent
+  label: Sports Event
+  description: A match, fixture or tournament in a sport.
+  category: event
+  parent: Event
+  labels:
+  - sports event
+  - sporting event
+  - match
+  - tournament
+  - fixture
+  ui:
+    icon: tabler--users
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The event's name.
+    start_date:
+      type: date
+      description: When the event starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the event ends (YYYY-MM-DD).
+      title: End Date
+    sport:
+      type: string
+      description: Sport played, e.g. football or tennis.
+    home_team:
+      type: string
+      description: Home team or competitor.
+      title: Home Team
+    away_team:
+      type: string
+      description: Away team or competitor.
+      title: Away Team
+    venue_name:
+      type: string
+      description: Stadium, arena or course name.
+      title: Venue Name
+    result:
+      type: string
+      description: Final score or outcome.
+  required:
+  - name
+- name: SocialEvent
+  label: Social Event
+  description: A party, gathering or meetup held for people to socialise.
+  category: event
+  parent: Event
+  labels:
+  - social event
+  - party
+  - gathering
+  - meetup
+  ui:
+    icon: tabler--users
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The event's name.
+    start_date:
+      type: date
+      description: When the event starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the event ends (YYYY-MM-DD).
+      title: End Date
+    host_name:
+      type: string
+      description: Person or organization hosting the event.
+      title: Host Name
+    venue_name:
+      type: string
+      description: Place the gathering is held at.
+      title: Venue Name
+    attendee_count:
+      type: integer
+      description: Approximate number of attendees.
+      minimum: 0
+      title: Attendee Count
+  required:
+  - name
+- name: ScreeningEvent
+  label: Screening Event
+  description: A screening of a film or video for an audience.
+  category: event
+  parent: Event
+  labels:
+  - screening
+  - film screening
+  ui:
+    icon: tabler--movie
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The screening's name.
+    start_date:
+      type: date
+      description: When the screening starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the screening ends (YYYY-MM-DD).
+      title: End Date
+    film_name:
+      type: string
+      description: Title of the work being screened.
+      title: Film Name
+    venue_name:
+      type: string
+      description: Cinema or venue name.
+      title: Venue Name
+    subtitle_language:
+      type: string
+      description: Subtitle language, when subtitled.
+      title: Subtitle Language
+  required:
+  - name
+- name: TheaterEvent
+  label: Theater Event
+  description: A stage play or other live theatre performance.
+  category: event
+  parent: Event
+  labels:
+  - theater event
+  - theatre event
+  - stage play
+  - theater performance
+  ui:
+    icon: tabler--palette
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The performance's name.
+    start_date:
+      type: date
+      description: When the performance starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the performance run ends (YYYY-MM-DD).
+      title: End Date
+    production_name:
+      type: string
+      description: Producing company or troupe.
+      title: Production Name
+    venue_name:
+      type: string
+      description: Theatre or auditorium name.
+      title: Venue Name
+  required:
+  - name
+- name: ComedyEvent
+  label: Comedy Event
+  description: A stand-up or comedy show performed live.
+  category: event
+  parent: Event
+  labels:
+  - comedy event
+  - stand-up
+  - comedy show
+  ui:
+    icon: tabler--message-star
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The show's name.
+    start_date:
+      type: date
+      description: When the show starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the show ends (YYYY-MM-DD).
+      title: End Date
+    performer_name:
+      type: string
+      description: Headline comedian or act.
+      title: Performer Name
+    venue_name:
+      type: string
+      description: Comedy club or venue name.
+      title: Venue Name
+  required:
+  - name
+- name: ExhibitionEvent
+  label: Exhibition Event
+  description: An art exhibition, expo or curated display open to visitors.
+  category: event
+  parent: Event
+  labels:
+  - exhibition
+  - art exhibition
+  - expo
+  ui:
+    icon: tabler--palette
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The exhibition's name.
+    start_date:
+      type: date
+      description: When the exhibition opens (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the exhibition closes (YYYY-MM-DD).
+      title: End Date
+    exhibition_type:
+      type: string
+      description: Kind of exhibition.
+      enum:
+      - art
+      - trade
+      - science
+      - history
+      - photography
+      - other
+      title: Exhibition Type
+    venue_name:
+      type: string
+      description: Gallery, museum or hall name.
+      title: Venue Name
+  required:
+  - name
+- name: Hackathon
+  label: Hackathon
+  description: A time-boxed collaborative event where teams build software or hardware.
+  category: event
+  parent: Event
+  labels:
+  - hackathon
+  - hack day
+  - hackfest
+  ui:
+    icon: tabler--code
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The hackathon's name.
+    start_date:
+      type: date
+      description: When the hackathon starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the hackathon ends (YYYY-MM-DD).
+      title: End Date
+    theme:
+      type: string
+      description: Challenge theme or track.
+    organizer_name:
+      type: string
+      description: Organizing body or sponsor.
+      title: Organizer Name
+    prize:
+      type: string
+      description: Prize or award for the winner.
+  required:
+  - name
+- name: FoodEvent
+  label: Food Event
+  description: A tasting, food festival or other culinary gathering.
+  category: event
+  parent: Event
+  labels:
+  - food event
+  - tasting
+  - food festival
+  ui:
+    icon: tabler--chef-hat
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The event's name.
+    start_date:
+      type: date
+      description: When the event starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the event ends (YYYY-MM-DD).
+      title: End Date
+    cuisine:
+      type: array
+      description: Cuisines featured.
+      items:
+        type: string
+    venue_name:
+      type: string
+      description: Venue or host location.
+      title: Venue Name
+  required:
+  - name
+- name: LiteraryEvent
+  label: Literary Event
+  description: A book reading, author talk or other literary gathering.
+  category: event
+  parent: Event
+  labels:
+  - literary event
+  - book reading
+  - author reading
+  ui:
+    icon: tabler--book
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The event's name.
+    start_date:
+      type: date
+      description: When the event starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the event ends (YYYY-MM-DD).
+      title: End Date
+    author_name:
+      type: string
+      description: Featured author or reader.
+      title: Author Name
+    work_name:
+      type: string
+      description: Book or work being presented.
+      title: Work Name
+    venue_name:
+      type: string
+      description: Bookshop, library or venue name.
+      title: Venue Name
+  required:
+  - name
+- name: VisualArtsEvent
+  label: Visual Arts Event
+  description: A live visual-arts event such as an open studio or performance art piece.
+  category: event
+  parent: Event
+  labels:
+  - visual arts event
+  - arts event
+  ui:
+    icon: tabler--palette
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The event's name.
+    start_date:
+      type: date
+      description: When the event starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the event ends (YYYY-MM-DD).
+      title: End Date
+    art_form:
+      type: string
+      description: Art form presented, e.g. sculpture or performance art.
+      title: Art Form
+    venue_name:
+      type: string
+      description: Studio, gallery or venue name.
+      title: Venue Name
+  required:
+  - name
+- name: ChildrensEvent
+  label: Children's Event
+  description: An event staged for children and families.
+  category: event
+  parent: Event
+  labels:
+  - children's event
+  - kids event
+  - family event
+  ui:
+    icon: tabler--users
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The event's name.
+    start_date:
+      type: date
+      description: When the event starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the event ends (YYYY-MM-DD).
+      title: End Date
+    age_range:
+      type: string
+      description: Intended age range, e.g. 4-8.
+      title: Age Range
+    venue_name:
+      type: string
+      description: Venue or host location.
+      title: Venue Name
+  required:
+  - name

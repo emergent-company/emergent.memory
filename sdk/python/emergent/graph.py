@@ -74,8 +74,10 @@ class GraphClient(BaseClient):
 
     Example::
 
-        # Create an object
-        obj = client.graph.create_object({"type": "Person", "properties": {"name": "Alice"}})
+        # Create an object (the server assigns the key; a display name is required)
+        obj = client.graph.create_object(
+            {"type": "Person", "name": "Alice", "properties": {"role": "engineer"}}
+        )
         print(obj["entity_id"])  # stable ID
 
         # Hybrid search
@@ -97,8 +99,11 @@ class GraphClient(BaseClient):
 
         POST /api/graph/objects
 
-        Required key: ``type`` (string).
-        Optional keys: ``key``, ``status``, ``properties``, ``labels``, ``branch_id``.
+        Required keys: ``type`` (string) and ``name`` (string). The server
+        assigns the internal ``key``, so a caller-supplied ``key`` is rejected
+        (``400 object_key_not_accepted``); use :meth:`upsert_object` for a keyed
+        create-or-update.
+        Optional keys: ``status``, ``properties``, ``labels``, ``branch_id``.
         """
         return self._post("/api/graph/objects", json=payload)
 

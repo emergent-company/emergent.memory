@@ -75,7 +75,13 @@ final class ShareInbox: ObservableObject {
             do {
                 if capture.kind == .file {
                     guard let payload = queue.payload(for: capture.id), !payload.isEmpty else {
-                        recordFailure(capture, message: "The shared file is no longer on this device.")
+                        // The payload is written before the record, so a missing
+                        // one cannot reappear: retrying would fail identically.
+                        recordFailure(
+                            capture,
+                            message: "The shared file is no longer on this device.",
+                            isRetryable: false
+                        )
                         continue
                     }
                     try await client.rememberFile(capture, payload: payload)
@@ -87,12 +93,20 @@ final class ShareInbox: ObservableObject {
                     "delivered \(capture.kind.rawValue, privacy: .public) capture \(capture.id.uuidString, privacy: .public)"
                 )
             } catch let error as CaptureClientError {
-                recordFailure(capture, message: error.localizedDescription)
+                recordFailure(
+                    capture,
+                    message: error.localizedDescription,
+                    isRetryable: error.isRetryable
+                )
                 if error.haltsDrain {
                     break
                 }
             } catch {
-                recordFailure(capture, message: error.localizedDescription)
+                recordFailure(
+                    capture,
+                    message: error.localizedDescription,
+                    isRetryable: true
+                )
             }
             refresh()
         }
@@ -105,14 +119,21 @@ final class ShareInbox: ObservableObject {
         refresh()
     }
 
-    /// Rewrites a capture as failed. A queue write failure here is only a
-    /// bookkeeping loss: the capture itself stays and is retried next launch.
-    private func recordFailure(_ capture: ShareCapture, message: String) {
+    /// Rewrites a capture as failed, recording whether another attempt could
+    /// change the outcome so the inbox knows whether to offer Retry. A queue
+    /// write failure here is only a bookkeeping loss: the capture itself stays
+    /// and is retried next launch.
+    private func recordFailure(
+        _ capture: ShareCapture,
+        message: String,
+        isRetryable: Bool
+    ) {
         guard let queue else { return }
         var failed = capture
         failed.state = .failed
         failed.attempts += 1
         failed.lastError = message
+        failed.lastErrorIsRetryable = isRetryable
         try? queue.update(failed)
     }
 }

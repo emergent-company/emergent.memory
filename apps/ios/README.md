@@ -142,7 +142,9 @@ Files never upload from inside the extension: Memory polls document conversion
 for up to 120 s before it answers a file remember, and a share extension is
 killed at about 30 s. The app drains the queue on launch and on every return to
 the foreground, and the picker shows a tray badge with the pending count; the
-sheet behind it lists each capture with its state, and offers retry and remove.
+sheet behind it lists each capture with its state, its failure count once it has
+failed more than once, and offers Retry only when the recorded refusal is one a
+retry could change (a transport failure or a 5xx), Remove always.
 
 Photos are transcoded to JPEG (downsampled to 2400 px) in the extension.
 iPhone photos are HEIC and Memory's document converter has no HEIC support, so

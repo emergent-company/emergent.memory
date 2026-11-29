@@ -50,7 +50,7 @@ curl https://api.example.com/api/schema-registry/projects/<projectId>/types/Pers
   -H "Authorization: Bearer <token>"
 ```
 
-Returns the persisted version history for a type, newest first. Each `schema_version` has one snapshot, and `active` is `true` on the version matching the current registry row. Existing types are backfilled at their current version, and a DB trigger keeps the history current automatically. Returns `404` if the type does not exist.
+Returns the persisted version history for a type, newest first. Each `schema_version` has one snapshot, and `active` is `true` on the version matching the current registry row. Existing types are backfilled at their current version, and a DB trigger keeps the history current automatically. Returns `404` if the type does not exist. A retired type's preserved history is readable under the archived spelling `RetireType` returned: that spelling answers `200` on this read, while the definition read (`GET .../types/:typeName`) remains a `404`, because a retired type is not a type definition for consumers.
 
 History is keyed by `registry_id`, the registered type's stable identity, not by the requested name. A version keeps the `type_name` that was in force when it was written, so if a repair carries history across a rename the carried versions stay in the result and each one reports its stored spelling.
 
@@ -143,6 +143,40 @@ curl -X DELETE https://api.example.com/api/schema-registry/projects/<projectId>/
 Deleting a type does not delete existing graph objects of that type. Those objects remain but will no longer be validated against the schema or included in extractions.
 
 </Aside>
+
+A type that still has live child types is refused with `409` naming them: the children's parent edge would be left pointing at a type no live row holds. Re-parent or delete the children first.
+
+Deleting also removes the type's version history, which cascades from the registry row. A type whose history must survive should be **retired** instead — the snapshots are retained on the row and stay readable under the archived spelling (see [Retire a type](#retire-a-type)).
+
+### Retire a type
+
+Retiring stops offering a type without deleting it. The registry row and every version snapshot it holds are kept; only the live spelling goes, replaced by an archived one (`<name>~superseded-<first 8 hex of the row id>`). A retired type is not listed, cannot be resolved as a parent, and is no longer offered to extraction. The live spelling is freed, so `Company` may be created again later as a new type with its own history.
+
+The snapshots stay readable: `GET .../types/<archived spelling>/versions` answers `200`, because the version history read falls back to an exact-spelling lookup of the retired row. The type definition read (`GET .../types/<archived spelling>`) is the one that stays a `404` — a retired type is not a definition for consumers.
+
+```bash
+curl -X POST https://api.example.com/api/schema-registry/projects/<projectId>/types/Company/retire \
+  -H "Authorization: Bearer <token>"
+```
+
+The response names the spelling the row holds from then on. It is the only name that addresses the retained row, so the server returns it rather than a bare `204`:
+
+```json
+{
+  "typeName": "Company",
+  "archivedTypeName": "Company~superseded-1a2b3c4d",
+  "supersededAt": "2026-11-29T10:00:00Z"
+}
+```
+
+An unknown type is `404`. A type with live children is refused with `409` naming them — retiring it would strand them exactly as deleting it would. A second retire of the same spelling is also `409`, naming the archived spelling the row now holds: a retirement frees the live name, so the request has no live type to act on.
+
+<Aside type="note" title="Same objects, no definition">
+
+Like a delete, a retirement leaves the type's existing graph objects in place — they keep their `type` spelling, which the registry no longer defines. They are not re-typed, deleted, or offered to extraction.
+
+</Aside>
+
 ---
 
 ## Entity reference
