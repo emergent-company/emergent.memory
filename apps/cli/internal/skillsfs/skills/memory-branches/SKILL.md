@@ -72,7 +72,7 @@ Pass `--branch <id>` to every graph write command. Without it, writes go to the 
 ```bash
 # Create an object on the branch:
 memory graph objects create \
-  --type Service --key "svc-auth-v2" --name "auth-service-v2" \
+  --type Service --name "auth-service-v2" \
   --status planned \
   --branch "$BRANCH_ID"
 
@@ -81,9 +81,8 @@ memory graph relationships create \
   --type depends_on --from <src-entity-id> --to <dst-entity-id> \
   --branch "$BRANCH_ID"
 
-# Batch-create objects on the branch (subgraph format):
-# Note: --branch is not yet supported on create-batch; use single-create or
-# set branch_id in the JSON body via --output json piped to curl if needed.
+# Batch-create objects on the branch (subgraph format; --branch is supported):
+memory graph objects create-batch --branch "$BRANCH_ID" --file objects.json
 ```
 
 ---
@@ -179,26 +178,18 @@ BRANCH_ID=$(memory graph branches create \
   | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
 echo "Working on branch: $BRANCH_ID"
 
-# 2. Create objects on the branch
-memory graph objects create \
-  --type Service --key "svc-payments" --name "payments-service" \
-  --status planned --branch "$BRANCH_ID"
+# 2. Create objects on the branch (the server assigns identity; pass --name)
+PAYMENTS_ID=$(memory graph objects create \
+  --type Service --name "payments-service" \
+  --status planned --branch "$BRANCH_ID" --output json \
+  | python3 -c "import json,sys; print(json.load(sys.stdin)['entity_id'])")
 
-memory graph objects create \
-  --type ExternalDependency --key "dep-stripe" --name "Stripe" \
-  --branch "$BRANCH_ID"
+STRIPE_ID=$(memory graph objects create \
+  --type ExternalDependency --name "Stripe" \
+  --branch "$BRANCH_ID" --output json \
+  | python3 -c "import json,sys; print(json.load(sys.stdin)['entity_id'])")
 
 # 3. Wire relationships on the branch
-PAYMENTS_ID=$(memory graph objects list \
-  --type Service --branch "$BRANCH_ID" --output json \
-  | python3 -c "import json,sys; d=json.load(sys.stdin); \
-    print(next(o['entity_id'] for o in d['items'] if o.get('key')=='svc-payments'))")
-
-STRIPE_ID=$(memory graph objects list \
-  --type ExternalDependency --branch "$BRANCH_ID" --output json \
-  | python3 -c "import json,sys; d=json.load(sys.stdin); \
-    print(next(o['entity_id'] for o in d['items'] if o.get('key')=='dep-stripe'))")
-
 memory graph relationships create \
   --type uses_dependency --from "$PAYMENTS_ID" --to "$STRIPE_ID" \
   --branch "$BRANCH_ID"
