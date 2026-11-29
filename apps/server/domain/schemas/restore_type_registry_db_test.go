@@ -309,6 +309,43 @@ func TestRestoreTypeRegistryTxRestoresPaddedLegacyType(t *testing.T) {
 	}
 }
 
+// TestRestoreTypeRegistryTxRefusesACaseVariantPack pins the one install rule the
+// restore keeps fatal. A stored pack that declares "Gadget" and "gadget" cannot
+// be restored: the registry's uniqueness folds case, so only one row can exist,
+// and picking one by map order would drop the other definition while the
+// restore reports the pack restored verbatim. Refusing is the honest answer,
+// and the message names both spellings (#1324).
+func TestRestoreTypeRegistryTxRefusesACaseVariantPack(t *testing.T) {
+	ctx, repo, db, projectID, _ := setupRollbackTest(t)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Case Variant Pack", "1.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}},
+		{"name":"gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Case Variant Pack", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return repo.RestoreTypeRegistryTx(ctx, tx, projectID, "", fromPack, toPack)
+	})
+	if err == nil {
+		t.Fatal("a from-pack declaring one type under two casings must not be restored")
+	}
+	for _, spelling := range []string{`"Gadget"`, `"gadget"`} {
+		if !strings.Contains(err.Error(), spelling) {
+			t.Fatalf("the refusal should name %s, got %v", spelling, err)
+		}
+	}
+	if rows := registryRows(t, ctx, db, projectID, "Gadget"); len(rows) != 1 || rows[0].SchemaID == nil || *rows[0].SchemaID != toPack.ID {
+		t.Fatalf("refused restore must leave the to-pack row alone, got %+v", rows)
+	}
+	if rows := registryRows(t, ctx, db, projectID, "gadget"); len(rows) != 0 {
+		t.Fatalf("refused restore must write no second casing, got %+v", rows)
+	}
+}
+
 func newRollbackService(t *testing.T, db bun.IDB, repo *schemas.Repository, cfg *config.Config) *schemas.Service {
 	t.Helper()
 	// graph.NewService only needs the repository for object listing; other
