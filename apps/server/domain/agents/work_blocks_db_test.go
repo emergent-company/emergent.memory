@@ -194,8 +194,12 @@ func TestClassifyWorkBlockStepLimit_NeverOverwritesAnotherClass(t *testing.T) {
 	protocol := uuid.NewString()
 	insertWorkBlock(t, ctx, tdb.DB, projectID, protocol, "run ended without a work terminator", string(FailureClassProtocol), "")
 
-	require.NoError(t, repo.ClassifyWorkBlockStepLimit(ctx, classless))
-	require.NoError(t, repo.ClassifyWorkBlockStepLimit(ctx, protocol))
+	recorded, err := repo.ClassifyWorkBlockStepLimit(ctx, classless)
+	require.NoError(t, err)
+	require.True(t, recorded, "the first classification is the one that records the class")
+	recorded, err = repo.ClassifyWorkBlockStepLimit(ctx, protocol)
+	require.NoError(t, err)
+	require.False(t, recorded, "an already-classed block is never reclassified")
 
 	block, err := repo.GetWorkBlock(ctx, classless)
 	require.NoError(t, err)
@@ -264,4 +268,25 @@ func TestStepLimitPark_DerivesTheClassFromTheRun(t *testing.T) {
 	b, err = repo.GetWorkBlock(ctx, orphan)
 	require.NoError(t, err)
 	require.False(t, rc.stepLimitPark(ctx, b))
+
+	// The check-then-act window: this pass read the block while it was
+	// classless, another writer classified it (to protocol) before the
+	// reconciler recorded its verdict, and the UPDATE then finds nothing to
+	// write. The derived verdict must not survive that: honour the class that
+	// won, or the block would be auto-resumed once despite being a protocol park.
+	contendedID := uuid.NewString()
+	insertWorkBlock(t, ctx, tdb.DB, projectID, contendedID, "run ended without a work terminator", "", exhaustedRun)
+	stale, err := repo.GetWorkBlock(ctx, contendedID)
+	require.NoError(t, err)
+	require.Nil(t, stale.FailureClass)
+	_, err = tdb.DB.ExecContext(ctx,
+		`UPDATE kb.work_blocks SET failure_class = ? WHERE canonical_id = ?::uuid`,
+		string(FailureClassProtocol), contendedID)
+	require.NoError(t, err)
+	require.False(t, rc.stepLimitPark(ctx, stale),
+		"a block classified by another writer must not be resumed on a stale read")
+	held, err := repo.GetWorkBlock(ctx, contendedID)
+	require.NoError(t, err)
+	require.NotNil(t, held.FailureClass)
+	require.Equal(t, string(FailureClassProtocol), *held.FailureClass)
 }
