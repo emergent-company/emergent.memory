@@ -330,10 +330,11 @@ func TestValidateTypeTreeReturnsCanonicalSpellings(t *testing.T) {
 	}
 }
 
-// TestValidateTypeTreeDropsAnAgreeingDuplicate pins that a redundant write is
-// dropped rather than stored twice, while a contradictory one is refused (the
+// TestValidateTypeTreeCollapsesAnAgreeingDuplicate pins that a redundant write is
+// collapsed in place rather than stored twice, and that the surviving definition is
+// the last one (D10's precedence), while a contradictory parent is refused (the
 // refusal table covers the second half).
-func TestValidateTypeTreeDropsAnAgreeingDuplicate(t *testing.T) {
+func TestValidateTypeTreeCollapsesAnAgreeingDuplicate(t *testing.T) {
 	got, err := ValidateTypeTree(
 		[]TypeNode{{Name: RootTypeName}},
 		catalogueTree(),
@@ -343,7 +344,10 @@ func TestValidateTypeTreeDropsAnAgreeingDuplicate(t *testing.T) {
 		t.Fatalf("ValidateTypeTree refused agreeing writes: %v", err)
 	}
 	if len(got) != 2 {
-		t.Fatalf("got %d writes back, want 2 (the duplicate dropped): %+v", len(got), got)
+		t.Fatalf("got %d writes back, want 2 (the duplicate collapsed): %+v", len(got), got)
+	}
+	if got[0].Name != "report" {
+		t.Fatalf("the surviving write is named %q, want the last spelling %q", got[0].Name, "report")
 	}
 	if got[0].Parent != "Note" {
 		t.Fatalf("the surviving write has parent %q, want %q", got[0].Parent, "Note")

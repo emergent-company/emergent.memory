@@ -19,6 +19,9 @@ func (s *Server) getConversation(c echo.Context) error {
 		captureError(err)
 		return c.JSON(http.StatusBadGateway, map[string]string{"error": "memory service unavailable"})
 	}
+	// A caller reads this detail before opening the transcript; seed the
+	// transcript's header cache from it so the same record is not read twice.
+	s.rememberConversationMeta(c.Request().Context(), c.Param("id"), out)
 	return c.JSON(http.StatusOK, out)
 }
 
