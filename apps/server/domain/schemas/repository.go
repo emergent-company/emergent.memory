@@ -959,12 +959,18 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// UpdateAssignment updates a pack assignment (e.g., active status)
+// UpdateAssignment updates a pack assignment (e.g., active status).
+//
+// Only live assignments are mutable: a retired row (removed_at set) is invisible
+// to every liveness read, so flipping its active flag would reintroduce the
+// active/removed_at disagreement this table now keeps in sync. Bringing a
+// retired assignment back is a re-assignment, which clears removed_at.
 func (r *Repository) UpdateAssignment(ctx context.Context, projectID, assignmentID string, req *UpdateAssignmentRequest) error {
 	q := r.db.NewUpdate().
 		Model((*ProjectMemorySchema)(nil)).
 		Where("id = ?", assignmentID).
 		Where("project_id = ?", projectID).
+		Where("removed_at IS NULL").
 		Set("updated_at = ?", time.Now())
 
 	if req.Active != nil {
@@ -986,10 +992,14 @@ func (r *Repository) UpdateAssignment(ctx context.Context, projectID, assignment
 }
 
 // DeleteAssignment soft-deletes a pack assignment from a project by setting removed_at.
+// active is cleared in the same write: retired rows must not stay visible to the
+// reads that still filter active alone (the invariant is documented on
+// ProjectMemorySchema).
 func (r *Repository) DeleteAssignment(ctx context.Context, projectID, assignmentID string) error {
 	result, err := r.db.NewUpdate().
 		Model((*ProjectMemorySchema)(nil)).
 		Set("removed_at = ?", time.Now()).
+		Set("active = ?", false).
 		Set("updated_at = ?", time.Now()).
 		Where("id = ?", assignmentID).
 		Where("project_id = ?", projectID).
@@ -1035,7 +1045,7 @@ func (r *Repository) GetActiveAssignment(ctx context.Context, projectID, schemaI
 func (r *Repository) DeleteAssignmentIfOwned(ctx context.Context, projectID, schemaID, blueprintID string) (bool, error) {
 	res, err := r.db.NewRaw(`
 		UPDATE kb.project_schemas ps
-		SET removed_at = now(), updated_at = now()
+		SET removed_at = now(), active = false, updated_at = now()
 		WHERE ps.project_id = ? AND ps.schema_id = ? AND ps.removed_at IS NULL
 		  AND ps.source_blueprint_id IS NOT NULL
 		  AND (
@@ -2126,7 +2136,7 @@ func (r *Repository) GetLatestProjectPackByName(ctx context.Context, projectID, 
 func (r *Repository) SupersedeAssignments(ctx context.Context, projectID, schemaName, currentSchemaID string) error {
 	_, err := r.db.NewRaw(`
 		UPDATE kb.project_schemas
-		SET removed_at = NOW(), updated_at = NOW()
+		SET removed_at = NOW(), active = false, updated_at = NOW()
 		WHERE project_id = ?
 		  AND schema_id <> ?
 		  AND removed_at IS NULL
