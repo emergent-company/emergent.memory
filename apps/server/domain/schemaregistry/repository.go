@@ -680,6 +680,9 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 			Model((*ProjectObjectSchemaRegistry)(nil)).
 			Where("project_id = ?", projectID).
 			Where("lower(type_name) = lower(?)", req.TypeName).
+			// Retired rows are history, not live types, so they do not make a
+			// name unavailable: re-creating a retired spelling is allowed (#1259).
+			Where("superseded_at IS NULL").
 			Exists(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to check type existence: %w", err)
@@ -904,6 +907,9 @@ func (r *Repository) UpdateType(ctx context.Context, projectID, typeName string,
 			Model((*ProjectObjectSchemaRegistry)(nil)).
 			Where("project_id = ?", projectID).
 			Where("type_name = ?", typeName).
+			// An update addresses the live type only: a preserved history row
+			// must never be edited as if it were current (#1259).
+			Where("superseded_at IS NULL").
 			Set("updated_at = ?", time.Now())
 
 		hasUpdates := false
@@ -978,6 +984,7 @@ func (r *Repository) UpdateType(ctx context.Context, projectID, typeName string,
 			Model(&entry).
 			Where("project_id = ?", projectID).
 			Where("type_name = ?", typeName).
+			Where("superseded_at IS NULL").
 			Scan(ctx); err != nil {
 			return fmt.Errorf("failed to fetch updated type: %w", err)
 		}
