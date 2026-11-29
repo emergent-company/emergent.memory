@@ -114,6 +114,20 @@ func diffFileEvidenceKey(repo string, number int, sha, filename string) string {
 	return fmt.Sprintf("githubapp:prdiff-file:%s#%d@%s:%s", strings.ToLower(repo), number, sha, filename)
 }
 
+// reviewMarker renders the merge-guard marker comment: exactly two lines.
+//
+// It is deliberately not the review body. The gate
+// (scripts/lib/review-marker.sh and the product copy in
+// .github/workflows/merge-guard.yml) reads the Reviewed-SHA line, takes the
+// Verdict line, and scans the *rest* of the body for a contradicting verdict --
+// so repeating the summary here can only make a marker ambiguous, and it made
+// every review appear twice in the conversation (the same body as a review and
+// as a comment). The findings already sit in the review above, and the same
+// summary is on the reviewed check run.
+func reviewMarker(headSHA, verdict string) string {
+	return fmt.Sprintf("Reviewed-SHA: %s\nVerdict: %s", headSHA, verdict)
+}
+
 // truncateUTF8 cuts s to at most max bytes without splitting a UTF-8 sequence.
 func truncateUTF8(s string, max int) string {
 	if len(s) <= max {
@@ -1463,13 +1477,18 @@ func (h *ReviewToolHandler) executeReviewSubmit(ctx context.Context, client *git
 			}
 			switch gate.Status {
 			case ReviewGateApproved:
-				marker := fmt.Sprintf("Reviewed-SHA: %s\nVerdict: MERGE\n\n%s", headSHA, summary)
-				if err := client.CreateIssueComment(ctx, repo, number, marker); err != nil {
+				if err := client.CreateIssueComment(ctx, repo, number, reviewMarker(headSHA, "MERGE")); err != nil {
 					return nil, err
 				}
 			case ReviewGateChangesRequested:
-				marker := fmt.Sprintf("Reviewed-SHA: %s\nVerdict: CHANGES_REQUESTED\n\n%s", headSHA, summary)
-				_ = client.CreateIssueComment(ctx, repo, number, marker)
+				// A rejection blocks whether or not its marker lands, so a failed
+				// comment must not fail the tool call: the review is already posted
+				// and a retry would post a second one. Record it instead of
+				// swallowing it silently.
+				if err := client.CreateIssueComment(ctx, repo, number, reviewMarker(headSHA, "CHANGES_REQUESTED")); err != nil && h.log != nil {
+					h.log.Warn("sources: review marker comment was not posted",
+						"repo", repo, "number", number, "head", headSHA, "error", err)
+				}
 			}
 		case errors.Is(gateErr, ErrReviewGateNotFound):
 			// Legacy review sources with no parent gate keep the old single-lane path.
@@ -1489,7 +1508,7 @@ func (h *ReviewToolHandler) executeReviewSubmit(ctx context.Context, client *git
 		if err := client.CreateReviewedCheck(ctx, repo, headSHA, conclusion, checkTitle, summary); err != nil {
 			return nil, err
 		}
-		marker := fmt.Sprintf("Reviewed-SHA: %s\nVerdict: %s\n\n%s", headSHA, verdict, summary)
+		marker := reviewMarker(headSHA, verdict)
 		if err := client.CreateIssueComment(ctx, repo, number, marker); err != nil {
 			return nil, err
 		}
