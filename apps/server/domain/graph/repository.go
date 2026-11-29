@@ -1623,6 +1623,40 @@ func (r *Repository) FindHeadByTypeAndKeyNS(ctx context.Context, db bun.IDB, pro
 	return &obj, nil
 }
 
+// FindHeadByExternalRef returns the HEAD version of an object identified by its
+// source-scoped external coordinate (properties.source_id + external_id, plus
+// lane for a work lane) instead of a key. It is the keyless counterpart of
+// FindHeadByTypeAndKey for source-synced objects. Returns nil, nil if not found.
+func (r *Repository) FindHeadByExternalRef(ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, objType string, ref ExternalRefIdentity) (*GraphObject, error) {
+	ref = ref.normalized()
+	var obj GraphObject
+	q := db.NewSelect().
+		Model(&obj).
+		Where("project_id = ?", projectID).
+		Where("type = ?", objType).
+		Where("properties->>'"+ExternalRefSourceIDProperty+"' = ?", ref.SourceID).
+		Where("properties->>'"+ExternalRefExternalIDProperty+"' = ?", ref.ExternalID).
+		Where("COALESCE(properties->>'"+ExternalRefLaneProperty+"', '') = ?", ref.Lane).
+		Where("supersedes_id IS NULL").
+		OrderExpr("version DESC").
+		Limit(1)
+
+	if branchID != nil {
+		q = q.Where("branch_id = ?", *branchID)
+	} else {
+		q = q.Where("branch_id IS NULL")
+	}
+
+	if err := q.Scan(ctx); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil // Not found is not an error for this method
+		}
+		return nil, apperror.ErrDatabase.WithInternal(err)
+	}
+
+	return &obj, nil
+}
+
 // FindHeadsByTypeAndKeys returns HEAD rows (supersedes_id IS NULL) for the given
 // project + type + branch (main graph when branchID is nil) whose key is one of keys.
 // It matches FindHeadByTypeAndKeyNS semantics: the type IS filtered, deleted_at is

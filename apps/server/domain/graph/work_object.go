@@ -3,7 +3,6 @@ package graph
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -198,9 +197,10 @@ func (s *Service) FindHeadByTypeAndKey(ctx context.Context, projectID, objType, 
 // inProgressStatus under the versioned write model: it acquires the object's
 // advisory upsert lock in a transaction, re-reads the HEAD, asserts the status
 // is still readyStatus, and then creates the next version. It returns
-// claimed=false (nil error) when the object is not found, has no key, or is no
-// longer in readyStatus (a lost race) — the caller must skip the run without
-// consuming any failure budget.
+// claimed=false (nil error) when the object is not found or is no longer in
+// readyStatus (a lost race) — the caller must skip the run without consuming any
+// failure budget. A key is not required: a keyless object is claimed through its
+// canonical ID.
 func (s *Service) ClaimWorkObject(ctx context.Context, projectID, canonicalID, readyStatus, inProgressStatus string) (bool, error) {
 	return s.transitionWorkObject(ctx, projectID, canonicalID, WorkObjectTransition{
 		FromStatus: readyStatus,
@@ -210,8 +210,8 @@ func (s *Service) ClaimWorkObject(ctx context.Context, projectID, canonicalID, r
 
 // TransitionWorkObject is the single-work-status write path: advisory lock +
 // read HEAD + CreateVersion, keeping status and properties["status"] consistent.
-// It returns transitioned=false (nil error) when the object is not found, has no
-// key, or is not in fromStatus (a lost race).
+// It returns transitioned=false (nil error) when the object is not found or is
+// not in fromStatus (a lost race).
 func (s *Service) TransitionWorkObject(ctx context.Context, projectID, canonicalID string, t WorkObjectTransition) (bool, error) {
 	return s.transitionWorkObject(ctx, projectID, canonicalID, t)
 }
@@ -351,6 +351,23 @@ func (s *Service) CancelWorkObject(ctx context.Context, projectID, canonicalID, 
 	})
 }
 
+// workObjectLockKey returns the identity a writer serializes on for this HEAD:
+// the internal key when the object has one, otherwise its external reference.
+// It is empty only for an object with neither identity, which falls back to the
+// per-canonical-ID object lock.
+func workObjectLockKey(head *GraphObject) string {
+	if head == nil {
+		return ""
+	}
+	if head.Key != nil && *head.Key != "" {
+		return *head.Key
+	}
+	if ref, ok := ExternalRefFromProperties(head.Properties); ok {
+		return ref.LockKey()
+	}
+	return ""
+}
+
 // transitionWorkObject is the shared single-status writer. Board-enabled types
 // never mutate status in place: every transition creates the next version under
 // the per-object advisory lock and writes both the status column and
@@ -366,8 +383,10 @@ func (s *Service) transitionWorkObject(ctx context.Context, projectID, canonical
 		return false, err
 	}
 
-	// Resolve the object's (type, key) from its canonical identity so the
-	// transition can take the stable upsert lock and find the HEAD by (type, key).
+	// Read the HEAD once to learn which identity a concurrent writer locks on:
+	// the internal key when the object has one, otherwise its external
+	// reference. A keyless object is still a claimable work item — the
+	// canonical ID is the only addressable handle it needs.
 	head, err := s.repo.GetHeadByCanonicalID(ctx, s.repo.DB(), pid, cid, nil)
 	if err != nil {
 		if errors.Is(err, apperror.ErrNotFound) {
@@ -378,12 +397,6 @@ func (s *Service) transitionWorkObject(ctx context.Context, projectID, canonical
 	if head == nil {
 		return false, nil
 	}
-	if head.Key == nil || *head.Key == "" {
-		s.log.Warn("cannot transition work object without a key",
-			slog.String("canonical_id", canonicalID),
-			slog.String("type", head.Type))
-		return false, nil
-	}
 
 	tx, err := s.repo.BeginTx(ctx)
 	if err != nil {
@@ -391,14 +404,21 @@ func (s *Service) transitionWorkObject(ctx context.Context, projectID, canonical
 	}
 	defer s.rollbackTx(tx)
 
-	if err := s.repo.AcquireObjectUpsertLock(ctx, tx.Tx, pid, head.Type, *head.Key); err != nil {
+	if lockKey := workObjectLockKey(head); lockKey != "" {
+		if err := s.repo.AcquireObjectUpsertLock(ctx, tx.Tx, pid, head.Type, lockKey); err != nil {
+			return false, err
+		}
+	} else if err := s.repo.AcquireObjectLock(ctx, tx.Tx, cid); err != nil {
 		return false, err
 	}
 
 	// Re-read the HEAD inside the lock so the from-status assert is serialized
 	// against any concurrent writer creating a new version.
-	lockedHead, err := s.repo.FindHeadByTypeAndKey(ctx, tx.Tx, pid, nil, head.Type, *head.Key)
+	lockedHead, err := s.repo.GetHeadByCanonicalID(ctx, tx.Tx, pid, cid, nil)
 	if err != nil {
+		if errors.Is(err, apperror.ErrNotFound) {
+			return false, nil
+		}
 		return false, err
 	}
 	if lockedHead == nil {
@@ -754,4 +774,16 @@ func (s *Service) FindHeadObjectByTypeAndKey(ctx context.Context, projectID, obj
 		return nil, err
 	}
 	return s.repo.FindHeadByTypeAndKey(ctx, s.repo.DB(), pid, nil, objType, key)
+}
+
+// FindHeadObjectByExternalRef returns the HEAD graph object for a source-scoped
+// external coordinate, including properties. Source-synced objects (GitHub
+// issues, pull requests, review lanes) have no key; their identity is the
+// source registration plus the provider coordinate in properties.
+func (s *Service) FindHeadObjectByExternalRef(ctx context.Context, projectID, objType string, ref ExternalRefIdentity) (*GraphObject, error) {
+	pid, err := uuid.Parse(projectID)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.FindHeadByExternalRef(ctx, s.repo.DB(), pid, nil, objType, ref)
 }

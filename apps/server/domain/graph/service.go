@@ -1430,7 +1430,53 @@ func (s *Service) CreateOrUpdate(ctx context.Context, projectID uuid.UUID, req *
 	if req.Key == nil || *req.Key == "" {
 		return nil, false, apperror.ErrBadRequest.WithMessage("key is required for upsert")
 	}
+	key := *req.Key
+	return s.upsertObject(ctx, projectID, req, actorID, upsertIdentity{
+		find: func(db bun.IDB) (*GraphObject, error) {
+			return s.repo.FindHeadByTypeAndKeyNS(ctx, db, projectID, req.BranchID, req.Namespace, req.Type, key)
+		},
+		lock: func(tx bun.Tx) error {
+			return s.repo.AcquireObjectUpsertLock(ctx, tx, projectID, req.Type, key)
+		},
+	})
+}
 
+// CreateOrUpdateByExternalRef is CreateOrUpdate for an object that carries no
+// internal key: the caller names the source-scoped external coordinate, the
+// identity is stamped into properties, and the existing HEAD is resolved from
+// those properties. Source-synced objects (GitHub issues, pull requests, review
+// lanes) use it so they never need a user-visible or encoded key.
+func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uuid.UUID, req *CreateGraphObjectRequest, actorID *uuid.UUID, ref ExternalRefIdentity) (*GraphObjectResponse, bool, error) {
+	ref = ref.normalized()
+	if !ref.Valid() {
+		return nil, false, apperror.ErrBadRequest.WithMessage("external reference requires source_id and external_id")
+	}
+	if req.Properties == nil {
+		req.Properties = make(map[string]any)
+	}
+	for k, v := range ref.Properties() {
+		req.Properties[k] = v
+	}
+	return s.upsertObject(ctx, projectID, req, actorID, upsertIdentity{
+		find: func(db bun.IDB) (*GraphObject, error) {
+			return s.repo.FindHeadByExternalRef(ctx, db, projectID, req.BranchID, req.Type, ref)
+		},
+		lock: func(tx bun.Tx) error {
+			return s.repo.AcquireObjectUpsertLock(ctx, tx, projectID, req.Type, ref.LockKey())
+		},
+	})
+}
+
+// upsertIdentity is how an upsert resolves the existing HEAD and serializes
+// concurrent writers — by (type, key) or by external reference.
+type upsertIdentity struct {
+	find func(bun.IDB) (*GraphObject, error)
+	lock func(bun.Tx) error
+}
+
+// upsertObject is the shared body of the upserts. The identity decides which
+// existing HEAD is updated and which advisory lock serializes the write.
+func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *CreateGraphObjectRequest, actorID *uuid.UUID, ident upsertIdentity) (*GraphObjectResponse, bool, error) {
 	// Validate properties against schema
 	validatedProps, err := s.validateObjectProperties(ctx, projectID, req.Type, req.Properties)
 	if err != nil {
@@ -1446,13 +1492,13 @@ func (s *Service) CreateOrUpdate(ctx context.Context, projectID uuid.UUID, req *
 	}
 	defer s.rollbackTx(tx)
 
-	// Acquire advisory lock for this (project_id, type, key) identity
-	if err := s.repo.AcquireObjectUpsertLock(ctx, tx.Tx, projectID, req.Type, *req.Key); err != nil {
+	// Serialize concurrent upserts on the same identity.
+	if err := ident.lock(tx.Tx); err != nil {
 		return nil, false, err
 	}
 
 	// Check if object already exists
-	existing, err := s.repo.FindHeadByTypeAndKeyNS(ctx, tx.Tx, projectID, req.BranchID, req.Namespace, req.Type, *req.Key)
+	existing, err := ident.find(tx.Tx)
 	if err != nil {
 		return nil, false, err
 	}

@@ -86,7 +86,7 @@ func (p *githubAppProvider) Catalog() Provider {
 		// The pack this provider installs, so the Schema UI can group it under
 		// Data Sources and link it to the installed apps.
 		SchemaPack:        "github-app-workflow",
-		SchemaPackVersion: "1.4.0",
+		SchemaPackVersion: "1.5.0",
 	}
 }
 
@@ -261,10 +261,15 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 		// author_type is "Bot" for a source-trigger-authored pull request; the
 		// review gate uses it to require a second independent reviewer (#1005).
 		"author_type": map[string]any{"type": "string"},
+		// The provider identity: the source registration that owns the record
+		// and its coordinate inside that source (`owner/repo#123`). These are
+		// what a re-sync resolves the object by; the internal key is unused.
+		"source_id":   map[string]any{"type": "string"},
+		"external_id": map[string]any{"type": "string"},
 	}
 	return &ObjectTypePack{
 		Name:          "github-app-workflow",
-		Version:       "1.4.0",
+		Version:       "1.5.0",
 		Description:   "GitHub App issue and pull-request workflow objects.",
 		Source:        "provider:github_app",
 		SkipDiscovery: true,
@@ -292,6 +297,7 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 					"labels":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"url":               map[string]any{"type": "string"},
 					"source_id":         map[string]any{"type": "string"},
+					"external_id":       map[string]any{"type": "string"},
 					"status":            map[string]any{"type": "string"},
 					"claim_conflict":    map[string]any{"type": "boolean"},
 					"source_trigger_id": map[string]any{"type": "string"},
@@ -315,15 +321,17 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 				AllowedStatuses: []string{"ready", "in_progress", "review", "revision", "blocked", "done", "cancelled"},
 				InitialStatus:   "ready",
 				Properties: map[string]any{
-					"lane":      map[string]any{"type": "string"},
-					"agent":     map[string]any{"type": "string"},
-					"repo":      map[string]any{"type": "string"},
-					"pr_number": map[string]any{"type": "number"},
-					"head_sha":  map[string]any{"type": "string"},
-					"base_sha":  map[string]any{"type": "string"},
-					"title":     map[string]any{"type": "string"},
-					"state":     map[string]any{"type": "string"},
-					"status":    map[string]any{"type": "string"},
+					"lane":        map[string]any{"type": "string"},
+					"agent":       map[string]any{"type": "string"},
+					"repo":        map[string]any{"type": "string"},
+					"pr_number":   map[string]any{"type": "number"},
+					"head_sha":    map[string]any{"type": "string"},
+					"base_sha":    map[string]any{"type": "string"},
+					"title":       map[string]any{"type": "string"},
+					"state":       map[string]any{"type": "string"},
+					"status":      map[string]any{"type": "string"},
+					"source_id":   map[string]any{"type": "string"},
+					"external_id": map[string]any{"type": "string"},
 				},
 				SkipExtraction: true,
 			},

@@ -89,13 +89,13 @@ func (s *Service) BackfillGitHubIssues(ctx context.Context, projectID, sourceID 
 }
 
 func (s *Service) upsertBackfilledIssue(ctx context.Context, projectID, sourceID uuid.UUID, repo string, issue githubapp.IssueState) error {
-	key := fmt.Sprintf("github:%s:%s#%d", sourceID.String(), repo, issue.Number)
+	ref := graph.NewExternalRef(sourceID, fmt.Sprintf("%s#%d", repo, issue.Number), "")
 	title := strings.TrimSpace(issue.Title)
 	if title == "" {
 		title = fmt.Sprintf("%s#%d", repo, issue.Number)
 	}
 	status := "ready"
-	if existing, err := s.graph.FindHeadObjectByTypeAndKey(ctx, projectID.String(), "GitHubIssue", key); err == nil && existing != nil && existing.Status != nil {
+	if existing, err := s.graph.FindHeadObjectByExternalRef(ctx, projectID.String(), "GitHubIssue", ref); err == nil && existing != nil && existing.Status != nil {
 		status = *existing.Status
 	}
 	labels := make([]any, 0, len(issue.Labels))
@@ -110,9 +110,9 @@ func (s *Service) upsertBackfilledIssue(ctx context.Context, projectID, sourceID
 		"labels": labels, "url": issue.HTMLURL, "source_id": sourceID.String(),
 		"status": status,
 	}
-	_, _, err := s.graph.CreateOrUpdate(ctx, projectID, &graph.CreateGraphObjectRequest{
-		Type: "GitHubIssue", Key: &key, Name: &title, Status: &status, Properties: props,
-	}, nil)
+	_, _, err := s.graph.CreateOrUpdateByExternalRef(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type: "GitHubIssue", Name: &title, Status: &status, Properties: props,
+	}, nil, ref)
 	if err != nil {
 		return apperror.NewInternal("failed to upsert a GitHub issue board item", err)
 	}
