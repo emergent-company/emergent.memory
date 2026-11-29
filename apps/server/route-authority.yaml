@@ -1960,6 +1960,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
     - method: GET
+      path: /api/schema-registry/projects/:projectId/retired-types
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: GET
       path: /api/schema-registry/projects/:projectId/stats
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
