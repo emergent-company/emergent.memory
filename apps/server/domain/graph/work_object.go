@@ -393,9 +393,12 @@ func (s *Service) transitionWorkObject(ctx context.Context, projectID, canonical
 	}
 
 	// Read the HEAD once to learn which identity a concurrent writer locks on:
-	// the internal key when the object has one, otherwise its external
-	// reference. A keyless object is still a claimable work item — the
-	// canonical ID is the only addressable handle it needs.
+	// the external reference when the object has one, otherwise its internal
+	// key. The reference comes first deliberately — CreateOrUpdateByExternalRef
+	// upserts under that lock, so a row carrying both would otherwise be
+	// writable under two different locks at once. A keyless object is still a
+	// claimable work item — the canonical ID is the only addressable handle it
+	// needs.
 	head, err := s.repo.GetHeadByCanonicalID(ctx, s.repo.DB(), pid, cid, nil)
 	if err != nil {
 		if errors.Is(err, apperror.ErrNotFound) {
