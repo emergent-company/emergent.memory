@@ -1663,6 +1663,11 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	}
 	// All gates above run before the dry-run return: a preview of a plan this
 	// install would refuse is not a preview of anything (#1303).
+	//
+	// This plan also feeds the refusal below, but it is a preview only: it runs
+	// outside the write transaction and lock, so it must never be the plan the
+	// write persists. That plan is recomputed inside RunInTx, under the
+	// per-project advisory lock, from the tree the lock protects (#1323).
 	treePlan, err := planInstallTypeTree(ctx, r.db, projectID, objectTypeSchemas, effective)
 	if err != nil {
 		return nil, err
@@ -1674,33 +1679,10 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	// and a later tree write would then validate against one answer and read
 	// another. Refuse it, naming both parents, so the pack that owns the name is
 	// changed deliberately (install with merge) rather than silently contradicted
-	// (task 3.4).
-	for _, a := range actions {
-		if a.action != "skip" {
-			continue
-		}
-		planned := treePlan.parentOf(a.name)
-		if sameParent(a.ownedParent, planned) {
-			continue
-		}
-		ownerName := ""
-		if a.shadowed != nil {
-			ownerName = a.shadowed.RegistryOwnerPack
-		}
-		ownedParent := fmt.Sprintf("%q", a.ownedParent)
-		if strings.TrimSpace(a.ownedParent) == "" {
-			ownedParent = fmt.Sprintf("none (implicitly %q)", RootTypeName)
-		}
-		return nil, apperror.NewBadRequest(fmt.Sprintf(
-			"type %q is already provided by pack %q with parent %s; pack %q declares parent %q — installing it would shadow the type under a different parent, so the project would resolve one tree and store another. Install it with merge to take the type over, or declare the same parent",
-			a.name, ownerName, ownedParent, pack.Name, planned))
-	}
-
-	// The parent each action's row stores is the resolved spelling the plan
-	// returns, not the pack's.
-	for i := range actions {
-		parent := treePlan.parentOf(actions[i].name)
-		actions[i].parent = parentPtr(parent)
+	// (task 3.4). The same refusal runs again inside the write transaction over
+	// the locked plan.
+	if err := refuseShadowedParentConflict(pack.Name, actions, treePlan); err != nil {
+		return nil, err
 	}
 
 	// Populate result summary from actions
@@ -1743,7 +1725,29 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		UpdatedAt:         now,
 	}
 
+	// The write re-plans inside the transaction, under the per-project tree lock,
+	// so the tree it validates is the tree it writes: a concurrent CreateType,
+	// UpdateType or batch write serializes on the same key and cannot move an
+	// edge between the proof and the rows (design D7, #1323). The plan above is
+	// only the preview.
+	var lockedPlan *installTreePlan
 	err = r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
+		}
+		plan, err := planInstallTypeTree(ctx, tx, projectID, objectTypeSchemas, effective)
+		if err != nil {
+			return err
+		}
+		if err := refuseShadowedParentConflict(pack.Name, actions, plan); err != nil {
+			return err
+		}
+		// The parent each action's row stores is the spelling the locked plan
+		// resolves, not the pack's and not the preview's.
+		for i := range actions {
+			actions[i].parent = parentPtr(plan.parentOf(actions[i].name))
+		}
+		lockedPlan = plan
 		switch {
 		case alreadyAssigned:
 			// A re-assign refreshes the pack's definitions; bump installed_at so
@@ -1785,17 +1789,27 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		// first, so the pack's own rows land in a tree whose parents already exist
 		// (design D5). They are projected, not installed, and never overwrite a
 		// live row.
-		if err := writeProjectedAncestors(ctx, tx, projectID, treePlan); err != nil {
+		if err := writeProjectedAncestors(ctx, tx, projectID, lockedPlan); err != nil {
 			return err
 		}
 		return r.assignPackWithTypesTx(ctx, tx, projectID, userID, req.SchemaID, actions, uiConfigs, extractionPrompts, now)
 	})
 
 	if err != nil {
+		// A tree refusal is the caller's input, not a database failure: preserve
+		// the apperror the in-transaction plan or gate returned so the handler
+		// still answers 400/409 instead of masking it as a 500.
+		if _, ok := errors.AsType[*apperror.Error](err); ok {
+			return nil, err
+		}
 		r.log.Error("failed to assign pack with types", logger.Error(err))
 		return nil, apperror.ErrDatabase.WithInternal(err)
 	}
 
+	// Report the plan the write actually persisted, not the preview's: under
+	// contention the two can differ (a parent may have been installed between
+	// them), and the caller is told what this install materialised.
+	result.ProjectedTypes = lockedPlan.projectedNames()
 	result.AssignmentID = assignment.ID
 	return result, nil
 }
