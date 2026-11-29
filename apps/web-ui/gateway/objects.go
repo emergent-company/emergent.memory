@@ -782,6 +782,11 @@ func (s *Server) loadObjectDetailShell(ctx context.Context, id, from string, sur
 		// badge rather than dropping it.
 		statusControl = objectStatusControlUnavailable()
 	}
+	// Liveness rides on the status control: a live run on the object's subject
+	// is what "in progress" used to mean, and the badge is where a reader looks.
+	if statusControl != nil && workItem != nil {
+		statusControl.Busy = workItem.IsWorking
+	}
 
 	var assignees []boardAssigneeCandidate
 	if surface == objectDetailSurfaceEditor && !objectWorkControlDisabled(statusControl) {
@@ -1922,6 +1927,11 @@ type objectStatusControl struct {
 	Show    bool
 	Free    bool
 	Options []string
+	// Busy marks the object as executing right now (a live run on its subject).
+	// It rides on the control rather than the object because that is where the
+	// status badge already reads from, so every surface that renders the picker
+	// shows liveness without a second lookup.
+	Busy bool
 }
 
 // objectStatusControlFor resolves the workflow-status control for an object

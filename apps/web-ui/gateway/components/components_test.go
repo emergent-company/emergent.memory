@@ -551,3 +551,23 @@ func TestLinkRowWithoutHrefRendersNoAnchor(t *testing.T) {
 		"details-slot",
 	)
 }
+
+// TestStatusBadgeBusyRendersSpinner pins the liveness prefix: the badge keeps its
+// status treatment and gains a spinner while an agent is executing the item.
+// Idle badges must stay free of it, so "working" cannot be inferred from every
+// badge's markup.
+func TestStatusBadgeBusyRendersSpinner(t *testing.T) {
+	busy := renderHTML(t, StatusBadge("ready", ui.BadgeNeutral, "", StatusBadgeOpts{Busy: true}))
+	assertContains(t, busy,
+		"badge-neutral",
+		"lucide--loader-circle",
+		"animate-spin",
+		`title="An agent is working on this"`,
+		"ready",
+	)
+
+	idle := renderHTML(t, StatusBadge("ready", ui.BadgeNeutral, ""))
+	if strings.Contains(idle, "lucide--loader-circle") {
+		t.Fatal("an idle status badge must not carry the busy spinner")
+	}
+}

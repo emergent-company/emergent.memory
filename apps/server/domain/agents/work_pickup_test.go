@@ -169,6 +169,9 @@ func (r *recordingWorkObjectStore) ListWorkObjectsByStatus(ctx context.Context, 
 func (r *recordingWorkObjectStore) ListWorkItems(ctx context.Context, projectID, status, typeName string, limit int) ([]*graph.WorkItem, error) {
 	return nil, nil
 }
+func (r *recordingWorkObjectStore) ListWorkItemsWorkingOn(ctx context.Context, projectID, agentDefinitionID string, limit int) ([]*graph.WorkItem, error) {
+	return nil, nil
+}
 func (r *recordingWorkObjectStore) GetObjectTypeWorkConfig(ctx context.Context, projectID, typeName string) (*agents.ObjectTypeWorkConfig, error) {
 	return nil, nil
 }

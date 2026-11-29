@@ -260,6 +260,14 @@ templ workCard(it WorkItem, data workData) {
 			}
 		</div>
 		<div class="mt-1.5 flex flex-wrap items-center gap-2">
+			// Liveness: the column already says where the item is; this says an
+			// agent is executing it right now. The agent chip beside it names
+			// who, so the spinner itself is decorative.
+			if it.IsWorking {
+				<span class="inline-flex shrink-0 items-center" title="An agent is working on this" aria-hidden="true" data-testid={ "work-card-busy-" + it.CanonicalID }>
+					@ui.IconSpan("lucide--loader-circle", "size-3 animate-spin")
+				</span>
+			}
 			if runAgent != "" {
 				@workPersonChip(runAgent)
 			}

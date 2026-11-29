@@ -26,6 +26,7 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/ftsquery"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 	"github.com/emergent-company/emergent.memory/pkg/pgutils"
+	"github.com/emergent-company/emergent.memory/pkg/runstatus"
 )
 
 // Repository handles database operations for graph objects and relationships.
@@ -1847,9 +1848,11 @@ func boardEnabledTypeNamesFromRaw(raw json.RawMessage) []string {
 
 // listBoardWorkObjects returns the HEAD rows of board-enabled work objects on
 // the main graph, optionally filtered by status and/or type, ordered by
-// updated_at ascending. refs is the set of per-project board-enabled
-// (project_id, type) pairs. status empty means all statuses; typeName empty
-// means all board-enabled types.
+// updated_at descending (canonical_id as the tiebreak, so the order is total).
+// limit is applied per (project_id, type): each type contributes its newest
+// limit rows, so one busy type cannot crowd every other type off the board.
+// refs is the set of per-project board-enabled (project_id, type) pairs. status
+// empty means all statuses; typeName empty means all board-enabled types.
 func (r *Repository) listBoardWorkObjects(ctx context.Context, refs []boardEnabledTypeRef, status, typeName string, limit int) ([]*GraphObject, error) {
 	if len(refs) == 0 {
 		return []*GraphObject{}, nil
@@ -1862,15 +1865,90 @@ func (r *Repository) listBoardWorkObjects(ctx context.Context, refs []boardEnabl
 	}
 
 	cols := make([]string, 0, len(graphObjectDetailColumns))
+	outerCols := make([]string, 0, len(graphObjectDetailColumns))
 	for _, c := range graphObjectDetailColumns {
 		cols = append(cols, "go."+c)
+		outerCols = append(outerCols, "t."+c)
 	}
 	values := make([]string, 0, len(refs))
-	args := make([]any, 0, len(refs)*2+3)
+	args := make([]any, 0, len(refs)*2+4)
 	for _, ref := range refs {
 		values = append(values, "(?::uuid, ?)")
 		args = append(args, ref.ProjectID.String(), ref.Type)
 	}
+
+	// The window ranks each type's rows on its own before the cap is applied;
+	// a plain ORDER BY ... LIMIT would let the busiest type fill the whole
+	// page. The outer select drops the rank column and restores a single
+	// newest-first order across types.
+	query := fmt.Sprintf(`
+		SELECT %s
+		FROM (
+			SELECT %s,
+			  row_number() OVER (
+			    PARTITION BY go.project_id, go.type
+			    ORDER BY go.updated_at DESC, go.canonical_id DESC
+			  ) AS board_rank
+			FROM kb.graph_objects go
+			JOIN (VALUES %s) AS bt(project_id, type)
+			  ON go.project_id = bt.project_id AND go.type = bt.type
+			WHERE go.branch_id IS NULL
+			  AND go.supersedes_id IS NULL
+			  AND go.deleted_at IS NULL`,
+		strings.Join(outerCols, ", "), strings.Join(cols, ", "), strings.Join(values, ", "))
+	if status != "" {
+		query += "\n\t\t\t  AND go.status = ?"
+		args = append(args, status)
+	}
+	if typeName != "" {
+		query += "\n\t\t\t  AND go.type = ?"
+		args = append(args, typeName)
+	}
+	query += `
+		) AS t
+		WHERE t.board_rank <= ?
+		ORDER BY t.updated_at DESC, t.canonical_id DESC`
+	args = append(args, limit)
+
+	objs := make([]*GraphObject, 0)
+	if err := r.db.NewRaw(query, args...).Scan(ctx, &objs); err != nil {
+		return nil, fmt.Errorf("list board work objects: %w", err)
+	}
+	return objs, nil
+}
+
+// listWorkingWorkObjects returns the HEAD rows of board-enabled work objects an
+// agent definition currently owns — the objects with at least one live run on
+// their subject attributed to it. Attribution is
+// COALESCE(run.agent_definition_id, agent.agent_definition_id): a run created
+// before the definition column was populated carries the definition only on its
+// agent row (see #873), and in production that is every live run.
+//
+// It is an at-a-glance list for one agent, not a board page: rows are newest
+// first and limit is a plain cap, not a per-type one. refs is the project's
+// board-enabled (project_id, type) set.
+func (r *Repository) listWorkingWorkObjects(ctx context.Context, refs []boardEnabledTypeRef, agentDefinitionID string, limit int) ([]*GraphObject, error) {
+	if len(refs) == 0 || agentDefinitionID == "" {
+		return []*GraphObject{}, nil
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	cols := make([]string, 0, len(graphObjectDetailColumns))
+	for _, c := range graphObjectDetailColumns {
+		cols = append(cols, "go."+c)
+	}
+	values := make([]string, 0, len(refs))
+	args := make([]any, 0, len(refs)*2+4)
+	for _, ref := range refs {
+		values = append(values, "(?::uuid, ?)")
+		args = append(args, ref.ProjectID.String(), ref.Type)
+	}
+	args = append(args, bun.In(runstatus.LiveStrings()), agentDefinitionID, limit)
 
 	query := fmt.Sprintf(`
 		SELECT %s
@@ -1879,22 +1957,22 @@ func (r *Repository) listBoardWorkObjects(ctx context.Context, refs []boardEnabl
 		  ON go.project_id = bt.project_id AND go.type = bt.type
 		WHERE go.branch_id IS NULL
 		  AND go.supersedes_id IS NULL
-		  AND go.deleted_at IS NULL`,
+		  AND go.deleted_at IS NULL
+		  AND EXISTS (
+		    SELECT 1
+		    FROM kb.agent_runs ar
+		    JOIN kb.agents ag ON ag.id = ar.agent_id AND ag.project_id = go.project_id
+		    WHERE ar.subject_object_id = go.canonical_id
+		      AND ar.status IN (?)
+		      AND COALESCE(ar.agent_definition_id, ag.agent_definition_id) = ?
+		  )
+		ORDER BY go.updated_at DESC, go.canonical_id DESC
+		LIMIT ?`,
 		strings.Join(cols, ", "), strings.Join(values, ", "))
-	if status != "" {
-		query += "\n\t\t  AND go.status = ?"
-		args = append(args, status)
-	}
-	if typeName != "" {
-		query += "\n\t\t  AND go.type = ?"
-		args = append(args, typeName)
-	}
-	query += "\n\t\tORDER BY go.updated_at ASC\n\t\tLIMIT ?"
-	args = append(args, limit)
 
 	objs := make([]*GraphObject, 0)
 	if err := r.db.NewRaw(query, args...).Scan(ctx, &objs); err != nil {
-		return nil, fmt.Errorf("list board work objects: %w", err)
+		return nil, fmt.Errorf("list work objects worked by agent definition: %w", err)
 	}
 	return objs, nil
 }

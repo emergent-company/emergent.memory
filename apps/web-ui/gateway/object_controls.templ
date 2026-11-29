@@ -37,7 +37,7 @@ templ objectStatusPicker(target objectWorkControlTarget, current string, ctrl *o
 	} }}
 	if len(options) == 0 {
 		<div data-testid="object-status-control">
-			@objectStatusTrigger(current)
+			@objectStatusTrigger(current, ctrl.Busy)
 		</div>
 	} else {
 		@ui.Dropdown(ui.DropdownEnd, templ.Attributes{"data-testid": "object-status-control"}) {
@@ -49,7 +49,7 @@ templ objectStatusPicker(target objectWorkControlTarget, current string, ctrl *o
 				aria-label="Change status"
 				aria-haspopup="menu"
 			>
-				@objectStatusTrigger(current)
+				@objectStatusTrigger(current, ctrl.Busy)
 			</div>
 			@ui.DropdownMenu(templ.Attributes{"aria-label": "Change status", "class": "min-w-44 border-base-content/10 z-50"}) {
 				for _, s := range options {
@@ -78,14 +78,17 @@ templ objectStatusPicker(target objectWorkControlTarget, current string, ctrl *o
 }
 
 // objectStatusTrigger renders the current status badge (or a muted "Set status"
-// placeholder when the object has no status yet).
-templ objectStatusTrigger(current string) {
+// placeholder when the object has no status yet). busy prepends the live-run
+// spinner, so the badge says both where the item is and that an agent is
+// executing it now.
+templ objectStatusTrigger(current string, busy bool) {
 	if current == "" {
 		@ui.Badge(ui.BadgeProps{Label: "Set status", Variant: ui.BadgeGhost, Size: ui.BadgeSizeSM, Icon: "lucide--circle-dashed"})
 	} else {
 		@components.StatusBadge(boardStatusLabel(current), boardStatusIntent(current), "", components.StatusBadgeOpts{
 			Size:  ui.BadgeSizeSM,
 			Dot:   true,
+			Busy:  busy,
 			Attrs: templ.Attributes{"data-status": current},
 		})
 	}

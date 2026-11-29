@@ -687,8 +687,10 @@ func (s *Service) ListWorkObjectsByStatus(ctx context.Context, projectID, status
 // the HEAD joined to its latest run (execution status, failure class, run
 // count) via subject_object_id = canonical_id. status empty returns every
 // status; typeName empty returns every board-enabled type. Items are ordered by
-// updated_at ascending. The Unroutable flag is left false here — it is a
-// derived, agents-domain predicate the caller overlays.
+// updated_at descending, and limit is applied per (project, type) — the newest
+// limit rows of each type — so a busy type cannot crowd the others out. The
+// Unroutable flag is left false here — it is a derived, agents-domain predicate
+// the caller overlays.
 func (s *Service) ListWorkItems(ctx context.Context, projectID, status, typeName string, limit int) ([]*WorkItem, error) {
 	var pid *uuid.UUID
 	if projectID != "" {
@@ -706,7 +708,39 @@ func (s *Service) ListWorkItems(ctx context.Context, projectID, status, typeName
 	if err != nil {
 		return nil, err
 	}
+	return s.workItemsFromObjects(ctx, objs)
+}
 
+// ListWorkItemsWorkingOn returns the board projection of the items an agent
+// definition is executing right now: the board-enabled objects whose subject
+// carries a live run attributed to the definition (run.agent_definition_id,
+// falling back to the agent row's — see listWorkingWorkObjects). Rows are newest
+// first and limit is a plain cap: this feeds the agent dashboard's "Working on
+// now" box, not a board page.
+func (s *Service) ListWorkItemsWorkingOn(ctx context.Context, projectID, agentDefinitionID string, limit int) ([]*WorkItem, error) {
+	var pid *uuid.UUID
+	if projectID != "" {
+		p, err := uuid.Parse(projectID)
+		if err != nil {
+			return nil, err
+		}
+		pid = &p
+	}
+	boardRefs, err := s.repo.listBoardEnabledTypeRefs(ctx, pid)
+	if err != nil {
+		return nil, err
+	}
+	objs, err := s.repo.listWorkingWorkObjects(ctx, boardRefs, agentDefinitionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.workItemsFromObjects(ctx, objs)
+}
+
+// workItemsFromObjects builds the board projection of already-selected HEAD
+// rows: the latest run (execution status, failure class, run count) and the
+// block, both keyed by canonical id so the join costs one query each.
+func (s *Service) workItemsFromObjects(ctx context.Context, objs []*GraphObject) ([]*WorkItem, error) {
 	canonicalIDs := make([]uuid.UUID, 0, len(objs))
 	for _, o := range objs {
 		canonicalIDs = append(canonicalIDs, o.CanonicalID)

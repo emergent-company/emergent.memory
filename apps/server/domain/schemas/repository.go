@@ -1679,9 +1679,11 @@ func effectiveInstallDefinitions(actions []typeAction) (map[string]json.RawMessa
 	return effective, preserved
 }
 
-// recordActionSummary reports what a per-type plan does on the install result.// AssignPackWithTypes records the preview plan for the dry-run return and records
+// recordActionSummary reports what a per-type plan does on the install result.
+// AssignPackWithTypes records the preview plan for the dry-run return and records
 // the locked plan again after the write, so the reported decisions are the ones
-// the install persisted.
+// the install persisted. Every slice is reset first, so the second call reports
+// the locked plan alone rather than appending to the preview's.
 func recordActionSummary(result *AssignPackResult, actions []typeAction) {
 	result.InstalledTypes = result.InstalledTypes[:0]
 	result.ReplacedTypes = result.ReplacedTypes[:0]
@@ -2147,10 +2149,12 @@ func (r *Repository) assignPackWithTypesTx(
 			// (uq_object_schema_registry_project_type_lower): the row the
 			// action was computed from may spell the name differently, and an
 			// exact-case UPDATE would then affect nothing while the install
-			// still reported success. The liveness predicate matches the read
-			// that planned the action: a preserved (retired) row keeps its
-			// definition, and is never edited as if it were the live type
-			// (#1259).
+			// still reported success. The liveness predicate mirrors the read
+			// that planned the action (#1259): `uq_object_schema_registry_
+			// project_type_lower` is whole-table, so a preserved row cannot
+			// share a declared spelling and this predicate cannot skip a write
+			// the plan expected — it is the defensive half of the planning
+			// read, held here so the write and the plan agree by construction.
 			if _, err := tx.NewRaw(`
 				UPDATE kb.project_object_schema_registry
 				SET `+set+`

@@ -73,6 +73,18 @@ func (s *Server) renderObjectPreview(c echo.Context, id, relID string, boardSurf
 		}
 	}
 
+	// The work item is read for every preview, not only the board drawer: its
+	// live-run flag is what puts the executing spinner on the status badge. A
+	// failed read is not captured — a missing work item must never degrade the
+	// object summary, it only leaves the badge static.
+	var workDetail *WorkItemDetail
+	if detail, werr := s.memory.GetWorkItem(ctx, id); werr == nil && detail != nil {
+		workDetail = detail
+	}
+	if statusControl != nil && workDetail != nil && workDetail.Item != nil {
+		statusControl.Busy = workDetail.Item.IsWorking
+	}
+
 	// The assignee picker's candidate list is only needed when the type declares
 	// a workflow (the only case in which the editable strip renders).
 	var candidates []boardAssigneeCandidate
@@ -84,17 +96,14 @@ func (s *Server) renderObjectPreview(c echo.Context, id, relID string, boardSurf
 	// action slot — the status-gated actions followed by the declared
 	// deliverables and the merged comments thread — so the drawer is a usable
 	// surface, not just a summary. Chat previews carry no actions param and stay
-	// read-only. A failed work-item fetch leaves the slot empty — intentionally
-	// not captured, so a missing work item never degrades the object summary.
+	// read-only. A failed work-item fetch leaves the slot empty.
 	//
 	// The request's board view state (object-preview.js forwards it from the
 	// board that opened the drawer) rides on the action routes, because their
 	// responses re-render the board and would otherwise widen a filtered board.
 	var actions templ.Component
-	if boardSurface {
-		if detail, werr := s.memory.GetWorkItem(ctx, id); werr == nil && detail != nil && detail.Item != nil {
-			actions = workPreviewBoardSlot(detail.Item, s.boardStatusMap(ctx), detail.Comments, detail.Feedback, detail.Runs, s.resolveBoardDeliverables(ctx, detail.Runs), boardViewQuery(c.QueryParams(), boardTypesFromCompiled(compiled)))
-		}
+	if boardSurface && workDetail != nil && workDetail.Item != nil {
+		actions = workPreviewBoardSlot(workDetail.Item, s.boardStatusMap(ctx), workDetail.Comments, workDetail.Feedback, workDetail.Runs, s.resolveBoardDeliverables(ctx, workDetail.Runs), boardViewQuery(c.QueryParams(), boardTypesFromCompiled(compiled)))
 	}
 
 	surface := objectWorkControlTarget{ObjectID: obj.ID, Preview: true, Rel: relID}

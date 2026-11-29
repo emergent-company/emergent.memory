@@ -380,6 +380,9 @@ type fakeMemory struct {
 	workItems                 []WorkItem      // returned by ListWorkItems
 	workItemsErr              error           // ListWorkItems failure
 	lastWorkItemsIncludeProps bool            // includeProperties of the last ListWorkItems call
+	workingItems              []WorkItem      // returned by ListWorkItemsWorkingOn
+	workingItemsErr           error           // ListWorkItemsWorkingOn failure
+	lastWorkingAgentID        string          // agentDefinitionID of the last ListWorkItemsWorkingOn call
 	boardRuns                 []BoardRun      // returned by ListBoardRuns
 	boardRunsErr              error           // ListBoardRuns failure
 	workItemDetail            *WorkItemDetail // returned by GetWorkItem
@@ -1836,6 +1839,14 @@ func (f *fakeMemory) ListWorkItems(ctx context.Context, status, typeName string,
 		return nil, f.workItemsErr
 	}
 	return f.workItems, nil
+}
+
+func (f *fakeMemory) ListWorkItemsWorkingOn(ctx context.Context, agentDefinitionID string, limit int) ([]WorkItem, error) {
+	f.lastWorkingAgentID = agentDefinitionID
+	if f.workingItemsErr != nil {
+		return nil, f.workingItemsErr
+	}
+	return f.workingItems, nil
 }
 
 func (f *fakeMemory) ListBoardRuns(ctx context.Context, limit int) ([]BoardRun, error) {

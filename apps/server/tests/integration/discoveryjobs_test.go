@@ -881,19 +881,25 @@ Carol Davis is Director of Product. Dave Lee is a Senior Engineer reporting to B
 	}
 	require.NoError(t, djRepo.Create(ctx, stubJob))
 
-	// Step 1: Finalize in "create" mode to install a schema with sparse properties.
-	createResp, err := djSvc.FinalizeDiscovery(ctx, stubJob.ID, projectUUID, &discoveryjobs.FinalizeDiscoveryRequest{
-		Mode:     "create",
-		PackName: "OrgChart",
-		IncludedTypes: []discoveryjobs.IncludedType{
-			{TypeName: "Person", Description: "An employee", Properties: nil, RequiredProperties: nil},
-			{TypeName: "Department", Description: "A business unit", Properties: nil, RequiredProperties: nil},
+	// Step 1: Create the working draft. mode=enrich refuses a pack that has
+	// already been applied (pending_review=false), because rewriting an applied
+	// pack's declarations in place would strand every type it materialised
+	// (#1386). A pack under review is the draft that may be enriched.
+	schemaUUID, err := djRepo.CreateMemorySchema(ctx, discoveryjobs.CreateMemorySchemaParams{
+		Name:    "OrgChart",
+		Version: "1.0.0",
+		Author:  "test",
+		Source:  "discovered",
+		ObjectTypeSchemas: discoveryjobs.JSONMap{
+			"Person":     map[string]any{"type": "object", "required": nil, "properties": nil},
+			"Department": map[string]any{"type": "object", "required": nil, "properties": nil},
 		},
+		DiscoveryJobID: &stubJob.ID,
+		PendingReview:  true,
+		ProjectID:      &projectUUID,
 	})
 	require.NoError(t, err)
-	require.NotEqual(t, uuid.Nil, createResp.SchemaID, "create should return a valid schema_id")
-
-	schemaUUID := createResp.SchemaID
+	require.NotEqual(t, uuid.Nil, schemaUUID, "the draft pack should exist")
 
 	// Step 2: Finalize in "enrich" mode to fill null properties.
 	_, err = djSvc.FinalizeDiscovery(ctx, stubJob.ID, projectUUID, &discoveryjobs.FinalizeDiscoveryRequest{
