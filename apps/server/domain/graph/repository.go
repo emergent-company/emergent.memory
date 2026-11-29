@@ -1647,10 +1647,12 @@ func (r *Repository) FindHeadByExternalRef(ctx context.Context, db bun.IDB, proj
 }
 
 // newFindHeadByExternalRefQuery builds the keyless HEAD lookup. It is separate
-// from the scan so a unit test can pin the predicate that makes the partial
-// index usable: Postgres does not infer `properties ? 'external_id'` from
-// `properties->>'external_id' = ?`, so without the explicit existence test the
-// planner sequentially scans kb.graph_objects on every GitHub webhook.
+// from the scan so a unit test can pin its predicate. The `properties ?
+// 'external_id'` existence test it carries is redundant under 00333's unique
+// index — an equality already implies key existence — but it is kept because it
+// is what made 00331's partial index usable, and Postgres does not infer it from
+// the equality. Dropping it would silently reintroduce a sequential scan on a
+// database where the index swap has not run yet.
 func newFindHeadByExternalRefQuery(db bun.IDB, dest *GraphObject, projectID uuid.UUID, branchID *uuid.UUID, objType string, ref ExternalRefIdentity) *bun.SelectQuery {
 	ref = ref.normalized()
 	q := db.NewSelect().
