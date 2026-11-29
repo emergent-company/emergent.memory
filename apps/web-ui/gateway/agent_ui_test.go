@@ -152,7 +152,7 @@ func TestAgentSummaryCardActions(t *testing.T) {
 	}
 	// The issue asks for the agent-scoped actions in this order, with sharing
 	// last in the row.
-	if !(objects < chat && chat < share) {
+	if objects >= chat || chat >= share {
 		t.Errorf("action order = objects@%d chat@%d share@%d, want Objects, Start the chat, Share via MCP", objects, chat, share)
 	}
 	// Objects is no longer the fixed per-agent sub-page: the search page's actor
