@@ -11,7 +11,7 @@ import (
 // "Occupation".
 func TestTypeDiscoveryPromptTreatsAttributesAsProperties(t *testing.T) {
 	svc := &Service{log: quietLogger()}
-	prompt := svc.buildTypeDiscoveryPrompt(nil, "test purpose", 10, nil)
+	prompt := svc.buildTypeDiscoveryPrompt(nil, "test purpose", 10, nil, nil)
 	for _, want := range []string{
 		"PROPERTY on that entity",
 		"occupation/job title",
@@ -28,7 +28,7 @@ func TestTypeDiscoveryPromptTreatsAttributesAsProperties(t *testing.T) {
 // together — a source of type churn that triggers needless backfills.
 func TestTypeDiscoveryPromptAvoidsUmbrellaTypes(t *testing.T) {
 	svc := &Service{log: quietLogger()}
-	prompt := svc.buildTypeDiscoveryPrompt(nil, "test purpose", 10, nil)
+	prompt := svc.buildTypeDiscoveryPrompt(nil, "test purpose", 10, nil, nil)
 	for _, want := range []string{
 		"vague umbrella types",
 		`"Object"`,
