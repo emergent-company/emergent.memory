@@ -839,9 +839,10 @@ type ApplyRefusedError struct {
 func (e *ApplyRefusedError) Error() string { return e.Reason }
 
 // ApplyDiscoveredSchema fences on the job's auto_applied flag, then proves the
-// pending pack's object-type tree, materialises its types, reviews the pack,
-// deactivates prior discovered assignments and installs it — all in one
-// transaction, serialized per project with an advisory lock.
+// pending pack's object-type tree, materialises its new types and refreshes the
+// held ones, reviews the pack, deactivates prior discovered assignments and
+// installs it — all in one transaction, serialized per project with an advisory
+// lock.
 //
 // Ordering inside the transaction: fence → read the filtered pack → validate and
 // project (design D7/D5) → write rows → install. A refusal returns
@@ -916,12 +917,14 @@ func (r *Repository) ApplyDiscoveredSchema(ctx context.Context, projectID, packI
 		return false, &ApplyRefusedError{Reason: refusal.Error()}
 	}
 
-	registered, err := r.materialiseDiscoveredTypes(ctx, tx, projectID, packID, pack.UIConfigs, plan)
+	registered, refreshed, preserved, err := r.materialiseDiscoveredTypes(ctx, tx, projectID, packID, pack.UIConfigs, plan)
 	if err != nil {
 		return false, err
 	}
-	if len(registered) > 0 || len(plan.Projected) > 0 {
+	if len(registered) > 0 || len(refreshed) > 0 || len(preserved) > 0 || len(plan.Projected) > 0 {
 		report["registered_types"] = registered
+		report["updated_types"] = refreshed
+		report["preserved_types"] = preserved
 		report["projected_types"] = plan.Projected
 		if _, err := tx.NewUpdate().
 			Model((*DiscoveryJob)(nil)).
@@ -965,23 +968,64 @@ func packDefinitions(objectTypeSchemas JSONMap) (map[string]json.RawMessage, err
 }
 
 // materialiseDiscoveredTypes writes one registry row for every accepted type the
-// project does not hold yet, carrying the parent the tree gate normalised. The
-// catalogue ancestors a declared parent needed were already written by the plan.
+// project does not hold yet, carrying the parent the tree gate normalised, and
+// refreshes the definition of every accepted type an earlier discovery apply
+// materialised. The catalogue ancestors a declared parent needed were already
+// written by the plan.
 //
-// A name the project already holds is left alone: apply is additive-only, so it
-// never retypes, re-parents or removes a registered type. It returns the names it
-// registered, so the apply can report what it materialised.
-func (r *Repository) materialiseDiscoveredTypes(ctx context.Context, db bun.IDB, projectID, packID uuid.UUID, uiConfigs JSONMap, plan *schemas.PackTypePlan) ([]string, error) {
+// Apply stays additive-only: it never retypes, re-parents or removes a registered
+// type, and it never rewrites a definition the project authored or installed from
+// another pack. A discovery apply materialises a type by inserting a row whose
+// schema_id points at the discovered pack it installed, so that pointer is the
+// provenance test: only a row discovery owns is refreshed. A held name owned by
+// another path is reported under preserved_types and left untouched, which stops
+// an LLM-derived pack from redefining an admin-curated type by reusing its name.
+// The stored parent_type and projected stay the project's own, because its tree is
+// not the pack's to rewrite (D14).
+//
+// It returns the names it registered, the names whose definition it refreshed and
+// the names it preserved because discovery does not own them.
+func (r *Repository) materialiseDiscoveredTypes(ctx context.Context, db bun.IDB, projectID, packID uuid.UUID, uiConfigs JSONMap, plan *schemas.PackTypePlan) ([]string, []string, []string, error) {
 	registered := make([]string, 0, len(plan.Types))
+	refreshed := make([]string, 0, len(plan.Types))
+	preserved := make([]string, 0, len(plan.Types))
+
+	held := make([]string, 0, len(plan.Types))
 	for _, t := range plan.Types {
 		if t.Installed {
+			held = append(held, t.Name)
+		}
+	}
+	owned, err := discoveryOwnedTypes(ctx, db, projectID, held)
+	if err != nil {
+		r.log.Error("auto-apply: read the provenance of held types", logger.Error(err))
+		return nil, nil, nil, apperror.NewDatabase("read the provenance of held types", err)
+	}
+
+	for _, t := range plan.Types {
+		if t.Installed {
+			if !owned[strings.ToLower(t.Name)] {
+				// The project authored this type, or installed it from another
+				// pack: apply is additive-only for it and must not rewrite the
+				// definition every read path serves.
+				preserved = append(preserved, t.Name)
+				continue
+			}
+			uiConfig, declared := discoveredUIConfig(uiConfigs, t.Name)
+			updated, err := refreshMaterialisedType(ctx, db, projectID, packID, t.Name, t.Definition, uiConfig, declared)
+			if err != nil {
+				r.log.Error("auto-apply: refresh discovered type",
+					slog.String("type", t.Name), logger.Error(err))
+				return nil, nil, nil, apperror.NewDatabase("refresh a discovered type", err)
+			}
+			if updated {
+				refreshed = append(refreshed, t.Name)
+			}
 			continue
 		}
 		uiConfig := "{}"
-		if cfg, ok := uiConfigs[t.Name]; ok {
-			if encoded, err := json.Marshal(cfg); err == nil {
-				uiConfig = string(encoded)
-			}
+		if encoded, declared := discoveredUIConfig(uiConfigs, t.Name); declared {
+			uiConfig = encoded
 		}
 		if _, err := db.NewRaw(`
 			INSERT INTO kb.project_object_schema_registry
@@ -990,11 +1034,117 @@ func (r *Repository) materialiseDiscoveredTypes(ctx context.Context, db bun.IDB,
 		`, projectID, t.Name, packID, string(t.Definition), uiConfig, nullableParent(t.Parent)).Exec(ctx); err != nil {
 			r.log.Error("auto-apply: register discovered type",
 				slog.String("type", t.Name), logger.Error(err))
-			return nil, apperror.NewDatabase("register a discovered type", err)
+			return nil, nil, nil, apperror.NewDatabase("register a discovered type", err)
 		}
 		registered = append(registered, t.Name)
 	}
-	return registered, nil
+	return registered, refreshed, preserved, nil
+}
+
+// discoveryOwnedTypes reports, keyed by lower-cased name, which of the named live
+// registry rows were materialised by the discovery path. A discovery apply inserts
+// a row whose schema_id is the discovered pack it installed, so a live row pointing
+// at a discovered pack is one discovery owns. A row the project authored
+// (schema_id NULL) or installed from a manual or builtin pack points elsewhere and
+// is not returned.
+//
+// The caller holds the per-project type-tree lock, so this read cannot race a
+// concurrent registry write.
+func discoveryOwnedTypes(ctx context.Context, db bun.IDB, projectID uuid.UUID, names []string) (map[string]bool, error) {
+	owned := make(map[string]bool, len(names))
+	if len(names) == 0 {
+		return owned, nil
+	}
+	lowered := make([]string, len(names))
+	for i, name := range names {
+		lowered[i] = strings.ToLower(name)
+	}
+	var rows []string
+	if err := db.NewSelect().
+		Table("kb.project_object_schema_registry").
+		Column("type_name").
+		Where("project_id = ?", projectID).
+		Where("superseded_at IS NULL").
+		Where("lower(type_name) IN (?)", bun.In(lowered)).
+		Where("schema_id IN (SELECT id FROM kb.graph_schemas WHERE source = 'discovered' AND project_id = ?)", projectID).
+		Scan(ctx, &rows); err != nil {
+		return nil, err
+	}
+	for _, name := range rows {
+		owned[strings.ToLower(name)] = true
+	}
+	return owned, nil
+}
+
+// refreshMaterialisedType updates a held type's row to the definition this apply
+// installs. Only the fields the pack owns change — json_schema, and ui_config and
+// schema_id where the pack carries them; parent_type and projected keep the
+// project's tree state (a re-parent is an explicit registry write, D14).
+//
+// The update is guarded by provenance in the statement itself: only a row whose
+// schema_id points at a discovered pack (the marker a discovery insert writes) is
+// eligible, so a project-authored or pack-installed row of the same name is never
+// redefined by the auto-apply path.
+//
+// ui_config is written only when the pack declares UI metadata for the type. A
+// pack that declares none must not erase a UI config the project curated on top of
+// the materialised row, and an empty object is a value, not an absence.
+//
+// The update is versioned: schema_version is bumped whenever a value actually
+// changes, so the snapshot trigger records the new definition at a new version
+// instead of overwriting the current version's snapshot. A re-apply whose pack is
+// unchanged writes nothing, so it manufactures no version row.
+//
+// It reports whether it wrote anything, so the apply can name what it refreshed.
+func refreshMaterialisedType(ctx context.Context, db bun.IDB, projectID, packID uuid.UUID, name string, definition json.RawMessage, uiConfig string, hasUIConfig bool) (bool, error) {
+	q := db.NewUpdate().
+		Table("kb.project_object_schema_registry").
+		Set("json_schema = ?::jsonb", string(definition)).
+		Set("schema_id = ?", packID).
+		Set("schema_version = schema_version + 1").
+		Set("updated_at = now()").
+		Where("project_id = ?", projectID).
+		Where("lower(type_name) = lower(?)", name).
+		Where("superseded_at IS NULL").
+		Where("schema_id IN (SELECT id FROM kb.graph_schemas WHERE source = 'discovered' AND project_id = ?)", projectID)
+
+	// A declared UI config is part of the change set; an undeclared one is not
+	// written at all, so the project's curated value survives.
+	distinct := "(json_schema IS DISTINCT FROM ?::jsonb OR schema_id IS DISTINCT FROM ?)"
+	args := []any{string(definition), packID}
+	if hasUIConfig {
+		q = q.Set("ui_config = ?::jsonb", uiConfig)
+		distinct = "(json_schema IS DISTINCT FROM ?::jsonb OR ui_config IS DISTINCT FROM ?::jsonb OR schema_id IS DISTINCT FROM ?)"
+		args = []any{string(definition), uiConfig, packID}
+	}
+	// Only a real change writes, so an unchanged re-apply bumps no version.
+	q = q.Where(distinct, args...)
+
+	res, err := q.Exec(ctx)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// discoveredUIConfig renders the pack's ui metadata for one type as the JSON the
+// registry stores. It reports false when the pack declares none, so a caller that
+// updates an existing row can leave the stored value alone instead of writing a
+// default over it.
+func discoveredUIConfig(uiConfigs JSONMap, name string) (string, bool) {
+	cfg, ok := uiConfigs[name]
+	if !ok {
+		return "", false
+	}
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		return "", false
+	}
+	return string(encoded), true
 }
 
 // nullableParent stores an empty parent as SQL NULL: only the reserved root has

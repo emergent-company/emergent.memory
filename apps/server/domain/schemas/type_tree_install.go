@@ -155,9 +155,12 @@ type PackType struct {
 	// Definition is the pack's stored definition for Name, so the caller writes
 	// the declaration it validated rather than a re-serialised tree node.
 	Definition json.RawMessage
-	// Installed reports that the project already holds this name (folded). The
-	// caller writes no row: an install never retypes or re-parents a registered
-	// type, so the stored edge stands.
+	// Installed reports that the project already holds this name (folded). A
+	// caller that only installs writes no row: an install never retypes or
+	// re-parents a registered type, so the stored edge stands. A caller that
+	// refreshes the stored definition (the discovery apply) overwrites
+	// json_schema, ui_config and schema_id and still keeps parent_type and
+	// projected.
 	Installed bool
 }
 
@@ -166,7 +169,8 @@ type PackType struct {
 // and the ancestors the gate already projected.
 type PackTypePlan struct {
 	// Types is one entry per distinct type (folded) the pack declares, in
-	// declaration order, with the parent each new row stores.
+	// declaration order, with the parent each row stores (for an installed name,
+	// the edge its stored row keeps).
 	Types []PackType
 	// Projected lists the catalogue ancestors the gate materialised, ancestors
 	// first, so the caller can report them.
@@ -211,6 +215,11 @@ func asTreeRefusal(err error) error {
 // install merges or skips definitions must pass them as effective, as
 // AssignPackWithTypes does, so the tree proved is the tree it writes.
 //
+// A name the project already holds keeps the parent its row stores: the
+// discovery apply refreshes a materialised type's definition but never
+// re-parents it (a re-parent is an explicit registry write, D14), so the
+// refreshed definition is proved against the edge the row will still have.
+//
 // A refused tree is a *TypeTreeRefusal; a read or write failure is returned as
 // the error it is.
 //
@@ -229,8 +238,10 @@ func PreparePackTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 		return nil, err
 	}
 	// This path installs every declaration it was given: nothing is preserved, so
-	// the whole set's definitions are proved.
-	plan, err := planInstallTypeTree(ctx, q, projectID, declarations, declarations, nil)
+	// the whole set's definitions are proved. A held row keeps the edge it
+	// stores, because this caller refreshes its definition rather than replacing
+	// its tree state.
+	plan, err := planInstallTypeTree(ctx, q, projectID, declarations, declarations, nil, true)
 	if err != nil {
 		return nil, asTreeRefusal(err)
 	}
@@ -268,7 +279,14 @@ func PreparePackTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 // create default), which is what the reconciliation would adopt it to anyway; a
 // type the project already holds keeps its stored edge, and a declared parent must
 // resolve in the live tree, in the catalogue, or in this pack's own declarations.
-func planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, declarations, effective map[string]json.RawMessage, preserved map[string]bool) (*installTreePlan, error) {
+//
+// keepStoredEdges makes a live row keep its stored parent even when the
+// declaration names another one. The discovery apply sets it: it refreshes a
+// materialised definition but the project's tree is not the pack's to rewrite
+// (D14), so the definition must be proved against the edge the row will still
+// hold. The pack install path clears it, because an install may take a merged
+// type over and adopt the declared parent.
+func planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, declarations, effective map[string]json.RawMessage, preserved map[string]bool, keepStoredEdges bool) (*installTreePlan, error) {
 	state, err := LoadTypeTreeState(ctx, q, projectID)
 	if err != nil {
 		return nil, apperror.NewDatabase("read the project's object types", err)
@@ -305,6 +323,14 @@ func planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 		if node.Name != RootTypeName && node.Parent == "" {
 			if stored, live := state.ParentOf(node.Name); !live || stored == "" {
 				node.Parent = RootTypeName
+			}
+		}
+		// A caller that keeps a live row's edge proves the definition it
+		// refreshes against the parent the row will still have, not a parent
+		// the pack declared and this call discards (D14).
+		if keepStoredEdges {
+			if stored, live := state.ParentOf(node.Name); live && strings.TrimSpace(stored) != "" {
+				node.Parent = stored
 			}
 		}
 		writes = append(writes, node)

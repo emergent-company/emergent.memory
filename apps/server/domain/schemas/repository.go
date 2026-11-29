@@ -1698,7 +1698,7 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	// outside the write transaction and lock, so it must never be the plan the
 	// write persists. That plan is recomputed inside RunInTx, under the
 	// per-project advisory lock, from the tree the lock protects (#1323).
-	treePlan, err := planInstallTypeTree(ctx, r.db, projectID, objectTypeSchemas, effective, preserved)
+	treePlan, err := planInstallTypeTree(ctx, r.db, projectID, objectTypeSchemas, effective, preserved, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1765,7 +1765,7 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		if err := LockTypeTree(ctx, tx, projectID); err != nil {
 			return err
 		}
-		plan, err := planInstallTypeTree(ctx, tx, projectID, objectTypeSchemas, effective, preserved)
+		plan, err := planInstallTypeTree(ctx, tx, projectID, objectTypeSchemas, effective, preserved, false)
 		if err != nil {
 			return err
 		}
