@@ -620,6 +620,10 @@ type AssignPackResult struct {
 	// upgrade) whose definitions were replaced by the incoming version. A pack
 	// owns its types: refreshing them on upgrade is not a cross-pack conflict.
 	ReplacedTypes []string `json:"replaced_types,omitempty"`
+	// ProjectedTypes are the catalogue ancestors this install materialised so a
+	// declared parent resolves — types the caller did not name (design D5). They
+	// are rows with source 'catalog' and projected true.
+	ProjectedTypes []string `json:"projected_types,omitempty"`
 	// Conflicts contains full diff detail for each conflicting type.
 	Conflicts []SchemaConflict `json:"conflicts,omitempty"`
 	// AlreadyInstalled is true when the pack was already assigned to the project.

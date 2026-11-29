@@ -133,6 +133,21 @@ func TestParseIncomingObjectTypesStrict(t *testing.T) {
 			wantErr:   true,
 			wantInErr: []string{"invalid schema definitions", `"Person"`, `"person"`, "ignoring case"},
 		},
+		{
+			// The install refuses a padded spelling (#1307), so the preview must
+			// too: a preview of a plan the install will not apply is not a preview
+			// of anything (#1303).
+			name:      "array with a padded name",
+			data:      json.RawMessage(`[{"name":" Gadget"},{"name":"Widget"}]`),
+			wantErr:   true,
+			wantInErr: []string{"invalid schema definitions", `" Gadget"`, "leading or trailing whitespace"},
+		},
+		{
+			name:      "map with a padded key",
+			data:      json.RawMessage(`{"Gadget ":{},"Widget":{}}`),
+			wantErr:   true,
+			wantInErr: []string{"invalid schema definitions", `"Gadget "`, "leading or trailing whitespace"},
+		},
 	}
 
 	for _, tc := range tests {

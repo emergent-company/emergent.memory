@@ -18,7 +18,8 @@ func TestMCPBlueprintApplyPreviewAndMerge(t *testing.T) {
 	_, projectID := seedProject(t, db)
 
 	seedRegisteredPack(t, ctx, schemasSvc, projectID, "Existing Pack", widgetTypes(map[string]any{
-		"name": map[string]any{"type": "string"},
+		"name":  map[string]any{"type": "string"},
+		"label": map[string]any{"type": "string"},
 	}))
 	manifest := BlueprintManifest{Packs: mergedPackManifest("Incoming Pack", "1.0.0").Packs}
 	bp := createPublishedMergeBlueprint(t, ctx, svc, projectID, uniqueName("mcp-merge"), manifest)
@@ -50,5 +51,5 @@ func TestMCPBlueprintApplyPreviewAndMerge(t *testing.T) {
 	schema := registrySchemaJSON(t, ctx, db, projectID, "Widget")
 	props := schema["properties"].(map[string]any)
 	assert.True(t, props["email"] != nil)
-	assert.Equal(t, "string", props["name"].(map[string]any)["type"])
+	assert.Equal(t, "string", props["label"].(map[string]any)["type"])
 }
