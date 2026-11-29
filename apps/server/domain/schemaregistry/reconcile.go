@@ -341,18 +341,20 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 		declared := row.parent()
 		if row.TypeName == catalog.RootTypeName {
 			// The reserved root is implicit and has no parent. A root row that
-			// declares one is not a state a request can produce today (no handler
-			// writes the edge), but clearing it here means the one repair command
-			// can fix a tree it did not create instead of refusing forever.
-			if declared != "" {
-				changed, err := rewriteParent(ctx, tx, row.ID, row.rawParent(), "")
+			// declares one — a real name, or a value that is only whitespace,
+			// which parent() trims away but storage still holds — is not a state
+			// a request can produce today (no handler writes the edge), but
+			// clearing it here means the one repair command can fix a tree it did
+			// not create instead of refusing forever.
+			if stored := row.rawParent(); stored != "" {
+				changed, err := rewriteParent(ctx, tx, row.ID, stored, "")
 				if err != nil {
 					return err
 				}
 				if changed {
 					result.ParentsRepaired++
 					result.RepairedParents = append(result.RepairedParents,
-						fmt.Sprintf("%s: declared parent %q on the reserved root, cleared", row.TypeName, declared))
+						fmt.Sprintf("%s: declared parent %q on the reserved root, cleared", row.TypeName, stored))
 				}
 			}
 			// A definition conflict is reported, never fatal: a single project's
@@ -362,7 +364,15 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 			}
 			continue
 		}
-		if declared != "" {
+		// A row that names itself as its parent is a cycle, and it cannot be left
+		// to the "already-set parent is untouched" rule below: the assertion would
+		// refuse the tree on every run, including -apply's. It is reachable as soon
+		// as parent_type is writable from a request — a client sending `THING` for
+		// a row spelled `THING` folds to itself. A parent naming the reserved root
+		// exactly is excluded: that is a valid edge to the implicit root, not a
+		// self-edge, and the root's own spelling is matched exactly (design D3).
+		selfParent := declared != "" && declared != catalog.RootTypeName && strings.EqualFold(declared, row.TypeName)
+		if declared != "" && !selfParent {
 			if _, ok := liveType(live, declared); ok {
 				continue // an already-set parent is untouched (idempotence)
 			}
@@ -378,11 +388,17 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 			if err != nil {
 				return err
 			}
-			message := fmt.Sprintf("%s: parent %q has no live row and is not a catalogue type, adopted by the reserved root", row.TypeName, declared)
-			if repairedTo != "" {
-				message = fmt.Sprintf("%s: parent %q has no live row, re-projected from the catalogue", row.TypeName, declared)
-			} else {
+			var message string
+			switch repairedTo {
+			case "":
 				repairedTo = catalog.RootTypeName
+				message = fmt.Sprintf("%s: parent %q has no live row and is not a catalogue type, adopted by the reserved root", row.TypeName, declared)
+			case catalog.RootTypeName:
+				// The name is the reserved root in another case: it is implicit
+				// and never projected, so the edge is folded to its spelling.
+				message = fmt.Sprintf("%s: parent %q is the reserved root in another case, folded to %q", row.TypeName, declared, repairedTo)
+			default:
+				message = fmt.Sprintf("%s: parent %q has no live row, re-projected from the catalogue", row.TypeName, declared)
 			}
 			changed, err := rewriteParent(ctx, tx, row.ID, row.rawParent(), repairedTo)
 			if err != nil {
@@ -406,6 +422,28 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 				// case variant of it, which adopts under the reserved root.
 				parent = catalog.RootTypeName
 			}
+		}
+		// Reaching here means the row holds no parent it can keep: the value is
+		// NULL/empty (fill it in), only whitespace (parent() trimmed it to nothing,
+		// but setParent's guard does not match it), or the row named itself (the
+		// cycle above). The last two are storage a fill-in silently skips — the row
+		// stays unset, the pass reports success, and the assertion then refuses the
+		// tree as a second root on every run — so they are rewritten from the value
+		// actually stored and reported as repairs, like every other rewrite.
+		if stored := row.rawParent(); stored != "" {
+			changed, err := rewriteParent(ctx, tx, row.ID, stored, parent)
+			if err != nil {
+				return err
+			}
+			if changed {
+				result.ParentsRepaired++
+				message := fmt.Sprintf("%s: stored parent %q is only whitespace, set to %q", row.TypeName, stored, parent)
+				if selfParent {
+					message = fmt.Sprintf("%s: declared itself as its parent, set to %q", row.TypeName, parent)
+				}
+				result.RepairedParents = append(result.RepairedParents, message)
+			}
+			continue
 		}
 		changed, err := setParent(ctx, tx, row.ID, parent)
 		if err != nil {
@@ -434,7 +472,10 @@ func liveType(live map[string]string, name string) (string, bool) {
 
 // resolveAncestor returns the live spelling that stands for name, projecting the
 // catalogue chain above it when the project has no row. The reserved root is
-// returned without a row: it is implicit (design D3).
+// returned without a row: it is implicit (design D3), and that holds for a name
+// that only folds to it — projecting the catalogue's root entry would write a row
+// spelled Thing whose own parent is Thing, a self-parented root the assertion
+// refuses and -apply could not clear.
 func (r *TreeReconciler) resolveAncestor(
 	ctx context.Context,
 	tx bun.Tx,
@@ -455,6 +496,11 @@ func (r *TreeReconciler) resolveAncestor(
 	folded := strings.ToLower(name)
 	if spelling, ok := live[folded]; ok {
 		return spelling, nil
+	}
+	if strings.EqualFold(name, catalog.RootTypeName) {
+		// A case variant of the reserved root with no live row to resolve: the
+		// root is implicit, so no row is projected for it (design D3).
+		return catalog.RootTypeName, nil
 	}
 	ct, ok := r.byFolded[folded]
 	if !ok {

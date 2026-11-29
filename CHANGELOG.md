@@ -45,6 +45,16 @@
 - A type retired by the hierarchy upgrade (`<name>~superseded-<id>`) is no
   longer offered as a live type by discovery or by the schema tools; previously
   its preserved spelling could be suggested to the model as a type to reuse.
+- The startup hierarchy reconciliation clears two `parent_type` values it used to
+  report success on and then refuse to boot over, neither of which `-apply` could
+  clear: a parent naming the reserved root in another case (`THING`) was projected
+  as a row spelled `Thing` parented to itself, and a whitespace-only parent was
+  skipped by the fill-in (the guard matched only NULL and `''`) while the pass
+  reported success. A case variant of the root is now folded to `Thing` without a
+  row being projected, a whitespace-only parent is rewritten (on the root, cleared
+  to NULL), and a row that declares itself as its parent — reachable from a
+  request spelling the root in another case — is adopted under `Thing`; each is
+  reported as a repair.
 
 ### Upgrade notes — run before the next release
 
