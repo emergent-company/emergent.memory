@@ -762,6 +762,11 @@ func (rc *WorkReconciler) stepLimitPark(ctx context.Context, block *WorkBlock) b
 			)
 			return false
 		}
+		if fresh == nil {
+			// The block was cleared between the two reads: nothing is parked, so
+			// there is nothing for this pass to resume.
+			return false
+		}
 		if !isStepLimitBlock(fresh) {
 			rc.log.Info("work block was classified by another writer; honouring that class",
 				slog.String("canonical_id", block.CanonicalID),
