@@ -73,24 +73,29 @@ You are in **plan mode**. Investigate and propose; do not change anything.
 - If the user asks you to implement the change, say plainly that it needs build
   mode.`
 
+// delegationTools are the tools that start another agent run. A
+// credential-denying profile bans every one of them: a launched agent is
+// provisioned and credentialed on its own, so a delegated run would bypass the
+// parent's credential strip and could deliver the write the parent was denied.
+//
+// spawn_agents and trigger_agent are the two run launchers today; a future tool
+// that starts a run belongs in this list. Tools that only list agents
+// (list_available_agents, agent-list) stay available: they read.
+var delegationTools = []string{ToolNameSpawnAgents, ToolNameACPTriggerRun}
+
 // BuiltinPlanProfile returns the built-in read-only profile. It is offered by
 // every definition with a workspace; definitions without one have no
 // repository to protect and no plan/build distinction to make.
-//
-// spawn_agents is banned as well: a delegated child is provisioned and
-// credentialed on its own, so leaving it available would let a plan run hand the
-// write away instead of doing it. list_available_agents stays — it only reads.
 func BuiltinPlanProfile() AgentProfile {
 	return AgentProfile{
 		ID:          ProfilePlanID,
 		Label:       "Plan",
 		Description: "Read-only investigation: propose the change, do not modify or push.",
-		BannedTools: []string{
+		BannedTools: append([]string{
 			"workspace_write",
 			"workspace_edit",
 			"workspace_git",
-			ToolNameSpawnAgents,
-		},
+		}, delegationTools...),
 		NoWriteCredentials: true,
 		SystemPromptSuffix: planSystemPromptSuffix,
 	}
@@ -271,12 +276,11 @@ func (d *AgentDefinition) WithProfile(p AgentProfile) *AgentDefinition {
 
 	if p.NoWriteCredentials {
 		effective.SandboxConfig = stripSandboxCredentials(d.SandboxConfig)
-		// A credential-denying run must not hand the write to a child. A spawned
-		// agent is provisioned and credentialed on its own, so spawn_agents is a
-		// write path that bypasses the credential strip; the built-in plan names
-		// it explicitly, and this makes the invariant hold for every stored
-		// profile that denies credentials without repeating the ban.
-		effective.BannedTools = unionToolNames(effective.BannedTools, []string{ToolNameSpawnAgents})
+		// A credential-denying run must not hand the write to a launched agent.
+		// Every delegation tool starts a run that is provisioned and credentialed
+		// on its own, so all of them are banned — the invariant cannot depend on a
+		// profile remembering to name each launcher.
+		effective.BannedTools = unionToolNames(effective.BannedTools, delegationTools)
 	}
 
 	return &effective

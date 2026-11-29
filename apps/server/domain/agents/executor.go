@@ -3626,7 +3626,7 @@ func (ae *AgentExecutor) runPipeline(
 	resolvedTools = ae.toolPool.StripOperatorTools(ctx, resolvedTools)
 
 	// Filter out banned tools
-	resolvedTools = filterBannedTools(resolvedTools, runBannedTools(req))
+	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req))
 
 	// Add coordination tools (spawn_agents, list_available_agents) for top-level or opted-in agents
 	coordTools, coordDeps, err := ae.buildCoordinationTools(ctx, req, run.ID)
@@ -3742,7 +3742,7 @@ func (ae *AgentExecutor) runPipeline(
 	// resolves, and a ban that only ran on the pool would leave a profile's
 	// write tools (workspace_write/workspace_edit/workspace_git) and its
 	// delegation side door (spawn_agents) visible to the model.
-	resolvedTools = filterBannedTools(resolvedTools, runBannedTools(req))
+	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req))
 
 	// Persist the final tool list on the run record for observability
 	if len(resolvedTools) > 0 {
@@ -5861,26 +5861,21 @@ func groupHasOfferedCallableTool(def *AgentDefinition, members []string, scopes 
 	return false
 }
 
-// bannedToolsOf returns the definition's banned tool names, or nil. A nil or
-// definition-less run bans nothing.
-func bannedToolsOf(def *AgentDefinition) []string {
-	if def == nil {
-		return nil
+// bannedToolsOf returns the bans a run's assembled toolset must obey: the
+// definition's list plus the invariant every credential-denying run carries.
+// A launched agent is provisioned and credentialed on its own, so a delegation
+// tool would hand the write to a child that kept the token the parent was
+// denied. WithProfile adds the same bans when it strips credentials; enforcing
+// them here too means a request that set NoWriteCredentials without passing
+// through a profile is still closed. The request is the parameter (not the
+// definition) so a call site cannot drop that half of the rule.
+func bannedToolsOf(req ExecuteRequest) []string {
+	banned := []string(nil)
+	if req.AgentDefinition != nil {
+		banned = req.AgentDefinition.BannedTools
 	}
-	return def.BannedTools
-}
-
-// runBannedTools returns the bans a run's assembled toolset must obey. It is the
-// definition's list plus the invariant every credential-denying run carries: a
-// spawned agent is provisioned and credentialed on its own, so spawn_agents
-// would hand the write to a child that kept the token the parent was denied.
-// WithProfile adds the same ban when it strips credentials; enforcing it here
-// too means a request that set NoWriteCredentials without passing through a
-// profile is still closed.
-func runBannedTools(req ExecuteRequest) []string {
-	banned := bannedToolsOf(req.AgentDefinition)
 	if req.NoWriteCredentials {
-		banned = unionToolNames(banned, []string{ToolNameSpawnAgents})
+		banned = unionToolNames(banned, delegationTools)
 	}
 	return banned
 }
