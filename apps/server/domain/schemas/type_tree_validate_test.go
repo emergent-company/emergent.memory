@@ -350,6 +350,49 @@ func TestValidateTypeTreeDropsAnAgreeingDuplicate(t *testing.T) {
 	}
 }
 
+// TestValidateTypeTreeKeepsTheLastDefinitionForOneName pins D10's precedence: one
+// name written twice with the same parent keeps the last definition, as the
+// compiled view and the install path do, so a write set passed through here cannot
+// disagree with the definition an install of the same set would keep.
+func TestValidateTypeTreeKeepsTheLastDefinitionForOneName(t *testing.T) {
+	got, err := ValidateTypeTree([]TypeNode{{Name: RootTypeName}}, catalogueTree(), []TypeNode{
+		{Name: "Report", Parent: "CreativeWork", Properties: map[string]json.RawMessage{
+			"title": rawJSON(`{"type":"string"}`),
+		}},
+		{Name: "report", Parent: "creativework", Properties: map[string]json.RawMessage{
+			"title": rawJSON(`{"type":"string","description":"the last definition"}`),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("ValidateTypeTree refused two writes for one name with the same parent: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d writes back, want 1: %+v", len(got), got)
+	}
+	if !strings.Contains(string(got[0].Properties["title"]), "the last definition") {
+		t.Fatalf("kept %s, want the last write's definition", got[0].Properties["title"])
+	}
+}
+
+// TestValidateTypeTreeAllowsAnUpdateUnderADanglingParent pins that an edge the
+// reconciliation has yet to repair does not make its row un-updatable: the read path
+// treats an unknown parent as a terminal ancestor, so there is nothing to inherit
+// and nothing to refuse, and the returned write leaves the stored edge alone.
+func TestValidateTypeTreeAllowsAnUpdateUnderADanglingParent(t *testing.T) {
+	installed := []TypeNode{{Name: RootTypeName}, {Name: "Clip", Parent: "Ghost"}}
+
+	got, err := ValidateTypeTree(installed, catalogueTree(), []TypeNode{{
+		Name:       "Clip",
+		Properties: map[string]json.RawMessage{"runtime": rawJSON(`{"type":"integer"}`)},
+	}})
+	if err != nil {
+		t.Fatalf("an update under a dangling parent was refused: %v", err)
+	}
+	if len(got) != 1 || got[0].Parent != "Ghost" {
+		t.Fatalf("got %+v, want one write keeping the stored dangling parent %q", got, "Ghost")
+	}
+}
+
 // TestValidateTypeTreeChecksAStoredParentAnUpdateDoesNotRestate is the check-6
 // half of D7 that an update must not escape: a write that omits the parent inherits
 // the stored edge, and the inherited declarations apply to it exactly as they would
