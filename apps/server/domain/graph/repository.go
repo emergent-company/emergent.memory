@@ -1648,7 +1648,7 @@ func (r *Repository) FindHeadByExternalRef(ctx context.Context, db bun.IDB, proj
 
 // newFindHeadByExternalRefQuery builds the keyless HEAD lookup. It is separate
 // from the scan so a unit test can pin its predicate. The `properties ?
-// 'external_id'` existence test it carries is redundant under 00333's unique
+// 'external_id'` existence test it carries is redundant under 00334's unique
 // index — an equality already implies key existence — but it is kept because it
 // is what made 00331's partial index usable, and Postgres does not infer it from
 // the equality. Dropping it would silently reintroduce a sequential scan on a
@@ -1663,7 +1663,7 @@ func newFindHeadByExternalRefQuery(db bun.IDB, dest *GraphObject, projectID uuid
 		Where("properties->>'"+ExternalRefExternalIDProperty+"' = ?", ref.ExternalID).
 		// Kept so the lookup can use the index on either shape: 00331's partial
 		// index was predicated on this existence test (Postgres does not infer it
-		// from the equality above), and 00333 replaces the predicate with the HEAD
+		// from the equality above), and 00334 replaces the predicate with the HEAD
 		// predicates. The test is implied by the equality either way, so it
 		// changes no result.
 		Where("properties \\? ?", ExternalRefExternalIDProperty).

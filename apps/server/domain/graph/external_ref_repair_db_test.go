@@ -71,20 +71,20 @@ type legacyRow struct {
 	minutes int // minutes older than now
 }
 
-// TestRepairMigrationCollapsesLegacyLanes runs 00333's repair statements over
+// TestRepairMigrationCollapsesLegacyLanes runs 00334's repair statements over
 // the shapes the earlier passes left behind, on the real migrated schema, then
 // builds migration's own unique index — which is the assertion that matters:
 // the repair has to leave a set the index accepts.
 //
 // The cases are the ones review reproduced: a stale lane touched more recently
 // than the live one (00331's ranking trap), a lane at an open pull request's
-// head that 00333 must leave alone because 00332 owns re-opening, a lane
+// head that 00334 must leave alone because 00332 owns re-opening, a lane
 // cancelled by a closed pull request, rows whose coordinates are null or absent
 // (the index treats a NULL expression as distinct, so they are not identities
 // and must stay HEAD), and a group sharing an empty-string coordinate, which the
 // index does constrain and the repair must therefore collapse.
 func TestRepairMigrationCollapsesLegacyLanes(t *testing.T) {
-	const migration = "00333_external_ref_identity_unique.sql"
+	const migration = "00334_external_ref_identity_unique.sql"
 	ctx, _, db, _, projectID := setupInitialStatusTest(t)
 
 	// The unique index this migration builds would refuse the duplicates the
@@ -105,7 +105,7 @@ func TestRepairMigrationCollapsesLegacyLanes(t *testing.T) {
 		{typ: "GitHubReviewLane", status: "cancelled", minutes: 180, props: map[string]any{
 			"source_id": src, "external_id": "acme/repo#7", "lane": "security",
 			"head_sha": "oldsha", "status": "cancelled"}},
-		// #8: a lane 00332 would re-open. 00333 must not: re-opening is 00332's
+		// #8: a lane 00332 would re-open. 00334 must not: re-opening is 00332's
 		// job and it runs first, so this row's status is not this migration's
 		// business.
 		{typ: "GitHubPullRequest", status: "open", minutes: 300, props: map[string]any{

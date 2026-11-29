@@ -13,7 +13,7 @@ import (
 // TestFindHeadByExternalRefQueryPinsIndexPredicate guards the predicate that
 // made 00331's partial index usable: it was predicated on
 // `properties ? 'external_id'`, and Postgres does not infer that from
-// `properties->>'external_id' = ?`. 00333 replaced the index with a unique one
+// `properties->>'external_id' = ?`. 00334 replaced the index with a unique one
 // predicated on the HEAD predicates, so the existence test is now redundant but
 // still implied — keeping it means the lookup is index-usable on either index
 // shape, and dropping it would silently reintroduce a sequential scan on a

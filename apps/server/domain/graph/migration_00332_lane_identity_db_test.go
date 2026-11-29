@@ -48,7 +48,7 @@ func insertGitHubObject(t *testing.T, ctx context.Context, db bun.IDB, projectID
 	return externalRefRow{ID: id, CanonicalID: canonicalID}
 }
 
-// allowDuplicateHeads drops the unique index migration 00333 builds. These
+// allowDuplicateHeads drops the unique index migration 00334 builds. These
 // tests seed the duplicate HEAD rows that migration has to repair, and the
 // index refuses exactly that shape by design. Each test runs on its own
 // database, so dropping it here cannot affect another test.
