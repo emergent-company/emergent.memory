@@ -2044,11 +2044,17 @@ func (r *Repository) RestoreTypeRegistryTx(ctx context.Context, tx bun.Tx, proje
 
 	now := time.Now()
 
-	// A stored pack may predate the declaration rules, so the restore runs the
-	// install's name gate on the pack it is about to write (#1307): a padded or
-	// archive-marked spelling cannot be restored into a row a child could resolve.
+	// A restore re-instates the from-pack version verbatim as part of an
+	// object-data rollback, so it is not an install of new user input: the
+	// recorded pack row is immutable and the operator has no way to edit a bad
+	// declaration out of it. Running the install's name gate here would abort
+	// the whole rollback for a project that stored a padded name before the
+	// write-time guard existed (#1324). Fidelity wins; report the declaration
+	// as a warning so the padding is still visible, but do not refuse.
 	if err := refuseInvalidTypeDeclarations(fromPack.ObjectTypeSchemas); err != nil {
-		return err
+		r.log.Warn("restoring a type registry from a pack the install path would refuse; restoring it verbatim",
+			slog.String("schemaId", fromPack.ID),
+			logger.Error(err))
 	}
 
 	actions, fromTypeNames := buildRestoreTypeRegistryPlan(fromPack, toPack)

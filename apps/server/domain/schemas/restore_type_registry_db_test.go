@@ -270,6 +270,45 @@ func TestRestoreTypeRegistryTxRename(t *testing.T) {
 	}
 }
 
+// TestRestoreTypeRegistryTxRestoresPaddedLegacyType proves a restore is a
+// fidelity operation, not an install: the from-pack version is written back
+// verbatim even when it declares a name the install path refuses (#1324).
+// Refusing here aborted the whole object-data rollback for a project that had
+// stored " Gadget" before the write-time guard existed, and the historic pack
+// row is immutable, so the operator had no remedy.
+func TestRestoreTypeRegistryTxRestoresPaddedLegacyType(t *testing.T) {
+	ctx, repo, db, projectID, _ := setupRollbackTest(t)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Legacy Pack", "1.0.0", `[
+		{"name":" Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Legacy Pack", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+
+	// The forward migration normalised the stored spelling; rollback must
+	// restore the padded one the from-pack actually declared.
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return repo.RestoreTypeRegistryTx(ctx, tx, projectID, "", fromPack, toPack)
+	})
+	if err != nil {
+		t.Fatalf("restore of a legacy padded pack must not be refused: %v", err)
+	}
+
+	padded := registryRows(t, ctx, db, projectID, " Gadget")
+	if len(padded) != 1 || padded[0].SchemaID == nil || *padded[0].SchemaID != fromPack.ID {
+		t.Fatalf("\" Gadget\" should be restored to from-pack, got %+v", padded)
+	}
+	if !padded[0].Enabled {
+		t.Error("restored \" Gadget\" must be enabled")
+	}
+	if rows := registryRows(t, ctx, db, projectID, "Gadget"); len(rows) != 0 {
+		t.Fatalf("normalised to-pack row must be removed by the rollback, got %+v", rows)
+	}
+}
+
 func newRollbackService(t *testing.T, db bun.IDB, repo *schemas.Repository, cfg *config.Config) *schemas.Service {
 	t.Helper()
 	// graph.NewService only needs the repository for object listing; other
