@@ -734,6 +734,28 @@ func (s *Service) requireJobAccess(ctx context.Context, jobID uuid.UUID) (*Disco
 	return job, nil
 }
 
+// requireDraftPack refuses an in-place rewrite of a pack that has already been
+// applied (pending_review = false). An applied discovered pack is the record of
+// what was installed: the discovery refresh proves it still owns a materialised
+// type by comparing the live row against this pack's declarations, so mutating
+// those declarations in place would make every row the pack materialised look
+// project-curated and stop it refreshing forever — the #1336 drift in the other
+// direction (#1386). A pack still under review is a working draft and may be
+// extended or enriched in place. The mode names the refused operation.
+func requireDraftPack(pack *MemorySchema, mode string) error {
+	if pack.PendingReview {
+		return nil
+	}
+	// A direct, self-describing refusal built with apperror.New, which keeps the
+	// apperror "Style A" ratchet (apps/server/scripts/lint-ratchet.sh) at its
+	// pinned count.
+	return apperror.New(http.StatusConflict, "pack_applied", fmt.Sprintf(
+		"memory schema pack %s is applied (pending_review=false) and cannot be %sed in place: "+
+			"an applied pack records what was installed, and discovery proves it still owns a "+
+			"materialised type against these declarations — create a new pack instead",
+		pack.ID, mode))
+}
+
 // FinalizeDiscovery finalizes discovery and creates/extends a memory schema
 func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.UUID, req *FinalizeDiscoveryRequest) (*FinalizeDiscoveryResponse, error) {
 	s.log.Info("finalizing discovery",
@@ -919,6 +941,9 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		if err != nil {
 			return nil, err
 		}
+		if err := requireDraftPack(existingPack, "extend"); err != nil {
+			return nil, err
+		}
 
 		// Merge schemas — new type wins over existing when keys collide.
 		mergedObjectSchemas := existingPack.ObjectTypeSchemas
@@ -981,6 +1006,9 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 
 		existingPack, err := s.repo.GetMemorySchema(ctx, *req.ExistingPackID)
 		if err != nil {
+			return nil, err
+		}
+		if err := requireDraftPack(existingPack, "enrich"); err != nil {
 			return nil, err
 		}
 
