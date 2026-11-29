@@ -49,6 +49,10 @@ type Catalogue struct {
 	Spelling map[string]string
 	// Definitions maps a catalogue spelling to its registry-shaped definition.
 	Definitions map[string]json.RawMessage
+	// Parents maps a catalogue spelling to its declared parent ("" for the
+	// reserved root). The ancestry reconciliation uses it to project a missing
+	// ancestor with the chain above it.
+	Parents map[string]string
 }
 
 // CatalogueFrom builds the repair's Catalogue from the shipped catalogue. The
@@ -57,9 +61,11 @@ func CatalogueFrom(cat *catalog.Catalog) Catalogue {
 	out := Catalogue{
 		Spelling:    make(map[string]string, len(cat.Types)),
 		Definitions: make(map[string]json.RawMessage, len(cat.Types)),
+		Parents:     make(map[string]string, len(cat.Types)),
 	}
 	for _, t := range cat.Types {
 		out.Spelling[strings.ToLower(t.Name)] = t.Name
+		out.Parents[t.Name] = t.Parent
 		def, err := json.Marshal(map[string]any{
 			"type":        "object",
 			"description": t.Description,
