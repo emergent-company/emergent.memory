@@ -137,16 +137,16 @@ func (h *Handler) GetObjectType(c echo.Context) error {
 
 // GetTypeVersionHistory handles GET /api/schema-registry/projects/:projectId/types/:typeName/versions
 // @Summary      Get object type version history
-// @Description  Returns the persisted version history for a registered object type, newest first
+// @Description  Returns the persisted version history for a registered object type, newest first. A live type is addressed by its name; a retired type by the archived spelling (with the ~superseded- marker) that RetireType returned for it. The freed original name of a retired type is not an address once the row has been renamed.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
 // @Param        projectId path string true "Project ID (UUID)"
-// @Param        typeName path string true "Object type name"
+// @Param        typeName path string true "Object type name, or the archived spelling of a retired type"
 // @Success      200 {object} ObjectTypeHistoryResponse "Type version history"
 // @Failure      400 {object} apperror.Error "Bad request"
 // @Failure      401 {object} apperror.Error "Unauthorized"
-// @Failure      404 {object} apperror.Error "Type not found"
+// @Failure      404 {object} apperror.Error "Type not found (no live type or retired row in this project is spelled typeName)"
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/types/{typeName}/versions [get]
 // @Security     bearerAuth

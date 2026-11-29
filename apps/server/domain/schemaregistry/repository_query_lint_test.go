@@ -12,9 +12,10 @@ import (
 // include retired rows, with the reason. Keep it short: the live-row predicate
 // is the default, and every entry is a deliberate, reviewed exception.
 var registryReadAllowlist = map[string]string{
-	"domain/schemaregistry/collision.go": "the case-collision repair runs against the PRE-hierarchy schema, which has no superseded_at column to filter on (see the comment on plan)",
-	"domain/schemaregistry/retire.go":    "the archived-spelling probe must include retired rows: the unique index folds lower(type_name) over the whole table, so a candidate that matches a retired spelling is a real collision, and the same read answers \"already retired\"",
-	"domain/blueprints/repository.go":    "the orphaned-pack check is referential integrity, not a live-type read: a pack still referenced only by a retired row must not be treated as orphaned, or deleting it would cascade the preserved definitions away",
+	"domain/schemaregistry/collision.go":       "the case-collision repair runs against the PRE-hierarchy schema, which has no superseded_at column to filter on (see the comment on plan)",
+	"domain/schemaregistry/retire.go":          "the archived-spelling probe must include retired rows: the unique index folds lower(type_name) over the whole table, so a candidate that matches a retired spelling is a real collision, and the same read answers \"already retired\"",
+	"domain/schemaregistry/retired_history.go": "the retired-history read is the one address a retired row answers on (#1319): an exact match on the archived spelling with superseded_at IS NOT NULL, called only by GetTypeVersionHistory after the live lookup reported the type absent",
+	"domain/blueprints/repository.go":          "the orphaned-pack check is referential integrity, not a live-type read: a pack still referenced only by a retired row must not be treated as orphaned, or deleting it would cascade the preserved definitions away",
 }
 
 // sqlStatementEnd returns where the SQL statement that starts at offset stops.

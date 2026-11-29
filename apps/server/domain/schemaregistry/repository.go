@@ -399,27 +399,56 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 // would silently drop those carried versions from the history, so instead
 // every version exposes its stored type_name and a client can show when the
 // spelling changed.
+//
+// Two spellings resolve, and they are two different rows. A live type is
+// addressed by its declared name. A retired type is addressed by the archived
+// spelling RetireType returned for it: retirement keeps the row precisely so
+// this history survives (design D14), and the history read is the one operation
+// a retired row answers (#1319). The freed original name is not an address for
+// it — a new declaration may already hold that name with its own history, so
+// answering both from one read would make the response's single current_version
+// ambiguous. Every other read keeps treating a retired row as absent.
 func (r *Repository) GetTypeVersionHistory(ctx context.Context, projectID, typeName string) (*ObjectTypeHistoryResponse, error) {
-	// Reuse GetTypeByName to validate project/type existence and read the
-	// current registry id and schema_version.
+	// Reuse GetTypeByName for the live case: it validates project/type existence
+	// and reads the current registry id and schema_version.
 	current, err := r.GetTypeByName(ctx, projectID, typeName)
-	if err != nil {
+
+	var (
+		registryID     string
+		currentVersion int
+	)
+	switch {
+	case err == nil:
+		registryID, currentVersion = current.ID, current.SchemaVersion
+	case strings.Contains(err.Error(), "type not found"):
+		// Not a live type. A retired row is the only other row this read may
+		// resolve, and only under the spelling it actually stores.
+		retired, retiredErr := r.getRetiredTypeRow(ctx, projectID, typeName)
+		if retiredErr != nil {
+			return nil, retiredErr
+		}
+		if retired == nil {
+			return nil, err
+		}
+		registryID, currentVersion = retired.ID, retired.SchemaVersion
+	default:
+		// "project not found" and read failures keep their own status.
 		return nil, err
 	}
 
-	rows, err := r.getTypeVersionRows(ctx, projectID, current.ID)
+	rows, err := r.getTypeVersionRows(ctx, projectID, registryID)
 	if err != nil {
 		return nil, err
 	}
 
 	for i := range rows {
-		rows[i].Active = rows[i].SchemaVersion == current.SchemaVersion
+		rows[i].Active = rows[i].SchemaVersion == currentVersion
 	}
 
 	return &ObjectTypeHistoryResponse{
 		ProjectID:      projectID,
 		TypeName:       typeName,
-		CurrentVersion: current.SchemaVersion,
+		CurrentVersion: currentVersion,
 		Versions:       rows,
 	}, nil
 }
