@@ -21,6 +21,7 @@ func TestGraphAnalytics_GetMostAccessed_Success(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 			"type": "TestObject",
+			"name": "Test Object",
 			"properties": map[string]any{
 				"name": "Test Object",
 			},
@@ -74,6 +75,7 @@ func TestGraphAnalytics_GetMostAccessed_WithLimit(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 			"type": "TestObject",
+			"name": "Test Object",
 			"properties": map[string]any{
 				"name": "Test Object",
 			},
@@ -139,6 +141,7 @@ func TestGraphAnalytics_GetUnused_Success(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 			"type": "TestObject",
+			"name": "Test Object",
 			"properties": map[string]any{
 				"name": "Test Object",
 			},
@@ -219,6 +222,7 @@ func TestGraphAnalytics_GetUnused_ExcludesRecentlyAccessed(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		resp := doAPILogged(t, rl, "POST", "/api/graph/objects", e2eTestToken(), projectID, jsonBody(map[string]any{
 			"type": "TestObject",
+			"name": "Test Object",
 			"properties": map[string]any{
 				"name": "Test Object",
 			},

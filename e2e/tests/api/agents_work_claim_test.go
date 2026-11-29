@@ -82,7 +82,6 @@ func createIssueObject(t *testing.T, rl *runLog, projectID, token, key, assignee
 	t.Helper()
 	resp := doAPILogged(t, rl, "POST", "/api/graph/objects", token, projectID, jsonBody(map[string]any{
 		"type":     "GitHubIssue",
-		"key":      key,
 		"name":     key,
 		"status":   "ready",
 		"assignee": assignee,
