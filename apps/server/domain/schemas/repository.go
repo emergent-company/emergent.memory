@@ -1358,20 +1358,41 @@ func samePackScope(ownerProjectID *string, incomingSource *string) bool {
 //
 // PreviewMerge runs the same gate over the incoming pack's declarations, so a
 // preview never reports a plan the install will refuse (#1303).
+//
+// RestoreTypeRegistryTx deliberately does NOT run this gate (#1324). A restore
+// reproduces a previous pack version rather than installing new input, and the
+// historic version is immutable, so refusing it there would leave a project with
+// a padded type permanently unable to roll back. It reports
+// refusedTypeDeclarationNames instead; the case-folded rule still applies
+// because the uniqueness index, not a style rule, is what it protects.
 func refuseInvalidTypeDeclarations(objectTypeSchemas json.RawMessage) error {
 	if err := refuseCaseVariantTypeDeclarations(objectTypeSchemas); err != nil {
 		return err
 	}
-	var problems []string
+	if problems := refusedTypeDeclarationNames(objectTypeSchemas); len(problems) > 0 {
+		quoted := make([]string, 0, len(problems))
+		for _, name := range problems {
+			err := ValidateTypeName(name)
+			quoted = append(quoted, fmt.Sprintf("object type %q: %v", name, err))
+		}
+		return apperror.NewBadRequest("invalid schema definitions: " + strings.Join(quoted, "; "))
+	}
+	return nil
+}
+
+// refusedTypeDeclarationNames lists a pack's declared type names that the write
+// path would refuse: a padded spelling, or one carrying the archive marker. It
+// is the reporting half of refuseInvalidTypeDeclarations, split out so a restore
+// can log what it copied verbatim without refusing it (#1324).
+func refusedTypeDeclarationNames(objectTypeSchemas json.RawMessage) []string {
+	var refused []string
 	for _, name := range schemanorm.DeclaredTypeNames(objectTypeSchemas) {
 		if err := ValidateTypeName(name); err != nil {
-			problems = append(problems, fmt.Sprintf("object type %q: %v", name, err))
+			refused = append(refused, name)
 		}
 	}
-	if len(problems) == 0 {
-		return nil
-	}
-	return apperror.NewBadRequest("invalid schema definitions: " + strings.Join(problems, "; "))
+	sort.Strings(refused)
+	return refused
 }
 
 // AssignPackWithTypes assigns a schema to a project AND populates the type registry.
@@ -2030,11 +2051,32 @@ func (r *Repository) RestoreTypeRegistryTx(ctx context.Context, tx bun.Tx, proje
 
 	now := time.Now()
 
-	// A stored pack may predate the declaration rules, so the restore runs the
-	// install's name gate on the pack it is about to write (#1307): a padded or
-	// archive-marked spelling cannot be restored into a row a child could resolve.
-	if err := refuseInvalidTypeDeclarations(fromPack.ObjectTypeSchemas); err != nil {
+	// A restore re-instates a previous pack version verbatim; it is not an
+	// install of new user input (#1324). The install's declared-name gate must
+	// not run here: a project that stored a type spelled " Gadget" before the
+	// write rule existed can only be rolled back by copying that pack back, and
+	// the historic version is immutable, so a refusal leaves the operator with no
+	// remedy AND aborts the object-data rollback that shares this transaction.
+	// The spelling is therefore copied as stored and reported below, not refused.
+	//
+	// The case-folded collision rule stays, because it is structural rather than
+	// stylistic: uq_object_schema_registry_project_type_lower (00330) rejects a
+	// second row, so a pack that declares both "Gadget" and "gadget" would fail
+	// mid-restore as an opaque unique violation instead of a named 400.
+	if err := refuseCaseVariantTypeDeclarations(fromPack.ObjectTypeSchemas); err != nil {
 		return err
+	}
+	// A silent verbatim restore must still be diagnosable: the padded row is live
+	// but no resolver matches it (ResolveTypeName folds and trims the lookup while
+	// the live map is keyed by the stored spelling), so name it here with the
+	// project it landed in. Logged, not returned — the restore result carries no
+	// warnings field and inventing one is out of scope.
+	if refused := refusedTypeDeclarationNames(fromPack.ObjectTypeSchemas); len(refused) > 0 {
+		r.log.Warn("restoring type names the write path would refuse",
+			slog.String("projectId", projectID),
+			slog.String("fromPackId", fromPack.ID),
+			slog.Any("typeNames", refused),
+			slog.String("reason", "restore copies a historic pack verbatim; no new write may declare these spellings"))
 	}
 
 	actions, fromTypeNames := buildRestoreTypeRegistryPlan(fromPack, toPack)

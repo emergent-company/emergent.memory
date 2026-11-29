@@ -148,3 +148,29 @@ func TestBuildRestoreTypeRegistryPlanNilPacks(t *testing.T) {
 		t.Fatalf("expected nil plan for nil to-pack, got %v / %v", actions, fromTypeNames)
 	}
 }
+
+// TestRefusedTypeDeclarationNamesReportsWhatTheInstallRefuses is the reporting
+// half of the restore gate (#1324): the install path refuses these spellings,
+// and a restore copies them verbatim instead — so it names them for the log
+// rather than letting the state arrive silently.
+func TestRefusedTypeDeclarationNamesReportsWhatTheInstallRefuses(t *testing.T) {
+	declared := json.RawMessage(`[
+		{"name":" Gadget"},
+		{"name":"Widget"},
+		{"name":"Person~superseded-aaaaaaaa"},
+		{"name":"Person\t"}
+	]`)
+	got := refusedTypeDeclarationNames(declared)
+	want := []string{" Gadget", "Person\t", "Person~superseded-aaaaaaaa"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("refusedTypeDeclarationNames() = %q, want %q", got, want)
+	}
+	if refused := refusedTypeDeclarationNames(json.RawMessage(`[{"name":"Widget"}]`)); len(refused) != 0 {
+		t.Fatalf("a clean pack reports nothing, got %q", refused)
+	}
+	// The install path still refuses them: dropping the gate from the restore
+	// must not weaken the gate that guards new input.
+	if err := refuseInvalidTypeDeclarations(declared); err == nil {
+		t.Fatal("refuseInvalidTypeDeclarations must still refuse a padded declaration")
+	}
+}

@@ -1,6 +1,7 @@
 package schemas_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -523,5 +524,198 @@ func TestExecuteSchemaMigrationRecordsRun(t *testing.T) {
 	}
 	if len(runs) != 1 || runs[0].FromVersion != "1.0.0" || runs[0].ToVersion != "2.0.0" {
 		t.Fatalf("run record = %+v, want one 1.0.0 -> 2.0.0", runs)
+	}
+}
+
+// TestRestoreTypeRegistryTxRestoresAPaddedLegacyType is #1324: a pack version
+// stored before the name rule existed declares " Gadget", and a rollback to that
+// version must re-instate it exactly as it was stored. A restore reproduces a
+// previous state; it is not an install of new user input, and the historic pack
+// version is immutable, so refusing the spelling leaves the operator with no
+// remedy into the right rollback at all.
+//
+// Before the fix this failed inside the transaction with:
+//
+//	bad_request: invalid schema definitions: object type " Gadget": type name
+//	" Gadget" has leading or trailing whitespace (it is "Gadget" without it)
+func TestRestoreTypeRegistryTxRestoresAPaddedLegacyType(t *testing.T) {
+	ctx, repo, db, projectID, _ := setupRollbackTest(t)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Padded Pack", "1.0.0", `[
+		{"name":" Gadget","properties":{"label":{"type":"string"}}},
+		{"name":"Widget","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Padded Pack", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return repo.RestoreTypeRegistryTx(ctx, tx, projectID, "", fromPack, toPack)
+	})
+	if err != nil {
+		t.Fatalf("restoring a pre-rule pack must succeed (#1324): %v", err)
+	}
+
+	// Stored verbatim: the padding is part of the prior state.
+	padded := registryRows(t, ctx, db, projectID, " Gadget")
+	if len(padded) != 1 {
+		t.Fatalf("expected one row spelled %q, got %d", " Gadget", len(padded))
+	}
+	if padded[0].SchemaID == nil || *padded[0].SchemaID != fromPack.ID {
+		t.Fatalf("padded row must be owned by the from-pack, got %+v", padded[0])
+	}
+	if !padded[0].Enabled {
+		t.Error("restored padded row must be enabled")
+	}
+	// Not silently trimmed into a second, resolvable row.
+	if trimmed := registryRows(t, ctx, db, projectID, "Gadget"); len(trimmed) != 0 {
+		t.Fatalf("restore must not add a trimmed %q row, got %+v", "Gadget", trimmed)
+	}
+	// A padded row does not block the unpadded name: ValidateTypeName accepts
+	// "Gadget", and uq_object_schema_registry_project_type_lower folds case, not
+	// space, so the write path can still create the resolvable spelling beside
+	// the historic row — which is the operator's repair. Asserted here so a
+	// future "clean up the padded row in the restore" change cannot claim the
+	// name is otherwise unusable.
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+	if live := registryRows(t, ctx, db, projectID, "Gadget"); len(live) != 1 {
+		t.Fatalf("the unpadded name must remain writable beside the restored padding, got %+v", live)
+	}
+	// The rest of the from-pack still comes back.
+	if widget := registryRows(t, ctx, db, projectID, "Widget"); len(widget) != 1 ||
+		widget[0].SchemaID == nil || *widget[0].SchemaID != fromPack.ID {
+		t.Fatalf("Widget must be restored from the from-pack, got %+v", widget)
+	}
+}
+
+// TestRestoreTypeRegistryTxReportsAPaddedLegacyType pins the side channel: a
+// verbatim restore is correct but must not be undiagnosable, so the padded
+// spelling is reported at warn with the project it landed in. The restore
+// result carries no warnings field and this change does not add one (#1324).
+func TestRestoreTypeRegistryTxReportsAPaddedLegacyType(t *testing.T) {
+	ctx, _, db, projectID, _ := setupRollbackTest(t)
+
+	var buf bytes.Buffer
+	repo := schemas.NewRepository(db, slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+
+	fromPack := insertRollbackPack(t, ctx, db, "Reported Pack", "1.0.0", `[
+		{"name":" Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Reported Pack", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return repo.RestoreTypeRegistryTx(ctx, tx, projectID, "", fromPack, toPack)
+	})
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+
+	logged := buf.String()
+	for _, want := range []string{
+		"restoring type names the write path would refuse",
+		"projectId=" + projectID,
+		"fromPackId=" + fromPack.ID,
+		" Gadget",
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("restore warning must name %q, got: %s", want, logged)
+		}
+	}
+}
+
+// TestRollbackSchemaMigrationRestoresAPaddedLegacyType proves the defect was
+// not confined to the registry writer: the gate ran inside the rollback
+// transaction, so a 400 there rolled the object-data restore back with it. The
+// rollback must complete and leave the padded row behind.
+func TestRollbackSchemaMigrationRestoresAPaddedLegacyType(t *testing.T) {
+	ctx, repo, db, projectID, cfg := setupRollbackTest(t)
+	svc := newRollbackService(t, db, repo, cfg)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Padded Rollback Pack", "1.0.0", `[
+		{"name":" Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Padded Rollback Pack", "2.0.0", `[
+		{"name":"Gadget","properties":{"label":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	if err := repo.CreateMigrationJob(ctx, &schemas.SchemaMigrationJob{
+		ProjectID:    projectID,
+		FromSchemaID: fromPack.ID,
+		ToSchemaID:   toPack.ID,
+		Chain:        []schemas.MigrationHop{{FromSchemaID: fromPack.ID, ToSchemaID: toPack.ID}},
+		Status:       "completed",
+		CreatedAt:    time.Now(),
+	}); err != nil {
+		t.Fatalf("create migration job: %v", err)
+	}
+
+	if _, err := svc.RollbackSchemaMigration(ctx, projectID, &schemas.SchemaMigrationRollbackRequest{
+		ToVersion:           "2.0.0",
+		RestoreTypeRegistry: true,
+	}); err != nil {
+		t.Fatalf("object-data rollback must complete with a padded legacy pack (#1324): %v", err)
+	}
+
+	padded := registryRows(t, ctx, db, projectID, " Gadget")
+	if len(padded) != 1 || padded[0].SchemaID == nil || *padded[0].SchemaID != fromPack.ID {
+		t.Fatalf("rollback must restore the padded spelling verbatim, got %+v", padded)
+	}
+	if trimmed := registryRows(t, ctx, db, projectID, "Gadget"); len(trimmed) != 0 {
+		t.Fatalf("rollback must not leave the to-pack's %q row, got %+v", "Gadget", trimmed)
+	}
+}
+
+// TestRestoreTypeRegistryTxRestoresADanglingParentVerbatim pins the decision the
+// restore makes about structural validation: it does not run the install's tree
+// plan (type_tree_install.go), so a from-pack whose type names a parent the
+// project no longer holds is re-instated as stored, and the startup
+// reconciliation / cmd/type-tree own repairing the edge. Planning the tree here
+// would refuse the same historic state the name gate was refusing (#1324), and
+// a rollback would be gated on a tree a migration may be mid-repair on.
+func TestRestoreTypeRegistryTxRestoresADanglingParentVerbatim(t *testing.T) {
+	ctx, repo, db, projectID, _ := setupRollbackTest(t)
+
+	fromPack := insertRollbackPack(t, ctx, db, "Dangling Pack", "1.0.0", `[
+		{"name":"Gadget","parent":"Missing","properties":{"label":{"type":"string"}}}
+	]`)
+	toPack := insertRollbackPack(t, ctx, db, "Dangling Pack", "2.0.0", `[
+		{"name":"Gadget","parent":"Thing","properties":{"label":{"type":"string"}}}
+	]`)
+	insertRegistryRow(t, ctx, db, projectID, "Gadget", toPack.ID, `{"properties":{"label":{"type":"string"}}}`)
+
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return repo.RestoreTypeRegistryTx(ctx, tx, projectID, "", fromPack, toPack)
+	})
+	if err != nil {
+		t.Fatalf("a pack with a dangling parent must restore verbatim: %v", err)
+	}
+
+	var parents []string
+	if err := db.NewRaw(`
+		SELECT COALESCE(parent_type, '') AS parent_type
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = 'Gadget'
+	`, projectID).Scan(ctx, &parents); err != nil {
+		t.Fatalf("read restored parent: %v", err)
+	}
+	if len(parents) != 1 || parents[0] != "Missing" {
+		t.Fatalf("restored parent = %v, want the from-pack's dangling \"Missing\"", parents)
+	}
+
+	// What the server reads after the restore: the row is live and its edge
+	// dangles, which is the state the reconciliation reports and repairs.
+	state, err := schemas.LoadTypeTreeState(ctx, db, projectID)
+	if err != nil {
+		t.Fatalf("load the restored tree: %v", err)
+	}
+	if _, ok := schemas.ResolveTypeName("Gadget", state.Live, nil); !ok {
+		t.Fatalf("restored type must be live, live=%v", state.Live)
+	}
+	if parent, _ := state.ParentOf("Gadget"); parent != "Missing" {
+		t.Fatalf("resolver parent = %q, want \"Missing\"", parent)
 	}
 }

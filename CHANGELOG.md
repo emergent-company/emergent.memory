@@ -103,6 +103,16 @@
   request spelling the root in another case — is adopted under `Thing`; each is
   reported as a repair.
 
+- Rolling a schema migration back with `restore_type_registry` no longer refuses a
+  pack version that declares a padded type name (such as `" Gadget"`) recorded
+  before the name rule existed. A restore re-instates a previous pack version
+  verbatim rather than installing new input, and the historic version cannot be
+  edited, so the refusal left a project permanently unable to roll back — and it
+  aborted the object-data restore, which shares the rollback's transaction. The
+  spelling is now restored as stored and reported in the server log with the
+  project and pack ids. The install and preview paths still refuse a padded
+  declaration, and so does creating a new type.
+
 ### Upgrade notes — run before the next release
 
 - **Run the object-type collision report before upgrading.** The upcoming
