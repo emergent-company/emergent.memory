@@ -159,7 +159,9 @@ type fakeMemory struct {
 	relayTools       map[string][]RelayTool
 	relayToolsErr    error                           // failure for every GetRelaySessionTools call
 	histories        map[string]*ConversationHistory // history per conversation id
+	histErrs         map[string]error                // per-id GetConversationHistory failure (resolver tests)
 	details          map[string]*ConversationDetail  // detail per conversation id
+	detailErrs       map[string]error                // per-id GetConversation failure (resolver tests)
 	detailErr        error                           // GetConversation failure
 	approvalsErr     error                           // ListToolApprovals failure
 	createConvID     string                          // id returned by CreateObjectConversation
@@ -1194,6 +1196,9 @@ func (f *fakeMemory) GetConversation(ctx context.Context, id string) (*Conversat
 	if f.detailErr != nil {
 		return nil, f.detailErr
 	}
+	if e, ok := f.detailErrs[id]; ok {
+		return nil, e
+	}
 	if d, ok := f.details[id]; ok {
 		return d, nil
 	}
@@ -1203,6 +1208,9 @@ func (f *fakeMemory) GetConversation(ctx context.Context, id string) (*Conversat
 func (f *fakeMemory) GetConversationHistory(ctx context.Context, id string) (*ConversationHistory, error) {
 	if f.histErr != nil {
 		return nil, f.histErr
+	}
+	if e, ok := f.histErrs[id]; ok {
+		return nil, e
 	}
 	if h, ok := f.histories[id]; ok {
 		return h, nil

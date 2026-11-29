@@ -206,6 +206,11 @@ func main() {
 	api.DELETE("/conversations/:id", s.deleteConversation)
 	api.GET("/runs/:runId/history", s.getRunHistory)
 	api.GET("/runs/:runId/events", s.runEvents)
+	// One transcript resolver for either record: the id names a conversation
+	// (resumable) or a recorded run (read-only), and the payload declares which
+	// via kind/origin/can_compose (see sessionTimeline). The two routes above are
+	// its legacy spellings.
+	api.GET("/sessions/:id/history", s.getSessionHistory)
 	api.GET("/mcp-servers", s.listMCPServers)
 	api.POST("/mcp-servers", s.createMCPServer)
 	api.GET("/mcp-servers/:id", s.getMCPServer)
