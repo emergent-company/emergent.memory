@@ -94,7 +94,14 @@ func TestWorkActionsContinue_BudgetOverCapRefused(t *testing.T) {
 
 	_, err := newWorkActions(repo, gSvc).Continue(ctx, projectID, canonicalID)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "over its spending cap")
+	// Assert against the canonical helper instead of a hardcoded fragment. #731
+	// reworded this refusal to name the escape hatch (#1032) and the assertion
+	// here kept reading "over its spending cap", so the test failed on `dev` the
+	// moment the DB-backed suite actually ran -- feature PRs do not run it, so
+	// it surfaced only in the promotion. Tying the assertion to the helper keeps
+	// the wording in one place: a future reword is one edit, and the test still
+	// proves the refusal surfaces the shared message rather than an inline copy.
+	require.Contains(t, err.Error(), budgetExceededMessage(projectID))
 
 	blocked, err := repo.IsWorkBlocked(ctx, canonicalID)
 	require.NoError(t, err)
