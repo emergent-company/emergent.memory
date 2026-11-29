@@ -20,7 +20,7 @@ func TestIsLoopback(t *testing.T) {
 		{"ipv4 loopback alternate", "postgres://emergent:pw@127.1.2.3:5432/emergent", true},
 		{"ipv6 loopback", "postgres://emergent:pw@[::1]:5432/emergent", true},
 		{"container name", "postgres://emergent:pw@db:5432/emergent", false},
-		{"remote host", "postgres://emergent:pw@memory-dev:5432/emergent", false},
+		{"remote host", "postgres://emergent:pw@db.example.com:5432/emergent", false},
 		{"empty host", "postgres:///emergent", false},
 	}
 	for _, tc := range cases {

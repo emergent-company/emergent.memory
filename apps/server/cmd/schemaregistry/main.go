@@ -4,8 +4,7 @@
 // It exists for one moment: before the object-type hierarchy change deploys,
 // kb.project_object_schema_registry stops allowing two live rows whose names
 // differ only in case, so a project holding both "Person" and "person" blocks the
-// migration. This command is the explicit, one-off repair an operator runs first
-// (design D8, task 2.10 of openspec/changes/object-type-hierarchy).
+// migration. This command is the explicit, one-off repair an operator runs first.
 //
 // It reports what it will do and changes nothing without -confirm. It runs against
 // the pre-migration schema, in one transaction per project, and it refuses rather

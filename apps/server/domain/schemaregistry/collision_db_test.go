@@ -15,10 +15,9 @@ import (
 )
 
 // CaseCollisionSuite covers the one-off repair for object-type names that differ
-// only in case (openspec/changes/object-type-hierarchy, tasks 2.10 and 2.12).
-// The migration that makes lower(type_name) unique cannot run over such a pair,
-// so this command runs first; every test here is about what it does to a real
-// project, not about the shape of its plan.
+// only in case. The migration that makes lower(type_name) unique cannot run over
+// such a pair, so this command runs first; every test here is about what it does
+// to a real project, not about the shape of its plan.
 type CaseCollisionSuite struct {
 	testutil.BaseSuite
 }
