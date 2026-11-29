@@ -425,14 +425,19 @@ func (r *Repository) getTypeVersionRows(ctx context.Context, projectID, registry
 	return rows, nil
 }
 
-// getRelationshipsForType returns the outgoing and incoming relationships for a type
+// getRelationshipsForType returns the outgoing and incoming relationships for a type.
+//
+// A superseded pack is retired by setting removed_at, not by clearing active
+// (see schemas.SupersedeAssignments), so the liveness filter must include both:
+// filtering active alone kept listing the old pack's relationships beside the
+// new version's.
 func (r *Repository) getRelationshipsForType(ctx context.Context, projectID, typeName string) ([]RelationshipTypeInfo, []RelationshipTypeInfo, error) {
-	// Get all active memory schemas for this project with their relationship schemas
+	// Get all live memory schemas for this project with their relationship schemas
 	sql := `
 		SELECT tp.relationship_type_schemas
 		FROM kb.project_schemas ptp
 		JOIN kb.graph_schemas tp ON ptp.schema_id = tp.id
-		WHERE ptp.project_id = ? AND ptp.active = true
+		WHERE ptp.project_id = ? AND ptp.active = true AND ptp.removed_at IS NULL
 	`
 
 	var results []struct {
@@ -719,7 +724,7 @@ func (r *Repository) ListRelationshipTypes(ctx context.Context, projectID string
 		SELECT gs.relationship_type_schemas
 		FROM kb.project_schemas ps
 		JOIN kb.graph_schemas gs ON ps.schema_id = gs.id
-		WHERE ps.project_id = ? AND ps.active = true
+		WHERE ps.project_id = ? AND ps.active = true AND ps.removed_at IS NULL
 	`
 	var results []struct {
 		RelationshipTypeSchemas json.RawMessage `bun:"relationship_type_schemas"`
@@ -837,7 +842,7 @@ func (r *Repository) loadActiveSchemaRelationships(ctx context.Context, projectI
 		SELECT gs.id, gs.relationship_type_schemas
 		FROM kb.project_schemas ps
 		JOIN kb.graph_schemas gs ON ps.schema_id = gs.id
-		WHERE ps.project_id = ? AND ps.active = true
+		WHERE ps.project_id = ? AND ps.active = true AND ps.removed_at IS NULL
 		LIMIT 1
 	`
 	var row struct {

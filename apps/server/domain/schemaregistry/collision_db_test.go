@@ -522,23 +522,28 @@ func (s *CaseCollisionSuite) TestRefusesPackThatDeclaresTheWinnerIncompatibly() 
 	s.Require().Len(s.liveTypes(), 2, "a refused repair changes nothing")
 }
 
-// TestSupersededButActivePackStillOffersTheLosingSpelling: superseding an
-// assignment sets removed_at without clearing active, and extraction reads active
-// assignments only, so the pack still offers the old spelling. Filtering on
-// removed_at would let the repair pass and the next extraction run re-create the
-// split.
-func (s *CaseCollisionSuite) TestSupersededButActivePackStillOffersTheLosingSpelling() {
+// TestSupersededPackDoesNotBlockTheRepair: a superseded assignment is retired by
+// removed_at and extraction no longer reads it (GetProjectSchemas filters
+// active = true AND removed_at IS NULL), so the spelling it declares cannot
+// re-create the split. The row keeps the legacy pre-#1246 shape (removed_at set
+// while active is still true): liveness is both signals, and this one is dead.
+func (s *CaseCollisionSuite) TestSupersededPackDoesNotBlockTheRepair() {
 	s.seedType("Person", 1, `{"name":{"type":"string"}}`)
 	s.seedType("person", 1, `{"name":{"type":"string"}}`)
 	assignmentID := s.seedPack("legacy", `[{"name":"person","properties":{"name":{"type":"string"}}}]`)
 	_, err := s.DB().NewRaw(`UPDATE kb.project_schemas SET removed_at = NOW() WHERE id = ?::uuid`, assignmentID).Exec(s.Ctx)
 	s.Require().NoError(err)
 
-	_, err = s.repairer().Plan(s.Ctx, s.ProjectID)
-	message := s.requireRefusal(err)
-	s.Contains(message, assignmentID)
-	s.Contains(message, "superseded but is still active")
-	s.Contains(message, "person")
+	plan, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	s.Require().NoError(err, "a retired assignment must not refuse the repair")
+	s.Require().Len(plan.Repairs, 1)
+
+	applied, err := s.repairer().Apply(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+	s.Require().Len(applied.Repairs, 1)
+	live := s.liveTypes()
+	s.Require().Len(live, 1)
+	s.Equal("Person", live[0].Name)
 }
 
 // TestRefusesUnreadablePackPayload: a pack whose type payload is in neither shape

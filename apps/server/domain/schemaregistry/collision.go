@@ -499,12 +499,9 @@ func winnerBefore(a, b registryRow) bool {
 // would keep offering a spelling the registry no longer holds, reintroducing the
 // split on the next extraction run.
 //
-// "Offers" means what extraction reads, which is `active = true` and nothing
-// else: superseding an assignment sets removed_at without clearing active
-// (schemas.Repository.SupersedeAssignments), so a superseded pack still feeds
-// extraction. Filtering on removed_at here would let the repair pass while
-// extraction re-creates the very split it is preventing, so both cases refuse —
-// the message differs only in how to fix it.
+// "Offers" means what extraction reads: `active = true AND removed_at IS NULL`
+// (extraction.MemorySchemaProvider.GetProjectSchemas). A superseded assignment
+// is retired, so it no longer feeds extraction and cannot block the repair.
 func lostTypeRefusal(loser registryRow, assignments []packAssignment) string {
 	for _, a := range assignments {
 		offers, err := a.offers(loser.TypeName)
@@ -514,10 +511,6 @@ func lostTypeRefusal(loser registryRow, assignments []packAssignment) string {
 		}
 		if !offers {
 			continue
-		}
-		if a.Superseded {
-			return fmt.Sprintf("the losing type %q is still offered by pack %q (assignment %s), which was superseded but is still active, and extraction reads active assignments; mark that assignment inactive or drop %q from its types, then re-run",
-				loser.TypeName, a.PackName, a.ID, loser.TypeName)
 		}
 		return fmt.Sprintf("the losing type %q is still offered by pack %q (assignment %s); release a pack version that stops declaring %q, install it, then re-run",
 			loser.TypeName, a.PackName, a.ID, loser.TypeName)
@@ -673,10 +666,6 @@ type packAssignment struct {
 	Types    json.RawMessage
 	// Customized is the assignment's customizations column.
 	Customized json.RawMessage
-	// Superseded is set when removed_at is not null while active is still true:
-	// the pack version was replaced, but extraction reads active assignments
-	// only, so it still offers this one's types.
-	Superseded bool
 }
 
 // offers reports whether the assignment would offer name to extraction: the pack
@@ -723,19 +712,16 @@ func loadPackAssignments(ctx context.Context, q bun.IDB, projectID string) ([]pa
 		PackName   string          `bun:"pack_name"`
 		Types      json.RawMessage `bun:"object_type_schemas"`
 		Customized json.RawMessage `bun:"customizations"`
-		Superseded bool            `bun:"superseded"`
 	}
-	// The filter is active = true alone, matching the extraction provider
-	// (extraction.MemorySchemaProvider.GetProjectSchemas). removed_at is
-	// reported, not filtered on: SupersedeAssignments sets it without clearing
-	// active, so a superseded assignment is still what extraction reads and the
-	// repair must refuse on it rather than pass and let extraction re-split.
+	// The filter matches the extraction provider exactly
+	// (extraction.MemorySchemaProvider.GetProjectSchemas): a superseded
+	// assignment has removed_at set and no longer feeds extraction, so it must
+	// not block the repair either.
 	if err := q.NewRaw(`
-		SELECT ps.id, gs.name AS pack_name, gs.object_type_schemas, ps.customizations,
-		       (ps.removed_at IS NOT NULL) AS superseded
+		SELECT ps.id, gs.name AS pack_name, gs.object_type_schemas, ps.customizations
 		FROM kb.project_schemas ps
 		JOIN kb.graph_schemas gs ON gs.id = ps.schema_id
-		WHERE ps.project_id = ? AND ps.active = true
+		WHERE ps.project_id = ? AND ps.active = true AND ps.removed_at IS NULL
 		ORDER BY ps.installed_at DESC, ps.created_at DESC, ps.id DESC
 	`, projectID).Scan(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("read pack assignments: %w", err)
@@ -744,7 +730,7 @@ func loadPackAssignments(ctx context.Context, q bun.IDB, projectID string) ([]pa
 	for _, row := range rows {
 		out = append(out, packAssignment{
 			ID: row.ID, PackName: row.PackName, Types: row.Types,
-			Customized: row.Customized, Superseded: row.Superseded,
+			Customized: row.Customized,
 		})
 	}
 	return out, nil

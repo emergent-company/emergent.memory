@@ -236,7 +236,18 @@ type GraphMemorySchema struct {
 	UpdatedAt     time.Time  `bun:"updated_at" json:"updatedAt"`
 }
 
-// ProjectMemorySchema represents a project's installed memory schema
+// ProjectMemorySchema represents a project's installed memory schema.
+//
+// Liveness has exactly two signals with distinct meanings, and a row is live
+// only when both say so (active = true AND removed_at IS NULL):
+//   - removed_at is retirement: DeleteAssignment, DeleteAssignmentIfOwned and
+//     SupersedeAssignments all set it together with active = false, so a
+//     retired assignment is never visible to a reader that filters active alone.
+//   - active is the operator toggle: UpdateAssignment flips it on a live
+//     assignment to disable it without uninstalling it.
+//
+// Keep both in sync on every write; the two drifting apart is what let a
+// superseded pack keep feeding extraction (#1246).
 type ProjectMemorySchema struct {
 	bun.BaseModel `bun:"table:kb.project_schemas,alias:ptp"`
 
