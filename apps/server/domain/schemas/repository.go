@@ -1631,6 +1631,27 @@ func (r *Repository) planTypeActions(
 	return actions, nil
 }
 
+// plannedInstallDeclarations is the declarations an install plans its type tree
+// over: the pack's declarations minus the names a project retirement still
+// hides. A retired declaration is not part of the tree the install writes,
+// because its archived row is deliberately absent; planning against it would
+// validate or project ancestors for a type the project has stopped offering
+// (#1327). A name the project has declared live again is not hidden, so
+// re-creating the spelling keeps working.
+func plannedInstallDeclarations(objectTypeSchemas map[string]json.RawMessage, retiredNames map[string]string) map[string]json.RawMessage {
+	if len(retiredNames) == 0 {
+		return objectTypeSchemas
+	}
+	planned := make(map[string]json.RawMessage, len(objectTypeSchemas))
+	for typeName, incomingSchema := range objectTypeSchemas {
+		if _, isRetired := retiredNames[strings.ToLower(typeName)]; isRetired {
+			continue
+		}
+		planned[typeName] = incomingSchema
+	}
+	return planned
+}
+
 // effectiveInstallDefinitions splits a per-type plan into the definitions the tree
 // gate must prove: the merged schema a merge writes, the stored row a skip
 // preserves, and a preserved marker for the types this install writes no row for.
@@ -1658,8 +1679,7 @@ func effectiveInstallDefinitions(actions []typeAction) (map[string]json.RawMessa
 	return effective, preserved
 }
 
-// recordActionSummary reports what a per-type plan does on the install result.
-// AssignPackWithTypes records the preview plan for the dry-run return and records
+// recordActionSummary reports what a per-type plan does on the install result.// AssignPackWithTypes records the preview plan for the dry-run return and records
 // the locked plan again after the write, so the reported decisions are the ones
 // the install persisted.
 func recordActionSummary(result *AssignPackResult, actions []typeAction) {
@@ -1668,6 +1688,7 @@ func recordActionSummary(result *AssignPackResult, actions []typeAction) {
 	result.SkippedTypes = result.SkippedTypes[:0]
 	result.ShadowedTypes = result.ShadowedTypes[:0]
 	result.MergedTypes = result.MergedTypes[:0]
+	result.RetiredTypes = result.RetiredTypes[:0]
 	result.Conflicts = result.Conflicts[:0]
 	for _, a := range actions {
 		switch a.action {
@@ -1763,23 +1784,18 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	// the retirement. The plan therefore records a "retired" action for those
 	// names and writes nothing for them (#1327). A name the project has declared
 	// live again is not hidden, so re-creating the spelling keeps working.
+	//
+	// This read is the preview's: retirement takes the same per-project advisory
+	// lock as the install (takeTreeLock), so the write re-reads it inside the
+	// transaction below rather than trusting a value that can be stale by the
+	// time it holds the lock (#1345).
 	retiredNames, err := typeretirement.HiddenNames(ctx, r.db, projectID)
 	if err != nil {
 		r.log.Error("failed to read retired type names", logger.Error(err))
 		return nil, apperror.NewDatabase("read retired type names", err)
 	}
 
-	// The declarations this install plans over: a retired declaration is not
-	// part of the tree the install writes, because its archived row is
-	// deliberately absent. Planning against it would validate or project
-	// ancestors for a type the project has stopped offering.
-	plannedDeclarations := make(map[string]json.RawMessage, len(objectTypeSchemas))
-	for typeName, incomingSchema := range objectTypeSchemas {
-		if _, isRetired := retiredNames[strings.ToLower(typeName)]; isRetired {
-			continue
-		}
-		plannedDeclarations[typeName] = incomingSchema
-	}
+	plannedDeclarations := plannedInstallDeclarations(objectTypeSchemas, retiredNames)
 
 	// Refuse a stored pack whose declared type names the write path would not
 	// accept: a padded spelling is a second live registry row that no parent
@@ -1943,12 +1959,24 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		// won the lock before this install would otherwise leave the install
 		// writing the merge it computed from the pre-lock row over the update
 		// (#1345).
-		planned, err := r.planTypeActions(ctx, tx, projectID, &pack, objectTypeSchemas, retiredNames, req)
+		//
+		// The retirement record is re-read for the same reason: retirement takes
+		// this lock too, so a retirement that landed after the preview read is
+		// invisible to it, and planning from that stale record would write a live
+		// row for a type the project just retired — the resurrection #1327 exists
+		// to stop.
+		lockedRetired, err := typeretirement.HiddenNames(ctx, tx, projectID)
+		if err != nil {
+			r.log.Error("failed to read retired type names under the tree lock", logger.Error(err))
+			return apperror.NewDatabase("read retired type names", err)
+		}
+		lockedDeclarations := plannedInstallDeclarations(objectTypeSchemas, lockedRetired)
+		planned, err := r.planTypeActions(ctx, tx, projectID, &pack, objectTypeSchemas, lockedRetired, req)
 		if err != nil {
 			return err
 		}
 		effective, preserved := effectiveInstallDefinitions(planned)
-		plan, err := planInstallTypeTree(ctx, tx, projectID, plannedDeclarations, effective, preserved, false)
+		plan, err := planInstallTypeTree(ctx, tx, projectID, lockedDeclarations, effective, preserved, false)
 		if err != nil {
 			return err
 		}
@@ -2119,11 +2147,14 @@ func (r *Repository) assignPackWithTypesTx(
 			// (uq_object_schema_registry_project_type_lower): the row the
 			// action was computed from may spell the name differently, and an
 			// exact-case UPDATE would then affect nothing while the install
-			// still reported success.
+			// still reported success. The liveness predicate matches the read
+			// that planned the action: a preserved (retired) row keeps its
+			// definition, and is never edited as if it were the live type
+			// (#1259).
 			if _, err := tx.NewRaw(`
 				UPDATE kb.project_object_schema_registry
 				SET `+set+`
-				WHERE project_id = ? AND lower(type_name) = lower(?)
+				WHERE project_id = ? AND lower(type_name) = lower(?) AND superseded_at IS NULL
 			`, args...).Exec(ctx); err != nil {
 				return err
 			}
@@ -2140,11 +2171,13 @@ func (r *Repository) assignPackWithTypesTx(
 				set, args = appendDeclaredConfigColumns(set, args, a.name, uiConfigs, extractionPrompts, uiConfigJSON, extractionConfigJSON)
 				args = append(args, projectID, a.name)
 				// Folded for the same reason as the replace above: the merged
-				// row may hold the name in another case.
+				// row may hold the name in another case. The liveness predicate
+				// is there for the same reason too: only the live row takes the
+				// merged definition (#1259).
 				if _, err := tx.NewRaw(`
 					UPDATE kb.project_object_schema_registry
 					SET `+set+`
-					WHERE project_id = ? AND lower(type_name) = lower(?)
+					WHERE project_id = ? AND lower(type_name) = lower(?) AND superseded_at IS NULL
 				`, args...).Exec(ctx); err != nil {
 					return err
 				}
