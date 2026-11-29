@@ -126,7 +126,7 @@ func suggest() Policy {
 			BatchSize:            5,
 			MaxDocsPerRun:        200,
 			MaxTypeBudget:        20,
-			MaxTotalTypes:        40,
+			MaxTotalTypes:        200,
 			StabilityRuns:        2,
 			IncludeRelationships: true,
 			DebounceHours:        6,
