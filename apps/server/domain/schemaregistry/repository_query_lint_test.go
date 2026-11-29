@@ -256,7 +256,14 @@ func stripGoComments(src string) string {
 			case '*':
 				out[i], out[i+1] = ' ', ' '
 				i += 2
-				for i < len(out) && !(out[i] == '*' && i+1 < len(out) && out[i+1] == '/') {
+				// Blank the body of the /* … */ comment, stopping at its
+				// closing */ (or the end of the text). Written as a break
+				// rather than a negated three-part conjunction, which
+				// staticcheck's QF1001 reports.
+				for i < len(out) {
+					if out[i] == '*' && i+1 < len(out) && out[i+1] == '/' {
+						break
+					}
 					if out[i] != '\n' {
 						out[i] = ' '
 					}
