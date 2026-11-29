@@ -383,6 +383,43 @@ func TestWorkReconciler_EnqueuesReadyObject(t *testing.T) {
 	require.Equal(t, 1, countQueuedRuns(t, db, ctx, agentID, canonicalID))
 }
 
+// TestWorkReconciler_IgnoresJobOfTerminalRun pins prod #1208 and the class it
+// belongs to. A dispatch job is created in the same transaction as its run and
+// retired with it, so a live run is the only liveness there is to check. When a
+// run is finalized by any path that does not close its job (a cancel whose
+// worker then died, a reaped pause), the leftover "processing" row is
+// unclaimable but used to suppress the item for ever: the reconciler skipped it
+// every tick with no log line. Liveness must be the run; the reaper retires the
+// leaked row.
+func TestWorkReconciler_IgnoresJobOfTerminalRun(t *testing.T) {
+	ctx, db, repo, projectID := setupWorkObjectDispatch(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "coder",
+		`{"status":{"ready":"ready"},"objectRules":[{"objectType":"GitHubIssue","triggers":[{"status":"ready"}]}]}`)
+	agentID := insertWorkAgent(t, db, ctx, projectID, "coder", defID)
+	_, err := db.ExecContext(ctx,
+		`UPDATE kb.agents SET trigger_type = 'reaction', reaction_config = '{"objectTypes":["GitHubIssue"],"events":["created","status_changed"]}'::jsonb WHERE id = ?`,
+		agentID)
+	require.NoError(t, err)
+
+	canonicalID := uuid.NewString()
+	insertGitHubIssueObject(t, db, ctx, projectID, canonicalID, "issue-leaked-job", "coder")
+
+	// The run that owned the item failed and left its dispatch job "processing".
+	deadRun := seedWorkRun(t, ctx, db, agentID, canonicalID, RunStatusError, 5, 120, "")
+	insertRunJob(t, ctx, db, deadRun, string(JobStatusProcessing))
+
+	store := &fakeListStore{heads: []*graph.WorkObjectHead{
+		{ProjectID: projectID, CanonicalID: canonicalID, Status: "ready", Type: "GitHubIssue", Assignee: "coder"},
+	}}
+	rc := NewWorkReconciler(repo, testAgentLogger(), time.Minute)
+	rc.SetWorkObjectStore(store)
+
+	rc.reconcile(ctx)
+
+	require.Equal(t, 1, countQueuedRuns(t, db, ctx, agentID, canonicalID),
+		"a job left behind by a terminal run must not suppress the item")
+}
+
 // TestWorkReconciler_SkipsUnassignedGitHubIssue is the incident regression:
 // a backfilled issue is ready and unassigned, and must not start a coding run.
 // The same item assigned to the listening agent must still dispatch.
