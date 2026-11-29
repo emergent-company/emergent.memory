@@ -3,7 +3,9 @@
 One token file, everything else generated. This directory is the single source of
 truth for how Memory looks: colour, type, space, radii, motion, the mark and its
 grid. Application code consumes the output; nobody writes a brand value by hand
-outside `tokens/memory.tokens.json`.
+outside `tokens/memory.tokens.json`. The single named exception is the
+catalogue's per-type identity palette, declared and gated in the server (see
+"Deliberately not here yet" below).
 
 ```
 design-system/
@@ -167,6 +169,13 @@ of the theme block and are migrated next, one surface at a time:
 - the marketing site's `theme/input.css` (a separate repository)
 - `apps/server/templates/email`
 - `apps/cli/internal/ui`
+- the catalogue's per-type palette (`apps/server/domain/catalog/palette.go`) —
+  an intentional exception, not a missing migration. A type's `ui.color` is its
+  identity in lists, graph views and type pickers, not a surface or brand role,
+  so the catalogue types draw from one declared 42-colour set and
+  `TestCatalogTypeColorsUseDeclaredPalette` fails when a new type invents a
+  shade. The gate turns "a reviewer diffed the colours by hand" into a test; the
+  set changes only by a deliberate edit to `TypePalette`, never by a YAML value.
 
 Also deferred: PNG and `.ico` rasterisation of the tile (the SVGs are the source,
 and the host has no rasteriser), the wordmark and lockups, and the lint rule that
