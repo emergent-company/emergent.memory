@@ -106,23 +106,6 @@ func (r *Repository) ListRunsForSubject(ctx context.Context, canonicalID string,
 	return runs, nil
 }
 
-// HasLiveJobForSubject reports whether any dispatch job for the subject object
-// is live (pending or processing).
-func (r *Repository) HasLiveJobForSubject(ctx context.Context, canonicalID string) (bool, error) {
-	var count int
-	err := r.db.NewRaw(
-		`SELECT COUNT(*) FROM kb.agent_run_jobs arj
-		 JOIN kb.agent_runs ar ON ar.id = arj.run_id
-		 WHERE ar.subject_object_id = ?::uuid
-		   AND arj.status IN ('pending', 'processing')`,
-		canonicalID,
-	).Scan(ctx, &count)
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
-}
-
 // FindReactionAgentsForType returns the enabled reaction agents in projectID
 // whose trigger lists objectType (or a wildcard) and is subscribed to the
 // `created` event, filtered to those matching assignee when assignee is
@@ -496,8 +479,7 @@ func (r *WorkStatusReaper) release(ctx context.Context, h *graph.WorkObjectHead)
 	}
 }
 
-// WorkReconciler enqueues ready board-enabled objects that have no live run and
-// no live job.
+// WorkReconciler enqueues ready board-enabled objects that have no live run.
 type WorkReconciler struct {
 	workMaintenance
 }
@@ -565,14 +547,13 @@ func (rc *WorkReconciler) reconcile(ctx context.Context) {
 			if liveRun {
 				continue
 			}
-			liveJob, err := rc.repo.HasLiveJobForSubject(ctx, h.CanonicalID)
-			if err != nil {
-				rc.log.Warn("failed to check live job", slog.String("canonical_id", h.CanonicalID), slog.String("error", err.Error()))
-				continue
-			}
-			if liveJob {
-				continue // pending/processing job already covers it
-			}
+			// A dispatch job is never a second liveness source: it is created in
+			// the same transaction as its run and retired with it, so "the run is
+			// live" already covers it. Counting the job row as well meant a job
+			// leaked by a terminal run (a cancel, a worker that died after the
+			// run row was written) silently suppressed the item for ever
+			// (prod #1208). Liveness is the run; a janitor closes the leaked
+			// rows (ReapOrphanedRunJobs).
 			rc.enqueue(ctx, h, budgetErrs)
 		}
 	}
@@ -610,7 +591,7 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 			rc.log.Info("budget block cleared; work item is dispatchable again",
 				slog.String("canonical_id", h.CanonicalID),
 			)
-		case isStepLimitBlock(block):
+		case rc.stepLimitPark(ctx, block):
 			// A run that stopped at its step budget is a dead or over-long run,
 			// not a failed item: clear the park and dispatch a fresh run that
 			// continues from the repository/PR state. Bounded, because a repeat
@@ -721,6 +702,54 @@ const stepLimitAutoResumeLimit = 2
 // stopped at its step budget rather than because the item failed.
 func isStepLimitBlock(block *WorkBlock) bool {
 	return block != nil && block.FailureClass != nil && *block.FailureClass == string(FailureClassStepLimit)
+}
+
+// stepLimitPark reports whether a durable block is a step-limit park, deriving
+// the verdict from the run the block names when the row carries no class.
+//
+// The failure class was added after the parks already in production (#1189), so
+// a block created by an older binary — or by a writer that forgot the class —
+// looks like a deliberate stop and waits for a human for ever: the reconciler
+// returned at the default branch, and EscalateStepLimitExhausted could not even
+// mint its escalation because its UPDATE matches on the class. The run itself
+// still carries the truth (it persisted the step-limit suspend marker, or it
+// consumed its whole budget), so derive it there and record it once.
+func (rc *WorkReconciler) stepLimitPark(ctx context.Context, block *WorkBlock) bool {
+	if block == nil {
+		return false
+	}
+	// An explicit class always wins: budget, protocol, deterministic and human
+	// blocks must never be auto-resumed because the run happened to use its
+	// steps.
+	if block.FailureClass != nil {
+		return isStepLimitBlock(block)
+	}
+	if block.RunID == nil || *block.RunID == "" {
+		return false
+	}
+	exhausted, err := rc.repo.RunExhaustedStepBudget(ctx, *block.RunID)
+	if err != nil {
+		rc.log.Warn("failed to classify a classless work block",
+			slog.String("canonical_id", block.CanonicalID),
+			slog.String("run_id", *block.RunID),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	if !exhausted {
+		return false
+	}
+	if err := rc.repo.ClassifyWorkBlockStepLimit(ctx, block.CanonicalID); err != nil {
+		rc.log.Warn("failed to record a derived step-limit class",
+			slog.String("canonical_id", block.CanonicalID),
+			slog.String("error", err.Error()),
+		)
+	}
+	rc.log.Info("classified a classless work block as a step-limit park",
+		slog.String("canonical_id", block.CanonicalID),
+		slog.String("run_id", *block.RunID),
+	)
+	return true
 }
 
 // stepLimitExhaustedBlockedBy marks a step-limit block whose automatic-resume
