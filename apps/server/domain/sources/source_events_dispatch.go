@@ -601,35 +601,68 @@ var prAnyIssueRefRe = regexp.MustCompile(`(?i)(?:refs|references)\s+#(\d+)`)
 var prBranchIssueRe = regexp.MustCompile(`(?:^|/)(\d+)[-_]`)
 var prTitleIssueRe = regexp.MustCompile(`\(#(\d+)\)`)
 
-func issueReferenceForPullRequest(p *githubapp.WebhookPayload) (int, bool) {
+// prIssueReference is the issue a pull request names, and how strongly it names
+// it.
+//
+// Binding references name the issue the pull request actually implements: a
+// closing keyword in the body, or the `fix/<n>-…` branch and `… (#n)` title the
+// author chose for the work. Only a binding reference claims that issue's board
+// item and moves it into review.
+//
+// A plain body mention (`Refs #n`) only relates two records. It must never bind
+// the pull request to the referenced item: doing so moved an unrelated, already
+// settled issue back into review and pointed its pr_number at a pull request it
+// had nothing to do with (#1382).
+type prIssueReference struct {
+	Number  int
+	Closing bool // a closing keyword (Closes/Fixes/Resolves) in the body
+	Binding bool // the reference identifies the issue this pull request implements
+}
+
+// resolvePRIssueReference resolves the issue a pull request names. The ordering
+// is deliberate: an explicit closing keyword wins, then the branch and title the
+// author chose for the work, and only then an incidental `Refs` sentence in the
+// body — which is reported as non-binding.
+func resolvePRIssueReference(p *githubapp.WebhookPayload) prIssueReference {
 	if p == nil {
+		return prIssueReference{}
+	}
+	if n := issueRefMatch(prClosingIssueRe, p.PullRequest.Body); n > 0 {
+		return prIssueReference{Number: n, Closing: true, Binding: true}
+	}
+	if n := issueRefMatch(prBranchIssueRe, p.PullRequest.Head.Ref); n > 0 {
+		return prIssueReference{Number: n, Binding: true}
+	}
+	if n := issueRefMatch(prTitleIssueRe, p.PullRequest.Title); n > 0 {
+		return prIssueReference{Number: n, Binding: true}
+	}
+	if n := issueRefMatch(prAnyIssueRefRe, p.PullRequest.Body); n > 0 {
+		return prIssueReference{Number: n}
+	}
+	return prIssueReference{}
+}
+
+func issueRefMatch(re *regexp.Regexp, s string) int {
+	m := re.FindStringSubmatch(s)
+	if len(m) != 2 {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	if n <= 0 {
+		return 0
+	}
+	return n
+}
+
+// issueReferenceForPullRequest returns the issue a pull request binds to and
+// whether it closes that issue. A non-binding `Refs` mention yields no number:
+// it must not be mistaken for the pull request's own issue.
+func issueReferenceForPullRequest(p *githubapp.WebhookPayload) (int, bool) {
+	ref := resolvePRIssueReference(p)
+	if !ref.Binding {
 		return 0, false
 	}
-	if m := prClosingIssueRe.FindStringSubmatch(p.PullRequest.Body); len(m) == 2 {
-		n, _ := strconv.Atoi(m[1])
-		if n > 0 {
-			return n, true
-		}
-	}
-	if m := prAnyIssueRefRe.FindStringSubmatch(p.PullRequest.Body); len(m) == 2 {
-		n, _ := strconv.Atoi(m[1])
-		if n > 0 {
-			return n, false
-		}
-	}
-	if m := prBranchIssueRe.FindStringSubmatch(p.PullRequest.Head.Ref); len(m) == 2 {
-		n, _ := strconv.Atoi(m[1])
-		if n > 0 {
-			return n, false
-		}
-	}
-	if m := prTitleIssueRe.FindStringSubmatch(p.PullRequest.Title); len(m) == 2 {
-		n, _ := strconv.Atoi(m[1])
-		if n > 0 {
-			return n, false
-		}
-	}
-	return 0, false
+	return ref.Number, ref.Closing
 }
 
 func issueNumberForPullRequest(p *githubapp.WebhookPayload) int {
@@ -650,6 +683,9 @@ func (d *SourceEventDispatcher) ensureIssuePRLink(ctx context.Context, src *Sour
 		}
 	}
 	repoName := p.Repository.FullName
+	// Only a binding reference claims the issue's board item. A body-only
+	// `Refs #n` relates the pull request to another issue; it must not write
+	// that item's pr_number or move it into review (#1382).
 	issueNumber, closesIssue := issueReferenceForPullRequest(p)
 	if issueNumber <= 0 {
 		return nil, nil
