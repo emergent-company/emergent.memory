@@ -34,19 +34,48 @@ templ BackupsPage(backups []Backup, total int, schedule *BackupSchedule, schedul
 		} else {
 			@backupScheduleCard(schedule, scheduleUnavailable)
 			@backupsListHeader()
-			if len(backups) == 0 {
-				@backupsEmpty()
-			} else {
-				@sectionCount(countLabel(total, "backup", "backups"))
-				if backupsAnyCreating(backups) {
-					@backupsProgressNote()
-					@templ.Raw(`<script type="text/javascript">(function(){setTimeout(function(){window.location.reload();},4000);})();</script>`)
-				}
-				@backupsTable(backups)
-			}
+			@backupsListRegion(backups, total, nil, "")
 		}
 		@restoreUnavailableNote()
 	}
+}
+
+// backupsListRegion is the polled part of the backups page: the progress note,
+// the section count, and the backup table. While a backup is creating the region
+// carries htmx's interval and re-fetches only itself (GET /backups/partial), so
+// progress updates in place instead of reloading the page — the old full reload
+// also re-fired the ?created=1 flash toast on every interval. Once every backup
+// is terminal the root renders with no hx attributes, so the interval stops on
+// its own (same pattern as extractionRunBody and schemaDiscoveryCard).
+//
+// A poll that fails renders the error/unavailable state inside this region and
+// stops polling, leaving the rest of the page (header, schedule card) intact.
+templ backupsListRegion(backups []Backup, total int, loadErr error, unavailable string) {
+	{{ attrs := templ.Attributes{"id": "backups-list", "data-testid": "backups-list"}
+	if loadErr == nil && unavailable == "" && backupsAnyCreating(backups) {
+		attrs["hx-get"] = "/backups/partial"
+		attrs["hx-trigger"] = "every 4s"
+		attrs["hx-swap"] = "outerHTML"
+		// The page shell's <main> carries hx-target="#main-content" and htmx's
+		// implicit attribute inheritance would otherwise apply it here, so the
+		// swap target is pinned to this element.
+		attrs["hx-target"] = "this"
+	} }}
+	<div { attrs... }>
+		if loadErr != nil {
+			@pageErrorNotice("Failed to load backups", loadErr)
+		} else if unavailable != "" {
+			@backupsUnavailable(unavailable)
+		} else if len(backups) == 0 {
+			@backupsEmpty()
+		} else {
+			if backupsAnyCreating(backups) {
+				@backupsProgressNote(backups)
+			}
+			@sectionCount(countLabel(total, "backup", "backups"))
+			@backupsTable(backups)
+		}
+	</div>
 }
 
 // backupsListHeader is the backups list section header: ui.Section's own title
@@ -265,10 +294,25 @@ templ backupScheduleCard(schedule *BackupSchedule, scheduleUnavailable bool) {
 	}
 }
 
-templ backupsProgressNote() {
-	@ui.SoftBox(ui.SoftBoxProps{Class: "mb-4 flex items-center gap-2"}) {
-		@ui.IconSpan("lucide--refresh-cw", "size-4 shrink-0 animate-spin text-muted-faint")
-		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS}) { Backup in progress — this page refreshes automatically until it finishes. }
+// backupsProgressNote is the in-flight banner above the list. It shows a
+// determinate progress bar once memory reports a percentage, and a spinner
+// (with no bar) while the backup is still queued and no progress is known.
+templ backupsProgressNote(backups []Backup) {
+	{{ progress, known := backupsProgress(backups) }}
+	@ui.SoftBox(ui.SoftBoxProps{Class: "mb-4"}) {
+		<div class="flex items-center gap-2">
+			@ui.IconSpan("lucide--refresh-cw", "size-4 shrink-0 animate-spin text-muted-faint")
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS}) {
+				if known {
+					Backup in progress — { progress }% complete. This list updates automatically until it finishes.
+				} else {
+					Backup in progress — waiting for the first progress update. This list updates automatically until it finishes.
+				}
+			}
+		</div>
+		if known {
+			<progress class="progress progress-info mt-2 h-1 w-full" value={ progress } max="100"></progress>
+		}
 	}
 }
 

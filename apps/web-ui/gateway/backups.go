@@ -401,7 +401,7 @@ func (s *Server) uiBackupNewPage(c echo.Context) error {
 func (s *Server) uiBackups(c echo.Context) error {
 	ctx := c.Request().Context()
 	flashMsg := flashFromQuery(c, []flashParam{
-		{key: "created", msg: "Backup started — the page refreshes until it finishes."},
+		{key: "created", msg: "Backup started — progress updates automatically until it finishes."},
 		{key: "deleted", msg: "Backup deleted."},
 		{key: "schedule_saved", msg: "Backup schedule saved."},
 		{key: "schedule_deleted", msg: "Backup schedule deleted."},
@@ -435,6 +435,36 @@ func (s *Server) uiBackups(c echo.Context) error {
 	// the same error twice.
 	schedule, schedErr := s.memory.GetBackupSchedule(ctx)
 	return s.page(c, pageTitle("Backups"), BackupsPage(backups, total, schedule, schedErr != nil, "", nil, flashMsg, flashErr))
+}
+
+// uiBackupsPartial answers the backups list's own polling interval (see the
+// hx-trigger in backupsListRegion) with just the list region. Polling GET
+// /backups would re-render the whole page, which is what used to reload the
+// page and re-fire the ?created=1 flash toast on every interval. The fragment
+// stops carrying its interval as soon as no backup is creating, and a load
+// failure renders the error/unavailable state inside the region (leaving the
+// schedule card intact) so polling stops instead of hammering a broken backend.
+func (s *Server) uiBackupsPartial(c echo.Context) error {
+	ctx := c.Request().Context()
+	orgID, err := s.backupsOrgID(ctx)
+	if err != nil {
+		renderPartial(c.Response(), c.Request(), backupsListRegion(nil, 0, backupsLoadErr(err), ""))
+		return nil
+	}
+	backups, total, err := s.memory.ListBackups(ctx, orgID)
+	if err != nil {
+		if isMemoryNotFound(err) {
+			renderPartial(c.Response(), c.Request(), backupsListRegion(nil, 0, nil, "The connected Memory service does not expose backups."))
+			return nil
+		}
+		renderPartial(c.Response(), c.Request(), backupsListRegion(nil, 0, userFacingError(err), ""))
+		return nil
+	}
+	if backups == nil {
+		backups = []Backup{}
+	}
+	renderPartial(c.Response(), c.Request(), backupsListRegion(backups, total, nil, ""))
+	return nil
 }
 
 // uiBackupDetail renders the dedicated backup page (GET /backups/:id): the
@@ -746,7 +776,7 @@ func backupCreatedLabel(t time.Time) string {
 }
 
 // backupsAnyCreating reports whether any listed backup is still creating —
-// the page auto-refreshes (polls) while one is in flight.
+// the list auto-refreshes (polls) while one is in flight.
 func backupsAnyCreating(backups []Backup) bool {
 	for _, b := range backups {
 		if b.Status == backupStatusCreating {
@@ -754,6 +784,19 @@ func backupsAnyCreating(backups []Backup) bool {
 		}
 	}
 	return false
+}
+
+// backupsProgress returns the progress of the first in-flight backup and
+// whether it is a usable percentage. A creating backup reports 0 until memory
+// has recorded an increment, so 0 means "not enough information yet": the list
+// shows a spinner instead of an empty, misleading progress bar.
+func backupsProgress(backups []Backup) (int, bool) {
+	for _, b := range backups {
+		if b.Status == backupStatusCreating {
+			return b.Progress, b.Progress > 0
+		}
+	}
+	return 0, false
 }
 
 // checksumLabel shortens a checksum for badge display, keeping the full value
