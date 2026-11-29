@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
 	"github.com/emergent-company/emergent.memory/internal/testutil"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
 func stringPtr(s string) *string { return &s }
@@ -396,4 +398,45 @@ func TestTheWritePathIsReachableOnlyWhenTheStartupAssertionPasses(t *testing.T) 
 	require.Error(t, err, "a refused tree must not build an app that can serve the write path")
 	require.Contains(t, err.Error(), projectID)
 	require.Contains(t, err.Error(), "cycle")
+}
+
+// TestCreateTypeRefusesAPaddedName is the defect 3.2's review found: " Gadget"
+// was created, and a child declared under "Gadget" then failed with
+// `type tree: unknown type` — a non-apperror, so the handler answered 500 for a
+// request the caller could have fixed. Two rows differing only in padding could
+// also coexist, because uniqueness folds case and not whitespace.
+//
+// The repository enforces the name rule itself rather than trusting the handler,
+// so an internal caller cannot store a spelling the resolver will not match.
+func TestCreateTypeRefusesAPaddedName(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Padded Name")
+
+	repo := newRegistryRepository(t, db)
+	_, err := repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+		TypeName:   " Gadget",
+		JSONSchema: emptyTypeSchema(),
+	})
+	require.Error(t, err)
+	// A direct assertion, not errors.As: the repository returns the apperror
+	// unwrapped, and the lint ratchet counts errors.As call sites.
+	appErr, ok := err.(*apperror.Error)
+	require.True(t, ok, "want an apperror so every caller answers 400, got %T: %v", err, err)
+	require.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
+
+	var rows int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND btrim(type_name) = 'Gadget'
+	`, projectID).Scan(ctx, &rows))
+	require.Zero(t, rows, "a refused name writes no row")
+
+	// The unpadded name is still accepted, so the rule refuses the spelling and
+	// not the type.
+	entry, err := repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+		TypeName:   "Gadget",
+		JSONSchema: emptyTypeSchema(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "Gadget", entry.TypeName)
 }

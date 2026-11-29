@@ -57,6 +57,37 @@ func TestCreateTypeRefusesArchiveMarker(t *testing.T) {
 	assert.Contains(t, apErr.Message, "reserved")
 }
 
+// TestCreateTypeRefusesPaddedName is the endpoint half of the padding rule: a
+// name that differs from its trimmed spelling is a client-fixable bad request,
+// not the 500 a stored-but-unresolvable spelling used to produce downstream. The
+// nil repository is deliberate — the refusal happens before any database read.
+func TestCreateTypeRefusesPaddedName(t *testing.T) {
+	handler := schemaregistry.NewHandler(nil)
+
+	body, err := json.Marshal(schemaregistry.CreateTypeRequest{
+		TypeName:   " Gadget",
+		JSONSchema: json.RawMessage(`{"type":"object","properties":{}}`),
+	})
+	require.NoError(t, err)
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/api/schema-registry/projects/p/types", bytes.NewReader(body))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	c.SetParamNames("projectId")
+	c.SetParamValues("11111111-1111-4111-8111-111111111111")
+	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "22222222-2222-4222-8222-222222222222"})
+
+	createErr := handler.CreateType(c)
+	require.Error(t, createErr, "a create with a padded name must be refused")
+
+	apErr, ok := errors.AsType[*apperror.Error](createErr)
+	require.True(t, ok, "expected *apperror.Error, got %T: %v", createErr, createErr)
+	assert.Equal(t, http.StatusBadRequest, apErr.HTTPStatus)
+	assert.Contains(t, apErr.Message, `"Gadget"`, "the refusal names the spelling to use")
+}
+
 // TestCreateTypeUnresolvedParent is task 3.2's "an unresolved parent" case: a 400
 // that names both the type and the parent, not a 500 and not a stored edge. It
 // goes through the handler because the 400 is the endpoint's documented status;
