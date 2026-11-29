@@ -107,14 +107,26 @@ func (s *CaseCollisionSuite) seedObject(objectType, key string) string {
 	return id
 }
 
-// seedPack installs one active pack whose object_type_schemas declares the given
-// types, and returns the assignment id.
+// seedPack installs one active project-scoped pack whose object_type_schemas
+// declares the given types, and returns the assignment id.
 func (s *CaseCollisionSuite) seedPack(name, objectTypeSchemas string) string {
+	return s.seedPackWithSource(name, "manual", objectTypeSchemas)
+}
+
+// seedBuiltinPack installs one active pack with source='builtin', which is how
+// the packs embedded in the server image are registered. No operator can publish
+// a new version of one, so a collision whose loser it still offers has no
+// operator remedy (issue #1308).
+func (s *CaseCollisionSuite) seedBuiltinPack(name, objectTypeSchemas string) string {
+	return s.seedPackWithSource(name, "builtin", objectTypeSchemas)
+}
+
+func (s *CaseCollisionSuite) seedPackWithSource(name, source, objectTypeSchemas string) string {
 	schemaID := uuid.NewString()
 	_, err := s.DB().NewRaw(`
 		INSERT INTO kb.graph_schemas (id, name, version, source, project_id, object_type_schemas)
-		VALUES (?::uuid, ?, '1.0.0', 'builtin', NULL, ?::jsonb)
-	`, schemaID, name, objectTypeSchemas).Exec(s.Ctx)
+		VALUES (?::uuid, ?, '1.0.0', ?, NULL, ?::jsonb)
+	`, schemaID, name, source, objectTypeSchemas).Exec(s.Ctx)
 	s.Require().NoError(err)
 	assignmentID := uuid.NewString()
 	_, err = s.DB().NewRaw(`
@@ -337,7 +349,6 @@ func (s *CaseCollisionSuite) TestNoOpMergeStillAdvancesTheWinner() {
 func (s *CaseCollisionSuite) TestPairWithoutCatalogueSpellingUsesTheTiebreak() {
 	oldID := s.seedType("Widget", 1, `{"a":{"type":"string"}}`)
 	newID := s.seedType("widget", 2, `{"b":{"type":"string"}}`)
-	s.seedObject("widget", "one")
 
 	plan, err := s.repairer().Plan(s.Ctx, s.ProjectID)
 	s.Require().NoError(err)
@@ -353,14 +364,109 @@ func (s *CaseCollisionSuite) TestPairWithoutCatalogueSpellingUsesTheTiebreak() {
 	s.Contains(live[0].Schema, `"a"`, "the loser's property survives the merge")
 }
 
+// --- the winner choice ------------------------------------------------------
+
+// TestPackOfferedSpellingWinsOverANewerEmptySpelling is the #1308 production
+// shape: "Note" carries 20 live objects and is the spelling the agent-notes pack
+// declares, while "note" is empty but was written later. Recency alone picked the
+// empty row, which the repair is then designed to refuse because the pack still
+// offers the other spelling -- so the command could never complete for a built-in
+// pack. The pack-offered spelling must win, and resolving this pair moves nothing.
+func (s *CaseCollisionSuite) TestPackOfferedSpellingWinsOverANewerEmptySpelling() {
+	noteID := s.seedType("Note", 1, `{"content":{"type":"string"}}`)
+	s.seedType("note", 1, `{"content":{"type":"string"}}`)
+	s.seedObject("Note", "observation-1")
+	s.seedObject("Note", "observation-2")
+	// Make the empty spelling the more recent row, which is what recency used to
+	// decide on.
+	_, err := s.DB().NewRaw(`
+		UPDATE kb.project_object_schema_registry
+		SET updated_at = CASE WHEN type_name = 'Note' THEN NOW() - interval '2 days' ELSE NOW() END
+		WHERE project_id = ?::uuid
+	`, s.ProjectID).Exec(s.Ctx)
+	s.Require().NoError(err)
+
+	s.seedBuiltinPack("agent-notes", `[{"name":"Note","properties":{"content":{"type":"string"}}}]`)
+
+	plan, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+	s.Require().Len(plan.Repairs, 1)
+	s.Equal(noteID, plan.Repairs[0].Winner.ID, "the spelling the live pack offers must win")
+	s.Equal("Note", plan.Repairs[0].Winner.TypeName)
+	s.Equal("note", plan.Repairs[0].Loser.TypeName)
+	s.Equal(int64(0), plan.Repairs[0].Loser.Objects)
+
+	_, err = s.repairer().Apply(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+
+	live := s.liveTypes()
+	s.Require().Len(live, 1)
+	s.Equal("Note", live[0].Name)
+	s.Equal(map[string]int{"Note": 2}, s.objectTypes(), "the winning spelling keeps its objects; none moved")
+}
+
+// TestObjectCarryingSpellingWinsOverANewerEmptyOne: with no pack opinion, the
+// spelling carrying graph objects wins even when the empty spelling has a higher
+// schema_version. Renaming the object-carrying row would strand data under a
+// spelling the registry no longer holds, and nothing rewrites graph_objects.type.
+func (s *CaseCollisionSuite) TestObjectCarryingSpellingWinsOverANewerEmptyOne() {
+	olderID := s.seedType("Widget", 1, `{"label":{"type":"string"}}`)
+	s.seedType("widget", 2, `{"label":{"type":"string"}}`)
+	s.seedObject("Widget", "one")
+
+	plan, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+	s.Require().Len(plan.Repairs, 1)
+	s.Equal(olderID, plan.Repairs[0].Winner.ID, "carrying objects outranks the recency tiebreak")
+	s.Equal("Widget", plan.Repairs[0].Winner.TypeName)
+	s.Equal(int64(0), plan.Repairs[0].Loser.Objects)
+
+	_, err = s.repairer().Apply(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+	live := s.liveTypes()
+	s.Require().Len(live, 1)
+	s.Equal("Widget", live[0].Name)
+	s.Equal(map[string]int{"Widget": 1}, s.objectTypes())
+}
+
+// TestBuiltinLoserRefusalNamesTheProductNotAnOperatorAction: when the loser is
+// offered by a pack that ships in the server image, telling the operator to
+// release a new pack version is impossible to follow. The refusal must say the
+// collision is product-only instead.
+func (s *CaseCollisionSuite) TestBuiltinLoserRefusalNamesTheProductNotAnOperatorAction() {
+	s.seedType("Person", 1, `{"name":{"type":"string"}}`)
+	s.seedType("person", 1, `{"name":{"type":"string"}}`)
+	s.seedObject("Person", "ada")
+	// Both spellings are offered, so neither is promoted by the winner rule; the
+	// catalogue spelling wins and the legacy builtin pack still declares the loser.
+	s.seedPack("people", `[{"name":"Person","properties":{"name":{"type":"string"}}}]`)
+	assignmentID := s.seedBuiltinPack("legacy", `[{"name":"person","properties":{"name":{"type":"string"}}}]`)
+
+	_, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	message := s.requireRefusal(err)
+	s.Contains(message, "can only be resolved by the product")
+	s.Contains(message, "built-in pack")
+	s.Contains(message, "legacy")
+	s.Contains(message, assignmentID)
+	s.NotContains(message, "release a pack version", "an operator cannot release a built-in pack")
+
+	_, err = s.repairer().Apply(s.Ctx, s.ProjectID)
+	s.requireRefusal(err)
+	s.Require().Len(s.liveTypes(), 2, "a refused repair changes nothing")
+}
+
 // --- the refusals -----------------------------------------------------------
 
 // TestRefusesLoserStillOfferedByAnActivePack: renaming the registry row while a
 // pack keeps offering the old spelling would reintroduce the split on the next
-// extraction run.
+// extraction run. Both spellings are pack-offered here, so the winner is decided
+// by the catalogue spelling and the loser is genuinely the one a pack still
+// declares. (When only one spelling is pack-offered, the new winner rule keeps
+// that one instead of renaming it -- see the winner-choice tests above.)
 func (s *CaseCollisionSuite) TestRefusesLoserStillOfferedByAnActivePack() {
 	s.seedType("Person", 1, `{"name":{"type":"string"}}`)
 	s.seedType("person", 1, `{"name":{"type":"string"}}`)
+	s.seedPack("people", `[{"name":"Person","properties":{"name":{"type":"string"}}}]`)
 	assignmentID := s.seedPack("legacy", `[{"name":"person","properties":{"name":{"type":"string"}}}]`)
 
 	_, err := s.repairer().Plan(s.Ctx, s.ProjectID)
