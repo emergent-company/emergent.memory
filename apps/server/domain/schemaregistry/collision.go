@@ -167,8 +167,8 @@ func (r *CaseCollisionRepairer) Plan(ctx context.Context, projectID string) (*Ca
 func (r *CaseCollisionRepairer) Apply(ctx context.Context, projectID string) (*CaseCollisionPlan, error) {
 	var applied *CaseCollisionPlan
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewRaw(`SELECT pg_advisory_xact_lock(hashtext(?))`, projectID).Exec(ctx); err != nil {
-			return fmt.Errorf("take advisory lock for project %s: %w", projectID, err)
+		if err := schemas.LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
 		}
 		plan, err := r.plan(ctx, tx, projectID)
 		if err != nil {

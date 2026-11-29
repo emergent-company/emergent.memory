@@ -1755,12 +1755,22 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	// UpdateType or batch write serializes on the same key and cannot move an
 	// edge between the proof and the rows (design D7, #1323). The plan above is
 	// only the preview.
+	//
+	// The definitions are re-derived from a read taken under the same lock, not
+	// just the edges: a merge stores existing-wins-over-incoming, so writing the
+	// merge computed before the lock would overwrite a definition a concurrent
+	// UpdateType committed while the install waited — a lost update of the same
+	// kind #1323 fixed for the tree (#1345).
 	var lockedPlan *installTreePlan
 	err = r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if err := LockTypeTree(ctx, tx, projectID); err != nil {
 			return err
 		}
-		plan, err := planInstallTypeTree(ctx, tx, projectID, objectTypeSchemas, effective, preserved)
+		lockedEffective, lockedPreserved, err := installDefinitionsUnderLock(ctx, tx, projectID, actions)
+		if err != nil {
+			return err
+		}
+		plan, err := planInstallTypeTree(ctx, tx, projectID, objectTypeSchemas, lockedEffective, lockedPreserved)
 		if err != nil {
 			return err
 		}
@@ -1837,6 +1847,81 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	result.ProjectedTypes = lockedPlan.projectedNames()
 	result.AssignmentID = assignment.ID
 	return result, nil
+}
+
+// installDefinitionsUnderLock re-reads, through the write transaction that holds
+// the type-tree lock, the registry rows this install's merge and skip actions
+// were classified from, and rebuilds the effective definition set the tree gate
+// proves.
+//
+// The actions come from a read taken before LockTypeTree. A merge writes
+// existing-wins-over-incoming, so its result depends on the stored definition —
+// and that definition can change while the install waits for the lock (a
+// concurrent UpdateType takes the same key). Re-planning only the edges against
+// the locked rows would still write the pre-lock merge over that update: the
+// edge would be safe and the definition would be a lost update (#1345).
+//
+// The merge actions are updated in place, so assignPackWithTypesTx persists the
+// definition this locked read produced. A skip writes no definition; its stored
+// row is still re-read because the tree gate proves the pack's other types
+// against it. Declarations the install writes itself (install, replace, restore)
+// carry no pre-lock read and are left alone.
+func installDefinitionsUnderLock(
+	ctx context.Context,
+	tx bun.IDB,
+	projectID string,
+	actions []typeAction,
+) (map[string]json.RawMessage, map[string]bool, error) {
+	effective := make(map[string]json.RawMessage, len(actions))
+	preserved := make(map[string]bool, len(actions))
+	for i := range actions {
+		a := &actions[i]
+		if a.action != "merge" && a.action != "skip" {
+			continue
+		}
+		var row struct {
+			JSONSchema json.RawMessage `bun:"json_schema"`
+		}
+		scanErr := tx.NewRaw(`
+			SELECT por.json_schema
+			FROM kb.project_object_schema_registry por
+			WHERE por.project_id = ? AND lower(por.type_name) = lower(?)
+			  AND por.superseded_at IS NULL
+			ORDER BY por.updated_at DESC, por.id DESC
+			LIMIT 1
+		`, projectID, a.name).Scan(ctx, &row)
+		live := scanErr == nil
+		if scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+			return nil, nil, apperror.NewDatabase("re-read the type registry row for "+a.name, scanErr)
+		}
+
+		switch a.action {
+		case "merge":
+			if !live {
+				// The row the action was classified from is gone: the
+				// declaration is the whole definition, which is what a merge
+				// onto nothing means. (The pre-lock merge is not reused.)
+				a.mergedSchema = a.incomingSchema
+				effective[a.name] = a.incomingSchema
+				continue
+			}
+			merged, _, _, mergeErr := mergeSchemas(row.JSONSchema, a.incomingSchema)
+			if mergeErr != nil {
+				// Never fall back to the pre-lock merge: that is the stale write
+				// this function exists to prevent.
+				return nil, nil, apperror.NewBadRequest(fmt.Sprintf(
+					"re-merge type %q against the locked registry definition: %v", a.name, mergeErr))
+			}
+			a.mergedSchema = merged
+			effective[a.name] = merged
+		case "skip":
+			if live {
+				effective[a.name] = row.JSONSchema
+			}
+			preserved[strings.ToLower(a.name)] = true
+		}
+	}
+	return effective, preserved, nil
 }
 
 // appendDeclaredConfigColumns extends an UPDATE's SET list with the config

@@ -24,9 +24,11 @@ package schemaregistry
 //     no live row is in a cycle. A violation aborts the project's transaction,
 //     names the offenders, and (at startup) stops the server from serving.
 //
-// Each project runs in its own transaction under pg_advisory_xact_lock(hashtext(
-// project_id)), the same lock the case-collision repair takes, so two instances
-// starting together cannot interleave.
+// Each project runs in its own transaction under schemas.LockTypeTree, the same
+// per-project type-tree lock the registry writes and the case-collision repair
+// take, so two instances starting together cannot interleave. LockTypeTree is the
+// only place that key may be spelled: a second copy of the expression is how the
+// lock stops being a lock (#1345).
 //
 // The one-time policy lift also lives here (task 2.7): the shipped catalogue is
 // 71 types and discovery's `max_total_types` default rises to the validate cap,
@@ -303,8 +305,8 @@ func (r *TreeReconciler) CheckProject(ctx context.Context, projectID string) ([]
 func (r *TreeReconciler) reconcileOne(ctx context.Context, projectID string) (*TreeReconcileResult, error) {
 	result := &TreeReconcileResult{ProjectID: projectID}
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewRaw(`SELECT pg_advisory_xact_lock(hashtext(?))`, projectID).Exec(ctx); err != nil {
-			return fmt.Errorf("take the ancestry advisory lock for project %s: %w", projectID, err)
+		if err := schemas.LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
 		}
 		if err := r.reconcileTx(ctx, tx, projectID, result); err != nil {
 			return err

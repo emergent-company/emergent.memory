@@ -785,3 +785,103 @@ func TestAssignPackWithTypesRefusesAMergeWhoseMergedDefinitionConflicts(t *testi
 		t.Errorf("refused merge wrote %d assignment rows, want 0", n)
 	}
 }
+
+// TestAssignPackWithTypesMergesAgainstTheLockedDefinition pins #1345: the merge
+// an install writes is computed from the definition the tree lock protects, not
+// from the read taken before the lock. A definition a concurrent writer changes
+// while the install waits must survive the install; a pre-lock merge would write
+// its stale copy over that update.
+func TestAssignPackWithTypesMergesAgainstTheLockedDefinition(t *testing.T) {
+	ctx, repo, db, testDB, projectID := setupTypeRegistryTestDB(t)
+
+	owner := insertInstallPack(t, ctx, db, "widget-owner", "1.0.0", `[
+		{"name":"Widget","parent":"Thing","properties":{"label":{"type":"string"}}}
+	]`)
+	if _, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID,
+		&schemas.AssignPackRequest{SchemaID: owner.ID}); err != nil {
+		t.Fatalf("install owner pack: %v", err)
+	}
+
+	// A different pack, so the Widget action is a cross-pack merge rather than
+	// the owner's own re-install (which would replace).
+	incoming := insertInstallPack(t, ctx, db, "widget-arriving", "1.0.0", `[
+		{"name":"Widget","parent":"Thing","properties":{"label":{"type":"string"},"code":{"type":"string"}}}
+	]`)
+
+	// Hold the tree lock from a dedicated connection, the way a concurrent
+	// UpdateType that got the key first would.
+	controller, err := testDB.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire controller connection: %v", err)
+	}
+	defer controller.Release()
+	if _, err := controller.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, projectID); err != nil {
+		t.Fatalf("hold the type-tree advisory lock: %v", err)
+	}
+	defer func() {
+		_, _ = controller.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext($1))`, projectID)
+	}()
+	var controllerPID int32
+	if err := controller.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&controllerPID); err != nil {
+		t.Fatalf("read the controller backend pid: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID,
+			&schemas.AssignPackRequest{SchemaID: incoming.ID, Merge: true})
+		done <- err
+	}()
+
+	if !waitForTreeLockWait(t, ctx, db, controllerPID) {
+		t.Fatal("the install never blocked on the per-project type-tree lock")
+	}
+
+	// While the install waits — after it read Widget for its pre-lock merge and
+	// before it can take the lock — the writer that holds the lock changes the
+	// stored definition. The install must merge against this, not against the
+	// definition it read earlier.
+	if _, err := controller.Exec(ctx, `
+		UPDATE kb.project_object_schema_registry
+		SET json_schema = '{"type":"object","properties":{"label":{"type":"string"},"colour":{"type":"string"}}}'::jsonb
+		WHERE project_id = $1 AND type_name = 'Widget' AND superseded_at IS NULL
+	`, projectID); err != nil {
+		t.Fatalf("change Widget's definition while the install waits: %v", err)
+	}
+
+	if _, err := controller.Exec(ctx, `SELECT pg_advisory_unlock(hashtext($1))`, projectID); err != nil {
+		t.Fatalf("release the type-tree advisory lock: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("install under the type-tree lock: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the install did not finish after the type-tree lock was released")
+	}
+
+	var stored struct {
+		Schema string `bun:"json_schema"`
+	}
+	if err := db.NewRaw(`
+		SELECT json_schema::text AS json_schema
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = 'Widget' AND superseded_at IS NULL
+	`, projectID).Scan(ctx, &stored); err != nil {
+		t.Fatalf("read Widget row: %v", err)
+	}
+	var def struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(stored.Schema), &def); err != nil {
+		t.Fatalf("parse merged Widget definition %s: %v", stored.Schema, err)
+	}
+	for _, want := range []string{"label", "colour", "code"} {
+		if _, ok := def.Properties[want]; !ok {
+			t.Errorf("merged Widget definition %s lost property %q: want the locked definition plus the incoming property",
+				stored.Schema, want)
+		}
+	}
+}

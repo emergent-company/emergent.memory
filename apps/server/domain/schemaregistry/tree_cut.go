@@ -26,6 +26,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/domain/catalog"
+	"github.com/emergent-company/emergent.memory/domain/schemas"
 )
 
 // TreeCutResult reports one targeted parent-edge cut and the state of the tree
@@ -73,8 +74,8 @@ func (r *TreeReconciler) CutParent(ctx context.Context, projectID, typeName stri
 	}
 	result := &TreeCutResult{ProjectID: projectID, ToParent: catalog.RootTypeName}
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewRaw(`SELECT pg_advisory_xact_lock(hashtext(?))`, projectID).Exec(ctx); err != nil {
-			return fmt.Errorf("take the ancestry advisory lock for project %s: %w", projectID, err)
+		if err := schemas.LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
 		}
 		rows, err := loadLiveTreeRows(ctx, tx, projectID)
 		if err != nil {
