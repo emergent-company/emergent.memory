@@ -156,3 +156,251 @@ objectTypeSchemas:
       description: Official website.
   required:
   - name
+- name: NGO
+  label: Nonprofit Organization
+  description: A non-governmental or nonprofit organization such as a charity or foundation.
+  category: organization
+  parent: Organization
+  labels:
+  - ngo
+  - nonprofit
+  - non-profit
+  - charity
+  - foundation
+  - non governmental organization
+  ui:
+    icon: tabler--user-heart
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The organization's name.
+    mission:
+      type: string
+      description: Mission or stated purpose.
+    founding_date:
+      type: date
+      title: Founding date
+      description: Date founded (YYYY-MM-DD).
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: Corporation
+  label: Corporation
+  description: A company or corporate group, including a multinational or conglomerate.
+  category: organization
+  parent: Organization
+  labels:
+  - corporation
+  - enterprise
+  - corporate entity
+  - multinational
+  - conglomerate
+  ui:
+    icon: tabler--building
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: The corporation's name.
+    ticker_symbol:
+      type: string
+      title: Ticker symbol
+      description: Public stock ticker symbol, if listed.
+    industry:
+      type: string
+      description: Primary industry or sector.
+    founding_date:
+      type: date
+      title: Founding date
+      description: Date founded (YYYY-MM-DD).
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: SportsTeam
+  label: Sports Team
+  description: A sports team or athletic club.
+  category: organization
+  parent: Organization
+  labels:
+  - sports team
+  - sports club
+  - athletic team
+  - squad
+  ui:
+    icon: tabler--users
+    color: '#16A34A'
+  properties:
+    name:
+      type: string
+      description: The team's name.
+    sport:
+      type: string
+      description: Sport the team plays.
+    league:
+      type: string
+      description: League or competition.
+    home_venue:
+      type: string
+      title: Home venue
+      description: Home stadium or venue.
+    founding_date:
+      type: date
+      title: Founding date
+      description: Date founded (YYYY-MM-DD).
+  required:
+  - name
+- name: MusicGroup
+  label: Music Group
+  description: A musical group such as a band, orchestra, choir or ensemble.
+  category: organization
+  parent: Organization
+  labels:
+  - music group
+  - band
+  - orchestra
+  - choir
+  - ensemble
+  - musical group
+  ui:
+    icon: tabler--music
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The group's name.
+    genre:
+      type: array
+      description: Music genres the group performs.
+      items:
+        type: string
+    founding_date:
+      type: date
+      title: Founding date
+      description: Date founded (YYYY-MM-DD).
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: ProfessionalService
+  label: Professional Service
+  description: A professional service business such as a consultancy, law firm or accounting firm.
+  category: organization
+  parent: LocalBusiness
+  labels:
+  - professional service
+  - consultancy
+  - consulting firm
+  - law firm
+  - accounting firm
+  ui:
+    icon: tabler--briefcase
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    service_area:
+      type: string
+      title: Service area
+      description: Field or area of professional practice.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+  required:
+  - name
+- name: FinancialService
+  label: Financial Service
+  description: A financial service business such as a bank, credit union or insurer.
+  category: finance
+  parent: LocalBusiness
+  labels:
+  - financial service
+  - bank
+  - financial institution
+  - credit union
+  - insurance company
+  ui:
+    icon: tabler--building-bank
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    service_type:
+      type: string
+      title: Service type
+      description: Kind of financial institution.
+      enum:
+      - bank
+      - credit_union
+      - insurance
+      - investment
+      - other
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+  required:
+  - name
+- name: TravelAgency
+  label: Travel Agency
+  description: A travel agency or tour operator.
+  category: travel
+  parent: LocalBusiness
+  labels:
+  - travel agency
+  - tour operator
+  - travel company
+  - travel agent
+  ui:
+    icon: tabler--plane
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+  required:
+  - name
+- name: EmploymentAgency
+  label: Employment Agency
+  description: An employment or staffing agency that places people in jobs.
+  category: organization
+  parent: LocalBusiness
+  labels:
+  - employment agency
+  - staffing agency
+  - recruiter
+  - recruitment agency
+  - headhunter
+  ui:
+    icon: tabler--id-badge
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+  required:
+  - name

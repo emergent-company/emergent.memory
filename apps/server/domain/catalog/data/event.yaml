@@ -154,3 +154,45 @@ objectTypeSchemas:
       title: Location Name
   required:
   - course_mode
+- name: EventSeries
+  label: Event Series
+  description: A recurring series of events such as an annual conference or a concert tour.
+  category: event
+  parent: Event
+  labels:
+  - event series
+  - recurring event
+  - series of events
+  ui:
+    icon: tabler--calendar
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The series' name.
+    description:
+      type: string
+      description: What the series covers.
+    start_date:
+      type: date
+      title: Start date
+      description: When the series began (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: End date
+      description: When the series ended (YYYY-MM-DD), if applicable.
+    frequency:
+      type: string
+      description: How often the series recurs.
+      enum:
+      - daily
+      - weekly
+      - monthly
+      - quarterly
+      - annual
+      - irregular
+    url:
+      type: url
+      description: Series page or schedule URL.
+  required:
+  - name

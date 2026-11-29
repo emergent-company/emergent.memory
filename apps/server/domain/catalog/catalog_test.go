@@ -311,15 +311,15 @@ relationshipTypeSchemas:
 func TestLoadManifestAndSplitCount(t *testing.T) {
 	cat, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "1.3.0", cat.Version)
-	require.Len(t, cat.Types, 71)
+	require.Equal(t, "1.4.0", cat.Version)
+	require.Len(t, cat.Types, 105)
 	require.True(t, hasPair(cat.Relationships, "authored_by", "Movie", "Person"),
 		"ancestry expansion must apply authored_by (CreativeWork) to Movie")
 }
 
 func TestBatch2TypesAndFacets(t *testing.T) {
 	cat := loadCat(t)
-	require.Len(t, cat.Types, 71)
+	require.Len(t, cat.Types, 105)
 	for _, want := range []string{"Vehicle", "InsurancePolicy", "Restaurant", "Meeting", "Flight", "Hospital", "VideoGame", "Order"} {
 		require.True(t, hasType(cat.Types, want), "missing batch-2 type %s", want)
 	}
@@ -386,4 +386,131 @@ func TestSchemaOrgRelationalCore(t *testing.T) {
 	for _, p := range pairs {
 		require.True(t, hasPair(cat.Relationships, p[0], p[1], p[2]), "missing schema.org relationship %v", p)
 	}
+}
+
+// batch4Types is the batch-4 expansion: administrative and natural places,
+// organizations and local services, and work, discussion and publications.
+var batch4Types = []string{
+	"Country", "State", "City", "Continent", "Landform", "BodyOfWater", "Mountain",
+	"CivicStructure", "GovernmentBuilding", "Room", "Apartment", "House",
+	"NGO", "Corporation", "SportsTeam", "MusicGroup",
+	"ProfessionalService", "FinancialService", "TravelAgency", "EmploymentAgency",
+	"Project", "Comment", "Question", "Answer", "DiscussionForumPosting",
+	"EventSeries", "Trip", "CreativeWorkSeries", "Periodical", "PublicationIssue",
+	"PublicationVolume", "Chapter", "CreativeWorkSeason", "MusicPlaylist",
+}
+
+func TestBatch4TypesAndFacets(t *testing.T) {
+	cat := loadCat(t)
+	require.Len(t, batch4Types, 34)
+	for _, want := range batch4Types {
+		require.True(t, hasType(cat.Types, want), "missing batch-4 type %s", want)
+	}
+
+	names := map[string]bool{}
+	for _, ty := range cat.Types {
+		names[ty.Name] = true
+	}
+	for _, ty := range cat.Types {
+		if ty.Parent != "" {
+			require.True(t, names[ty.Parent], "type %s has unresolved parent %s", ty.Name, ty.Parent)
+		}
+	}
+
+	got := List(cat, ListFilter{Limit: maxListLimit})
+	cats := map[string]bool{}
+	for _, c := range got.Categories {
+		cats[c.Key] = true
+	}
+	for _, want := range []string{
+		"place", "organization", "government", "finance", "travel", "work", "creative", "media", "event",
+	} {
+		require.True(t, cats[want], "missing category facet %s", want)
+	}
+}
+
+// TestBatch4ProjectionChains pins the schema.org parent hops that batch 4 adds,
+// so a projection of the leaf carries every intermediate ancestor up to Thing.
+func TestBatch4ProjectionChains(t *testing.T) {
+	cat := loadCat(t)
+	cases := map[string][]string{
+		"PublicationIssue":    {"CreativeWork", "Thing"},
+		"GovernmentBuilding":  {"CivicStructure", "Place", "Thing"},
+		"City":                {"AdministrativeArea", "Place", "Thing"},
+		"Mountain":            {"Landform", "Place", "Thing"},
+		"ProfessionalService": {"LocalBusiness", "Organization", "Thing"},
+		"Answer":              {"Comment", "CreativeWork", "Thing"},
+		"Periodical":          {"CreativeWorkSeries", "CreativeWork", "Thing"},
+	}
+	for name, wantAncestors := range cases {
+		d, ok := Detail(cat, name)
+		require.True(t, ok, "detail of %s", name)
+		require.Equal(t, wantAncestors, d.Ancestors, "ancestors of %s", name)
+	}
+}
+
+// TestProjectAnchorsAtThing pins the documented deviation from schema.org: the
+// catalogue anchors Project at Thing, not Organization, so a project does not
+// inherit employment, membership or founder edges.
+func TestProjectAnchorsAtThing(t *testing.T) {
+	cat := loadCat(t)
+	d, ok := Detail(cat, "Project")
+	require.True(t, ok)
+	require.Equal(t, "Thing", d.Type.Parent)
+	require.Equal(t, []string{"Thing"}, d.Ancestors)
+
+	require.True(t, hasPair(cat.Relationships, "works_on", "Person", "Project"))
+	for _, name := range []string{"works_for", "member_of"} {
+		require.False(t, hasPair(cat.Relationships, name, "Person", "Project"),
+			"Project must not inherit the Organization edge %s", name)
+	}
+	require.False(t, hasPair(cat.Relationships, "founder", "Project", "Person"),
+		"Project must not inherit the Organization edge founder")
+}
+
+func TestBatch4Relationships(t *testing.T) {
+	cat := loadCat(t)
+	pairs := [][3]string{
+		{"has_answer", "Question", "Answer"},
+		{"in_reply_to", "Comment", "Movie"},
+		{"in_reply_to", "Answer", "Question"},
+		{"part_of_event_series", "MusicEvent", "EventSeries"},
+		{"works_on", "Person", "Project"},
+		{"chapter_of", "Chapter", "Book"},
+		{"season_of", "CreativeWorkSeason", "TVSeries"},
+		{"season_of", "CreativeWorkSeason", "CreativeWorkSeries"},
+		{"issue_of", "PublicationIssue", "Periodical"},
+		{"volume_of", "PublicationVolume", "Periodical"},
+		{"published_in", "ScholarlyArticle", "Periodical"},
+	}
+	for _, p := range pairs {
+		require.True(t, hasPair(cat.Relationships, p[0], p[1], p[2]), "missing batch-4 relationship %v", p)
+	}
+}
+
+// TestBatch4AliasOwnership pins the alias migration that batch 4 performs: the
+// new subtypes own their words instead of resolving to the abstract parent.
+func TestBatch4AliasOwnership(t *testing.T) {
+	cat := loadCat(t)
+	cases := map[string]string{
+		"city":       "City",
+		"province":   "State",
+		"country":    "Country",
+		"band":       "MusicGroup",
+		"magazine":   "Periodical",
+		"thread":     "DiscussionForumPosting",
+		"initiative": "Project",
+		"river":      "BodyOfWater",
+		"apartment":  "Apartment",
+	}
+	for q, want := range cases {
+		got := ResolveTypes(cat, q, 5)
+		require.NotEmpty(t, got, "no match for %q", q)
+		require.Equal(t, want, got[0].Name, "query %q resolved to %s, want %s", q, got[0].Name, want)
+	}
+
+	area, ok := Detail(cat, "AdministrativeArea")
+	require.True(t, ok)
+	require.NotContains(t, area.Type.Labels, "city",
+		"the city alias must move to the City type, not stay on its parent")
 }
