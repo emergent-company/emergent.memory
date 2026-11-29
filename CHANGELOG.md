@@ -4,6 +4,16 @@
 
 ### Added
 
+- `emergent-type-tree -project <uuid> -apply -cut <type>` cuts one object type's
+  parent edge and reparents it to the reserved root `Thing`, reporting the edge it
+  cut and any violation that remains. The startup reconciliation keeps refusing to
+  serve over a tree it cannot prove (design D8) — the write paths validate every
+  new edge, so the remaining source of a violation is state written before that
+  gate existed — and this is the operator repair that makes the refusal survivable
+  without hand SQL. A cycle is the one state `-apply` cannot fix on its own,
+  because every parent is already set and an already-set parent is untouched;
+  `-cut` requires one project and `-apply`, and is never fanned out across a fleet.
+
 - A type's parent is now part of the schema-registry write API. `POST` and `PUT`
   `/api/schema-registry/projects/:projectId/types` accept `parent`, and the write
   is refused unless the resulting tree is sound: one parent per type, exactly one

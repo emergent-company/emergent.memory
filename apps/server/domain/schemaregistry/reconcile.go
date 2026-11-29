@@ -244,6 +244,14 @@ func NewShippedTreeReconciler(db bun.IDB) (*TreeReconciler, error) {
 // order. It stops at the first project whose tree it cannot prove: the projects
 // already reconciled stay committed (the run is idempotent), and the caller is
 // expected to refuse to serve.
+//
+// The refusal is the recorded decision (design D8) and is kept, because the write
+// paths validate every new edge and a tree the database cannot prove is not a
+// state a request may read. What the decision did not have is an operator repair
+// for a violation that predates the write gate: the pass leaves an already-set
+// parent untouched, so it cannot break a cycle. CutParent is that repair, reported
+// and scoped to one named edge, so the refusal is survivable rather than a reason
+// to hand-write SQL.
 func (r *TreeReconciler) ReconcileAll(ctx context.Context) (*TreeReconcileReport, error) {
 	if err := r.requireHierarchySchema(ctx); err != nil {
 		return nil, err
@@ -856,7 +864,12 @@ func RegisterTreeReconcile(db bun.IDB, catalogue Catalogue, log *slog.Logger) er
 	defer cancel()
 	report, err := reconciler.ReconcileAll(ctx)
 	if err != nil {
-		return fmt.Errorf("object-type ancestry reconciliation: %w", err)
+		// Name the remedy. The pass cannot repair an edge it did not create (an
+		// already-set parent is untouched), so a pre-existing cycle would
+		// otherwise read as "fix it in SQL" — and CutParent is exactly that fix.
+		return fmt.Errorf("object-type ancestry reconciliation: %w; "+
+			"inspect with `emergent-type-tree -all-projects`, then cut the offending edge with "+
+			"`emergent-type-tree -project <uuid> -apply -cut <type>`", err)
 	}
 	log.Info("object-type ancestry reconciliation complete",
 		"projects", len(report.Projects),

@@ -37,6 +37,12 @@ func TestRunExitCodes(t *testing.T) {
 		{"help", []string{"-h"}, noEnv, exitOK},
 		{"mutating run against a loopback database", []string{"-all-projects", "-apply"}, withDSN(loopbackDSN), exitRefused},
 		{"unreachable database", []string{"-all-projects"}, withDSN(unreachableDSN), exitError},
+		// A cut is a write, so it is never implied by a read-only run, never
+		// fanned out over every project, and never accepted without a name.
+		{"cut without apply", []string{"-project", zeroProject, "-cut", "A"}, noEnv, exitUsage},
+		{"cut across every project", []string{"-all-projects", "-apply", "-cut", "A"}, noEnv, exitUsage},
+		{"cut without a name", []string{"-project", zeroProject, "-apply", "-cut", "  "}, noEnv, exitUsage},
+		{"cut respects the loopback refusal", []string{"-project", zeroProject, "-apply", "-cut", "A"}, withDSN(loopbackDSN), exitRefused},
 	}
 
 	for _, tc := range cases {
