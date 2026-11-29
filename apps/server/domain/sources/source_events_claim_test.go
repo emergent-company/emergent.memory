@@ -92,7 +92,7 @@ func TestClaimIssueFailsClosedOnPartialLabelWrite(t *testing.T) {
 	p.Installation.ID = 42
 	p.Issue.Number = 7
 
-	if _, err := d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding"); err == nil {
+	if _, err := d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true); err == nil {
 		t.Fatal("expected a partial label write to fail the claim")
 	}
 	if labelCreates != 2 {
