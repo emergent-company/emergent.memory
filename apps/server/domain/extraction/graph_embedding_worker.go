@@ -929,6 +929,14 @@ func isPermanentEmbeddingError(err error) bool {
 	if err == nil {
 		return false
 	}
+	// Throttling, provider 5xx and timeouts are retryable however their body is
+	// worded: an OpenAI-compatible proxy can rewrite a throttle to 400 or
+	// forward AWS Bedrock's "Too many tokens, please wait before trying again."
+	// verbatim. Classifying that as permanent would drop the whole flush and
+	// never retry it (issue #1409 review).
+	if embederr.IsTransient(err) {
+		return false
+	}
 	// Match case-insensitively and against the bare "error NNN:" shape so every
 	// embedding client is covered regardless of how it capitalises its prefix:
 	//   - OpenAI-compatible emits "api error 403: …"   (lowercase api)

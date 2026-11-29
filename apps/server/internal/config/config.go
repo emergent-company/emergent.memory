@@ -816,7 +816,9 @@ type EmbeddingQueueConfig struct {
 	// is truncated at a rune boundary instead of being rejected with HTTP 400.
 	// The OpenAI-compatible client also splits a rejected batch so one oversized
 	// input cannot fail the rest; this setting stops the oversized input from
-	// being rejected in the first place.
+	// being rejected in the first place. Truncation happens downstream of the
+	// embedding cache key, which is computed from the untruncated text, so
+	// changing this value leaves vectors already cached under that key in place.
 	MaxInputChars int `env:"EMBEDDING_MAX_INPUT_CHARS" envDefault:"0"`
 }
 

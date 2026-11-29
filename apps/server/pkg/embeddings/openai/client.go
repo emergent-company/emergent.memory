@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/emergent-company/emergent.memory/pkg/adk"
@@ -119,9 +120,11 @@ func (c *Client) EmbedQuery(ctx context.Context, query string) ([]float32, error
 
 // EmbedDocuments generates embeddings for multiple documents.
 //
-// A batch that the provider rejects because one input exceeds its context
-// window is split so the remaining inputs are still embedded (see embedBatch);
-// the offending input is reported as an error.
+// This legacy shape reports one error for the whole call, so there is no
+// per-item result to preserve: an input over the provider's context window
+// fails the call without splitting the batch. Callers that can keep the rest of
+// a batch should use EmbedDocumentsWithUsage, which does split and reports the
+// offending input as a per-item error.
 func (c *Client) EmbedDocuments(ctx context.Context, documents []string) ([][]float32, error) {
 	if len(documents) == 0 {
 		return nil, nil
@@ -132,12 +135,9 @@ func (c *Client) EmbedDocuments(ctx context.Context, documents []string) ([][]fl
 		if end > len(documents) {
 			end = len(documents)
 		}
-		batch, itemErrs, _, err := c.embedBatch(ctx, documents[i:end])
+		batch, _, err := c.embed(ctx, documents[i:end])
 		if err != nil {
 			return nil, fmt.Errorf("openai embeddings batch %d-%d: %w", i, end, err)
-		}
-		if itemErr := firstItemError(itemErrs); itemErr != nil {
-			return nil, fmt.Errorf("openai embeddings batch %d-%d: %w", i, end, itemErr)
 		}
 		all = append(all, batch...)
 	}
@@ -324,13 +324,28 @@ func (c *Client) embed(ctx context.Context, texts []string) ([][]float32, int, e
 
 	var result embedResponse
 	if err := json.Unmarshal(body, &result); err != nil {
+		// A non-JSON error body (a proxy's HTML 502 page, say) still carries a
+		// status code, and the classifier needs it to tell a transient provider
+		// fault from a permanent input rejection.
+		if resp.StatusCode != http.StatusOK {
+			return nil, 0, &embederr.HTTPError{
+				StatusCode: resp.StatusCode,
+				Message:    strings.TrimSpace(string(body)),
+			}
+		}
 		return nil, 0, fmt.Errorf("unmarshal (status=%d body=%s): %w", resp.StatusCode, body, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		// Keep the status attached to the error: the same message text can be a
+		// permanent 400 input rejection or a transient 429 throttle.
+		msg := strings.TrimSpace(string(body))
+		if result.Error != nil && result.Error.Message != "" {
+			msg = result.Error.Message
+		}
+		return nil, 0, &embederr.HTTPError{StatusCode: resp.StatusCode, Message: msg}
 	}
 	if result.Error != nil {
 		return nil, 0, fmt.Errorf("api error %d: %s", resp.StatusCode, result.Error.Message)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, 0, fmt.Errorf("api error %d: %s", resp.StatusCode, body)
 	}
 
 	// Re-order by index (API may return out of order).
