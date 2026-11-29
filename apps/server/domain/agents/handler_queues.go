@@ -42,9 +42,13 @@ type AgentQueueDTO struct {
 	// OldestPendingSeconds is how long the longest-waiting pending job has
 	// waited. Depth alone cannot separate a queue draining a backlog from one
 	// nothing is claiming.
-	OldestPendingSeconds int       `json:"oldestPendingSeconds"`
-	CreatedAt            time.Time `json:"createdAt"`
-	UpdatedAt            time.Time `json:"updatedAt"`
+	OldestPendingSeconds int `json:"oldestPendingSeconds"`
+	// Stalled is true when work is due on this queue and nothing is processing
+	// it — the starvation shape, decided server-side so the board and the
+	// reaper's log agree.
+	Stalled   bool      `json:"stalled"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // CreateAgentQueueDTO is the request body for creating a queue.
@@ -94,6 +98,7 @@ func toAgentQueueDTO(q *AgentQueue) *AgentQueueDTO {
 		Pending:              q.Pending,
 		Processing:           q.Processing,
 		OldestPendingSeconds: q.OldestPendingSeconds,
+		Stalled:              q.Stalled,
 		CreatedAt:            q.CreatedAt,
 		UpdatedAt:            q.UpdatedAt,
 	}

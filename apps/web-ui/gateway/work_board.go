@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/emergent-company/go-daisy/components/ui"
 	"github.com/labstack/echo/v4"
@@ -234,28 +233,16 @@ func boardUnhealthyAgents(agents []ScheduledAgent) []ScheduledAgent {
 	return out
 }
 
-// boardQueueStallGrace is the wait after which a queue holding pending work with
-// nothing processing is rendered as stalled. It is a flap guard, not a budget: a
-// worker claims the next job within a second of the previous run ending, so any
-// wait past this with nothing in flight means no claimer. It mirrors the
-// server-side reaper's window (stalledQueueGrace) so the board and the log agree.
-const boardQueueStallGrace = 3 * time.Minute
-
-// boardStalledQueue reports whether a queue is holding work with nothing
-// processing it. This is the structural starvation shape, not a tuned budget: a
-// queue drains because a worker claims the next job as soon as a run ends, so
-// waiting work and no processing at all means no claimer. The grace window only
-// covers the gap between one run ending and the next being claimed.
-func boardStalledQueue(q AgentQueueStat) bool {
-	return q.Pending > 0 && q.Processing == 0 && q.OldestPendingSeconds > int(boardQueueStallGrace.Seconds())
-}
-
 // boardStalledQueues returns the queues in the starvation shape — the ones the
-// readout turns into a warning.
+// readout turns into a warning. The verdict is the server's (`stalled` on the
+// queue read), not a second opinion computed here: the depth query is the one
+// place that knows a retry in backoff is not waiting for a worker and that a
+// disabled queue's backlog is operator intent. Two definitions would let the
+// board warn where the reaper's log stays silent.
 func boardStalledQueues(queues []AgentQueueStat) []AgentQueueStat {
 	var out []AgentQueueStat
 	for _, q := range queues {
-		if boardStalledQueue(q) {
+		if q.Stalled {
 			out = append(out, q)
 		}
 	}
@@ -263,14 +250,16 @@ func boardStalledQueues(queues []AgentQueueStat) []AgentQueueStat {
 }
 
 // boardQueueSignature identified the rendered queue readout, so an unchanged one
-// is not re-sent on every board frame. A failed read never reaches this function
-// (see pushHealth): nil and "no queues" are different states, and only the
-// former is unknown.
+// is not re-sent on every board frame. It hashes the rendered label rather than
+// the raw counters: `oldestPendingSeconds` advances every second, so hashing it
+// would change the signature on every heartbeat and defeat the guard for exactly
+// the busy queues that hold the stream open. The label is bucketed to the minute,
+// which is the precision the readout prints.
 func boardQueueSignature(queues []AgentQueueStat) string {
 	var b strings.Builder
 	for _, q := range queues {
-		b.WriteString(q.Queue)
-		fmt.Fprintf(&b, "\x00%d\x00%d\x00%d\x00", q.Pending, q.Processing, q.OldestPendingSeconds)
+		b.WriteString(boardQueueLabel(q))
+		fmt.Fprintf(&b, "\x00%d\x00%t\n", q.Processing, q.Stalled)
 	}
 	return b.String()
 }
@@ -279,11 +268,11 @@ func boardQueueSignature(queues []AgentQueueStat) string {
 // long the oldest has waited. The age is the point — depth alone cannot say
 // whether a queue is draining.
 func boardQueueLabel(q AgentQueueStat) string {
-	if q.Pending == 0 {
+	if q.Pending == 0 && q.Processing == 0 {
 		return q.Queue + " · idle"
 	}
 	label := q.Queue + " · " + strconv.Itoa(q.Pending) + " waiting"
-	if q.OldestPendingSeconds > 0 {
+	if q.Pending > 0 && q.OldestPendingSeconds > 0 {
 		label += " " + workWaitLabel(q.OldestPendingSeconds)
 	}
 	return label
@@ -294,7 +283,7 @@ func boardQueueLabel(q AgentQueueStat) string {
 // ordinary traffic.
 func boardQueueIntent(q AgentQueueStat) ui.BadgeIntent {
 	switch {
-	case boardStalledQueue(q):
+	case q.Stalled:
 		return ui.BadgeWarning
 	case q.Pending > 0:
 		return ui.BadgeInfo

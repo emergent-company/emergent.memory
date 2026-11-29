@@ -65,6 +65,9 @@ type AgentQueueStat struct {
 	Pending              int    `json:"pending"`
 	Processing           int    `json:"processing"`
 	OldestPendingSeconds int    `json:"oldestPendingSeconds"`
+	// Stalled is the server's starvation verdict for this queue: work is due and
+	// nothing is processing it. Rendered as a warning; never re-derived here.
+	Stalled bool `json:"stalled"`
 }
 
 // QueueStats fetches the project's dispatch queue depth. It reuses the queue
@@ -82,6 +85,7 @@ func (m *MemoryClient) QueueStats(ctx context.Context) ([]AgentQueueStat, error)
 			Pending:              q.Pending,
 			Processing:           q.Processing,
 			OldestPendingSeconds: q.OldestPendingSeconds,
+			Stalled:              q.Stalled,
 		})
 	}
 	return out, nil

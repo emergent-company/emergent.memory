@@ -174,6 +174,10 @@ type AgentQueue struct {
 	Processing  int    `json:"processing"`
 	// OldestPendingSeconds is the wait of the longest-waiting pending job.
 	OldestPendingSeconds int `json:"oldestPendingSeconds"`
+	// Stalled is the server's verdict that work is due on this queue and nothing
+	// is processing it — the starvation shape. It accounts for retry backoff and
+	// for a disabled queue, which the counters alone cannot express.
+	Stalled bool `json:"stalled"`
 }
 
 func (m *MemoryClient) ListAgentQueues(ctx context.Context, projectID string) ([]AgentQueue, error) {

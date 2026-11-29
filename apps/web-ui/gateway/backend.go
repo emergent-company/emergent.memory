@@ -22,7 +22,8 @@ type MemoryBackend interface {
 	DeleteAgentDefinition(ctx context.Context, id string) error
 	ListScheduledAgents(ctx context.Context) ([]ScheduledAgent, error)
 	// QueueStats reads the project's dispatch-queue depth: per queue, the
-	// waiting and processing counts, the oldest wait, and the last completion.
+	// waiting and processing counts, the oldest wait, and the server's stalled
+	// verdict.
 	QueueStats(ctx context.Context) ([]AgentQueueStat, error)
 	GetScheduledAgent(ctx context.Context, id string) (*ScheduledAgent, error)
 	CreateScheduledAgent(ctx context.Context, in *ScheduledAgent) (*ScheduledAgent, error)

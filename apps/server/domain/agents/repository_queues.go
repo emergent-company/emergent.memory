@@ -78,6 +78,7 @@ func (r *Repository) ListQueues(ctx context.Context, projectID string) ([]AgentQ
 			queues[i].Pending = d.pending
 			queues[i].Processing = d.processing
 			queues[i].OldestPendingSeconds = d.oldestPendingSeconds
+			queues[i].Stalled = d.stalled
 		}
 	}
 	return queues, nil
@@ -164,6 +165,17 @@ func (r *Repository) CountQueueJobs(ctx context.Context, projectID, name string)
 	return d.pending, d.processing, nil
 }
 
+// StalledQueueGrace is the wait after which a queue holding pending work with no
+// job processing is reported as stalled. It is a flap guard, not a budget: a
+// worker claims the next job within a second of the previous run ending, so the
+// window only has to be longer than the gap between a run ending and its
+// successor being claimed.
+//
+// One definition serves both readers — the reaper's sweep (which logs) and the
+// board's queue readout (which renders a warning) — because two definitions
+// disagreeing is how a board says "stalled" while the log says nothing.
+const StalledQueueGrace = 3 * time.Minute
+
 type queueDepth struct {
 	pending    int
 	processing int
@@ -171,6 +183,12 @@ type queueDepth struct {
 	// waited. Depth alone cannot separate a queue draining a backlog from one
 	// nothing is claiming; the age of the oldest waiter can.
 	oldestPendingSeconds int
+	// stalled is true when work is due and nothing is processing it: pending
+	// jobs whose next_run_at has passed the grace, no job in processing, and a
+	// queue that exists and is enabled. A retry in backoff is not stalled (no
+	// worker should claim it yet) and neither is a queue an operator disabled
+	// (the backlog is expected to wait).
+	stalled bool
 }
 
 func (r *Repository) queueDepths(ctx context.Context, projectID string) (map[string]queueDepth, error) {
@@ -179,6 +197,8 @@ func (r *Repository) queueDepths(ctx context.Context, projectID string) (map[str
 		Pending              int    `bun:"pending"`
 		Processing           int    `bun:"processing"`
 		OldestPendingSeconds int    `bun:"oldest_pending_seconds"`
+		OldestReadySeconds   int    `bun:"oldest_ready_seconds"`
+		QueueEnabled         bool   `bun:"queue_enabled"`
 	}
 	var rows []row
 	// The scan is deliberately limited to live jobs (pending / processing). It
@@ -187,16 +207,30 @@ func (r *Repository) queueDepths(ctx context.Context, projectID string) (map[str
 	// ("has this queue completed anything lately") is not derived here: the
 	// stalled-queue sweep answers the actionable half of it — work waiting with
 	// nothing processing — without reading history on a render path.
+	//
+	// Two ages are read, and they answer different questions. `created_at` is how
+	// long the work has waited (what the board prints). `next_run_at` is when the
+	// work became claimable, which is what decides a stall: a job requeued with
+	// exponential backoff keeps its `created_at` but carries a future
+	// `next_run_at`, so a queue holding only a retry is not a queue nothing
+	// claims. The left join is the queue row, because a disabled queue is
+	// operator intent: its backlog is expected to wait (the worker only polls
+	// enabled rows) and must not be reported as a dead consumer.
 	if err := r.db.NewRaw(`
 		SELECT arj.queue AS queue,
 		       COUNT(*) FILTER (WHERE arj.status = 'pending')    AS pending,
 		       COUNT(*) FILTER (WHERE arj.status = 'processing') AS processing,
 		       COALESCE(EXTRACT(EPOCH FROM (
 		           now() - MIN(arj.created_at) FILTER (WHERE arj.status = 'pending')
-		       ))::int, 0) AS oldest_pending_seconds
+		       ))::int, 0) AS oldest_pending_seconds,
+		       COALESCE(EXTRACT(EPOCH FROM (
+		           now() - MIN(arj.next_run_at) FILTER (WHERE arj.status = 'pending')
+		       ))::int, 0) AS oldest_ready_seconds,
+		       COALESCE(bool_or(aq.enabled), false) AS queue_enabled
 		FROM kb.agent_run_jobs arj
 		JOIN kb.agent_runs ar ON ar.id = arj.run_id
 		JOIN kb.agents a ON a.id = ar.agent_id
+		LEFT JOIN kb.agent_queues aq ON aq.project_id = a.project_id AND aq.name = arj.queue
 		WHERE a.project_id = ?
 		  AND arj.status IN ('pending', 'processing')
 		GROUP BY arj.queue`, projectID).Scan(ctx, &rows); err != nil {
@@ -208,6 +242,8 @@ func (r *Repository) queueDepths(ctx context.Context, projectID string) (map[str
 			pending:              rw.Pending,
 			processing:           rw.Processing,
 			oldestPendingSeconds: rw.OldestPendingSeconds,
+			stalled: rw.Pending > 0 && rw.Processing == 0 && rw.QueueEnabled &&
+				rw.OldestReadySeconds > int(StalledQueueGrace.Seconds()),
 		}
 	}
 	return m, nil
@@ -226,13 +262,20 @@ type AgentQueueStall struct {
 }
 
 // StalledQueues lists the queues that hold waiting work with no job in
-// processing and whose oldest wait has passed grace.
+// processing and whose oldest claimable job has passed grace.
 //
 // The test is structural rather than a tuned budget: a healthy queue drains
 // because a worker claims the next job the moment a run ends, so waiting work
 // with nothing processing means no claimer, whatever the queue's normal
 // throughput. The grace window only absorbs the sub-second gap between one run
 // finishing and the worker claiming the next.
+//
+// Three shapes are excluded because reporting them would be false: a retry in
+// backoff (its `next_run_at` is in the future, so no worker should claim it yet
+// — `created_at` would call it stalled for the whole backoff), a disabled queue
+// (an operator's reversible intent; the worker only polls enabled rows and the
+// backlog is expected to wait), and a job whose queue row is gone (already the
+// undispatchable sweep's business, not a dead consumer's).
 //
 // It reads live jobs only, so it stays cheap enough to run on every reaper
 // sweep regardless of how much job history a project has accumulated.
@@ -248,11 +291,13 @@ func (r *Repository) StalledQueues(ctx context.Context, grace time.Duration) ([]
 		  FROM kb.agent_run_jobs arj
 		  JOIN kb.agent_runs ar ON ar.id = arj.run_id
 		  JOIN kb.agents a ON a.id = ar.agent_id
+		  JOIN kb.agent_queues aq ON aq.project_id = a.project_id AND aq.name = arj.queue
 		 WHERE arj.status IN ('pending', 'processing')
+		   AND aq.enabled
 		 GROUP BY a.project_id, arj.queue
 		HAVING COUNT(*) FILTER (WHERE arj.status = 'pending') > 0
 		   AND COUNT(*) FILTER (WHERE arj.status = 'processing') = 0
-		   AND MIN(arj.created_at) FILTER (WHERE arj.status = 'pending') < now() - make_interval(secs => ?)`,
+		   AND MIN(arj.next_run_at) FILTER (WHERE arj.status = 'pending') < now() - make_interval(secs => ?)`,
 		grace.Seconds(),
 	).Scan(ctx, &out)
 	if err != nil {

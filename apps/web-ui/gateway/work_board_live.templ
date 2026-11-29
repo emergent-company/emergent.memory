@@ -100,11 +100,13 @@ templ workBoardHealthRegion(unhealthy []ScheduledAgent, queues []AgentQueueStat)
 }
 
 // workBoardQueues renders the dispatch-queue depth: per queue, how much work is
-// waiting, how long the oldest has waited, how many jobs are processing and when
-// work last completed. It is the readout that makes a busy agent and a stopped
-// one distinguishable without opening the database — "3 waiting, 49m" with a run
-// in flight is a queue working through a backlog, the same numbers with nothing
-// processing is a consumer that is gone.
+// waiting, how long the oldest has waited, and how many jobs are processing. It
+// is the readout that makes a busy agent and a stopped one distinguishable
+// without opening the database — "3 waiting, 49m" with a run in flight is a queue
+// working through a backlog, the same numbers with nothing processing is a
+// consumer that is gone. The warning is the server's verdict (`stalled`), which
+// accounts for a retry in backoff and for a disabled queue; a queue in either
+// state holds waiting work with nothing processing and is not stalled.
 templ workBoardQueues(queues []AgentQueueStat) {
 	if len(queues) > 0 {
 		<div class="mb-6" data-testid="board-agent-queues">

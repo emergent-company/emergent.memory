@@ -237,6 +237,11 @@ type workStreamState struct {
 	healthSent bool
 	lastHealth string
 
+	// lastQueues is the last queue readout that succeeded. A failed re-read
+	// reuses it rather than rendering an empty strip, which would assert that no
+	// queue holds work — and clear a true stall warning.
+	lastQueues []AgentQueueStat
+
 	countSent bool
 	lastCount string
 }
@@ -299,13 +304,17 @@ func (st *workStreamState) pushHealth() error {
 		captureError(err)
 		return nil
 	}
-	// The queue readout shares the frame but not the failure rule: a failed
-	// queue read is also "unknown", so it renders no queue strip (nil) rather
-	// than an empty one, while the agent health it did read still goes out.
+	// A failed queue read is "unknown" too, but it is not a reason to drop a
+	// readout that is still true: queues render the starvation warning, and
+	// re-rendering nil would clear it on a transient read failure while the
+	// worker is still gone. Keep the last good readout (stale, not falsely
+	// absent) and let the agent health in the same frame go out.
 	queues, qerr := st.s.memory.QueueStats(st.ctx)
 	if qerr != nil {
 		captureError(qerr)
-		queues = nil
+		queues = st.lastQueues
+	} else {
+		st.lastQueues = queues
 	}
 	sig := boardHealthSignature(agents) + "\x00" + boardQueueSignature(queues)
 	if st.healthSent && sig == st.lastHealth {
