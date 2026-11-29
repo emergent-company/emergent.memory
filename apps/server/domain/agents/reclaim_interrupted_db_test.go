@@ -264,6 +264,24 @@ func TestReclaimInterruptedRuns_ResumesRunWhoseJobWasRetired(t *testing.T) {
 	require.Equal(t, 1, live, "the resumed run needs one claimable dispatch job")
 }
 
+// A second teardown during a resumed run must not reset the progress it already
+// carried: provisioning reports zero steps, and the row must keep the higher
+// figure so the resumed turn is not handed a fresh step budget.
+func TestMarkRunInterrupted_KeepsTheHigherStepCount(t *testing.T) {
+	f := newReclaimFixture(t, "agents_mark_interrupted_steps")
+	runID := f.insertRun(t, RunStatusRunning, time.Now().Add(-20*time.Minute), time.Now().Add(-15*time.Minute), expiredLease(), nil, 0)
+	_, err := f.db.ExecContext(f.ctx, `UPDATE kb.agent_runs SET step_count = 37 WHERE id = ?`, runID)
+	require.NoError(t, err)
+
+	repo := NewRepository(f.db)
+	require.NoError(t, repo.MarkRunInterrupted(f.ctx, runID, "cancelled", 0))
+	require.NoError(t, repo.MarkRunInterrupted(f.ctx, runID, "cancelled", 41))
+
+	var steps int
+	require.NoError(t, f.db.QueryRowContext(f.ctx, `SELECT step_count FROM kb.agent_runs WHERE id = ?`, runID).Scan(&steps))
+	require.Equal(t, 41, steps, "the recorded progress is the highest reached, never a reset")
+}
+
 // A durable user cancel must win over a teardown: if the row is already
 // "cancelling" the interruption write is a no-op, so the cancel's owner
 // finalizes it as cancelled instead of leaving a run the user stopped queued

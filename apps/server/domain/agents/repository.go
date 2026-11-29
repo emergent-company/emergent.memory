@@ -3040,9 +3040,13 @@ func (r *Repository) MarkRunInterrupted(ctx context.Context, runID, cause string
 	_, err := r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("interrupted_at = COALESCE(interrupted_at, now())").
-		Set("step_count = ?", stepCount).
+		// Never move the progress backwards: an interruption that reports fewer
+		// steps than the row already carries (a second teardown during a
+		// resumed run's provisioning reports zero) would otherwise reset the
+		// step count, under-report the run and hand it a fresh step budget.
+		Set("step_count = GREATEST(step_count, ?)", stepCount).
 		Set("last_step_at = now()").
-		Set("summary = coalesce(summary, '{}'::jsonb) || jsonb_build_object('interrupted_cause', ?::text, 'interrupted_steps', ?::int)", cause, stepCount).
+		Set("summary = coalesce(summary, '{}'::jsonb) || jsonb_build_object('interrupted_cause', ?::text, 'interrupted_steps', GREATEST(step_count, ?::int))", cause, stepCount).
 		Where("id = ?", runID).
 		Where("status = ?", RunStatusRunning).
 		Exec(ctx)
