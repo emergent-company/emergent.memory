@@ -47,9 +47,11 @@ type Relationship struct {
 	Required    []string       `json:"required,omitempty"`
 }
 
-// Catalog is the loaded reference vocabulary. Type names are unique — a dataset
-// that declares one name twice is refused, naming the files — and relationships
-// are unique by (name, source, target) after plural expansion.
+// Catalog is the loaded reference vocabulary. Type names are unique
+// case-insensitively — a dataset that declares two spellings of one name is
+// refused, naming both spellings and the files, because every consumer of a
+// name folds its case — and relationships are unique by (name, source, target)
+// after plural expansion.
 type Catalog struct {
 	Version       string
 	Types         []Type
@@ -123,7 +125,16 @@ func load(fsys fs.FS, dir string) (*Catalog, error) {
 	// Pass 1: version and types. Types must be known before relationships can be
 	// expanded along the is-a hierarchy.
 	cat := &Catalog{}
-	seenType := make(map[string]string)
+	// Keyed by the folded name, holding the first spelling seen and the file it
+	// came from. Every consumer of a catalogue name folds case (the registry's
+	// lower(type_name) unique index, the pack collision check, NewCatalogueView's
+	// spelling map), so "Person" and "person" are one name downstream; a dataset
+	// that declares both is ambiguous no matter which definition load() keeps.
+	type typeSource struct {
+		name string
+		file string
+	}
+	seenType := make(map[string]typeSource)
 	for i, doc := range docs {
 		if cat.Version == "" {
 			cat.Version = doc.Version
@@ -136,17 +147,24 @@ func load(fsys fs.FS, dir string) (*Catalog, error) {
 			if t.Name == "" {
 				continue
 			}
-			if prev, ok := seenType[t.Name]; ok {
+			key := strings.ToLower(strings.TrimSpace(t.Name))
+			if prev, ok := seenType[key]; ok {
 				// A duplicate name would make the tree ambiguous: one of the two
 				// definitions would win by file order, and every parent edge
 				// naming it would silently mean the other. Refuse the dataset
 				// instead of choosing for it.
-				if prev == names[i] {
+				switch {
+				case prev.name == t.Name && prev.file == names[i]:
 					return nil, fmt.Errorf("catalog: duplicate type %q appears twice in %s", t.Name, names[i])
+				case prev.name == t.Name:
+					return nil, fmt.Errorf("catalog: duplicate type %q in %s and %s", t.Name, prev.file, names[i])
+				case prev.file == names[i]:
+					return nil, fmt.Errorf("catalog: duplicate type %q and %q (case-insensitively equal) appears twice in %s", prev.name, t.Name, names[i])
+				default:
+					return nil, fmt.Errorf("catalog: duplicate type %q and %q (case-insensitively equal) in %s and %s", prev.name, t.Name, prev.file, names[i])
 				}
-				return nil, fmt.Errorf("catalog: duplicate type %q in %s and %s", t.Name, prev, names[i])
 			}
-			seenType[t.Name] = names[i]
+			seenType[key] = typeSource{name: t.Name, file: names[i]}
 			cat.Types = append(cat.Types, t)
 		}
 	}

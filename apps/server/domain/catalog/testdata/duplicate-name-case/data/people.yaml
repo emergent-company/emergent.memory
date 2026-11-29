@@ -1,0 +1,6 @@
+name: fixture
+version: 1.0.0
+objectTypeSchemas:
+  - name: person
+    parent: Thing
+    description: The same name as core.yaml's Person, spelled in lower case.
