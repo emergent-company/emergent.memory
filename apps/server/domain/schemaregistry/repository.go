@@ -644,18 +644,23 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 		if err != nil {
 			return err
 		}
-		normalised, err := r.validateWrite(wt, node)
+		// Validate the tree this create leaves behind and project the catalogue
+		// chain its parent needs, through the one implementation every write path
+		// shares (schemas.PlanTypeTree, design D10). The plan's write carries the
+		// resolved parent, so the row stores the spelling the resolver walks.
+		plan, err := schemas.PlanTypeTree(wt.nodes, r.catalogueNodes, []schemas.TypeNode{node})
 		if err != nil {
 			return err
 		}
-		write, err := singleWrite(normalised)
+		write, err := singleWrite(plan.Writes)
 		if err != nil {
 			return err
 		}
-		parent, projected, err := r.projectParent(ctx, tx, projectID, write.Parent, wt.live)
-		if err != nil {
+		if err := schemas.WriteProjectedAncestors(ctx, tx, projectID, r.catalogue.view(), plan.Ancestors); err != nil {
 			return err
 		}
+		parent := write.Parent
+		projected := plan.ProjectedNames()
 
 		enabled := true
 		if req.Enabled != nil {
@@ -733,7 +738,7 @@ func nullableParent(parent string) *string {
 }
 
 // singleWrite enforces the one-write contract the create/update paths call
-// validateWrite with, so a validator change cannot turn a write into a silent
+// PlanTypeTree with, so a validator change cannot turn a write into a silent
 // no-op.
 func singleWrite(writes []schemas.TypeNode) (schemas.TypeNode, error) {
 	if len(writes) != 1 {
@@ -803,13 +808,16 @@ func (r *Repository) UpdateType(ctx context.Context, projectID, typeName string,
 
 		parent := stored.Parent
 		var projected []string
+		var plan schemas.TypeTreePlan
 		if treeInPlay {
 			node := schemas.TypeNode{Name: typeName, Parent: declared, Properties: properties, Required: required}
-			normalised, err := r.validateWrite(wt, node)
+			// Validate and plan through the one implementation every write path
+			// shares (PlanTypeTree, design D10).
+			plan, err = schemas.PlanTypeTree(wt.nodes, r.catalogueNodes, []schemas.TypeNode{node})
 			if err != nil {
 				return err
 			}
-			write, err := singleWrite(normalised)
+			write, err := singleWrite(plan.Writes)
 			if err != nil {
 				return err
 			}
@@ -822,12 +830,12 @@ func (r *Repository) UpdateType(ctx context.Context, projectID, typeName string,
 		// edge touches no parent and writes no version row.
 		parentChanged := parent != stored.Parent
 		if parentChanged {
-			resolved, added, err := r.projectParent(ctx, tx, projectID, parent, wt.live)
-			if err != nil {
+			// The plan's ancestors are the catalogue chain the resolved edge needs;
+			// nothing is projected when the edge is unchanged.
+			if err := schemas.WriteProjectedAncestors(ctx, tx, projectID, r.catalogue.view(), plan.Ancestors); err != nil {
 				return err
 			}
-			parent = resolved
-			projected = added
+			projected = plan.ProjectedNames()
 		}
 
 		q := tx.NewUpdate().

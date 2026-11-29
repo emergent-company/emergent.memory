@@ -51,21 +51,16 @@ func NewShippedCatalogue() (Catalogue, error) {
 	return CatalogueFrom(catalogue), nil
 }
 
-// typeNodes renders the catalogue as the tree validator sees it. A definition is
-// the registry-shaped object CatalogueFrom builds, so the same decode the live
-// rows use applies.
+// typeNodes renders the catalogue as the tree validator sees it. It goes through
+// schemas.CatalogueView so the nodes, the definitions and the ancestor chain the
+// install path plans are rendered by one implementation (D10).
 func (c Catalogue) typeNodes() []schemas.TypeNode {
-	nodes := make([]schemas.TypeNode, 0, len(c.Spelling))
-	for _, spelling := range c.Spelling {
-		properties, required := decodeTypeDefinition(c.Definitions[spelling])
-		nodes = append(nodes, schemas.TypeNode{
-			Name:       spelling,
-			Parent:     c.Parents[spelling],
-			Properties: properties,
-			Required:   required,
-		})
-	}
-	return nodes
+	return c.view().TypeNodes()
+}
+
+// view adapts the repair's Catalogue to the shared tree helpers.
+func (c Catalogue) view() schemas.CatalogueView {
+	return schemas.NewCatalogueViewFrom(c.Spelling, c.Parents, c.Definitions)
 }
 
 // decodeTypeDefinition extracts the two parts of a registry-shaped JSON schema
@@ -117,27 +112,15 @@ type writeTree struct {
 }
 
 // loadWriteTree reads the project's live rows inside the write transaction, so
-// the tree the validator sees is the tree the write is about to replace.
+// the tree the validator sees is the tree the write is about to replace. The read
+// is schemas.LoadTypeTreeState — the same one the pack install runs (D10), so both
+// write paths agree on what a stored parent is.
 func (r *Repository) loadWriteTree(ctx context.Context, q bun.IDB, projectID string) (*writeTree, error) {
-	rows, err := loadLiveTreeRows(ctx, q, projectID)
+	state, err := schemas.LoadTypeTreeState(ctx, q, projectID)
 	if err != nil {
 		return nil, err
 	}
-	wt := &writeTree{
-		nodes: make([]schemas.TypeNode, 0, len(rows)),
-		live:  make(map[string]string, len(rows)),
-	}
-	for _, row := range rows {
-		properties, required := decodeTypeDefinition(row.JSONSchema)
-		wt.nodes = append(wt.nodes, schemas.TypeNode{
-			Name:       row.TypeName,
-			Parent:     row.parent(),
-			Properties: properties,
-			Required:   required,
-		})
-		wt.live[row.Folded] = row.TypeName
-	}
-	return wt, nil
+	return &writeTree{nodes: state.Nodes, live: state.Live}, nil
 }
 
 // stored returns the live node whose stored spelling is exactly name. Updates
@@ -150,13 +133,6 @@ func (wt *writeTree) stored(name string) (schemas.TypeNode, bool) {
 		}
 	}
 	return schemas.TypeNode{}, false
-}
-
-// validateWrite runs the shared tree validator over the proposed write set and
-// returns the normalised set to persist. Its error is an apperror validation
-// error naming the offending types, which the handler surfaces as a 400.
-func (r *Repository) validateWrite(wt *writeTree, writes ...schemas.TypeNode) ([]schemas.TypeNode, error) {
-	return schemas.ValidateTypeTree(wt.nodes, r.catalogueNodes, writes)
 }
 
 // PrepareTypeBatch validates a set of object types a caller is about to insert
@@ -222,61 +198,17 @@ func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID 
 		}
 	}
 
-	normalised, err := r.validateWrite(wt, writes...)
+	// Validate and project through the one implementation every write path shares
+	// (schemas.PlanTypeTree, design D10). The plan's writes are already normalised
+	// — each parent resolved to the spelling the registry holds — and its ancestors
+	// are the catalogue rows this batch needs; the batch's own names are held, so a
+	// type it declares is never projected as its own ancestor.
+	plan, err := schemas.PlanTypeTree(wt.nodes, r.catalogueNodes, writes)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	// The batch's types are live as soon as the caller's transaction commits, so
-	// they resolve one another's parents and must not be projected as ancestors:
-	// the caller's own insert would collide with the projected row.
-	for _, w := range normalised {
-		wt.live[strings.ToLower(w.Name)] = w.Name
+	if err := schemas.WriteProjectedAncestors(ctx, q, projectID, r.catalogue.view(), plan.Ancestors); err != nil {
+		return nil, nil, err
 	}
-
-	projected := make([]string, 0)
-	resolved := make(map[string]bool, len(normalised))
-	for i := range normalised {
-		parent := strings.TrimSpace(normalised[i].Parent)
-		if parent == "" || resolved[parent] {
-			continue
-		}
-		spelling, added, err := r.projectParent(ctx, q, projectID, parent, wt.live)
-		if err != nil {
-			return nil, nil, err
-		}
-		normalised[i].Parent = spelling
-		resolved[parent] = true
-		projected = append(projected, added...)
-	}
-
-	return normalised, projected, nil
-}
-
-// projectParent projects the catalogue chain above parent and returns the
-// spelling to store plus the ancestors that were added, in the order the chain
-// was walked (deepest ancestor first). An empty parent (the reserved root has
-// none) projects nothing. A parent the project already holds resolves to its live
-// spelling without a write.
-func (r *Repository) projectParent(
-	ctx context.Context,
-	q bun.IDB,
-	projectID, parent string,
-	live map[string]string,
-) (string, []string, error) {
-	if strings.TrimSpace(parent) == "" {
-		return "", nil, nil
-	}
-	result := &TreeReconcileResult{}
-	resolved, err := r.tree.resolveAncestor(ctx, q, projectID, parent, live, 0, result)
-	if err != nil {
-		return "", nil, err
-	}
-	if resolved == "" {
-		// ValidateTypeTree accepted the parent because it resolves in the live
-		// tree or the catalogue; reaching here would mean it vanished between the
-		// two reads, which the transaction's advisory lock prevents.
-		return "", nil, fmt.Errorf("parent %q resolves to no live or catalogue type", parent)
-	}
-	return resolved, result.Projected, nil
+	return plan.Writes, plan.ProjectedNames(), nil
 }

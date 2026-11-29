@@ -30,9 +30,14 @@ type CatalogInstallResult struct {
 	// Merged are the requested types the caller named in Extend, which the
 	// catalog pack now owns: its declaration became the live definition and the
 	// property definitions both packs declare were merged additively.
-	Merged   []string `json:"merged,omitempty"`
-	Unknown  []string `json:"unknown,omitempty"`
-	Problems []string `json:"problems,omitempty"`
+	Merged []string `json:"merged,omitempty"`
+	// ProjectedTypes are the catalogue ancestors the install materialised so a
+	// named type's declared parent resolves — types the caller did not ask for
+	// (design D5). The install result reports them under the same name the
+	// registry's batch and pack-install results use.
+	ProjectedTypes []string `json:"projectedTypes,omitempty"`
+	Unknown        []string `json:"unknown,omitempty"`
+	Problems       []string `json:"problems,omitempty"`
 }
 
 // CatalogTypeConflict names a requested catalog type whose name another pack
@@ -140,6 +145,7 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 	res := describeCatalogInstall(pack.ID, created, proj, removed)
 	if assign != nil {
 		res.Merged = assign.MergedTypes
+		res.ProjectedTypes = assign.ProjectedTypes
 	}
 	return res, nil
 }

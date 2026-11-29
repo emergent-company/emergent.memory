@@ -71,7 +71,7 @@ func mergedPackManifest(packName string, version string) BlueprintManifest {
 			ObjectTypes: []ObjectTypeDef{{
 				Name: "Widget",
 				Properties: map[string]any{
-					"name":  map[string]any{"type": "number"},
+					"label": map[string]any{"type": "number"},
 					"email": map[string]any{"type": "string"},
 				},
 			}},
@@ -120,8 +120,9 @@ func TestApplyMergeConflict(t *testing.T) {
 	_, projectID := seedProject(t, db)
 
 	seedRegisteredPack(t, ctx, schemasSvc, projectID, "Existing Pack", widgetTypes(map[string]any{
-		"name": map[string]any{"type": "string"},
-		"age":  map[string]any{"type": "integer"},
+		"name":  map[string]any{"type": "string"},
+		"label": map[string]any{"type": "string"},
+		"age":   map[string]any{"type": "integer"},
 	}))
 
 	manifest := mergedPackManifest("Incoming Pack", "1.0.0")
@@ -139,7 +140,7 @@ func TestApplyMergeConflict(t *testing.T) {
 		assert.Equal(t, "Existing Pack", c.ExistingSchemaName)
 		assert.Equal(t, []string{"email"}, c.AddedProperties)
 		require.Len(t, c.ConflictingProperties, 1)
-		assert.Equal(t, "name", c.ConflictingProperties[0].Property)
+		assert.Equal(t, "label", c.ConflictingProperties[0].Property)
 	})
 
 	t.Run("apply blocks before any mutation", func(t *testing.T) {
@@ -180,9 +181,9 @@ func TestApplyMergeConflict(t *testing.T) {
 		schema := registrySchemaJSON(t, ctx, db, projectID, "Widget")
 		props, ok := schema["properties"].(map[string]any)
 		require.True(t, ok)
-		nameDef, ok := props["name"].(map[string]any)
+		labelDef, ok := props["label"].(map[string]any)
 		require.True(t, ok)
-		assert.Equal(t, "string", nameDef["type"], "existing property definition wins")
+		assert.Equal(t, "string", labelDef["type"], "existing property definition wins")
 		_, hasEmail := props["email"]
 		assert.True(t, hasEmail, "incoming new property is added")
 		_, hasAge := props["age"]
@@ -197,7 +198,8 @@ func TestApplySamePackNameIgnoresConflict(t *testing.T) {
 	_, projectID := seedProject(t, db)
 
 	seedRegisteredPack(t, ctx, schemasSvc, projectID, "Same Pack", widgetTypes(map[string]any{
-		"name": map[string]any{"type": "string"},
+		"name":  map[string]any{"type": "string"},
+		"label": map[string]any{"type": "string"},
 	}))
 	bp := createPublishedMergeBlueprint(t, ctx, svc, projectID, uniqueName("same-pack"), mergedPackManifest("Same Pack", "2.0.0"))
 
@@ -228,7 +230,8 @@ func TestImportMergeConflict(t *testing.T) {
 	_, projectID := seedProject(t, db)
 
 	seedRegisteredPack(t, ctx, schemasSvc, projectID, "Existing Pack", widgetTypes(map[string]any{
-		"name": map[string]any{"type": "string"},
+		"name":  map[string]any{"type": "string"},
+		"label": map[string]any{"type": "string"},
 	}))
 
 	packName := "Incoming Pack"
@@ -306,7 +309,8 @@ func TestBlueprintUpdateMergeConflict(t *testing.T) {
 	newProject := func() string {
 		_, projectID := seedProject(t, db)
 		seedRegisteredPack(t, ctx, schemasSvc, projectID, "Existing Pack", widgetTypes(map[string]any{
-			"name": map[string]any{"type": "string"},
+			"name":  map[string]any{"type": "string"},
+			"label": map[string]any{"type": "string"},
 		}))
 		return projectID
 	}
@@ -406,7 +410,8 @@ func TestHandler_PreviewBlueprintUpdates(t *testing.T) {
 	_, projectID := seedProject(t, db)
 
 	seedRegisteredPack(t, ctx, schemasSvc, projectID, "Existing Pack", widgetTypes(map[string]any{
-		"name": map[string]any{"type": "string"},
+		"name":  map[string]any{"type": "string"},
+		"label": map[string]any{"type": "string"},
 	}))
 	name := uniqueName("handler-update-preview")
 	seedAppliedGitHubBlueprint(t, svc, projectID, name, "1.0.0", "hi")

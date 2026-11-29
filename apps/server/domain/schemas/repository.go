@@ -858,7 +858,7 @@ func parseIncomingObjectTypesStrict(data json.RawMessage) (map[string]json.RawMe
 		// The same refusal the install applies: a preview must not report a
 		// plan for a pack whose declarations collide when case is folded
 		// (#1289).
-		if err := refuseCaseVariantTypeDeclarations(trimmed); err != nil {
+		if err := refuseInvalidTypeDeclarations(trimmed); err != nil {
 			return nil, err
 		}
 		typeMap := schemanorm.ObjectTypeSchemasToMap(trimmed)
@@ -883,7 +883,7 @@ func parseIncomingObjectTypesStrict(data json.RawMessage) (map[string]json.RawMe
 				return nil, invalidObjectTypes(fmt.Sprintf("objectTypes[%q] must be a JSON object schema", name))
 			}
 		}
-		if err := refuseCaseVariantTypeDeclarations(trimmed); err != nil {
+		if err := refuseInvalidTypeDeclarations(trimmed); err != nil {
 			return nil, err
 		}
 		return objMap, nil
@@ -1309,9 +1309,18 @@ type typeAction struct {
 	action         string // "install", "skip", "merge", "replace", or "restore"
 	conflict       *SchemaConflict
 	mergedSchema   json.RawMessage
+	// parent is the parent the written row stores, already resolved to the
+	// spelling the registry holds and defaulted for a create (design D7). Empty
+	// means the reserved root has none. nil leaves the stored edge alone, which is
+	// what a restore of a pack that declares no parent does.
+	parent *string
 	// shadowed is set for a cross-pack "skip": the incoming pack's declaration
 	// shadows the registry owner in the last-wins read paths (#338).
 	shadowed *ShadowedType
+	// ownedParent is the parent the shadowed row already stores, read with the
+	// owner. A skip is only allowed when it matches the declared parent, and the
+	// comparison runs after the tree plan has resolved that parent (task 3.4).
+	ownedParent string
 	// ownedSchemaIDs scopes a "restore" action to registry rows owned by one of
 	// these schema IDs, so types installed by unrelated packs are left alone.
 	ownedSchemaIDs []string
@@ -1346,6 +1355,9 @@ func samePackScope(ownerProjectID *string, incomingSource *string) bool {
 // be two live rows, and a child whose parent is "Gadget" would resolve to no
 // row (#1307). Both refusals are 400-shaped: the pack, not the request, is what
 // has to be fixed.
+//
+// PreviewMerge runs the same gate over the incoming pack's declarations, so a
+// preview never reports a plan the install will refuse (#1303).
 func refuseInvalidTypeDeclarations(objectTypeSchemas json.RawMessage) error {
 	if err := refuseCaseVariantTypeDeclarations(objectTypeSchemas); err != nil {
 		return err
@@ -1531,10 +1543,11 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 			SchemaID       *string         `bun:"schema_id"`
 			SchemaName     *string         `bun:"schema_name"`
 			OwnerProjectID *string         `bun:"owner_project_id"`
+			ParentType     *string         `bun:"parent_type"`
 		}
 		scanErr := r.db.NewRaw(`
 			SELECT por.json_schema, por.schema_id, gs.name AS schema_name,
-			       gs.project_id AS owner_project_id
+			       gs.project_id AS owner_project_id, por.parent_type
 			FROM kb.project_object_schema_registry por
 			LEFT JOIN kb.graph_schemas gs ON gs.id = por.schema_id
 			WHERE por.project_id = ? AND lower(por.type_name) = lower(?)
@@ -1597,11 +1610,16 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 				mergedSchema:   merged,
 			})
 		} else {
-			// Cross-pack skip without merge confirmation: the registry row keeps
-			// naming the old owner, but assigning this pack makes it the newest
-			// assignment, so the last-wins read paths resolve the type from the
-			// incoming declaration. Report that divergence instead of leaving the
-			// caller to notice it (#338).
+			// The registry row keeps its owner and its parent, while the newest
+			// assignment makes the read paths resolve the type from the incoming
+			// declaration. That is only the documented shadow when the two
+			// declarations agree on the parent; the refusal for a disagreeing one
+			// runs after the tree plan, where the declared parent is resolved
+			// (task 3.4).
+			var owned string
+			if existingRow.ParentType != nil {
+				owned = *existingRow.ParentType
+			}
 			shadowed := &ShadowedType{
 				TypeName:          typeName,
 				ShadowingPack:     pack.Name,
@@ -1619,8 +1637,70 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 				action:         "skip",
 				conflict:       &conflict,
 				shadowed:       shadowed,
+				ownedParent:    owned,
 			})
 		}
+	}
+
+	// Prove the type tree this install would leave behind, over the definitions it
+	// actually writes rather than the raw declarations (design D7), and project the
+	// catalogue ancestors a declared parent needs (design D5). A merge stores the
+	// merged definition, where the existing declaration wins a conflicting property,
+	// and a skip stores nothing — validating the incoming declaration in those two
+	// cases would refuse an install whose effective tree is valid.
+	effective := make(map[string]json.RawMessage, len(actions))
+	for _, a := range actions {
+		switch a.action {
+		case "merge":
+			if len(a.mergedSchema) > 0 {
+				effective[a.name] = a.mergedSchema
+			}
+		case "skip":
+			if a.conflict != nil {
+				effective[a.name] = a.conflict.ExistingSchema
+			}
+		}
+	}
+	// All gates above run before the dry-run return: a preview of a plan this
+	// install would refuse is not a preview of anything (#1303).
+	treePlan, err := r.planInstallTypeTree(ctx, r.db, projectID, objectTypeSchemas, effective)
+	if err != nil {
+		return nil, err
+	}
+
+	// A cross-pack shadow is only the documented precedence when the two
+	// declarations agree on the parent. A shadow with a different parent would
+	// leave the project resolving a type the stored tree places somewhere else,
+	// and a later tree write would then validate against one answer and read
+	// another. Refuse it, naming both parents, so the pack that owns the name is
+	// changed deliberately (install with merge) rather than silently contradicted
+	// (task 3.4).
+	for _, a := range actions {
+		if a.action != "skip" {
+			continue
+		}
+		planned := treePlan.parentOf(a.name)
+		if sameParent(a.ownedParent, planned) {
+			continue
+		}
+		ownerName := ""
+		if a.shadowed != nil {
+			ownerName = a.shadowed.RegistryOwnerPack
+		}
+		ownedParent := fmt.Sprintf("%q", a.ownedParent)
+		if strings.TrimSpace(a.ownedParent) == "" {
+			ownedParent = fmt.Sprintf("none (implicitly %q)", RootTypeName)
+		}
+		return nil, apperror.NewBadRequest(fmt.Sprintf(
+			"type %q is already provided by pack %q with parent %s; pack %q declares parent %q — installing it would shadow the type under a different parent, so the project would resolve one tree and store another. Install it with merge to take the type over, or declare the same parent",
+			a.name, ownerName, ownedParent, pack.Name, planned))
+	}
+
+	// The parent each action's row stores is the resolved spelling the plan
+	// returns, not the pack's.
+	for i := range actions {
+		parent := treePlan.parentOf(actions[i].name)
+		actions[i].parent = parentPtr(parent)
 	}
 
 	// Populate result summary from actions
@@ -1641,6 +1721,10 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 			result.Conflicts = append(result.Conflicts, *a.conflict)
 		}
 	}
+
+	// A projected ancestor is part of what this install materialises: report it, so
+	// a caller can tell an ancestor it did not name from one it did (design D5).
+	result.ProjectedTypes = treePlan.projectedNames()
 
 	// Dry-run: return preview without touching the database
 	if req.DryRun {
@@ -1697,6 +1781,13 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 			}
 		}
 
+		// The catalogue ancestors a declared parent needs are rows too: write them
+		// first, so the pack's own rows land in a tree whose parents already exist
+		// (design D5). They are projected, not installed, and never overwrite a
+		// live row.
+		if err := writeProjectedAncestors(ctx, tx, projectID, treePlan); err != nil {
+			return err
+		}
 		return r.assignPackWithTypesTx(ctx, tx, projectID, userID, req.SchemaID, actions, uiConfigs, extractionPrompts, now)
 	})
 
@@ -1768,9 +1859,9 @@ func (r *Repository) assignPackWithTypesTx(
 		case "install":
 			_, err := tx.NewRaw(`
 				INSERT INTO kb.project_object_schema_registry
-				(project_id, type_name, source, schema_id, json_schema, ui_config, extraction_config, enabled, created_by)
-				VALUES (?, ?, 'template', ?, ?, ?, ?, true, ?)
-			`, projectID, a.name, schemaID, string(a.incomingSchema), uiConfigJSON, extractionConfigJSON, nullableUUID(userID)).Exec(ctx)
+				(project_id, type_name, source, schema_id, json_schema, ui_config, extraction_config, enabled, created_by, parent_type)
+				VALUES (?, ?, 'template', ?, ?, ?, ?, true, ?, ?)
+			`, projectID, a.name, schemaID, string(a.incomingSchema), uiConfigJSON, extractionConfigJSON, nullableUUID(userID), nullableParent(actionParent(a))).Exec(ctx)
 			if err != nil {
 				return err
 			}
@@ -1784,8 +1875,13 @@ func (r *Repository) assignPackWithTypesTx(
 			// keep their current value: a per-project customisation
 			// (schemaregistry.UpdateType) must not be wiped by a version bump
 			// that carries no appearance/extraction data.
-			set := "json_schema = ?, schema_id = ?, enabled = true, updated_at = ?"
-			args := []any{string(a.incomingSchema), schemaID, now}
+			//
+			// The parent is written too: a re-install whose pack declares a
+			// different parent is a re-parent, and the trigger records it as a new
+			// version because parent_type is in the snapshot condition. An
+			// unchanged parent writes the same value and fires nothing.
+			set := "json_schema = ?, schema_id = ?, parent_type = ?, enabled = true, updated_at = ?"
+			args := []any{string(a.incomingSchema), schemaID, nullableParent(actionParent(a)), now}
 			set, args = appendDeclaredConfigColumns(set, args, a.name, uiConfigs, extractionPrompts, uiConfigJSON, extractionConfigJSON)
 			args = append(args, projectID, a.name)
 			// The name match folds case, like the uniqueness it mirrors
@@ -1808,8 +1904,8 @@ func (r *Repository) assignPackWithTypesTx(
 				// compiled types, graph validation) agree that the newest
 				// install defines the type. Existing property definitions still
 				// win over incoming ones (mergeSchemas), so a merge is additive.
-				set := "json_schema = ?, schema_id = ?, enabled = true, updated_at = ?"
-				args := []any{string(a.mergedSchema), schemaID, now}
+				set := "json_schema = ?, schema_id = ?, parent_type = ?, enabled = true, updated_at = ?"
+				args := []any{string(a.mergedSchema), schemaID, nullableParent(actionParent(a)), now}
 				set, args = appendDeclaredConfigColumns(set, args, a.name, uiConfigs, extractionPrompts, uiConfigJSON, extractionConfigJSON)
 				args = append(args, projectID, a.name)
 				// Folded for the same reason as the replace above: the merged
@@ -1847,9 +1943,9 @@ func (r *Repository) assignPackWithTypesTx(
 			if count == 0 {
 				_, err := tx.NewRaw(`
 					INSERT INTO kb.project_object_schema_registry
-					(project_id, type_name, source, schema_id, json_schema, ui_config, extraction_config, enabled, created_by)
-					VALUES (?, ?, 'template', ?, ?, ?, ?, true, ?)
-				`, projectID, a.name, schemaID, string(a.incomingSchema), uiConfigJSON, extractionConfigJSON, nullableUUID(userID)).Exec(ctx)
+					(project_id, type_name, source, schema_id, json_schema, ui_config, extraction_config, enabled, created_by, parent_type)
+					VALUES (?, ?, 'template', ?, ?, ?, ?, true, ?, ?)
+				`, projectID, a.name, schemaID, string(a.incomingSchema), uiConfigJSON, extractionConfigJSON, nullableUUID(userID), nullableParent(actionParent(a))).Exec(ctx)
 				if err != nil {
 					return err
 				}
@@ -1889,12 +1985,13 @@ func restoreOwnedRegistryRowTx(
 		    ui_config = ?,
 		    extraction_config = ?,
 		    schema_id = ?,
+		    parent_type = COALESCE(?, parent_type),
 		    enabled = true,
 		    updated_at = ?
 		WHERE project_id = ?
 		  AND type_name = ?
 		  AND schema_id IN (?)
-	`, string(a.incomingSchema), uiConfigJSON, extractionConfigJSON, schemaID, now, projectID, a.name, bun.In(ids)).Exec(ctx)
+	`, string(a.incomingSchema), uiConfigJSON, extractionConfigJSON, schemaID, nullableParent(actionParent(a)), now, projectID, a.name, bun.In(ids)).Exec(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -1932,6 +2029,13 @@ func (r *Repository) RestoreTypeRegistryTx(ctx context.Context, tx bun.Tx, proje
 	}
 
 	now := time.Now()
+
+	// A stored pack may predate the declaration rules, so the restore runs the
+	// install's name gate on the pack it is about to write (#1307): a padded or
+	// archive-marked spelling cannot be restored into a row a child could resolve.
+	if err := refuseInvalidTypeDeclarations(fromPack.ObjectTypeSchemas); err != nil {
+		return err
+	}
 
 	actions, fromTypeNames := buildRestoreTypeRegistryPlan(fromPack, toPack)
 
@@ -1999,12 +2103,19 @@ func buildRestoreTypeRegistryPlan(fromPack, toPack *GraphMemorySchema) (actions 
 	actions = make([]typeAction, 0, len(fromTypes))
 	fromTypeNames = make([]string, 0, len(fromTypes))
 	for name, schemaJSON := range fromTypes {
-		actions = append(actions, typeAction{
+		action := typeAction{
 			name:           name,
 			incomingSchema: schemaJSON,
 			action:         "restore",
 			ownedSchemaIDs: []string{fromPack.ID, toPack.ID},
-		})
+		}
+		// The from-pack's declared parent comes back with its definition. An
+		// omitted parent leaves the stored edge alone: a restore re-instates a
+		// previous version, it does not re-prove the tree.
+		if node := TypeNodeFromDefinition(name, schemaJSON); node.Parent != "" {
+			action.parent = parentPtr(node.Parent)
+		}
+		actions = append(actions, action)
 		fromTypeNames = append(fromTypeNames, name)
 	}
 	return actions, fromTypeNames

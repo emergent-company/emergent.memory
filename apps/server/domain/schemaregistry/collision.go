@@ -65,29 +65,15 @@ type Catalogue struct {
 // CatalogueFrom builds the repair's Catalogue from the shipped catalogue. The
 // command uses this; tests build a small Catalogue by hand.
 func CatalogueFrom(cat *catalog.Catalog) Catalogue {
-	out := Catalogue{
-		Spelling:    make(map[string]string, len(cat.Types)),
-		Definitions: make(map[string]json.RawMessage, len(cat.Types)),
-		Parents:     make(map[string]string, len(cat.Types)),
+	// The rendering is schemas.NewCatalogueView — the one place the registry-shaped
+	// definition is built — so a definition this repair merges, one a projected
+	// ancestor stores and one the install path writes are the same bytes (D10).
+	view := schemas.NewCatalogueView(cat)
+	return Catalogue{
+		Spelling:    view.Spelling,
+		Definitions: view.Definitions,
+		Parents:     view.Parents,
 	}
-	for _, t := range cat.Types {
-		out.Spelling[strings.ToLower(t.Name)] = t.Name
-		out.Parents[t.Name] = t.Parent
-		def, err := json.Marshal(map[string]any{
-			"type":        "object",
-			"description": t.Description,
-			"properties":  t.Properties,
-			"required":    t.Required,
-		})
-		if err != nil {
-			// The catalogue is embedded and validated at load; an encode failure
-			// here is impossible for its map[string]any payloads, and dropping
-			// one definition would be worse than the zero value.
-			continue
-		}
-		out.Definitions[t.Name] = def
-	}
-	return out
 }
 
 // CaseCollisionRefusalError is returned when the repair cannot proceed without an
