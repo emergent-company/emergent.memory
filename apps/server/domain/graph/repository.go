@@ -1627,6 +1627,12 @@ func (r *Repository) FindHeadByTypeAndKeyNS(ctx context.Context, db bun.IDB, pro
 // source-scoped external coordinate (properties.source_id + external_id, plus
 // lane for a work lane) instead of a key. It is the keyless counterpart of
 // FindHeadByTypeAndKey for source-synced objects. Returns nil, nil if not found.
+//
+// At most one row can match: idx_graph_objects_external_ref is unique on the
+// identity for HEAD rows, so a duplicate cannot be stored. Deleted rows are NOT
+// filtered out (the keyed finders do not filter them either), so the upsert
+// restore path sees a tombstoned HEAD instead of creating a second object; the
+// tombstone keeps the identity slot until the restore supersedes it.
 func (r *Repository) FindHeadByExternalRef(ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, objType string, ref ExternalRefIdentity) (*GraphObject, error) {
 	var obj GraphObject
 	q := newFindHeadByExternalRefQuery(db, &obj, projectID, branchID, objType, ref)
