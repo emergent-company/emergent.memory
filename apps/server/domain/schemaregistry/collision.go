@@ -160,15 +160,18 @@ func (r *CaseCollisionRepairer) Plan(ctx context.Context, projectID string) (*Ca
 	return r.plan(ctx, r.db, projectID)
 }
 
-// Apply executes the plan for one project in a single transaction, under the same
-// advisory lock the ancestry reconciliation uses, so two runs cannot interleave.
+// Apply executes the plan for one project in a single transaction, under
+// schemas.LockTypeTree — the project's type-tree key, the same lock the ancestry
+// reconciliation and every registry write take — so two runs cannot interleave.
 // The plan is rebuilt inside the transaction, so what runs is what the database
 // holds now, not what a previous report read.
 func (r *CaseCollisionRepairer) Apply(ctx context.Context, projectID string) (*CaseCollisionPlan, error) {
 	var applied *CaseCollisionPlan
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewRaw(`SELECT pg_advisory_xact_lock(hashtext(?))`, projectID).Exec(ctx); err != nil {
-			return fmt.Errorf("take advisory lock for project %s: %w", projectID, err)
+		// The project's type-tree key has one spelling, schemas.LockTypeTree:
+		// an inline copy is how a lock stops being the same lock (#1345).
+		if err := schemas.LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
 		}
 		plan, err := r.plan(ctx, tx, projectID)
 		if err != nil {

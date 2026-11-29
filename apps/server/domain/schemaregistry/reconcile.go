@@ -24,9 +24,11 @@ package schemaregistry
 //     no live row is in a cycle. A violation aborts the project's transaction,
 //     names the offenders, and (at startup) stops the server from serving.
 //
-// Each project runs in its own transaction under pg_advisory_xact_lock(hashtext(
-// project_id)), the same lock the case-collision repair takes, so two instances
-// starting together cannot interleave.
+// Each project runs in its own transaction under schemas.LockTypeTree — the
+// project's type-tree key, hashtext(project_id) — the same lock every registry
+// write and the case-collision repair take, so two instances starting together
+// cannot interleave. That function is the only place the key may be spelled; a
+// second inline copy is how a lock stops being the same lock (#1345).
 //
 // The one-time policy lift also lives here (task 2.7): the shipped catalogue far
 // exceeds the old 40-type default and discovery's `max_total_types` default rises
@@ -304,8 +306,10 @@ func (r *TreeReconciler) CheckProject(ctx context.Context, projectID string) ([]
 func (r *TreeReconciler) reconcileOne(ctx context.Context, projectID string) (*TreeReconcileResult, error) {
 	result := &TreeReconcileResult{ProjectID: projectID}
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewRaw(`SELECT pg_advisory_xact_lock(hashtext(?))`, projectID).Exec(ctx); err != nil {
-			return fmt.Errorf("take the ancestry advisory lock for project %s: %w", projectID, err)
+		// The project's type-tree key has one spelling, schemas.LockTypeTree:
+		// an inline copy is how a lock stops being the same lock (#1345).
+		if err := schemas.LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
 		}
 		if err := r.reconcileTx(ctx, tx, projectID, result); err != nil {
 			return err
