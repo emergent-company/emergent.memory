@@ -1077,20 +1077,37 @@ func TestWorkBoardQueueReadout(t *testing.T) {
 		t.Errorf("a queue with a job in flight must not warn:\n%s", body)
 	}
 
-	// Nothing processing and work waiting: the stalled shape warns.
+	// Nothing processing and work waiting, as the server reports it: stalled.
+	// The board renders the server's verdict rather than re-deriving it, because
+	// the counters cannot express a retry in backoff or a disabled queue.
 	stalled := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
-		{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60},
+		{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60, Stalled: true},
 	}))
 	if !strings.Contains(stalled, "nothing is processing it") {
 		t.Errorf("stalled queue not warned about:\n%s", stalled)
 	}
 
-	// A wait inside the grace window is a worker about to claim, not a stall.
-	fresh := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
-		{Queue: "coding", Pending: 1, OldestPendingSeconds: 5},
+	// The same counters without the verdict do not warn: pending work with
+	// nothing processing is also what a retry in backoff and a disabled queue's
+	// backlog look like, and neither is a dead consumer.
+	quiet := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+		{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60},
 	}))
-	if strings.Contains(fresh, "nothing is processing it") {
-		t.Errorf("a fresh wait must not warn:\n%s", fresh)
+	if strings.Contains(quiet, "nothing is processing it") {
+		t.Errorf("the board must not invent a stall the server did not report:\n%s", quiet)
+	}
+
+	// A queue with no work at all is idle, not "0 waiting" — and a queue with a
+	// job in flight but nothing queued must not be labelled idle.
+	idle := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+		{Queue: "review", Processing: 0},
+		{Queue: "coding", Processing: 1},
+	}))
+	if !strings.Contains(idle, "review · idle") {
+		t.Errorf("an empty queue must render idle:\n%s", idle)
+	}
+	if strings.Contains(idle, "coding · idle") {
+		t.Errorf("a queue with a job in flight is not idle:\n%s", idle)
 	}
 
 	// A failed read renders no strip: nil is "unknown", and an empty strip would

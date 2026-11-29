@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -34,14 +35,6 @@ const (
 	// on a human (question, tool confirmation, child run) is never reaped; this
 	// window only bounds a pause nothing can wake, such as a step-limit park.
 	pausedWorkRunParkThreshold = 30 * time.Minute
-
-	// stalledQueueGrace is the wait after which a queue holding pending work
-	// with no job processing is reported as stalled. It is a flap guard, not a
-	// budget: a worker claims the next job within a second of the previous run
-	// ending, and the reaper sweeps every five minutes, so the window only has
-	// to be longer than the gap between a run ending and its successor being
-	// claimed.
-	stalledQueueGrace = 3 * time.Minute
 )
 
 // StaleRunReaper periodically scans for agent runs stuck in "running" status
@@ -57,15 +50,21 @@ type StaleRunReaper struct {
 	doneCh  chan struct{}
 	mu      sync.Mutex
 	running bool
+	// stalledQueues is the set of queues reported stalled on the previous sweep,
+	// so the log carries transitions ("started", "recovered") instead of a
+	// warning every five minutes for one unchanged state. Touched only by the
+	// sweep goroutine.
+	stalledQueues map[string]bool
 }
 
 // NewStaleRunReaper creates a new reaper.
 func NewStaleRunReaper(repo *Repository, log *slog.Logger) *StaleRunReaper {
 	return &StaleRunReaper{
-		repo:   repo,
-		log:    log.With("component", "stale-run-reaper"),
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
+		repo:          repo,
+		log:           log.With("component", "stale-run-reaper"),
+		stopCh:        make(chan struct{}),
+		doneCh:        make(chan struct{}),
+		stalledQueues: map[string]bool{},
 	}
 }
 
@@ -216,15 +215,27 @@ func (r *StaleRunReaper) reap(ctx context.Context) {
 // claimed from normally drains on its own, so a report here means no worker is
 // claiming, which used to be indistinguishable from a long queue and therefore
 // went unreported.
+//
+// It logs the transition, not the state: the sweep runs every five minutes and a
+// stopped worker stays stopped, so warning per sweep would write 288 lines a day
+// per queue for one unchanged fact and bury the moment it started. A queue that
+// leaves the stalled set is reported once as recovered, so the log has both
+// edges.
 func (r *StaleRunReaper) reportStalledQueues(ctx context.Context) {
-	stalls, err := r.repo.StalledQueues(ctx, stalledQueueGrace)
+	stalls, err := r.repo.StalledQueues(ctx, StalledQueueGrace)
 	if err != nil {
 		r.log.Warn("failed to list stalled agent queues",
 			slog.String("error", err.Error()),
 		)
 		return
 	}
+	current := make(map[string]bool, len(stalls))
 	for _, s := range stalls {
+		key := s.ProjectID + "|" + s.Queue
+		current[key] = true
+		if r.stalledQueues[key] {
+			continue
+		}
 		r.log.Warn("agent queue is stalled: work is waiting and nothing is processing it",
 			slog.String("project_id", s.ProjectID),
 			slog.String("queue", s.Queue),
@@ -232,6 +243,17 @@ func (r *StaleRunReaper) reportStalledQueues(ctx context.Context) {
 			slog.Int("oldest_pending_seconds", s.OldestPendingSeconds),
 		)
 	}
+	for key := range r.stalledQueues {
+		if current[key] {
+			continue
+		}
+		projectID, queue, _ := strings.Cut(key, "|")
+		r.log.Info("agent queue is no longer stalled",
+			slog.String("project_id", projectID),
+			slog.String("queue", queue),
+		)
+	}
+	r.stalledQueues = current
 }
 
 // reapAbandonedPausedWorkRuns cancels paused work runs with nothing pending and
