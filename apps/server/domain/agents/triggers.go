@@ -675,7 +675,18 @@ func (ts *TriggerService) enqueueWorkRun(ctx context.Context, agent *Agent, agen
 			return // object gone
 		}
 	}
-	if skipUnassignedIssue(objectType, assignee, head) {
+	if skipUnassignedIssue(ctx, ts.workInvocation, projectID, objectType, assignee, head) {
+		return
+	}
+	// A source-dispatched item whose lane markers are both gone cannot be
+	// routed: an empty assignee matches every listener of the type, so this
+	// would start duplicate runs (issue #1438).
+	if unrouteableSourceDispatch(ctx, ts.workInvocation, projectID, head) {
+		ts.log.Info("skipping object-driven run: source-dispatched item has no lane",
+			slog.String("object_type", objectType),
+			slog.String("project_id", projectID),
+			slog.String("canonical_id", canonicalID),
+		)
 		return
 	}
 	// A board item mirrored from a GitHub issue another lane already claimed

@@ -438,18 +438,25 @@ func TestWorkReconciler_SkipsUnassignedGitHubIssue(t *testing.T) {
 	// A source-trigger item whose mirrored assignee was lost is still ours: the
 	// server-written trigger id and dispatched_by lane say so (issue #1438).
 	sourceDispatchedID := uuid.NewString()
+	// A source-dispatched item whose lane markers were both lost cannot be
+	// routed: dispatching it would wake every GitHubIssue listener (issue #1438).
+	unrouteableID := uuid.NewString()
 	insertGitHubIssueObject(t, db, ctx, projectID, unassignedID, "issue-1", "")
 	insertGitHubIssueObject(t, db, ctx, projectID, assignedID, "issue-2", "coder")
 	insertGitHubIssueObject(t, db, ctx, projectID, sourceDispatchedID, "issue-3", "")
+	insertGitHubIssueObject(t, db, ctx, projectID, unrouteableID, "issue-4", "")
 
 	store := &fakeListStore{heads: []*graph.WorkObjectHead{
 		{ProjectID: projectID, CanonicalID: unassignedID, Status: "ready", Type: "GitHubIssue"},
 		{ProjectID: projectID, CanonicalID: assignedID, Status: "ready", Type: "GitHubIssue", Assignee: "coder"},
 		{ProjectID: projectID, CanonicalID: sourceDispatchedID, Status: "ready", Type: "GitHubIssue",
 			Properties: map[string]any{"source_trigger_id": "trigger-1", SourceDispatchedByProperty: "coder"}},
+		{ProjectID: projectID, CanonicalID: unrouteableID, Status: "ready", Type: "GitHubIssue",
+			Properties: map[string]any{"source_trigger_id": "trigger-1"}},
 	}}
 	rc := NewWorkReconciler(repo, testAgentLogger(), time.Minute)
 	rc.SetWorkObjectStore(store)
+	rc.SetWorkInvocationResolver(triggerRowResolver("trigger-1"))
 
 	rc.reconcile(ctx)
 
@@ -457,6 +464,8 @@ func TestWorkReconciler_SkipsUnassignedGitHubIssue(t *testing.T) {
 	require.Equal(t, 1, countQueuedRuns(t, db, ctx, agentID, assignedID))
 	require.Equal(t, 1, countQueuedRuns(t, db, ctx, agentID, sourceDispatchedID),
 		"an item a source trigger dispatched must not be skipped as an unassigned backfill")
+	require.Equal(t, 0, countQueuedRuns(t, db, ctx, agentID, unrouteableID),
+		"a source-dispatched item with no resolvable lane must not fan out to every listener")
 }
 
 func insertGitHubIssueObject(t *testing.T, db *bun.DB, ctx context.Context, projectID, canonicalID, key, assignee string) {

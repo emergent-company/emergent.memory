@@ -938,11 +938,55 @@ func issueClaimConflict(issue *githubapp.IssueState, responsible, sourceID strin
 	return ours, false
 }
 
+// boardIssueDispatchMarker returns the durable dispatch claim a source trigger
+// wrote to the board item: the source that owns it and the lane it was sent to.
+// ok is false when the item carries no dispatch marker, so an observation-only
+// mirror is never mistaken for a claim.
+func boardIssueDispatchMarker(obj *graph.GraphObject) (sourceID, lane string, ok bool) {
+	if obj == nil || obj.Properties == nil {
+		return "", "", false
+	}
+	triggerID, _ := obj.Properties["source_trigger_id"].(string)
+	lane, _ = obj.Properties[agents.SourceDispatchedByProperty].(string)
+	if strings.TrimSpace(triggerID) == "" && strings.TrimSpace(lane) == "" {
+		return "", "", false
+	}
+	sourceID, _ = obj.Properties["source_id"].(string)
+	return strings.TrimSpace(sourceID), strings.TrimSpace(lane), true
+}
+
+// boardIssueClaimConflict classifies a board item's durable dispatch marker
+// against this delivery. It is the cross-process one-owner guard that survives
+// a degraded claim-label write: an item dispatched for another source, or (with
+// no source recorded) to another lane, is foreign; one dispatched for this
+// source is ours and must not start a second run (issue #1438).
+func boardIssueClaimConflict(obj *graph.GraphObject, sourceID uuid.UUID, agentName string) (ours, foreign bool) {
+	owner, lane, ok := boardIssueDispatchMarker(obj)
+	if !ok {
+		return false, false
+	}
+	if owner != "" {
+		if sourceID == uuid.Nil || strings.EqualFold(owner, sourceID.String()) {
+			return true, false
+		}
+		return false, true
+	}
+	if lane != "" {
+		if strings.EqualFold(lane, agentName) {
+			return true, false
+		}
+		return false, true
+	}
+	// A trigger marker with neither owner nor lane attributes the item to
+	// nobody: do not start a second run on a claim we cannot prove is ours.
+	return false, true
+}
+
 // claimIssue reads the live GitHub claim state and, when write is true, performs
 // the claim. write is false for a delivery that cannot start work (anything but
 // opened/reopened): such a delivery may observe a claim to mirror labels and
 // refuse a peer's, but must never add labels, assign, or post a receipt.
-func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourceEvent, src *Source, repoName, agentName string, write bool) (issueClaimResult, error) {
+func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourceEvent, src *Source, repoName, agentName string, write bool, existing *graph.GraphObject) (issueClaimResult, error) {
 	login := sourceAssigneeLogin(src)
 	if login == "" {
 		return issueClaimResult{}, nil
@@ -961,6 +1005,20 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 	if foreign {
 		result.foreign = true
 		return result, nil
+	}
+	// A degraded claim rolls the mirror back so the issue stays honest, but that
+	// rollback also removes the only cross-process one-owner guard. The board
+	// marker is written by this dispatch and survives the rollback, so honour
+	// it: an item already dispatched for another source (or, with no source
+	// recorded, to another lane) is a peer's claim even though GitHub shows
+	// none, and one already dispatched for this source is ours — it must not
+	// post a second receipt or start a second run (issue #1438).
+	if boardOurs, boardForeign := boardIssueClaimConflict(existing, src.ID, agentName); boardForeign {
+		result.ours = ours
+		result.foreign = true
+		return result, nil
+	} else if boardOurs {
+		ours = true
 	}
 	result.ours = ours
 	if !write {
@@ -1001,7 +1059,11 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 			// only thing that disagreed. When the retry also fails, roll the mirror
 			// back so it stays honest, but degrade instead of aborting: the board
 			// item is still created and the run still starts, carrying the reason.
-			time.Sleep(issueClaimRetryDelay)
+			select {
+			case <-ctx.Done():
+				return result, fmt.Errorf("sources: wait before retrying issue claim labels: %w", ctx.Err())
+			case <-time.After(issueClaimRetryDelay):
+			}
 			retryErr := retryClaimLabels(ctx, client, repoName, v.Payload.Issue.Number, missing)
 			if retryErr != nil {
 				for _, label := range missing {
@@ -1010,10 +1072,14 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 				if needAssignee {
 					_ = client.RemoveIssueAssignees(ctx, repoName, v.Payload.Issue.Number, []string{login})
 				}
-				result.degraded = fmt.Sprintf("sources: add issue claim labels: %v", retryErr)
+				// The board renders this property, so it names only the claim
+				// labels we tried to write. The GitHub error can echo an upstream
+				// response body, so it stays in the server log.
+				result.degraded = fmt.Sprintf("sources: add issue claim labels: %s", strings.Join(missing, ", "))
 				if d.log != nil {
 					d.log.Warn("issue claim degraded; dispatching anyway",
-						"repo", repoName, "issue", v.Payload.Issue.Number, "error", result.degraded)
+						"repo", repoName, "issue", v.Payload.Issue.Number,
+						"labels", strings.Join(missing, ", "), "error", retryErr)
 				}
 				return result, nil
 			}
@@ -1187,7 +1253,7 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		(existing != nil && (status == "ready" || status == "in_progress")))
 	claim := issueClaimResult{}
 	if checkClaim {
-		claim, err = d.claimIssue(ctx, v, src, repoName, agentName, writeClaim)
+		claim, err = d.claimIssue(ctx, v, src, repoName, agentName, writeClaim, existing)
 		if err != nil {
 			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 			return err
@@ -1247,7 +1313,11 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	if trigger != nil && !closed && !claim.foreign {
 		// Only the server-owned trigger id is stored. The invocation (including
 		// the credential request) is re-resolved from kb.source_triggers by the
-		// board, so a writable graph property can never mint a write token.
+		// board, so a writable graph property can never mint a write token. The
+		// board treats the property as a pointer only: a source dispatch is
+		// eligible exactly when the pointed-at kb.source_triggers row exists
+		// (agents.WorkInvocationResolver.ResolveSourceTriggerRow), so a writer
+		// who sets the property without a row gets nothing (issue #1438).
 		//
 		// The id is written independently of the mirrored GitHub assignee: an
 		// item a source trigger minted is ours by construction, and a failed or

@@ -13,6 +13,20 @@ import (
 // trusted from graph properties, which project users and agents can write.
 type WorkInvocationResolver interface {
 	ResolveSourceTriggerInvocation(ctx context.Context, projectID, sourceID, triggerID string) (*AgentInvocation, error)
+	// ResolveSourceTriggerRow proves a board item's writable
+	// `source_trigger_id` property names a live row in kb.source_triggers,
+	// scoped to the project (and to sourceID when non-empty). A property on its
+	// own proves nothing; the row is what makes an item source-dispatched.
+	ResolveSourceTriggerRow(ctx context.Context, projectID, sourceID, triggerID string) (*SourceTriggerRow, error)
+}
+
+// SourceTriggerRow is the server-owned trigger a board item's writable
+// `source_trigger_id` property points at. Its existence is the authority for
+// "a source trigger dispatched this item"; the property is project-writable, so
+// on its own it can never establish that.
+type SourceTriggerRow struct {
+	TriggerID string
+	SourceID  string
 }
 
 func workRunInvocation(ctx context.Context, resolver WorkInvocationResolver, projectID string, h *graph.WorkObjectHead, trigger *AgentWorkTrigger) *AgentInvocation {
@@ -46,58 +60,80 @@ func workRunTrustedType(objectType string) bool {
 
 // SourceDispatchedByProperty is the server-written board marker naming the lane
 // a source trigger dispatched an item to. It is the board-owned counterpart of
-// the mirrored GitHub assignee: dispatch eligibility must be a property the
-// platform owns, not a value read back from GitHub (issue #1438).
+// the mirrored GitHub assignee: routing falls back to it when the mirrored
+// assignee was lost (issue #1438). It is never authority on its own — see
+// sourceDispatchedWorkObject.
 const SourceDispatchedByProperty = "dispatched_by"
 
 // skipUnassignedIssue keeps a bulk GitHub issue backfill idle: ready items wait
 // for a human assignment, and only an assigned item may dispatch a coding run.
 //
 // An item a source trigger created is ours by construction, so it is never a
-// backfill: the dispatcher writes `source_trigger_id` (and the board-owned
-// `dispatched_by` lane) independently of the mirrored GitHub assignee, so a
-// failed claim-label write cannot make the item look like an unassigned
-// historical issue (issue #1438). Only an item carrying neither marker waits
-// for a human.
-func skipUnassignedIssue(objectType, assignee string, head *graph.WorkObjectHead) bool {
+// backfill. That is decided from the server-owned trigger row the item's
+// `source_trigger_id` property points at, not from the property bag: project
+// users can write graph properties, so a bare property proves nothing and must
+// not be able to mint a dispatch (issue #1438). Only an item with no assignee
+// and no backing trigger waits for a human.
+func skipUnassignedIssue(ctx context.Context, resolver WorkInvocationResolver, projectID, objectType, assignee string, head *graph.WorkObjectHead) bool {
 	if objectType != "GitHubIssue" || assignee != "" {
 		return false
 	}
-	return !sourceDispatchedWorkObject(head)
+	return !sourceDispatchedWorkObject(ctx, resolver, projectID, head)
 }
 
-// sourceDispatchedWorkObject reports whether the board item carries the
-// server-owned markers a source-trigger dispatch writes. Both properties are
-// written by the platform, never by a client, so they cannot be forged to make
-// a backfilled issue dispatch.
-func sourceDispatchedWorkObject(head *graph.WorkObjectHead) bool {
-	if head == nil || head.Properties == nil {
+// unrouteableSourceDispatch reports a source-dispatched item that names no lane:
+// its mirrored assignee is gone and its board-owned `dispatched_by` is too (or
+// the marker was forged). Enqueuing it would wake every listener of the type,
+// because routing with an empty assignee matches all of them — so a dispatch
+// left in that state is skipped and surfaced by the board's stalled overlay
+// instead of starting duplicate runs (issue #1438).
+func unrouteableSourceDispatch(ctx context.Context, resolver WorkInvocationResolver, projectID string, head *graph.WorkObjectHead) bool {
+	if !sourceDispatchedWorkObject(ctx, resolver, projectID, head) {
 		return false
 	}
-	for _, key := range []string{"source_trigger_id", SourceDispatchedByProperty} {
-		if value, _ := head.Properties[key].(string); strings.TrimSpace(value) != "" {
-			return true
-		}
+	return workObjectDispatchAssignee(ctx, resolver, projectID, head) == ""
+}
+
+// sourceDispatchedWorkObject reports whether the board item was minted by a live
+// source trigger. The `source_trigger_id` property is only a pointer: project
+// users can write the property bag, so the resolver must prove the id names a
+// row in kb.source_triggers (scoped to this project and the item's source)
+// before the item counts as dispatched. A nil resolver fails closed — an
+// unproven item is treated as a backfill and waits for a human.
+func sourceDispatchedWorkObject(ctx context.Context, resolver WorkInvocationResolver, projectID string, head *graph.WorkObjectHead) bool {
+	if head == nil || head.Properties == nil || resolver == nil {
+		return false
 	}
-	return false
+	triggerID, _ := head.Properties["source_trigger_id"].(string)
+	if strings.TrimSpace(triggerID) == "" {
+		return false
+	}
+	sourceID, _ := head.Properties["source_id"].(string)
+	row, err := resolver.ResolveSourceTriggerRow(ctx, projectID, sourceID, triggerID)
+	if err != nil || row == nil {
+		return false
+	}
+	return strings.TrimSpace(row.TriggerID) != ""
 }
 
 // workObjectDispatchAssignee is the lane a board item dispatches to: its
 // assignee when set, else the lane the source trigger dispatched (an item whose
 // mirrored assignee was lost still has exactly one owner). Empty when neither
-// marker is present.
-func workObjectDispatchAssignee(head *graph.WorkObjectHead) string {
+// marker is present. The `dispatched_by` fallback is honoured only for an item
+// whose source trigger row resolves, so a forged property cannot route a
+// backfilled issue to a lane of the writer's choosing.
+func workObjectDispatchAssignee(ctx context.Context, resolver WorkInvocationResolver, projectID string, head *graph.WorkObjectHead) string {
 	if head == nil {
 		return ""
 	}
 	if head.Assignee != "" {
 		return head.Assignee
 	}
-	if head.Properties != nil {
-		by, _ := head.Properties[SourceDispatchedByProperty].(string)
-		return strings.TrimSpace(by)
+	if !sourceDispatchedWorkObject(ctx, resolver, projectID, head) {
+		return ""
 	}
-	return ""
+	by, _ := head.Properties[SourceDispatchedByProperty].(string)
+	return strings.TrimSpace(by)
 }
 
 // IssueClaimLane is the `manager:` lane the platform writes when its own coding

@@ -10,12 +10,23 @@ import (
 )
 
 type fakeWorkInvocationResolver struct {
-	inv *AgentInvocation
-	err error
+	inv  *AgentInvocation
+	err  error
+	rows map[string]*SourceTriggerRow
 }
 
 func (f fakeWorkInvocationResolver) ResolveSourceTriggerInvocation(context.Context, string, string, string) (*AgentInvocation, error) {
 	return f.inv, f.err
+}
+
+func (f fakeWorkInvocationResolver) ResolveSourceTriggerRow(_ context.Context, _, _, triggerID string) (*SourceTriggerRow, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if row, ok := f.rows[triggerID]; ok {
+		return row, nil
+	}
+	return nil, nil
 }
 
 func TestWorkRunInvocationPrefersSourceTrigger(t *testing.T) {

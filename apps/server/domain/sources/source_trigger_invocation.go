@@ -23,6 +23,31 @@ func NewSourceTriggerInvocationResolver(repo *Repository) *SourceTriggerInvocati
 }
 
 func (r *SourceTriggerInvocationResolver) ResolveSourceTriggerInvocation(ctx context.Context, projectID, sourceID, triggerID string) (*agents.AgentInvocation, error) {
+	trigger, err := r.lookupSourceTrigger(ctx, projectID, sourceID, triggerID)
+	if err != nil {
+		return nil, err
+	}
+	return agents.NormalizeInvocation(trigger.Invocation), nil
+}
+
+// ResolveSourceTriggerRow proves the board item's `source_trigger_id` property
+// names a live row in kb.source_triggers. The graph property is writable by
+// project users, so dispatch eligibility and routing are decided from this row,
+// never from the property bag (issue #1438).
+func (r *SourceTriggerInvocationResolver) ResolveSourceTriggerRow(ctx context.Context, projectID, sourceID, triggerID string) (*agents.SourceTriggerRow, error) {
+	trigger, err := r.lookupSourceTrigger(ctx, projectID, sourceID, triggerID)
+	if err != nil {
+		return nil, err
+	}
+	return &agents.SourceTriggerRow{
+		TriggerID: trigger.ID.String(),
+		SourceID:  trigger.SourceID.String(),
+	}, nil
+}
+
+// lookupSourceTrigger parses the ids, loads the row scoped to the project, and
+// refuses a row that belongs to a different source than the item claims.
+func (r *SourceTriggerInvocationResolver) lookupSourceTrigger(ctx context.Context, projectID, sourceID, triggerID string) (*SourceTrigger, error) {
 	projectUUID, err := uuid.Parse(strings.TrimSpace(projectID))
 	if err != nil {
 		return nil, fmt.Errorf("sources: invalid project id")
@@ -31,6 +56,9 @@ func (r *SourceTriggerInvocationResolver) ResolveSourceTriggerInvocation(ctx con
 	if err != nil {
 		return nil, fmt.Errorf("sources: invalid source trigger id")
 	}
+	if r == nil || r.repo == nil {
+		return nil, fmt.Errorf("sources: source trigger resolver is not wired")
+	}
 	trigger, err := r.repo.FindSourceTriggerByID(ctx, projectUUID, triggerUUID)
 	if err != nil {
 		return nil, err
@@ -38,5 +66,5 @@ func (r *SourceTriggerInvocationResolver) ResolveSourceTriggerInvocation(ctx con
 	if sourceID != "" && trigger.SourceID.String() != sourceID {
 		return nil, fmt.Errorf("sources: trigger %s does not belong to source %s", triggerID, sourceID)
 	}
-	return agents.NormalizeInvocation(trigger.Invocation), nil
+	return trigger, nil
 }

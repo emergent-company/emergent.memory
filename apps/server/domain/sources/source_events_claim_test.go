@@ -14,7 +14,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/emergent-company/emergent.memory/domain/githubapp"
+	"github.com/emergent-company/emergent.memory/domain/graph"
 	cryptoutil "github.com/emergent-company/emergent.memory/pkg/crypto"
 )
 
@@ -95,7 +98,7 @@ func TestClaimIssueDegradesOnPartialLabelWrite(t *testing.T) {
 	p.Installation.ID = 42
 	p.Issue.Number = 7
 
-	claim, err := d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true)
+	claim, err := d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true, nil)
 	if err != nil {
 		t.Fatalf("a dropped claim label must degrade, not abort the dispatch: %v", err)
 	}
@@ -120,5 +123,125 @@ func TestClaimIssueDegradesOnPartialLabelWrite(t *testing.T) {
 	}
 	if claim.foreign {
 		t.Fatal("a degraded claim is ours, not a peer's")
+	}
+}
+
+// TestBoardIssueClaimConflict pins the durable, board-side one-owner guard: a
+// degraded claim rolls the GitHub labels back, so a later delivery must decide
+// ownership from the marker the dispatch wrote to the board instead of reading
+// an unclaimed issue and starting a duplicate run (issue #1438).
+func TestBoardIssueClaimConflict(t *testing.T) {
+	sourceA := uuid.New()
+	sourceB := uuid.New()
+	for _, tc := range []struct {
+		name      string
+		obj       *graph.GraphObject
+		wantOurs  bool
+		wantOther bool
+	}{
+		{"no board item", nil, false, false},
+		{"observation-only mirror", &graph.GraphObject{Properties: map[string]any{
+			"source_id": sourceA.String(), "status": "ready",
+		}}, false, false},
+		{"same source", &graph.GraphObject{Properties: map[string]any{
+			"source_id": sourceA.String(), "source_trigger_id": "t1", "dispatched_by": "coding",
+		}}, true, false},
+		{"another source", &graph.GraphObject{Properties: map[string]any{
+			"source_id": sourceB.String(), "source_trigger_id": "t1", "dispatched_by": "coding",
+		}}, false, true},
+		{"same lane without a source", &graph.GraphObject{Properties: map[string]any{
+			"dispatched_by": "coding",
+		}}, true, false},
+		{"another lane without a source", &graph.GraphObject{Properties: map[string]any{
+			"dispatched_by": "peer",
+		}}, false, true},
+		{"unattributable trigger marker", &graph.GraphObject{Properties: map[string]any{
+			"source_trigger_id": "t1",
+		}}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ours, foreign := boardIssueClaimConflict(tc.obj, sourceA, "coding")
+			if ours != tc.wantOurs || foreign != tc.wantOther {
+				t.Fatalf("ours=%v foreign=%v, want ours=%v foreign=%v", ours, foreign, tc.wantOurs, tc.wantOther)
+			}
+		})
+	}
+}
+
+// TestClaimIssueHonoursDurableBoardClaim proves a second lane cannot re-claim an
+// issue whose degraded dispatch left the mirror clean, and that the owning
+// source stays ours.
+func TestClaimIssueHonoursDurableBoardClaim(t *testing.T) {
+	keyHex, err := cryptoutil.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes, err := hex.DecodeString(keyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedKey, err := SealSourceBlob(keyBytes, claimTestRSAKeyPEM(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var writes int
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/issues/7":
+			_, _ = w.Write([]byte(`{"number":7,"title":"fix","state":"open","labels":[],"assignees":[]}`))
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/"):
+			writes++
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+
+	d := NewSourceEventDispatcher(nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.key = keyBytes
+	d.apiBaseURL = fake.URL
+	d.minter = githubapp.NewTokenMinter(fake.URL, fake.Client())
+	d.newClient = func(_, token string) *githubapp.Client {
+		return githubapp.NewClient(fake.URL, token, fake.Client())
+	}
+
+	src := &Source{Config: map[string]any{"assignee_login": "mkucharz"}}
+	src.ID = uuid.New()
+	app := &SourceApp{AppID: 99, PrivateKeyEncrypted: sealedKey}
+	p := &githubapp.WebhookPayload{}
+	p.Installation.ID = 42
+	p.Issue.Number = 7
+
+	// Another source already dispatched this issue; its claim write degraded, so
+	// the live mirror shows no claim at all.
+	other := &graph.GraphObject{Properties: map[string]any{
+		"source_id": uuid.NewString(), "source_trigger_id": "t1", "dispatched_by": "peer",
+	}}
+	claim, err := d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !claim.foreign {
+		t.Fatal("a durable claim from another source must be foreign even with a clean mirror")
+	}
+	if writes != 0 {
+		t.Fatalf("claim writes = %d, want 0: a foreign claim must not be written", writes)
+	}
+
+	// The same source owns it: no second receipt, and the mirror is healed.
+	mine := &graph.GraphObject{Properties: map[string]any{
+		"source_id": src.ID.String(), "source_trigger_id": "t1", "dispatched_by": "coding",
+	}}
+	claim, err = d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true, mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.foreign || !claim.ours {
+		t.Fatalf("ours=%v foreign=%v, want the same source to stay ours", claim.ours, claim.foreign)
 	}
 }
