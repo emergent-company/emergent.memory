@@ -468,6 +468,37 @@ func TestProjectAnchorsAtThing(t *testing.T) {
 		"Project must not inherit the Organization edge founder")
 }
 
+// TestTripAnchorsAtThing pins the other root-anchored batch-4 type: schema.org
+// hangs Trip off the abstract Intangible, which this catalogue does not define, so
+// it sits directly under Thing.
+func TestTripAnchorsAtThing(t *testing.T) {
+	cat := loadCat(t)
+	d, ok := Detail(cat, "Trip")
+	require.True(t, ok)
+	require.Equal(t, "Thing", d.Type.Parent)
+	require.Equal(t, []string{"Thing"}, d.Ancestors)
+}
+
+// TestDiscussionTypesRequireTheRightIdentifier pins which property carries each
+// discussion type: a comment and an answer are identified by their text, a question
+// and a forum thread by a title. Comment requires no name, so a reply cannot be
+// forced into a headline.
+func TestDiscussionTypesRequireTheRightIdentifier(t *testing.T) {
+	cat := loadCat(t)
+	cases := map[string]struct{ want, notWant string }{
+		"Comment":                {want: "text", notWant: "name"},
+		"Answer":                 {want: "text", notWant: "name"},
+		"Question":               {want: "name", notWant: "text"},
+		"DiscussionForumPosting": {want: "name", notWant: "text"},
+	}
+	for name, c := range cases {
+		d, ok := Detail(cat, name)
+		require.True(t, ok, "detail of %s", name)
+		require.Contains(t, d.Type.Required, c.want, "%s must require %s", name, c.want)
+		require.NotContains(t, d.Type.Required, c.notWant, "%s must not require %s", name, c.notWant)
+	}
+}
+
 func TestBatch4Relationships(t *testing.T) {
 	cat := loadCat(t)
 	pairs := [][3]string{

@@ -28,12 +28,13 @@ package schemaregistry
 // project_id)), the same lock the case-collision repair takes, so two instances
 // starting together cannot interleave.
 //
-// The one-time policy lift also lives here (task 2.7): the shipped catalogue is
-// 71 types and discovery's `max_total_types` default rises to the validate cap,
-// so a project that stored the old default 40 is lifted to 200. Any other stored
-// value is a deliberate setting and is left alone. A stored 40 cannot be told
-// apart from the old default — the row does not record whether it was written or
-// inherited — so it is lifted; a project that wants 40 sets another cap.
+// The one-time policy lift also lives here (task 2.7): the shipped catalogue far
+// exceeds the old 40-type default and discovery's `max_total_types` default rises
+// to the validate cap, so a project that stored the old default 40 is lifted to
+// 200. Any other stored value is a deliberate setting and is left alone. A stored
+// 40 cannot be told apart from the old default — the row does not record whether
+// it was written or inherited — so it is lifted; a project that wants 40 sets
+// another cap.
 
 import (
 	"context"
@@ -59,8 +60,8 @@ const (
 	// than a deliberate choice, so the reconciliation lifts it.
 	legacyMaxTotalTypes = 40
 	// raisedMaxTotalTypes is the current validate cap, and the lifted value: the
-	// shipped catalogue alone is 71 types, so a 40-type ceiling would decline the
-	// auto-apply path for a project converging onto a large part of it.
+	// shipped catalogue alone is far past 40 types, so a 40-type ceiling would
+	// decline the auto-apply path for a project converging onto a large part of it.
 	raisedMaxTotalTypes = 200
 )
 
