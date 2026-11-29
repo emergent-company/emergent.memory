@@ -1,4 +1,10 @@
-package schemaregistry
+package schemaregistry_test
+
+// The schema-registry handler tests live here: the offline validation cases run
+// against a nil repository, and the status-mapping cases run against a real one,
+// because the mapping they pin (a refused tree as 400, a case-insensitive
+// duplicate as 409) is produced by the repository's transaction and not by the
+// handler alone.
 
 import (
 	"bytes"
@@ -12,6 +18,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
+	"github.com/emergent-company/emergent.memory/internal/testutil"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
@@ -23,9 +31,9 @@ import (
 // built with a nil repository on purpose: the check must run before anything
 // reaches the database.
 func TestCreateTypeRefusesArchiveMarker(t *testing.T) {
-	handler := NewHandler(nil)
+	handler := schemaregistry.NewHandler(nil)
 
-	body, err := json.Marshal(CreateTypeRequest{
+	body, err := json.Marshal(schemaregistry.CreateTypeRequest{
 		TypeName:   "Person~superseded-aaaaaaaa",
 		JSONSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 	})
@@ -47,4 +55,74 @@ func TestCreateTypeRefusesArchiveMarker(t *testing.T) {
 	require.True(t, ok, "expected *apperror.Error, got %T: %v", createErr, createErr)
 	assert.Equal(t, http.StatusBadRequest, apErr.HTTPStatus)
 	assert.Contains(t, apErr.Message, "reserved")
+}
+
+// TestCreateTypeUnresolvedParent is task 3.2's "an unresolved parent" case: a 400
+// that names both the type and the parent, not a 500 and not a stored edge. It
+// goes through the handler because the 400 is the endpoint's documented status;
+// the shared validator reports 422 and the handler maps it (see handler.go).
+func TestCreateTypeUnresolvedParent(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Write Unresolved Parent")
+
+	handler := schemaregistry.NewHandler(newRegistryRepository(t, db))
+	body, err := json.Marshal(schemaregistry.CreateTypeRequest{
+		TypeName:   "Movie",
+		Parent:     stringPtr("Nonsense"),
+		JSONSchema: emptyTypeSchema(),
+	})
+	require.NoError(t, err)
+
+	createErr := handler.CreateType(newSchemaRegistryContext(t, http.MethodPost, body, projectID, ""))
+	require.Error(t, createErr)
+
+	appErr, ok := errors.AsType[*apperror.Error](createErr)
+	require.True(t, ok, "expected *apperror.Error, got %T", createErr)
+	require.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
+	require.Contains(t, appErr.Message, `"Movie"`)
+	require.Contains(t, appErr.Message, `"Nonsense"`)
+	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Movie"), "a refused create writes nothing")
+}
+
+// TestHandlerCreateTypeMapsCaseDuplicateTo409 is the duplicate-name verification:
+// a create whose name differs from a live type only in case is a conflict, and the
+// handler returns 409 rather than a 500. The unique index is the guarantee; the
+// pre-check is the friendlier early error.
+func TestHandlerCreateTypeMapsCaseDuplicateTo409(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Write Case Duplicate")
+	seedRegistryRow(t, ctx, db, projectID, "Person", "Thing", `{"type":"object"}`)
+
+	handler := schemaregistry.NewHandler(newRegistryRepository(t, db))
+	body, err := json.Marshal(schemaregistry.CreateTypeRequest{
+		TypeName:   "person",
+		JSONSchema: emptyTypeSchema(),
+	})
+	require.NoError(t, err)
+
+	createErr := handler.CreateType(newSchemaRegistryContext(t, http.MethodPost, body, projectID, ""))
+	require.Error(t, createErr)
+
+	appErr, ok := errors.AsType[*apperror.Error](createErr)
+	require.True(t, ok, "expected *apperror.Error, got %T", createErr)
+	require.Equal(t, http.StatusConflict, appErr.HTTPStatus)
+}
+
+// newSchemaRegistryContext builds the echo context a schema-registry handler test
+// needs: the path params, the JSON content type, and the authenticated user.
+func newSchemaRegistryContext(t *testing.T, method string, body []byte, projectID, typeName string) echo.Context {
+	t.Helper()
+	e := echo.New()
+	req := httptest.NewRequest(method, "/api/schema-registry/projects/"+projectID+"/types", bytes.NewReader(body))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	c := e.NewContext(req, httptest.NewRecorder())
+	if typeName == "" {
+		c.SetParamNames("projectId")
+		c.SetParamValues(projectID)
+	} else {
+		c.SetParamNames("projectId", "typeName")
+		c.SetParamValues(projectID, typeName)
+	}
+	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: testutil.AdminUser.ID})
+	return c
 }

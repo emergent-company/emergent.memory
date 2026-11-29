@@ -95,6 +95,8 @@ func (r *Repository) GetProjectTypes(ctx context.Context, projectID string, quer
 			ptr.created_by,
 			ptr.created_at,
 			ptr.updated_at,
+			ptr.parent_type,
+			ptr.projected,
 			tp.name as schema_name,
 			COUNT(go.id) FILTER (WHERE go.deleted_at IS NULL) as object_count
 		FROM kb.project_object_schema_registry ptr
@@ -138,7 +140,8 @@ func (r *Repository) GetProjectTypes(ctx context.Context, projectID string, quer
 		GROUP BY ptr.id, ptr.type_name, ptr.source, ptr.schema_id, 
 			ptr.schema_version, ptr.json_schema, ptr.ui_config, 
 			ptr.extraction_config, ptr.enabled, ptr.discovery_confidence, 
-			ptr.description, ptr.namespace, ptr.created_by, ptr.created_at, ptr.updated_at, tp.name
+			ptr.description, ptr.namespace, ptr.created_by, ptr.created_at, ptr.updated_at,
+			ptr.parent_type, ptr.projected, tp.name
 		ORDER BY ptr.type_name
 	`
 
@@ -342,6 +345,8 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 			ptr.created_by,
 			ptr.created_at,
 			ptr.updated_at,
+			ptr.parent_type,
+			ptr.projected,
 			tp.name as schema_name,
 			COUNT(go.id) FILTER (WHERE go.deleted_at IS NULL) as object_count
 		FROM kb.project_object_schema_registry ptr
@@ -354,7 +359,8 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 		GROUP BY ptr.id, ptr.type_name, ptr.source, ptr.schema_id, 
 			ptr.schema_version, ptr.json_schema, ptr.ui_config, 
 			ptr.extraction_config, ptr.enabled, ptr.discovery_confidence, 
-			ptr.description, ptr.namespace, ptr.created_by, ptr.created_at, ptr.updated_at, tp.name
+			ptr.description, ptr.namespace, ptr.created_by, ptr.created_at, ptr.updated_at,
+			ptr.parent_type, ptr.projected, tp.name
 	`
 
 	var rows []SchemaRegistryRowDTO

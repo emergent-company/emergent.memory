@@ -20,16 +20,25 @@ type SchemaRegistryEntryDTO struct {
 	// pack object-type schema (an object), and the MCP create-schema tool
 	// marshals the type map. The pack-listing fallback also builds
 	// {"type":"object","properties":...}. No in-tree writer stores an array.
-	JSONSchema            json.RawMessage        `json:"json_schema" swaggertype:"object"`
-	UIConfig              map[string]interface{} `json:"ui_config"`
-	ExtractionConfig      map[string]interface{} `json:"extraction_config"`
-	Enabled               bool                   `json:"enabled"`
-	DiscoveryConfidence   *float64               `json:"discovery_confidence,omitempty"`
-	Description           *string                `json:"description,omitempty"`
-	Namespace             *string                `json:"namespace,omitempty"`
-	ObjectCount           int                    `json:"object_count,omitempty"`
-	CreatedAt             time.Time              `json:"created_at"`
-	UpdatedAt             time.Time              `json:"updated_at"`
+	JSONSchema          json.RawMessage        `json:"json_schema" swaggertype:"object"`
+	UIConfig            map[string]interface{} `json:"ui_config"`
+	ExtractionConfig    map[string]interface{} `json:"extraction_config"`
+	Enabled             bool                   `json:"enabled"`
+	DiscoveryConfidence *float64               `json:"discovery_confidence,omitempty"`
+	Description         *string                `json:"description,omitempty"`
+	Namespace           *string                `json:"namespace,omitempty"`
+	ObjectCount         int                    `json:"object_count,omitempty"`
+	CreatedAt           time.Time              `json:"created_at"`
+	UpdatedAt           time.Time              `json:"updated_at"`
+	// ParentType is the type's immediate parent in the object-type tree. The key
+	// is the registry entity's (`parentType`, not `parent_type`) on purpose: one
+	// field then reads the parent out of a list, a get and the create/update
+	// response, which returns the entity.
+	ParentType *string `json:"parentType,omitempty"`
+	// Projected marks a row that exists only to make a descendant's ancestor
+	// chain resolvable (an ancestor projected from the catalogue rather than
+	// requested or installed). Projected rows are not offered to extraction.
+	Projected             bool                   `json:"projected"`
 	OutgoingRelationships []RelationshipTypeInfo `json:"outgoing_relationships,omitempty"`
 	IncomingRelationships []RelationshipTypeInfo `json:"incoming_relationships,omitempty"`
 }
@@ -124,6 +133,10 @@ type SchemaRegistryRowDTO struct {
 	UpdatedAt           time.Time       `bun:"updated_at"`
 	SchemaName          *string         `bun:"schema_name"`
 	ObjectCount         int             `bun:"object_count"`
+	// ParentType and Projected are the hierarchy columns the list and get reads
+	// select; they are what SchemaRegistryEntryDTO.ParentType/Projected report.
+	ParentType *string `bun:"parent_type"`
+	Projected  bool    `bun:"projected"`
 }
 
 // ToDTO converts a row to the API response DTO
@@ -162,6 +175,8 @@ func (r *SchemaRegistryRowDTO) ToDTO() SchemaRegistryEntryDTO {
 		ObjectCount:         r.ObjectCount,
 		CreatedAt:           r.CreatedAt,
 		UpdatedAt:           r.UpdatedAt,
+		ParentType:          r.ParentType,
+		Projected:           r.Projected,
 	}
 }
 
