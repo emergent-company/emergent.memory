@@ -28,6 +28,8 @@ package schemas
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -46,6 +48,13 @@ type installTreePlan struct {
 	// projected are the catalogue ancestors to materialise for a declared parent,
 	// ancestors first and deduplicated across the pack's types.
 	projected []ProjectedAncestor
+	// live maps a folded type name to the spelling the project already holds, so
+	// a caller that materialises rows itself can tell an install from an update
+	// without a second read of the registry.
+	live map[string]string
+	// writes are the normalised nodes the plan proved, which a caller that writes
+	// its own rows iterates instead of re-deriving them from the declarations.
+	writes []TypeNode
 }
 
 // parentOf returns the parent the installed row for name stores.
@@ -68,6 +77,139 @@ func (p *installTreePlan) projectedNames() []string {
 	return out
 }
 
+// isLive reports whether the project already holds name, folding case the way
+// the registry's uniqueness does.
+func (p *installTreePlan) isLive(name string) bool {
+	if p == nil || p.live == nil {
+		return false
+	}
+	_, ok := p.live[strings.ToLower(strings.TrimSpace(name))]
+	return ok
+}
+
+// LockTypeTree serializes one project's type-tree writes for the life of q's
+// transaction. The key is hashtext(project_id) — deliberately the same one the
+// registry's create, update, batch and retire paths take, and the one the
+// ancestry reconciliation takes per project — so a write path that reads the live
+// tree, validates against it and then inserts cannot interleave with a concurrent
+// registry write and commit a tree neither proved alone.
+//
+// A caller that also holds a project-scoped lock of its own must take that lock
+// first and this one second, never the reverse: this function blocks, so a
+// reversed pair between two callers is a deadlock.
+func LockTypeTree(ctx context.Context, q bun.IDB, projectID string) error {
+	if _, err := q.NewRaw(`SELECT pg_advisory_xact_lock(hashtext(?))`, projectID).Exec(ctx); err != nil {
+		return fmt.Errorf("take the type-tree advisory lock for project %s: %w", projectID, err)
+	}
+	return nil
+}
+
+// PackType is one type a pack contributes, as the tree gate normalised it.
+type PackType struct {
+	// Name is the spelling the pack declares, which is the spelling a new row
+	// must store.
+	Name string
+	// Parent is the normalised parent the row stores ("" for the reserved root,
+	// which stores none).
+	Parent string
+	// Definition is the pack's stored definition for Name, so the caller writes
+	// the declaration it validated rather than a re-serialised tree node.
+	Definition json.RawMessage
+	// Installed reports that the project already holds this name (folded). The
+	// caller writes no row: an install never retypes or re-parents a registered
+	// type, so the stored edge stands.
+	Installed bool
+}
+
+// PackTypePlan is what a caller materialising a pack's types itself must know
+// after the tree gate ran: the rows to write, which names it must leave alone,
+// and the ancestors the gate already projected.
+type PackTypePlan struct {
+	// Types is one entry per distinct type (folded) the pack declares, in
+	// declaration order, with the parent each new row stores.
+	Types []PackType
+	// Projected lists the catalogue ancestors the gate materialised, ancestors
+	// first, so the caller can report them.
+	Projected []string
+}
+
+// TypeTreeRefusal reports that the tree a write proposed could not be proved —
+// an unresolvable parent, a second root, a cycle, an over-deep chain, an
+// incompatible property override or an unstorable name. It is a decision about
+// the request, not a storage failure: a caller that records one (the discovery
+// apply) reports it instead of retrying it, while a database error stays an
+// error so a transient failure is never recorded as a permanent refusal.
+type TypeTreeRefusal struct {
+	Err error
+}
+
+func (e *TypeTreeRefusal) Error() string { return e.Err.Error() }
+
+// Unwrap exposes the apperror the refusal carries, so a handler that renders it
+// still sees the offending type names.
+func (e *TypeTreeRefusal) Unwrap() error { return e.Err }
+
+// asTreeRefusal separates a refused tree from a failed read: an apperror the
+// server reports as its own failure (5xx) is storage, everything else is the
+// request's tree.
+func asTreeRefusal(err error) error {
+	if appErr, ok := errors.AsType[*apperror.Error](err); ok && appErr.HTTPStatus >= 500 {
+		return err
+	}
+	return &TypeTreeRefusal{Err: err}
+}
+
+// PreparePackTypeTree is the tree gate for a write path that installs a pack's
+// registry rows itself: the create-schema batch and the discovery apply. It runs
+// the same planInstallTypeTree the pack install path runs (design D10), writes
+// the catalogue ancestors a declared parent needs (D5), and reports the parent
+// each new row stores — so a caller that inserts its own rows cannot bypass the
+// validation or disagree about an edge.
+//
+// declarations are the pack's definitions as stored, and they are also the
+// effective set: this path installs the definitions it was given. A caller whose
+// install merges or skips definitions must pass them as effective, as
+// AssignPackWithTypes does, so the tree proved is the tree it writes.
+//
+// A refused tree is a *TypeTreeRefusal; a read or write failure is returned as
+// the error it is.
+//
+// q must be a transaction: the tree lock and the reads must cover the caller's
+// insert, and WriteProjectedAncestors writes through q.
+func PreparePackTypeTree(ctx context.Context, q bun.IDB, projectID string, declarations map[string]json.RawMessage) (*PackTypePlan, error) {
+	// Refuse a spelling the row writer cannot store faithfully before taking the
+	// lock: the validator trims a name, so a padded declaration would be validated
+	// as one name and stored under another, and its definition lookup would miss.
+	for name := range declarations {
+		if err := ValidateTypeName(name); err != nil {
+			return nil, &TypeTreeRefusal{Err: apperror.NewBadRequest(err.Error())}
+		}
+	}
+	if err := LockTypeTree(ctx, q, projectID); err != nil {
+		return nil, err
+	}
+	plan, err := planInstallTypeTree(ctx, q, projectID, declarations, declarations)
+	if err != nil {
+		return nil, asTreeRefusal(err)
+	}
+	if err := writeProjectedAncestors(ctx, q, projectID, plan); err != nil {
+		return nil, err
+	}
+	out := &PackTypePlan{
+		Types:     make([]PackType, 0, len(plan.parents)),
+		Projected: plan.projectedNames(),
+	}
+	for _, node := range plan.writes {
+		out.Types = append(out.Types, PackType{
+			Name:       node.Name,
+			Parent:     node.Parent,
+			Definition: declarations[node.Name],
+			Installed:  plan.isLive(node.Name),
+		})
+	}
+	return out, nil
+}
+
 // planInstallTypeTree validates the pack's declarations against the project's
 // live tree and returns the parent each row stores plus the catalogue ancestors
 // that must be materialised.
@@ -82,7 +224,7 @@ func (p *installTreePlan) projectedNames() []string {
 // create default), which is what the reconciliation would adopt it to anyway; a
 // type the project already holds keeps its stored edge, and a declared parent must
 // resolve in the live tree, in the catalogue, or in this pack's own declarations.
-func (r *Repository) planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, declarations, effective map[string]json.RawMessage) (*installTreePlan, error) {
+func planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, declarations, effective map[string]json.RawMessage) (*installTreePlan, error) {
 	state, err := LoadTypeTreeState(ctx, q, projectID)
 	if err != nil {
 		return nil, apperror.NewDatabase("read the project's object types", err)
@@ -138,6 +280,8 @@ func (r *Repository) planInstallTypeTree(ctx context.Context, q bun.IDB, project
 		catalogue: view,
 		parents:   make(map[string]string, len(plan.Writes)),
 		projected: plan.Ancestors,
+		live:      state.Live,
+		writes:    plan.Writes,
 	}
 	for _, node := range plan.Writes {
 		install.parents[strings.ToLower(node.Name)] = node.Parent

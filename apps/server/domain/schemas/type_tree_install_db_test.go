@@ -2,6 +2,7 @@ package schemas_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -406,5 +407,73 @@ func TestAssignPackWithTypesAllowsAShadowWithTheSameParent(t *testing.T) {
 	}
 	if n := countAssignments(t, ctx, db, projectID, shadower.ID); n != 1 {
 		t.Errorf("assignment rows for the shadowing pack = %d, want 1", n)
+	}
+}
+
+// TestPreparePackTypeTreeReportsParentsAndHeldNames pins the shared primitive the
+// discovery apply calls (task 3.5): one call validates a pack's declarations,
+// materialises the catalogue ancestor a declared parent needs, and marks a name
+// the project already holds as installed, so a caller that writes its own rows
+// knows which to insert and never overwrites a live type.
+func TestPreparePackTypeTreeReportsParentsAndHeldNames(t *testing.T) {
+	ctx, _, db, projectID := setupTypeRegistryTest(t)
+
+	// The project already holds "person" (a project-authored type), so a pack
+	// declaring "Person" must be told to write nothing for it.
+	if _, err := db.NewRaw(`
+		INSERT INTO kb.project_object_schema_registry
+			(project_id, type_name, source, schema_version, json_schema, parent_type, enabled)
+		VALUES (?, 'person', 'custom', 1, '{"type":"object","properties":{}}', 'Thing', true)
+	`, projectID).Exec(ctx); err != nil {
+		t.Fatalf("seed the live project type: %v", err)
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	plan, err := schemas.PreparePackTypeTree(ctx, tx, projectID, map[string]json.RawMessage{
+		"Person": json.RawMessage(`{"type":"object","properties":{}}`),
+		// A case variant of the catalogue spelling: the row must store the
+		// catalogue's spelling, and the ancestor it names must be materialised.
+		"Movie": json.RawMessage(`{"type":"object","parent":"creativework","properties":{}}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare pack types: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit transaction: %v", err)
+	}
+
+	byName := make(map[string]schemas.PackType, len(plan.Types))
+	for _, tp := range plan.Types {
+		byName[tp.Name] = tp
+	}
+
+	if person, ok := byName["Person"]; !ok || !person.Installed {
+		t.Errorf("Person = %+v, want installed (the project holds it as \"person\")", person)
+	}
+	movie, ok := byName["Movie"]
+	if !ok {
+		t.Fatal("Movie is missing from the plan")
+	}
+	if movie.Installed {
+		t.Error("Movie must be reported as new")
+	}
+	if movie.Parent != "CreativeWork" {
+		t.Errorf("Movie parent = %q, want the catalogue spelling CreativeWork", movie.Parent)
+	}
+	if len(plan.Projected) != 1 || plan.Projected[0] != "CreativeWork" {
+		t.Errorf("projected = %v, want [CreativeWork]", plan.Projected)
+	}
+
+	rows := treeRows(t, ctx, db, projectID)
+	if !rows["CreativeWork"].Projected || rows["CreativeWork"].Source != "catalog" {
+		t.Errorf("CreativeWork row = %+v, want a projected catalog row", rows["CreativeWork"])
+	}
+	if got := parentOfRow(t, rows, "CreativeWork"); got != "Thing" {
+		t.Errorf("CreativeWork parent = %q, want Thing", got)
 	}
 }
