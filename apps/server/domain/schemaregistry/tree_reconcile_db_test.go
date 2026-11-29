@@ -471,6 +471,89 @@ func TestTreeReconcilerReportsARootDefinitionConflictWithoutRefusing(t *testing.
 	require.NoError(t, schemaregistry.RegisterTreeReconcile(db, slog.Default()))
 }
 
+// TestTreeReconcilerReprojectsADeletedCatalogueAncestor is the regression test for
+// #1263: a catalogue ancestor that a tenant deleted through the ordinary API is
+// re-projected from the shipped catalogue, not flattened to the root. Flattening
+// is permanent and changes the child's effective property set (design D5, D6).
+func TestTreeReconcilerReprojectsADeletedCatalogueAncestor(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Reproject Ancestor")
+
+	seedRegistryRow(t, ctx, db, projectID, "Movie", nil, `{"type":"object"}`)
+
+	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
+	require.NoError(t, err)
+
+	// The first pass projects CreativeWork, because the catalogue says Movie's
+	// parent is CreativeWork.
+	first, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"CreativeWork"}, first.Projected)
+	require.Equal(t, "CreativeWork", parentOfType(t, ctx, db, projectID, "Movie"))
+
+	// The same delete the type handler performs: by name, with no child check.
+	require.NoError(t, schemaregistry.NewRepository(db).DeleteType(ctx, projectID, "CreativeWork"))
+
+	violations, err := reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Len(t, violations, 1)
+	require.Equal(t, schemaregistry.TreeViolationDanglingParent, violations[0].Kind)
+
+	repaired, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.True(t, repaired.Changed())
+	require.Equal(t, 1, repaired.ParentsRepaired)
+	require.Len(t, repaired.RepairedParents, 1)
+	require.Contains(t, repaired.RepairedParents[0], "re-projected from the catalogue")
+	require.Equal(t, "CreativeWork", parentOfType(t, ctx, db, projectID, "Movie"),
+		"the catalogue ancestor is restored, not flattened to the root")
+	require.Equal(t, []string{"CreativeWork"}, repaired.Projected,
+		"the re-projected ancestor is inserted again")
+
+	// The restored row is a projection with its own catalogue parent, so the chain
+	// above the child is whole again, not just the direct edge.
+	var projected bool
+	var source, parent string
+	require.NoError(t, db.NewRaw(`
+		SELECT projected, source, parent_type
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND lower(type_name) = 'creativework' AND superseded_at IS NULL
+	`, projectID).Scan(ctx, &projected, &source, &parent))
+	require.True(t, projected)
+	require.Equal(t, "catalog", source)
+	require.Equal(t, "Thing", parent)
+
+	violations, err = reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Empty(t, violations)
+
+	second, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err)
+	require.False(t, second.Changed(), "a re-projected tree is idempotent")
+}
+
+// TestTreeReconcilerRepairsAParentStoredWithSurroundingSpace pins the guarded
+// rewrite: the guard must match the value actually stored, or the repair writes
+// zero rows and the dangling edge (and the refusal it causes) survives the pass.
+func TestTreeReconcilerRepairsAParentStoredWithSurroundingSpace(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Tree Padded Parent")
+
+	seedRegistryRow(t, ctx, db, projectID, "Child", "Gone ", `{"type":"object"}`)
+
+	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
+	require.NoError(t, err)
+
+	result, err := reconciler.ReconcileProject(ctx, projectID)
+	require.NoError(t, err, "the pass must repair an edge it can see, not refuse it")
+	require.Equal(t, 1, result.ParentsRepaired)
+	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "Child"))
+
+	violations, err := reconciler.CheckProject(ctx, projectID)
+	require.NoError(t, err)
+	require.Empty(t, violations)
+}
+
 // TestTreeIntegrityCheckReportsEveryKindOfViolation is the read-only half of
 // task 2.6 and the base of the recurring integrity report: each violation kind is
 // named against the row it belongs to.

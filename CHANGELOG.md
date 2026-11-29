@@ -18,12 +18,17 @@
   reserved in a declared type name.
 - The server backfills the object-type hierarchy at startup: a type whose name is
   in the shipped catalogue takes its catalogue parent, a missing ancestor is
-  projected from the catalogue (recursively to the reserved root `Thing`), and
-  every other type is adopted by `Thing`. The pass is idempotent and refuses to
-  serve when a project's tree cannot be proved — a cycle, a second root, or a
-  parent that resolves nowhere — naming the offending types. `emergent-type-tree`
-  reports a project's tree without writing, and reconciles it on demand with
-  `-apply`.
+  projected from the catalogue (recursively to the reserved root `Thing`, which
+  stays implicit and has no row of its own), and every other type is adopted by
+  `Thing`. An edge that no longer resolves — its parent type was deleted — is
+  repaired rather than left to block the server: a catalogue parent is
+  re-projected from the shipped catalogue, and a parent the catalogue does not
+  define is adopted by `Thing`; both repairs are logged. The pass is idempotent
+  and refuses to serve when a project's tree cannot be proved — a cycle, a second
+  root, or a root row that declares a parent — naming the offending types. A
+  root row whose definition conflicts with the catalogue's is reported and left
+  unchanged rather than stopping the server. `emergent-type-tree` reports a
+  project's tree without writing, and reconciles it on demand with `-apply`.
 - Discovery's `max_total_types` default is raised from 40 to 200, so a project
   converging onto a large part of the 71-type shipped catalogue is no longer
   declined by the auto-apply gate. The startup reconciliation lifts a project

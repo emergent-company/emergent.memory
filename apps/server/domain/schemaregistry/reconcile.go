@@ -345,7 +345,7 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 			// writes the edge), but clearing it here means the one repair command
 			// can fix a tree it did not create instead of refusing forever.
 			if declared != "" {
-				changed, err := rewriteParent(ctx, tx, row.ID, declared, "")
+				changed, err := rewriteParent(ctx, tx, row.ID, row.rawParent(), "")
 				if err != nil {
 					return err
 				}
@@ -366,19 +366,31 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 			if _, ok := liveType(live, declared); ok {
 				continue // an already-set parent is untouched (idempotence)
 			}
-			// The parent names no live type: its row was deleted through the
-			// ordinary API, which does not check for children. Every live non-root
-			// row must resolve to the root, so the orphan is adopted by it;
-			// refusing would turn one tenant's delete into a fleet-wide refusal to
-			// start. The repair is reported, so it is not silent.
-			changed, err := rewriteParent(ctx, tx, row.ID, declared, catalog.RootTypeName)
+			// The parent names no live row: it was deleted through the ordinary
+			// API, which does not check for children (task 3.6). A catalogue type
+			// is re-projected rather than flattened — the catalogue still supplies
+			// the ancestor and its definition, and flattening would change the
+			// child's effective property set (D5, D6). A tenant-defined parent the
+			// project deleted can only be adopted by the root; either way the
+			// repair is reported, so it is not silent, and refusing would turn one
+			// tenant's delete into a fleet-wide refusal to start.
+			repairedTo, err := r.resolveAncestor(ctx, tx, projectID, declared, live, 0, result)
+			if err != nil {
+				return err
+			}
+			message := fmt.Sprintf("%s: parent %q has no live row and is not a catalogue type, adopted by the reserved root", row.TypeName, declared)
+			if repairedTo != "" {
+				message = fmt.Sprintf("%s: parent %q has no live row, re-projected from the catalogue", row.TypeName, declared)
+			} else {
+				repairedTo = catalog.RootTypeName
+			}
+			changed, err := rewriteParent(ctx, tx, row.ID, row.rawParent(), repairedTo)
 			if err != nil {
 				return err
 			}
 			if changed {
 				result.ParentsRepaired++
-				result.RepairedParents = append(result.RepairedParents,
-					fmt.Sprintf("%s: parent %q has no live row, adopted by the reserved root", row.TypeName, declared))
+				result.RepairedParents = append(result.RepairedParents, message)
 			}
 			continue
 		}
@@ -613,11 +625,24 @@ type treeRow struct {
 	SchemaVersion int             `bun:"schema_version"`
 }
 
+// parent returns the parent a row declares, trimmed. Empty means it declares none
+// (a NULL, or a whitespace-only value a legacy writer left).
 func (r treeRow) parent() string {
 	if r.ParentType == nil {
 		return ""
 	}
 	return strings.TrimSpace(*r.ParentType)
+}
+
+// rawParent returns the stored value exactly as written, untrimmed. A guarded
+// rewrite must match that value: parent() trims, so a guard built from it would
+// silently write nothing for a row stored with surrounding space, leaving the
+// edge it was repairing in place — and the boot refusal with it.
+func (r treeRow) rawParent() string {
+	if r.ParentType == nil {
+		return ""
+	}
+	return *r.ParentType
 }
 
 func loadLiveTreeRows(ctx context.Context, q bun.IDB, projectID string) ([]treeRow, error) {
