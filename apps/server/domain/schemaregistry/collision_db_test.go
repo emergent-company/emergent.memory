@@ -501,3 +501,153 @@ func (s *CaseCollisionSuite) TestCatalogueFromShippedCatalogue() {
 		s.NotEmpty(catalogue.Definitions[t.Name], "definition for %s", t.Name)
 	}
 }
+
+// --- the pack rules, in the shapes that used to slip through ---------------
+
+// TestRefusesPackThatDeclaresTheWinnerIncompatibly: carrying the key is not
+// enough. A pack that declares `nickname` as an integer would retype the property
+// the merge kept as a string on its next install, so the refusal has to compare
+// the declarations and not just the keys.
+func (s *CaseCollisionSuite) TestRefusesPackThatDeclaresTheWinnerIncompatibly() {
+	s.seedType("Person", 1, `{"name":{"type":"string"}}`)
+	s.seedType("person", 1, `{"name":{"type":"string"},"nickname":{"type":"string"}}`)
+	assignmentID := s.seedPack("people", `[{"name":"Person","properties":{"name":{"type":"string"},"nickname":{"type":"integer"}}}]`)
+
+	_, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	message := s.requireRefusal(err)
+	s.Contains(message, "nickname")
+	s.Contains(message, "type=integer")
+	s.Contains(message, "type=string")
+	s.Contains(message, assignmentID)
+	s.Require().Len(s.liveTypes(), 2, "a refused repair changes nothing")
+}
+
+// TestSupersededButActivePackStillOffersTheLosingSpelling: superseding an
+// assignment sets removed_at without clearing active, and extraction reads active
+// assignments only, so the pack still offers the old spelling. Filtering on
+// removed_at would let the repair pass and the next extraction run re-create the
+// split.
+func (s *CaseCollisionSuite) TestSupersededButActivePackStillOffersTheLosingSpelling() {
+	s.seedType("Person", 1, `{"name":{"type":"string"}}`)
+	s.seedType("person", 1, `{"name":{"type":"string"}}`)
+	assignmentID := s.seedPack("legacy", `[{"name":"person","properties":{"name":{"type":"string"}}}]`)
+	_, err := s.DB().NewRaw(`UPDATE kb.project_schemas SET removed_at = NOW() WHERE id = ?::uuid`, assignmentID).Exec(s.Ctx)
+	s.Require().NoError(err)
+
+	_, err = s.repairer().Plan(s.Ctx, s.ProjectID)
+	message := s.requireRefusal(err)
+	s.Contains(message, assignmentID)
+	s.Contains(message, "superseded but is still active")
+	s.Contains(message, "person")
+}
+
+// TestRefusesUnreadablePackPayload: a pack whose type payload is in neither shape
+// must refuse, not declare nothing. Treating it as empty would fail open on the
+// one rule the design says must refuse rather than guess.
+func (s *CaseCollisionSuite) TestRefusesUnreadablePackPayload() {
+	s.seedType("Person", 1, `{"name":{"type":"string"}}`)
+	s.seedType("person", 1, `{"name":{"type":"string"}}`)
+	assignmentID := s.seedPack("broken", `{"unexpected":"scalar"}`)
+
+	_, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	message := s.requireRefusal(err)
+	s.Contains(message, assignmentID)
+	s.Contains(message, "cannot be read")
+
+	_, err = s.repairer().Apply(s.Ctx, s.ProjectID)
+	s.requireRefusal(err)
+	s.Require().Len(s.liveTypes(), 2)
+}
+
+// TestLoneRowRefusesADeclaredWinnerThatLacksTheMergedProperty covers the one-row
+// half of the declared-winner rule: the catalogue adds `name`, and a pack that
+// declares the catalogue spelling without it would drop it on its next install.
+func (s *CaseCollisionSuite) TestLoneRowRefusesADeclaredWinnerThatLacksTheMergedProperty() {
+	s.seedType("person", 1, `{"nickname":{"type":"string"}}`)
+	assignmentID := s.seedPack("people", `[{"name":"Person","properties":{"nickname":{"type":"string"}}}]`)
+
+	_, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	message := s.requireRefusal(err)
+	s.Contains(message, "name")
+	s.Contains(message, assignmentID)
+
+	s.setPackTypes("people", `[{"name":"Person","properties":{"nickname":{"type":"string"},"name":{"type":"string"}}}]`)
+
+	applied, err := s.repairer().Apply(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+	s.Require().Len(applied.Repairs, 1)
+	live := s.liveTypes()
+	s.Require().Len(live, 1)
+	s.Equal("Person", live[0].Name)
+}
+
+// TestLoneRowRefusesARetypeThatWouldCollideOnAKey is the one-row counterpart of
+// the key-clash check: objects may already exist under the catalogue spelling with
+// no registry row, so the collision is real even though there is one row.
+func (s *CaseCollisionSuite) TestLoneRowRefusesARetypeThatWouldCollideOnAKey() {
+	s.seedType("person", 1, `{"name":{"type":"string"}}`)
+	s.seedObject("Person", "ada")
+	s.seedObject("person", "ada")
+
+	_, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	message := s.requireRefusal(err)
+	s.Contains(message, "ada")
+	s.Contains(message, "would collide")
+}
+
+// TestMultiGroupProjectIsRepairedWholly: two collisions in one project are both
+// planned and both applied, and each carries its own versions.
+func (s *CaseCollisionSuite) TestMultiGroupProjectIsRepairedWholly() {
+	personID := s.seedType("Person", 1, `{"name":{"type":"string"}}`)
+	s.seedType("person", 1, `{"nickname":{"type":"string"}}`)
+	widgetID := s.seedType("Widget", 2, `{"label":{"type":"string"}}`)
+	s.seedType("widget", 1, `{"size":{"type":"integer"}}`)
+
+	plan, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+	s.Require().Len(plan.Repairs, 2, "both groups are planned")
+	s.Equal("Person", plan.Repairs[0].Winner.TypeName, "groups are ordered by folded name")
+	s.Equal("Widget", plan.Repairs[1].Winner.TypeName)
+
+	applied, err := s.repairer().Apply(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+	s.Require().Len(applied.Repairs, 2)
+
+	live := s.liveTypes()
+	s.Require().Len(live, 2, "one row per group remains")
+	s.Equal([]string{"Person", "Widget"}, []string{live[0].Name, live[1].Name})
+	s.Contains(live[0].Schema, "nickname")
+	s.Contains(live[1].Schema, "size")
+	s.Equal([]int{1, 2, 3}, s.versionNumbers(personID), "v1, carried v1, advance")
+	s.Equal([]int{1, 2, 3, 4}, s.versionNumbers(widgetID), "v1..v2, carried v1, advance")
+}
+
+// TestNewlyRequiredAndDroppedLiveConfigAreReported: the plan says what the merge
+// tightens and what the loser's row takes with it, instead of applying either
+// silently.
+func (s *CaseCollisionSuite) TestNewlyRequiredAndDroppedLiveConfigAreReported() {
+	s.seedType("Person", 1, `{"name":{"type":"string"}}`)
+	loserID := s.seedType("person", 1, `{"nickname":{"type":"string"}}`)
+	_, err := s.DB().NewRaw(`
+		UPDATE kb.project_object_schema_registry
+		SET json_schema = '{"type":"object","properties":{"nickname":{"type":"string"}},"required":["nickname"]}'::jsonb,
+		    description = 'a person from the legacy importer',
+		    ui_config = '{"icon":"user"}'::jsonb,
+		    extraction_config = '{"system_prompt":"extract people"}'::jsonb
+		WHERE id = ?::uuid
+	`, loserID).Exec(s.Ctx)
+	s.Require().NoError(err)
+
+	plan, err := s.repairer().Plan(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+	s.Require().Len(plan.Repairs, 1)
+	repair := plan.Repairs[0]
+	s.Equal([]string{"nickname"}, repair.NewlyRequired)
+	s.ElementsMatch([]string{"description", "ui_config", "extraction_config"}, repair.LoserLiveConfig)
+
+	_, err = s.repairer().Apply(s.Ctx, s.ProjectID)
+	s.Require().NoError(err)
+	live := s.liveTypes()
+	s.Require().Len(live, 1)
+	s.Contains(live[0].Schema, `"required": ["nickname"]`, "the loser's constraint is kept, and reported")
+}

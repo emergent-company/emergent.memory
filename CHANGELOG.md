@@ -28,6 +28,17 @@
   and both types; run the command, then restart. A single project can also be
   repaired on its own with `-project <uuid>`.
 
+  The command reads the same environment as `emergent-migrate`
+  (`DATABASE_URL`, else `POSTGRES_HOST`/`POSTGRES_PORT`/`POSTGRES_DB`, and the
+  `DB_*`/`MEMORY_PG_*` spellings), so it works unmodified inside the server
+  container. It refuses — naming the pack, the assignment and the type — when a
+  pack still offers the spelling being retired, including a **superseded
+  assignment that is still active** (mark that assignment inactive, or drop the
+  type from it, then re-run); when the pack that declares the winning type lacks a
+  property the merge would add, or declares it incompatibly; and when retyping the
+  losing type's objects would collide on an existing object key. Each of those is
+  a state to fix, not something the command resolves by guessing.
+
 ## [0.97.0] - 2026-11-15
 
 ### Breaking changes
