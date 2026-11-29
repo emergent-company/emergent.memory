@@ -837,12 +837,13 @@ func (h *A2AHandler) startA2ATask(c echo.Context, projectID, userID, userMessage
 	// Resolve the requested profile against what this definition actually
 	// offers. An unknown one is a client error, not a silent fallback: executing
 	// a plan request in build mode would hand the agent the tools it asked not
-	// to have.
+	// to have. The resolved profile is persisted on the run row below and the
+	// executor re-derives its overlay from that row (ApplyRunProfile), so the
+	// request does not carry the narrowed definition itself.
 	profile, ok := def.ProfileByID(profileID)
 	if !ok {
 		return writeA2AError(c, a2aValidationError("unknown profile: "+profileID))
 	}
-	effective := def.WithProfile(profile)
 
 	// Resolve or lazily create the context (kb.sessions).
 	session, err := h.repo.EnsureSessionForContext(ctx, projectID, contextID, strPtr(def.Name))
@@ -887,14 +888,12 @@ func (h *A2AHandler) startA2ATask(c echo.Context, projectID, userID, userMessage
 
 	orgID := h.a2aOrgID(ctx, c, projectID)
 	execReq := ExecuteRequest{
-		Agent:              agent,
-		AgentDefinition:    effective,
-		ProjectID:          projectID,
-		OrgID:              orgID,
-		UserID:             userID,
-		UserMessage:        userMessage,
-		Profile:            profile.ID,
-		NoWriteCredentials: profile.NoWriteCredentials,
+		Agent:           agent,
+		AgentDefinition: def,
+		ProjectID:       projectID,
+		OrgID:           orgID,
+		UserID:          userID,
+		UserMessage:     userMessage,
 		// TrustedInternal defaults false: an A2A surface must not reach internal agents.
 	}
 
@@ -972,23 +971,22 @@ func (h *A2AHandler) resumeA2ATask(c echo.Context, projectID, userID, userMessag
 	// Resume in the profile the paused run started in. Re-deriving it from the
 	// row (never from the resume message) is what stops a plan run that paused
 	// for input from coming back with the write tools it was denied. An
-	// unresolvable profile fails closed rather than widening to build.
-	profile, ok := def.ProfileByID(derefString(latest.Profile))
-	if !ok {
+	// unresolvable profile fails closed rather than widening to build. The
+	// executor re-applies the overlay from the row it creates for this turn
+	// (ApplyRunProfile); the check here turns it into a 4xx instead of a failed
+	// run.
+	if _, ok := def.ProfileByID(derefString(latest.Profile)); !ok {
 		return writeA2AError(c, a2aInvalidStateError(fmt.Sprintf(
 			"task was started in profile %q, which the agent no longer offers", derefString(latest.Profile))))
 	}
-	effective := def.WithProfile(profile)
 	execReq := ExecuteRequest{
-		Agent:              latest.Agent,
-		AgentDefinition:    effective,
-		ProjectID:          projectID,
-		OrgID:              orgID,
-		UserID:             userID,
-		UserMessage:        resumeMsg,
-		PauseClaimed:       pauseClaimed,
-		Profile:            profile.ID,
-		NoWriteCredentials: profile.NoWriteCredentials,
+		Agent:           latest.Agent,
+		AgentDefinition: def,
+		ProjectID:       projectID,
+		OrgID:           orgID,
+		UserID:          userID,
+		UserMessage:     resumeMsg,
+		PauseClaimed:    pauseClaimed,
 		// TrustedInternal defaults false: an A2A surface must not reach internal agents.
 	}
 

@@ -1458,6 +1458,10 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		TrustedInternal: req.TrustedInternal,
 		SourceSubject:   req.SourceSubject,
 		OrderedByUserID: orderedBy,
+		// The profile is fixed at creation and persisted on the row, which is
+		// what a resume/reclaim re-derives from (see ApplyRunProfile). An empty
+		// value is the default build profile (NULL).
+		Profile: strPtrIfNotEmpty(req.Profile),
 		// SubjectObjectID/Type are deliberately not copied here. Execute is also
 		// the inline reaction path, and kb.agent_runs.subject_object_id is reserved
 		// for work-owned queued runs: persisting it for every inline run would put
@@ -1489,6 +1493,21 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		// ordering person is resolved, so write it here rather than leave the run
 		// unattributable for its whole life.
 		ae.persistPreCreatedOrderer(dbCtx, run, req.UserID, nil)
+		// A pre-created row may have been inserted before its profile was known
+		// (the caller only learned it from a transport message). Carry it onto
+		// the row so a later resume re-derives it, exactly as the newly created
+		// path does below.
+		if run.Profile == nil {
+			if p := strPtrIfNotEmpty(req.Profile); p != nil {
+				run.Profile = p
+				if updateErr := ae.repo.UpdateRunProfile(dbCtx, run.ID, *p); updateErr != nil {
+					ae.log.Warn("failed to persist profile on pre-created agent run",
+						slog.String("run_id", run.ID),
+						slog.String("error", updateErr.Error()),
+					)
+				}
+			}
+		}
 	} else {
 		var createErr error
 		run, createErr = ae.repo.CreateRunWithOptions(dbCtx, createOpts)
@@ -1604,7 +1623,7 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 	stopHeartbeat := ae.repo.StartRunHeartbeat(run.ID, defaultRunHeartbeatInterval)
 	defer stopHeartbeat()
 
-	wsResult, wsErr = ae.provisionWorkspace(ctx, run.ID, &req)
+	wsResult, wsErr = ae.provisionWorkspace(ctx, run, &req)
 	if wsErr != nil {
 		// Fatal provisioning failure (e.g. image not ready) — fail the run
 		errMsg := wsErr.Error()
@@ -1855,7 +1874,7 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 	stopHeartbeat := ae.repo.StartRunHeartbeat(run.ID, defaultRunHeartbeatInterval)
 	defer stopHeartbeat()
 
-	wsResult, wsErr = ae.provisionWorkspace(ctx, run.ID, &req)
+	wsResult, wsErr = ae.provisionWorkspace(ctx, run, &req)
 	if wsErr != nil {
 		errMsg := wsErr.Error()
 		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, errMsg, 0)
@@ -2343,7 +2362,7 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 	stopHeartbeat := ae.repo.StartRunHeartbeat(newRun.ID, defaultRunHeartbeatInterval)
 	defer stopHeartbeat()
 
-	wsResult, wsErr = ae.provisionWorkspace(ctx, newRun.ID, &req)
+	wsResult, wsErr = ae.provisionWorkspace(ctx, newRun, &req)
 	if wsErr != nil {
 		errMsg := wsErr.Error()
 		_ = ae.repo.FailRunWithSteps(dbCtx, newRun.ID, errMsg, priorRun.StepCount)
@@ -3037,7 +3056,21 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 // Returns (result, nil) on success or degraded provisioning.
 // Returns (nil, error) for fatal pre-provisioning failures (e.g. image not ready) —
 // callers must fail the run with RunStatusError.
-func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, runID string, req *ExecuteRequest) (*sandbox.ProvisioningResult, error) {
+func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, req *ExecuteRequest) (*sandbox.ProvisioningResult, error) {
+	// The run row is the authority on the profile (see ApplyRunProfile). This is
+	// the one point every execution path passes through before a workspace, a
+	// credential or a tool is resolved, so a resume/reclaim caller that forgot
+	// the overlay cannot widen a plan run into build. It runs before the
+	// workspace preconditions below: a profile also names the prompt and the tool
+	// bans, which matter even for a definition with no sandbox.
+	if err := req.ApplyRunProfile(run); err != nil {
+		return nil, err
+	}
+	runID := ""
+	if run != nil {
+		runID = run.ID
+	}
+
 	// Check preconditions: feature enabled, provisioner available, definition has workspace config
 	if !ae.wsEnabled || ae.provisioner == nil {
 		return nil, nil
@@ -3088,13 +3121,18 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, runID string, r
 	// definition's sandbox config was already stripped by WithProfile, and
 	// req.EnvVars is the other source provisioning resolves
 	// (sandbox.ResolveGitTokenForRun prefers runtime env), so it is cleared here
-	// before the config reaches the provisioner.
-	if req.NoWriteCredentials {
-		for key := range req.EnvVars {
-			if sandbox.IsGitTokenEnvKey(key) {
-				delete(req.EnvVars, key)
+	// before the config reaches the provisioner. Build a filtered copy rather
+	// than deleting from the caller-owned map: the request may be reused, and a
+	// silent mutation of an input is the kind of side effect a retry reads as
+	// "the token was never there".
+	if req.NoWriteCredentials && len(req.EnvVars) > 0 {
+		filtered := make(map[string]string, len(req.EnvVars))
+		for key, value := range req.EnvVars {
+			if !sandbox.IsGitTokenEnvKey(key) {
+				filtered[key] = value
 			}
 		}
+		req.EnvVars = filtered
 	}
 
 	// Only a run that actually provisions gets an implicit source credential.

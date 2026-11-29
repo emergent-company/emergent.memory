@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -256,5 +257,97 @@ func TestPlanProfileRemovesAppendedTools(t *testing.T) {
 	// A definition without bans is untouched: the filter is a no-op for build.
 	if same := filterBannedTools(assembled[:3], bannedToolsOf(&AgentDefinition{Name: "build"})); len(same) != 3 {
 		t.Errorf("unbanned toolset length = %d, want 3", len(same))
+	}
+}
+
+// The persisted run row is the authority on the profile. This is the property
+// that makes plan mode safe on every execution path — a resume through a
+// surface that forgot to prepare the overlay (session UI, share, MCP, the
+// stream endpoint, a crash reclaim) still executes narrowed.
+func TestApplyRunProfile_TakesAuthorityFromTheRunRow(t *testing.T) {
+	def := workspaceDef()
+	run := &AgentRun{ID: "run-plan", Profile: strPtr(ProfilePlanID)}
+
+	req := ExecuteRequest{AgentDefinition: def}
+	if err := req.ApplyRunProfile(run); err != nil {
+		t.Fatalf("ApplyRunProfile: %v", err)
+	}
+
+	if req.Profile != ProfilePlanID {
+		t.Errorf("req.Profile = %q, want %q", req.Profile, ProfilePlanID)
+	}
+	if !req.NoWriteCredentials {
+		t.Error("plan run did not tighten the credential gate")
+	}
+	for _, banned := range []string{"workspace_write", "workspace_edit", "workspace_git", ToolNameSpawnAgents} {
+		if !containsString(req.AgentDefinition.BannedTools, banned) {
+			t.Errorf("effective bans = %v, want %q", req.AgentDefinition.BannedTools, banned)
+		}
+	}
+	// The definition is copied, not mutated: the repository caches it and the
+	// next build run must still see its write tools.
+	if containsString(def.BannedTools, "workspace_write") {
+		t.Error("the shared definition was mutated by a plan run")
+	}
+
+	// A build run (NULL/empty profile) leaves the request untouched, so a
+	// caller-supplied stricter gate is not loosened.
+	build := ExecuteRequest{AgentDefinition: def, NoWriteCredentials: true}
+	if err := build.ApplyRunProfile(&AgentRun{ID: "run-build"}); err != nil {
+		t.Fatalf("ApplyRunProfile(build): %v", err)
+	}
+	if build.Profile != "" || !build.NoWriteCredentials {
+		t.Errorf("build request = {profile:%q noWrite:%v}, want unchanged", build.Profile, build.NoWriteCredentials)
+	}
+}
+
+func TestApplyRunProfile_FailsClosedOnAnUnresolvableProfile(t *testing.T) {
+	def := workspaceDef()
+
+	// A profile the definition no longer offers must fail, never widen to build.
+	req := ExecuteRequest{AgentDefinition: def}
+	err := req.ApplyRunProfile(&AgentRun{ID: "run-1", Profile: strPtr("audit")})
+	if err == nil {
+		t.Fatal("unresolvable profile resolved; it must fail closed")
+	}
+	if !strings.Contains(err.Error(), "audit") {
+		t.Errorf("error = %v, want it to name the profile", err)
+	}
+
+	// Same for a run whose definition could not be resolved at all.
+	if err := (&ExecuteRequest{}).ApplyRunProfile(&AgentRun{ID: "run-2", Profile: strPtr(ProfilePlanID)}); err == nil {
+		t.Fatal("profile run with no definition resolved; it must fail closed")
+	}
+
+	// The disabled built-in is gone, so a row that recorded it fails closed too.
+	disabled := workspaceDef()
+	disabled.Config = map[string]any{ProfilesConfigKey: []any{map[string]any{"id": ProfilePlanID, "disabled": true}}}
+	req = ExecuteRequest{AgentDefinition: disabled}
+	if err := req.ApplyRunProfile(&AgentRun{ID: "run-3", Profile: strPtr(ProfilePlanID)}); err == nil {
+		t.Fatal("run in a disabled profile executed; it must fail closed")
+	}
+}
+
+// The enforcement point is provisionWorkspace, which every execution path
+// passes through before a credential or a tool is resolved. A workspace-less
+// executor still runs the derivation (it returns nil, nil afterwards), so this
+// exercises the wiring without a sandbox.
+func TestProvisionWorkspaceAppliesRunProfileFromTheRow(t *testing.T) {
+	ae := &AgentExecutor{}
+	req := ExecuteRequest{AgentDefinition: workspaceDef()}
+	run := &AgentRun{ID: "run-plan", Profile: strPtr(ProfilePlanID)}
+
+	ws, err := ae.provisionWorkspace(context.Background(), run, &req)
+	if err != nil {
+		t.Fatalf("provisionWorkspace: %v", err)
+	}
+	if ws != nil {
+		t.Fatalf("workspace-less executor provisioned %+v", ws)
+	}
+	if !req.NoWriteCredentials {
+		t.Error("provisionWorkspace did not apply the run's credential gate")
+	}
+	if !containsString(req.AgentDefinition.BannedTools, "workspace_write") {
+		t.Error("provisionWorkspace did not apply the run's tool bans")
 	}
 }

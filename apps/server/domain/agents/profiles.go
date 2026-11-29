@@ -2,6 +2,7 @@ package agents
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/emergent-company/emergent.memory/domain/sandbox"
@@ -39,6 +40,10 @@ type AgentProfile struct {
 	// provision with, so the run can read the repository but cannot push. This
 	// is the capability boundary: the sandbox is per run, so a local write is
 	// discarded, and without a credential there is nothing to deliver with.
+	//
+	// It is a capability narrowing, not a network sandbox: bash still runs
+	// repository code, and the run keeps the Memory API token it needs to call
+	// tools. A hostile repository is not made safe by plan mode.
 	NoWriteCredentials bool `json:"noWriteCredentials,omitempty"`
 
 	// SystemPromptSuffix is appended to the definition's system prompt for a run
@@ -58,9 +63,9 @@ const planSystemPromptSuffix = `## Plan mode
 You are in **plan mode**. Investigate and propose; do not change anything.
 
 - You have no write, edit or git tool, and this workspace was cloned without
-  credentials, so nothing you do here can reach a remote. Do not try to work
-  around it with shell redirection, a commit, the GitHub CLI, or a network
-  request: the attempt fails and costs a step.
+  git credentials, so you cannot commit, push or otherwise deliver a change. Do
+  not try to work around it with shell redirection, a commit, the GitHub CLI, or
+  a network request: the attempt fails and costs a step.
 - You cannot delegate the change to a sub-agent either. Implementation is the
   user's next step, in build mode.
 - Read the code, run builds and tests, and then answer with the plan: the files
@@ -97,6 +102,13 @@ func BuiltinPlanProfile() AgentProfile {
 // and Disabled removes it. The order is stable (built-ins first, then stored
 // entries in their configured order) so a client's mode list does not shuffle
 // between reads.
+//
+// Replacement is wholesale and deliberate: `{"id":"plan","label":"Plan"}` drops
+// every safety field the built-in carried. Config is the definition editor's
+// privilege boundary — an editor who could rewrite Config could grant the write
+// tools directly — so the reserved id is not merged. Client surfaces still
+// advertise the entry as "Plan", so weakening it is a reviewed edit, not a
+// silent capability change.
 func (d *AgentDefinition) Profiles() []AgentProfile {
 	if d == nil {
 		return nil
@@ -172,6 +184,43 @@ func (d *AgentDefinition) configuredProfiles() []AgentProfile {
 		return nil
 	}
 	return out
+}
+
+// ApplyRunProfile makes the persisted run row the authority on the profile.
+//
+// Every execution entry point — a fresh run, a HITL resume, a share/anonymous
+// resume, a crash or lease reclaim, an in-process session UI, a coordination
+// child — carries an ExecuteRequest whose AgentDefinition and
+// NoWriteCredentials the caller may or may not have prepared. The run row is the
+// one thing they all have in common, and it is written at creation, so
+// re-deriving the overlay here is what makes the read-only guarantee a property
+// of the executor rather than of every caller remembering two new fields.
+//
+// An empty profile is the default (build) run: the request is left as given. A
+// profile the definition no longer offers is an error, never a fallback to
+// build — widening is exactly the escalation the profile exists to prevent, and
+// a caller that cannot fail closed must not silently run with write tools.
+func (req *ExecuteRequest) ApplyRunProfile(run *AgentRun) error {
+	if req == nil || run == nil {
+		return nil
+	}
+	profileID := strings.TrimSpace(derefString(run.Profile))
+	if profileID == "" {
+		return nil
+	}
+	if req.AgentDefinition == nil {
+		return fmt.Errorf("run %s records profile %q but no agent definition was resolved", run.ID, profileID)
+	}
+	profile, ok := req.AgentDefinition.ProfileByID(profileID)
+	if !ok || profile.ID == "" {
+		return fmt.Errorf("run %s records profile %q, which agent definition %q no longer offers", run.ID, profileID, req.AgentDefinition.Name)
+	}
+	req.AgentDefinition = req.AgentDefinition.WithProfile(profile)
+	req.Profile = profile.ID
+	if profile.NoWriteCredentials {
+		req.NoWriteCredentials = true
+	}
+	return nil
 }
 
 // ProfileByID resolves a selectable profile by id. An empty id is the default
