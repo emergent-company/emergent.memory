@@ -351,3 +351,43 @@ func TestProvisionWorkspaceAppliesRunProfileFromTheRow(t *testing.T) {
 		t.Error("provisionWorkspace did not apply the run's tool bans")
 	}
 }
+
+// A stored profile that denies write credentials must not leave spawn_agents
+// available. A spawned child is provisioned and credentialed on its own, so
+// delegation is a write path that bypasses the credential strip; the built-in
+// plan names the ban explicitly, and a configured profile gets it too.
+func TestWithProfile_NoWriteCredentialsBansSpawn(t *testing.T) {
+	def := workspaceDef()
+	def.Config = map[string]any{ProfilesConfigKey: []any{
+		map[string]any{"id": "audit", "label": "Audit", "noWriteCredentials": true, "bannedTools": []any{"workspace_git"}},
+	}}
+	profile, ok := def.ProfileByID("audit")
+	if !ok {
+		t.Fatal("configured audit profile missing")
+	}
+	effective := def.WithProfile(profile)
+
+	if !containsString(effective.BannedTools, ToolNameSpawnAgents) {
+		t.Errorf("audit bans = %v, want %q added with the credential gate", effective.BannedTools, ToolNameSpawnAgents)
+	}
+	// Only the named bans are added: the profile did not ask for the other
+	// workspace write tools, and WithProfile does not invent them.
+	if containsString(effective.BannedTools, "workspace_write") {
+		t.Errorf("audit bans = %v, must not gain workspace_write", effective.BannedTools)
+	}
+
+	// The executor enforces the same invariant from the flag alone, so a request
+	// that set NoWriteCredentials without an applied profile is closed too.
+	assembled := []tool.Tool{namedTool{ToolNameSpawnAgents}, namedTool{ToolNameListAvailableAgents}}
+	got := filterBannedTools(assembled, runBannedTools(ExecuteRequest{AgentDefinition: &AgentDefinition{Name: "coding"}, NoWriteCredentials: true}))
+	names := make([]string, 0, len(got))
+	for _, tl := range got {
+		names = append(names, tl.Name())
+	}
+	if containsString(names, ToolNameSpawnAgents) {
+		t.Errorf("assembled tools = %v, want spawn_agents removed by the credential gate", names)
+	}
+	if !containsString(names, ToolNameListAvailableAgents) {
+		t.Errorf("assembled tools = %v, want list_available_agents kept (it only reads)", names)
+	}
+}
