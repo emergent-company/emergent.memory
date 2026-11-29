@@ -16,6 +16,42 @@ import (
 // truncated chain is a wrong answer that reads as a valid one.
 const MaxTypeTreeDepth = 32
 
+// ResolveTypeName returns the spelling the registry holds for name, and whether it
+// resolves at all. It is the one place the name order is written down, because two
+// callers depend on it agreeing:
+//
+//   - a live row's spelling wins, since the project's row is what stands for the
+//     type (the registry's uniqueness is case-insensitive, the resolver's identity
+//     is not, so an edge must be stored with the live spelling to be walked);
+//   - the reserved root is matched by exact spelling first, and a case variant of
+//     it resolves to the root when no live row matches — the root is implicit, and
+//     a project row spelled differently from it is a type of its own (D3, D8);
+//   - otherwise the catalogue's spelling, which the write projects (D5).
+//
+// live and catalogue map a folded name to that set's spelling. A caller that
+// persists an edge must persist what this returns, or it stores an edge the
+// resolver walks past.
+func ResolveTypeName(name string, live, catalogue map[string]string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", false
+	}
+	if name == RootTypeName {
+		return RootTypeName, true
+	}
+	folded := strings.ToLower(name)
+	if spelling, ok := live[folded]; ok {
+		return spelling, true
+	}
+	if strings.EqualFold(name, RootTypeName) {
+		return RootTypeName, true
+	}
+	if spelling, ok := catalogue[folded]; ok {
+		return spelling, true
+	}
+	return "", false
+}
+
 // TypeNode is one object type as the tree resolver sees it: a name, the parent
 // it declares (empty when it declares none) and its own property declarations.
 type TypeNode struct {
