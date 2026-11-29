@@ -13905,7 +13905,7 @@ info:
     name: MIT
     url: https://opensource.org/licenses/MIT
   title: Memory API
-  version: 0.106.0
+  version: 0.107.0
 paths:
   /.well-known/oauth-authorization-server:
     get:
