@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"google.golang.org/adk/v2/tool"
 )
 
 func workspaceDef() *AgentDefinition {
@@ -31,7 +33,7 @@ func TestProfiles_BuiltinPlanOnlyWhenTheDefinitionHasAWorkspace(t *testing.T) {
 	if !profiles[0].NoWriteCredentials {
 		t.Error("built-in plan must deny write credentials")
 	}
-	for _, want := range []string{"workspace_write", "workspace_edit", "workspace_git"} {
+	for _, want := range []string{"workspace_write", "workspace_edit", "workspace_git", ToolNameSpawnAgents} {
 		if !containsString(profiles[0].BannedTools, want) {
 			t.Errorf("built-in plan bans %v, want %q", profiles[0].BannedTools, want)
 		}
@@ -40,6 +42,13 @@ func TestProfiles_BuiltinPlanOnlyWhenTheDefinitionHasAWorkspace(t *testing.T) {
 	noWorkspace := &AgentDefinition{Name: "review"}
 	if got := noWorkspace.Profiles(); len(got) != 0 {
 		t.Fatalf("workspace-less definition profiles = %+v, want none", got)
+	}
+	// A stored workspace config that is disabled provisions no workspace, so it
+	// offers no plan profile either.
+	disabled := workspaceDef()
+	disabled.SandboxConfig["enabled"] = false
+	if got := disabled.Profiles(); len(got) != 0 {
+		t.Fatalf("disabled-workspace definition profiles = %+v, want none", got)
 	}
 	// A nil definition must not panic: the A2A card builds skills from whatever
 	// the repository returned.
@@ -190,4 +199,62 @@ func containsString(haystack []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+// namedTool is a minimal tool.Tool, used to assert ban filtering by name.
+type namedTool struct{ name string }
+
+func (n namedTool) Name() string        { return n.name }
+func (n namedTool) Description() string { return "" }
+func (n namedTool) IsLongRunning() bool { return false }
+
+// TestPlanProfileRemovesAppendedTools pins the ban against the FINAL assembled
+// toolset. Workspace, coordination and terminator tools are appended after the
+// pool resolves, so a ban that only ran on the pool result would leave the
+// profile's write tools visible to the model.
+func TestPlanProfileRemovesAppendedTools(t *testing.T) {
+	def := workspaceDef()
+	profile, ok := def.ProfileByID(ProfilePlanID)
+	if !ok {
+		t.Fatal("built-in plan profile missing")
+	}
+	effective := def.WithProfile(profile)
+
+	assembled := []tool.Tool{
+		namedTool{"brave_search"},          // a pool tool
+		namedTool{"workspace_read"},        // read stays: plan still investigates
+		namedTool{"workspace_bash"},        // tests stay
+		namedTool{"workspace_write"},       // appended workspace tool, must go
+		namedTool{"workspace_edit"},        // appended workspace tool, must go
+		namedTool{"workspace_git"},         // appended workspace tool, must go
+		namedTool{"spawn_agents"},          // delegation side door, must go
+		namedTool{"list_available_agents"}, // read-only, stays
+		namedTool{"web-search-brave"},      // the definition's own ban, must stay banned
+		nil,                                // a nil append is dropped, not a panic
+	}
+
+	got := filterBannedTools(assembled, bannedToolsOf(effective))
+	names := make([]string, 0, len(got))
+	for _, tl := range got {
+		names = append(names, tl.Name())
+	}
+
+	for _, want := range []string{"workspace_read", "workspace_bash", "brave_search", "list_available_agents"} {
+		if !containsString(names, want) {
+			t.Errorf("plan toolset = %v, want %q kept", names, want)
+		}
+	}
+	for _, banned := range []string{"workspace_write", "workspace_edit", "workspace_git", "spawn_agents", "web-search-brave"} {
+		if containsString(names, banned) {
+			t.Errorf("plan toolset = %v, want %q removed", names, banned)
+		}
+	}
+	if len(got) != 4 {
+		t.Errorf("plan toolset = %v, want exactly the 4 permitted tools", names)
+	}
+
+	// A definition without bans is untouched: the filter is a no-op for build.
+	if same := filterBannedTools(assembled[:3], bannedToolsOf(&AgentDefinition{Name: "build"})); len(same) != 3 {
+		t.Errorf("unbanned toolset length = %d, want 3", len(same))
+	}
 }

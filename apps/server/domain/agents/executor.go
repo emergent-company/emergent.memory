@@ -3588,19 +3588,7 @@ func (ae *AgentExecutor) runPipeline(
 	resolvedTools = ae.toolPool.StripOperatorTools(ctx, resolvedTools)
 
 	// Filter out banned tools
-	if req.AgentDefinition != nil && len(req.AgentDefinition.BannedTools) > 0 {
-		banned := make(map[string]bool)
-		for _, name := range req.AgentDefinition.BannedTools {
-			banned[name] = true
-		}
-		filtered := make([]tool.Tool, 0, len(resolvedTools))
-		for _, t := range resolvedTools {
-			if !banned[t.Name()] {
-				filtered = append(filtered, t)
-			}
-		}
-		resolvedTools = filtered
-	}
+	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req.AgentDefinition))
 
 	// Add coordination tools (spawn_agents, list_available_agents) for top-level or opted-in agents
 	coordTools, coordDeps, err := ae.buildCoordinationTools(ctx, req, run.ID)
@@ -3710,6 +3698,13 @@ func (ae *AgentExecutor) runPipeline(
 			slog.Int("count", len(resolvedTools)),
 		)
 	}
+
+	// The ban is the schema-level removal, so it is applied to the FINAL set:
+	// coordination, workspace, ask and work tools are appended after the pool
+	// resolves, and a ban that only ran on the pool would leave a profile's
+	// write tools (workspace_write/workspace_edit/workspace_git) and its
+	// delegation side door (spawn_agents) visible to the model.
+	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req.AgentDefinition))
 
 	// Persist the final tool list on the run record for observability
 	if len(resolvedTools) > 0 {
@@ -5826,6 +5821,38 @@ func groupHasOfferedCallableTool(def *AgentDefinition, members []string, scopes 
 		}
 	}
 	return false
+}
+
+// bannedToolsOf returns the definition's banned tool names, or nil. A nil or
+// definition-less run bans nothing.
+func bannedToolsOf(def *AgentDefinition) []string {
+	if def == nil {
+		return nil
+	}
+	return def.BannedTools
+}
+
+// filterBannedTools removes the tools the definition bans from an assembled
+// toolset. BannedTools is a visibility rule (the model never sees the tool), so
+// it is applied to the final list rather than only to the pool result: workspace
+// tools, coordination tools and the ask/work terminators are appended after the
+// pool resolves, and a profile narrows a run precisely by banning those.
+func filterBannedTools(tools []tool.Tool, banned []string) []tool.Tool {
+	if len(banned) == 0 || len(tools) == 0 {
+		return tools
+	}
+	blocked := make(map[string]bool, len(banned))
+	for _, name := range banned {
+		blocked[name] = true
+	}
+	out := make([]tool.Tool, 0, len(tools))
+	for _, t := range tools {
+		if t == nil || blocked[t.Name()] {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // toolOfferedByDefinition mirrors toolpool.filterToolDefs for a single tool: the

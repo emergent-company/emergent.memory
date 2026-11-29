@@ -61,6 +61,8 @@ You are in **plan mode**. Investigate and propose; do not change anything.
   credentials, so nothing you do here can reach a remote. Do not try to work
   around it with shell redirection, a commit, the GitHub CLI, or a network
   request: the attempt fails and costs a step.
+- You cannot delegate the change to a sub-agent either. Implementation is the
+  user's next step, in build mode.
 - Read the code, run builds and tests, and then answer with the plan: the files
   to change, the edits, and how each one would be verified.
 - If the user asks you to implement the change, say plainly that it needs build
@@ -69,12 +71,21 @@ You are in **plan mode**. Investigate and propose; do not change anything.
 // BuiltinPlanProfile returns the built-in read-only profile. It is offered by
 // every definition with a workspace; definitions without one have no
 // repository to protect and no plan/build distinction to make.
+//
+// spawn_agents is banned as well: a delegated child is provisioned and
+// credentialed on its own, so leaving it available would let a plan run hand the
+// write away instead of doing it. list_available_agents stays — it only reads.
 func BuiltinPlanProfile() AgentProfile {
 	return AgentProfile{
-		ID:                 ProfilePlanID,
-		Label:              "Plan",
-		Description:        "Read-only investigation: propose the change, do not modify or push.",
-		BannedTools:        []string{"workspace_write", "workspace_edit", "workspace_git"},
+		ID:          ProfilePlanID,
+		Label:       "Plan",
+		Description: "Read-only investigation: propose the change, do not modify or push.",
+		BannedTools: []string{
+			"workspace_write",
+			"workspace_edit",
+			"workspace_git",
+			ToolNameSpawnAgents,
+		},
 		NoWriteCredentials: true,
 		SystemPromptSuffix: planSystemPromptSuffix,
 	}
@@ -92,7 +103,7 @@ func (d *AgentDefinition) Profiles() []AgentProfile {
 	}
 
 	out := make([]AgentProfile, 0, 4)
-	if len(d.SandboxConfig) > 0 {
+	if d.hasWorkspace() {
 		out = append(out, BuiltinPlanProfile())
 	}
 
@@ -121,6 +132,21 @@ func (d *AgentDefinition) Profiles() []AgentProfile {
 		}
 	}
 	return out
+}
+
+// hasWorkspace reports whether the definition actually provisions a workspace.
+// A stored SandboxConfig with enabled=false is not one: the provisioner returns
+// no workspace for it, so there is no repository for a plan run to protect and
+// no plan/build distinction to offer.
+func (d *AgentDefinition) hasWorkspace() bool {
+	if d == nil || len(d.SandboxConfig) == 0 {
+		return false
+	}
+	cfg, err := sandbox.ParseAgentSandboxConfig(d.SandboxConfig)
+	if err != nil || cfg == nil {
+		return false
+	}
+	return cfg.Enabled
 }
 
 // configuredProfiles decodes Config[ProfilesConfigKey]. The value arrives either
