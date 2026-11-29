@@ -10,6 +10,12 @@
   does run it retypes the losing type's objects, folds the losing definition
   into the winner under the inherited-property rules, and carries every version
   snapshot onto the winner so no definition is lost.
+- Object-type names are now unique per project, case-insensitively. An upgrade
+  that finds two rows with the exact same name keeps the highest-versioned row
+  under that name and retires the others **in place** — renamed to
+  `<name>~superseded-<id>`, disabled, and pointed at the winner — so their
+  definition history is preserved rather than cascade-deleted. `~` is now
+  reserved in a declared type name.
 
 ### Upgrade notes — run before the next release
 

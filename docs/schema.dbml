@@ -2262,6 +2262,16 @@ Table "kb"."project_object_schema_registry" {
   "created_at" timestamptz [not null, default: `now()`]
   "updated_at" timestamptz [not null, default: `now()`]
   "namespace" text
+  "parent_type" text [note: 'Immediate parent type name, resolving within the project\'s live types and terminating at the reserved root Thing. Backfilled by the hierarchy reconciliation, not by this migration.']
+  "projected" boolean [not null, default: false, note: 'True when this row exists only to make a descendant\'s ancestor chain resolvable (an ancestor projected from the catalogue rather than requested or installed). Projected rows are not offered to extraction.']
+  "superseded_by" uuid [note: 'The live row that replaced this one, when a duplicate spelling or name collision was resolved in its favour.']
+  "superseded_at" timestamptz [note: 'When set, this row is retired: it is never listed, counted or resolved as a live type. Retired rows are kept so their definition history survives. `superseded_at IS NULL` is the definition of a live row.']
+
+  Indexes {
+    (project_id) [name: "idx_object_schema_registry_live_project", note: '(superseded_at IS NULL)']
+    (project_id, parent_type) [name: "idx_object_schema_registry_project_parent"]
+    (project_id, `lower(type_name)`) [name: "uq_object_schema_registry_project_type_lower", unique]
+  }
 }
 
 Table "kb"."project_object_schema_registry_versions" {
@@ -2281,6 +2291,7 @@ Table "kb"."project_object_schema_registry_versions" {
   "namespace" text
   "created_by" uuid
   "created_at" timestamptz [not null, default: `now()`]
+  "parent_type" text
 
   Indexes {
     (registry_id, schema_version) [unique]
@@ -3363,6 +3374,7 @@ Ref: "kb"."project_memberships"."project_id" > "kb"."projects"."id"
 Ref: "kb"."project_memberships"."user_id" > "core"."user_profiles"."id"
 Ref: "kb"."project_model_config"."project_id" > "kb"."projects"."id"
 Ref: "kb"."project_object_schema_registry"."project_id" > "kb"."projects"."id"
+Ref: "kb"."project_object_schema_registry"."superseded_by" > "kb"."project_object_schema_registry"."id"
 Ref: "kb"."project_object_schema_registry_versions"."registry_id" > "kb"."project_object_schema_registry"."id"
 Ref: "kb"."project_provider_configs"."project_id" > "kb"."projects"."id"
 Ref: "kb"."project_schemas"."project_id" > "kb"."projects"."id"

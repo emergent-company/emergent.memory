@@ -31,6 +31,23 @@ func (s *CaseCollisionSuite) SetupSuite() {
 	s.BaseSuite.SetupSuite()
 }
 
+// SetupTest removes the hierarchy migration's case-insensitive uniqueness index
+// for the duration of one test. The repair command's contract is explicitly to
+// run against the PRE-migration schema, where two spellings that differ only in
+// case can coexist; the migration that forbids that is precisely what this
+// command exists to unblock. Each test runs in a transaction that is rolled
+// back, so the index is restored afterwards.
+func (s *CaseCollisionSuite) SetupTest() {
+	s.BaseSuite.SetupTest()
+	if s.IsExternal() {
+		return
+	}
+	_, err := s.DB().NewRaw(
+		"DROP INDEX IF EXISTS kb.uq_object_schema_registry_project_type_lower",
+	).Exec(s.Ctx)
+	s.Require().NoError(err, "drop the post-migration uniqueness index to recreate the pre-migration schema")
+}
+
 // testCatalogue is the shipped vocabulary reduced to what these tests need. The
 // real catalogue is exercised by TestCatalogueFromShippedCatalogue.
 func testCatalogue() schemaregistry.Catalogue {
