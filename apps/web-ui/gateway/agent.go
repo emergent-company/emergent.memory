@@ -1864,6 +1864,14 @@ func maxTokensInputValue(m *ModelConfig) string {
 // sandboxToolNames are the only workspace tools memory accepts.
 var sandboxToolNames = []string{"bash", "read", "write", "edit", "glob", "grep", "git", "run_python", "run_go", "ast_grep"}
 
+// Sandbox behaviour select values. The API treats "" as the default (structured
+// run mode, output proxy off), so those are the page's default selections too.
+const (
+	sandboxRunModeStructured = "structured"
+	sandboxRunModeMini       = "mini"
+	sandboxOutputProxyOff    = "off"
+)
+
 // uiAgentSandbox renders the per-agent sandbox config page. ?updated=1 /
 // ?err=1 surface PRG feedback from the update flow, mirroring uiAgentSettings.
 // The provider and image catalogs are best-effort — a provider-list failure
@@ -1907,55 +1915,105 @@ func (s *Server) uiAgentSandbox(c echo.Context) error {
 	return s.page(c, pageTitle(agent.Name, "Sandbox"), AgentSandboxPage(data))
 }
 
-// uiAgentSandboxUpdate handles the sandbox form (PRG). It maps form fields
-// onto AgentSandboxConfig — empty tools means "all allowed", repo_source is
-// only set for fixed/task_context, URL is only valid for fixed — then persists
-// via SetAgentSandboxConfig.
+// uiAgentSandboxUpdate handles the sandbox form (PRG). It reads the stored
+// workspace config first and applies the form onto it (mergeSandboxForm), then
+// persists the result via SetAgentSandboxConfig. The endpoint is a full
+// replace, so reading first is what keeps fields the form does not carry —
+// the server-managed git_token and any field added server-side after this page
+// was written — from being erased by a save (issue #1393).
 func (s *Server) uiAgentSandboxUpdate(c echo.Context) error {
 	ctx := c.Request().Context()
 	id := c.Param("id")
+	redirect := "/agents/" + url.PathEscape(id) + "/sandbox"
 
-	cfg := &AgentSandboxConfig{
-		Enabled:   c.FormValue("enabled") == "on",
-		Provider:  strings.TrimSpace(c.FormValue("provider")),
-		BaseImage: strings.TrimSpace(c.FormValue("baseImage")),
-		// A git token is a server-managed secret: the form stores a reference, not
-		// a literal (issue #1844).
-		GitTokenSecretRef: strings.TrimSpace(c.FormValue("gitTokenSecretRef")),
+	existing, err := s.memory.GetAgentSandboxConfig(ctx, id)
+	if err != nil {
+		return redirectWithError(c, redirect, err)
+	}
+	form, err := c.FormParams()
+	if err != nil {
+		return redirectWithError(c, redirect, err)
+	}
+	cfg, err := mergeSandboxForm(existing, form)
+	if err != nil {
+		return redirectWithError(c, redirect, err)
+	}
+	if _, err := s.memory.SetAgentSandboxConfig(ctx, id, cfg); err != nil {
+		return redirectWithError(c, redirect, err)
+	}
+	return c.Redirect(http.StatusSeeOther, redirect+"?updated=1")
+}
+
+// mergeSandboxForm applies the fields the sandbox form carries onto the stored
+// workspace config, returning a new config. Everything else is copied from
+// existing (which may be nil when nothing is stored yet), so a save can never
+// erase a field the form does not know about — that full-replace-from-scratch
+// shape is exactly what silently dropped output_proxy and run_mode (issue
+// #1393).
+//
+// Form semantics: an empty tool list means "all allowed" (the boxes carry the
+// complete allowlist, so unchecking every box clears it), repo_source is only
+// set for fixed/task_context, and env_vars are a full replace of the textarea's
+// content.
+func mergeSandboxForm(existing *AgentSandboxConfig, form url.Values) (*AgentSandboxConfig, error) {
+	cfg := &AgentSandboxConfig{}
+	if existing != nil {
+		*cfg = *existing
 	}
 
-	switch repoType := strings.TrimSpace(c.FormValue("repoSourceType")); repoType {
+	cfg.Enabled = form.Get("enabled") == "on"
+	cfg.Provider = strings.TrimSpace(form.Get("provider"))
+	cfg.BaseImage = strings.TrimSpace(form.Get("baseImage"))
+	// A git token is a server-managed secret: the form stores a reference, not
+	// a literal (issue #1844).
+	cfg.GitTokenSecretRef = strings.TrimSpace(form.Get("gitTokenSecretRef"))
+
+	// The selects always submit a concrete value; normalize the defaults back to
+	// the canonical empty form the API stores ("" means structured / off).
+	cfg.RunMode = strings.TrimSpace(form.Get("runMode"))
+	if cfg.RunMode == sandboxRunModeStructured {
+		cfg.RunMode = ""
+	}
+	cfg.OutputProxy = strings.TrimSpace(form.Get("outputProxy"))
+	if cfg.OutputProxy == sandboxOutputProxyOff {
+		cfg.OutputProxy = ""
+	}
+
+	switch repoType := strings.TrimSpace(form.Get("repoSourceType")); repoType {
 	case "fixed":
-		urlStr := strings.TrimSpace(c.FormValue("repoSourceUrl"))
+		urlStr := strings.TrimSpace(form.Get("repoSourceUrl"))
 		if urlStr == "" {
-			return redirectWithError(c, "/agents/"+url.PathEscape(id)+"/sandbox", fmt.Errorf("repository URL is required for a fixed source"))
+			return nil, fmt.Errorf("repository URL is required for a fixed source")
 		}
-		cfg.RepoSource = &RepoSourceConfig{Type: "fixed", URL: urlStr, Branch: strings.TrimSpace(c.FormValue("repoSourceBranch"))}
+		cfg.RepoSource = &RepoSourceConfig{Type: "fixed", URL: urlStr, Branch: strings.TrimSpace(form.Get("repoSourceBranch"))}
 	case "task_context":
-		cfg.RepoSource = &RepoSourceConfig{Type: "task_context", Branch: strings.TrimSpace(c.FormValue("repoSourceBranch"))}
+		cfg.RepoSource = &RepoSourceConfig{Type: "task_context", Branch: strings.TrimSpace(form.Get("repoSourceBranch"))}
 	default: // "none" / empty → no repo source
 		cfg.RepoSource = nil
 	}
 
-	if tools := c.Request().Form["sandboxTool"]; len(tools) > 0 {
+	cfg.Tools = nil
+	if tools := form["sandboxTool"]; len(tools) > 0 {
 		cfg.Tools = tools
 	}
 
-	cpu := strings.TrimSpace(c.FormValue("cpu"))
-	mem := strings.TrimSpace(c.FormValue("memory"))
-	disk := strings.TrimSpace(c.FormValue("disk"))
+	cpu := strings.TrimSpace(form.Get("cpu"))
+	mem := strings.TrimSpace(form.Get("memory"))
+	disk := strings.TrimSpace(form.Get("disk"))
+	cfg.ResourceLimits = nil
 	if cpu != "" || mem != "" || disk != "" {
 		cfg.ResourceLimits = &ResourceLimits{CPU: cpu, Memory: mem, Disk: disk}
 	}
 
-	for _, line := range strings.Split(c.FormValue("setupCommands"), "\n") {
+	cfg.SetupCommands = nil
+	for _, line := range strings.Split(form.Get("setupCommands"), "\n") {
 		if cmd := strings.TrimSpace(line); cmd != "" {
 			cfg.SetupCommands = append(cfg.SetupCommands, cmd)
 		}
 	}
 
 	cfg.EnvVars = map[string]string{}
-	for _, line := range strings.Split(c.FormValue("envVars"), "\n") {
+	for _, line := range strings.Split(form.Get("envVars"), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -1963,18 +2021,15 @@ func (s *Server) uiAgentSandboxUpdate(c echo.Context) error {
 		k, v, ok := strings.Cut(line, "=")
 		k = strings.TrimSpace(k)
 		if !ok || k == "" {
-			return redirectWithError(c, "/agents/"+url.PathEscape(id)+"/sandbox", fmt.Errorf("env vars: each line must be KEY=VALUE"))
+			return nil, fmt.Errorf("env vars: each line must be KEY=VALUE")
 		}
 		if isGitTokenEnvKey(k) {
-			return redirectWithError(c, "/agents/"+url.PathEscape(id)+"/sandbox", fmt.Errorf("a git token must be set via the Git token reference, not an environment variable"))
+			return nil, fmt.Errorf("a git token must be set via the Git token reference, not an environment variable")
 		}
 		cfg.EnvVars[k] = strings.TrimSpace(v)
 	}
 
-	if _, err := s.memory.SetAgentSandboxConfig(ctx, id, cfg); err != nil {
-		return redirectWithError(c, "/agents/"+url.PathEscape(id)+"/sandbox", err)
-	}
-	return c.Redirect(http.StatusSeeOther, "/agents/"+url.PathEscape(id)+"/sandbox?updated=1")
+	return cfg, nil
 }
 
 // --- sandbox form helpers (used by AgentSandboxPage) ---
@@ -2035,6 +2090,24 @@ func sandboxResourceValue(cfg *AgentSandboxConfig, kind string) string {
 		return cfg.ResourceLimits.Disk
 	}
 	return ""
+}
+
+// sandboxRunMode returns the run mode the form should show, defaulting to
+// "structured" when unset ("" means structured server-side).
+func sandboxRunMode(cfg *AgentSandboxConfig) string {
+	if cfg == nil || cfg.RunMode == "" {
+		return sandboxRunModeStructured
+	}
+	return cfg.RunMode
+}
+
+// sandboxOutputProxy returns the output-proxy mode the form should show,
+// defaulting to "off" when unset ("" means off server-side).
+func sandboxOutputProxy(cfg *AgentSandboxConfig) string {
+	if cfg == nil || cfg.OutputProxy == "" {
+		return sandboxOutputProxyOff
+	}
+	return cfg.OutputProxy
 }
 
 func sandboxBaseImage(cfg *AgentSandboxConfig) string {
