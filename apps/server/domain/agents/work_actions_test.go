@@ -557,3 +557,167 @@ func TestWorkActionsRequestChanges_SkipsForeignClaimedIssue(t *testing.T) {
 	require.Equal(t, 0, countWorkFeedback(t, ctx, repo, projectID, canonicalID))
 	require.Equal(t, 0, countQueuedSubjectRuns(t, ctx, repo, canonicalID))
 }
+
+// TestWorkActionsRequestChanges_SupersedesPausedRun is the #1359 regression: the
+// item's most recent run is parked in input-required (the step-budget park), so
+// it holds the subject's single live-run claim. request-changes must supersede
+// that parked run and enqueue the rework run, instead of committing
+// review→revision and then failing to record the feedback against an empty run
+// id (which stranded the item in revision with no run and no feedback).
+func TestWorkActionsRequestChanges_SupersedesPausedRun(t *testing.T) {
+	ctx, db, repo, gSvc, projectID := setupWorkActions(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "researcher", `{"requiresReview":true}`)
+	agentID := insertWorkAgent(t, db, ctx, projectID, "researcher", defID)
+
+	canonicalID := createWorkObject(t, ctx, gSvc, projectID, "k-paused-rework", "review", "researcher")
+	pausedRunID := seedWorkRun(t, ctx, db, agentID, canonicalID, RunStatusPaused, 120, 120, string(SuspendReasonStepLimit))
+
+	res, err := newWorkActions(repo, gSvc).RequestChanges(ctx, projectID, canonicalID, "reviewer-1", "please fix the summary")
+	require.NoError(t, err)
+	require.Equal(t, "revision", res.Head.Status)
+	require.NotEmpty(t, res.RunID)
+
+	// The parked run is cancelled, freeing the subject's claim.
+	var pausedStatus string
+	require.NoError(t, repo.db.NewRaw(`SELECT status FROM kb.agent_runs WHERE id = ?`, pausedRunID).Scan(ctx, &pausedStatus))
+	require.Equal(t, string(RunStatusCancelled), pausedStatus)
+
+	// runCount +1: the item now has the superseded run plus the rework run.
+	var runCount int
+	require.NoError(t, repo.db.NewRaw(`SELECT COUNT(*) FROM kb.agent_runs WHERE subject_object_id = ?::uuid`, canonicalID).Scan(ctx, &runCount))
+	require.Equal(t, 2, runCount)
+	require.Equal(t, 1, countQueuedSubjectRuns(t, ctx, repo, canonicalID))
+	requireRunCarriesFeedback(t, ctx, repo, res.RunID)
+
+	// One feedback row, bound to the enqueued run (never an empty id).
+	fb, err := repo.ListWorkFeedback(ctx, projectID, canonicalID)
+	require.NoError(t, err)
+	require.Len(t, fb, 1)
+	require.NotNil(t, fb[0].RunID)
+	require.Equal(t, res.RunID, *fb[0].RunID)
+}
+
+// TestWorkActionsRequestChanges_LiveRunConflictLeavesReview pins the safe half
+// of #1359: when a genuinely live (queued/working) run owns the subject, the
+// action returns 409 *before* the review→revision transition, so the item is not
+// stranded in revision.
+func TestWorkActionsRequestChanges_LiveRunConflictLeavesReview(t *testing.T) {
+	ctx, db, repo, gSvc, projectID := setupWorkActions(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "researcher", `{"requiresReview":true}`)
+	agentID := insertWorkAgent(t, db, ctx, projectID, "researcher", defID)
+
+	canonicalID := createWorkObject(t, ctx, gSvc, projectID, "k-live-rework", "review", "researcher")
+	objType := "ResearchRequest"
+	live, err := repo.CreateRunQueued(ctx, agentID, 1, CreateRunQueuedOptions{
+		SubjectObjectID:   &canonicalID,
+		SubjectObjectType: &objType,
+	})
+	require.NoError(t, err)
+
+	_, err = newWorkActions(repo, gSvc).RequestChanges(ctx, projectID, canonicalID, "reviewer-1", "please fix")
+	require.Error(t, err)
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, http.StatusConflict, appErr.HTTPStatus)
+
+	require.Equal(t, "review", workHeadStatus(t, ctx, gSvc, projectID, canonicalID))
+	require.Equal(t, 0, countWorkFeedback(t, ctx, repo, projectID, canonicalID))
+	var liveStatus string
+	require.NoError(t, repo.db.NewRaw(`SELECT status FROM kb.agent_runs WHERE id = ?`, live.ID).Scan(ctx, &liveStatus))
+	require.Equal(t, string(RunStatusQueued), liveStatus)
+	require.Equal(t, 1, countQueuedSubjectRuns(t, ctx, repo, canonicalID))
+}
+
+// TestEnqueueWorkRun_LiveRunReturnsBusyNotEmptyID is the #1359 unit guard: an
+// enqueue blocked by the subject's live-run claim returns ErrWorkItemBusy and an
+// empty id, so a caller can never persist that empty id as a successful run.
+func TestEnqueueWorkRun_LiveRunReturnsBusyNotEmptyID(t *testing.T) {
+	ctx, db, repo, gSvc, projectID := setupWorkActions(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "researcher", `{}`)
+	agentID := insertWorkAgent(t, db, ctx, projectID, "researcher", defID)
+
+	canonicalID := createWorkObject(t, ctx, gSvc, projectID, "k-enqueue-busy", "ready", "researcher")
+	objType := "ResearchRequest"
+	_, err := repo.CreateRunQueued(ctx, agentID, 1, CreateRunQueuedOptions{
+		SubjectObjectID:   &canonicalID,
+		SubjectObjectType: &objType,
+	})
+	require.NoError(t, err)
+
+	svc := newWorkActions(repo, gSvc)
+	head, agent, def, err := svc.resolveWorkContext(ctx, projectID, canonicalID)
+	require.NoError(t, err)
+	require.NotNil(t, agent)
+
+	runID, err := svc.enqueueWorkRun(ctx, head, agent, def, nil)
+	require.ErrorIs(t, err, ErrWorkItemBusy)
+	require.Empty(t, runID)
+}
+
+// alwaysExceededBudgetGate reports the project over its spending budget, so an
+// enqueue is rejected with a plain (non-busy) error after the review→revision
+// transition has already committed.
+type alwaysExceededBudgetGate struct{}
+
+func (alwaysExceededBudgetGate) CheckBudgetExceeded(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+// TestWorkActionsRequestChanges_RevertsReviewOnAnyEnqueueError pins the failure
+// half of #1359: any enqueue error after review→revision committed — not just the
+// ErrWorkItemBusy race — must restore the review status (with needs_review) and
+// leave no feedback row behind, so the caller's error does not strand the item in
+// revision with no rework run and no feedback.
+func TestWorkActionsRequestChanges_RevertsReviewOnAnyEnqueueError(t *testing.T) {
+	ctx, db, repo, gSvc, projectID := setupWorkActions(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "researcher", `{"requiresReview":true}`)
+	insertWorkAgent(t, db, ctx, projectID, "researcher", defID)
+
+	canonicalID := createWorkObject(t, ctx, gSvc, projectID, "k-enqueue-fails", "review", "researcher")
+	repo.SetBudgetGate(alwaysExceededBudgetGate{}, true)
+
+	_, err := newWorkActions(repo, gSvc).RequestChanges(ctx, projectID, canonicalID, "reviewer-1", "please fix")
+	require.Error(t, err)
+
+	require.Equal(t, "review", workHeadStatus(t, ctx, gSvc, projectID, canonicalID),
+		"a failed enqueue must restore the review status")
+	var needsReview bool
+	require.NoError(t, repo.db.NewRaw(
+		`SELECT needs_review FROM kb.graph_objects WHERE canonical_id = ?::uuid AND supersedes_id IS NULL`,
+		canonicalID,
+	).Scan(ctx, &needsReview))
+	require.True(t, needsReview, "the restored review HEAD must await review")
+	require.Equal(t, 0, countQueuedSubjectRuns(t, ctx, repo, canonicalID))
+	require.Equal(t, 0, countWorkFeedback(t, ctx, repo, projectID, canonicalID))
+}
+
+// TestWorkActionsRevertRequestChanges_OnlyMovesFromRevision verifies the revert
+// is a revision→review CAS: it restores review (with needs_review) while the item
+// is still in revision, and never overwrites a status another actor set in the
+// meantime.
+func TestWorkActionsRevertRequestChanges_OnlyMovesFromRevision(t *testing.T) {
+	ctx, _, repo, gSvc, projectID := setupWorkActions(t)
+	canonicalID := createWorkObject(t, ctx, gSvc, projectID, "k-revert", "review", "researcher")
+	svc := newWorkActions(repo, gSvc)
+
+	_, err := svc.SetStatus(ctx, projectID, canonicalID, "revision")
+	require.NoError(t, err)
+
+	svc.revertRequestChanges(ctx, projectID, canonicalID, "revision", "review")
+	require.Equal(t, "review", workHeadStatus(t, ctx, gSvc, projectID, canonicalID))
+	var needsReview bool
+	require.NoError(t, repo.db.NewRaw(
+		`SELECT needs_review FROM kb.graph_objects WHERE canonical_id = ?::uuid AND supersedes_id IS NULL`,
+		canonicalID,
+	).Scan(ctx, &needsReview))
+	require.True(t, needsReview)
+
+	// A concurrent legitimate transition wins: the revert must leave it alone.
+	_, err = svc.SetStatus(ctx, projectID, canonicalID, "revision")
+	require.NoError(t, err)
+	_, err = svc.SetStatus(ctx, projectID, canonicalID, "done")
+	require.NoError(t, err)
+	svc.revertRequestChanges(ctx, projectID, canonicalID, "revision", "review")
+	require.Equal(t, "done", workHeadStatus(t, ctx, gSvc, projectID, canonicalID),
+		"the revert must not overwrite a status another actor set")
+}
