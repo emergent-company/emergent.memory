@@ -118,6 +118,21 @@ func TestParseIncomingObjectTypesStrict(t *testing.T) {
 			wantErr:   true,
 			wantInErr: []string{"objectTypes", `objectTypes["Person"]`, "JSON object schema"},
 		},
+		{
+			// A preview must not report a plan for a pack the install refuses:
+			// two spellings of one case-folded name target one registry row,
+			// so which definition would land is map-order luck (#1289).
+			name:      "array with case-variant duplicate names",
+			data:      json.RawMessage(`[{"name":"Person"},{"name":"person"}]`),
+			wantErr:   true,
+			wantInErr: []string{"invalid schema definitions", `"Person"`, `"person"`, "ignoring case"},
+		},
+		{
+			name:      "map with case-variant duplicate keys",
+			data:      json.RawMessage(`{"Person":{},"person":{}}`),
+			wantErr:   true,
+			wantInErr: []string{"invalid schema definitions", `"Person"`, `"person"`, "ignoring case"},
+		},
 	}
 
 	for _, tc := range tests {
