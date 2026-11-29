@@ -44,3 +44,283 @@ objectTypeSchemas:
       title: Valid Through
   required:
   - policy_number
+- name: FinancialProduct
+  label: Financial Product
+  description: A product offered by a financial institution, such as a loan, fund or account.
+  category: finance
+  parent: Service
+  labels:
+  - financial product
+  - financial instrument
+  ui:
+    icon: tabler--building-bank
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Product name.
+    product_category:
+      type: string
+      description: Broad product category, e.g. lending or investing.
+      title: Product Category
+    provider_name:
+      type: string
+      description: Institution offering the product.
+      title: Provider Name
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name
+- name: LoanOrCredit
+  label: Loan or Credit
+  description: A loan, credit line or mortgage extended to a borrower.
+  category: finance
+  parent: FinancialProduct
+  labels:
+  - loan
+  - credit
+  - mortgage
+  - line of credit
+  ui:
+    icon: tabler--receipt
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Name of the loan or credit arrangement.
+    loan_type:
+      type: string
+      description: Kind of loan or credit.
+      enum:
+      - personal
+      - mortgage
+      - auto
+      - student
+      - business
+      - line_of_credit
+      - other
+      title: Loan Type
+    principal_amount:
+      type: number
+      description: Amount borrowed.
+      minimum: 0
+      title: Principal Amount
+    interest_rate:
+      type: number
+      description: Annual interest rate as a percentage.
+      minimum: 0
+      maximum: 100
+      title: Interest Rate
+    term_months:
+      type: integer
+      description: Term length in months.
+      minimum: 0
+      title: Term (months)
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name
+- name: InvestmentFund
+  label: Investment Fund
+  description: A pooled investment vehicle such as a mutual fund or exchange-traded fund.
+  category: finance
+  parent: FinancialProduct
+  labels:
+  - investment fund
+  - mutual fund
+  - etf
+  ui:
+    icon: tabler--building-bank
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Fund name.
+    fund_type:
+      type: string
+      description: Kind of fund.
+      enum:
+      - mutual_fund
+      - etf
+      - index_fund
+      - hedge_fund
+      - private_equity
+      - pension_fund
+      - money_market
+      title: Fund Type
+    ticker_symbol:
+      type: string
+      description: Exchange ticker symbol.
+      title: Ticker Symbol
+    expense_ratio:
+      type: number
+      description: Annual expense ratio as a percentage.
+      minimum: 0
+      title: Expense Ratio
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name
+- name: PaymentCard
+  label: Payment Card
+  description: A credit, debit or prepaid card used to make payments.
+  category: finance
+  parent: FinancialProduct
+  labels:
+  - payment card
+  - credit card
+  - debit card
+  ui:
+    icon: tabler--receipt
+    color: '#B45309'
+  properties:
+    card_type:
+      type: string
+      description: Kind of payment card.
+      enum:
+      - credit
+      - debit
+      - prepaid
+      - charge
+      title: Card Type
+    network:
+      type: string
+      description: Card network, e.g. Visa or Mastercard.
+    last_four:
+      type: string
+      description: Last four digits of the card number.
+      title: Last Four
+    expiry_date:
+      type: date
+      description: Card expiry date (YYYY-MM-DD).
+      title: Expiry Date
+  required:
+  - card_type
+- name: BankAccount
+  label: Bank Account
+  description: A deposit account held at a financial institution.
+  category: finance
+  parent: FinancialProduct
+  labels:
+  - bank account
+  - checking account
+  - savings account
+  ui:
+    icon: tabler--building-bank
+    color: '#0F766E'
+  properties:
+    account_type:
+      type: string
+      description: Kind of deposit account.
+      enum:
+      - checking
+      - savings
+      - money_market
+      - certificate_of_deposit
+      - other
+      title: Account Type
+    account_number_last4:
+      type: string
+      description: Last four digits of the account number.
+      title: Account Number Last 4
+    institution_name:
+      type: string
+      description: Bank or institution holding the account.
+      title: Institution Name
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - account_type
+- name: Grant
+  label: Grant
+  description: A grant, subsidy or award of funds for a defined purpose.
+  category: finance
+  parent: Thing
+  labels:
+  - grant
+  - research grant
+  - subsidy
+  ui:
+    icon: tabler--building-bank
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Grant title.
+    grant_type:
+      type: string
+      description: Kind of grant, e.g. research or operating.
+      title: Grant Type
+    amount:
+      type: number
+      description: Total amount awarded.
+      minimum: 0
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+    funder_name:
+      type: string
+      description: Organization or agency providing the funds.
+      title: Funder Name
+    start_date:
+      type: date
+      description: When the award period starts (YYYY-MM-DD).
+      title: Start Date
+    end_date:
+      type: date
+      description: When the award period ends (YYYY-MM-DD).
+      title: End Date
+  required:
+  - name
+- name: FundingRound
+  label: Funding Round
+  description: One round of investment raised by an organization or project.
+  category: finance
+  parent: Thing
+  labels:
+  - funding round
+  - investment round
+  - capital raise
+  - financing round
+  ui:
+    icon: tabler--building-bank
+    color: '#0F766E'
+  properties:
+    round_type:
+      type: string
+      description: Stage of the round.
+      enum:
+      - pre_seed
+      - seed
+      - series_a
+      - series_b
+      - series_c
+      - bridge
+      - growth
+      - ipo
+      title: Round Type
+    amount:
+      type: number
+      description: Amount raised.
+      minimum: 0
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+    closed_date:
+      type: date
+      description: When the round closed (YYYY-MM-DD).
+      title: Closed Date
+    lead_investor:
+      type: string
+      description: Investor that led the round.
+      title: Lead Investor
+    valuation:
+      type: number
+      description: Post-money valuation, when disclosed.
+      minimum: 0
+  required:
+  - round_type
