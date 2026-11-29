@@ -274,7 +274,10 @@ func TestReviewToolsResolveSourceAndSubmit(t *testing.T) {
 		"a sole allowlist match is attributed as such")
 
 	// The merge-gate marker and check title are byte-exact: post-verdict.sh and
-	// the merge guard parse them.
+	// the merge guard parse them. The marker is deliberately the two header
+	// lines and nothing else -- repeating the summary made every review appear
+	// twice in the conversation, and the gate scans the rest of the body for a
+	// contradicting verdict, so extra prose can only make it ambiguous.
 	res, err := f.handler.ExecuteGitHubAppTool(f.ctx, f.project.String(), toolReviewSubmit,
 		reviewSubmitArgs(head, "MERGE", "looks good"))
 	require.NoError(t, err)
@@ -283,7 +286,8 @@ func TestReviewToolsResolveSourceAndSubmit(t *testing.T) {
 	require.Equal(t, "success", api.checkBody["conclusion"])
 	require.Equal(t, head, api.checkBody["head_sha"])
 	require.Equal(t, "reviewed: approved", api.checkBody["output"].(map[string]any)["title"])
-	require.Equal(t, "Reviewed-SHA: "+head+"\nVerdict: MERGE\n\nlooks good", api.commentBody["body"])
+	require.Equal(t, "Reviewed-SHA: "+head+"\nVerdict: MERGE", api.commentBody["body"])
+	require.NotContains(t, api.commentBody["body"], "looks good", "the summary belongs in the review, not the marker")
 	require.Equal(t, "MERGE", res.StructuredContent["verdict"])
 
 	// The changes-requested title is pinned equally tightly.
@@ -292,7 +296,8 @@ func TestReviewToolsResolveSourceAndSubmit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "failure", api.checkBody["conclusion"])
 	require.Equal(t, "reviewed: changes requested", api.checkBody["output"].(map[string]any)["title"])
-	require.Equal(t, "Reviewed-SHA: "+head+"\nVerdict: CHANGES_REQUESTED\n\nneeds work", api.commentBody["body"])
+	require.Equal(t, "Reviewed-SHA: "+head+"\nVerdict: CHANGES_REQUESTED", api.commentBody["body"])
+	require.NotContains(t, api.commentBody["body"], "needs work", "the summary belongs in the review, not the marker")
 
 	// A fresh run has no evidence: the verdict is refused before any review.
 	freshCtx := mcp.ContextWithNewToolResultCache(context.Background())
