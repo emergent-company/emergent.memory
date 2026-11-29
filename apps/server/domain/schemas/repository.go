@@ -1374,6 +1374,22 @@ func refuseInvalidTypeDeclarations(objectTypeSchemas json.RawMessage) error {
 	return apperror.NewBadRequest("invalid schema definitions: " + strings.Join(problems, "; "))
 }
 
+// invalidTypeDeclarationNames returns the declared spellings ValidateTypeName
+// refuses, in declaration order. The restore path restores them anyway (#1324,
+// a rollback reproduces what the project held) and names them in one warning,
+// so the padding stays visible without one log line per name. It exists because
+// that path has to apply the gate's rules separately: its case-variant rule
+// still refuses, while its spelling rule only warns.
+func invalidTypeDeclarationNames(objectTypeSchemas json.RawMessage) []string {
+	var names []string
+	for _, name := range schemanorm.DeclaredTypeNames(objectTypeSchemas) {
+		if err := ValidateTypeName(name); err != nil {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // AssignPackWithTypes assigns a schema to a project AND populates the type registry.
 // When req.DryRun is true, no database changes are made — only the preview is returned.
 //
@@ -2053,11 +2069,29 @@ func (r *Repository) RestoreTypeRegistryTx(ctx context.Context, tx bun.Tx, proje
 
 	now := time.Now()
 
-	// A stored pack may predate the declaration rules, so the restore runs the
-	// install's name gate on the pack it is about to write (#1307): a padded or
-	// archive-marked spelling cannot be restored into a row a child could resolve.
-	if err := refuseInvalidTypeDeclarations(fromPack.ObjectTypeSchemas); err != nil {
-		return err
+	// A restore re-instates the from-pack version verbatim as part of an
+	// object-data rollback, so it is not an install of new user input: the
+	// recorded pack row is immutable and the operator has no way to edit a bad
+	// declaration out of it. Running the whole install name gate here would
+	// abort the rollback for a project that stored a padded name before the
+	// write-time guard existed (#1324), with no remedy. The gate's two rules
+	// are therefore separated, because they fail differently:
+	//
+	//   * a padded or archive-marked spelling is restored verbatim and named in
+	//     a warning. The row comes back exactly as the pack declared it, which
+	//     is what a rollback means, and refusing it would strand the project.
+	//   * a pair of declarations differing only in case is still refused. The
+	//     registry's uniqueness folds case, so only one of the two can be
+	//     written, and choosing by map order would silently drop a definition
+	//     while this function reports the pack restored verbatim.
+	if err := refuseCaseVariantTypeDeclarations(fromPack.ObjectTypeSchemas); err != nil {
+		return fmt.Errorf("restoring the from-pack's type names would drop one of two spellings that differ only in case: %w", err)
+	}
+	if invalid := invalidTypeDeclarationNames(fromPack.ObjectTypeSchemas); len(invalid) > 0 {
+		r.log.Warn("restoring a type registry with type names the install path would refuse; restoring them verbatim",
+			slog.String("projectId", projectID),
+			slog.String("schemaId", fromPack.ID),
+			slog.String("typeNames", strings.Join(invalid, ", ")))
 	}
 
 	actions, fromTypeNames := buildRestoreTypeRegistryPlan(fromPack, toPack)
