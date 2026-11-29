@@ -154,3 +154,29 @@ func TestRunOutcome_FailureClassifiesInfrastructure(t *testing.T) {
 
 	require.Equal(t, string(FailureClassStepWatchdog), runFailureClass(t, tdb.DB, ctx, runID))
 }
+
+// TestRunOutcome_StepsAfterLastToolCallAreNonConverging pins that the window is
+// counted in RUN steps, not tool-call rows: a write at step 2 followed by 28
+// steps that made no tool call at all has still spent its last 10 steps without
+// producing anything. Measuring from the highest tool-call step instead would
+// call this run converged, which is the silent "kept thinking, wrote nothing"
+// ending the issue is about.
+func TestRunOutcome_StepsAfterLastToolCallAreNonConverging(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "agents_run_outcome_quiet_tail")
+	t.Cleanup(tdb.Close)
+
+	_, projectID := insertOrgAndProject(t, tdb.DB, ctx)
+	agentID := insertRuntimeAgent(t, tdb.DB, ctx, projectID, "outcome-agent")
+	canonicalID := uuid.NewString()
+	runID := insertSubjectRun(t, tdb.DB, ctx, agentID, string(RunStatusRunning), canonicalID)
+	insertToolCall(t, tdb.DB, ctx, runID, "workspace_write", `{}`, 2)
+
+	repo := NewRepository(tdb.DB)
+	require.NoError(t, repo.CompleteRunWithSteps(ctx, runID, map[string]any{"ok": true}, 30, 100))
+
+	require.Equal(t, string(FailureClassNonConverging), runFailureClass(t, tdb.DB, ctx, runID))
+}

@@ -176,9 +176,7 @@ func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (run
 				COUNT(*) FILTER (
 					WHERE (c.tool_name IN ('workspace_write', 'workspace_edit')
 					       OR (c.tool_name = 'workspace_git' AND c.input->>'action' = 'commit'))
-					  AND c.step_number > COALESCE(
-					        (SELECT MAX(step_number) FROM kb.agent_run_tool_calls WHERE run_id = ar.id),
-					        0) - ?
+					  AND c.step_number > ar.step_count - ?
 				) AS tail_artifact
 			FROM kb.agent_run_tool_calls c
 			WHERE c.run_id = ar.id
