@@ -39,7 +39,10 @@ func (s *DeleteReasonSuite) createTestObject() string {
 		testutil.WithProjectID(s.ProjectID),
 		testutil.WithOrgID(s.OrgID),
 		testutil.WithJSONBody(map[string]any{
-			"type":       "TestEntity",
+			"type": "TestEntity",
+			// The single-create surface requires a display name and rejects a
+			// caller key (#1399); the key is server-assigned.
+			"name":       "test-object",
 			"properties": map[string]any{"name": "test-object"},
 		}),
 	)
