@@ -100,12 +100,6 @@ templ agentSummaryCard(data agentDashboardData) {
 				@agentIconTile(agentIcon(data.Agent.UIConfig), agentColor(data.Agent.UIConfig))
 				<h2 class="text-lg font-semibold">{ data.Agent.Name }</h2>
 			</div>
-			@ui.Badge(ui.BadgeProps{
-				Label:   visibilityLabel(data.Agent.Visibility),
-				Variant: visibilityIntent(data.Agent.Visibility),
-				Size:    ui.BadgeSizeSM,
-				Dot:     true,
-			})
 		</div>
 		<div class="mt-5 grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
 			@agentSummaryField("Model") {
@@ -138,16 +132,7 @@ templ agentSummaryCard(data agentDashboardData) {
 		<div class="mt-5 flex flex-wrap items-center gap-2 border-t border-base-content/10 pt-4">
 			@ui.Button(ui.ButtonProps{
 				Type:    ui.ButtonTypeLink,
-				Href:    "/chat?agent=" + url.QueryEscape(data.Agent.ID),
-				Variant: ui.ButtonPrimary,
-				Size:    ui.ButtonSM,
-				Icon:    "lucide--messages-square",
-			}) {
-				Chat with this agent
-			}
-			@ui.Button(ui.ButtonProps{
-				Type:    ui.ButtonTypeLink,
-				Href:    "/agents/" + url.PathEscape(data.Agent.ID) + "/objects",
+				Href:    agentObjectsSearchHref(data.Agent.ID),
 				Variant: ui.ButtonOutline,
 				Size:    ui.ButtonSM,
 				Icon:    "lucide--box",
@@ -156,10 +141,23 @@ templ agentSummaryCard(data agentDashboardData) {
 			}
 			@ui.Button(ui.ButtonProps{
 				Type:    ui.ButtonTypeLink,
-				Href:    "/agents/" + url.PathEscape(data.Agent.ID) + "/settings/mcp",
-				Variant: ui.ButtonGhost,
+				Href:    "/chat?agent=" + url.QueryEscape(data.Agent.ID),
+				Variant: ui.ButtonPrimary,
 				Size:    ui.ButtonSM,
-				Icon:    "lucide--share-2",
+				Icon:    "lucide--messages-square",
+			}) {
+				Start the chat
+			}
+			// ms-auto pins the sharing entry to the row's trailing edge, so the
+			// agent-scoped actions stay on the left and the row reads
+			// [Objects] [Start the chat] .......... [Share via MCP].
+			@ui.Button(ui.ButtonProps{
+				Type:       ui.ButtonTypeLink,
+				Href:       "/agents/" + url.PathEscape(data.Agent.ID) + "/settings/mcp",
+				Variant:    ui.ButtonGhost,
+				Size:       ui.ButtonSM,
+				Icon:       "lucide--share-2",
+				ExtraClass: "ms-auto",
 			}) {
 				Share via MCP
 			}

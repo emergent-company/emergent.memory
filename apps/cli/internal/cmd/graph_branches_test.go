@@ -66,3 +66,15 @@ func TestGraphBranchesInheritsPersistentFlags(t *testing.T) {
 	outputFlag := graphCmd.PersistentFlags().Lookup("output")
 	require.NotNil(t, outputFlag, "output persistent flag should be on graphCmd")
 }
+
+// TestGraphBranchesCreateHelpTeachesHandCreateContract verifies the branch
+// workflow example teaches the post-#1399 hand-create contract: a caller passes
+// --name, never an internal --key (issue #1427).
+func TestGraphBranchesCreateHelpTeachesHandCreateContract(t *testing.T) {
+	assert.Contains(t, graphBranchesCreateCmd.Long,
+		`graph objects create --type Service --name "svc-x"`,
+		"branch workflow example should create with --name")
+	assert.NotContains(t, graphBranchesCreateCmd.Long,
+		`graph objects create --type Service --key`,
+		"branch workflow example must not teach the removed --key flag")
+}

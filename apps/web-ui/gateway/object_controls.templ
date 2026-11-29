@@ -228,7 +228,8 @@ templ objectWorkflowPanel(obj *GraphObject, ctrl *objectStatusControl, candidate
 // page. The board card only carries the badge; the reason and the two safe
 // actions live here where there is room.
 templ objectWorkBlockPanel(obj *GraphObject, work *WorkItem) {
-	if obj != nil && work != nil && work.Blocked {
+	if obj != nil && work != nil {
+		if work.Blocked {
 		{{ stale := obj.Status == "done" || obj.Status == "cancelled" || obj.Status == "answered" || obj.Status == "closed" || obj.Status == "revision"
 		returnTo := "/objects/" + url.PathEscape(obj.ID)
 		reason := work.BlockReason
@@ -259,7 +260,31 @@ templ objectWorkBlockPanel(obj *GraphObject, work *WorkItem) {
 				}
 			</div>
 		</section>
+		} else if workRunNeedsAttention(*work) {
+			@objectWorkOutcomePanel(obj, work)
+		}
 	}
+}
+
+// objectWorkOutcomePanel renders the attention state for a work item whose
+// latest run ended with a failure class and has nothing live on it. It reuses
+// the existing class string and the retry/continue API; no new object type,
+// status or lifecycle is introduced.
+templ objectWorkOutcomePanel(obj *GraphObject, work *WorkItem) {
+	{{ returnTo := "/objects/" + url.PathEscape(obj.ID)
+	action := workAttentionAction(*work) }}
+	<section class="rounded-box border border-warning/30 bg-warning/5 p-4" data-testid="object-work-attention">
+		<div class="flex flex-wrap items-center gap-2">
+			@ui.Badge(ui.BadgeProps{Label: workFailureClassLabel(work.LatestRunFailureClass), Variant: ui.BadgeWarning, Size: ui.BadgeSizeSM})
+			<span class="text-xs font-medium text-muted">{ workAttentionText(work.LatestRunFailureClass) }</span>
+		</div>
+		<div class="mt-3 flex flex-wrap gap-2">
+			<form method="post" action={ templ.URL("/work/items/" + url.PathEscape(work.CanonicalID) + "/" + action) }>
+				<input type="hidden" name="return_to" value={ returnTo }/>
+				@ui.Button(ui.ButtonProps{Type: ui.ButtonTypeSubmit, Variant: ui.ButtonPrimary, Size: ui.ButtonSM}) { { workActionLabel(action) } }
+			</form>
+		</div>
+	</section>
 }
 
 // objectRailCount renders a rail item's trailing count pill. An empty label

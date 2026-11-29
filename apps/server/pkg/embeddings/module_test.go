@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
+	"github.com/emergent-company/emergent.memory/pkg/embeddings/embederr"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings/vertex"
 )
 
@@ -238,5 +239,106 @@ func TestEmbedDocumentUsesTheDocumentPath(t *testing.T) {
 	}
 	if len(vec) != 2 || vec[1] != 1 {
 		t.Errorf("EmbedDocument() = %v, want the document vector [0 1]", vec)
+	}
+}
+
+// capturingEmbeddingClient records the exact inputs the service hands to the
+// provider, so a truncation test can assert what would have been sent.
+type capturingEmbeddingClient struct {
+	query  string
+	docs   []string
+	errAt  int   // index that fails with ErrInputTooLong, -1 for none
+	itemEr error // error returned for errAt
+}
+
+func (c *capturingEmbeddingClient) EmbedQuery(_ context.Context, query string) ([]float32, error) {
+	c.query = query
+	return []float32{1, 0}, nil
+}
+
+func (c *capturingEmbeddingClient) EmbedDocuments(_ context.Context, documents []string) ([][]float32, error) {
+	c.docs = append([]string(nil), documents...)
+	out := make([][]float32, len(documents))
+	for i := range out {
+		out[i] = []float32{0, 1}
+	}
+	return out, nil
+}
+
+func (c *capturingEmbeddingClient) EmbedQueryWithUsage(ctx context.Context, query string) (*vertex.EmbedResult, error) {
+	if _, err := c.EmbedQuery(ctx, query); err != nil {
+		return nil, err
+	}
+	return &vertex.EmbedResult{Embedding: []float32{1, 0}, Model: "stub", Provider: "stub"}, nil
+}
+
+func (c *capturingEmbeddingClient) EmbedDocumentsWithUsage(ctx context.Context, documents []string) (*vertex.BatchEmbedResult, error) {
+	embeddings, err := c.EmbedDocuments(ctx, documents)
+	if err != nil {
+		return nil, err
+	}
+	res := &vertex.BatchEmbedResult{Embeddings: embeddings, Model: "stub", Provider: "stub"}
+	if c.errAt >= 0 && c.errAt < len(embeddings) {
+		errs := make([]error, len(embeddings))
+		errs[c.errAt] = c.itemEr
+		embeddings[c.errAt] = nil
+		res.Errors = errs
+	}
+	return res, nil
+}
+
+// TestServiceTruncatesEmbeddingInputs proves EMBEDDING_MAX_INPUT_CHARS caps an
+// input before it reaches the provider, at a rune boundary, so an input can be
+// kept inside a small provider context window instead of being rejected.
+func TestServiceTruncatesEmbeddingInputs(t *testing.T) {
+	client := &capturingEmbeddingClient{errAt: -1}
+	svc := &Service{client: client, log: slog.Default(), enabled: true, maxInputChars: 5}
+	ctx := context.Background()
+
+	if _, err := svc.EmbedDocumentsWithUsage(ctx, []string{"abcdefgh", "abc", "héllo!", "héllo"}); err != nil {
+		t.Fatalf("EmbedDocumentsWithUsage() error = %v", err)
+	}
+	want := []string{"abcde", "abc", "héllo", "héllo"}
+	if len(client.docs) != len(want) {
+		t.Fatalf("docs = %v, want %v", client.docs, want)
+	}
+	for i := range want {
+		if client.docs[i] != want[i] {
+			t.Errorf("docs[%d] = %q, want %q", i, client.docs[i], want[i])
+		}
+	}
+
+	if _, err := svc.EmbedQueryWithUsage(ctx, "abcdefgh"); err != nil {
+		t.Fatalf("EmbedQueryWithUsage() error = %v", err)
+	}
+	if client.query != "abcde" {
+		t.Errorf("query = %q, want abcde", client.query)
+	}
+}
+
+// TestServiceDoesNotTruncateWhenUnset pins that the cap is opt-in: 0 leaves the
+// input byte-identical (the default, provider-limit behaviour).
+func TestServiceDoesNotTruncateWhenUnset(t *testing.T) {
+	client := &capturingEmbeddingClient{errAt: -1}
+	svc := &Service{client: client, log: slog.Default(), enabled: true}
+	long := strings.Repeat("x", 100)
+	if _, err := svc.EmbedDocuments(context.Background(), []string{long}); err != nil {
+		t.Fatalf("EmbedDocuments() error = %v", err)
+	}
+	if len(client.docs) != 1 || client.docs[0] != long {
+		t.Errorf("docs = %v, want the input untouched", client.docs)
+	}
+}
+
+// TestEmbedDocumentSurfacesPerItemError proves a per-item batch error (one input
+// over the provider context window) reaches a single-document caller as an
+// error instead of a nil vector.
+func TestEmbedDocumentSurfacesPerItemError(t *testing.T) {
+	client := &capturingEmbeddingClient{errAt: 0, itemEr: fmt.Errorf("%w: api error 400", embederr.ErrInputTooLong)}
+	svc := &Service{client: client, log: slog.Default(), enabled: true}
+
+	_, err := svc.EmbedDocumentWithUsage(context.Background(), "too long")
+	if !errors.Is(err, embederr.ErrInputTooLong) {
+		t.Fatalf("error = %v, want ErrInputTooLong", err)
 	}
 }

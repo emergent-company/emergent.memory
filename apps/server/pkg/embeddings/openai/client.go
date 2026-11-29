@@ -11,9 +11,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/emergent-company/emergent.memory/pkg/adk"
+	"github.com/emergent-company/emergent.memory/pkg/embeddings/embederr"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings/vertex"
 )
 
@@ -117,6 +119,12 @@ func (c *Client) EmbedQuery(ctx context.Context, query string) ([]float32, error
 }
 
 // EmbedDocuments generates embeddings for multiple documents.
+//
+// This legacy shape reports one error for the whole call, so there is no
+// per-item result to preserve: an input over the provider's context window
+// fails the call without splitting the batch. Callers that can keep the rest of
+// a batch should use EmbedDocumentsWithUsage, which does split and reports the
+// offending input as a per-item error.
 func (c *Client) EmbedDocuments(ctx context.Context, documents []string) ([][]float32, error) {
 	if len(documents) == 0 {
 		return nil, nil
@@ -168,26 +176,90 @@ func (c *Client) EmbedDocumentsWithUsage(ctx context.Context, documents []string
 	}
 
 	var all [][]float32
+	var allErrs []error
 	totalTokens := 0
 	for i := 0; i < len(documents); i += DefaultBatchSize {
 		end := i + DefaultBatchSize
 		if end > len(documents) {
 			end = len(documents)
 		}
-		batch, tokens, err := c.embed(ctx, documents[i:end])
+		batch, itemErrs, tokens, err := c.embedBatch(ctx, documents[i:end])
 		if err != nil {
 			return nil, fmt.Errorf("openai embeddings batch %d-%d: %w", i, end, err)
 		}
 		all = append(all, batch...)
+		allErrs = append(allErrs, itemErrs...)
 		totalTokens += tokens
 	}
 
-	return &vertex.BatchEmbedResult{
+	result := &vertex.BatchEmbedResult{
 		Embeddings: all,
 		Usage:      &vertex.Usage{PromptTokens: totalTokens, TotalTokens: totalTokens},
 		Model:      c.model,
 		Provider:   "openai",
-	}, nil
+	}
+	// Only attach per-item errors when something actually failed, so a fully
+	// successful batch keeps its zero-value (nil) Errors field.
+	if firstItemError(allErrs) != nil {
+		result.Errors = allErrs
+	}
+	return result, nil
+}
+
+// embedBatch posts texts and returns one embedding per input, plus a parallel
+// slice of per-item errors. When the provider rejects the batch because an input
+// exceeds its context window, the batch is split in halves and each half is
+// retried: only the offending input ends up with an error, the rest are
+// embedded. Any other failure aborts the whole call, preserving the previous
+// all-or-nothing behaviour for transient errors (429, 5xx, network).
+//
+// Token usage is summed over the requests that succeeded; it under-reports when
+// an input was rejected, which is the safe direction for cost accounting.
+func (c *Client) embedBatch(ctx context.Context, texts []string) ([][]float32, []error, int, error) {
+	embeddings, tokens, err := c.embed(ctx, texts)
+	if err == nil {
+		// Keep the per-item error slice aligned with texts so a split half can
+		// be concatenated without shifting indexes.
+		return embeddings, make([]error, len(texts)), tokens, nil
+	}
+	if !embederr.IsInputTooLong(err) {
+		return nil, nil, 0, err
+	}
+
+	// A single input that is still rejected is the offending one: report it as
+	// a permanent, per-item failure rather than failing the whole batch.
+	if len(texts) == 1 {
+		return [][]float32{nil}, []error{fmt.Errorf("%w: %v", embederr.ErrInputTooLong, err)}, 0, nil
+	}
+
+	mid := len(texts) / 2
+	leftEmbeddings, leftErrs, leftTokens, leftErr := c.embedBatch(ctx, texts[:mid])
+	if leftErr != nil {
+		return nil, nil, 0, leftErr
+	}
+	rightEmbeddings, rightErrs, rightTokens, rightErr := c.embedBatch(ctx, texts[mid:])
+	if rightErr != nil {
+		return nil, nil, 0, rightErr
+	}
+
+	combined := make([][]float32, 0, len(texts))
+	combined = append(combined, leftEmbeddings...)
+	combined = append(combined, rightEmbeddings...)
+	combinedErrs := make([]error, 0, len(texts))
+	combinedErrs = append(combinedErrs, leftErrs...)
+	combinedErrs = append(combinedErrs, rightErrs...)
+	return combined, combinedErrs, leftTokens + rightTokens, nil
+}
+
+// firstItemError returns the first non-nil per-item error, or nil when every
+// input was embedded.
+func firstItemError(errs []error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type embedRequest struct {
@@ -252,13 +324,28 @@ func (c *Client) embed(ctx context.Context, texts []string) ([][]float32, int, e
 
 	var result embedResponse
 	if err := json.Unmarshal(body, &result); err != nil {
+		// A non-JSON error body (a proxy's HTML 502 page, say) still carries a
+		// status code, and the classifier needs it to tell a transient provider
+		// fault from a permanent input rejection.
+		if resp.StatusCode != http.StatusOK {
+			return nil, 0, &embederr.HTTPError{
+				StatusCode: resp.StatusCode,
+				Message:    strings.TrimSpace(string(body)),
+			}
+		}
 		return nil, 0, fmt.Errorf("unmarshal (status=%d body=%s): %w", resp.StatusCode, body, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		// Keep the status attached to the error: the same message text can be a
+		// permanent 400 input rejection or a transient 429 throttle.
+		msg := strings.TrimSpace(string(body))
+		if result.Error != nil && result.Error.Message != "" {
+			msg = result.Error.Message
+		}
+		return nil, 0, &embederr.HTTPError{StatusCode: resp.StatusCode, Message: msg}
 	}
 	if result.Error != nil {
 		return nil, 0, fmt.Errorf("api error %d: %s", resp.StatusCode, result.Error.Message)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, 0, fmt.Errorf("api error %d: %s", resp.StatusCode, body)
 	}
 
 	// Re-order by index (API may return out of order).

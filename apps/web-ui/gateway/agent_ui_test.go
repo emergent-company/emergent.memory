@@ -90,12 +90,15 @@ func TestRenderAgentDashboard(t *testing.T) {
 		"web_search", "memory_lookup", "code_exec",
 		"Morning briefing", "Chat " + shortID("c2"),
 		`href="/chat?c=c1"`, `href="/chat?c=c2"`,
-		`href="/agents/a1/objects"`, "Objects",
-		`href="/chat?agent=a1"`,
+		`href="/search?actor=agent:a1"`, "Objects",
+		`href="/chat?agent=a1"`, "Start the chat",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("dashboard missing %q", want)
 		}
+	}
+	if strings.Contains(html, "Chat with this agent") {
+		t.Error(`dashboard still renders the old "Chat with this agent" label`)
 	}
 
 	// no tools → whole-section empty state
@@ -123,6 +126,54 @@ func TestRenderAgentDashboard(t *testing.T) {
 	htmlErr := renderHTML(t, AgentDashboardPage(agentDashboardData{LoadErr: errTest}))
 	if !strings.Contains(htmlErr, "Agent unavailable") {
 		t.Error("agent fetch error state missing")
+	}
+}
+
+// TestAgentSummaryCardActions pins the summary card's action row (issue #1387):
+// the agent's two own actions stay on the leading edge — Objects opening the
+// project search with this agent preset as the actor, then Start the chat — while
+// the sharing entry is pushed to the trailing edge with ms-auto. The primary
+// action reads "Start the chat"; the old "Chat with this agent" copy is gone.
+func TestAgentSummaryCardActions(t *testing.T) {
+	html := renderHTML(t, agentSummaryCard(agentDashboardData{
+		Agent: &AgentDefinition{ID: "a1", Name: "diane"},
+	}))
+
+	if strings.Contains(html, "Chat with this agent") {
+		t.Error(`summary card still renders the old "Chat with this agent" copy`)
+	}
+	if !strings.Contains(html, "Start the chat") {
+		t.Error(`summary card does not render the "Start the chat" action`)
+	}
+
+	objects := strings.Index(html, `href="/search?actor=agent:a1"`)
+	chat := strings.Index(html, `href="/chat?agent=a1"`)
+	share := strings.Index(html, `href="/agents/a1/settings/mcp"`)
+	if objects < 0 || chat < 0 || share < 0 {
+		t.Fatalf("action row is missing a destination: objects=%d chat=%d share=%d\n%s", objects, chat, share, html)
+	}
+	// The issue asks for the agent-scoped actions in this order, with sharing
+	// last in the row.
+	if objects >= chat || chat >= share {
+		t.Errorf("action order = objects@%d chat@%d share@%d, want Objects, Start the chat, Share via MCP", objects, chat, share)
+	}
+	// Objects is no longer the fixed per-agent sub-page: the search page's actor
+	// picker is what scopes the list, so the reader can widen it in place.
+	if strings.Contains(html, `href="/agents/a1/objects"`) {
+		t.Error("Objects still links to the fixed agent-scoped objects sub-page")
+	}
+
+	// The sharing entry is the trailing one: its own class list carries ms-auto,
+	// so it is pinned right while the two agent actions stay left. Slicing the
+	// anchor's opening tag keeps the assertion about that button, not the row.
+	start := strings.LastIndex(html[:share], "<a ")
+	end := strings.Index(html[share:], "</a>")
+	if start < 0 || end < 0 {
+		t.Fatalf("cannot locate the Share via MCP anchor\n%s", html)
+	}
+	shareBtn := html[start : share+end]
+	if !strings.Contains(shareBtn, "ms-auto") {
+		t.Errorf("Share via MCP is not pinned to the trailing edge (no ms-auto):\n%s", shareBtn)
 	}
 }
 
@@ -157,7 +208,7 @@ func TestUIAgentRoutes(t *testing.T) {
 		t.Fatalf("dashboard status %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"diane", "gpt-4o", "web_search", "Briefing", `/agents/a1/objects`} {
+	for _, want := range []string{"diane", "gpt-4o", "web_search", "Briefing", `/search?actor=agent:a1`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard route missing %q", want)
 		}
@@ -2974,6 +3025,62 @@ func TestAgentWorkingBox(t *testing.T) {
 	degraded := renderHTML(t, agentWorkingBox("a1", nil, errTest))
 	if !strings.Contains(degraded, `data-testid="agent-working-error"`) || !strings.Contains(degraded, "unavailable") {
 		t.Error("a failed read must degrade the box, not the dashboard")
+	}
+}
+
+// TestUIAgentWorkingHandler covers the htmx refresh endpoint behind the
+// dashboard box: it renders the box fragment alone (never the page) from the
+// requested definition's work items, and a failed work-item read still answers
+// 200 with the degraded box, so a refresh never blanks the section.
+func TestUIAgentWorkingHandler(t *testing.T) {
+	f := &fakeMemory{workingItems: []WorkItem{{
+		CanonicalID: "o1",
+		Type:        "GitHubIssue",
+		Key:         "42",
+		Name:        "Board shows the oldest tickets",
+		Status:      "ready",
+		IsWorking:   true,
+	}}}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/agents/:id/working", s.uiAgentWorking)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/working", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("working partial status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `data-testid="agent-working"`) {
+		t.Errorf("working partial should render the box, got body=%s", body)
+	}
+	if !strings.Contains(body, `data-testid="agent-working-item-o1"`) || !strings.Contains(body, "Board shows the oldest tickets") {
+		t.Errorf("working partial should render the requested definition's live items, got body=%s", body)
+	}
+	if strings.Contains(body, "Agent sections") {
+		t.Errorf("working partial must render the box, not the dashboard page, got body=%s", body)
+	}
+	if f.lastWorkingAgentID != "a1" {
+		t.Errorf("work items should be read for the :id path param, got %q", f.lastWorkingAgentID)
+	}
+
+	// A failed read degrades only the box: 200 with the error state, so htmx
+	// swaps in a degraded section instead of leaving the old one (or blanking).
+	f.workingItemsErr = errTest
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/working", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("degraded working partial status %d", rec.Code)
+	}
+	body = rec.Body.String()
+	if !strings.Contains(body, `data-testid="agent-working-error"`) {
+		t.Errorf("a failed read should render the degraded box, got body=%s", body)
+	}
+	if strings.Contains(body, `data-testid="agent-working-list"`) {
+		t.Errorf("a failed read must not render a stale item list, got body=%s", body)
+	}
+	if f.lastWorkingAgentID != "a1" {
+		t.Errorf("work items should still be read for the :id path param, got %q", f.lastWorkingAgentID)
 	}
 }
 

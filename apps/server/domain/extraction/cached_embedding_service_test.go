@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/emergent-company/emergent.memory/pkg/embeddings/embederr"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings/vertex"
 )
 
@@ -20,6 +21,9 @@ type fakeCachedEmbedder struct {
 	mu         sync.Mutex
 	batchCalls [][]string
 	docCalls   []string
+	// errOnDoc makes the batch call report a per-item ErrInputTooLong for this
+	// exact document, modelling a provider that rejects one oversized input.
+	errOnDoc string
 }
 
 func (f *fakeCachedEmbedder) IsEnabled() bool { return true }
@@ -42,11 +46,20 @@ func (f *fakeCachedEmbedder) EmbedDocumentsWithUsage(_ context.Context, document
 	f.mu.Unlock()
 
 	vecs := make([][]float32, len(documents))
+	var errs []error
 	for i, d := range documents {
+		if f.errOnDoc != "" && d == f.errOnDoc {
+			if errs == nil {
+				errs = make([]error, len(documents))
+			}
+			errs[i] = embederr.ErrInputTooLong
+			continue
+		}
 		vecs[i] = vecForDoc(d)
 	}
 	return &vertex.BatchEmbedResult{
 		Embeddings: vecs,
+		Errors:     errs,
 		Usage:      &vertex.Usage{PromptTokens: len(documents), TotalTokens: len(documents)},
 		Model:      "test",
 		Provider:   "vertex",
@@ -284,4 +297,33 @@ func TestCachedEmbeddingService_NoResolvedModelBypassesCache(t *testing.T) {
 
 	assert.Equal(t, 2, embedder.batchCount(), "an unresolved model must bypass the cache")
 	assert.Empty(t, store.m, "no cache entry may be written without a resolved model")
+}
+
+// TestCachedEmbeddingService_BatchItemErrorPropagates proves a per-item
+// embedding error (one input over the provider context window) is carried to its
+// original index and never cached, while the other inputs are still embedded and
+// cacheable (issue #1409).
+func TestCachedEmbeddingService_BatchItemErrorPropagates(t *testing.T) {
+	embedder := &fakeCachedEmbedder{errOnDoc: "oversized"}
+	store := newFakeEmbeddingCache()
+	svc := newCachedServiceForTest(embedder, store, nil)
+
+	docs := []string{"alpha", "oversized", "gamma"}
+	result, err := svc.EmbedDocumentsWithUsage(context.Background(), docs)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Len(t, result.Embeddings, len(docs))
+
+	assert.NoError(t, result.ItemError(0))
+	require.ErrorIs(t, result.ItemError(1), embederr.ErrInputTooLong)
+	assert.NoError(t, result.ItemError(2))
+
+	assert.NotNil(t, result.Embeddings[0])
+	assert.Nil(t, result.Embeddings[1], "the rejected input must not carry a vector")
+	assert.NotNil(t, result.Embeddings[2])
+
+	assert.True(t, store.has(svc.cacheKey("test-model", cacheFormatDocument, "alpha")))
+	assert.False(t, store.has(svc.cacheKey("test-model", cacheFormatDocument, "oversized")),
+		"a rejected input must not be cached")
+	assert.True(t, store.has(svc.cacheKey("test-model", cacheFormatDocument, "gamma")))
 }

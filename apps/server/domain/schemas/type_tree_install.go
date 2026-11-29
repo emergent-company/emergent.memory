@@ -8,7 +8,8 @@ package schemas
 // AssignPackWithTypes, which is where this gate runs. RestoreTypeRegistryTx shares
 // the row writer but not the gate: it re-installs definitions the project already
 // held, so its rows keep the parent the from-pack declares without re-proving a
-// tree a migration may still be mid-repair on.
+// tree a migration may still be mid-repair on. It is still a registry writer, so
+// the rollback transaction takes LockTypeTree before it runs (#1431).
 //
 // The gate reads the project's live rows, then validates and projects through
 // schemas.PlanTypeTree — the one implementation the registry create, update and
@@ -133,6 +134,15 @@ func (p *installTreePlan) isLive(name string) bool {
 // ancestry reconciliation takes per project — so a write path that reads the live
 // tree, validates against it and then inserts cannot interleave with a concurrent
 // registry write and commit a tree neither proved alone.
+//
+// The invariant is the whole set of writers, not one helper: every transaction
+// that writes kb.project_object_schema_registry MUST take this lock before it
+// reads or writes a row — including the rollback's RestoreTypeRegistryTx, which
+// deletes and re-installs rows inside the service's rollback transaction. The
+// install's locked re-read is only as strong as that set: a writer that skips the
+// lock can rewrite the rows an install just re-read, which is the stale-registry
+// race #1327 and #1345 closed (#1431). A new registry writer must call this
+// function, not spell the key itself.
 //
 // A caller that also holds a project-scoped lock of its own must take that lock
 // first and this one second, never the reverse: this function blocks, so a

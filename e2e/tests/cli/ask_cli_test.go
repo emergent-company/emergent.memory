@@ -791,7 +791,7 @@ func TestAsk_GraphObjectsList(t *testing.T) {
 		"--properties", fmt.Sprintf(`{"title": "%s", "status": "open"}`, taskTitle),
 		"--project", contextProjectID,
 		"--output", "json")
-	rl.CLI("memory graph objects create --type Task", createOut)
+	rl.CLI("memory graph objects create --type Task --name "+taskTitle, createOut)
 
 	rl.Section("Ask agent to list Task objects")
 	out := mustAsk(t, rl, home,

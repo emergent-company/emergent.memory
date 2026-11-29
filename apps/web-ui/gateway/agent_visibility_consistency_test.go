@@ -80,3 +80,20 @@ func TestDashboardBadgeDoesNotEchoRawValue(t *testing.T) {
 		t.Error(`dashboard badge must render the normalized "project" for an unknown value`)
 	}
 }
+
+// TestDashboardShowsVisibilityOnlyOnce is the #1385 regression: the dashboard
+// summary card repeated the visibility badge in its header row while the same
+// value is already listed under the Visibility property below. The header
+// badge is gone, so each card renders the visibility exactly once — in the
+// summary fields grid.
+func TestDashboardShowsVisibilityOnlyOnce(t *testing.T) {
+	html := renderHTML(t, agentSummaryCard(agentDashboardData{
+		Agent: &AgentDefinition{ID: "a1", Name: "diane", Visibility: agentVisibilityProject},
+	}))
+	if got := strings.Count(html, ">project<"); got != 1 {
+		t.Errorf("dashboard summary card must show the visibility exactly once, got %d\n%s", got, html)
+	}
+	if got := strings.Count(html, "badge-info"); got != 1 {
+		t.Errorf("dashboard summary card must render exactly one project badge, got %d\n%s", got, html)
+	}
+}

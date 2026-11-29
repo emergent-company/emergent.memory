@@ -259,6 +259,7 @@ templ workCard(it WorkItem, data workData) {
 				@ui.Badge(ui.BadgeProps{Label: "blocked", Variant: ui.BadgeError, Size: ui.BadgeSizeXS})
 			}
 		</div>
+		@workAttentionStrip(it)
 		<div class="mt-1.5 flex flex-wrap items-center gap-2">
 			// Liveness: the column already says where the item is; this says an
 			// agent is executing it right now. The agent chip beside it names
@@ -290,6 +291,20 @@ templ workCard(it WorkItem, data workData) {
 			}
 		</div>
 	</div>
+}
+
+// workAttentionStrip is the card-level "this stopped and nobody is on it"
+// state. It is rendered from the existing latest-run failure class — no new
+// object type or status — so a completed run that produced nothing no longer
+// reads as success. The actionable buttons live in the preview drawer and the
+// object panel, where there is room.
+templ workAttentionStrip(it WorkItem) {
+	if workRunNeedsAttention(it) {
+		<div class="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid={ "work-card-attention-" + it.CanonicalID }>
+			@ui.Badge(ui.BadgeProps{Label: workFailureClassLabel(it.LatestRunFailureClass), Variant: ui.BadgeWarning, Size: ui.BadgeSizeXS})
+			<span class="text-[10px] text-muted">{ workAttentionText(it.LatestRunFailureClass) }</span>
+		</div>
+	}
 }
 
 // workUnassignedChip renders the empty assignee state, mirroring the task

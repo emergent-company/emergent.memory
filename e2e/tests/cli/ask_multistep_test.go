@@ -548,7 +548,7 @@ func TestAsk_MultiStep_DataDiscoveryAndQuery(t *testing.T) {
 		"--name", "Implement Auth",
 		"--properties", `{"title": "Implement Auth", "status": "open"}`,
 		"--project", projectID, "--output", "json")
-	rl.CLI("memory graph objects create (Implement Auth)", task1Out)
+	rl.CLI(`memory graph objects create --type Task --name "Implement Auth"`, task1Out)
 	task1ID := parseJSONField(task1Out, "id")
 	if task1ID == "" {
 		task1ID = extractUUIDFromText(task1Out)
@@ -560,7 +560,7 @@ func TestAsk_MultiStep_DataDiscoveryAndQuery(t *testing.T) {
 		"--name", "Design Schema",
 		"--properties", `{"title": "Design Schema", "status": "open"}`,
 		"--project", projectID, "--output", "json")
-	rl.CLI("memory graph objects create (Design Schema)", task2Out)
+	rl.CLI(`memory graph objects create --type Task --name "Design Schema"`, task2Out)
 	task2ID := parseJSONField(task2Out, "id")
 	if task2ID == "" {
 		task2ID = extractUUIDFromText(task2Out)
@@ -572,7 +572,7 @@ func TestAsk_MultiStep_DataDiscoveryAndQuery(t *testing.T) {
 		"--name", "Setup CI",
 		"--properties", `{"title": "Setup CI", "status": "done"}`,
 		"--project", projectID, "--output", "json")
-	rl.CLI("memory graph objects create (Setup CI)", task3Out)
+	rl.CLI(`memory graph objects create --type Task --name "Setup CI"`, task3Out)
 	rl.Printf("task3 (Setup CI) created")
 
 	rl.Section("Seed DEPENDS_ON relationship via CLI")
@@ -806,7 +806,7 @@ func TestAsk_MultiStep_QueryThenMutate(t *testing.T) {
 		out := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
 			"--type", "Task", "--name", task.title, "--properties", props,
 			"--project", projectID, "--output", "json")
-		rl.CLI(fmt.Sprintf("memory graph objects create (Task: %s, %s)", task.title, task.status), out)
+		rl.CLI(fmt.Sprintf("memory graph objects create --type Task --name %q", task.title), out)
 		id := parseJSONField(out, "id")
 		if id == "" {
 			id = extractUUIDFromText(out)
@@ -1151,9 +1151,10 @@ func TestAsk_MultiStep_CrossTypeGraphTraversal(t *testing.T) {
 	// Team
 	teamName := fmt.Sprintf("Platform-%d", ts)
 	teamOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-		"--type", "Team", "--name", teamName, "--properties", fmt.Sprintf(`{"name": %q, "org": "engineering"}`, teamName),
+		"--type", "Team", "--name", teamName,
+		"--properties", fmt.Sprintf(`{"name": %q, "org": "engineering"}`, teamName),
 		"--project", projectID, "--output", "json")
-	rl.CLI("memory graph objects create (Team)", teamOut)
+	rl.CLI(`memory graph objects create --type Team --name "`+teamName+`"`, teamOut)
 	teamID := parseJSONField(teamOut, "id")
 	if teamID == "" {
 		teamID = extractUUIDFromText(teamOut)
@@ -1163,9 +1164,10 @@ func TestAsk_MultiStep_CrossTypeGraphTraversal(t *testing.T) {
 	// Service: user-api
 	userAPIName := fmt.Sprintf("user-api-%d", ts)
 	userAPIOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-		"--type", "Service", "--name", userAPIName, "--properties", fmt.Sprintf(`{"name": %q, "language": "go", "port": "8080"}`, userAPIName),
+		"--type", "Service", "--name", userAPIName,
+		"--properties", fmt.Sprintf(`{"name": %q, "language": "go", "port": "8080"}`, userAPIName),
 		"--project", projectID, "--output", "json")
-	rl.CLI("memory graph objects create (Service: user-api)", userAPIOut)
+	rl.CLI(`memory graph objects create --type Service --name "`+userAPIName+`"`, userAPIOut)
 	userAPIID := parseJSONField(userAPIOut, "id")
 	if userAPIID == "" {
 		userAPIID = extractUUIDFromText(userAPIOut)
@@ -1175,9 +1177,10 @@ func TestAsk_MultiStep_CrossTypeGraphTraversal(t *testing.T) {
 	// Service: billing-api
 	billingAPIName := fmt.Sprintf("billing-api-%d", ts)
 	billingAPIOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-		"--type", "Service", "--name", billingAPIName, "--properties", fmt.Sprintf(`{"name": %q, "language": "go", "port": "8081"}`, billingAPIName),
+		"--type", "Service", "--name", billingAPIName,
+		"--properties", fmt.Sprintf(`{"name": %q, "language": "go", "port": "8081"}`, billingAPIName),
 		"--project", projectID, "--output", "json")
-	rl.CLI("memory graph objects create (Service: billing-api)", billingAPIOut)
+	rl.CLI(`memory graph objects create --type Service --name "`+billingAPIName+`"`, billingAPIOut)
 	billingAPIID := parseJSONField(billingAPIOut, "id")
 	if billingAPIID == "" {
 		billingAPIID = extractUUIDFromText(billingAPIOut)
@@ -1187,9 +1190,10 @@ func TestAsk_MultiStep_CrossTypeGraphTraversal(t *testing.T) {
 	// Database: users-db
 	usersDBName := fmt.Sprintf("users-db-%d", ts)
 	usersDBOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-		"--type", "Database", "--name", usersDBName, "--properties", fmt.Sprintf(`{"name": %q, "engine": "postgres"}`, usersDBName),
+		"--type", "Database", "--name", usersDBName,
+		"--properties", fmt.Sprintf(`{"name": %q, "engine": "postgres"}`, usersDBName),
 		"--project", projectID, "--output", "json")
-	rl.CLI("memory graph objects create (Database: users-db)", usersDBOut)
+	rl.CLI(`memory graph objects create --type Database --name "`+usersDBName+`"`, usersDBOut)
 	usersDBID := parseJSONField(usersDBOut, "id")
 	if usersDBID == "" {
 		usersDBID = extractUUIDFromText(usersDBOut)
@@ -1199,9 +1203,10 @@ func TestAsk_MultiStep_CrossTypeGraphTraversal(t *testing.T) {
 	// Database: billing-db
 	billingDBName := fmt.Sprintf("billing-db-%d", ts)
 	billingDBOut := mustRunCLIInDirWithHome(t, "", home, "graph", "objects", "create",
-		"--type", "Database", "--name", billingDBName, "--properties", fmt.Sprintf(`{"name": %q, "engine": "postgres"}`, billingDBName),
+		"--type", "Database", "--name", billingDBName,
+		"--properties", fmt.Sprintf(`{"name": %q, "engine": "postgres"}`, billingDBName),
 		"--project", projectID, "--output", "json")
-	rl.CLI("memory graph objects create (Database: billing-db)", billingDBOut)
+	rl.CLI(`memory graph objects create --type Database --name "`+billingDBName+`"`, billingDBOut)
 	billingDBID := parseJSONField(billingDBOut, "id")
 	if billingDBID == "" {
 		billingDBID = extractUUIDFromText(billingDBOut)

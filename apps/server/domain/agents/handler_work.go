@@ -508,7 +508,7 @@ func (h *Handler) AddWorkItemComment(c echo.Context) error {
 // RetryWorkItem handles POST /api/projects/:projectId/work-items/:canonicalId/retry
 //
 // @Summary      Retry a work item
-// @Description  Returns a blocked work item to ready and enqueues it
+// @Description  Returns a blocked work item to ready and enqueues it; also retries an unblocked item whose latest run is terminal with no live run
 // @Tags         agents
 // @Accept       json
 // @Produce      json
@@ -524,6 +524,34 @@ func (h *Handler) RetryWorkItem(c echo.Context) error {
 		return err
 	}
 	res, err := h.workActions.Retry(c.Request().Context(), projectID, canonicalID)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, SuccessResponse(&WorkItemActionDTO{
+		Item:  toWorkItemHeadDTO(res.Head),
+		RunID: res.RunID,
+	}))
+}
+
+// ContinueWorkItem handles POST /api/projects/:projectId/work-items/:canonicalId/continue
+//
+// @Summary      Continue a recoverably blocked work item
+// @Description  Clears a step_limit or budget block and dispatches a continuation run; refuses while the project is over its spending cap
+// @Tags         agents
+// @Accept       json
+// @Produce      json
+// @Param        projectId path string true "Project ID"
+// @Param        canonicalId path string true "Work item canonical ID"
+// @Success      200 {object} APIResponse[WorkItemActionDTO] "Continued"
+// @Failure      409 {object} apperror.Error "Not continuable, or project over cap"
+// @Router       /api/projects/{projectId}/work-items/{canonicalId}/continue [post]
+// @Security     bearerAuth
+func (h *Handler) ContinueWorkItem(c echo.Context) error {
+	projectID, canonicalID, err := h.workActionParams(c)
+	if err != nil {
+		return err
+	}
+	res, err := h.workActions.Continue(c.Request().Context(), projectID, canonicalID)
 	if err != nil {
 		return err
 	}

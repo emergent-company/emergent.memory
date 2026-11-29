@@ -859,6 +859,7 @@ func main() {
 	e.POST("/work/items/:canonicalId/request-changes", s.uiWorkRequestChanges)
 	e.POST("/work/items/:canonicalId/comments", s.uiWorkComment)
 	e.POST("/work/items/:canonicalId/retry", s.uiWorkRetry)
+	e.POST("/work/items/:canonicalId/continue", s.uiWorkContinue)
 	e.POST("/work/items/:canonicalId/cancel", s.uiWorkCancel)
 
 	// Inbox page + project-event notification preferences (inbox subsystem).

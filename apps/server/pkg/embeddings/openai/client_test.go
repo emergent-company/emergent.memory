@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/emergent-company/emergent.memory/pkg/adk"
+	"github.com/emergent-company/emergent.memory/pkg/embeddings/embederr"
 )
 
 // serveEmbeddings returns an httptest server that replies to POST /embeddings
@@ -234,5 +237,96 @@ func TestEmbedExtraConfigApplied(t *testing.T) {
 	}
 	if gotSecret != "sk-secondary" {
 		t.Errorf("request X-Secret-Key = %q, want sk-secondary", gotSecret)
+	}
+}
+
+// serveContextLimitedEmbeddings rejects any request containing a text longer
+// than maxChars with the HTTP 400 body llama.cpp returns when an input exceeds
+// its context window, and serves embeddings for every other request.
+func serveContextLimitedEmbeddings(t *testing.T, maxChars int) (*httptest.Server, *int32) {
+	t.Helper()
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		var req embedRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for _, text := range req.Input {
+			if len(text) > maxChars {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": map[string]any{
+						"message": "input (" + strconv.Itoa(len(text)) + " tokens) is larger than the max context size: (2048 tokens)",
+						"type":    "invalid_request_error",
+					},
+				})
+				return
+			}
+		}
+		rows := make([]map[string]any, len(req.Input))
+		for i, text := range req.Input {
+			rows[i] = map[string]any{"embedding": []float32{float32(len(text)), float32(i)}, "index": i}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data":  rows,
+			"usage": map[string]any{"prompt_tokens": len(req.Input), "total_tokens": len(req.Input)},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &requests
+}
+
+// TestEmbedDocumentsSplitsBatchOnContextLengthError proves one oversized input
+// does not fail its whole batch: the batch is split, the normal inputs are
+// embedded, and only the oversized input carries an error (issue #1409).
+func TestEmbedDocumentsSplitsBatchOnContextLengthError(t *testing.T) {
+	srv, requests := serveContextLimitedEmbeddings(t, 100)
+	client := newTestClient(srv.URL)
+
+	docs := []string{"short one", strings.Repeat("word ", 50), "short two"}
+	res, err := client.EmbedDocumentsWithUsage(context.Background(), docs)
+	if err != nil {
+		t.Fatalf("EmbedDocumentsWithUsage() error = %v", err)
+	}
+	if len(res.Embeddings) != len(docs) {
+		t.Fatalf("len(Embeddings) = %d, want %d", len(res.Embeddings), len(docs))
+	}
+	if len(res.Errors) != len(docs) {
+		t.Fatalf("len(Errors) = %d, want %d", len(res.Errors), len(docs))
+	}
+	if res.Errors[0] != nil || res.Errors[2] != nil {
+		t.Errorf("normal inputs must not carry errors: %v, %v", res.Errors[0], res.Errors[2])
+	}
+	if !embederr.IsInputTooLong(res.Errors[1]) {
+		t.Fatalf("Errors[1] = %v, want an input-too-long error", res.Errors[1])
+	}
+	if res.Embeddings[0] == nil || res.Embeddings[2] == nil {
+		t.Error("the non-oversized inputs must still be embedded")
+	}
+	if res.Embeddings[1] != nil {
+		t.Errorf("the oversized input must not have an embedding, got %v", res.Embeddings[1])
+	}
+	if got := atomic.LoadInt32(requests); got < 2 {
+		t.Errorf("requests = %d, want the batch to be split and retried", got)
+	}
+}
+
+// TestEmbedQueryOversizedInputIsPermanent proves a single oversized input is
+// reported as the permanent ErrInputTooLong sentinel, not as a transient
+// failure that would be retried forever.
+func TestEmbedQueryOversizedInputIsPermanent(t *testing.T) {
+	srv, _ := serveContextLimitedEmbeddings(t, 100)
+	client := newTestClient(srv.URL)
+
+	_, err := client.EmbedQueryWithUsage(context.Background(), strings.Repeat("word ", 50))
+	if err == nil {
+		t.Fatal("EmbedQueryWithUsage() error = nil, want input-too-long")
+	}
+	if !embederr.IsInputTooLong(err) {
+		t.Fatalf("error = %v, want input-too-long", err)
 	}
 }

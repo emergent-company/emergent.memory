@@ -518,6 +518,9 @@ func (p *WorkerPool) executeJob(ctx context.Context, log *slog.Logger, job *Agen
 		// it (scheduler, trigger_agent, parent wake), and the worker is a deferred
 		// executor, not a transport surface that may upgrade it.
 		TrustedInternal: run.TrustedInternal,
+		// This execution was claimed from a dispatch job, so a teardown can hand
+		// it back to the queue instead of finalizing it.
+		QueuedDispatch: true,
 	})
 	if result != nil && result.Cleanup != nil {
 		defer result.Cleanup()
@@ -616,6 +619,18 @@ func (p *WorkerPool) executeJob(ctx context.Context, log *slog.Logger, job *Agen
 			log.Warn("failed to retire cancelled job", slog.String("error", err.Error()))
 		}
 		p.reenqueueParent(ctx, log, run, agent.Name, "", "cancelled")
+		return
+	}
+
+	// An interrupted run is neither complete nor failed: the executor kept its
+	// status, steps and durable session, and the reclaim sweep resets the job and
+	// resumes it. Leave both alone here — completing the job would strand a run
+	// the sweep can then no longer dispatch.
+	if result != nil && result.Status == RunStatusQueued {
+		log.Info("queued agent run interrupted; left resumable for the reclaim sweep",
+			slog.String("agent", agent.Name),
+			slog.String("run_id", run.ID),
+		)
 		return
 	}
 

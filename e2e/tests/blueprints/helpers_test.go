@@ -944,7 +944,7 @@ func createWorkPackage(t *testing.T, rl *runLog, home, projectID, title string) 
 		"--project", projectID,
 		"--output", "json",
 	)
-	rl.CLI("memory graph objects create --type WorkPackage", wpCreateOut)
+	rl.CLI("memory graph objects create --type WorkPackage --name "+title, wpCreateOut)
 	wpID := parseJSONField(wpCreateOut, "id")
 	if wpID == "" {
 		wpID = parseJSONField(wpCreateOut, "canonical_id")

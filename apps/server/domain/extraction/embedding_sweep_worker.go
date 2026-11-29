@@ -563,6 +563,19 @@ func (w *EmbeddingSweepWorker) embedRelationshipGroupBatched(
 		}
 
 		for i, row := range subRows {
+			// One input over the provider context window fails only its own
+			// row; the rest of the sub-batch is still stored (issue #1409).
+			if itemErr := result.ItemError(i); itemErr != nil {
+				errors++
+				w.log.Warn("sweep: relationship input too long for embedding provider",
+					slog.String("id", row.ID),
+					slog.String("error", itemErr.Error()))
+				continue
+			}
+			if len(result.Embeddings[i]) == 0 {
+				errors++
+				continue
+			}
 			now := time.Now()
 			_, err := w.db.NewRaw(`UPDATE kb.graph_relationships
 				SET embedding = ?::vector, embedding_updated_at = ?
