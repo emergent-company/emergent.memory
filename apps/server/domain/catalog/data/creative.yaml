@@ -478,7 +478,6 @@ objectTypeSchemas:
   parent: CreativeWork
   labels:
   - season
-  - tv season
   - series season
   ui:
     icon: tabler--device-tv
@@ -540,5 +539,260 @@ objectTypeSchemas:
     url:
       type: url
       description: Reference URL.
+  required:
+  - name
+- name: Blog
+  label: Blog
+  description: 'A blog: a personal or organizational website publishing dated entries.'
+  category: media
+  parent: CreativeWork
+  labels:
+  - blog
+  - weblog
+  ui:
+    icon: tabler--world-www
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Blog title.
+    description:
+      type: string
+      description: What the blog covers.
+    url:
+      type: url
+      description: Blog URL.
+    date_published:
+      type: date
+      title: Published
+      description: First publication date (YYYY-MM-DD).
+  required:
+  - name
+- name: BlogPosting
+  label: Blog Posting
+  description: 'A blog entry: one dated post on a blog.'
+  category: media
+  parent: Article
+  labels:
+  - blog post
+  - blog entry
+  ui:
+    icon: tabler--article
+    color: '#8B5CF6'
+  properties:
+    headline:
+      type: string
+      description: Post headline.
+    article_body:
+      type: string
+      title: Body
+      description: Post text or summary.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    author_name:
+      type: string
+      title: Author
+      description: Byline author name.
+    url:
+      type: url
+      description: Post URL.
+  required:
+  - headline
+- name: NewsArticle
+  label: News Article
+  description: A news report published by a news outlet.
+  category: media
+  parent: Article
+  labels:
+  - news article
+  - news story
+  - press article
+  ui:
+    icon: tabler--article
+    color: '#8B5CF6'
+  properties:
+    headline:
+      type: string
+      description: Article headline.
+    article_body:
+      type: string
+      title: Body
+      description: Article text or summary.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    author_name:
+      type: string
+      title: Author
+      description: Byline author name.
+    news_outlet:
+      type: string
+      title: News outlet
+      description: Publication or broadcaster that ran the story.
+  required:
+  - headline
+- name: Report
+  label: Report
+  description: A report, white paper or briefing presenting findings on a topic.
+  category: media
+  parent: Article
+  labels:
+  - report
+  - white paper
+  - briefing
+  ui:
+    icon: tabler--file-text
+    color: '#8B5CF6'
+  properties:
+    headline:
+      type: string
+      description: Report title.
+    summary:
+      type: string
+      description: Executive summary or abstract.
+    report_type:
+      type: string
+      description: Kind of report, e.g. annual, research or technical.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    author_name:
+      type: string
+      title: Author
+      description: Lead author or issuing body.
+  required:
+  - headline
+- name: TechArticle
+  label: Tech Article
+  description: A technical article or piece of documentation explaining how something works.
+  category: media
+  parent: Article
+  labels:
+  - technical article
+  - tech article
+  - documentation article
+  ui:
+    icon: tabler--code
+    color: '#8B5CF6'
+  properties:
+    headline:
+      type: string
+      description: Article headline.
+    article_body:
+      type: string
+      title: Body
+      description: Article text or excerpt.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    author_name:
+      type: string
+      title: Author
+      description: Byline author name.
+    technology_name:
+      type: string
+      title: Technology
+      description: Technology, language or product the article covers.
+  required:
+  - headline
+- name: APIReference
+  label: API Reference
+  description: Reference documentation for a programming interface.
+  category: media
+  parent: TechArticle
+  labels:
+  - api reference
+  - api docs
+  - api documentation
+  ui:
+    icon: tabler--code
+    color: '#8B5CF6'
+  properties:
+    api_name:
+      type: string
+      title: API name
+      description: Name of the interface documented.
+    version:
+      type: string
+      description: API version or revision.
+    url:
+      type: url
+      description: Documentation URL.
+    description:
+      type: string
+      description: Short description of the interface.
+  required:
+  - api_name
+- name: BookSeries
+  label: Book Series
+  description: A series of books sharing a world, characters or theme.
+  category: media
+  parent: CreativeWorkSeries
+  labels:
+  - book series
+  - trilogy
+  - saga
+  ui:
+    icon: tabler--book
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Series title.
+    book_count:
+      type: integer
+      title: Books
+      description: Number of books in the series.
+      minimum: 0
+    genre:
+      type: array
+      title: Genres
+      description: Genres (fantasy, mystery, ...).
+      items:
+        type: string
+    description:
+      type: string
+      description: What the series is about.
+  required:
+  - name
+- name: Audiobook
+  label: Audiobook
+  description: A narrated recording of a book.
+  category: media
+  parent: Book
+  labels:
+  - audiobook
+  - audio book
+  ui:
+    icon: tabler--microphone
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Book title.
+    narrator_name:
+      type: string
+      title: Narrator
+      description: Name of the narrator.
+    duration_minutes:
+      type: integer
+      title: Duration (min)
+      description: Total listening time in whole minutes.
+      minimum: 0
+    isbn:
+      type: string
+      description: ISBN-10 or ISBN-13 of the edition.
+    author_name:
+      type: string
+      title: Author
+      description: Author of the underlying book.
   required:
   - name

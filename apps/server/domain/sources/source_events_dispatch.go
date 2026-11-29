@@ -830,17 +830,31 @@ func hasIssueAssignee(issue *githubapp.IssueState, login string) bool {
 	return false
 }
 
+// issueClaimSourceLabelPrefix records which source claimed a GitHub issue. The
+// `manager:` marker alone is global: two sources can mirror the same repository,
+// and without this marker each would adopt any other source's
+// `status: in-progress` + `manager: memory-coding` pair as its own (issue #1378).
+const issueClaimSourceLabelPrefix = "claimed-by: "
+
+func issueClaimSourceLabel(sourceID uuid.UUID) string {
+	return issueClaimSourceLabelPrefix + sourceID.String()
+}
+
 // issueClaimConflict separates our own live claim from a peer claim. A peer
 // claim is any manager label other than memory-coding, a lifecycle claim with
-// no manager (legacy), a blocked status, or an assignee other than the
-// configured responsible user.
-func issueClaimConflict(issue *githubapp.IssueState, responsible string) (ours, foreign bool) {
+// no manager (legacy), a blocked status, an assignee other than the configured
+// responsible user, or a claim recorded by a different source.
+func issueClaimConflict(issue *githubapp.IssueState, responsible, sourceID string) (ours, foreign bool) {
 	labels := issueLabelNames(issue)
 	manager := ""
+	claimedBy := ""
 	for _, label := range labels {
-		if strings.HasPrefix(strings.ToLower(label), "manager: ") {
+		lower := strings.ToLower(strings.TrimSpace(label))
+		switch {
+		case manager == "" && strings.HasPrefix(lower, "manager: "):
 			manager = strings.TrimSpace(label[len("manager: "):])
-			break
+		case claimedBy == "" && strings.HasPrefix(lower, issueClaimSourceLabelPrefix):
+			claimedBy = strings.TrimSpace(label[len(issueClaimSourceLabelPrefix):])
 		}
 	}
 	inProgress := hasIssueLabel(labels, issueClaimStatusLabel)
@@ -855,6 +869,13 @@ func issueClaimConflict(issue *githubapp.IssueState, responsible string) (ours, 
 	if inProgress && !strings.EqualFold(manager, "memory-coding") {
 		return false, true
 	}
+	ours = inProgress && strings.EqualFold(manager, "memory-coding")
+	// Ownership is per source. A claim written before this marker existed has no
+	// source label and stays ours (legacy compatibility); a claim that names
+	// another source is that source's, even though the lane label matches.
+	if ours && claimedBy != "" && sourceID != "" && !strings.EqualFold(claimedBy, sourceID) {
+		return false, true
+	}
 	if responsible == "" {
 		if len(issue.Assignees) > 0 {
 			return false, true
@@ -866,10 +887,14 @@ func issueClaimConflict(issue *githubapp.IssueState, responsible string) (ours, 
 			}
 		}
 	}
-	return inProgress && strings.EqualFold(manager, "memory-coding"), false
+	return ours, false
 }
 
-func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourceEvent, src *Source, repoName, agentName string) (issueClaimResult, error) {
+// claimIssue reads the live GitHub claim state and, when write is true, performs
+// the claim. write is false for a delivery that cannot start work (anything but
+// opened/reopened): such a delivery may observe a claim to mirror labels and
+// refuse a peer's, but must never add labels, assign, or post a receipt.
+func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourceEvent, src *Source, repoName, agentName string, write bool) (issueClaimResult, error) {
 	login := sourceAssigneeLogin(src)
 	if login == "" {
 		return issueClaimResult{}, nil
@@ -884,21 +909,28 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 		return issueClaimResult{}, fmt.Errorf("sources: read issue claim state: %w", err)
 	}
 	result := issueClaimResult{configured: true, labels: issueLabelNames(issue)}
-	ours, foreign := issueClaimConflict(issue, login)
+	ours, foreign := issueClaimConflict(issue, login, src.ID.String())
 	if foreign {
 		result.foreign = true
 		return result, nil
 	}
 	result.ours = ours
+	if !write {
+		return result, nil
+	}
 
-	missing := make([]string, 0, 2)
+	missing := make([]string, 0, 3)
 	if !hasIssueLabel(result.labels, issueClaimStatusLabel) {
 		missing = append(missing, issueClaimStatusLabel)
 	}
 	if !hasIssueLabel(result.labels, issueClaimManagerLabel) {
 		missing = append(missing, issueClaimManagerLabel)
 	}
+	if sourceLabel := issueClaimSourceLabel(src.ID); src.ID != uuid.Nil && !hasIssueLabel(result.labels, sourceLabel) {
+		missing = append(missing, sourceLabel)
+	}
 	needAssignee := !hasIssueAssignee(issue, login)
+	changed := len(missing) > 0 || needAssignee
 
 	// GitHub silently ignores unknown labels on an issue write. Create the
 	// claim labels first, then assign, then verify the add response.
@@ -934,7 +966,10 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 		}
 		result.labels = mergeIssueLabels(result.labels, missing...)
 	}
-	if !ours {
+	// The receipt narrates a claim this call performed, not one it merely
+	// observed. Without this a delivery that raced an already-claimed read could
+	// post a second receipt for a claim someone else made (issue #1378 B).
+	if !ours && changed {
 		body := fmt.Sprintf("Claimed by Memory coding agent `%s` for responsible owner @%s. The agent will open a PR that references this issue.", agentName, login)
 		if err := client.CreateIssueComment(ctx, repoName, v.Payload.Issue.Number, body); err != nil && d.log != nil {
 			d.log.Warn("failed to post issue claim receipt", "repo", repoName, "issue", v.Payload.Issue.Number, "error", err)
@@ -943,17 +978,18 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 	return result, nil
 }
 
+// issueSubjectLockKey is the per-subject identity sibling issue deliveries
+// serialize on: one issue of one source, across every process.
+func issueSubjectLockKey(sourceID uuid.UUID, subject string) string {
+	return "source-issue|" + sourceID.String() + "|" + subject
+}
+
 func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *VerifiedSourceEvent, src *Source) error {
 	p := v.Payload
 	issue := p.Issue
 	repoName := p.Repository.FullName
 	subject := fmt.Sprintf("%s#%d", repoName, issue.Number)
-	labels := make([]any, 0, len(issue.Labels))
-	for _, label := range issue.Labels {
-		if name := strings.TrimSpace(label.Name); name != "" {
-			labels = append(labels, name)
-		}
-	}
+	labels := issuePayloadLabelNames(issue.Labels)
 	payload := map[string]any{
 		"repo": repoName, "number": issue.Number, "title": issue.Title,
 		"state": issue.State, "url": issue.HTMLURL, "updatedAt": issue.UpdatedAt,
@@ -971,11 +1007,6 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 	if !inserted {
 		return nil
 	}
-	if d.workObjects == nil {
-		err := fmt.Errorf("sources: issue source has no work-object store")
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-		return err
-	}
 
 	trigger, err := d.matchingTrigger(ctx, src.ProjectID, src.ID, "issues", p.Action)
 	if err != nil {
@@ -986,6 +1017,41 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 	if trigger != nil {
 		agentName = d.triggerAgentName(ctx, src.ProjectID, trigger.AgentID)
 	}
+	// Serialize every delivery for one issue. Issue creation arrives as a burst
+	// of distinct deliveries (opened/labeled/status_changed) within a second;
+	// unbounded, they all read the issue before the first claim write lands, so
+	// each one "claims" it and posts a receipt, and a run can be enqueued from a
+	// board version that predates the claim's source_trigger_id (issue #1378).
+	return d.repo.WithSubjectLock(ctx, issueSubjectLockKey(src.ID, subject), func(ctx context.Context) error {
+		return d.applyIssueSource(ctx, v, src, ev, trigger, agentName)
+	})
+}
+
+func issuePayloadLabelNames(labels []githubapp.WebhookLabel) []any {
+	out := make([]any, 0, len(labels))
+	for _, label := range labels {
+		if name := strings.TrimSpace(label.Name); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// applyIssueSource is the serialized body of processIssueSource: it runs while
+// the per-subject lock is held, so the claim read, the claim write, and the
+// board upsert that enqueues the run cannot interleave with a sibling delivery.
+func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, ev *SourceEvent, trigger *SourceTrigger, agentName string) error {
+	p := v.Payload
+	issue := p.Issue
+	repoName := p.Repository.FullName
+	subject := fmt.Sprintf("%s#%d", repoName, issue.Number)
+	labels := issuePayloadLabelNames(issue.Labels)
+	if d.workObjects == nil {
+		err := fmt.Errorf("sources: issue source has no work-object store")
+		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
+		return err
+	}
+
 	closed := p.Action == "closed" || p.Action == "deleted" || strings.EqualFold(issue.State, "closed")
 	ref := githubRef(src.ID, repoName, issue.Number, "")
 	title := issue.Title
@@ -1015,10 +1081,15 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		return err
 	}
-	checkClaim := trigger != nil && !closed && (wantStart || (existing != nil && (status == "ready" || status == "in_progress")))
+	// Only an action that can start work may write a claim. A labelled or
+	// status_changed delivery may still observe the live claim (to mirror labels
+	// and refuse a peer's), but must never re-claim or narrate one (issue #1378 C).
+	writeClaim := wantStart
+	checkClaim := trigger != nil && !closed && (wantStart ||
+		(existing != nil && (status == "ready" || status == "in_progress")))
 	claim := issueClaimResult{}
 	if checkClaim {
-		claim, err = d.claimIssue(ctx, v, src, repoName, agentName)
+		claim, err = d.claimIssue(ctx, v, src, repoName, agentName, writeClaim)
 		if err != nil {
 			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 			return err
