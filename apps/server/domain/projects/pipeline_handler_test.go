@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -118,5 +119,88 @@ func TestApplyPipelineUpdateRejectsEmptyMode(t *testing.T) {
 	p := &Project{PipelineMode: pipeline.ModeSuggest, PipelinePolicy: pipeline.DefaultPolicy(pipeline.ModeSuggest).Marshal()}
 	if err := applyPipelineUpdate(p, UpdateProjectRequest{PipelineMode: strPtr("")}); err == nil {
 		t.Fatal("expected empty mode to be rejected")
+	}
+}
+
+// fallbackFromPolicy decodes extract.unknown_type_fallback from a policy wire
+// form, failing when the key is absent.
+func fallbackFromPolicy(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var decoded struct {
+		Extract struct {
+			UnknownTypeFallback string `json:"unknown_type_fallback"`
+		} `json:"extract"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("decode policy: %v", err)
+	}
+	if decoded.Extract.UnknownTypeFallback == "" {
+		t.Fatalf("policy reports no unknown_type_fallback: %s", raw)
+	}
+	return decoded.Extract.UnknownTypeFallback
+}
+
+// TestReadPipelinePolicyReportsFallbackInForce pins the read-back half of the
+// extraction-settings requirement: the resolved policy reports the fallback
+// actually in force, so a client never has to re-implement the precedence
+// between extract.unknown_type_fallback and the legacy
+// apply.quarantine_unknown_types flag.
+func TestReadPipelinePolicyReportsFallbackInForce(t *testing.T) {
+	cases := []struct {
+		name       string
+		explicit   string
+		quarantine bool
+		want       string
+	}{
+		{"legacy false resolves to drop", "", false, pipeline.UnknownTypeDrop},
+		{"legacy true resolves to quarantine", "", true, pipeline.UnknownTypeQuarantine},
+		{"explicit value wins over the legacy flag", pipeline.UnknownTypeThing, false, pipeline.UnknownTypeThing},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := pipeline.DefaultPolicy(pipeline.ModeSuggest)
+			stored.Apply.QuarantineUnknownTypes = tc.quarantine
+			stored.Extract.UnknownTypeFallback = tc.explicit
+			raw := stored.Marshal()
+
+			if got := fallbackFromPolicy(t, readPipelinePolicy(raw)); got != tc.want {
+				t.Fatalf("read-back fallback = %q, want %q", got, tc.want)
+			}
+
+			// Resolving on read must not resolve on write: the stored policy
+			// keeps the key unset so the legacy flag stays authoritative when
+			// it changes.
+			if tc.explicit == "" && bytes.Contains(raw, []byte("unknown_type_fallback")) {
+				t.Fatalf("stored policy gained an explicit fallback: %s", raw)
+			}
+		})
+	}
+}
+
+// TestReadPipelinePolicyLeavesEmptyPolicyVerbatim guards the legacy rows: an
+// empty or zero stored policy carries no sections to resolve and must not be
+// invented into one by the project read.
+func TestReadPipelinePolicyLeavesEmptyPolicyVerbatim(t *testing.T) {
+	for _, raw := range []json.RawMessage{nil, json.RawMessage(`{}`)} {
+		if got := readPipelinePolicy(raw); !bytes.Equal(got, raw) {
+			t.Fatalf("readPipelinePolicy(%s) = %s, want it unchanged", raw, got)
+		}
+	}
+}
+
+// TestProjectDTOReportsResolvedPipelineFallback covers the project read that
+// embeds the policy: it reports the value in force while the entity keeps the
+// stored value untouched.
+func TestProjectDTOReportsResolvedPipelineFallback(t *testing.T) {
+	stored := pipeline.DefaultPolicy(pipeline.ModeSuggest)
+	stored.Apply.QuarantineUnknownTypes = false
+	project := &Project{PipelineMode: pipeline.ModeSuggest, PipelinePolicy: stored.Marshal()}
+
+	dto := project.ToDTO()
+	if got := fallbackFromPolicy(t, dto.PipelinePolicy); got != pipeline.UnknownTypeDrop {
+		t.Fatalf("project read fallback = %q, want %q", got, pipeline.UnknownTypeDrop)
+	}
+	if bytes.Contains(project.PipelinePolicy, []byte("unknown_type_fallback")) {
+		t.Fatalf("ToDTO mutated the stored policy: %s", project.PipelinePolicy)
 	}
 }

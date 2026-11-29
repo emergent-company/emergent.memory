@@ -375,6 +375,30 @@ func TestUnknownTypeFallbackJSON(t *testing.T) {
 	}
 }
 
+// TestResolvedReportsFallbackInForce pins the read-back projection: Resolved
+// reports the value in force and leaves the stored policy's own field unset, so
+// the legacy flag keeps deciding when it changes.
+func TestResolvedReportsFallbackInForce(t *testing.T) {
+	p := DefaultPolicy(ModeSuggest)
+	p.Apply.QuarantineUnknownTypes = false
+	if got := p.Resolved().Extract.UnknownTypeFallback; got != UnknownTypeDrop {
+		t.Fatalf("legacy quarantine=false resolved %q, want %q", got, UnknownTypeDrop)
+	}
+	if p.Extract.UnknownTypeFallback != "" {
+		t.Fatalf("Resolved wrote the resolved value back: %q", p.Extract.UnknownTypeFallback)
+	}
+
+	p.Apply.QuarantineUnknownTypes = true
+	if got := p.Resolved().Extract.UnknownTypeFallback; got != UnknownTypeQuarantine {
+		t.Fatalf("legacy quarantine=true resolved %q, want %q", got, UnknownTypeQuarantine)
+	}
+
+	p.Extract.UnknownTypeFallback = UnknownTypeThing
+	if got := p.Resolved().Extract.UnknownTypeFallback; got != UnknownTypeThing {
+		t.Fatalf("explicit fallback resolved %q, want %q", got, UnknownTypeThing)
+	}
+}
+
 // TestUnknownTypeFallbackEmptyIsUnset guards against a client sending the key
 // with an empty string to mean "drop" — it is a synonym for unset and resolves,
 // it does not bypass the legacy flag.

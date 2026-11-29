@@ -131,6 +131,20 @@ func (e ExtractPolicy) ResolveUnknownTypeFallback(apply ApplyPolicy) string {
 	return UnknownTypeDrop
 }
 
+// Resolved returns a copy of p with every derived field set to the value
+// actually in force, so a client reading the policy back never has to
+// re-implement the server's precedence. Today the only derived field is
+// Extract.UnknownTypeFallback, which resolves through
+// ResolveUnknownTypeFallback when it is unset.
+//
+// The receiver is not mutated: a stored policy must keep an empty fallback so
+// the legacy Apply.QuarantineUnknownTypes flag continues to decide the answer
+// when it changes. Call this for read-backs, not before storing.
+func (p Policy) Resolved() Policy {
+	p.Extract.UnknownTypeFallback = p.Extract.ResolveUnknownTypeFallback(p.Apply)
+	return p
+}
+
 // MergePolicy governs auto-merging extraction staging branches.
 type MergePolicy struct {
 	// Policy selects the branch-merge preset: partial (safe default), enrich,

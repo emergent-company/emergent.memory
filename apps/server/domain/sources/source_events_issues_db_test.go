@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"database/sql"
 	"encoding/hex"
 	"encoding/pem"
 	"io"
@@ -264,6 +265,44 @@ func TestEnsureIssuePRLink(t *testing.T) {
 	link, err = repo.FindSourceIssuePRLink(ctx, projectID, "owner/repo", 42)
 	require.NoError(t, err)
 	require.False(t, link.ClosesIssue)
+
+	// A body-only `Refs #M` must not bind the pull request to issue M: no link
+	// row and no write to M's board item (#1382).
+	store.issueReq = nil
+	refsOnly := &githubapp.WebhookPayload{
+		Action:     "opened",
+		Repository: githubapp.WebhookRepo{FullName: "owner/repo"},
+		PullRequest: githubapp.WebhookPullRequest{
+			Number: 43, Title: "feat(agents): agent profiles", Body: "Refs #7", State: "open",
+			Head: githubapp.WebhookRef{Ref: "feat/agent-profiles", SHA: strings.Repeat("b", 40)},
+		},
+	}
+	link, err = d.ensureIssuePRLink(ctx, src, refsOnly, &githubapp.PullRequestState{State: "open", HeadSHA: strings.Repeat("b", 40)}, "owner/repo#43")
+	require.NoError(t, err)
+	require.Nil(t, link)
+	require.Nil(t, store.issueReq, "a Refs mention must not write the referenced issue's properties")
+	_, err = repo.FindSourceIssuePRLink(ctx, projectID, "owner/repo", 43)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	// A settled item is never resurrected: a branch that names it links the PR
+	// but leaves the status alone.
+	store.issue.Status = ptr("done")
+	store.issueReq = nil
+	settled := &githubapp.WebhookPayload{
+		Action:     "opened",
+		Repository: githubapp.WebhookRepo{FullName: "owner/repo"},
+		PullRequest: githubapp.WebhookPullRequest{
+			Number: 44, Title: "fix: padded type", Body: "Refs #9", State: "open",
+			Head: githubapp.WebhookRef{Ref: "fix/7-padded-type", SHA: strings.Repeat("c", 40)},
+		},
+	}
+	link, err = d.ensureIssuePRLink(ctx, src, settled, &githubapp.PullRequestState{State: "open", HeadSHA: strings.Repeat("c", 40)}, "owner/repo#44")
+	require.NoError(t, err)
+	require.NotNil(t, link)
+	require.Equal(t, 7, link.IssueNumber)
+	require.NotNil(t, store.issueReq)
+	require.Equal(t, "done", *store.issueReq.Status)
+	require.Equal(t, "done", store.issueReq.Properties["status"])
 }
 
 func ptr(s string) *string { return &s }
