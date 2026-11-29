@@ -29,6 +29,18 @@ const (
 	ToolNameAskUser             = "ask_user"
 )
 
+// Agent-state tools that mutate durable state or advance a run without
+// launching one. A credential-denying profile bans them alongside the run
+// launchers (profiles.go credentialDeniedTools): the plan prompt and the mode
+// description both say "change nothing", so authoring an agent, answering a
+// paused run, creating a hook or transitioning a work object is out of scope
+// even though none of them pushes code (issue #1402 review).
+const (
+	ToolNameAgentCreate          = "agent-create"
+	ToolNameAgentQuestionRespond = "agent-question-respond"
+	ToolNameAgentHookCreate      = "agent-hook-create"
+)
+
 // Run-finalizing work terminator tool names (object-driven work). These are
 // only injected for runs dispatched against a subject work object.
 const (
