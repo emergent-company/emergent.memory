@@ -274,6 +274,33 @@ type ObjectTypeSchema struct {
 	SchemaName    string          `json:"schemaName,omitempty"`
 	SchemaVersion string          `json:"schemaVersion,omitempty"`
 	Shadowed      bool            `json:"shadowed,omitempty"`
+
+	// Parent is the type's single supertype as declared by its pack (canonical
+	// schema.org subClassOf). It is empty when the pack declares none; a type
+	// with no declared parent is resolved as a child of the reserved root
+	// (RootTypeName), which is why reads tolerate the legacy unparented state.
+	Parent string `json:"parent,omitempty"`
+	// Required lists the property names the pack marks required on this type
+	// itself. It is the type's own declaration, not the resolved union.
+	Required []string `json:"required,omitempty"`
+	// Projected marks a type that exists only to make a descendant's ancestor
+	// chain resolvable (design D3, D5). The compiled-types path marks it; a
+	// pack-declared type is never projected. Populated from the registry once
+	// migration 00329 lands; always false in the dark phase.
+	Projected bool `json:"projected,omitempty"`
+	// Ancestors is the resolved ancestor chain, nearest-first, ending at the
+	// reserved root (or at a parent the project does not define). It is
+	// derived, never stored.
+	Ancestors []string `json:"ancestors,omitempty"`
+	// ResolvedProperties is the effective property set: the type's own
+	// declarations merged over its ancestors' (child-first, own wins on a
+	// collision). Properties keeps the type's own declarations, so a caller
+	// that needs only those is unaffected (design D9).
+	ResolvedProperties json.RawMessage `json:"resolvedProperties,omitempty"`
+	// ResolvedRequired is the union of the type's own required list and every
+	// ancestor's: a required property inherited from an ancestor stays
+	// required.
+	ResolvedRequired []string `json:"resolvedRequired,omitempty"`
 	// Object-driven work configuration (P4): board-enabled flag, allowed work
 	// status values, and operational pipeline skip-flags.
 	BoardEnabled      bool     `json:"boardEnabled,omitempty"`
