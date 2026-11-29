@@ -271,6 +271,12 @@ func (d *AgentDefinition) WithProfile(p AgentProfile) *AgentDefinition {
 
 	if p.NoWriteCredentials {
 		effective.SandboxConfig = stripSandboxCredentials(d.SandboxConfig)
+		// A credential-denying run must not hand the write to a child. A spawned
+		// agent is provisioned and credentialed on its own, so spawn_agents is a
+		// write path that bypasses the credential strip; the built-in plan names
+		// it explicitly, and this makes the invariant hold for every stored
+		// profile that denies credentials without repeating the ban.
+		effective.BannedTools = unionToolNames(effective.BannedTools, []string{ToolNameSpawnAgents})
 	}
 
 	return &effective
