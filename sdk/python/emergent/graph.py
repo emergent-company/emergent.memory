@@ -97,8 +97,11 @@ class GraphClient(BaseClient):
 
         POST /api/graph/objects
 
-        Required key: ``type`` (string).
-        Optional keys: ``key``, ``status``, ``properties``, ``labels``, ``branch_id``.
+        Required keys: ``type`` (string) and ``name`` (string). The server
+        assigns the internal ``key``, so a caller-supplied ``key`` is rejected
+        (``400 object_key_not_accepted``); use :meth:`upsert_object` for a keyed
+        create-or-update.
+        Optional keys: ``status``, ``properties``, ``labels``, ``branch_id``.
         """
         return self._post("/api/graph/objects", json=payload)
 
