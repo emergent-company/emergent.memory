@@ -698,7 +698,7 @@ func TestBuildTypeDiscoveryPrompt_IncludesKBPurpose(t *testing.T) {
 	docs := []DocumentContent{
 		{Content: "Alice reports to Bob. Bob is VP of Engineering."},
 	}
-	prompt := s.buildTypeDiscoveryPrompt(docs, kbPurpose, 0, nil)
+	prompt := s.buildTypeDiscoveryPrompt(docs, kbPurpose, 0, nil, nil)
 	if !strings.Contains(prompt, kbPurpose) {
 		t.Errorf("D1 FAIL: kbPurpose not found in prompt\nkbPurpose: %q\nprompt (first 500 chars): %.500s", kbPurpose, prompt)
 	}
@@ -711,10 +711,10 @@ func TestBuildTypeDiscoveryPrompt_TypeBudget(t *testing.T) {
 	s := testService()
 	docs := []DocumentContent{{Content: "Alice reports to Bob."}}
 
-	if p := s.buildTypeDiscoveryPrompt(docs, "hr", 0, nil); !strings.Contains(p, "up to 20 important entity types") {
+	if p := s.buildTypeDiscoveryPrompt(docs, "hr", 0, nil, nil); !strings.Contains(p, "up to 20 important entity types") {
 		t.Errorf("default budget not in prompt: %.200s", p)
 	}
-	if p := s.buildTypeDiscoveryPrompt(docs, "hr", discoveryReducedMaxTypes, nil); !strings.Contains(p, "up to 5 important entity types") {
+	if p := s.buildTypeDiscoveryPrompt(docs, "hr", discoveryReducedMaxTypes, nil, nil); !strings.Contains(p, "up to 5 important entity types") {
 		t.Errorf("reduced budget not in prompt: %.200s", p)
 	}
 }

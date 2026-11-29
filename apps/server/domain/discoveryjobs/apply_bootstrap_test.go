@@ -92,10 +92,36 @@ func TestMaybeAutoApplyFirstApplyInstallsOverCap(t *testing.T) {
 	require.False(t, hasRel, "relationship-like type must be filtered")
 }
 
-func TestRelationshipUsesOnly(t *testing.T) {
+func TestPruneRelationshipEndpoints(t *testing.T) {
 	keep := map[string]bool{"A": true, "B": true}
-	require.True(t, relationshipUsesOnly(map[string]any{"sourceType": "A", "targetType": "B"}, keep))
-	require.True(t, relationshipUsesOnly(map[string]any{"sourceTypes": []any{"A", "B"}, "targetTypes": []any{"B"}}, keep))
-	require.False(t, relationshipUsesOnly(map[string]any{"sourceType": "A", "targetType": "C"}, keep))
-	require.False(t, relationshipUsesOnly("nonsense", keep))
+	require.True(t, pruneRelationshipEndpoints(map[string]any{"sourceType": "A", "targetType": "B"}, keep))
+	require.True(t, pruneRelationshipEndpoints(map[string]any{"sourceTypes": []any{"A", "B"}, "targetTypes": []any{"B"}}, keep))
+	require.False(t, pruneRelationshipEndpoints(map[string]any{"sourceType": "A", "targetType": "C"}, keep))
+	require.False(t, pruneRelationshipEndpoints("nonsense", keep))
+}
+
+// TestPruneRelationshipEndpointsNarrowsTheUnion pins the multi-endpoint rule: the
+// endpoint lists name the types that may use the edge, so a dropped endpoint is
+// removed rather than failing the edge. The conjunctive reading this replaces
+// dropped every catalog relationship whose subtypes were not all accepted in the
+// same run.
+func TestPruneRelationshipEndpointsNarrowsTheUnion(t *testing.T) {
+	keep := map[string]bool{"Vehicle": true, "InsurancePolicy": true}
+	raw := map[string]any{
+		"sourceTypes": []any{"Vehicle", "Dropped"},
+		"targetTypes": []any{"InsurancePolicy"},
+	}
+	require.True(t, pruneRelationshipEndpoints(raw, keep))
+	require.Equal(t, []string{"Vehicle"}, raw["sourceTypes"])
+	require.Equal(t, []string{"InsurancePolicy"}, raw["targetTypes"])
+}
+
+// TestPruneRelationshipEndpointsKeepsSingularShape pins that a singular endpoint
+// is written back as a string, not as a one-element list.
+func TestPruneRelationshipEndpointsKeepsSingularShape(t *testing.T) {
+	keep := map[string]bool{"A": true, "B": true}
+	raw := map[string]any{"sourceType": "A", "targetType": "B"}
+	require.True(t, pruneRelationshipEndpoints(raw, keep))
+	require.Equal(t, "A", raw["sourceType"])
+	require.Equal(t, "B", raw["targetType"])
 }

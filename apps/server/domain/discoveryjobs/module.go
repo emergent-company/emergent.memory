@@ -11,6 +11,7 @@ import (
 	"go.uber.org/fx"
 
 	"github.com/emergent-company/emergent.memory/domain/blueprints"
+	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/documents"
 	"github.com/emergent-company/emergent.memory/domain/extraction"
 	"github.com/emergent-company/emergent.memory/domain/mcp"
@@ -105,6 +106,19 @@ func typeSimilarityThresholdFromEnv() float32 {
 	return float32(n)
 }
 
+// catalogHintsFromEnv reports whether the type-discovery prompt is seeded with
+// the catalog types a batch lexically resembles (DISCOVERY_CATALOG_HINTS,
+// default on). Set it to 0/false/off to fall back to the installed-types-only
+// prompt, e.g. while measuring prompt cost.
+func catalogHintsFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DISCOVERY_CATALOG_HINTS"))) {
+	case "0", "false", "off", "no":
+		return false
+	default:
+		return true
+	}
+}
+
 // wireTaxonomy injects the built-in common-entity taxonomy into the discovery
 // service, so proposed types are aligned against a canonical, well-described set
 // before new ones are invented, and the relationship phase prefers the catalog's
@@ -114,6 +128,14 @@ func typeSimilarityThresholdFromEnv() float32 {
 func wireTaxonomy(svc *Service) {
 	if svc == nil {
 		return
+	}
+	// The catalog itself is kept on the service, not just its flattened type
+	// list: the type-phase hints and the relationship pair index need the
+	// endpoint pairs the flattened vocabulary drops (it is unique by name).
+	if cat, err := catalog.Load(); err == nil {
+		svc.SetCatalog(cat)
+	} else {
+		svc.log.Warn("failed to load the built-in catalog; discovery runs without catalog hints", logger.Error(err))
 	}
 	defs, err := blueprints.ListBuiltinObjectTypes()
 	if err != nil {
@@ -158,6 +180,7 @@ func NewService(repo *Repository, docSvc *documents.Service, cfg *config.Config,
 		log:          log.With(slog.String("scope", "discoveryjobs.svc")),
 		maxDocuments: maxDocumentsFromEnv(),
 		staleAfter:   staleJobAfterFromEnv(),
+		catalogHints: catalogHintsFromEnv(),
 	}
 }
 
