@@ -14,6 +14,22 @@
   because every parent is already set and an already-set parent is untouched;
   `-cut` requires one project and `-apply`, and is never fanned out across a fleet.
 
+- A retired object type can now be found again: `GET
+  /api/schema-registry/projects/:projectId/retired-types` lists the project's
+  retired rows, newest retirement first, reporting the archived spelling the row
+  holds and when it was retired. Before this read the archived spelling a
+  retirement returned was the only string that addressed the row — the type list
+  offers live rows only and the definition read resolves live types — so an
+  operator who did not capture it had no API route back and had to reach for
+  `psql`. The read is its own route rather than a flag on the live list, so no
+  existing read's `superseded_at IS NULL` predicate is loosened, and it is a
+  sibling of the type routes rather than `/types/retired`, which would shadow a
+  live type declared under that name. An optional `search` narrows the list to
+  archived spellings containing a substring; the archived spelling a retirement
+  writes embeds the name it was declared under, so the name in an operator's logs
+  finds the row. The row's original name is not reported, because it is not
+  stored — recovering it from the spelling is an inference, and making it a fact
+  is a column and a migration of its own. The Go SDK mirrors the endpoint.
 - A type's parent is now part of the schema-registry write API. `POST` and `PUT`
   `/api/schema-registry/projects/:projectId/types` accept `parent`, and the write
   is refused unless the resulting tree is sound: one parent per type, exactly one
@@ -47,6 +63,18 @@
   as a conflict naming the archived spelling rather than silently retired twice.
   The response is the archived spelling the row now holds, and the Go SDK mirrors
   the endpoint.
+
+- Rolling back an object-data migration now restores the type registry from the
+  historic pack version **as it was declared**, even when today's write rules
+  would refuse that declaration. A project that stored a type name with leading
+  or trailing whitespace before those rules existed can roll back again: the row
+  comes back with the spelling the pack holds, untrimmed, and the padded names
+  are logged with the project and the pack so the state is visible. The one
+  declaration a rollback still refuses is a pack that declares the same type
+  under two spellings differing only in case: the registry keeps one row per
+  type ignoring case, so restoring both is impossible and restoring one would
+  silently drop the other definition — the refusal says so, naming both
+  spellings, because a historic pack version cannot be edited.
 
 - `emergent-schemaregistry`: an operator command that resolves legacy
   object-type names differing only in case (for example `Person` and `person`).

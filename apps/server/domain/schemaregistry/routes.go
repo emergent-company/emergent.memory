@@ -17,6 +17,13 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	// Get all object types for a project
 	g.GET("/projects/:projectId", h.GetProjectTypes)
 
+	// Get the project's retired rows (the discovery read; live list reads never
+	// include one). It is a sibling of the types routes rather than
+	// `/types/retired` because a declared type may legitimately be named
+	// "retired", and a static route would shadow — and so make unreachable — the
+	// definition read of that live type.
+	g.GET("/projects/:projectId/retired-types", h.ListRetiredTypes)
+
 	// Get a specific object type definition
 	g.GET("/projects/:projectId/types/:typeName", h.GetObjectType)
 
