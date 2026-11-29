@@ -1010,17 +1010,21 @@ type BranchMergeRequest struct {
 	// the resolved conflict action is "reconcile".
 	ReconcileMaxPerRun int `json:"reconcile_max_per_run,omitempty"`
 
-	// SameEntityJudge enables the optional decision-model judge over objects the
-	// cosine similarity probe classified as "similar". A confident verdict
+	// SameEntityJudge requests the optional decision-model judge over objects
+	// the cosine similarity probe classified as "similar". A confident verdict
 	// absorbs a duplicate or lets a distinct sibling through as an addition;
-	// an uncertain one leaves the pair for review. Off by default.
+	// an uncertain one leaves the pair for review. This is a request, not an
+	// override: the project's knowledge-pipeline policy must also enable the
+	// judge, and these fields are clamped to it.
 	SameEntityJudge bool `json:"same_entity_judge,omitempty"`
 	// JudgeThreshold is the minimum calibrated confidence for acting on a
-	// judge verdict (0–1). 0 uses DefaultMergeJudgeThreshold. Only consulted
-	// when SameEntityJudge is set.
+	// judge verdict (0–1). 0 inherits the project policy (default 0.85). A
+	// request may raise the floor but never lower it.
 	JudgeThreshold float32 `json:"judge_threshold,omitempty"`
-	// JudgeMaxPerRun caps judge calls per merge. 0 uses
-	// DefaultMergeJudgeMaxPerRun. Only consulted when SameEntityJudge is set.
+	// JudgeMaxPerRun caps judge calls per merge. 0 inherits the project policy
+	// (default 50, hard ceiling 1000). A request may lower the cap but never
+	// raise it above the policy value. Only consulted when SameEntityJudge is
+	// set and the project policy enables the judge.
 	JudgeMaxPerRun int `json:"judge_max_per_run,omitempty"`
 }
 

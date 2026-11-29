@@ -116,6 +116,11 @@ type Service struct {
 	// as the merge policy dictates (see WithMergeJudge).
 	mergeJudge MergeJudge
 
+	// mergeJudgePolicy resolves the project's stored merge-policy judge
+	// settings. It is the authority a request is clamped to; nil disables the
+	// judge because a request must never bypass project policy.
+	mergeJudgePolicy MergeJudgePolicySource
+
 	// bulkUpdateMaxItems caps the number of items accepted by a bulk-update
 	// request (default 100, overridden from config).
 	bulkUpdateMaxItems int
@@ -281,6 +286,16 @@ func (s *Service) SetConflictReconciler(r ConflictReconciler) {
 // Returns the service so the wiring reads like the other optional graph hooks.
 func (s *Service) WithMergeJudge(j MergeJudge) *Service {
 	s.mergeJudge = j
+	return s
+}
+
+// WithMergeJudgePolicySource supplies the project-policy authority for the
+// optional judge. Without it a merge request can never enable the judge: the
+// request fields are clamped to this policy, so a caller cannot turn judging on
+// for a project whose policy leaves it off, lower its confidence floor, or
+// raise its billed-call cap.
+func (s *Service) WithMergeJudgePolicySource(p MergeJudgePolicySource) *Service {
+	s.mergeJudgePolicy = p
 	return s
 }
 
@@ -5376,11 +5391,11 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 	// a confident "different" lets it through as an ordinary addition; an
 	// uncertain answer keeps the preset's review behaviour. Off unless the
 	// caller (or the project's pipeline policy) opts in.
-	judgeEnabled := req.SameEntityJudge && s.mergeJudge != nil
+	judgeEnabled, judgeThreshold, judgeMaxPerRun := s.effectiveMergeJudgeSettings(ctx, projectID, req)
 	judgeCalls, judgeSame, judgeDistinct := 0, 0, 0
 	if judgeEnabled {
 		judgeCalls, judgeSame, judgeDistinct = s.judgeSimilarObjects(
-			ctx, projectID, req.JudgeThreshold, req.JudgeMaxPerRun,
+			ctx, projectID, judgeThreshold, judgeMaxPerRun,
 			objectSummaries, sourceObjects, targetObjects)
 		if judgeDistinct > 0 {
 			// The judge turned these parked "similar" pairs into ordinary
