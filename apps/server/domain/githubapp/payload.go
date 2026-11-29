@@ -57,6 +57,50 @@ type WebhookLabel struct {
 	Name string `json:"name"`
 }
 
+// WebhookApp identifies the App that produced a check suite or check run.
+// sender logins are present on a check delivery, but not on every synthetic or
+// relayed payload, so the App slug is the reliable discriminator between
+// GitHub Actions and Memory's own `reviewed` check.
+type WebhookApp struct {
+	Slug string `json:"slug"`
+}
+
+// WebhookCheckPullRequest is the pull-request reference embedded in a check
+// suite or check run. Only the number is consumed; the join back to the board
+// is always our server-owned issue/PR link.
+type WebhookCheckPullRequest struct {
+	Number int        `json:"number"`
+	Head   WebhookRef `json:"head"`
+}
+
+// WebhookCheckSuite is the check_suite subset the board mirrors. The suite
+// conclusion is authoritative for the whole commit: a matrix of check runs can
+// complete in any order, so only the suite drives a rework dispatch.
+type WebhookCheckSuite struct {
+	ID           int64                     `json:"id"`
+	HeadSHA      string                    `json:"head_sha"`
+	HeadBranch   string                    `json:"head_branch"`
+	Status       string                    `json:"status"`
+	Conclusion   string                    `json:"conclusion"`
+	App          WebhookApp                `json:"app"`
+	PullRequests []WebhookCheckPullRequest `json:"pull_requests"`
+}
+
+// WebhookCheckRun is the check_run subset the board mirrors. Individual runs
+// contribute their names to checks_failed; they never dispatch rework.
+type WebhookCheckRun struct {
+	ID         int64      `json:"id"`
+	Name       string     `json:"name"`
+	HeadSHA    string     `json:"head_sha"`
+	Status     string     `json:"status"`
+	Conclusion string     `json:"conclusion"`
+	App        WebhookApp `json:"app"`
+	CheckSuite struct {
+		ID int64 `json:"id"`
+	} `json:"check_suite"`
+	PullRequests []WebhookCheckPullRequest `json:"pull_requests"`
+}
+
 // WebhookPayload is the subset of the delivery body the producer consumes.
 type WebhookPayload struct {
 	Action       string `json:"action"`
@@ -67,6 +111,8 @@ type WebhookPayload struct {
 	Repository  WebhookRepo        `json:"repository"`
 	PullRequest WebhookPullRequest `json:"pull_request"`
 	Issue       WebhookIssue       `json:"issue"`
+	CheckSuite  *WebhookCheckSuite `json:"check_suite,omitempty"`
+	CheckRun    *WebhookCheckRun   `json:"check_run,omitempty"`
 	Sender      WebhookUser        `json:"sender"`
 	// Repositories is the full selection on an installation event.
 	Repositories []WebhookRepo `json:"repositories"`
