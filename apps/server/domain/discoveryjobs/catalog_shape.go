@@ -238,3 +238,30 @@ func (s *Service) applyCatalogParents(types []DiscoveredType, registered []strin
 	}
 	return out
 }
+
+// deriveIncludedParents fills in the catalog's declared parent for every type a
+// finalize request selects without one.
+//
+// The catalogue is the authority for a discovered type's edge, not the caller:
+// a finalize whose request omits `parent` (an MCP tool call assembled by a
+// model, a third-party client) would otherwise install a flat pack — every type
+// a child of the reserved root — with no refusal and no record. Running the same
+// pass the discovery run's reconcile applies makes a caller-supplied parent an
+// override rather than the only source, and a project-registered type still
+// keeps whatever edge the project shaped.
+func (s *Service) deriveIncludedParents(types []IncludedType, registered []string) []IncludedType {
+	if len(types) == 0 {
+		return types
+	}
+	derived := make([]DiscoveredType, len(types))
+	for i, t := range types {
+		derived[i] = DiscoveredType{TypeName: t.TypeName, Parent: t.Parent}
+	}
+	derived = s.applyCatalogParents(derived, registered)
+	out := make([]IncludedType, len(types))
+	copy(out, types)
+	for i := range out {
+		out[i].Parent = derived[i].Parent
+	}
+	return out
+}
