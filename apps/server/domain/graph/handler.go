@@ -652,6 +652,12 @@ func (h *Handler) CreateObject(c echo.Context) error {
 	if req.Type == "" {
 		return apperror.ErrBadRequest.WithMessage("type is required")
 	}
+	// A hand-created object must carry a title, and its identity — including
+	// the internal key — is assigned by the server. Batch/import endpoints keep
+	// the keyed contract; see ValidateManualCreateFields.
+	if err := ValidateManualCreateRequest(&req); err != nil {
+		return err
+	}
 
 	actorID, _ := getUserID(c)
 	result, err := h.svc.Create(c.Request().Context(), projectID, &req, actorID)

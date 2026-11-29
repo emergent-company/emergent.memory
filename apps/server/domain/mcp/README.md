@@ -746,14 +746,16 @@ version, so merging the branch applies the delete to main.
 
 **`entity-create`** (batch) - Create up to 100 entities in one request (100x faster!)
 
-Supply an optional `key` per entity for idempotent operations — if an entity with the same (type, key) already exists it is updated in-place rather than duplicated.
+`name` is **required**: it is the entity's display name — the title the app's
+object list and `entity action:"query"` render. It is a column and the **only**
+source of the title: `properties.name` and `properties.title` are ordinary
+properties and are never read as one. A spec without `name` is rejected instead
+of being created nameless and displayed as `type · #ref`.
 
-`name` is the entity's **display name** — the title the app's object list and
-`entity action:"query"` render. It is a column and the **only** source of the
-title: `properties.name` and `properties.title` are ordinary properties and are
-never read as one. Omit `name` and the entity is created nameless, displayed as
-`type · #ref`. Pass `name` whenever the record has a display name (a variant
-keyed `ui-variant-ui-Button-buttonsize` titled `Button size`, for example).
+`key` is an **internal dedup identity**, not a human-facing field. On a batch
+item it is optional and makes an import re-run update the same entity in place;
+on the flat single-entity form (the human create surface) a caller-supplied key
+is rejected and the server assigns the identity.
 
 ```json
 {
@@ -769,6 +771,7 @@ keyed `ui-variant-ui-Button-buttonsize` titled `Button size`, for example).
       },
       {
         "type": "Person",
+        "name": "Bob",
         "properties": { "name": "Bob" },
         "labels": ["contractor"]
       }
