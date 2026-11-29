@@ -287,13 +287,14 @@ func (h *Handler) GetWorkItem(c echo.Context) error {
 // ListWorkItems handles GET /api/projects/:projectId/work-items
 //
 // @Summary      List work items
-// @Description  Returns the Kanban projection of board-enabled work items (object HEAD joined to latest run), filterable by status and type. Property bags are only included on request (`include=properties`): a board page renders a card excerpt from them, while a caller that only needs identities (a run→item join over 1000 items) should not pay for the full text.
+// @Description  Returns the board projection of board-enabled work items (object HEAD joined to latest run), newest first, with `limit` applied per object type. Filterable by status, type, or the agent definition currently working on them (`workingAgent`). Property bags are only included on request (`include=properties`): a board page renders a card excerpt from them, while a caller that only needs identities (a run→item join over 1000 items) should not pay for the full text.
 // @Tags         agents
 // @Produce      json
 // @Param        projectId path string true "Project ID"
 // @Param        status query string false "Filter by work status"
 // @Param        type query string false "Filter by object type"
-// @Param        limit query int false "Max items (default 200, max 1000)"
+// @Param        workingAgent query string false "Only items with a live run owned by this agent definition ID (newest first, a plain cap)"
+// @Param        limit query int false "Max items per type (default 200, max 1000); 10 (max 100) when workingAgent is set"
 // @Param        include query string false "Comma-separated extras; the only supported value is `properties` (the HEAD property bag, for a card excerpt)"
 // @Success      200 {object} APIResponse[[]WorkItemDTO] "Work items"
 // @Router       /api/projects/{projectId}/work-items [get]
@@ -303,24 +304,47 @@ func (h *Handler) ListWorkItems(c echo.Context) error {
 	if projectID == "" {
 		return apperror.NewBadRequest("projectId is required")
 	}
-	status := c.QueryParam("status")
-	typeName := c.QueryParam("type")
-	limit := 200
-	if v := c.QueryParam("limit"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			limit = min(n, 1000)
-		}
-	}
-	items, err := h.workActions.ListWorkItems(c.Request().Context(), projectID, status, typeName, limit)
-	if err != nil {
-		return err
-	}
 	includeProperties := false
 	for _, want := range strings.Split(c.QueryParam("include"), ",") {
 		if strings.TrimSpace(want) == "properties" {
 			includeProperties = true
 		}
 	}
+	ctx := c.Request().Context()
+
+	// workingAgent selects the "currently executing" read: the items a single
+	// agent definition owns a live run for. It is a different selector, not a
+	// filter — the cap is per agent, so it keeps its own limit bounds.
+	if agentDefinitionID := c.QueryParam("workingAgent"); agentDefinitionID != "" {
+		limit := 10
+		if v := c.QueryParam("limit"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				limit = min(n, 100)
+			}
+		}
+		items, err := h.workActions.ListWorkItemsWorkingOn(ctx, projectID, agentDefinitionID, limit)
+		if err != nil {
+			return err
+		}
+		return h.writeWorkItems(c, items, includeProperties)
+	}
+
+	limit := 200
+	if v := c.QueryParam("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = min(n, 1000)
+		}
+	}
+	items, err := h.workActions.ListWorkItems(ctx, projectID, c.QueryParam("status"), c.QueryParam("type"), limit)
+	if err != nil {
+		return err
+	}
+	return h.writeWorkItems(c, items, includeProperties)
+}
+
+// writeWorkItems renders the work-item DTO list shared by every selector on
+// GET /work-items.
+func (h *Handler) writeWorkItems(c echo.Context, items []*graph.WorkItem, includeProperties bool) error {
 	out := make([]*WorkItemDTO, 0, len(items))
 	for _, it := range items {
 		out = append(out, toWorkItemDTO(it, includeProperties))

@@ -268,3 +268,179 @@ func TestListWorkItems_ProjectsBlockFailureClass(t *testing.T) {
 	require.Equal(t, "budget", items[0].BlockFailureClass)
 	require.Contains(t, items[0].BlockReason, "budget_usd")
 }
+
+// TestListWorkItems_NewestPerType pins the two properties the board page depends
+// on: rows are newest first, and the limit is applied per (project, type) — a
+// busy type cannot crowd every other type off the page.
+//
+// The old query ended `ORDER BY updated_at ASC LIMIT n`, so the board fetched the
+// OLDEST n rows of every type together. In production that window held 677 board
+// objects dated 2026-11-15..19, with none of the four items then in review or
+// revision, while all 42 ready issues were newer than the window — the board read
+// as broken without anything having failed.
+func TestListWorkItems_NewestPerType(t *testing.T) {
+	ctx, svc, projectID, _, db := setupTwoProjectService(t)
+
+	schemaID := uuid.NewString()
+	_, err := db.NewRaw(`
+		INSERT INTO kb.graph_schemas (id, name, version, object_type_schemas, relationship_type_schemas, created_at, updated_at)
+		VALUES (?::uuid, 'newest-per-type-pack', '1.0.0', ?::jsonb, '{}'::jsonb, NOW(), NOW())
+	`, schemaID, `[{"name":"BoardTask","boardEnabled":true},{"name":"ReviewLane","boardEnabled":true}]`).Exec(ctx)
+	require.NoError(t, err)
+	assignmentID := uuid.NewString()
+	_, err = db.NewRaw(`
+		INSERT INTO kb.project_schemas (id, project_id, schema_id, active, installed_at, created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?::uuid, true, NOW(), NOW(), NOW())
+	`, assignmentID, projectID, schemaID).Exec(ctx)
+	require.NoError(t, err)
+
+	ready := "ready"
+	// create ages one object by rewriting updated_at, so "newest" is a fact the
+	// test owns rather than a side effect of insert order.
+	create := func(objType, key string, age time.Duration) *graph.GraphObjectResponse {
+		t.Helper()
+		obj, err := svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+			Type: objType, Key: strPtr(key), Status: &ready,
+		}, nil)
+		require.NoError(t, err)
+		_, err = db.NewRaw(`
+			UPDATE kb.graph_objects
+			SET updated_at = now() - make_interval(secs => ?)
+			WHERE canonical_id = ?::uuid AND supersedes_id IS NULL AND branch_id IS NULL`,
+			age.Seconds(), obj.CanonicalID.String()).Exec(ctx)
+		require.NoError(t, err)
+		return obj
+	}
+
+	taskOld := create("BoardTask", "task-old", 3*time.Hour)
+	taskMid := create("BoardTask", "task-mid", 2*time.Hour)
+	taskNew := create("BoardTask", "task-new", time.Hour)
+	laneOld := create("ReviewLane", "lane-old", 3*time.Hour)
+	laneMid := create("ReviewLane", "lane-mid", 2*time.Hour)
+	laneNew := create("ReviewLane", "lane-new", time.Hour)
+
+	items, err := svc.ListWorkItems(ctx, projectID.String(), "", "", 2)
+	require.NoError(t, err)
+	require.Len(t, items, 4, "limit is per type: two types × two items")
+
+	// The newest two of each type survive; the oldest of each is cut.
+	got := map[string]bool{}
+	for _, it := range items {
+		got[it.CanonicalID] = true
+	}
+	for _, want := range []*graph.GraphObjectResponse{taskMid, taskNew, laneMid, laneNew} {
+		require.True(t, got[want.CanonicalID.String()], "%s should be inside the newest-per-type window", *want.Key)
+	}
+	for _, cut := range []*graph.GraphObjectResponse{taskOld, laneOld} {
+		require.False(t, got[cut.CanonicalID.String()], "%s should be outside the newest-per-type window", *cut.Key)
+	}
+
+	// And the rows come back newest first, tiebroken by canonical id so the
+	// order is total.
+	for i := 1; i < len(items); i++ {
+		prev, cur := items[i-1], items[i]
+		require.False(t, cur.UpdatedAt.After(prev.UpdatedAt),
+			"row %d (%s) is newer than its predecessor (%s)", i, cur.Key, prev.Key)
+		if cur.UpdatedAt.Equal(prev.UpdatedAt) {
+			require.Less(t, cur.CanonicalID, prev.CanonicalID, "equal updated_at must fall back to canonical_id DESC")
+		}
+	}
+}
+
+// TestListWorkItemsWorkingOn_Attribution pins the agent dashboard's "Working on
+// now" selector: an object is the definition's work while a LIVE run on its
+// subject is attributed to the definition.
+//
+// The run's own agent_definition_id is NULL for every live run in production
+// (the #873 backfill did not cover them), so the attribution has to fall back to
+// the agent row's column; filtering on the run column alone returns nothing, which
+// is the failure this test exists to prevent.
+func TestListWorkItemsWorkingOn_Attribution(t *testing.T) {
+	ctx, svc, projectID, _, db := setupTwoProjectService(t)
+
+	schemaID := uuid.NewString()
+	_, err := db.NewRaw(`
+		INSERT INTO kb.graph_schemas (id, name, version, object_type_schemas, relationship_type_schemas, created_at, updated_at)
+		VALUES (?::uuid, 'working-on-pack', '1.0.0', ?::jsonb, '{}'::jsonb, NOW(), NOW())
+	`, schemaID, `[{"name":"BoardTask","boardEnabled":true}]`).Exec(ctx)
+	require.NoError(t, err)
+	assignmentID := uuid.NewString()
+	_, err = db.NewRaw(`
+		INSERT INTO kb.project_schemas (id, project_id, schema_id, active, installed_at, created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?::uuid, true, NOW(), NOW(), NOW())
+	`, assignmentID, projectID, schemaID).Exec(ctx)
+	require.NoError(t, err)
+
+	defA, defB := uuid.NewString(), uuid.NewString()
+	for _, def := range []struct{ id, name string }{{defA, "coding"}, {defB, "reviewer"}} {
+		_, err = db.NewRaw(`
+			INSERT INTO kb.agent_definitions (id, project_id, name, visibility)
+			VALUES (?::uuid, ?::uuid, ?, 'project')`, def.id, projectID.String(), def.name).Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	agentA, agentB := uuid.NewString(), uuid.NewString()
+	_, err = db.NewRaw(`
+		INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id, agent_definition_id)
+		VALUES (?::uuid, 'coding-agent', 'graph', '', ?::uuid, ?::uuid)`,
+		agentA, projectID.String(), defA).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.NewRaw(`
+		INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id, agent_definition_id)
+		VALUES (?::uuid, 'reviewer-agent', 'graph', '', ?::uuid, ?::uuid)`,
+		agentB, projectID.String(), defB).Exec(ctx)
+	require.NoError(t, err)
+
+	ready := "ready"
+	create := func(key string) *graph.GraphObjectResponse {
+		t.Helper()
+		obj, err := svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+			Type: "BoardTask", Key: strPtr(key), Status: &ready,
+		}, nil)
+		require.NoError(t, err)
+		return obj
+	}
+	insertRun := func(agentID, subject, status string, runDefinition any) {
+		t.Helper()
+		_, err := db.NewRaw(`
+			INSERT INTO kb.agent_runs (id, agent_id, status, subject_object_id, agent_definition_id, started_at, created_at)
+			VALUES (?::uuid, ?::uuid, ?, ?::uuid, ?, NOW(), NOW())`,
+			uuid.NewString(), agentID, status, subject, runDefinition).Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	// A: executing via the agent row's definition only — the production shape.
+	liveViaAgent := create("live-via-agent")
+	insertRun(agentA, liveViaAgent.CanonicalID.String(), "working", nil)
+
+	// A: attributed on the run row itself (the backfilled shape).
+	liveViaRun := create("live-via-run")
+	insertRun(agentA, liveViaRun.CanonicalID.String(), "submitted", defA)
+
+	// A: a paused run is live on purpose — a human answering must not make the
+	// item look idle and get it executed twice.
+	paused := create("paused-via-agent")
+	insertRun(agentA, paused.CanonicalID.String(), "input-required", nil)
+
+	// A: a terminal run is not live.
+	finished := create("finished-via-agent")
+	insertRun(agentA, finished.CanonicalID.String(), "completed", nil)
+
+	// B: live, but somebody else's work.
+	otherAgent := create("other-agent-live")
+	insertRun(agentB, otherAgent.CanonicalID.String(), "working", nil)
+
+	items, err := svc.ListWorkItemsWorkingOn(ctx, projectID.String(), defA, 10)
+	require.NoError(t, err)
+
+	got := map[string]bool{}
+	for _, it := range items {
+		got[it.CanonicalID] = true
+	}
+	require.True(t, got[liveViaAgent.CanonicalID.String()], "a live run attributed through the agent row must be returned")
+	require.True(t, got[liveViaRun.CanonicalID.String()], "a live run attributed on the run row must be returned")
+	require.True(t, got[paused.CanonicalID.String()], "input-required is live: the item is still owned by the run")
+	require.False(t, got[finished.CanonicalID.String()], "a terminal run is not work in progress")
+	require.False(t, got[otherAgent.CanonicalID.String()], "another definition's live run is not this agent's work")
+	require.Len(t, items, 3)
+}

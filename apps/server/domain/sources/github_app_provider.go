@@ -86,7 +86,7 @@ func (p *githubAppProvider) Catalog() Provider {
 		// The pack this provider installs, so the Schema UI can group it under
 		// Data Sources and link it to the installed apps.
 		SchemaPack:        "github-app-workflow",
-		SchemaPackVersion: "1.5.0",
+		SchemaPackVersion: "1.6.0",
 	}
 }
 
@@ -269,7 +269,7 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 	}
 	return &ObjectTypePack{
 		Name:          "github-app-workflow",
-		Version:       "1.5.0",
+		Version:       "1.6.0",
 		Description:   "GitHub App issue and pull-request workflow objects.",
 		Source:        "provider:github_app",
 		SkipDiscovery: true,
@@ -286,7 +286,7 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 				Description:     "One GitHub issue available for manual or automatic coding work.",
 				UI:              map[string]any{"icon": "circle", "color": "#10B981"},
 				BoardEnabled:    true,
-				AllowedStatuses: []string{"ready", "in_progress", "review", "revision", "blocked", "done", "cancelled"},
+				AllowedStatuses: []string{"ready", "review", "revision", "blocked", "done", "cancelled"},
 				InitialStatus:   "ready",
 				Properties: map[string]any{
 					"repo":              map[string]any{"type": "string"},
@@ -318,7 +318,7 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 				Description:     "One reviewer lane on a GitHub pull request.",
 				UI:              map[string]any{"icon": "users", "color": "#7C3AED"},
 				BoardEnabled:    true,
-				AllowedStatuses: []string{"ready", "in_progress", "review", "revision", "blocked", "done", "cancelled"},
+				AllowedStatuses: []string{"ready", "review", "revision", "blocked", "done", "cancelled"},
 				InitialStatus:   "ready",
 				Properties: map[string]any{
 					"lane":        map[string]any{"type": "string"},

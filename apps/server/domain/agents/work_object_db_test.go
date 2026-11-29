@@ -324,6 +324,10 @@ func (f *fakeWorkObjectStore) ListWorkItems(ctx context.Context, projectID, stat
 	return nil, nil
 }
 
+func (f *fakeWorkObjectStore) ListWorkItemsWorkingOn(ctx context.Context, projectID, agentDefinitionID string, limit int) ([]*graph.WorkItem, error) {
+	return nil, nil
+}
+
 func (f *fakeWorkObjectStore) GetObjectTypeWorkConfig(ctx context.Context, projectID, typeName string) (*agents.ObjectTypeWorkConfig, error) {
 	return nil, nil
 }
