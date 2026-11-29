@@ -81,6 +81,22 @@ const (
 	EventDocumentProcessingFailed = "document.processing_failed"
 )
 
+// Skill lifecycle event keys. Registered here for the same reason as the
+// document keys: the producer lives in domain/skills, which references them
+// across a package boundary, and an unknown key is rejected by Create only to be
+// logged at warn by the project fan-out.
+const (
+	// EventSkillCreated announces a new project skill, whether a member wrote it
+	// or an agent produced it (foreground tool or capture auto-apply).
+	EventSkillCreated = "skill.created"
+	// EventSkillUpdated announces a change to an existing project skill.
+	EventSkillUpdated = "skill.updated"
+	// EventSkillProposalStaged announces a captured proposal waiting for human
+	// review. It is the only signal in suggest mode, and for every agent's first
+	// proposal under auto (the earned-trust floor), so it is required delivery.
+	EventSkillProposalStaged = "skill.proposal.staged"
+)
+
 // Registry is the documented set of stable notification event keys.
 var Registry = []Entry{
 	// Account scope — always delivered, never suppressible.
@@ -117,6 +133,14 @@ var Registry = []Entry{
 	{Key: EventDocumentVersionSynced, Scope: ScopeProject, Delivery: DeliveryOptOut, RequiresAction: false, Category: "documents"},
 	{Key: EventDocumentExtractionCompleted, Scope: ScopeProject, Delivery: DeliveryOptOut, RequiresAction: false, Category: "documents"},
 	{Key: EventDocumentProcessingFailed, Scope: ScopeProject, Delivery: DeliveryRequired, RequiresAction: false, Category: "documents"},
+
+	// Skill lifecycle — a project skill library that agents can extend on their
+	// own must leave a trail a member can see, but routine activity is
+	// suppressible: opt-out, not required. A staged proposal is work assigned to
+	// a human, so it is required and actionable, like extraction.review_ready.
+	{Key: EventSkillCreated, Scope: ScopeProject, Delivery: DeliveryOptOut, RequiresAction: false, Category: "skills"},
+	{Key: EventSkillUpdated, Scope: ScopeProject, Delivery: DeliveryOptOut, RequiresAction: false, Category: "skills"},
+	{Key: EventSkillProposalStaged, Scope: ScopeProject, Delivery: DeliveryRequired, RequiresAction: true, Category: "skills", Actionable: true},
 }
 
 // byKey is built once from Registry for O(1) lookups.

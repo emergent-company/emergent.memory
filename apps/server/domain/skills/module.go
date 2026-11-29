@@ -15,12 +15,18 @@ import (
 // Module provides the skills domain.
 var Module = fx.Module("skills",
 	fx.Provide(
-		func(db bun.IDB, log *slog.Logger, embSvc *embeddings.Service, cfg *config.Config) *Repository {
-			return NewRepository(db, log,
-				WithEmbedder(embSvc),
-				WithMaxContentSize(cfg.Skills.MaxContentSizeBytes),
-			)
-		},
+		fx.Annotate(
+			func(db bun.IDB, log *slog.Logger, embSvc *embeddings.Service, cfg *config.Config, notifier SkillEventNotifier) *Repository {
+				return NewRepository(db, log,
+					WithEmbedder(embSvc),
+					WithMaxContentSize(cfg.Skills.MaxContentSizeBytes),
+					WithNotifier(notifier),
+				)
+			},
+			// notifier is optional: a process built without the notifications
+			// domain (CLI, dev MCP) writes skills silently.
+			fx.ParamTags(``, ``, ``, ``, `optional:"true"`),
+		),
 	),
 	fx.Provide(NewProposalService),
 	fx.Provide(NewCurator),

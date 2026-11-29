@@ -19,19 +19,25 @@ var Module = fx.Module("projects",
 	fx.Provide(provideMCPProjectOrgAdminAuthorizer),
 	fx.Invoke(RegisterRoutes),
 	fx.Invoke(configureDeletionGracePeriod),
-	fx.Invoke(configureSkillCapture),
+	fx.Invoke(fx.Annotate(configureSkillCapture, fx.ParamTags(``, ``, ``, ``, `optional:"true"`))),
 )
 
 // configureSkillCapture installs the projects domain as the project-policy
-// reader for the skill-capture loop and the curator. The wiring lives here
-// rather than in skills because the projects package imports skills; the
-// reverse would be a cycle.
-func configureSkillCapture(svc *Service, capture *skills.CaptureService, curator *skills.Curator, executor *agents.AgentExecutor) {
+// reader for the skill-capture loop and the curator, and installs the optional
+// staged-proposal announcer. The wiring lives here rather than in skills because
+// the projects package imports skills; the reverse would be a cycle.
+//
+// notifier is optional: a process built without the notifications domain (CLI,
+// dev MCP, tests) simply stages proposals silently.
+func configureSkillCapture(svc *Service, capture *skills.CaptureService, curator *skills.Curator, executor *agents.AgentExecutor, notifier skills.ProposalNotifier) {
 	if svc == nil {
 		return
 	}
 	if capture != nil {
 		capture.SetProjectConfigReader(svc)
+		if notifier != nil {
+			capture.SetNotifier(notifier)
+		}
 	}
 	if curator != nil {
 		curator.SetProjectConfigReader(svc)
