@@ -1646,9 +1646,14 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	// actually writes rather than the raw declarations (design D7), and project the
 	// catalogue ancestors a declared parent needs (design D5). A merge stores the
 	// merged definition, where the existing declaration wins a conflicting property,
-	// and a skip stores nothing — validating the incoming declaration in those two
-	// cases would refuse an install whose effective tree is valid.
+	// so validating the incoming declaration would refuse an install whose effective
+	// tree is valid. A skip stores nothing at all: the tree gate proves only that
+	// its declared parent resolves and the tree stays acyclic — re-validating a
+	// stored definition nothing writes would let a project whose live row already
+	// carries a conflict (a state with no write-path gate before #1318) refuse an
+	// unrelated pack's install of that name (#1325).
 	effective := make(map[string]json.RawMessage, len(actions))
+	preserved := make(map[string]bool, len(actions))
 	for _, a := range actions {
 		switch a.action {
 		case "merge":
@@ -1656,9 +1661,13 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 				effective[a.name] = a.mergedSchema
 			}
 		case "skip":
+			// Keep the stored definition in the tree, so the pack's other types
+			// still inherit what the project holds, and mark it preserved so only
+			// its edge is proved.
 			if a.conflict != nil {
 				effective[a.name] = a.conflict.ExistingSchema
 			}
+			preserved[strings.ToLower(a.name)] = true
 		}
 	}
 	// All gates above run before the dry-run return: a preview of a plan this
@@ -1668,7 +1677,7 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 	// outside the write transaction and lock, so it must never be the plan the
 	// write persists. That plan is recomputed inside RunInTx, under the
 	// per-project advisory lock, from the tree the lock protects (#1323).
-	treePlan, err := planInstallTypeTree(ctx, r.db, projectID, objectTypeSchemas, effective)
+	treePlan, err := planInstallTypeTree(ctx, r.db, projectID, objectTypeSchemas, effective, preserved)
 	if err != nil {
 		return nil, err
 	}
@@ -1735,7 +1744,7 @@ func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID 
 		if err := LockTypeTree(ctx, tx, projectID); err != nil {
 			return err
 		}
-		plan, err := planInstallTypeTree(ctx, tx, projectID, objectTypeSchemas, effective)
+		plan, err := planInstallTypeTree(ctx, tx, projectID, objectTypeSchemas, effective, preserved)
 		if err != nil {
 			return err
 		}

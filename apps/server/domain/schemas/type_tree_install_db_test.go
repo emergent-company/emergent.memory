@@ -599,3 +599,189 @@ func waitForTreeLockWait(t *testing.T, ctx context.Context, db bun.IDB, holderPI
 		}
 	}
 }
+
+// seedRegistryRow writes one live registry row directly, modelling a state a
+// project can hold without the install gate having written it: a project-authored
+// row (schema_id NULL, source custom) or a definition that predates the
+// inherited-property check.
+func seedRegistryRow(t *testing.T, ctx context.Context, db bun.IDB, projectID, typeName, source, objectSchema, parent string) {
+	t.Helper()
+	var parentArg any
+	if parent != "" {
+		parentArg = parent
+	}
+	if _, err := db.NewRaw(`
+		INSERT INTO kb.project_object_schema_registry
+			(project_id, type_name, source, schema_version, json_schema, parent_type, projected, enabled)
+		VALUES (?, ?, ?, 1, ?, ?, false, true)
+	`, projectID, typeName, source, objectSchema, parentArg).Exec(ctx); err != nil {
+		t.Fatalf("seed registry row %s: %v", typeName, err)
+	}
+}
+
+// TestAssignPackWithTypesNamesTheProjectAsTheShadowOwner is #1325's first
+// follow-up: when the registry row is project-authored (schema_id IS NULL), the
+// different-parent refusal must name the project rather than report `pack ""`.
+func TestAssignPackWithTypesNamesTheProjectAsTheShadowOwner(t *testing.T) {
+	ctx, repo, db, projectID := setupTypeRegistryTest(t)
+	seedRegistryRow(t, ctx, db, projectID, "Widget", "custom",
+		`{"type":"object","properties":{"label":{"type":"string"}}}`, "Thing")
+
+	pack := insertInstallPack(t, ctx, db, "pack-with-widget", "1.0.0", `[
+		{"name":"Widget","parent":"Organization","properties":{"label":{"type":"string"}}}
+	]`)
+	_, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID,
+		&schemas.AssignPackRequest{SchemaID: pack.ID})
+	if err == nil {
+		t.Fatal("install accepted a shadow whose parent differs from the stored one")
+	}
+	if strings.Contains(err.Error(), `pack ""`) {
+		t.Errorf("refusal %q names an empty pack", err)
+	}
+	for _, want := range []string{`"Widget"`, "the project's own type", `"Thing"`, `"Organization"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not name %s", err, want)
+		}
+	}
+}
+
+// TestAssignPackWithTypesSkipDoesNotRevalidateTheStoredDefinition is #1325's
+// second follow-up: a skip writes no row, so the tree gate proves only its
+// declared parent. A project whose live row already conflicts with an inherited
+// property — a state written before the install gate existed — must still be able
+// to install a pack that only shadows that type.
+func TestAssignPackWithTypesSkipDoesNotRevalidateTheStoredDefinition(t *testing.T) {
+	ctx, repo, db, projectID := setupTypeRegistryTest(t)
+
+	// The live row redeclares the root's inherited `url` as a number. No write path
+	// would create this today; seeding it directly models an older project.
+	seedRegistryRow(t, ctx, db, projectID, "Widget", "custom",
+		`{"type":"object","properties":{"url":{"type":"number"}}}`, "Thing")
+
+	pack := insertInstallPack(t, ctx, db, "widget-shadow", "1.0.0", `[
+		{"name":"Widget","parent":"Thing","properties":{"url":{"type":"string"}}},
+		{"name":"Gadget","parent":"Thing","properties":{"label":{"type":"string"}}}
+	]`)
+
+	preview, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID,
+		&schemas.AssignPackRequest{SchemaID: pack.ID, DryRun: true})
+	if err != nil {
+		t.Fatalf("dry run refused an install whose only collision is skipped: %v", err)
+	}
+	if len(preview.SkippedTypes) != 1 || preview.SkippedTypes[0] != "Widget" {
+		t.Errorf("dry-run skipped types = %v, want Widget", preview.SkippedTypes)
+	}
+	if len(preview.InstalledTypes) != 1 || preview.InstalledTypes[0] != "Gadget" {
+		t.Errorf("dry-run installed types = %v, want Gadget", preview.InstalledTypes)
+	}
+
+	if _, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID,
+		&schemas.AssignPackRequest{SchemaID: pack.ID}); err != nil {
+		t.Fatalf("install refused an install whose only collision is skipped: %v", err)
+	}
+
+	rows := treeRows(t, ctx, db, projectID)
+	if _, ok := rows["Gadget"]; !ok {
+		t.Errorf("Gadget was not installed; rows: %v", rowNames(rows))
+	}
+	var stored struct {
+		Schema string `bun:"json_schema"`
+	}
+	if err := db.NewRaw(`
+		SELECT json_schema::text AS json_schema
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = 'Widget' AND superseded_at IS NULL
+	`, projectID).Scan(ctx, &stored); err != nil {
+		t.Fatalf("read Widget row: %v", err)
+	}
+	if !strings.Contains(stored.Schema, `"number"`) || strings.Contains(stored.Schema, `"string"`) {
+		t.Errorf("skipped Widget definition = %s, want the stored url: number kept unchanged", stored.Schema)
+	}
+}
+
+// TestAssignPackWithTypesMergeValidatesTheMergedDefinition is #1325's third
+// follow-up, first half: a merge whose raw declaration would conflict with the
+// root is accepted when the merged result — the existing definition winning a
+// conflicting property — is valid. If the gate validated the raw declaration
+// instead, this install would be refused.
+func TestAssignPackWithTypesMergeValidatesTheMergedDefinition(t *testing.T) {
+	ctx, repo, db, projectID := setupTypeRegistryTest(t)
+
+	owner := insertInstallPack(t, ctx, db, "widget-owner", "1.0.0", `[
+		{"name":"Widget","parent":"Thing","properties":{"url":{"type":"url"}}}
+	]`)
+	if _, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID,
+		&schemas.AssignPackRequest{SchemaID: owner.ID}); err != nil {
+		t.Fatalf("install owner pack: %v", err)
+	}
+
+	// `url: number` on its own conflicts with the root's `url: url`, but the merge
+	// keeps the owner's declaration for the conflicting property.
+	incoming := insertInstallPack(t, ctx, db, "widget-merge", "1.0.0", `[
+		{"name":"Widget","parent":"Thing","properties":{"url":{"type":"number"},"code":{"type":"string"}}}
+	]`)
+	res, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID,
+		&schemas.AssignPackRequest{SchemaID: incoming.ID, Merge: true})
+	if err != nil {
+		t.Fatalf("merge refused although the merged definition is valid: %v", err)
+	}
+	if len(res.MergedTypes) != 1 || res.MergedTypes[0] != "Widget" {
+		t.Errorf("merged types = %v, want Widget", res.MergedTypes)
+	}
+
+	var stored struct {
+		Schema string `bun:"json_schema"`
+	}
+	if err := db.NewRaw(`
+		SELECT json_schema::text AS json_schema
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = 'Widget' AND superseded_at IS NULL
+	`, projectID).Scan(ctx, &stored); err != nil {
+		t.Fatalf("read Widget row: %v", err)
+	}
+	var def struct {
+		Properties map[string]struct {
+			Type string `json:"type"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(stored.Schema), &def); err != nil {
+		t.Fatalf("parse merged Widget definition %s: %v", stored.Schema, err)
+	}
+	if got := def.Properties["url"].Type; got != "url" {
+		t.Errorf("merged url declaration = %q, want the existing url", got)
+	}
+	if got := def.Properties["code"].Type; got != "string" {
+		t.Errorf("merged code declaration = %q, want the incoming string", got)
+	}
+}
+
+// TestAssignPackWithTypesRefusesAMergeWhoseMergedDefinitionConflicts is the
+// second half of #1325's third follow-up: when the stored definition already
+// conflicts and it wins the merge, the merged result still conflicts with the
+// root, so the install is refused and writes nothing.
+func TestAssignPackWithTypesRefusesAMergeWhoseMergedDefinitionConflicts(t *testing.T) {
+	ctx, repo, db, projectID := setupTypeRegistryTest(t)
+
+	seedRegistryRow(t, ctx, db, projectID, "Widget", "custom",
+		`{"type":"object","properties":{"url":{"type":"number"}}}`, "Thing")
+
+	incoming := insertInstallPack(t, ctx, db, "widget-merge", "1.0.0", `[
+		{"name":"Widget","parent":"Thing","properties":{"code":{"type":"string"}}}
+	]`)
+	_, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID,
+		&schemas.AssignPackRequest{SchemaID: incoming.ID, Merge: true})
+	if err == nil {
+		t.Fatal("merge accepted a merged definition whose url conflicts with the root")
+	}
+	for _, want := range []string{`"Widget"`, `"url"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not name %s", err, want)
+		}
+	}
+	if rows := treeRows(t, ctx, db, projectID); len(rows) != 1 {
+		t.Errorf("refused merge wrote registry rows: %v", rowNames(rows))
+	}
+	if n := countAssignments(t, ctx, db, projectID, incoming.ID); n != 0 {
+		t.Errorf("refused merge wrote %d assignment rows, want 0", n)
+	}
+}
