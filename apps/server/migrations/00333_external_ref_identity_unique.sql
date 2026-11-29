@@ -3,34 +3,43 @@
 -- The external reference has to BE the identity, not a convention.
 --
 -- 00331 moved a source-synced object's identity out of the encoded `key` and
--- into typed properties, and added a lookup index. Three things were wrong with
--- that first pass, all caught in review before it had been deployed anywhere:
+-- into typed properties. 00332 repaired the two ways its review-lane collapse
+-- was wrong (a cancelled row is still HEAD; `updated_at` ranked the retired
+-- lane first) and made the finder repeat the index's existence predicate so the
+-- shipped lookup is not a sequential scan.
 --
---   1. It only cancelled duplicate legacy review lanes, so several HEAD rows
---      kept the same (source, external coordinate, lane). The finder orders by
---      `version` and could therefore return a retired lane instead of the live
---      one — and the next webhook would update that retired row in place,
---      leaving two claimable lanes for one reviewer. Cancellation is a status,
---      not a retirement: a cancelled row is still HEAD.
---   2. It chose the survivor by `updated_at DESC`, which is the *retired* lane:
---      the old code touched a lane when it cancelled it for a new head, so the
---      most recently updated row in a group is usually the stale one. On a
---      migrated pull request that was mid-review this cancelled the live lane.
---   3. The index was partial on `properties ? 'external_id'`, which the
---      lookup's `properties->>'external_id' = ?` does not imply, so it was
---      never used and every webhook scanned the table.
+-- Neither migration makes the identity an invariant. 00332 is scoped to
+-- `GitHubReviewLane`, so a duplicate HEAD for any other source-synced type is
+-- still possible; and nothing stops a writer from inserting a second HEAD for
+-- one reference. A future webhook then updates whichever row the finder returns
+-- and the other stays claimable — the failure 00332 repaired by hand, one
+-- provider event away from recurring.
 --
--- This migration repairs (1) and (2) and replaces the index for (3).
+-- This migration generalises the collapse to every type the identity covers and
+-- enforces it in the database:
 --
--- It is safe whether or not 00331 ran, and it recovers what 00331 destroyed:
--- the live lane is the one whose `head_sha` equals the pull-request object's
--- current `head_sha` — a signal 00331 never touched — so a lane 00331 cancelled
--- at the current head is re-opened for a pull request that is still open. A
--- lane legitimately cancelled for a closed or draft pull request is left alone,
--- because the parent's status is `closed`.
+--   1. Retire duplicate HEAD rows, on the exact scope the index below will
+--      constrain. The survivor is the live row (a deleted one is never
+--      resurrected over it) and, among live rows, the one whose `head_sha`
+--      equals its pull request's current head — the signal 00331 never
+--      overwrote — then a non-terminal status, then recency.
+--   2. Replace the lookup index with a partial UNIQUE one, mirroring
+--      IDX_graph_objects_upsert_main for the keyed identity.
+--
+-- Re-opening a lane 00331 cancelled at an open pull request's head is NOT
+-- repeated here: 00332 owns it, and 00332 always runs before this migration, so
+-- no cancelled HEAD lane can survive at an open head by the time step 1 runs.
+-- Step 1 is still load-bearing after 00332, which is scoped to review lanes: an
+-- issue or pull-request HEAD row duplicated by the old key convention would make
+-- step 2's unique build fail.
 --
 -- NO TRANSACTION because the index is built CONCURRENTLY. Every statement is
 -- idempotent, so a retry after a failed concurrent build completes cleanly.
+-- The swap drops the old index before building the new one, so a build that
+-- fails leaves the external-reference lookup without an index until the retry
+-- (goose records the version only on success, and the deploy is blocked by the
+-- failure). The alternative — create under a temporary name, then rename — buys
+-- nothing a retry does not, and costs a second full concurrent build.
 
 -- +goose StatementBegin
 
@@ -117,61 +126,10 @@ UPDATE kb.graph_objects o
 
 -- +goose StatementEnd
 
--- +goose StatementBegin
-
--- ---- 2. Re-open the live lane 00331 cancelled ----------------------------
---
--- A review lane is cancelled when its pull request closes or goes to draft, and
--- that is the only legitimate same-head cancellation. So a cancelled lane that
--- sits at the current head of an *open* pull request was cancelled by 00331,
--- not by the provider: put it back to the claimable status the dispatcher uses,
--- which is what stops an in-flight review from stalling until the next push.
---
--- The properties mirror is written too: statusForWrite reads
--- properties["status"] in preference to the column, so a column-only repair
--- would flip back to cancelled on the next ordinary update.
-UPDATE kb.graph_objects o
-   SET status = 'ready',
-       properties = jsonb_set(o.properties, '{status}', '"ready"', true)
-  FROM (
-        SELECT DISTINCT ON (
-                   project_id,
-                   properties->>'source_id',
-                   properties->>'external_id'
-               )
-               project_id,
-               properties->>'source_id' AS src,
-               properties->>'external_id' AS ext,
-               properties->>'head_sha' AS head_sha,
-               COALESCE(properties->>'status', '') AS pr_status
-          FROM kb.graph_objects
-         WHERE type = 'GitHubPullRequest'
-           AND supersedes_id IS NULL
-           AND branch_id IS NULL
-         ORDER BY project_id,
-                  properties->>'source_id',
-                  properties->>'external_id',
-                  (deleted_at IS NOT NULL),
-                  version DESC,
-                  id
-       ) pr
- WHERE o.type = 'GitHubReviewLane'
-   AND o.supersedes_id IS NULL
-   AND o.branch_id IS NULL
-   AND o.deleted_at IS NULL
-   AND pr.project_id = o.project_id
-   AND pr.src = o.properties->>'source_id'
-   AND pr.ext = o.properties->>'external_id'
-   AND pr.pr_status = 'open'
-   AND COALESCE(o.status, '') = 'cancelled'
-   AND COALESCE(pr.head_sha, '') <> ''
-   AND pr.head_sha = COALESCE(o.properties->>'head_sha', '');
-
--- +goose StatementEnd
 
 -- +goose StatementBegin
 
--- ---- 3. The identity, enforced -------------------------------------------
+-- ---- 2. The identity, enforced -------------------------------------------
 --
 -- Partial on the HEAD predicates alone, which the lookup also filters on, so
 -- the planner can use it. Unique: the advisory lock serializes concurrent

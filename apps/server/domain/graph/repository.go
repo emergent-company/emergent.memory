@@ -1659,10 +1659,11 @@ func newFindHeadByExternalRefQuery(db bun.IDB, dest *GraphObject, projectID uuid
 		Where("type = ?", objType).
 		Where("properties->>'"+ExternalRefSourceIDProperty+"' = ?", ref.SourceID).
 		Where("properties->>'"+ExternalRefExternalIDProperty+"' = ?", ref.ExternalID).
-		// The jsonb key-existence test is what makes the partial index predicate
-		// (properties ? 'external_id') provable to the planner. It is implied by
-		// the equality above, so it changes no result — without it the lookup is
-		// a sequential scan on every GitHub webhook.
+		// Kept so the lookup can use the index on either shape: 00331's partial
+		// index was predicated on this existence test (Postgres does not infer it
+		// from the equality above), and 00333 replaces the predicate with the HEAD
+		// predicates. The test is implied by the equality either way, so it
+		// changes no result.
 		Where("properties \\? ?", ExternalRefExternalIDProperty).
 		Where("COALESCE(properties->>'"+ExternalRefLaneProperty+"', '') = ?", ref.Lane).
 		Where("supersedes_id IS NULL").

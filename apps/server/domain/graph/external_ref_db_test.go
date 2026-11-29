@@ -93,7 +93,7 @@ func TestUpsertByExternalRefIsKeylessAndClaimable(t *testing.T) {
 	require.False(t, claimed)
 }
 
-// TestExternalRefIdentityIsUniquePerHead pins the invariant migration 00332
+// TestExternalRefIdentityIsUniquePerHead pins the invariant migration 00333
 // builds: at most one HEAD row per (project, type, source, external coordinate,
 // lane). Without it a second row can be inserted for the same reference, the
 // finder has to pick one by version, and a webhook can update the wrong row —
