@@ -143,6 +143,38 @@ curl -X DELETE https://api.example.com/api/schema-registry/projects/<projectId>/
 Deleting a type does not delete existing graph objects of that type. Those objects remain but will no longer be validated against the schema or included in extractions.
 
 </Aside>
+
+A type that still has live child types is refused with `409` naming them: the children's parent edge would be left pointing at a type no live row holds. Re-parent or delete the children first.
+
+Deleting also removes the type's version history, which cascades from the registry row. A type whose history must survive should be **retired** instead.
+
+### Retire a type
+
+Retiring stops offering a type without deleting it. The registry row and every version snapshot it holds are kept; only the live spelling goes, replaced by an archived one (`<name>~superseded-<id>`). A retired type is not listed, cannot be resolved as a parent, and is no longer offered to extraction. The live spelling is freed, so `Company` may be created again later as a new type with its own history.
+
+```bash
+curl -X POST https://api.example.com/api/schema-registry/projects/<projectId>/types/Company/retire \
+  -H "Authorization: Bearer <token>"
+```
+
+The response names the spelling the row holds from then on, which is how its preserved history is addressed:
+
+```json
+{
+  "typeName": "Company",
+  "archivedTypeName": "Company~superseded-1a2b3c4d",
+  "supersededAt": "2026-11-29T10:00:00Z"
+}
+```
+
+A type with live children is refused with `409` naming them — retiring it would strand them exactly as deleting it would. A second retire of the same spelling is also `409`, naming the archived spelling the row now holds: a retirement frees the live name, so the request has no live type to act on.
+
+<Aside type="note" title="Same objects, no definition">
+
+Like a delete, a retirement leaves the type's existing graph objects in place — they keep their `type` spelling, which the registry no longer defines. They are not re-typed, deleted, or offered to extraction.
+
+</Aside>
+
 ---
 
 ## Entity reference

@@ -89,9 +89,27 @@ is a `400` naming the types involved.
 func (c *Client) DeleteType(ctx context.Context, projectID, typeName string) error
 ```
 
-Removes a type from the project registry. Note: only `source: "custom"` or `source: "discovered"` types can be deleted; schema types must be removed by uninstalling the schema.
+Removes a type from the project registry, and its version history with it. Note: only `source: "custom"` or `source: "discovered"` types can be deleted; schema types must be removed by uninstalling the schema.
+
+A type that still has live child types is refused with `409` naming them, because the children's parent edge would then point at a type no live row holds. Re-parent or delete the children first. A type whose definition history must survive is retired (`RetireType`) instead.
 
 `DELETE /api/schema-registry/projects/:projectId/types/:typeName`
+
+---
+
+### RetireType
+
+```go
+func (c *Client) RetireType(ctx context.Context, projectID, typeName string) (*RetiredType, error)
+```
+
+Retires a leaf type in place instead of deleting it. The registry row is kept — so every version snapshot it holds stays readable — and loses only its live spelling: it is renamed to `<name>~superseded-<id>`, marked superseded, and disabled, so it is no longer listed, resolved as a parent, or offered to extraction. The live spelling is freed, so a later `CreateType` may declare it again as a new type with its own history.
+
+The archived spelling is chosen by the server, which is why the call returns the retired row rather than a `204`: a caller that wants to address the row again (its preserved history, say) needs that spelling. Type names may not contain `~`, so the archived spelling can never be declared by a client.
+
+A type that still has live child types is refused with `409` naming them — retiring it is the same harm as deleting it. A second retire of the same spelling is also `409`, naming the archived spelling the row now holds.
+
+`POST /api/schema-registry/projects/:projectId/types/:typeName/retire`
 
 ---
 
@@ -140,6 +158,18 @@ type SchemaRegistryEntry struct {
     UpdatedAt             time.Time              `json:"updated_at"`
     OutgoingRelationships []RelationshipTypeInfo `json:"outgoing_relationships,omitempty"`
     IncomingRelationships []RelationshipTypeInfo `json:"incoming_relationships,omitempty"`
+}
+```
+
+### RetiredType
+
+The response of `RetireType`: the original spelling and the archived one the row now holds.
+
+```go
+type RetiredType struct {
+    TypeName         string    `json:"typeName"`         // the spelling that was retired
+    ArchivedTypeName string    `json:"archivedTypeName"` // the spelling the row now holds
+    SupersededAt     time.Time `json:"supersededAt"`
 }
 ```
 
