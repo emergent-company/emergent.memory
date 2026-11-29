@@ -739,11 +739,36 @@ func (rc *WorkReconciler) stepLimitPark(ctx context.Context, block *WorkBlock) b
 	if !exhausted {
 		return false
 	}
-	if err := rc.repo.ClassifyWorkBlockStepLimit(ctx, block.CanonicalID); err != nil {
+	recorded, err := rc.repo.ClassifyWorkBlockStepLimit(ctx, block.CanonicalID)
+	if err != nil {
+		// Fail closed: an unreadable class is not evidence that the block is
+		// ours to resume. It waits one more tick rather than risking a block
+		// another writer owns.
 		rc.log.Warn("failed to record a derived step-limit class",
 			slog.String("canonical_id", block.CanonicalID),
 			slog.String("error", err.Error()),
 		)
+		return false
+	}
+	if !recorded {
+		// The block was classless when this pass read it and is classed now, so
+		// another writer won the race. Honour that class instead of the verdict
+		// derived from the stale read: an explicit class always wins.
+		fresh, ferr := rc.repo.GetWorkBlock(ctx, block.CanonicalID)
+		if ferr != nil {
+			rc.log.Warn("failed to re-read a concurrently classed work block",
+				slog.String("canonical_id", block.CanonicalID),
+				slog.String("error", ferr.Error()),
+			)
+			return false
+		}
+		if !isStepLimitBlock(fresh) {
+			rc.log.Info("work block was classified by another writer; honouring that class",
+				slog.String("canonical_id", block.CanonicalID),
+			)
+			return false
+		}
+		return true
 	}
 	rc.log.Info("classified a classless work block as a step-limit park",
 		slog.String("canonical_id", block.CanonicalID),
