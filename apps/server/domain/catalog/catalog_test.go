@@ -3,6 +3,8 @@ package catalog
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -317,18 +319,76 @@ relationshipTypeSchemas:
 	require.Contains(t, err.Error(), "A -> B -> A")
 }
 
+// TestLoadManifestAndSplitCount is the single place the shipped catalogue
+// version is pinned. A batch that adds types bumps data/00-manifest.yaml and
+// this literal together -- one edit, not three (issue #1419). The type count is
+// deliberately NOT pinned here: it is derived from the data files in
+// TestShippedTypeCountMatchesDataFiles, so a new batch needs no count edit and
+// two parallel batches cannot disagree about a hand-typed total.
+//
+// The pin is what makes a version bump a conscious act rather than a silent
+// dataset change; scripts/preflight/catalog-version.sh is the gate that proves
+// the number is above the base branch's when a batch lands.
 func TestLoadManifestAndSplitCount(t *testing.T) {
 	cat, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "1.8.0", cat.Version)
-	require.Len(t, cat.Types, 172)
+	require.Equal(t, "1.8.0", cat.Version,
+		"bump data/00-manifest.yaml and this literal together when adding types")
 	require.True(t, hasPair(cat.Relationships, "authored_by", "Movie", "Person"),
 		"ancestry expansion must apply authored_by (CreativeWork) to Movie")
 }
 
+// TestShippedTypeCountMatchesDataFiles is the count assertion that the
+// hand-typed `require.Len(t, cat.Types, 172)` used to make twice (issue #1419).
+// The expected number is derived from the shipped data files themselves, so a
+// batch only edits data; the check still catches what the literal was for -- the
+// loader silently losing, skipping or duplicating an entry -- and it cannot
+// disagree with itself in two places.
+//
+// It also asserts the loaded set equals the declared set by name, so a count
+// that happens to match a partial load (one entry dropped, one duplicated) is
+// still refused.
+func TestShippedTypeCountMatchesDataFiles(t *testing.T) {
+	declared := make(map[string]bool)
+
+	entries, err := fs.ReadDir(dataFS, "data")
+	require.NoError(t, err)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".yaml") {
+			continue
+		}
+		raw, err := fs.ReadFile(dataFS, "data/"+entry.Name())
+		require.NoError(t, err)
+		doc, err := decode(raw)
+		require.NoError(t, err, "%s", entry.Name())
+		types := doc.ObjectTypeSchemas
+		if len(types) == 0 {
+			types = doc.ObjectTypes
+		}
+		for _, ty := range types {
+			if name := strings.ToLower(strings.TrimSpace(ty.Name)); name != "" {
+				declared[name] = true
+			}
+		}
+	}
+	require.NotEmpty(t, declared, "the shipped data files must declare types")
+
+	cat, err := Load()
+	require.NoError(t, err)
+	require.Len(t, cat.Types, len(declared),
+		"loaded types must equal the entries declared under data/*.yaml")
+
+	loaded := make(map[string]bool, len(cat.Types))
+	for _, ty := range cat.Types {
+		loaded[strings.ToLower(strings.TrimSpace(ty.Name))] = true
+	}
+	for name := range declared {
+		require.True(t, loaded[name], "data declares type %q that Load() did not return", name)
+	}
+}
+
 func TestBatch2TypesAndFacets(t *testing.T) {
 	cat := loadCat(t)
-	require.Len(t, cat.Types, 172)
 	for _, want := range []string{"Vehicle", "InsurancePolicy", "Restaurant", "Meeting", "Flight", "Hospital", "VideoGame", "Order"} {
 		require.True(t, hasType(cat.Types, want), "missing batch-2 type %s", want)
 	}
