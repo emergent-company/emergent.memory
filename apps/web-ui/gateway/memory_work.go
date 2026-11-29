@@ -44,6 +44,47 @@ type WorkItem struct {
 	BlockedAt             string `json:"blockedAt,omitempty"`
 
 	Unroutable bool `json:"unroutable"`
+
+	// LatestRunQueued is true while the latest run waits for a worker: the run
+	// is queued and its dispatch job is still pending. A card cannot tell that
+	// from "running" without it, and a queued item is exactly what looks hung.
+	LatestRunQueued bool `json:"latestRunQueued"`
+	// LatestRunAgeSeconds is how long the latest run has existed, queued or
+	// executing. Paired with LatestRunQueued so the badge says "queued · 49m"
+	// instead of repeating the status.
+	LatestRunAgeSeconds int `json:"latestRunAgeSeconds"`
+}
+
+// AgentQueueStat is one dispatch queue's depth, reduced from the queue list for
+// the board's readout. The board renders it as a strip so an operator can answer
+// "is the agent busy or stopped?" with one look: waiting work with nothing
+// processing is a stopped consumer, while the same wait with a run in flight is a
+// queue doing its job.
+type AgentQueueStat struct {
+	Queue                string `json:"queue"`
+	Pending              int    `json:"pending"`
+	Processing           int    `json:"processing"`
+	OldestPendingSeconds int    `json:"oldestPendingSeconds"`
+}
+
+// QueueStats fetches the project's dispatch queue depth. It reuses the queue
+// list endpoint — the depth is already part of a queue's read — rather than a
+// second route that would return the same numbers under a different name.
+func (m *MemoryClient) QueueStats(ctx context.Context) ([]AgentQueueStat, error) {
+	queues, err := m.ListAgentQueues(ctx, m.projectIDFor(ctx))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AgentQueueStat, 0, len(queues))
+	for _, q := range queues {
+		out = append(out, AgentQueueStat{
+			Queue:                q.Name,
+			Pending:              q.Pending,
+			Processing:           q.Processing,
+			OldestPendingSeconds: q.OldestPendingSeconds,
+		})
+	}
+	return out, nil
 }
 
 // WorkItemRun is a compact run summary in a work-item detail response. It

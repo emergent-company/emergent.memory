@@ -82,6 +82,18 @@ type WorkItem struct {
 	// IsWorking is true while the latest run is live: submitted, working, or
 	// input-required (runstatus.Live).
 	IsWorking bool
+	// LatestRunQueued is true while the latest run is waiting for a worker: the
+	// run is queued ("submitted") and no worker has claimed its newest dispatch
+	// job. It is the distinction a card cannot infer from the status alone,
+	// because a run queued behind a busy worker and a run that will never start
+	// both read "submitted" — and a submitted run whose job has just been
+	// claimed is already executing, even before the run row is updated.
+	LatestRunQueued bool
+	// LatestRunAgeSeconds is how long the latest run has existed, queued or
+	// executing. Zero when the item has no run. It is the number that turns
+	// "queued" from a state into an observation: waiting is normal, waiting for
+	// two hours is the report.
+	LatestRunAgeSeconds int
 	// NextRunAt is the scheduled retry time for a queued run.
 	NextRunAt *time.Time
 	RunCount  int
@@ -707,6 +719,15 @@ func (s *Service) ListWorkItems(ctx context.Context, projectID, status, typeName
 			item.NextRunAt = run.NextRunAt
 			item.RunCount = run.RunCount
 			item.IsWorking = runstatus.IsLive(runstatus.Status(run.Status))
+			// Queued is "the run exists but no worker has it". The run status
+			// alone cannot say that: a run is created submitted and its job goes
+			// pending in the same transaction, so the job row — not the run — is
+			// what changes when a worker claims it. The projection resolves it in
+			// SQL so the two statuses are compared where both rows are joined.
+			item.LatestRunQueued = run.Queued
+			if !run.CreatedAt.IsZero() {
+				item.LatestRunAgeSeconds = int(time.Since(run.CreatedAt).Seconds())
+			}
 			if run.FailureClass != nil {
 				item.LatestRunFailureClass = *run.FailureClass
 			}

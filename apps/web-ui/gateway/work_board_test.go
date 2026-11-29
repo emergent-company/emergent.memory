@@ -143,7 +143,7 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 		{Name: "researcher", TriggerType: "reaction", Enabled: true, ConsecutiveFailures: 3},
 		{Name: "coder", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 0},
 	}
-	body := renderHTML(t, workBoardHealthRegion(boardUnhealthyAgents(agents)))
+	body := renderHTML(t, workBoardHealthRegion(boardUnhealthyAgents(agents), nil))
 	if !strings.Contains(body, `data-testid="work-board-health"`) {
 		t.Errorf("health region missing:\n%s", body)
 	}
@@ -155,7 +155,7 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 	}
 
 	// All healthy: the region exists, the alert does not.
-	healthy := renderHTML(t, workBoardHealthRegion(nil))
+	healthy := renderHTML(t, workBoardHealthRegion(nil, nil))
 	if !strings.Contains(healthy, `id="work-board-health"`) {
 		t.Errorf("healthy readout has no swap region:\n%s", healthy)
 	}
@@ -1052,4 +1052,51 @@ func (m *keyLookupMemory) LookupGraphObjectByKey(_ context.Context, typeFilter, 
 		return &obj, nil
 	}
 	return nil, nil
+}
+
+// TestWorkBoardQueueReadout pins the queue-depth strip: depth plus the age of the
+// oldest waiter, the "N processing" chip while a worker is busy, no strip at all
+// when the read failed (nil is unknown, not an empty queue), and a warning only
+// for the starvation shape — waiting work with nothing processing it.
+func TestWorkBoardQueueReadout(t *testing.T) {
+	queues := []AgentQueueStat{
+		{Queue: "coding", Pending: 3, Processing: 1, OldestPendingSeconds: 49 * 60},
+		{Queue: "review", Pending: 0, Processing: 0},
+	}
+	body := renderHTML(t, workBoardHealthRegion(nil, queues))
+	if !strings.Contains(body, `data-testid="board-agent-queues"`) {
+		t.Fatalf("queue strip missing:\n%s", body)
+	}
+	if !strings.Contains(body, "coding · 3 waiting 49m") {
+		t.Errorf("queue depth/age not rendered:\n%s", body)
+	}
+	if !strings.Contains(body, "1 processing") {
+		t.Errorf("processing count not rendered:\n%s", body)
+	}
+	if strings.Contains(body, "nothing is processing it") {
+		t.Errorf("a queue with a job in flight must not warn:\n%s", body)
+	}
+
+	// Nothing processing and work waiting: the stalled shape warns.
+	stalled := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+		{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60},
+	}))
+	if !strings.Contains(stalled, "nothing is processing it") {
+		t.Errorf("stalled queue not warned about:\n%s", stalled)
+	}
+
+	// A wait inside the grace window is a worker about to claim, not a stall.
+	fresh := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+		{Queue: "coding", Pending: 1, OldestPendingSeconds: 5},
+	}))
+	if strings.Contains(fresh, "nothing is processing it") {
+		t.Errorf("a fresh wait must not warn:\n%s", fresh)
+	}
+
+	// A failed read renders no strip: nil is "unknown", and an empty strip would
+	// assert that no queue has work.
+	unknown := renderHTML(t, workBoardHealthRegion(nil, nil))
+	if strings.Contains(unknown, `data-testid="board-agent-queues"`) {
+		t.Errorf("an unknown queue read must not render a strip:\n%s", unknown)
+	}
 }

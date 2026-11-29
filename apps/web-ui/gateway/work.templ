@@ -55,7 +55,7 @@ templ workBoardView(data workData) {
 			@workBoardCount(data)
 			@workTypeFilter(data)
 		</div>
-		@workBoardHealthRegion(data.Unhealthy)
+		@workBoardHealthRegion(data.Unhealthy, data.Queues)
 		<!-- Live refresh: htmx's hx-sse extension (loaded by the page shell,
 		     after htmx) holds /work/board/stream open and the server pushes
 		     rendered <hx-partial> frames for #work-board, #work-board-count and
@@ -269,7 +269,7 @@ templ workCard(it WorkItem, data workData) {
 			// (the wire values are "input-required" / "submitted") and the card
 			// says "paused" where the preview spells out "needs input".
 			if showRunStatus {
-				@ui.Badge(ui.BadgeProps{Label: workCardRunStatusLabel(it.LatestRunStatus), Variant: workRunStatusIntent(it.LatestRunStatus), Size: ui.BadgeSizeXS, Dot: true})
+				@ui.Badge(ui.BadgeProps{Label: workCardRunLabel(it), Variant: workRunStatusIntent(it.LatestRunStatus), Size: ui.BadgeSizeXS, Dot: true})
 			}
 			if it.Assignee != "" && it.Assignee != runAgent {
 				@workPersonChip(it.Assignee)

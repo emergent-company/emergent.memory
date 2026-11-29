@@ -176,6 +176,53 @@ func boardRunDuration(run WorkItemRun) string {
 	return formatRunDuration(end.Sub(start).Seconds())
 }
 
+// workCardRunLabel is the card's run chip: the run's state and, for a live run,
+// how long it has been in it. A bare "queued" chip is why a healthy backlog and a
+// stuck item looked identical on the board — both read "queued" for as long as
+// anyone stared at them. "queued · 49m" is the observation that separates them.
+func workCardRunLabel(it WorkItem) string {
+	state := workCardRunStatusLabel(it.LatestRunStatus)
+	// A run row is submitted and its job pending in one transaction; claiming is
+	// what flips the job to processing, and the run row follows. So a submitted
+	// run that no longer counts as queued is executing, and the chip says so
+	// rather than repeating the stale state.
+	if state == "queued" && !it.LatestRunQueued {
+		state = "running"
+	}
+	// Only the two states where elapsed time is an execution signal carry it: a
+	// queued item's wait and a running item's runtime. A paused run's age is how
+	// long it has been waiting for a human, which is a different question and
+	// already answered by the needs-input affordance.
+	switch state {
+	case "queued", "running":
+		if it.LatestRunAgeSeconds > 0 {
+			return state + " · " + workWaitLabel(it.LatestRunAgeSeconds)
+		}
+	}
+	return state
+}
+
+// workWaitLabel renders an elapsed duration compactly: "45s", "49m", "2h 5m".
+// Hours keep the minutes because a queue that has been stalled for two hours is
+// a different report from one stalled for two hours and fifty minutes.
+func workWaitLabel(seconds int) string {
+	if seconds < 0 {
+		return ""
+	}
+	if seconds < 60 {
+		return strconv.Itoa(seconds) + "s"
+	}
+	if seconds < 3600 {
+		return strconv.Itoa(seconds/60) + "m"
+	}
+	hours := seconds / 3600
+	minutes := (seconds % 3600) / 60
+	if minutes == 0 {
+		return strconv.Itoa(hours) + "h"
+	}
+	return strconv.Itoa(hours) + "h " + strconv.Itoa(minutes) + "m"
+}
+
 // boardRunOutcome resolves the run's result line: the failure for a failed run,
 // the parked reason for a paused one, and the agent's own final summary for a
 // completed one. The second return value is the tone the template renders.

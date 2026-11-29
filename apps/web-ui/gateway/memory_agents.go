@@ -164,11 +164,16 @@ func (m *MemoryClient) CreateRuntimeAgent(ctx context.Context, in *CreateRuntime
 }
 
 // AgentQueue is a named work queue (GET /api/projects/:projectId/agent-queues).
+// The depth fields are populated by the list query, not stored on the queue.
 type AgentQueue struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	Concurrency int    `json:"concurrency"`
 	Enabled     bool   `json:"enabled"`
+	Pending     int    `json:"pending"`
+	Processing  int    `json:"processing"`
+	// OldestPendingSeconds is the wait of the longest-waiting pending job.
+	OldestPendingSeconds int `json:"oldestPendingSeconds"`
 }
 
 func (m *MemoryClient) ListAgentQueues(ctx context.Context, projectID string) ([]AgentQueue, error) {
