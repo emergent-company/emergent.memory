@@ -277,3 +277,76 @@ func TestBuildWorkMatrixNoStatusHiddenWhenUnused(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildWorkMatrixDefaultLanesHaveNoInProgress pins the retired lane. A
+// worker's claim is an assertion, not a status write, so nothing ever sets
+// in_progress; the lane only ever held items a human dragged there before the
+// reaper moved them back. Liveness is the card's spinner instead, so a type that
+// declares no statuses must not be offered the lane at all.
+func TestBuildWorkMatrixDefaultLanesHaveNoInProgress(t *testing.T) {
+	m := buildWorkMatrix("Task", nil, &CompiledSchemaTypes{ObjectTypes: []CompiledType{
+		{Name: "Task", BoardEnabled: true},
+	}})
+	seen := map[string]bool{}
+	for _, c := range m.Columns {
+		seen[c.Status] = true
+		if c.Status == "in_progress" {
+			t.Fatal("the default lane order must not include in_progress")
+		}
+	}
+	for _, want := range []string{"ready", "review", "revision", "blocked", "done"} {
+		if !seen[want] {
+			t.Errorf("default lane order is missing %q", want)
+		}
+	}
+}
+
+// TestWorkCardBusySpinner pins liveness on the card: the column already says
+// where the item is, so the card carries an animated spinner only while a live
+// run owns it — and the agent chip beside it names who.
+func TestWorkCardBusySpinner(t *testing.T) {
+	busy := renderHTML(t, workCard(WorkItem{
+		CanonicalID:        "card-1",
+		Type:               "GitHubIssue",
+		Status:             "ready",
+		IsWorking:          true,
+		LatestRunStatus:    "working",
+		LatestRunAgentName: "coding",
+	}, workData{}))
+	for _, want := range []string{
+		`data-testid="work-card-busy-card-1"`,
+		"lucide--loader-circle",
+		"animate-spin",
+		`title="An agent is working on this"`,
+		"coding",
+	} {
+		if !strings.Contains(busy, want) {
+			t.Errorf("working card missing %q", want)
+		}
+	}
+
+	idle := renderHTML(t, workCard(WorkItem{
+		CanonicalID: "card-2",
+		Type:        "GitHubIssue",
+		Status:      "ready",
+	}, workData{}))
+	if strings.Contains(idle, "lucide--loader-circle") {
+		t.Error("an idle card must not carry the busy spinner")
+	}
+}
+
+// TestWorkBoardCapReached pins the per-type cap notice: the board fetches the
+// newest boardItemLimit items of EACH type, so the notice belongs to a type that
+// filled its own window — not to the page's total, which two types can exceed
+// without anything being hidden.
+func TestWorkBoardCapReached(t *testing.T) {
+	if workBoardCapReached(workData{TypeCounts: map[string]int{"GitHubIssue": 3, "GitHubReviewLane": 7}}) {
+		t.Error("a board below the per-type limit must not claim it is capped")
+	}
+	if !workBoardCapReached(workData{TypeCounts: map[string]int{"GitHubIssue": boardItemLimit, "GitHubReviewLane": 1}}) {
+		t.Error("a type at the per-type limit must raise the notice")
+	}
+	if workBoardCapReached(workData{}) {
+		t.Error("an empty board is not capped")
+	}
+}

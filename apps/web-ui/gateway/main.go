@@ -426,6 +426,7 @@ func main() {
 	e.GET("/", s.uiRoot)
 	e.GET("/agents", s.uiAgents)
 	e.GET("/agents/:id", s.uiAgent)
+	e.GET("/agents/:id/working", s.uiAgentWorking)
 	e.GET("/agents/:id/settings", s.uiAgentSettings)
 	e.GET("/agents/:id/settings/:section", s.uiAgentSettingsSection)
 	e.GET("/agents/:id/work", s.uiAgentWork)

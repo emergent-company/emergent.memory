@@ -2972,3 +2972,56 @@ func TestUIAgentSandboxGitTokenRef(t *testing.T) {
 		t.Errorf("non-secret env var should map through, got %d %+v", rec.Code, f.sandboxConfig)
 	}
 }
+
+// TestAgentWorkingBox pins the dashboard's "Working on now" box: live items link
+// to their object and carry the run chip, an idle agent gets its own empty state,
+// and a failed read degrades only the box. The htmx wrapper is asserted because
+// freshness is the point — a dashboard left open must not keep claiming the agent
+// is idle.
+func TestAgentWorkingBox(t *testing.T) {
+	html := renderHTML(t, agentWorkingBox("a1", []WorkItem{
+		{
+			CanonicalID:        "o1",
+			Type:               "GitHubIssue",
+			Key:                "42",
+			Name:               "Board shows the oldest tickets",
+			Status:             "ready",
+			IsWorking:          true,
+			LatestRunStatus:    "working",
+			LatestRunAgentName: "coding",
+		},
+	}, nil))
+	for _, want := range []string{
+		`data-testid="agent-working"`,
+		`hx-get="/agents/a1/working"`,
+		`hx-trigger="every 15s"`,
+		`hx-swap="outerHTML"`,
+		`data-testid="agent-working-item-o1"`,
+		`href="/objects/o1"`,
+		"Board shows the oldest tickets",
+		">Ready<",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("working box missing %q", want)
+		}
+	}
+	if strings.Contains(html, "In progress") {
+		t.Error("a ready item must not be labelled in progress")
+	}
+	if !strings.Contains(html, "running") {
+		t.Error("the working item must carry its run state chip")
+	}
+
+	empty := renderHTML(t, agentWorkingBox("a1", nil, nil))
+	if !strings.Contains(empty, "Not working on anything right now.") {
+		t.Error("idle agent needs an explicit empty state")
+	}
+	if strings.Contains(empty, "agent-working-list") {
+		t.Error("idle agent must not render a list")
+	}
+
+	degraded := renderHTML(t, agentWorkingBox("a1", nil, errTest))
+	if !strings.Contains(degraded, `data-testid="agent-working-error"`) || !strings.Contains(degraded, "unavailable") {
+		t.Error("a failed read must degrade the box, not the dashboard")
+	}
+}

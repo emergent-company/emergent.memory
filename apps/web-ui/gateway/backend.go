@@ -244,6 +244,9 @@ type MemoryBackend interface {
 	GetSimilarObjects(ctx context.Context, objectID string, limit int) ([]SimilarObject, error)
 	// Work items (object-driven work / Kanban board).
 	ListWorkItems(ctx context.Context, status, typeName string, limit int, includeProperties bool) ([]WorkItem, error)
+	// ListWorkItemsWorkingOn lists the items an agent definition is executing
+	// right now (the agent dashboard's "Working on now" box).
+	ListWorkItemsWorkingOn(ctx context.Context, agentDefinitionID string, limit int) ([]WorkItem, error)
 	GetWorkItem(ctx context.Context, canonicalID string) (*WorkItemDetail, error)
 	ApproveWorkItem(ctx context.Context, canonicalID string) (*WorkItemAction, error)
 	RequestChangesWorkItem(ctx context.Context, canonicalID, feedback string) (*WorkItemAction, error)

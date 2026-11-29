@@ -43,6 +43,14 @@ type agentDashboardData struct {
 	// ProviderNames holds the configured provider keys of the project, e.g.
 	// "openai" (drives the pinned-model unservable warning).
 	ProviderNames []string
+
+	// Working are the work items this agent definition is executing right now —
+	// one live run on the item's subject, attributed to the definition. The box
+	// is the board's execution state seen from the agent's side, which is what
+	// makes a claimed-but-not-yet-running item visible. WorkingErr degrades only
+	// that section: a failed read hides it, never the dashboard.
+	Working    []WorkItem
+	WorkingErr error
 }
 
 // agentObjectsSearchHref is the summary card's "Objects" destination: the
@@ -54,6 +62,10 @@ type agentDashboardData struct {
 func agentObjectsSearchHref(agentID string) string {
 	return "/search?actor=agent:" + url.QueryEscape(agentID)
 }
+
+// agentWorkingLimit caps the dashboard's "Working on now" box: an at-a-glance
+// list, with a link to the board for the rest.
+const agentWorkingLimit = 10
 
 // uiAgent renders the per-agent dashboard: summary, configured tools, and
 // recent chats, with a link to the objects this agent created or updated.
@@ -98,7 +110,32 @@ func (s *Server) uiAgent(c echo.Context) error {
 			return data.Chats[i].UpdatedAt > data.Chats[j].UpdatedAt
 		})
 	}
+	s.loadAgentWorking(ctx, id, &data)
 	return s.page(c, pageTitle(agent.Name), AgentDashboardPage(data))
+}
+
+// loadAgentWorking fills the dashboard's "Working on now" box. Best-effort: the
+// failure degrades the box alone (WorkingErr), because the rest of the dashboard
+// does not depend on the work-item read.
+func (s *Server) loadAgentWorking(ctx context.Context, agentID string, data *agentDashboardData) {
+	items, err := s.memory.ListWorkItemsWorkingOn(ctx, agentID, agentWorkingLimit)
+	if err != nil {
+		data.WorkingErr = userFacingError(err)
+		return
+	}
+	data.Working = items
+}
+
+// uiAgentWorking renders just the dashboard's "Working on now" box — the htmx
+// refresh target, so a dashboard left open never says an agent is idle while it
+// works (the box asks again every 15s).
+func (s *Server) uiAgentWorking(c echo.Context) error {
+	ctx := c.Request().Context()
+	id := c.Param("id")
+	data := agentDashboardData{}
+	s.loadAgentWorking(ctx, id, &data)
+	renderPartial(c.Response().Writer, c.Request(), agentWorkingBox(id, data.Working, data.WorkingErr))
+	return nil
 }
 
 // agentSettingsData is the payload for AgentSettingsPage: the agent being

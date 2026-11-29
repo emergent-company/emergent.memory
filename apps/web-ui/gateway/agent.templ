@@ -25,6 +25,7 @@ templ AgentDashboardPage(data agentDashboardData) {
 			@agentDashboardHeader(data.Agent, "")
 			@layout.Rail(agentSubNav(data.Agent.ID, "dashboard", ""), nil) {
 				@agentSummaryCard(data)
+				@agentWorkingBox(data.Agent.ID, data.Working, data.WorkingErr)
 				@agentModelNotice(data)
 				@agentToolsSection(data)
 				@agentChatsSection(data)
@@ -176,6 +177,62 @@ templ agentSummaryCard(data agentDashboardData) {
 // model is only a provider-credential fallback (no pinned project default);
 // an explicit model is error when its provider prefix matches no configured
 // provider (or none is configured).
+// agentWorkingBox is the dashboard's "Working on now" box: the work items this
+// agent holds a live run on, newest first. It is the execution state the board
+// shows, seen from the agent's side — which is how a run that is claimed but not
+// yet executing is visible at all, since a claim is an assertion and never a
+// status write.
+//
+// It refreshes itself with htmx every 15s (hx-get → /agents/:id/working), so a
+// dashboard left open does not keep saying "nothing" after the agent picks work
+// up. The wrapper is the swap target and carries the trigger, so the section
+// comes back whole.
+templ agentWorkingBox(agentID string, items []WorkItem, loadErr error) {
+	<div id="agent-working" data-testid="agent-working" hx-get={ "/agents/" + url.PathEscape(agentID) + "/working" } hx-trigger="every 15s" hx-swap="outerHTML">
+		@ui.Section("Working on now", ui.SectionProps{Margin: "mt-6", BodyClass: "memory-density-comfortable"}) {
+			if loadErr != nil {
+				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Icon: "lucide--cloud-off", Attrs: templ.Attributes{"data-testid": "agent-working-error"}}) {
+					Working state is unavailable right now.
+				}
+			} else if len(items) == 0 {
+				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Icon: "lucide--circle-dashed", Attrs: templ.Attributes{"data-testid": "agent-working-empty"}}) {
+					Not working on anything right now.
+				}
+			} else {
+				<ul class="flex flex-col gap-2" data-testid="agent-working-list">
+					for _, it := range items {
+						<li>
+							<a
+								href={ templ.URL("/objects/" + url.PathEscape(it.CanonicalID)) }
+								class="flex min-w-0 items-center gap-2 rounded-field border border-base-content/10 px-2 py-1.5 transition hover:bg-base-200"
+								data-testid={ "agent-working-item-" + it.CanonicalID }
+							>
+								<span class="inline-flex shrink-0 items-center" title="An agent is working on this" aria-hidden="true">
+									@ui.IconSpan("lucide--loader-circle", "size-3 animate-spin")
+								</span>
+								<span class="min-w-0 flex-1">
+									<span class="block truncate text-sm font-medium">{ workItemLabel(it) }</span>
+									<span class="block truncate text-[11px] text-muted-faint">{ it.Type } · { objectDisplayRef(it.Ref, it.CanonicalID) }</span>
+								</span>
+								@components.StatusBadge(boardStatusLabel(it.Status), boardStatusIntent(it.Status), "", components.StatusBadgeOpts{Size: ui.BadgeSizeXS, Dot: true})
+								if it.LatestRunStatus != "" {
+									@ui.Badge(ui.BadgeProps{Label: workCardRunLabel(it), Variant: workRunStatusIntent(it.LatestRunStatus), Size: ui.BadgeSizeXS, Dot: true})
+								}
+							</a>
+						</li>
+					}
+				</ul>
+				if len(items) >= agentWorkingLimit {
+					@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSize2XS, Tone: ui.EmptyNoteToneQuiet, Class: "mt-2"}) {
+						Showing the newest { strconv.Itoa(agentWorkingLimit) }.
+						<a class="link" href="/work/board">See the whole board</a>.
+					}
+				}
+			}
+		}
+	</div>
+}
+
 templ agentModelNotice(data agentDashboardData) {
 	if sev, msg := agentModelDashboardIssue(data.Agent, data.DefaultModel, data.ModelConfigKnown, data.HasProviders, data.ProviderNames); sev != "" {
 		<div class="mt-6">
