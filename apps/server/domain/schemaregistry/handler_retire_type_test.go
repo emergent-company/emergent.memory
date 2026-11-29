@@ -99,3 +99,45 @@ func TestHandlerRetireTypeMapsUnknownTypeTo404(t *testing.T) {
 	require.True(t, ok, "expected *apperror.Error, got %T: %v", retireErr, retireErr)
 	require.Equal(t, http.StatusNotFound, appErr.HTTPStatus)
 }
+
+// TestHandlerGetTypeVersionHistoryAnswersForARetiredType is #1319's API
+// contract: the definition read of the archived spelling stays a 404, while the
+// version-history read under the same spelling answers 200 with the preserved
+// snapshots.
+func TestHandlerGetTypeVersionHistoryAnswersForARetiredType(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Retire Handler History")
+
+	repo := newRegistryRepository(t, db)
+	_, err := repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+		TypeName:   "Gadget",
+		JSONSchema: emptyTypeSchema(),
+	})
+	require.NoError(t, err)
+	retired, err := repo.RetireType(ctx, projectID, "Gadget")
+	require.NoError(t, err)
+
+	handler := schemaregistry.NewHandler(repo)
+
+	// The archived spelling is not a live type definition.
+	defErr := handler.GetObjectType(newSchemaRegistryContext(t, http.MethodGet, nil, projectID, retired.ArchivedTypeName))
+	require.Error(t, defErr)
+	appErr, ok := errors.AsType[*apperror.Error](defErr)
+	require.True(t, ok, "expected *apperror.Error, got %T: %v", defErr, defErr)
+	require.Equal(t, http.StatusNotFound, appErr.HTTPStatus)
+
+	// Its preserved history is readable under that spelling.
+	c := newSchemaRegistryContext(t, http.MethodGet, nil, projectID, retired.ArchivedTypeName)
+	require.NoError(t, handler.GetTypeVersionHistory(c))
+
+	rec, ok := c.Response().Writer.(*httptest.ResponseRecorder)
+	require.True(t, ok, "the test context owns the recorder")
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var history schemaregistry.ObjectTypeHistoryResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &history))
+	require.Equal(t, retired.ArchivedTypeName, history.TypeName)
+	require.Equal(t, 1, history.CurrentVersion)
+	require.Len(t, history.Versions, 1)
+	require.True(t, history.Versions[0].Active)
+}

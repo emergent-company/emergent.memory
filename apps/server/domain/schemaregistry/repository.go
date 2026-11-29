@@ -16,6 +16,12 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
+// errTypeNotFound reports that no registry row addresses the requested
+// spelling. GetTypeByName returns it for a spelling with no live row, and the
+// version-history read uses it to tell "the live type is absent" (fall back to
+// the archived spelling) from any other failure.
+var errTypeNotFound = errors.New("type not found")
+
 // Repository handles database operations for the schema registry
 type Repository struct {
 	db bun.IDB
@@ -371,7 +377,7 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 	}
 
 	if len(rows) == 0 {
-		return nil, fmt.Errorf("type not found: %s", typeName)
+		return nil, fmt.Errorf("%w: %s", errTypeNotFound, typeName)
 	}
 
 	dto := rows[0].ToDTO()
@@ -399,29 +405,85 @@ func (r *Repository) GetTypeByName(ctx context.Context, projectID, typeName stri
 // would silently drop those carried versions from the history, so instead
 // every version exposes its stored type_name and a client can show when the
 // spelling changed.
+//
+// A retired type is addressable here under the archived spelling RetireType
+// returned, even though the definition read (GET .../types/<name>) stays
+// live-only and answers 404 for it (#1319). Retirement exists to keep the
+// definition history for audit, and the archived spelling is the only name that
+// addresses the retired row, so this read resolves it by exact spelling without
+// letting a retired row resolve as a live type anywhere else.
 func (r *Repository) GetTypeVersionHistory(ctx context.Context, projectID, typeName string) (*ObjectTypeHistoryResponse, error) {
-	// Reuse GetTypeByName to validate project/type existence and read the
-	// current registry id and schema_version.
+	// Resolve the registry row the history belongs to. GetTypeByName keeps its
+	// live-only rule; when it reports the type absent, the archived spelling may
+	// still address a retired row, which is the one read allowed to see it.
+	var (
+		registryID     string
+		currentVersion int
+	)
 	current, err := r.GetTypeByName(ctx, projectID, typeName)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, errTypeNotFound) {
+			return nil, err
+		}
+		retired, retiredErr := r.getRetiredTypeVersionSubject(ctx, projectID, typeName)
+		if retiredErr != nil {
+			return nil, retiredErr
+		}
+		registryID, currentVersion = retired.ID, retired.SchemaVersion
+	} else {
+		registryID, currentVersion = current.ID, current.SchemaVersion
 	}
 
-	rows, err := r.getTypeVersionRows(ctx, projectID, current.ID)
+	rows, err := r.getTypeVersionRows(ctx, projectID, registryID)
 	if err != nil {
 		return nil, err
 	}
 
 	for i := range rows {
-		rows[i].Active = rows[i].SchemaVersion == current.SchemaVersion
+		rows[i].Active = rows[i].SchemaVersion == currentVersion
 	}
 
 	return &ObjectTypeHistoryResponse{
 		ProjectID:      projectID,
 		TypeName:       typeName,
-		CurrentVersion: current.SchemaVersion,
+		CurrentVersion: currentVersion,
 		Versions:       rows,
 	}, nil
+}
+
+// registryVersionSubject is the identity and stored version of the registry row
+// a version-history read addresses. Nothing else is needed from the row: the
+// versions are selected by its stable id, and the active snapshot is the one
+// whose schema_version matches the row's.
+type registryVersionSubject struct {
+	ID            string `bun:"id"`
+	SchemaVersion int    `bun:"schema_version"`
+}
+
+// getRetiredTypeVersionSubject resolves a retired type by its archived spelling.
+//
+// GetTypeByName stays live-only on purpose: a retired row is not a type
+// definition for consumers, so GET .../types/<archived spelling> remains a 404.
+// The version history is the one read that addresses a retired row, because
+// keeping the definitions reachable for audit is the point of a retirement. The
+// lookup is an exact spelling match — the archived name RetireType returned —
+// and it filters superseded_at IS NOT NULL, so it can never turn a live spelling
+// into a retired one.
+func (r *Repository) getRetiredTypeVersionSubject(ctx context.Context, projectID, typeName string) (*registryVersionSubject, error) {
+	var rows []registryVersionSubject
+	_, err := r.db.NewRaw(`
+		SELECT id::text AS id, schema_version
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = ?
+		  AND superseded_at IS NOT NULL
+	`, projectID, typeName).Exec(ctx, &rows)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query retired type: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("%w: %s", errTypeNotFound, typeName)
+	}
+	return &rows[0], nil
 }
 
 // getTypeVersionRows reads every persisted version snapshot of one registry
