@@ -32,6 +32,7 @@ var skillRepoRules = map[string]skillRepoRule{
 	"AuthorizeSkillAccess": {why: "shared read authorizer (the anchor itself)"},
 	"AuthorizeSkillWrite":  {why: "shared write authorizer (the anchor itself)"},
 	"MaxContentSize":       {why: "pure config read, no data access"},
+	"AgentDefinitionName":  {why: "read-only, project-scoped (project_id = the caller's project) agent-definition name for write provenance; a foreign-project definition resolves to no name"},
 	"FindAll":              {why: "read-only, project-scoped list/name lookup"},
 	"FindByID":             {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "by-UUID read can cross a project boundary; must be gated by an Authorize* helper"},
 	"Create":               {why: "project-scoped create (ProjectID forced to the caller's project); cannot cross a project boundary"},

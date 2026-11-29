@@ -284,6 +284,45 @@ func TestExecuteGetSkill_NameResolution(t *testing.T) {
 	})
 }
 
+// TestExecuteCreateSkill_AgentProvenanceIsProjectScoped pins that the agent name
+// stamped on a skill comes from the skills repository's project-scoped lookup: a
+// definition from another project never names the author, so the read cannot
+// leak a definition name into a skill's provenance cross-project.
+func TestExecuteCreateSkill_AgentProvenanceIsProjectScoped(t *testing.T) {
+	db := connectTestDB(t)
+	ctx := context.Background()
+	repo := skills.NewRepository(db, slog.Default())
+	svc := &Service{skillsRepo: repo, db: db, log: slog.Default()}
+
+	_, projectA := seedProject(t, db)
+	_, projectB := seedProject(t, db)
+	foreignDefinitionID := uuid.New()
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO kb.agent_definitions (id, project_id, name) VALUES (?, ?, ?)`,
+		foreignDefinitionID, projectB, "foreign-agent")
+	require.NoError(t, err)
+
+	agentCtx := auth.WithActor(ctx, "agent", &foreignDefinitionID)
+	res, err := svc.executeCreateSkill(agentCtx, projectA, map[string]any{
+		"name":        uniqueName("agent-skill"),
+		"description": "A skill created with a foreign agent actor",
+		"content":     "# Steps\n1. Do the thing",
+	})
+	text := toolResultText(t, res, err)
+
+	var dto map[string]any
+	require.NoError(t, json.Unmarshal([]byte(text), &dto))
+	id, perr := uuid.Parse(dto["id"].(string))
+	require.NoError(t, perr)
+
+	stored, ferr := repo.FindByID(ctx, id)
+	require.NoError(t, ferr)
+	require.NotNil(t, stored.Metadata)
+	assert.Equal(t, skills.SourceAgent, stored.Metadata.Source)
+	assert.Empty(t, stored.Metadata.Author,
+		"a definition outside the caller's project must not name the author")
+}
+
 func TestSkillsToolScopeFiltering(t *testing.T) {
 	defs := skillsToolDefinitions()
 	require.Len(t, defs, 6)

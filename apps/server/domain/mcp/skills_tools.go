@@ -2,8 +2,6 @@ package mcp
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -235,7 +233,7 @@ func (s *Service) executeCreateSkill(ctx context.Context, projectID string, args
 		sk.Metadata = &skills.SkillMetadata{
 			Source:         skills.SourceAgent,
 			CreatedBy:      "agent",
-			Author:         s.actingAgentName(ctx),
+			Author:         s.actingAgentName(ctx, projectID),
 			LifecycleState: skills.SkillLifecycleActive,
 		}
 	}
@@ -392,20 +390,18 @@ func isAgentActor(ctx context.Context) bool {
 // The foreground skill tools must carry it into Metadata.Author: the lifecycle
 // announcement names the producer from there, and without it an agent-written
 // skill is announced as a bare skill name instead of "created by agent <name>".
-func (s *Service) actingAgentName(ctx context.Context) string {
+func (s *Service) actingAgentName(ctx context.Context, projectID string) string {
 	actorType, actorID, ok := auth.ActorFromContext(ctx)
-	if !ok || actorID == nil || !strings.EqualFold(actorType, "agent") || s.db == nil {
+	if !ok || actorID == nil || !strings.EqualFold(actorType, "agent") || s.skillsRepo == nil {
 		return ""
 	}
-	var name string
-	err := s.db.NewSelect().
-		TableExpr("kb.agent_definitions").
-		Column("name").
-		Where("id = ?", *actorID).
-		Limit(1).
-		Scan(ctx, &name)
+	// Routed through the skills repository, which owns the project filter: the
+	// MCP layer must not issue raw SQL against another domain's tables, because
+	// nothing there can prove the read is scoped to the caller's project. A
+	// definition in another project resolves to "" (unattributed).
+	name, err := s.skillsRepo.AgentDefinitionName(ctx, projectID, *actorID)
 	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) && s.log != nil {
+		if s.log != nil {
 			s.log.Warn("create_skill: failed to resolve acting agent name",
 				"agent_id", actorID.String(), "error", err)
 		}
