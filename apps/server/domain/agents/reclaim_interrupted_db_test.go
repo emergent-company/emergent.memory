@@ -187,8 +187,100 @@ func TestReclaimInterruptedRuns_OwnInstanceFastPath(t *testing.T) {
 	require.Equal(t, string(RunStatusRunning), status)
 }
 
-// A run with no dispatch job has no durable background origin and cannot be
-// re-dispatched, so it keeps the historical outcome: failed, with a reason.
+// A run whose executor was interrupted by a deploy is not finalized: it keeps
+// its status, its progress and its durable session, and the sweep resumes that
+// same run so the work continues from the step it reached instead of a fresh run
+// replaying the task from step 0.
+func TestReclaimInterruptedRuns_ResumesDeployInterruptedRun(t *testing.T) {
+	f := newReclaimFixture(t, "agents_reclaim_deploy_interrupt")
+	runID := f.insertRun(t, RunStatusRunning, time.Now().Add(-30*time.Minute), time.Now().Add(-20*time.Minute), expiredLease(), nil, 0)
+	jobID := f.insertJob(t, runID, string(JobStatusProcessing), 1)
+
+	repo := NewRepository(f.db)
+	require.NoError(t, repo.MarkRunInterrupted(f.ctx, runID, "queue_teardown", 37))
+
+	var steps int
+	var interruptedAt *time.Time
+	var summary []byte
+	require.NoError(t, f.db.QueryRowContext(f.ctx,
+		`SELECT step_count, interrupted_at, coalesce(summary,'{}'::jsonb)::text FROM kb.agent_runs WHERE id = ?`, runID).
+		Scan(&steps, &interruptedAt, &summary))
+	require.Equal(t, 37, steps, "the interruption records the progress the run reached")
+	require.NotNil(t, interruptedAt, "the interruption is timestamped without finalizing the run")
+	require.Contains(t, string(summary), "queue_teardown", "the cause is kept so the board can say why it stopped")
+
+	status, _, _, _, _ := f.runStatus(t, runID)
+	require.Equal(t, string(RunStatusRunning), status, "the run must stay reclaimable, not finalized")
+
+	res, err := repo.ReclaimInterruptedRuns(f.ctx, ReclaimPolicy{Grace: 6 * time.Minute, MaxAttempts: 3})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Resumed)
+	require.Equal(t, 0, res.Failed)
+	require.Equal(t, []string{runID}, res.ResumedRunIDs)
+
+	status, attempts, interrupted, lease, instance := f.runStatus(t, runID)
+	require.Equal(t, string(RunStatusQueued), status)
+	require.Equal(t, 1, attempts)
+	require.True(t, interrupted)
+	require.Nil(t, lease)
+	require.Nil(t, instance)
+
+	jobStatus, jobAttempts := f.jobRow(t, jobID)
+	require.Equal(t, string(JobStatusPending), jobStatus)
+	require.Equal(t, 0, jobAttempts)
+}
+
+// The real shape of a deploy casualty: the graceful stop retired the run's
+// dispatch job (status completed) while the run itself was left unfinished. The
+// run must still be resumed — a fresh claimable job is minted rather than the
+// retired row resurrected — because that is what makes a routine deploy
+// continue the work instead of discarding it.
+func TestReclaimInterruptedRuns_ResumesRunWhoseJobWasRetired(t *testing.T) {
+	f := newReclaimFixture(t, "agents_reclaim_retired_job")
+	runID := f.insertRun(t, RunStatusRunning, time.Now().Add(-30*time.Minute), time.Now().Add(-20*time.Minute), expiredLease(), nil, 0)
+	retiredJobID := f.insertJob(t, runID, string(JobStatusCompleted), 1)
+
+	repo := NewRepository(f.db)
+	require.NoError(t, repo.MarkRunInterrupted(f.ctx, runID, "cancelled", 39))
+
+	res, err := repo.ReclaimInterruptedRuns(f.ctx, ReclaimPolicy{Grace: 6 * time.Minute, MaxAttempts: 3})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Resumed)
+	require.Equal(t, 0, res.Failed)
+
+	status, attempts, interrupted, _, _ := f.runStatus(t, runID)
+	require.Equal(t, string(RunStatusQueued), status)
+	require.Equal(t, 1, attempts)
+	require.True(t, interrupted)
+
+	// The retired row is left as history; a fresh claimable row is created.
+	retiredStatus, _ := f.jobRow(t, retiredJobID)
+	require.Equal(t, string(JobStatusCompleted), retiredStatus)
+
+	var live int
+	require.NoError(t, f.db.NewRaw(
+		`SELECT count(*) FROM kb.agent_run_jobs WHERE run_id = ? AND status = ?`,
+		runID, string(JobStatusPending)).Scan(f.ctx, &live))
+	require.Equal(t, 1, live, "the resumed run needs one claimable dispatch job")
+}
+
+// A durable user cancel must win over a teardown: if the row is already
+// "cancelling" the interruption write is a no-op, so the cancel's owner
+// finalizes it as cancelled instead of leaving a run the user stopped queued
+// for the sweep to resume.
+func TestMarkRunInterrupted_DoesNotTouchCancellingRun(t *testing.T) {
+	f := newReclaimFixture(t, "agents_mark_interrupted_cancelling")
+	runID := f.insertRun(t, RunStatusCancelling, time.Now().Add(-10*time.Minute), time.Now().Add(-9*time.Minute), expiredLease(), nil, 0)
+
+	require.NoError(t, NewRepository(f.db).MarkRunInterrupted(f.ctx, runID, "cancelled", 12))
+
+	status, _, interrupted, _, _ := f.runStatus(t, runID)
+	require.Equal(t, string(RunStatusCancelling), status)
+	require.False(t, interrupted, "a cancelled run must not be marked for resumption")
+}
+
+// A run with no dispatch job at all has no durable background origin and cannot
+// be re-dispatched, so it keeps the historical outcome: failed, with a reason.
 func TestReclaimInterruptedRuns_FailsRunWithoutJob(t *testing.T) {
 	f := newReclaimFixture(t, "agents_reclaim_no_job")
 	runID := f.insertRun(t, RunStatusRunning, time.Now().Add(-10*time.Minute), time.Now().Add(-9*time.Minute), expiredLease(), nil, 0)

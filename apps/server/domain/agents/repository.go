@@ -555,11 +555,14 @@ type ReclaimResult struct {
 //
 // A run is resumable when it was dispatched through the worker pool — the
 // presence of an agent_run_jobs row is the durable proof, and also what the
-// worker poll needs to pick it up again. Interactive (HTTP/streaming) runs have
-// no job and no client waiting for them, so they keep the historical outcome:
-// failed with "server restarted while run was in progress". A run that has
-// already survived MaxAttempts interruptions is failed with an explanation
-// rather than reclaimed forever.
+// worker poll needs to pick it up again. The row's own status does not matter:
+// a graceful stop retires the job (status completed/failed) while leaving the
+// run unfinished, and reclaimRun then mints a fresh claimable row instead of
+// resurrecting the retired one. Interactive (HTTP/streaming) runs have no job
+// and no client waiting for them, so they keep the historical outcome: failed
+// with "server restarted while run was in progress". A run that has already
+// survived MaxAttempts interruptions is failed with an explanation rather than
+// reclaimed forever.
 //
 // Every transition is a single guarded UPDATE: the run must still be "working"
 // and still under the attempt cap. Two instances sweeping at once therefore
@@ -3018,6 +3021,30 @@ func (r *Repository) FailRunWithSteps(ctx context.Context, runID string, errorMe
 		Set("error_message = CASE WHEN status = ? THEN ? ELSE ? END", RunStatusCancelling, userCancelReason, errorMessage).
 		Set("step_count = ?", stepCount).
 		Where("id = ?", runID), RunStatusError)).
+		Exec(ctx)
+	return err
+}
+
+// MarkRunInterrupted records that a live run's execution was cut short by the
+// process or queue going away — a deploy, a restart, a queue disable — without
+// finalizing it.
+//
+// The run keeps its status and its step count so the reclaim sweep (startup
+// after a restart, or the stale-run reaper) can resume its durable session
+// instead of the work being replayed from the first step. Only the interruption
+// time, the progress and a short cause are written; the lease is left alone,
+// because the heartbeat that renews it belongs to the executor that is stopping,
+// and a lease that expires on its own is what tells the sweep the run is now
+// unowned.
+func (r *Repository) MarkRunInterrupted(ctx context.Context, runID, cause string, stepCount int) error {
+	_, err := r.db.NewUpdate().
+		Model((*AgentRun)(nil)).
+		Set("interrupted_at = COALESCE(interrupted_at, now())").
+		Set("step_count = ?", stepCount).
+		Set("last_step_at = now()").
+		Set("summary = coalesce(summary, '{}'::jsonb) || jsonb_build_object('interrupted_cause', ?::text, 'interrupted_steps', ?::int)", cause, stepCount).
+		Where("id = ?", runID).
+		Where("status = ?", RunStatusRunning).
 		Exec(ctx)
 	return err
 }
