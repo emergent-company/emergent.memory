@@ -1627,6 +1627,12 @@ func (r *Repository) FindHeadByTypeAndKeyNS(ctx context.Context, db bun.IDB, pro
 // source-scoped external coordinate (properties.source_id + external_id, plus
 // lane for a work lane) instead of a key. It is the keyless counterpart of
 // FindHeadByTypeAndKey for source-synced objects. Returns nil, nil if not found.
+//
+// At most one row can match: idx_graph_objects_external_ref is unique on the
+// identity for HEAD rows, so a duplicate cannot be stored. Deleted rows are NOT
+// filtered out (the keyed finders do not filter them either), so the upsert
+// restore path sees a tombstoned HEAD instead of creating a second object; the
+// tombstone keeps the identity slot until the restore supersedes it.
 func (r *Repository) FindHeadByExternalRef(ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, objType string, ref ExternalRefIdentity) (*GraphObject, error) {
 	var obj GraphObject
 	q := newFindHeadByExternalRefQuery(db, &obj, projectID, branchID, objType, ref)
@@ -1641,10 +1647,12 @@ func (r *Repository) FindHeadByExternalRef(ctx context.Context, db bun.IDB, proj
 }
 
 // newFindHeadByExternalRefQuery builds the keyless HEAD lookup. It is separate
-// from the scan so a unit test can pin the predicate that makes the partial
-// index usable: Postgres does not infer `properties ? 'external_id'` from
-// `properties->>'external_id' = ?`, so without the explicit existence test the
-// planner sequentially scans kb.graph_objects on every GitHub webhook.
+// from the scan so a unit test can pin its predicate. The `properties ?
+// 'external_id'` existence test it carries is redundant under 00334's unique
+// index — an equality already implies key existence — but it is kept because it
+// is what made 00331's partial index usable, and Postgres does not infer it from
+// the equality. Dropping it would silently reintroduce a sequential scan on a
+// database where the index swap has not run yet.
 func newFindHeadByExternalRefQuery(db bun.IDB, dest *GraphObject, projectID uuid.UUID, branchID *uuid.UUID, objType string, ref ExternalRefIdentity) *bun.SelectQuery {
 	ref = ref.normalized()
 	q := db.NewSelect().
@@ -1653,10 +1661,11 @@ func newFindHeadByExternalRefQuery(db bun.IDB, dest *GraphObject, projectID uuid
 		Where("type = ?", objType).
 		Where("properties->>'"+ExternalRefSourceIDProperty+"' = ?", ref.SourceID).
 		Where("properties->>'"+ExternalRefExternalIDProperty+"' = ?", ref.ExternalID).
-		// The jsonb key-existence test is what makes the partial index predicate
-		// (properties ? 'external_id') provable to the planner. It is implied by
-		// the equality above, so it changes no result — without it the lookup is
-		// a sequential scan on every GitHub webhook.
+		// Kept so the lookup can use the index on either shape: 00331's partial
+		// index was predicated on this existence test (Postgres does not infer it
+		// from the equality above), and 00334 replaces the predicate with the HEAD
+		// predicates. The test is implied by the equality either way, so it
+		// changes no result.
 		Where("properties \\? ?", ExternalRefExternalIDProperty).
 		Where("COALESCE(properties->>'"+ExternalRefLaneProperty+"', '') = ?", ref.Lane).
 		Where("supersedes_id IS NULL").

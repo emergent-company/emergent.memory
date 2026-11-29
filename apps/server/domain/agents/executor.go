@@ -655,7 +655,12 @@ type ExecuteRequest struct {
 	UserMessage     string
 	// RejectMessage carries an optional human-written reason attached to a
 	// tool-policy rejection, surfaced to the agent in the rejected result.
-	RejectMessage   string
+	RejectMessage string
+	// ChildRunStatus is the terminal status of the child run a parent resume is
+	// delivering for an AwaitingChild suspension. Empty means a successful
+	// child (the normal inline-spawn wake); the reaper sets it to the actual
+	// status when it wakes a parent whose child failed or was cancelled.
+	ChildRunStatus  AgentRunStatus
 	ParentRunID     *string
 	RootRunID       *string // top-level orchestration run ID; propagated unchanged through all sub-agent spawns
 	MaxSteps        *int
@@ -2444,7 +2449,11 @@ func (ae *AgentExecutor) injectToolResponse(ctx context.Context, rootRunID, runI
 			},
 		})
 	case SuspendReasonAwaitingChild:
-		responseBody := map[string]any{"child_run_id": sc.WaitingForRunID, "status": "completed"}
+		status := RunStatusSuccess
+		if req.ChildRunStatus != "" {
+			status = req.ChildRunStatus
+		}
+		responseBody := map[string]any{"child_run_id": sc.WaitingForRunID, "status": string(status)}
 		if req.UserMessage != "" {
 			responseBody["output"] = req.UserMessage
 		}
@@ -2777,7 +2786,9 @@ func orDefaultToolName(name string) string {
 }
 
 // maybeWakeParent checks whether a parent run is suspended waiting for childRunID.
-// If found, it enqueues a resume for the parent in a background goroutine.
+// If found, it wakes the parent with the child's output. The wake itself is
+// asynchronous (see WakeAwaitingChildParent); this guards the common case where
+// the child finished through the executor's own success path.
 func (ae *AgentExecutor) maybeWakeParent(ctx context.Context, childRunID string, childReq ExecuteRequest, childSummary map[string]any) {
 	parent, err := ae.repo.FindParentAwaitingChild(ctx, childRunID)
 	if err != nil {
@@ -2796,53 +2807,108 @@ func (ae *AgentExecutor) maybeWakeParent(ctx context.Context, childRunID string,
 		slog.String("parent_run_id", parent.ID),
 	)
 
-	// Build output description for injection as tool response
-	outputMsg := ""
-	if v, ok := childSummary["output"].(string); ok {
-		outputMsg = v
-	} else if v, ok := childSummary["text"].(string); ok {
-		outputMsg = v
-	}
+	child := &AgentRun{ID: childRunID, Status: RunStatusSuccess, Summary: childSummary}
+	ae.WakeAwaitingChildParent(parent, child)
+}
 
-	// Look up parent's agent and definition for the resume request
-	parentAgent, _ := ae.repo.FindByID(ctx, parent.AgentID, nil)
-	var parentDef *AgentDefinition
-	if parentAgent != nil {
-		parentDef, _ = ae.repo.ResolveDefinitionForAgent(ctx, parentAgent)
+// WakeAwaitingChildParent resumes a parent run parked on
+// SuspendReasonAwaitingChild on the strength of a child run that has already
+// reached a terminal status. It is the shared wake for both the normal
+// child-completion path and the stale-run reaper's sweep of parents whose child
+// was finalised outside it (issue #1355).
+//
+// The resume runs on its own goroutine, like the original maybeWakeParent: it
+// executes a whole agent turn, and neither a child's completion path nor a
+// reaper sweep may block on it. Concurrent calls are safe — Resume claims the
+// pause (ClaimPausedRunForResume), so exactly one caller wins and the loser
+// observes a benign "already resumed" error.
+func (ae *AgentExecutor) WakeAwaitingChildParent(parentRun, childRun *AgentRun) {
+	if parentRun == nil {
+		return
 	}
-
-	parentProjectID := ""
-	if parentAgent != nil {
-		parentProjectID = parentAgent.ProjectID
-	}
-	parentOrgID := ""
-	if parentProjectID != "" {
-		parentOrgID, _ = ae.repo.GetOrgIDByProjectID(ctx, parentProjectID)
-	}
-
 	go func() {
 		bgCtx := context.Background()
-		// Resume's own deferred teardown always runs before it returns, so the
-		// returned ExecuteResult.Cleanup is already a no-op (sync.Once); no need
-		// to invoke it here.
-		_, err := ae.Resume(bgCtx, parent, ExecuteRequest{
-			Agent:           parentAgent,
-			AgentDefinition: parentDef,
-			ProjectID:       parentProjectID,
-			OrgID:           parentOrgID,
-			UserMessage:     outputMsg,
-			// Preserve the parent's card-rendering surface across the wake, so a
-			// resumed turn keeps the A2UI catalog instruction (issue #414).
-			RenderA2UI: true,
-		})
-		if err != nil {
-			ae.log.Error("maybeWakeParent: parent resume failed",
-				slog.String("parent_run_id", parent.ID),
-				slog.String("child_run_id", childRunID),
+		if err := ae.resumeParentAwaitingChild(bgCtx, parentRun, childRun); err != nil {
+			if errors.Is(err, ErrRunAlreadyResumed) || errors.Is(err, ErrRunPauseNotResumable) {
+				// The normal completion path, another reaper, or a human resume
+				// won the claim: this wake is redundant, not a fault.
+				ae.log.Info("parent wake skipped: the pause was already resolved",
+					slog.String("parent_run_id", parentRun.ID),
+					slog.String("error", err.Error()),
+				)
+				return
+			}
+			ae.log.Error("failed to resume parent run awaiting a terminal child",
+				slog.String("parent_run_id", parentRun.ID),
 				slog.String("error", err.Error()),
 			)
 		}
 	}()
+}
+
+// resumeParentAwaitingChild performs the actual resume for
+// WakeAwaitingChildParent. The resumed turn receives the child's output and its
+// terminal status so a failed or cancelled child is visible to the parent
+// instead of being reported as a successful completion.
+func (ae *AgentExecutor) resumeParentAwaitingChild(ctx context.Context, parentRun, childRun *AgentRun) error {
+	parentAgent, err := ae.repo.FindByID(ctx, parentRun.AgentID, nil)
+	if err != nil {
+		return fmt.Errorf("load parent agent %s: %w", parentRun.AgentID, err)
+	}
+	if parentAgent == nil {
+		return fmt.Errorf("parent agent %s no longer exists", parentRun.AgentID)
+	}
+	var parentDef *AgentDefinition
+	parentDef, _ = ae.repo.ResolveDefinitionForAgent(ctx, parentAgent)
+
+	parentOrgID, _ := ae.repo.GetOrgIDByProjectID(ctx, parentAgent.ProjectID)
+
+	childStatus := RunStatusSuccess
+	outputMsg := ""
+	if childRun != nil {
+		childStatus = childRun.Status
+		outputMsg = childRunOutputText(childRun)
+	}
+
+	// Resume's own deferred teardown always runs before it returns, so the
+	// returned ExecuteResult.Cleanup is already a no-op (sync.Once); no need
+	// to invoke it here.
+	_, err = ae.Resume(ctx, parentRun, ExecuteRequest{
+		Agent:           parentAgent,
+		AgentDefinition: parentDef,
+		ProjectID:       parentAgent.ProjectID,
+		OrgID:           parentOrgID,
+		UserMessage:     outputMsg,
+		ChildRunStatus:  childStatus,
+		// Preserve the parent's card-rendering surface across the wake, so a
+		// resumed turn keeps the A2UI catalog instruction (issue #414).
+		RenderA2UI: true,
+	})
+	return err
+}
+
+// childRunOutputText extracts the model-facing output of a finished child run
+// for the parent's resumed tool response. A non-successful child has no output
+// worth relaying, so it gets a sentence naming the status and cause; success
+// keeps the historical behaviour of relaying only the summary's output/text.
+func childRunOutputText(childRun *AgentRun) string {
+	if childRun == nil {
+		return ""
+	}
+	if v, ok := childRun.Summary["output"].(string); ok && v != "" {
+		return v
+	}
+	if v, ok := childRun.Summary["text"].(string); ok && v != "" {
+		return v
+	}
+	if childRun.Status == RunStatusSuccess {
+		return ""
+	}
+	msg := fmt.Sprintf("child run %s finished with status %s", childRun.ID, childRun.Status)
+	if childRun.ErrorMessage != nil && *childRun.ErrorMessage != "" {
+		msg += ": " + *childRun.ErrorMessage
+	}
+	return msg
 }
 
 // sharedWorkspaceResult turns a lease into the borrowed provisioning result for

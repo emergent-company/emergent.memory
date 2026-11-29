@@ -48,6 +48,16 @@ func insertGitHubObject(t *testing.T, ctx context.Context, db bun.IDB, projectID
 	return externalRefRow{ID: id, CanonicalID: canonicalID}
 }
 
+// allowDuplicateHeads drops the unique index migration 00334 builds. These
+// tests seed the duplicate HEAD rows that migration has to repair, and the
+// index refuses exactly that shape by design. Each test runs on its own
+// database, so dropping it here cannot affect another test.
+func allowDuplicateHeads(t *testing.T, db bun.IDB) {
+	t.Helper()
+	_, err := db.ExecContext(context.Background(), `DROP INDEX IF EXISTS kb.idx_graph_objects_external_ref`)
+	require.NoError(t, err)
+}
+
 // githubRefProps builds the property shape the dispatcher writes for a GitHub
 // pull request or review lane. lane/state are optional.
 func githubRefProps(sourceID uuid.UUID, externalID, lane, headSHA, state, status string) map[string]any {
@@ -98,6 +108,7 @@ func laneRow(t *testing.T, ctx context.Context, db bun.IDB, id uuid.UUID) (super
 // the HEAD set with supersedes_id so the finder returns the ready lane.
 func TestMigration00332_RetiresStaleLaneAndKeepsLive(t *testing.T) {
 	ctx, db, repo, _, projectID := setupProvenanceTest(t)
+	allowDuplicateHeads(t, db)
 	sourceID := uuid.New()
 	const externalID = "acme/repo#7"
 	now := time.Now().UTC().Truncate(time.Second)
@@ -142,6 +153,7 @@ func TestMigration00332_RetiresStaleLaneAndKeepsLive(t *testing.T) {
 // the pull request's current head and supersede the stale sibling.
 func TestMigration00332_ReopensLaneCancelledByBadRanking(t *testing.T) {
 	ctx, db, repo, _, projectID := setupProvenanceTest(t)
+	allowDuplicateHeads(t, db)
 	sourceID := uuid.New()
 	const externalID = "acme/repo#8"
 	now := time.Now().UTC().Truncate(time.Second)
@@ -183,6 +195,7 @@ func TestMigration00332_ReopensLaneCancelledByBadRanking(t *testing.T) {
 // cancelled rather than being resurrected as a second review.
 func TestMigration00332_DoesNotReopenClosedPullRequestLanes(t *testing.T) {
 	ctx, db, repo, _, projectID := setupProvenanceTest(t)
+	allowDuplicateHeads(t, db)
 	sourceID := uuid.New()
 	const externalID = "acme/repo#9"
 	now := time.Now().UTC().Truncate(time.Second)
