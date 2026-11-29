@@ -1451,12 +1451,19 @@ func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uui
 	if !ref.Valid() {
 		return nil, false, apperror.ErrBadRequest.WithMessage("external reference requires source_id and external_id")
 	}
-	if req.Properties == nil {
-		req.Properties = make(map[string]any)
+	// Stamp the identity into a copy: the caller's request and property map are
+	// left untouched, so reusing either for another record cannot leak a stale
+	// identity onto it.
+	props := make(map[string]any, len(req.Properties)+3)
+	for k, v := range req.Properties {
+		props[k] = v
 	}
 	for k, v := range ref.Properties() {
-		req.Properties[k] = v
+		props[k] = v
 	}
+	reqCopy := *req
+	reqCopy.Properties = props
+	req = &reqCopy
 	return s.upsertObject(ctx, projectID, req, actorID, upsertIdentity{
 		find: func(db bun.IDB) (*GraphObject, error) {
 			return s.repo.FindHeadByExternalRef(ctx, db, projectID, req.BranchID, req.Type, ref)
