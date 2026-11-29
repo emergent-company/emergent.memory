@@ -508,7 +508,7 @@ objectTypeSchemas:
       description: The company's name.
     description:
       type: string
-      description: Dance styles the company performs and where it is based.
+      description: What the company performs and where it is based.
     founding_date:
       type: date
       title: Founding date
