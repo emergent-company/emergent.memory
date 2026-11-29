@@ -257,6 +257,7 @@ var Module = fx.Module("extraction",
 		RegisterBranchSweepWorkerLifecycle,
 		RegisterGovernorModeWatcherLifecycle,
 		wireConflictReconciler,
+		wireMergeJudge,
 	),
 )
 
@@ -303,6 +304,18 @@ func wireConflictReconciler(graphSvc *graph.Service, modelFactory *adk.ModelFact
 		return
 	}
 	graphSvc.SetConflictReconciler(NewConflictReconciler(modelFactory, modelCfg, log))
+}
+
+// wireMergeJudge injects the optional decision-model judge into the graph
+// service, so a merge can ask "same entity?" about a cosine-similar pair
+// instead of always parking it for a human. It reuses the same generative
+// model and resolver as the conflict reconciler. Missing dependencies leave
+// the judge nil, which keeps the existing review behaviour.
+func wireMergeJudge(graphSvc *graph.Service, modelFactory *adk.ModelFactory, modelCfg *modelconfig.Service, log *slog.Logger) {
+	if graphSvc == nil || modelFactory == nil || modelCfg == nil {
+		return
+	}
+	graphSvc.WithMergeJudge(NewMergeJudge(modelFactory, modelCfg, log))
 }
 
 // NewMCPDomainClassifierHandler creates a DomainClassifierHandler for injection into
