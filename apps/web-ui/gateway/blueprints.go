@@ -79,6 +79,12 @@ func blueprintSource(origin string) string {
 // name+version). Built-in blueprints surface with Source "builtin"; every other
 // blueprint surfaces as "registry". A published version strictly newer than the
 // applied one surfaces with Upgrade=true.
+//
+// Only `published` records are candidates. Drafts have their own section, and
+// deprecated versions must never be offered: applying one is a 409, so an
+// upgrade button for it would be an action that cannot succeed. A deprecated
+// version is skipped before the per-name collapse, so the highest still-published
+// version is what surfaces (and nothing surfaces when none remains).
 func buildAvailableList(records []BlueprintRecord, applied []AppliedBlueprint) []AvailableSchemaItem {
 	appliedVersion := make(map[string]string, len(applied))
 	appliedID := make(map[string]bool, len(applied))
@@ -88,10 +94,12 @@ func buildAvailableList(records []BlueprintRecord, applied []AppliedBlueprint) [
 	}
 
 	// Collapse to the highest published version per name. Drafts surface in the
-	// drafts section, never here.
+	// drafts section, never here; deprecated versions are not installable, so
+	// they never surface at all (skipping them before the collapse lets an older
+	// published version remain the offer rather than hiding the name entirely).
 	latest := map[string]BlueprintRecord{}
 	for _, r := range records {
-		if r.Status == "draft" {
+		if r.Status != "published" {
 			continue
 		}
 		if cur, ok := latest[r.Name]; !ok || versionIsNewer(r.Version, cur.Version) {

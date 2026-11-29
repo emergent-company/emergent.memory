@@ -77,6 +77,43 @@ func TestBuildAvailableListUpgrade(t *testing.T) {
 	}
 }
 
+// TestBuildAvailableListSkipsDeprecated verifies deprecated versions are never
+// offered: a deprecated highest version must not surface as an upgrade (applying
+// it 409s), and it must not shadow an older still-published version, which stays
+// the offer.
+func TestBuildAvailableListSkipsDeprecated(t *testing.T) {
+	records := []BlueprintRecord{
+		// Repro from #1356: applied 1.0.0, 1.1.0 published then deprecated.
+		{ID: "e11", Name: "example", Version: "1.1.0", Origin: "user", Status: "deprecated"},
+		{ID: "e10", Name: "example", Version: "1.0.0", Origin: "user", Status: "published"},
+		// A deprecated highest version does not hide the published one below it.
+		{ID: "f12", Name: "fallback", Version: "1.2.0", Origin: "user", Status: "deprecated"},
+		{ID: "f11", Name: "fallback", Version: "1.1.0", Origin: "user", Status: "published"},
+		// Deprecated-only blueprint: nothing installable remains.
+		{ID: "r30", Name: "retired", Version: "3.0.0", Origin: "user", Status: "deprecated"},
+	}
+	applied := []AppliedBlueprint{
+		{BlueprintID: "e10", Name: "example", Version: "1.0.0"},
+		{BlueprintID: "f10", Name: "fallback", Version: "1.0.0"},
+	}
+	out := buildAvailableList(records, applied)
+	byName := map[string]AvailableSchemaItem{}
+	for _, a := range out {
+		byName[a.Name] = a
+	}
+
+	if _, ok := byName["example"]; ok {
+		t.Errorf("a deprecated upgrade must not be offered: %+v", byName["example"])
+	}
+	if _, ok := byName["retired"]; ok {
+		t.Error("a deprecated-only blueprint must not surface in the available list")
+	}
+	fb, ok := byName["fallback"]
+	if !ok || fb.ID != "f11" || fb.Version != "1.1.0" || !fb.Upgrade {
+		t.Errorf("fallback = %+v, want the highest published (non-deprecated) version 1.1.0 as an upgrade", fb)
+	}
+}
+
 // TestBuildAvailableListExcludesAppliedByID verifies a blueprint whose name no
 // longer matches the applied record is still excluded by blueprint id.
 func TestBuildAvailableListExcludesAppliedByID(t *testing.T) {
@@ -126,6 +163,7 @@ func TestListAvailableBlueprintsHandler(t *testing.T) {
 	f := &fakeMemory{blueprints: []BlueprintRecord{
 		{ID: "b1", Name: "multi-agent", Version: "1.0.0", Origin: "builtin", Status: "published"},
 		{ID: "u1", Name: "custom-pack", Version: "1.0.0", Origin: "user", Status: "published"},
+		{ID: "d1", Name: "old-pack", Version: "2.0.0", Origin: "user", Status: "deprecated"},
 	}}
 	_, e := newBlueprintServer(f)
 	rec := httptest.NewRecorder()
@@ -138,7 +176,7 @@ func TestListAvailableBlueprintsHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(got) != 2 {
-		t.Fatalf("got %d available, want 2: %+v", len(got), got)
+		t.Fatalf("got %d available, want 2 (deprecated excluded): %+v", len(got), got)
 	}
 	sources := map[string]string{}
 	for _, a := range got {
