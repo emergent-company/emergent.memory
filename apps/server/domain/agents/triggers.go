@@ -396,6 +396,63 @@ func (ts *TriggerService) removeAgentTriggers(agentIDs []string) {
 	}
 }
 
+// SyncProjectAgents reconciles the trigger registrations of every runtime agent
+// in a project against the project's current deletion state.
+//
+// The startup path (FindEnabledByTriggerType) already skips agents of a
+// soft-deleted project, so a restart after a delete leaves them unregistered.
+// The runtime path had no equivalent: MarkPendingDeletion only wrote the project
+// row, so a scheduled agent kept waking and failing against a project the UI
+// reported as gone until the next process start (#1287). Projects call this on
+// every deletion-state transition: a deleted project unregisters its agents in
+// the same request, and a restore re-registers them.
+//
+// It is idempotent — SyncAgentTrigger removes any existing registration before
+// adding the current one — so a retry, an overlapping startup sync, or a
+// repeated call all converge on the database state. A project row that is gone
+// (hard purge) leaves nothing to reconcile, but any stale registration is
+// still torn down.
+func (ts *TriggerService) SyncProjectAgents(ctx context.Context, projectID string) error {
+	if ts.repo == nil || projectID == "" {
+		return nil
+	}
+
+	agents, err := ts.repo.FindAll(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("failed to load agents for project %s: %w", projectID, err)
+	}
+	if len(agents) == 0 {
+		return nil
+	}
+
+	found, deleted, err := ts.repo.ProjectDeletionState(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("failed to read deletion state for project %s: %w", projectID, err)
+	}
+	// A missing project row cannot have live agents (the FK cascade removes
+	// them), but a caller may still be holding a stale registration: treat it
+	// like a deleted project and remove rather than re-register.
+	stop := !found || deleted
+
+	removed := 0
+	for _, agent := range agents {
+		if stop || !agent.Enabled {
+			ts.RemoveAgentTrigger(agent.ID)
+			removed++
+			continue
+		}
+		ts.SyncAgentTrigger(agent)
+	}
+
+	ts.log.Info("reconciled agent triggers for project",
+		slog.String("project_id", projectID),
+		slog.Bool("project_deleted", stop),
+		slog.Int("agents", len(agents)),
+		slog.Int("removed", removed),
+	)
+	return nil
+}
+
 // reconcileRestoredAgents re-registers triggers for agents an overwrite restore
 // re-created or newly added. It reloads each restored id from the database and
 // runs SyncAgentTrigger, which removes any existing registration before adding
