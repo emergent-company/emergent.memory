@@ -134,6 +134,49 @@ func TestFinalizeDiscoveryFromMCP(t *testing.T) {
 		require.JSONEq(t, `{"document_ids":["`+doc.ID+`"]}`, string(configJSON))
 	})
 
+	t.Run("an omitted parent still installs the catalog's edge", func(t *testing.T) {
+		projectID, _, doc := newProject(t)
+
+		// The catalogue is what owns a discovered type's edge. A model-assembled
+		// MCP call sends only the fields it knows about, and `parent` is optional,
+		// so this request is the pre-hierarchy shape; finalize must derive the
+		// edge exactly as the run's reconcile does instead of installing a flat
+		// pack (#1405).
+		svc := discoveryjobs.NewService(djRepo, docsSvc, &config.Config{}, nil, log)
+		svc.SetTaxonomy([]discoveryjobs.ExistingType{
+			{Name: "CreativeWork", Parent: "Thing"},
+			{Name: "Movie", Parent: "CreativeWork", Tags: []string{"film"}},
+		}, nil)
+
+		resp, err := svc.FinalizeDiscoveryFromMCP(authCtx, mcp.DiscoveryFinalizeRequest{
+			DocumentID: doc.ID,
+			ProjectID:  projectID,
+			Mode:       "create",
+			PackName:   "Cinema",
+			IncludedTypes: []map[string]any{
+				{"type_name": "Movie", "description": "A film.", "frequency": float64(3)},
+				{"type_name": "Person", "description": "Someone in a film.", "frequency": float64(1)},
+			},
+		})
+		require.NoError(t, err)
+
+		schemaIDStr, _ := finalizeResponse(t, resp)
+		schemaID, err := uuid.Parse(schemaIDStr)
+		require.NoError(t, err)
+
+		pack, err := djRepo.GetMemorySchema(ctx, schemaID)
+		require.NoError(t, err)
+		movie, ok := pack.ObjectTypeSchemas["Movie"].(map[string]any)
+		require.True(t, ok, "Movie must be in the finalized pack: %+v", pack.ObjectTypeSchemas)
+		require.Equal(t, "CreativeWork", movie["parent"],
+			"a request without parent must not install Movie as a root")
+
+		person, ok := pack.ObjectTypeSchemas["Person"].(map[string]any)
+		require.True(t, ok, "Person must be in the finalized pack: %+v", pack.ObjectTypeSchemas)
+		require.NotContains(t, person, "parent",
+			"a type the catalogue cannot place must stay a root")
+	})
+
 	t.Run("an applied pack cannot be extended in place", func(t *testing.T) {
 		projectID, _, doc := newProject(t)
 
