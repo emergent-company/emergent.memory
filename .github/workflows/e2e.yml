@@ -693,6 +693,108 @@ jobs:
   # whose teardown job lands there; deterministic per-host reaping needs a host
   # label on the runners, which is fleet-owned.
   # ───────────────────────────────────────────────────────────────────────────
+  # ───────────────────────────────────────────────────────────────────────────
+  # sandbox: the Docker-backed tests of apps/server/domain/sandbox
+  #
+  # They had no CI home. server.yml's unit job is `-short`-gated, and its
+  # DB-backed job greps `/domain/sandbox$` out of the package list because a
+  # workspace container is not a database fixture — so TestSkillMaterializationE2E
+  # (the Docker-level half of the skill-bundle spec) only ever ran on a
+  # developer's machine.
+  #
+  # It lives in this workflow, not in one of its own, because a
+  # `workflow_dispatch` cannot run a workflow file that is not on the default
+  # branch: a new file is only dispatchable after it merges, which is exactly the
+  # "wired but unobserved" state this job exists to end. A new JOB in an existing
+  # workflow dispatches fine on a branch, because GitHub takes the workflow file
+  # from the ref being dispatched.
+  # ───────────────────────────────────────────────────────────────────────────
+  sandbox:
+    name: Sandbox Docker E2E
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, x64, memory]
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/server/go.mod
+          # The memory runners are persistent: GOCACHE/GOMODCACHE live on local
+          # disk between jobs, so the built-in Actions cache only adds multi-GB
+          # uploads that blow the 10 GB repo budget (see runner-cache-hygiene.yml).
+          cache: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull the workspace image
+        # The provider pulls this image itself and falls back to a local copy, so
+        # a missing image would surface as a test failure. Pulling it here makes
+        # that its own red step with its own message.
+        run: docker pull ghcr.io/emergent-company/memory-workspace:latest
+
+      - name: Run Docker-backed sandbox tests
+        working-directory: apps/server
+        env:
+          # Module mode, like every other job that builds this binary: the
+          # workspace's MVS union is not what ships.
+          GOWORK: "off"
+        run: |
+          set -o pipefail
+          # skipWithoutDocker turns a missing daemon into a skip, and a skip is
+          # not evidence: fail here, loudly, before anything can skip.
+          docker info > /dev/null
+          go test ./domain/sandbox \
+            -run 'TestDockerE2E|TestSkillMaterializationE2E' \
+            -count=1 -v -timeout 15m | tee "${RUNNER_TEMP}/sandbox-e2e.log"
+          # `go test` exits 0 for a skipped test, so a green step proves nothing
+          # on its own. These two greps are what make a skip red: the skill
+          # materialization test must have run and passed, and the Docker E2E
+          # family must have run at least one passing case.
+          # (TestDockerE2E_GitHubAppClonePushVerify skips without GITHUB_APP_* env;
+          # TestSkillMaterializationE2E must never skip.)
+          grep -q -- '--- PASS: TestSkillMaterializationE2E' "${RUNNER_TEMP}/sandbox-e2e.log"
+          grep -q -- '--- PASS: TestDockerE2E_' "${RUNNER_TEMP}/sandbox-e2e.log"
+
+      - name: Reap stranded workspace containers
+        if: always()
+        # A hard-failed test can leave its container behind and the runner is
+        # persistent; `memory.workspace=true` is the label the provider puts on
+        # everything it creates, and the test's own t.Cleanup destroys its
+        # container and volume on the normal path.
+        #
+        # The filter is label-only, so it also matches containers created by a
+        # DIFFERENT job on this shared Docker host — including a live one. The
+        # age gate is therefore the same 6 h the `teardown` job uses for compose
+        # projects: a container is only removed once it cannot belong to work in
+        # flight. On the first run of this job the unaged version removed two
+        # containers it had not created.
+        run: |
+          set -uo pipefail
+          now=$(date +%s)
+          stranded=()
+          for id in $(docker ps -aq --filter "label=memory.workspace=true" || true); do
+            created=$(date -d "$(docker inspect -f '{{.Created}}' "$id")" +%s 2>/dev/null || echo "$now")
+            if [ $((now - created)) -gt 21600 ]; then
+              stranded+=("$id")
+            else
+              echo "left in place (younger than 6 h): $id"
+            fi
+          done
+          if [ "${#stranded[@]}" -eq 0 ]; then
+            echo "No stranded workspace container."
+          else
+            docker rm -f "${stranded[@]}" || true
+          fi
+
   teardown:
     name: Reap e2e stacks
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
