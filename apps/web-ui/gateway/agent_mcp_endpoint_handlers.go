@@ -67,7 +67,8 @@ func (s *Server) uiAgentMCPEndpointCreate(c echo.Context) error {
 	if _, err := s.memory.CreateAgentMCPEndpoint(ctx, id); err != nil {
 		return s.renderAgentSettingsWithMCPErr(c, id, "Could not create the MCP endpoint", err)
 	}
-	return c.Redirect(http.StatusSeeOther, agentMCPSettingsPath(id)+"?mcpCreated=1#mcp")
+	redirectAfterMutation(c, agentMCPSettingsPath(id)+"?mcpCreated=1#mcp")
+	return nil
 }
 
 // uiAgentMCPEndpointRevoke handles POST /agents/:id/mcp-endpoint/revoke (PRG).
@@ -86,7 +87,8 @@ func (s *Server) uiAgentMCPEndpointRevoke(c echo.Context) error {
 	if err := s.memory.RevokeAgentMCPEndpoint(ctx, ep.ID); err != nil {
 		return s.renderAgentSettingsWithMCPErr(c, id, "Could not revoke the MCP endpoint", err)
 	}
-	return c.Redirect(http.StatusSeeOther, agentMCPSettingsPath(id)+"?mcpRevoked=1#mcp")
+	redirectAfterMutation(c, agentMCPSettingsPath(id)+"?mcpRevoked=1#mcp")
+	return nil
 }
 
 // --- key flows ---
@@ -139,7 +141,8 @@ func (s *Server) uiAgentMCPKeyRevoke(c echo.Context) error {
 	if err := s.memory.RevokeAgentMCPKey(ctx, keyID); err != nil {
 		return s.renderAgentSettingsWithMCPErr(c, id, "Could not revoke the key", err)
 	}
-	return c.Redirect(http.StatusSeeOther, agentMCPSettingsPath(id)+"?keyRevoked=1#mcp")
+	redirectAfterMutation(c, agentMCPSettingsPath(id)+"?keyRevoked=1#mcp")
+	return nil
 }
 
 // uiAgentMCPKeyRotate handles POST /agents/:id/mcp-endpoint/keys/:keyId/rotate.

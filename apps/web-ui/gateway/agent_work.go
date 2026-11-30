@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 
@@ -87,7 +86,8 @@ func (s *Server) uiAgentWorkUpdateSettings(c echo.Context) error {
 	if _, err := s.memory.UpdateAgentDefinition(ctx, id, def); err != nil {
 		return redirectWithError(c, "/agents/"+url.PathEscape(id)+"/work/"+workSectionSettings, err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/agents/"+url.PathEscape(id)+"/work/"+workSectionSettings+"?updated=1")
+	redirectAfterMutation(c, "/agents/"+url.PathEscape(id)+"/work/"+workSectionSettings+"?updated=1")
+	return nil
 }
 
 // applyAgentWorkRulesSection maps the Work Settings form onto the definition:

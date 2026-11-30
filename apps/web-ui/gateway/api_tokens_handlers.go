@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -602,7 +601,8 @@ func (s *Server) uiTokenScopes(c echo.Context, account bool) error {
 	if err != nil {
 		return redirectWithError(c, base+"/"+url.PathEscape(tokenID)+"/edit", err)
 	}
-	return c.Redirect(http.StatusSeeOther, base+"?updated=1")
+	redirectAfterMutation(c, base+"?updated=1")
+	return nil
 }
 
 // uiTokenRevoke handles one revoke form (POST <base>/:tokenId/revoke, PRG).
@@ -621,7 +621,8 @@ func (s *Server) uiTokenRevoke(c echo.Context, account bool) error {
 	if err != nil {
 		return redirectWithError(c, base, err)
 	}
-	return c.Redirect(http.StatusSeeOther, base+"?updated=1")
+	redirectAfterMutation(c, base+"?updated=1")
+	return nil
 }
 
 // uiTokenRegenerate handles one regenerate form (POST <base>/:tokenId/
