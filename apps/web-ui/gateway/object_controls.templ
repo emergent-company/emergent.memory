@@ -40,7 +40,7 @@ templ objectStatusPicker(target objectWorkControlTarget, current string, ctrl *o
 			@objectStatusTrigger(current, ctrl.Busy)
 		</div>
 	} else {
-		@ui.Dropdown(ui.DropdownEnd, templ.Attributes{"data-testid": "object-status-control"}) {
+		@ui.Dropdown(objectWorkControlDropdownAlign(target), templ.Attributes{"data-testid": "object-status-control"}) {
 			<div
 				tabindex="0"
 				role="button"
@@ -99,7 +99,7 @@ templ objectStatusTrigger(current string, busy bool) {
 // agents, then project members. The selected value is posted as `assignee`; an
 // empty value clears the assignment.
 templ objectAssigneeControl(target objectWorkControlTarget, current string, candidates []boardAssigneeCandidate) {
-	@ui.Dropdown(ui.DropdownEnd, templ.Attributes{"data-testid": "object-assignee-control"}) {
+	@ui.Dropdown(objectWorkControlDropdownAlign(target), templ.Attributes{"data-testid": "object-assignee-control"}) {
 		<div
 			tabindex="0"
 			role="button"
