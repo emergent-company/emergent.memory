@@ -292,17 +292,28 @@ func TestInstallCatalogReplaceReportsAGenuinelyDroppedAncestor(t *testing.T) {
 }
 
 // TestInstallCatalogReportsAnOwnedAncestorAsRefused covers the skipped refusal:
-// when another pack already owns a name in the closure the registry skips it, so
-// no row is written for it and it is reported under Refused, never under Types or
-// ProjectedTypes. Here the project holds CreativeWork from another pack and
-// installs Movie.
+// when another pack already owns a name in the closure the registry skips the
+// definition write, so this install writes no definition for it and it is
+// reported under Refused, never under Types or ProjectedTypes. Here the project
+// holds CreativeWork from a project-authored pack and installs Movie.
+//
+// The skip does move the registry row's owner, and that is intended (#1589,
+// #1598): the catalog pack is the newest assignment, so the last-wins read paths
+// resolve CreativeWork from the catalogue's declaration. The registry must name
+// the pack whose declaration is in force, so a same-scope skip re-points
+// schema_id at the incoming pack and records the handover in the type's version
+// history. Only a cross-scope fork keeps its owner without an explicit merge
+// (#338) — both packs here are project-scoped, so the handover applies. The
+// ShadowedTypes[].RegistryOwnerMoved flag that this report does not carry is
+// pinned in domain/schemas (type_registry_precedence_db_test.go); the
+// assertions below prove the same handover at the registry row.
 func TestInstallCatalogReportsAnOwnedAncestorAsRefused(t *testing.T) {
 	db := connectTestDB(t)
 	svc, schemasSvc, _ := newMigrationService(t, db)
 	ctx := context.Background()
 	_, projectID := seedProject(t, db)
 
-	seedRegisteredPack(t, ctx, schemasSvc, projectID, "other-pack", []map[string]any{{
+	otherPack := seedRegisteredPack(t, ctx, schemasSvc, projectID, "other-pack", []map[string]any{{
 		"name":       "CreativeWork",
 		"properties": map[string]any{"name": map[string]any{"type": "string"}},
 	}})
@@ -311,7 +322,7 @@ func TestInstallCatalogReportsAnOwnedAncestorAsRefused(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, []string{"Movie"}, res.Types,
-		"CreativeWork is owned by another pack and skipped by the registry, so it is not an installed type")
+		"CreativeWork's definition write is skipped by the registry, so it is not an installed type")
 	require.Empty(t, res.ProjectedTypes,
 		"the skipped ancestor has no row from this install, so it was not materialised")
 	require.Equal(t, []string{"CreativeWork"}, res.Refused,
@@ -319,15 +330,56 @@ func TestInstallCatalogReportsAnOwnedAncestorAsRefused(t *testing.T) {
 
 	requireOwnedRows(t, ctx, db, projectID, "schemaorg-catalog", res.Types)
 
-	// The other pack still owns the name: the install did not steal it.
-	var owner string
+	// The registry now names the owner of the definition in force: the catalogue
+	// assigned last, so its CreativeWork declaration is what the read paths
+	// resolve (#1589), not the pack whose definition it superseded.
+	var row struct {
+		SchemaID   *string         `bun:"schema_id"`
+		JSONSchema json.RawMessage `bun:"json_schema"`
+	}
 	require.NoError(t, db.NewRaw(`
-		SELECT COALESCE(gs.name, '') FROM kb.project_object_schema_registry por
-		LEFT JOIN kb.graph_schemas gs ON gs.id = por.schema_id
+		SELECT por.schema_id, por.json_schema
+		FROM kb.project_object_schema_registry por
 		WHERE por.project_id = ? AND lower(por.type_name) = lower('CreativeWork')
 		  AND por.superseded_at IS NULL
-	`, projectID).Scan(ctx, &owner))
-	require.Equal(t, "other-pack", owner)
+	`, projectID).Scan(ctx, &row))
+	require.NotNil(t, row.SchemaID)
+	require.Equal(t, res.PackID, *row.SchemaID,
+		"the registry must name the pack whose declaration the read paths resolve")
+
+	// ... but the definition write was skipped: the row keeps other-pack's
+	// declaration (only `name`), not the catalogue's (which also declares
+	// headline, description and url).
+	var stored map[string]any
+	require.NoError(t, json.Unmarshal(row.JSONSchema, &stored))
+	props, ok := stored["properties"].(map[string]any)
+	require.True(t, ok, "stored definition has no properties: %v", stored)
+	require.Contains(t, props, "name")
+	require.NotContains(t, props, "headline",
+		"a skip writes no definition: the row keeps the previous owner's declaration")
+
+	// The handover is recorded in the type's version history, so the previous
+	// owner is not lost: the older version keeps other-pack's schema_id and the
+	// newest names the catalogue pack.
+	var versions []struct {
+		SchemaVersion int     `bun:"schema_version"`
+		SchemaID      *string `bun:"schema_id"`
+	}
+	require.NoError(t, db.NewRaw(`
+		SELECT v.schema_version, v.schema_id
+		FROM kb.project_object_schema_registry_versions v
+		JOIN kb.project_object_schema_registry r ON r.id = v.registry_id
+		WHERE r.project_id = ? AND lower(r.type_name) = 'creativework'
+		ORDER BY v.schema_version
+	`, projectID).Scan(ctx, &versions))
+	require.GreaterOrEqual(t, len(versions), 2,
+		"the same-scope handover must add a version row")
+	require.NotNil(t, versions[0].SchemaID)
+	require.Equal(t, otherPack.ID, *versions[0].SchemaID,
+		"the previous version keeps the previous owner")
+	require.NotNil(t, versions[len(versions)-1].SchemaID)
+	require.Equal(t, res.PackID, *versions[len(versions)-1].SchemaID,
+		"the newest version names the new owner")
 }
 
 // TestInstallCatalogReportsARetiredRequestedType covers the retired refusal: a
