@@ -187,7 +187,12 @@ func NewTestServerWithLLM(testDB *TestDB) *TestServer {
 	testGraphCfg.Graph.MaxListLimit = 1000
 	testGraphCfg.Graph.DefaultListLimit = 100
 	graphRepo := graph.NewRepository(db, log, testGraphCfg)
-	graphSchemaProvider := graph.ProvideSchemaProvider(db, log)
+	// Wire the provider the way schemas.Module wires the composed server: over
+	// the effective type set, so a DB test validates a write against the same
+	// inherited properties, bounds, enums and required entries production does.
+	// ProvideSchemaProvider is still the declared-only constructor for unit
+	// tests that deliberately assert a declaration itself.
+	graphSchemaProvider := graph.ProvideSchemaProviderWithResolver(db, log, schemas.NewEffectiveTypeResolver())
 
 	// Wire embedding enqueuer so entity-create triggers async embedding jobs.
 	graphEmbJobsSvc := extraction.NewGraphEmbeddingJobsService(db, log, extraction.DefaultGraphEmbeddingConfig())
@@ -475,7 +480,10 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 	testGraphCfg.Graph.MaxListLimit = 1000
 	testGraphCfg.Graph.DefaultListLimit = 100
 	graphRepo := graph.NewRepository(db, log, testGraphCfg)
-	graphSchemaProvider := graph.ProvideSchemaProvider(db, log)
+	// Effective set, matching schemas.Module's wiring (see
+	// NewTestServerWithLLM): a test through this harness must see the same
+	// inherited declarations the composed server enforces.
+	graphSchemaProvider := graph.ProvideSchemaProviderWithResolver(db, log, schemas.NewEffectiveTypeResolver())
 	graphSvc := graph.NewService(graphRepo, log, graphSchemaProvider, graph.ProvideInverseTypeProvider(db, log), embeddingsSvc, nil, nil, nil, nil, nil)
 	graphHandler := graph.NewHandler(graphSvc, testGraphCfg)
 	// A disabled governor keeps admission control out of the test server's hot
