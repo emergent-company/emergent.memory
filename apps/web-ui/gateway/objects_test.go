@@ -1579,6 +1579,65 @@ func TestObjectTypePropertyRows(t *testing.T) {
 	}
 }
 
+// TestObjectTypePropertyRowsOmitsUnclassifiedMarker pins the editor half of 8.4:
+// a `thing`-fallback object carries its proposed type under `_unclassified`, and
+// the property editor must not offer that marker as an editable field — the
+// object's own content is editable, the bookkeeping is not.
+//
+// The editor is objectTypePropertyRows, which reaches stored keys through
+// graphObjectProperties (underscore-prefixed keys are internal), so this also
+// pins that the fallback marker did not arrive through some other route: it is
+// not a declared property either, and the card's rendered form still offers
+// `name`/`url` while mentioning none of the marker's payload.
+func TestObjectTypePropertyRowsOmitsUnclassifiedMarker(t *testing.T) {
+	obj := GraphObject{
+		ID: "o1", Type: "Thing", Key: "ada",
+		Properties: map[string]any{
+			"name":               "Ada",
+			"url":                "https://example.com/ada",
+			"_extraction_job_id": "job-1",
+			"_unclassified": map[string]any{
+				"proposed_type":       "Personnel",
+				"reason":              "unknown_type",
+				"job_id":              "job-1",
+				"document_id":         "doc-1",
+				"proposed_properties": map[string]any{"role": "CEO"},
+			},
+		},
+	}
+	// The root type's declared properties: no `_unclassified` among them.
+	defs := []objectPropertyDef{
+		{Name: "name", Type: "string"},
+		{Name: "description", Type: "string"},
+		{Name: "url", Type: "string"},
+	}
+
+	rows := objectTypePropertyRows(obj, defs)
+	names := make([]string, 0, len(rows))
+	for _, r := range rows {
+		names = append(names, r.Name)
+		if strings.HasPrefix(r.Name, "_") {
+			t.Errorf("row %q: an internal key must not be editable", r.Name)
+		}
+	}
+	want := []string{"name", "description", "url"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("rows = %v, want %v (declared fields only, no marker)", names, want)
+	}
+
+	html := renderHTML(t, objectTypePropertiesCard(&obj, defs, "Thing"))
+	for _, leaked := range []string{"_unclassified", "proposed_type", "Personnel", "proposed_properties"} {
+		if strings.Contains(html, leaked) {
+			t.Errorf("the type card must not surface the fallback marker (%q):\n%s", leaked, html)
+		}
+	}
+	for _, want := range []string{`name="prop_name"`, `name="prop_url"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("the type card must still offer the object's own content (%q):\n%s", want, html)
+		}
+	}
+}
+
 func TestSimilarObjectLabel(t *testing.T) {
 	if got := similarObjectLabel(SimilarObject{ID: "o1", Type: "person", Key: "sam-lee"}); got != "sam-lee" {
 		t.Errorf("key label = %q, want sam-lee", got)
