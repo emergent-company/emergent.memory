@@ -238,6 +238,73 @@ func TestPersistResultsUnknownTypeThing(t *testing.T) {
 	require.NotContains(t, prompt, catalog.RootTypeName, "the fallback type must not be offered to the extractor")
 }
 
+// TestPersistResultsUnknownTypeThingKeepsSameNameProposalsApart is the #1594
+// regression: one run can propose the same name under two different types (a
+// document that says Acme is a Vendor and another that says Acme is a Customer).
+// Those are two entities, so the fallback must write two root objects. A
+// name-only key upserts the second onto the first and replaces its
+// `_unclassified` marker, leaving a later reclassification pass with a record of
+// only the last proposal.
+func TestPersistResultsUnknownTypeThingKeepsSameNameProposalsApart(t *testing.T) {
+	h := newFallbackHarness(t, pipeline.UnknownTypeThing)
+	output := &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{
+		{TempID: "v", Name: "Acme", Type: "Vendor", Properties: map[string]any{"role": "supplier"}},
+		{TempID: "c", Name: "Acme", Type: "Customer", Properties: map[string]any{"role": "buyer"}},
+	}}
+
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	require.NoError(t, err)
+
+	objects := h.objects(t)
+	require.Len(t, objects, 2, "two proposed types sharing a name must not collapse onto one root object")
+
+	proposed := make(map[string]string, len(objects))
+	for _, obj := range objects {
+		require.Equal(t, catalog.RootTypeName, obj.Type)
+		require.Equal(t, "Acme", obj.Properties["name"], "both objects keep the shared display name")
+		marker, ok := obj.Properties[unclassifiedMarkerKey].(map[string]any)
+		require.True(t, ok, "each proposal carries its own marker")
+		proposedType, ok := marker["proposed_type"].(string)
+		require.True(t, ok)
+		proposedProps, ok := marker["proposed_properties"].(map[string]any)
+		require.True(t, ok)
+		role, _ := proposedProps["role"].(string)
+		proposed[proposedType] = role
+	}
+	require.Equal(t, map[string]string{"Vendor": "supplier", "Customer": "buyer"}, proposed,
+		"each object's marker must keep its own proposal, not the last write's")
+
+	rows := h.quarantineRows(t)
+	require.Len(t, rows, 2, "each proposal keeps its own quarantine row")
+	objectIDs := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		require.NotNil(t, row.ObjectID, "each row points at the object carrying its proposal")
+		objectIDs[*row.ObjectID] = true
+	}
+	require.Len(t, objectIDs, 2, "the two rows point at two distinct objects")
+
+	require.Equal(t, 2, result.ObjectsCreated)
+	require.Equal(t, 0, result.DroppedObjects)
+}
+
+// TestPersistResultsUnknownTypeThingStillCollapsesRepeatedMention pins the other
+// half of #1594: scoping the key to the proposed type must not turn a repeated
+// mention of one entity into duplicate root objects.
+func TestPersistResultsUnknownTypeThingStillCollapsesRepeatedMention(t *testing.T) {
+	h := newFallbackHarness(t, pipeline.UnknownTypeThing)
+	output := &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{
+		{TempID: "a", Name: "Acme", Type: "Vendor"},
+		{TempID: "b", Name: "Acme", Type: "Vendor"},
+	}}
+
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	require.NoError(t, err)
+
+	require.Len(t, h.objects(t), 1, "the same (name, proposed type) mention still dedupes")
+	require.Equal(t, 1, result.ObjectsCreated)
+	require.Equal(t, 1, result.ObjectsMerged)
+}
+
 // TestPersistResultsUnknownTypeThingRefusesInvalidRootProperty pins the half of
 // 8.3 that graph validation would not catch: a root write whose property does not
 // satisfy the catalogue's root definition is not written, and its payload is

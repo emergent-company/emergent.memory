@@ -1715,6 +1715,12 @@ func (w *ObjectExtractionWorker) persistResults(
 			}
 			properties = validated
 			objectType = catalog.RootTypeName
+			// Scope the dedup key to the proposed type: two proposals that share
+			// a name but not a type are different entities, and a name-only key
+			// would merge the second onto the first root object and replace its
+			// `_unclassified` marker, losing the first proposal (#1594). A
+			// repeated mention of the same (name, proposed type) still collapses.
+			key = unclassifiedObjectKey(key, entity.Type)
 		}
 
 		var persistedObjectID uuid.UUID
