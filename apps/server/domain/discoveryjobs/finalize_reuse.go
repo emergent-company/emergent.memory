@@ -32,7 +32,7 @@ import (
 // is logged and ignored, so a classifier outage cannot fail a finalize.
 func (s *Service) resolveIncludedTypes(
 	ctx context.Context,
-	registered []string,
+	registered []RegisteredType,
 	current *DiscoveredSchemaSnapshot,
 	types []IncludedType,
 	relationships []IncludedRelationship,
@@ -40,6 +40,7 @@ func (s *Service) resolveIncludedTypes(
 	if len(types) == 0 && len(relationships) == 0 {
 		return types, relationships
 	}
+	registeredNames := registeredTypeNames(registered)
 
 	discovered := make([]DiscoveredType, len(types))
 	for i, t := range types {
@@ -61,7 +62,7 @@ func (s *Service) resolveIncludedTypes(
 	// builds it — registered names first, then the current pack's names, so a
 	// reviewed name always wins over a variant this request invents.
 	resolver := typehygiene.NewResolver()
-	for _, name := range registered {
+	for _, name := range registeredNames {
 		resolver.Add(name)
 	}
 	if current != nil {
@@ -97,7 +98,7 @@ func (s *Service) resolveIncludedTypes(
 	}
 
 	// Branch 3: the catalogue's parent edge, the branch finalize already ran.
-	resolved = s.deriveIncludedParents(resolved, registered)
+	resolved = s.deriveIncludedParents(resolved, registeredNames)
 
 	// A relationship endpoint the caller named with the same drift must land on
 	// the canonical type too, or the installed pack would reference a type it no

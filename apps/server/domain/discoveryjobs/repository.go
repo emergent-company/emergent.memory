@@ -618,16 +618,23 @@ func (r *Repository) RegisteredTypeNames(ctx context.Context, projectID uuid.UUI
 	return names, nil
 }
 
-// RegisteredType is one live registered object type and its parent edge.
+// RegisteredType is one live registered object type, its parent edge, and its
+// declared definition.
 //
 // Parent is the row's stored parent_type, or "" when the row holds none (NULL):
 // a NULL parent means the type sits directly under the reserved root Thing,
 // which is implicit and never a registry row of its own (design D3), so there is
 // nothing to name. A row may also spell the root out, which the prompt drops for
 // the same reason.
+//
+// Definition is the row's declared json_schema — the definition the project
+// reviewed or installed, not the effective set an ancestor contributes. Discovery
+// compares a proposal against it so a same-name proposal is judged against what
+// the project actually declares (task 5.4, design D4).
 type RegisteredType struct {
-	Name   string `bun:"type_name"`
-	Parent string `bun:"parent_type"`
+	Name       string          `bun:"type_name"`
+	Parent     string          `bun:"parent_type"`
+	Definition json.RawMessage `bun:"json_schema"`
 }
 
 // RegisteredTypes returns the project's live registered object types with their
@@ -646,6 +653,7 @@ func (r *Repository) RegisteredTypes(ctx context.Context, projectID uuid.UUID) (
 		// nullable field at every call site; "" is "no parent", exactly as the
 		// NULL means.
 		ColumnExpr("COALESCE(parent_type, '') AS parent_type").
+		Column("json_schema").
 		Where("project_id = ?", projectID).
 		// A retired row keeps its definition history under a `~superseded`
 		// spelling; offering it would tell the model that spelling is a type to

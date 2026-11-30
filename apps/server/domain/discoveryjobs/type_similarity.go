@@ -120,12 +120,18 @@ func (s *Service) taxonomyCategory(name string) (string, bool) {
 // types when the classifier is confident they are the same concept. It only
 // runs for types the spelling resolver does not already cover, and is a no-op
 // when no TypeSimilarity is injected or there is nothing to compare against.
-func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []DiscoveredType, registered []string, current *DiscoveredSchemaSnapshot) []DiscoveredType {
+//
+// The rename records the name the run proposed on DiscoveredType.ProposedName, so
+// the reconcile that follows can report a redefinition under both spellings. The
+// match itself is a candidate for reuse, not a merge of definitions: whether the
+// proposal's definition is compatible with the registered type's declaration is
+// decided by reconcileDiscoveredSchema against that declaration (task 5.4).
+func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []DiscoveredType, registered []RegisteredType, current *DiscoveredSchemaSnapshot) []DiscoveredType {
 	if s.typeSimilarity == nil || len(types) == 0 {
 		return types
 	}
 
-	existing := buildExistingTypes(registeredTypesFromNames(registered), current)
+	existing := buildExistingTypes(registered, current)
 	installed := make(map[string]bool, len(existing))
 	for _, e := range existing {
 		installed[e.Name] = true
@@ -142,7 +148,7 @@ func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []Dis
 		taxonomyByName[tx.Name] = tx
 	}
 
-	resolver := typehygiene.NewResolver(registered...)
+	resolver := typehygiene.NewResolver(registeredTypeNames(registered)...)
 	var toResolve, keep []DiscoveredType
 	for _, t := range types {
 		if _, ok := resolver.Resolve(t.TypeName); ok {
@@ -192,6 +198,7 @@ func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []Dis
 			out = append(out, t)
 			continue
 		}
+		t.ProposedName = t.TypeName
 		t.TypeName = match
 		// Adopt the full canonical schema when the match is a built-in taxonomy
 		// type, so the well-described properties/tags replace the ad-hoc
@@ -322,17 +329,6 @@ func promptParent(parent string) string {
 		return ""
 	}
 	return parent
-}
-
-// registeredTypesFromNames adapts a bare name list to the entry shape, for the
-// semantic merge, which compares names and never the tree. The parent is left
-// empty on purpose: that path has no parent edge to offer.
-func registeredTypesFromNames(names []string) []RegisteredType {
-	out := make([]RegisteredType, 0, len(names))
-	for _, name := range names {
-		out = append(out, RegisteredType{Name: name})
-	}
-	return out
 }
 
 // classifierTypeSimilarity judges type equivalence with a generative model: one

@@ -2,6 +2,7 @@ package discoveryjobs
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -112,7 +113,7 @@ func TestMergeSemanticallySimilarTypes(t *testing.T) {
 		{TypeName: "Company", Description: "a company in the story"},
 		{TypeName: "Location", Description: "a place"},
 	}
-	out := svc.mergeSemanticallySimilarTypes(context.Background(), types, []string{"Organization"}, nil)
+	out := svc.mergeSemanticallySimilarTypes(context.Background(), types, []RegisteredType{{Name: "Organization"}}, nil)
 	if out[0].TypeName != "Organization" {
 		t.Fatalf("Company was not merged onto Organization, got %q", out[0].TypeName)
 	}
@@ -124,7 +125,7 @@ func TestMergeSemanticallySimilarTypes(t *testing.T) {
 func TestMergeSemanticallySimilarTypesSpellingWins(t *testing.T) {
 	svc := &Service{typeSimilarity: &fakeTypeSimilarity{mapping: map[string]string{"Person": "Organization"}}, log: quietLogger()}
 	out := svc.mergeSemanticallySimilarTypes(context.Background(),
-		[]DiscoveredType{{TypeName: "Person"}}, []string{"Person"}, nil)
+		[]DiscoveredType{{TypeName: "Person"}}, []RegisteredType{{Name: "Person"}}, nil)
 	if out[0].TypeName != "Person" {
 		t.Fatalf("spelling match must stay, got %q", out[0].TypeName)
 	}
@@ -133,7 +134,7 @@ func TestMergeSemanticallySimilarTypesSpellingWins(t *testing.T) {
 func TestMergeSemanticallySimilarTypesNilResolver(t *testing.T) {
 	svc := &Service{log: quietLogger()} // typeSimilarity nil
 	out := svc.mergeSemanticallySimilarTypes(context.Background(),
-		[]DiscoveredType{{TypeName: "Character"}}, []string{"Person"}, nil)
+		[]DiscoveredType{{TypeName: "Character"}}, []RegisteredType{{Name: "Person"}}, nil)
 	if out[0].TypeName != "Character" {
 		t.Fatalf("nil resolver must be a no-op, got %q", out[0].TypeName)
 	}
@@ -173,8 +174,11 @@ func TestMergeSemanticallySimilarTypesAdoptsTaxonomySchema(t *testing.T) {
 
 // TestMergeSemanticallySimilarTypesInstalledTypeKeepsOwnSchema pins that a
 // project type that is already installed under a taxonomy name is authoritative:
-// a match onto it must not replace its description/properties/required with the
-// taxonomy schema.
+// the classifier match is a rename, so it must not replace the proposal's
+// description/properties/required with the taxonomy schema. What happens to a
+// property the project's declaration does not carry is reconcile's decision, not
+// the classifier's: the follow-through assertions below show `founded` refused at
+// the pack and reported as an extension of Organization (task 5.4).
 func TestMergeSemanticallySimilarTypesInstalledTypeKeepsOwnSchema(t *testing.T) {
 	svc := &Service{
 		typeSimilarity: &fakeTypeSimilarity{mapping: map[string]string{"Studio": "Organization"}},
@@ -186,6 +190,10 @@ func TestMergeSemanticallySimilarTypesInstalledTypeKeepsOwnSchema(t *testing.T) 
 		}},
 		log: quietLogger(),
 	}
+	registered := []RegisteredType{{
+		Name:       "Organization",
+		Definition: json.RawMessage(`{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}`),
+	}}
 
 	out := svc.mergeSemanticallySimilarTypes(context.Background(),
 		[]DiscoveredType{{
@@ -193,7 +201,7 @@ func TestMergeSemanticallySimilarTypesInstalledTypeKeepsOwnSchema(t *testing.T) 
 			Description: "the project's own description",
 			Properties:  map[string]any{"founded": map[string]any{"type": "number"}},
 		}},
-		[]string{"Organization"}, nil)
+		registered, nil)
 
 	got := out[0]
 	if got.TypeName != "Organization" {
@@ -206,10 +214,30 @@ func TestMergeSemanticallySimilarTypesInstalledTypeKeepsOwnSchema(t *testing.T) 
 		t.Fatalf("installed type must not inherit taxonomy properties: %v", got.Properties)
 	}
 	if _, ok := got.Properties["founded"]; !ok {
-		t.Fatalf("installed type must keep its own properties: %v", got.Properties)
+		t.Fatalf("the classifier keeps the proposal's payload for reconcile to judge: %v", got.Properties)
 	}
 	if len(got.RequiredProperties) != 0 {
 		t.Fatalf("installed type must not inherit taxonomy required, got %v", got.RequiredProperties)
+	}
+
+	reconciled := svc.reconcileDiscoveredSchema(registered, nil, out, nil)
+	organization := reconciled.ObjectTypeSchemas["Organization"].(map[string]any)
+	properties := organization["properties"].(map[string]any)
+	if _, ok := properties["founded"]; ok {
+		t.Fatalf("the pack must carry the registered definition, not the proposal's: %v", properties)
+	}
+	if _, ok := properties["name"]; !ok {
+		t.Fatalf("the pack must carry the registered definition's name: %v", properties)
+	}
+	if len(reconciled.Extensions) != 1 {
+		t.Fatalf("a redefinition must be reported once, got %d", len(reconciled.Extensions))
+	}
+	extension := reconciled.Extensions[0]
+	if extension.ExtendsType != "Organization" || extension.ProposedName != "Studio" {
+		t.Fatalf("extension = %+v, want Studio extending Organization", extension)
+	}
+	if len(extension.AddedProperties) != 1 || extension.AddedProperties[0] != "founded" {
+		t.Fatalf("extension added properties = %v, want [founded]", extension.AddedProperties)
 	}
 }
 
@@ -360,7 +388,7 @@ func TestRelationshipPhaseSeesCanonicalTypeNames(t *testing.T) {
 			{TypeName: "Company", Description: "a company in the story"},
 			{TypeName: "Film", Description: "a film in the corpus"},
 		},
-		[]string{"Organization"}, nil)
+		[]RegisteredType{{Name: "Organization"}}, nil)
 
 	prompt := svc.buildRelationshipDiscoveryPrompt(merged, "test purpose")
 	// The installed canonical name stays the endpoint...
@@ -390,7 +418,7 @@ func TestMergeSemanticallySimilarTypesKeepsANearNameBelowThreshold(t *testing.T)
 			0.90, quietLogger()),
 		log: quietLogger(),
 	}
-	registered := []string{"Country"}
+	registered := []RegisteredType{{Name: "Country"}}
 	types := []DiscoveredType{{
 		TypeName:   "Company",
 		Properties: map[string]any{"name": map[string]any{"type": "string"}},
