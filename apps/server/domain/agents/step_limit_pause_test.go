@@ -22,9 +22,9 @@ import (
 
 func TestStepLimitPauseReason_NamesTheBudget(t *testing.T) {
 	assert.Equal(t,
-		"step limit reached (120/120); run paused and resumable",
+		"step limit reached (120/120); run paused and resumable — raise max_steps on the agent definition (or its trigger invocation) to fit the work",
 		stepLimitPauseReason(120, 120),
-		"a run inside the cumulative cap is resumable and the reason must say so")
+		"a run inside the cumulative cap is resumable and the reason must say so and name the lever")
 
 	assert.Contains(t, stepLimitPauseReason(MaxTotalStepsPerRun, MaxTotalStepsPerRun),
 		"step limit reached (500/500); run not resumable",

@@ -485,11 +485,11 @@ func (p *WorkerPool) reenqueueWork(ctx context.Context, log *slog.Logger, agent 
 	if agentDef != nil && head != nil {
 		trigger = agentDef.MatchWorkTrigger(head.Type, head.Status)
 	}
-	inv := workRunInvocation(ctx, nil, projectID, head, trigger)
+	inv := workRunInvocation(ctx, nil, projectID, head, trigger, agentDef)
 	sourceTriggerID := workSourceTriggerID(head)
 	if prev, perr := p.repo.FindLatestRunForSubject(ctx, canonicalID); perr == nil && prev != nil && prev.AgentID == agent.ID {
 		if prev.RunInvocation != nil {
-			inv = prev.RunInvocation
+			inv = withReviewStepBudget(prev.RunInvocation, head, agentDef)
 		}
 		if prev.SourceTriggerID != nil {
 			sourceTriggerID = prev.SourceTriggerID

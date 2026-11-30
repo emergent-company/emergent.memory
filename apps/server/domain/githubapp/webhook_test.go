@@ -52,7 +52,8 @@ func TestParseWebhook(t *testing.T) {
 			"state": "open",
 			"user": {"login": "mkucharz", "type": "User"},
 			"base": {"ref": "dev", "sha": "base-sha"},
-			"head": {"ref": "feat/x", "sha": "head-sha"}
+			"head": {"ref": "feat/x", "sha": "head-sha"},
+			"changed_files": 56
 		}
 	}`)
 
@@ -68,6 +69,9 @@ func TestParseWebhook(t *testing.T) {
 	}
 	if p.PullNumber() != 531 || p.PullRequest.Head.SHA != "head-sha" || p.PullRequest.Base.Ref != "dev" {
 		t.Fatalf("payload = %#v", p.PullRequest)
+	}
+	if p.PullRequest.ChangedFiles != 56 {
+		t.Fatalf("changed_files = %d, want 56 (needed to size a review lane's step budget)", p.PullRequest.ChangedFiles)
 	}
 	if !p.IsRelevantPullRequestAction() {
 		t.Fatal("synchronize should be relevant")

@@ -661,7 +661,7 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 		if def != nil {
 			trigger = def.MatchWorkTrigger(h.Type, h.Status)
 		}
-		inv := workRunInvocation(ctx, rc.workInvocation, h.ProjectID, h, trigger)
+		inv := workRunInvocation(ctx, rc.workInvocation, h.ProjectID, h, trigger, def)
 		opts := CreateRunQueuedOptions{
 			SubjectObjectID:   &canonicalID,
 			SubjectObjectType: &objectType,

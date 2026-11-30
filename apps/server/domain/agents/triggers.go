@@ -740,7 +740,7 @@ func (ts *TriggerService) enqueueWorkRun(ctx context.Context, agent *Agent, agen
 	if matchedTrigger != nil && matchedTrigger.Status != "" {
 		meta["work_claim_status"] = matchedTrigger.Status
 	}
-	inv := workRunInvocation(ctx, ts.workInvocation, projectID, head, matchedTrigger)
+	inv := workRunInvocation(ctx, ts.workInvocation, projectID, head, matchedTrigger, agentDef)
 	trusted := workRunTrustedType(objectType)
 	if head != nil {
 		trusted = workRunTrusted(head)
