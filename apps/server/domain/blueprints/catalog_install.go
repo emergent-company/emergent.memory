@@ -35,11 +35,14 @@ type CatalogInstallResult struct {
 	Types         []string `json:"types"`
 	Relationships []string `json:"relationships"`
 	Deferred      []string `json:"deferred"`
-	// Removed are the installed types the new pack stops declaring. A replace
-	// install also names an ancestor the projection re-adds while its row stays
-	// live (measured: install {"Movie"} then replace {"Movie"} reports
-	// removed=[CreativeWork]); fixing that derives Removed from the new pack's
-	// declarations and is object-type-hierarchy task 4.4, not this field.
+	// Removed are the installed types this install actually stops declaring. It
+	// is derived from the new pack, not from the request-vs-installed diff: a
+	// replace install that drops one type can still need an ancestor the dropped
+	// type shared (install {"Movie","Person"} then replace {"Movie"} keeps
+	// CreativeWork because the new pack declares it), so a name the new pack
+	// still declares is not removed. The reserved root never appears either: the
+	// pack never declares it (design D3) and the install writes no root row, so
+	// there is nothing for it to stop declaring. See catalogRemovedTypes.
 	Removed []string `json:"removed,omitempty"`
 	// Merged are the requested types the caller named in Extend, which the
 	// catalog pack now owns: its declaration became the live definition and the
@@ -384,6 +387,48 @@ func planCatalogUnion(installed, requested []string, replace bool) (union, remov
 	return dedupe(append(append([]string{}, installed...), requested...)), nil
 }
 
+// catalogRemovedTypes narrows planCatalogUnion's request-vs-installed drop set
+// to the names this install actually stops declaring.
+//
+// planCatalogUnion stays a pure request-vs-installed diff on purpose: its job is
+// the union Project is called with, and its unit table pins that. It runs before
+// the projection exists, so it cannot know which installed names the new pack
+// still declares. The reporting subtraction therefore belongs where the
+// projection is known — the report builder, describeCatalogInstall — rather than
+// in the planner.
+//
+// A name survives unless the projection dropped it, because the pack is built
+// from the projection (catalogPack declares withoutReservedRoot(p.Types)): every
+// projected name is a declaration the install keeps. The case that makes this
+// load-bearing is a replace that drops one requested type while another still
+// needs a shared ancestor (install {"Movie","Person"} then replace {"Movie"}:
+// Person is genuinely dropped, CreativeWork is re-declared for Movie and must
+// not be reported).
+//
+// The reserved root is always kept. The pack never declares it (design D3) and
+// the install writes no row for it, so an install can never remove it; a project
+// still carrying the pre-#1515 root row therefore must not report Thing, even
+// though the compiled view the install reads lists it. The root backfill is
+// object-type-hierarchy task 2.14, not this path.
+func catalogRemovedTypes(raw []string, p catalog.Projection) []string {
+	if len(raw) == 0 {
+		return raw
+	}
+	kept := make(map[string]bool, len(p.Types)+1)
+	for _, t := range p.Types {
+		kept[t.Name] = true
+	}
+	kept[catalog.RootTypeName] = true
+	out := make([]string, 0, len(raw))
+	for _, name := range raw {
+		if kept[name] {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
 // catalogPackConflict reports the first installed type that is not part of the
 // catalog — evidence the named pack is not a catalog pack.
 func catalogPackConflict(catalogTypes map[string]bool, installed []string) (string, bool) {
@@ -452,11 +497,16 @@ func catalogRefusedTypes(assign *schemas.AssignPackResult) []string {
 // the requested ∪ already-provided set; with replace the request is
 // authoritative and the union is the request, so it is the requested set (minus
 // any refused name).
+//
+// removed is planCatalogUnion's request-vs-installed drop set. It is narrowed
+// here, against the projection, to what the install actually stops declaring:
+// the projection is the new pack's source, so a projected name survives (see
+// catalogRemovedTypes).
 func describeCatalogInstall(packID string, created bool, p catalog.Projection, installed, refused, removed []string) *CatalogInstallResult {
 	res := &CatalogInstallResult{
 		PackID:   packID,
 		Created:  created,
-		Removed:  removed,
+		Removed:  catalogRemovedTypes(removed, p),
 		Unknown:  p.Unknown,
 		Problems: p.Problems,
 	}

@@ -210,19 +210,85 @@ func TestInstallCatalogReplaceProjectsNothingWhenAnAncestorIsDropped(t *testing.
 	require.Empty(t, res.ProjectedTypes,
 		"the ancestor was already held; dropping Person materialised nothing")
 	requireNoOverlap(t, res.Removed, res.ProjectedTypes)
-	require.Contains(t, res.Removed, "Person",
-		"the type the replace stopped requesting is genuinely removed")
+	require.ElementsMatch(t, []string{"Person"}, res.Removed,
+		"only Person is genuinely dropped; CreativeWork survives as Movie's ancestor")
+	require.NotContains(t, res.Removed, "CreativeWork",
+		"the new pack still declares CreativeWork for Movie, so it is not removed")
 
 	after := requireLiveRowIdentity(t, ctx, db, projectID, "CreativeWork")
 	require.Equal(t, before.ID, after.ID)
 	require.True(t, before.CreatedAt.Equal(after.CreatedAt))
 
-	// The pack still declares the ancestor the closure re-added. That its name
-	// also lands in Removed is the pre-existing over-reporting tracked as
-	// object-type-hierarchy task 4.4; this test pins only the disjointness.
+	// The two lists agree: the pack really declares CreativeWork, which is why
+	// it cannot honestly be reported as removed. Asserting the declaration keeps
+	// this from passing on a string that merely happens to be absent.
 	pack, err := schemasRepo.GetProjectPackByNameVersion(ctx, projectID, "schemaorg-catalog", "1.0.0")
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"CreativeWork", "Movie"}, packTypeNames(t, pack.ObjectTypeSchemas))
+	require.NotContains(t, res.Removed, "Movie", "Movie is still requested and declared")
+}
+
+// TestInstallCatalogReplaceKeepsAProjectedAncestorOutOfRemoved is the defect
+// object-type-hierarchy task 4.4 names, measured directly: install {"Movie"},
+// then a replace install of {"Movie","Person"}. planCatalogUnion's raw drop set
+// is [CreativeWork] (it was installed and is not in the request), but the new
+// pack declares CreativeWork for Movie, so the install removes nothing at all.
+// The pack assertion is what makes that a proof rather than an absent string.
+func TestInstallCatalogReplaceKeepsAProjectedAncestorOutOfRemoved(t *testing.T) {
+	db := connectTestDB(t)
+	svc, _, schemasRepo := newMigrationService(t, db)
+	ctx := context.Background()
+	_, projectID := seedProject(t, db)
+
+	_, err := svc.InstallCatalog(ctx, projectID, uuid.NewString(), []string{"Movie"}, CatalogPackOptions{}, false, nil)
+	require.NoError(t, err)
+
+	res, err := svc.InstallCatalog(ctx, projectID, uuid.NewString(), []string{"Movie", "Person"}, CatalogPackOptions{}, true, nil)
+	require.NoError(t, err)
+
+	require.Empty(t, res.Removed,
+		"nothing installed was dropped: Movie and Person are requested, CreativeWork is re-declared for Movie")
+	require.ElementsMatch(t, []string{"Movie", "Person"}, res.Types)
+	require.Empty(t, res.ProjectedTypes,
+		"both ancestors were already held; the replace materialised nothing")
+
+	pack, err := schemasRepo.GetProjectPackByNameVersion(ctx, projectID, "schemaorg-catalog", "1.0.0")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"CreativeWork", "Movie", "Person"}, packTypeNames(t, pack.ObjectTypeSchemas),
+		"the pack still declares CreativeWork, so reporting it as removed would be false")
+	requireOwnedRows(t, ctx, db, projectID, "schemaorg-catalog", res.Types)
+}
+
+// TestInstallCatalogReplaceReportsAGenuinelyDroppedAncestor is the other side of
+// the subtraction: dropping the only requested type below an ancestor really
+// does remove that ancestor, so it must still be reported. Install
+// {"Movie","Person"} then replace {"Person"}: Movie is dropped, and CreativeWork
+// — which only Movie needed — goes with it. A fix that subtracts everything in
+// the projection would silently lose CreativeWork here.
+func TestInstallCatalogReplaceReportsAGenuinelyDroppedAncestor(t *testing.T) {
+	db := connectTestDB(t)
+	svc, _, schemasRepo := newMigrationService(t, db)
+	ctx := context.Background()
+	_, projectID := seedProject(t, db)
+
+	_, err := svc.InstallCatalog(ctx, projectID, uuid.NewString(), []string{"Movie", "Person"}, CatalogPackOptions{}, false, nil)
+	require.NoError(t, err)
+
+	res, err := svc.InstallCatalog(ctx, projectID, uuid.NewString(), []string{"Person"}, CatalogPackOptions{}, true, nil)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{"Person"}, res.Types)
+	require.ElementsMatch(t, []string{"Movie", "CreativeWork"}, res.Removed,
+		"Movie is dropped and CreativeWork was only there for it, so both stop being declared")
+	require.Empty(t, res.ProjectedTypes,
+		"Person's only ancestor is the reserved root, and Person was already held; nothing was materialised")
+	requireNoOverlap(t, res.Removed, res.ProjectedTypes)
+
+	pack, err := schemasRepo.GetProjectPackByNameVersion(ctx, projectID, "schemaorg-catalog", "1.0.0")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"Person"}, packTypeNames(t, pack.ObjectTypeSchemas),
+		"the new pack declares Person alone, so exactly Movie and CreativeWork were removed")
+	requireOwnedRows(t, ctx, db, projectID, "schemaorg-catalog", res.Types)
 }
 
 // TestInstallCatalogDoesNotReportAnAncestorAnotherPackOwns covers the skipped

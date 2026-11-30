@@ -46,6 +46,51 @@ func TestPlanCatalogUnion(t *testing.T) {
 	}
 }
 
+// TestCatalogRemovedTypes pins the reporting subtraction without a database:
+// planCatalogUnion's raw drop set is narrowed to what the new pack stops
+// declaring, and the reserved root is never removed.
+//
+// The two "survives" cases are why the rule is not "subtract the projection":
+// only a name the projection dropped may be removed. The root case feeds a
+// projection that does not carry the root at all, so the explicit keep — not a
+// Projected/root inclusion — is what makes it pass.
+func TestCatalogRemovedTypes(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  []string
+		proj catalog.Projection
+		want []string
+	}{
+		{
+			name: "a re-declared ancestor survives",
+			raw:  []string{"CreativeWork"},
+			proj: catalog.Projection{Types: []catalog.Type{{Name: "Thing"}, {Name: "CreativeWork"}, {Name: "Movie"}}},
+			want: []string{},
+		},
+		{
+			name: "a genuinely dropped type and its dropped ancestor are kept",
+			raw:  []string{"CreativeWork", "Movie"},
+			proj: catalog.Projection{Types: []catalog.Type{{Name: "Thing"}, {Name: "Person"}}},
+			want: []string{"CreativeWork", "Movie"},
+		},
+		{
+			name: "the reserved root is never removed, even when the projection lacks it",
+			raw:  []string{catalog.RootTypeName},
+			proj: catalog.Projection{Types: []catalog.Type{{Name: "Person"}}},
+			want: []string{},
+		},
+		{
+			name: "nothing dropped stays nil",
+			raw:  nil,
+			proj: catalog.Projection{Types: []catalog.Type{{Name: "Thing"}}},
+			want: nil,
+		},
+	}
+	for _, c := range cases {
+		require.Equal(t, c.want, catalogRemovedTypes(c.raw, c.proj), c.name)
+	}
+}
+
 func TestDescribeCatalogInstall(t *testing.T) {
 	proj := catalog.Projection{
 		Types:         []catalog.Type{{Name: "Movie"}},
@@ -114,6 +159,8 @@ func TestDescribeCatalogInstallSeparatesProjectionsAndRefusals(t *testing.T) {
 		"a held ancestor is not a requested type under replace")
 	require.Empty(t, replaceHeld.ProjectedTypes,
 		"the held ancestor's row pre-existed, so nothing was materialised")
+	require.Empty(t, replaceHeld.Removed,
+		"CreativeWork is still declared by the new pack, so planCatalogUnion's raw drop set is narrowed away")
 	require.NotContains(t, replaceHeld.ProjectedTypes, "CreativeWork",
 		"a name may not be both removed and projected")
 
