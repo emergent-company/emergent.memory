@@ -66,14 +66,23 @@ type Policy struct {
 
 // DiscoveryPolicy governs schema-discovery runs.
 type DiscoveryPolicy struct {
-	MinConfidence        float32 `json:"min_confidence"`
-	BatchSize            int     `json:"batch_size"`
-	MaxDocsPerRun        int     `json:"max_docs_per_run"`
-	MaxTypeBudget        int     `json:"max_type_budget"`
-	MaxTotalTypes        int     `json:"max_total_types"`
-	StabilityRuns        int     `json:"stability_runs"`
-	IncludeRelationships bool    `json:"include_relationships"`
-	DebounceHours        int     `json:"debounce_hours"`
+	MinConfidence float32 `json:"min_confidence"`
+	BatchSize     int     `json:"batch_size"`
+	MaxDocsPerRun int     `json:"max_docs_per_run"`
+	MaxTypeBudget int     `json:"max_type_budget"`
+	// MaxTotalTypes bounds how many object types a discovery run may install
+	// that the shipped catalogue does not already declare. Catalogue types are
+	// baseline vocabulary every project may carry, so they do not consume this
+	// budget: counting the whole accepted set made the budget decay with every
+	// catalogue batch — at the default 200 and a 192-type catalogue only eight
+	// types of headroom remained, and once the catalogue passed 200 a run
+	// accepting a full catalogue was refused with no value that admitted it,
+	// because Validate holds the field at the same 200 (#1546). The counting
+	// rule lives in domain/discoveryjobs.maybeAutoApply.
+	MaxTotalTypes        int  `json:"max_total_types"`
+	StabilityRuns        int  `json:"stability_runs"`
+	IncludeRelationships bool `json:"include_relationships"`
+	DebounceHours        int  `json:"debounce_hours"`
 }
 
 // ApplyPolicy governs auto-applying a discovered schema.
