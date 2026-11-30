@@ -1284,10 +1284,13 @@ func similarExcludingLinked(similar []SimilarObject, linked map[string]bool) []S
 	return out
 }
 
-// uiObjectStatus applies the object header's status picker. A workflow object
-// with a key goes through the work-item status endpoint so status_changed events
-// and board live-refresh semantics are preserved; an object without a work item
-// (no key) falls back to the generic graph-object update. A preview surface
+// uiObjectStatus applies the object header's status picker. A board-enabled
+// work type goes through the work-item status endpoint — the single status
+// writer, which writes the status column and properties["status"] together —
+// whether or not the object has a key: a source-synced issue mirror is keyless
+// but still a claimable work item, and the generic graph patch would let its
+// stored properties["status"] override the requested value (issue #1506). Any
+// other object falls back to the generic graph-object update. A preview surface
 // re-renders the drawer body in place; a page surface redirects with PRG
 // feedback and the optional ?from= trail.
 func (s *Server) uiObjectStatus(c echo.Context) error {
@@ -1306,8 +1309,14 @@ func (s *Server) uiObjectStatus(c echo.Context) error {
 		return s.renderObjectWorkResponse(c, surface, id, fmt.Errorf("choose a status"))
 	}
 
+	// The picker has nothing to do when the effective status is already the
+	// chosen one; re-writing it would only append a redundant version.
+	if strings.TrimSpace(obj.Status) == value {
+		return s.renderObjectWorkResponse(c, surface, id, nil)
+	}
+
 	updatedID := id
-	if obj.Key != "" {
+	if obj.Key != "" || s.objectTypeBoardEnabled(ctx, obj.Type) {
 		_, err = s.memory.SetWorkItemStatus(ctx, firstNonEmpty(obj.CanonicalID, obj.ID), value)
 	} else {
 		var updated *GraphObject
@@ -1321,6 +1330,32 @@ func (s *Server) uiObjectStatus(c echo.Context) error {
 		return s.renderObjectWorkResponse(c, surface, id, err)
 	}
 	return s.renderObjectWorkResponse(c, surface, updatedID, nil)
+}
+
+// objectTypeBoardEnabled reports whether an object type is board-enabled: a
+// work item whose status belongs to the single work-status writer even when the
+// object carries no key. The answer comes from the compiled schema under the
+// usual visibility rule (a shadowed declaration cannot answer for the winner).
+// A failed schema read answers false so the write keeps the generic fallback
+// rather than failing because the schema was momentarily unavailable.
+func (s *Server) objectTypeBoardEnabled(ctx context.Context, typeName string) bool {
+	if typeName == "" {
+		return false
+	}
+	compiled, err := s.memory.GetCompiledTypes(ctx)
+	if err != nil {
+		captureError(err)
+		return false
+	}
+	if compiled == nil {
+		return false
+	}
+	for _, t := range visibleCompiledTypes(compiled.ObjectTypes) {
+		if t.Name == typeName {
+			return t.BoardEnabled
+		}
+	}
+	return false
 }
 
 // uiObjectAssignee applies the object header's assignee picker. The empty value
