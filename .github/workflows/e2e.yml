@@ -696,11 +696,12 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   # sandbox: the Docker-backed tests of apps/server/domain/sandbox
   #
-  # They had no CI home. server.yml's unit job is `-short`-gated, and its
-  # DB-backed job greps `/domain/sandbox$` out of the package list because a
-  # workspace container is not a database fixture — so TestSkillMaterializationE2E
-  # (the Docker-level half of the skill-bundle spec) only ever ran on a
-  # developer's machine.
+  # server.yml's unit job runs this package under -short: the skill
+  # materialisation pass runs (it is deliberately not short-gated), the long
+  # Docker E2E tests skip in short mode, and nothing there requests gVisor —
+  # after product #1636 that pass runs only when MEMORY_SANDBOX_RUNTIME
+  # explicitly asks for it. This job is where that request is made, and where the
+  # long Docker E2E family runs at all.
   #
   # It lives in this workflow, not in one of its own, because a
   # `workflow_dispatch` cannot run a workflow file that is not on the default
@@ -710,18 +711,33 @@ jobs:
   # from the ref being dispatched.
   #
   # Runtime: the suite selects it from MEMORY_SANDBOX_RUNTIME (product #1633,
-  # which also runs TestSkillMaterializationE2E under runc *and* runsc). This job
-  # asks for the production runtime, runsc, so the heavier lifecycle/warm-pool/
-  # MCP suite is exercised on what production ships rather than on runc alone.
+  # which also runs TestSkillMaterializationE2E under runc *and* runsc). Which
+  # runtime this job asks for depends on *why* it is running, because the
+  # `memory` pool is not homogeneous: it spans two Linux hosts and only one
+  # advertises `runsc` — two of the seven slots — and every runner exposes
+  # exactly `self-hosted, Linux, X64, memory` with no host label, so a job cannot
+  # ask for the runsc half. Adding that label is a fleet-owned change, tracked
+  # outside this repository.
   #
-  # That is a HOST requirement, and the `memory` pool is not homogeneous: it
-  # spans two Linux hosts and only one of them advertises `runsc` — two of the
-  # seven slots. Every runner exposes exactly `self-hosted, Linux, X64, memory`
-  # with no host label, so a run lands on the runsc half or not by lottery;
-  # adding the label is a fleet-owned change. The `Require the runsc runtime`
-  # step below therefore turns landing on the wrong half into one line that names
-  # the gap, instead of a materialisation subtest failing with a message that
-  # reads like a code bug.
+  # Until it exists, an unconditional runsc requirement would make whichever gate
+  # invokes this job depend on runner assignment: promotion.yml calls this
+  # workflow, and `promotion` is the required check on `dev -> main`, so ~5 runs
+  # in 7 would go red for a reason unrelated to the change under review. The job
+  # is therefore deterministic per event:
+  #
+  #   * every non-dispatch trigger (`workflow_call`, which is the promotion
+  #     gate, plus `push` and `pull_request`) runs `standard` only — no runsc
+  #     request and no runsc assertion, so a promotion cannot fail on the luck of
+  #     the draw;
+  #   * `workflow_dispatch` asks for the production runtime, runsc, asserts the
+  #     daemon advertises it, and additionally requires the `gvisor`
+  #     materialisation subtest and its `runtime "runsc"` log line. That
+  #     dispatched run is where the production-runtime proof lives.
+  #
+  # The heavier lifecycle/warm-pool/MCP suite still runs on both; only the
+  # runtime differs. Whether the gVisor half of the matrix is required is the same
+  # condition in all three places below (step `if:`, env, greps) so they cannot
+  # drift apart.
   # ───────────────────────────────────────────────────────────────────────────
   sandbox:
     name: Sandbox Docker E2E
@@ -743,12 +759,13 @@ jobs:
           cache: false
 
       - name: Require the runsc runtime
-        # The suite needs runsc on this host (see the job comment above): product
-        # #1633 made TestSkillMaterializationE2E run a runsc subtest that FAILS in
-        # CI when the daemon does not advertise it, so there is no configuration
-        # of this job that passes on a runc-only host without faking coverage.
-        # Name that here, at the first step that can tell, rather than letting it
-        # surface as a filesystem assertion inside a materialisation subtest.
+        # Dispatch-only, because it is the only trigger that asks for the
+        # production runtime. A daemon that cannot provide it must fail here, in
+        # one line, rather than as a filesystem assertion inside a
+        # materialisation subtest. `workflow_call` (the promotion gate), `push`
+        # and `pull_request` run `standard` and skip this step by design — see
+        # the job comment above.
+        if: github.event_name == 'workflow_dispatch'
         run: |
           runtimes=$(docker info --format '{{json .Runtimes}}')
           echo "$runtimes"
@@ -776,10 +793,12 @@ jobs:
           # Module mode, like every other job that builds this binary: the
           # workspace's MVS union is not what ships.
           GOWORK: "off"
-          # The production runtime. On a daemon that does not advertise runsc the
-          # provider fails instead of falling back, which is the behaviour #1633
-          # asked for; the step above reports that case before this one runs.
-          MEMORY_SANDBOX_RUNTIME: gvisor
+          # The runtime this run asks for. Only a dispatch asks for the
+          # production runtime; every gate-driven run uses the fallback so the
+          # required promotion check never depends on which half of the pool the
+          # job draws. The value is read again below to decide which
+          # subtests must have passed.
+          MEMORY_SANDBOX_RUNTIME: ${{ github.event_name == 'workflow_dispatch' && 'gvisor' || 'standard' }}
         run: |
           set -o pipefail
           # skipWithoutDocker turns a missing daemon into a skip, and a skip is
@@ -789,16 +808,23 @@ jobs:
             -run 'TestDockerE2E|TestSkillMaterializationE2E' \
             -count=1 -v -timeout 15m | tee "${RUNNER_TEMP}/sandbox-e2e.log"
           # `go test` exits 0 for a skipped test, so a green step proves nothing
-          # on its own. These greps are what make a skip red: each runtime's
-          # materialisation subtest must have run and passed, the log must say
-          # the workspace really was created on runsc, and the Docker E2E family
-          # must have run at least one passing case.
-          # (TestDockerE2E_GitHubAppClonePushVerify skips without GITHUB_APP_* env;
-          # TestSkillMaterializationE2E must never skip.)
+          # on its own. These greps are what make a skip red: the standard-runtime
+          # materialisation subtest must have run and passed, and the Docker E2E
+          # family must have run at least one passing case.
+          # (TestDockerE2E_GitHubAppClonePushVerify skips without GITHUB_APP_* env.)
           grep -q -- '--- PASS: TestSkillMaterializationE2E/standard' "${RUNNER_TEMP}/sandbox-e2e.log"
-          grep -q -- '--- PASS: TestSkillMaterializationE2E/gvisor' "${RUNNER_TEMP}/sandbox-e2e.log"
-          grep -q -- 'runtime "runsc"' "${RUNNER_TEMP}/sandbox-e2e.log"
           grep -q -- '--- PASS: TestDockerE2E_' "${RUNNER_TEMP}/sandbox-e2e.log"
+          # The gVisor half exists only when this run asked for it: with
+          # MEMORY_SANDBOX_RUNTIME=standard the subtest skips instead of falling
+          # back (product #1631's helper fails only on an explicit request), so
+          # requiring it unconditionally would make a promotion red for the wrong
+          # reason. Where it is required, the second grep is what makes it a
+          # *runtime* proof rather than a green tick: the test logs
+          # `materialised greeter at … (runtime "runsc")`.
+          if [ "${MEMORY_SANDBOX_RUNTIME}" = "gvisor" ]; then
+            grep -q -- '--- PASS: TestSkillMaterializationE2E/gvisor' "${RUNNER_TEMP}/sandbox-e2e.log"
+            grep -q -- 'runtime "runsc"' "${RUNNER_TEMP}/sandbox-e2e.log"
+          fi
 
       - name: Reap stranded workspace containers
         if: always()
