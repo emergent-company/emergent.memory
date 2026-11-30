@@ -666,6 +666,17 @@ func (s *Service) applyAgents(ctx context.Context, projectID, blueprintID, bpNam
 		return counts, nil
 	}
 
+	// Pre-validate every manifest's object-type allowlist before materializing
+	// any agent. applyAgents is not transactional, so refusing mid-loop would
+	// leave the earlier agents written; "refuse the whole apply" must mean no
+	// writes. The reserved root means all types, which an empty allowlist
+	// already expresses.
+	for _, am := range agentManifests {
+		if err := agents.ValidateObjectTypesAllowlist(agents.ObjectTypesFromConfig(am.Config)); err != nil {
+			return counts, apperror.NewBadRequest(fmt.Sprintf("agent %q: %s", am.Name, apperror.PublicMessage(err)))
+		}
+	}
+
 	for _, am := range agentManifests {
 		if am.Name == "" {
 			return counts, apperror.NewBadRequest("agent name is required")
@@ -1043,6 +1054,13 @@ func buildAgentDefinition(m *AgentManifest, projectID string) (*agents.AgentDefi
 	if err := applyWorkConfig(def, m); err != nil {
 		return nil, err
 	}
+	// A manifest config is a definition write path: refuse the reserved root
+	// here too, so a caller that builds a definition without going through
+	// applyAgents cannot persist it. applyAgents pre-validates the whole list so
+	// the failure happens before any write.
+	if err := agents.ValidateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
+		return nil, apperror.NewBadRequest(fmt.Sprintf("agent %q: %s", m.Name, apperror.PublicMessage(err)))
+	}
 	return def, nil
 }
 
@@ -1111,6 +1129,12 @@ func applyAgentManifestToExisting(def *agents.AgentDefinition, m *AgentManifest)
 	}
 	if m.Config != nil {
 		def.Config = m.Config
+	}
+	// Validate the effective list (manifest config, or the preserved stored one
+	// when the manifest omits config), so a legacy stored root cannot ride
+	// through an unrelated re-apply. Matches the REST/MCP update paths.
+	if err := agents.ValidateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
+		return apperror.NewBadRequest(fmt.Sprintf("agent %q: %s", m.Name, apperror.PublicMessage(err)))
 	}
 	if m.WorkspaceConfig != nil {
 		// Write-path secret handling against the stored config: carry forward a
