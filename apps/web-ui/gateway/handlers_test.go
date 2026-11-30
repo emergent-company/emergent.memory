@@ -123,6 +123,7 @@ type fakeMemory struct {
 	convs                        []Conversation
 	// session lifecycle (chat-conversation-lifecycle).
 	convIncludeArchived bool     // last includeArchived flag received by ListConversations
+	convCanonicalFilter string   // last canonicalID filter received by ListObjectConversations
 	archivedConvs       []string // conversation ids passed to ArchiveConversation, in order
 	unarchivedConvs     []string // conversation ids passed to UnarchiveConversation, in order
 	deletedConvs        []string // conversation ids passed to DeleteConversation, in order
@@ -1163,6 +1164,23 @@ func (f *fakeMemory) ListConversations(ctx context.Context, includeArchived bool
 
 func (f *fakeMemory) ListConversationsWithAncestors(ctx context.Context, includeArchived bool) (*ConversationList, error) {
 	return f.ListConversations(ctx, includeArchived)
+}
+
+// ListObjectConversations mirrors memory's ?canonicalId= filter: it returns only
+// the conversations linked to that object, still honouring the archive contract.
+func (f *fakeMemory) ListObjectConversations(ctx context.Context, canonicalID string, includeArchived bool) (*ConversationList, error) {
+	f.convCanonicalFilter = canonicalID
+	list, err := f.ListConversations(ctx, includeArchived)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Conversation, 0, len(list.Conversations))
+	for _, c := range list.Conversations {
+		if c.CanonicalID == canonicalID {
+			out = append(out, c)
+		}
+	}
+	return &ConversationList{Conversations: out, Total: len(out)}, nil
 }
 
 func (f *fakeMemory) ArchiveConversation(ctx context.Context, id string) error {

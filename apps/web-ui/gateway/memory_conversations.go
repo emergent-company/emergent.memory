@@ -72,6 +72,21 @@ func (m *MemoryClient) ListConversationsWithAncestors(ctx context.Context, inclu
 	return m.listConversations(ctx, q)
 }
 
+// ListObjectConversations lists the conversations linked to one object (its
+// standing chat), asked for by canonical id so the filter runs in memory. The
+// object page cannot page through the project's conversation list and filter
+// here: the list is capped, and a busy project would hide an older object chat.
+// includeArchived keeps an archived object chat visible on the object's
+// Sessions page, where its Archived marker explains why it is not in the rail.
+func (m *MemoryClient) ListObjectConversations(ctx context.Context, canonicalID string, includeArchived bool) (*ConversationList, error) {
+	q := url.Values{}
+	q.Set("canonicalId", canonicalID)
+	if includeArchived {
+		q.Set("includeArchived", "true")
+	}
+	return m.listConversations(ctx, q)
+}
+
 func (m *MemoryClient) listConversations(ctx context.Context, q url.Values) (*ConversationList, error) {
 	path := "/api/chat/conversations"
 	if encoded := q.Encode(); encoded != "" {

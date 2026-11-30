@@ -531,6 +531,7 @@ func main() {
 	e.GET("/objects/:id", s.uiObject)
 	e.GET("/objects/:id/wiki", s.uiObjectWiki)
 	e.GET("/objects/:id/preview", s.uiObjectPreviewPartial)
+	e.GET("/objects/:id/sessions", s.uiObjectSessionsPage)
 	e.GET("/objects/:id/history", s.uiObjectHistoryPage)
 	e.GET("/objects/:id/history/partial", s.uiObjectHistoryPartial)
 	e.GET("/objects/:id/relationships", s.uiObjectRelationshipsPage)

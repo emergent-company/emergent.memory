@@ -366,9 +366,11 @@ templ objectSimilarCountSlot(objectID string) {
 }
 
 // objectSubNav is the vertical sub-navigation rail shared by the object
-// Overview, History, Relationships, and Similar objects views, mirroring
-// documentSubNav. Relationships and Similar objects carry count badges;
-// Similar's is deferred so the vector search stays off the critical path.
+// Overview, Sessions, History, Relationships, and Similar objects views,
+// mirroring documentSubNav. Relationships and Similar objects carry count
+// badges; Similar's is deferred so the vector search stays off the critical
+// path. Sessions sits beside Overview because it is the same record's live
+// side: the chats and runs that worked on it, one click from the facts.
 templ objectSubNav(objectID, active string, edgeCount int) {
 	{{ base := "/objects/" + url.PathEscape(objectID)
 	relationshipsBadge := templ.Component(nil)
@@ -377,6 +379,7 @@ templ objectSubNav(objectID, active string, edgeCount int) {
 	} }}
 	@components.SettingsRail("Object sections", active, []components.RailItem{
 		{Key: "overview", Href: base, Icon: "lucide--file-text", Label: "Overview"},
+		{Key: "sessions", Href: base + "/sessions", Icon: "lucide--messages-square", Label: "Sessions"},
 		{Key: "history", Href: base + "/history", Icon: "lucide--history", Label: "History"},
 		{Key: "relationships", Href: base + "/relationships", Icon: "lucide--link", Label: "Relationships", Badge: relationshipsBadge},
 		{Key: "similar", Href: base + "/similar", Icon: "lucide--git-merge", Label: "Similar objects", Badge: objectSimilarCountSlot(objectID)},

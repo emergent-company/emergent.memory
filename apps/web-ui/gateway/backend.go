@@ -60,6 +60,9 @@ type MemoryBackend interface {
 	// carries the visible ancestors of its sub-chats so a child that outran its
 	// parent is still groupable.
 	ListConversationsWithAncestors(ctx context.Context, includeArchived bool) (*ConversationList, error)
+	// ListObjectConversations is the object page's variant: memory filters the
+	// list to the conversations linked to one object by canonical id.
+	ListObjectConversations(ctx context.Context, canonicalID string, includeArchived bool) (*ConversationList, error)
 	ArchiveConversation(ctx context.Context, id string) error
 	UnarchiveConversation(ctx context.Context, id string) error
 	DeleteConversation(ctx context.Context, id string) error

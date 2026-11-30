@@ -45,8 +45,9 @@ func NewService(repo *Repository, log *slog.Logger) *Service {
 
 // ListConversations returns a paginated list of conversations for a project.
 // Archived conversations are excluded by default; pass includeArchived to
-// include them.
-func (s *Service) ListConversations(ctx context.Context, projectID string, ownerUserID *string, limit, offset int, includeArchived, includeAncestors bool) (*ListConversationsResult, error) {
+// include them. An empty canonicalID applies no object filter; a non-empty one
+// narrows the page to the conversations linked to that object.
+func (s *Service) ListConversations(ctx context.Context, projectID string, ownerUserID *string, limit, offset int, includeArchived, includeAncestors bool, canonicalID string) (*ListConversationsResult, error) {
 	return s.repo.ListConversations(ctx, ListConversationsParams{
 		ProjectID:        projectID,
 		OwnerUserID:      ownerUserID,
@@ -54,6 +55,7 @@ func (s *Service) ListConversations(ctx context.Context, projectID string, owner
 		Offset:           offset,
 		IncludeArchived:  includeArchived,
 		IncludeAncestors: includeAncestors,
+		CanonicalID:      canonicalID,
 	})
 }
 
