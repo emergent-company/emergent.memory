@@ -265,18 +265,58 @@ templ SchemaPackPendingPage(pack *pendingPack, flashErr error) {
 					@schemaPackMetaRow("Types", strconv.Itoa(len(pack.ObjectTypes)+len(pack.RelationTypes)), false)
 				}
 			}
+			if pack.ReviewErr != "" {
+				<div class="mb-6" data-testid="schema-pack-review-error">
+					@ui.Alert(ui.AlertProps{
+						Type:    ui.AlertWarning,
+						Style:   ui.AlertStyleSoft,
+						Icon:    "lucide--circle-alert",
+						Message: "Could not preview this install: " + pack.ReviewErr,
+					})
+				</div>
+			}
+			if pack.Review != nil {
+				@pendingPackReview(pack.Review)
+			}
+			if pack.InstallBlocked() {
+				<div class="mb-4 flex flex-col gap-3" data-testid="schema-pack-install-blocked">
+					for _, blocked := range pack.Review.Blocked {
+						@ui.Alert(ui.AlertProps{
+							Type:    ui.AlertError,
+							Style:   ui.AlertStyleSoft,
+							Icon:    "lucide--ban",
+							Message: "Cannot install: " + blocked.Reason,
+							Attrs:   templ.Attributes{"data-testid": "schema-pack-blocked-type"},
+						})
+					}
+					if pack.Review.Refusal != "" {
+						@ui.Alert(ui.AlertProps{
+							Type:    ui.AlertError,
+							Style:   ui.AlertStyleSoft,
+							Icon:    "lucide--ban",
+							Message: "Cannot install: " + pack.Review.Refusal,
+						})
+					}
+				</div>
+			}
 			<form method="post" action={ templ.URL("/schema/packs/" + url.PathEscape(pack.ID) + "/install") } class="mb-6">
 				@ui.Button(ui.ButtonProps{
 					Type:    ui.ButtonTypeSubmit,
 					Variant: ui.ButtonPrimary,
 					Size:    ui.ButtonSM,
 					Icon:    "lucide--check",
-					Attrs:   templ.Attributes{"data-testid": "schema-pack-install"},
+					Attrs:   pack.installButtonAttrs(),
 				}) {
 					Install pack
 				}
 			</form>
-			@pendingPackTypeList("Object types", pack.ObjectTypes)
+			if pack.Review == nil || len(pack.Review.Types) == 0 {
+				// Without per-type rows the pack's own names are all there is to
+				// show: an un-reviewed pack, one whose preview could not be read
+				// (ReviewErr answers that above), or one that declares no object
+				// types the install would write.
+				@pendingPackTypeList("Object types", pack.ObjectTypes)
+			}
 			@pendingPackTypeList("Relationship types", pack.RelationTypes)
 		}
 	}
@@ -299,6 +339,124 @@ templ pendingPackTypeList(title string, names []string) {
 			</ul>
 		}
 	}
+}
+
+// pendingPackReview renders memory's install preview for a pending pack — the
+// answer the install gate itself would give, so the page never guesses whether
+// the types fit this project's tree.
+//
+// Order is review-first: what the install writes, the ancestors it projects,
+// the retired declarations it skips, then what it proposes to change on types
+// the project already has. The refusals render beside the install button in
+// SchemaPackPendingPage, which disables it when the server would refuse, so
+// nothing here can invite an install that cannot run.
+templ pendingPackReview(review *packReview) {
+	if len(review.Types) > 0 {
+		@cardList("Types this install writes", cardListProps{Margin: "mb-6"}) {
+			for _, entry := range review.Types {
+				@pendingPackReviewTypeRow(entry)
+			}
+		}
+		if len(review.Projected) > 0 {
+			<div class="mb-6" data-testid="schema-pack-review-projected">
+				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneStrong, Icon: "lucide--git-branch"}) {
+					An ancestor marked (projected) is ancestor only — not installed in this project yet. This install adds { strconv.Itoa(len(review.Projected)) } such type{ plural(len(review.Projected)) } from the shipped catalogue: { reviewNames(review.Projected) }.
+				}
+			</div>
+		}
+	}
+	if len(review.Retired) > 0 {
+		<div class="mb-6" data-testid="schema-pack-review-retired">
+			@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneStrong, Icon: "lucide--archive"}) {
+				{ reviewRetiredNote(review.Retired) }
+			}
+		</div>
+	}
+	if len(review.Extensions) > 0 {
+		@cardList("Proposed extensions to existing types", cardListProps{Margin: "mb-6"}) {
+			for _, ext := range review.Extensions {
+				@pendingPackReviewExtensionRow(ext)
+			}
+		}
+	}
+}
+
+// pendingPackReviewTypeRow is one type the install writes: its name, the action
+// the install takes, its parent, and its ancestor chain with the ancestors the
+// install projects from the catalogue marked.
+templ pendingPackReviewTypeRow(entry packReviewType) {
+	<div class="flex flex-col gap-1 px-4 py-3" data-testid="schema-pack-review-type">
+		<div class="flex flex-wrap items-center gap-2">
+			<span class="text-sm font-medium">{ entry.Name }</span>
+			@ui.Badge(ui.BadgeProps{
+				Label:   reviewActionLabel(entry.Action),
+				Variant: reviewActionTone(entry.Action),
+				Size:    ui.BadgeSizeXS,
+				Dot:     true,
+			})
+		</div>
+		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS}) {
+			Parent: <span class="font-mono">{ reviewParentLabel(entry.Parent) }</span>
+		}
+		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS}) {
+			Chain: <span class="font-mono">{ reviewChainLabel(entry.Ancestors, entry.ProjectedAncestors) }</span>
+		}
+	</div>
+}
+
+// pendingPackReviewExtensionRow is one proposal against a registered type. The
+// split is memory's: a property the type does not declare is "would add", a
+// shared property with a different definition is "would change".
+templ pendingPackReviewExtensionRow(ext packReviewExtension) {
+	<div class="flex flex-col gap-2 px-4 py-3" data-testid="schema-pack-review-extension">
+		<div class="flex flex-wrap items-center gap-2">
+			<span class="text-sm font-medium">{ ext.TypeName }</span>
+			@ui.Badge(ui.BadgeProps{
+				Label:   "Existing type",
+				Variant: ui.BadgeGhost,
+				Size:    ui.BadgeSizeXS,
+			})
+			if ext.Confidence > 0 {
+				@ui.Badge(ui.BadgeProps{
+					Label:   reviewConfidenceLabel(ext.Confidence),
+					Variant: ui.BadgeNeutral,
+					Size:    ui.BadgeSizeXS,
+				})
+			}
+			if summary := reviewExtensionSummary(ext); summary != "" {
+				@ui.Badge(ui.BadgeProps{
+					Label:   summary,
+					Variant: ui.BadgeInfo,
+					Size:    ui.BadgeSizeXS,
+				})
+			}
+		</div>
+		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS}) {
+			The run resolved this proposal to a type the project already has, so it was not created as a separate type.
+		}
+		for _, reason := range ext.Reasons {
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS}) {
+				The run's own note: { reason }
+			}
+		}
+		if ext.DefinitionOnly {
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS}) {
+				The proposal differs at the definition level (not in a named property), so there is nothing to list here.
+			}
+		} else {
+			<div class="flex flex-col gap-1 text-xs">
+				if len(ext.Added) > 0 {
+					<p data-testid="schema-pack-review-extension-added"><span class="text-muted">Would add: </span><span class="font-mono">{ reviewNames(ext.Added) }</span></p>
+				}
+				if len(ext.Changed) > 0 {
+					<p data-testid="schema-pack-review-extension-changed"><span class="text-muted">Would change: </span><span class="font-mono">{ reviewNames(ext.Changed) }</span></p>
+				}
+				if len(ext.Required) > 0 {
+					<p data-testid="schema-pack-review-extension-required"><span class="text-muted">Would require: </span><span class="font-mono">{ reviewNames(ext.Required) }</span></p>
+				}
+			</div>
+		}
+	</div>
 }
 
 // schemaPackMeta is the pack's read-only metadata panel: id, owner, source,

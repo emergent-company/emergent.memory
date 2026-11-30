@@ -3325,6 +3325,12 @@ func stringList(value any) []string {
 	switch list := value.(type) {
 	case []string:
 		return list
+	case JSONArray:
+		// JSONArray is a named type over []any, so a `case []any` does not match
+		// it: a caller that hands over a candidate row's required_properties
+		// would silently get nil. Converting here keeps the helper honest for
+		// both spellings.
+		return stringList([]any(list))
 	case []any:
 		out := make([]string, 0, len(list))
 		for _, item := range list {
