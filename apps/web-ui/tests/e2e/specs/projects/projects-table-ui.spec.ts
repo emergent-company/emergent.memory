@@ -6,9 +6,10 @@ import { expectAppPage, goto } from '../../helpers/page';
 // driven by a select-all header checkbox, per-row popover action menus
 // (Open / Transfer / Delete), and one shared styled confirmation dialog
 // (`#project-delete-modal`, projectDeleteDialog) behind both the row Delete and
-// the bulk toolbar. Deletion is async + soft: the project stays on the page as a
-// pending row ("Scheduled for deletion" badge, no delete checkbox) and can be
-// cancelled from its row menu ("Cancel deletion", POST /projects/restore). Every
+// the bulk toolbar. Deletion is async + soft: the project leaves the active
+// table and moves to a separate "Scheduled for deletion" table below it (badge,
+// no delete checkbox), where it can be cancelled from its row menu
+// ("Cancel deletion", POST /projects/restore). Every
 // test seeds its own scratch org + projects (never the bootstrap tenant) and
 // deletes that org in `finally`, polling /api/orgs until the async cascade
 // clears it — repeated runs stay idempotent.
@@ -54,8 +55,8 @@ async function seedScratchOrg(
 
 // rowForProject locates the data-table row rendering a project by its name. It
 // is deliberately not keyed on the delete checkbox: a project pending deletion
-// still renders a row, but with a disabled placeholder checkbox and a
-// "Scheduled for deletion" badge instead of the named one.
+// still renders a row — in the separate "Scheduled for deletion" table, with a
+// badge and no checkbox at all.
 function rowForProject(page: Page, projectName: string) {
   return page.locator('tr').filter({ has: page.getByText(projectName, { exact: true }) });
 }
@@ -202,8 +203,10 @@ test('schedules every project for deletion via select-all + the dialog, then can
       const row = rowForProject(page, name);
       await expect(row.getByText('Scheduled for deletion', { exact: true })).toBeVisible();
     }
-    await expect(page.locator('input[aria-label="Select all projects"]')).toHaveCount(0);
-    await expect(form.locator('input[name="projectId"]')).toHaveCount(0);
+    await expect(form).toHaveCount(0);
+    await expect(
+      page.getByRole('heading', { name: 'Scheduled for deletion' }),
+    ).toBeVisible();
     await expect(
       page.getByText('Every project is scheduled for deletion.', { exact: true }),
     ).toBeVisible();
@@ -273,14 +276,16 @@ test('deletes one project via its row menu, shows pending, then cancels deletion
     await page.waitForLoadState('domcontentloaded');
     await expectFlash(page, 'Project scheduled for deletion.');
 
-    // Soft delete: the project does NOT disappear. Its row remains but is
-    // pending — badge shown, named delete checkbox replaced by a disabled one.
+    // Soft delete: the project leaves the active table and moves to the
+    // separate "Scheduled for deletion" table below it — badge shown, no
+    // checkbox at all.
+    await expect(
+      page.getByRole('heading', { name: 'Scheduled for deletion' }),
+    ).toBeVisible();
     const pendingRow = rowForProject(page, delName);
     await expect(pendingRow.getByText('Scheduled for deletion', { exact: true })).toBeVisible();
     await expect(page.locator(`input[aria-label="Select ${delName}"]`)).toHaveCount(0);
-    await expect(
-      page.locator(`input[aria-label="${delName} is scheduled for deletion and cannot be selected"]`),
-    ).toHaveCount(1);
+    await expect(pendingRow.locator('input[type="checkbox"]')).toHaveCount(0);
 
     // Cancel the deletion from the pending row's menu → restore is live again.
     const pendingMenu = (await openRowMenu(page, delName)).menu;
