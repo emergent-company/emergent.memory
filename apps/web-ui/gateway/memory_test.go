@@ -1677,8 +1677,8 @@ func TestLookupGraphObjectByKeyNoMatch(t *testing.T) {
 	}
 }
 
-// TestCountObjects exercises GET /api/graph/objects/count with an optional
-// branch_id query param.
+// TestCountObjects exercises GET /api/graph/objects/count with the optional
+// branch_id and type filters.
 func TestCountObjects(t *testing.T) {
 	var gotPath string
 	var gotQuery url.Values
@@ -1691,7 +1691,7 @@ func TestCountObjects(t *testing.T) {
 	defer srv.Close()
 
 	m := NewMemoryClient(srv.URL, "proj")
-	count, err := m.CountObjects(context.Background(), "b1")
+	count, err := m.CountObjects(context.Background(), "b1", "Employee")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1701,8 +1701,20 @@ func TestCountObjects(t *testing.T) {
 	if gotQuery.Get("branch_id") != "b1" {
 		t.Errorf("branch_id = %q, want b1", gotQuery.Get("branch_id"))
 	}
+	if gotQuery.Get("type") != "Employee" {
+		t.Errorf("type = %q, want Employee", gotQuery.Get("type"))
+	}
 	if count != 42 {
 		t.Errorf("count = %d, want 42", count)
+	}
+
+	// No filters means no query string at all.
+	gotQuery = nil
+	if _, err := m.CountObjects(context.Background(), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotQuery) != 0 {
+		t.Errorf("unfiltered count sent query %v, want none", gotQuery)
 	}
 }
 

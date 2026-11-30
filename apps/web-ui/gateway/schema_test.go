@@ -179,7 +179,7 @@ func TestUIRouteSchemaHidesShadowedTypes(t *testing.T) {
 	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: &fakeMemory{compiled: &CompiledSchemaTypes{
 		ObjectTypes: []CompiledType{
 			{Name: "note", SchemaName: "agent-notes", SchemaVersion: "2.0.0", Shadowed: true},
-			{Name: "note", SchemaName: "project-schema-overrides", SchemaVersion: "1.0.0"},
+			{Name: "note", SchemaName: "project-schema-overrides", SchemaVersion: "1.0.0", SchemaID: "pack-overrides"},
 		},
 		RelationshipTypes: []CompiledType{
 			{Name: "annotates", SourceType: "note", TargetType: "note", Shadowed: true},
@@ -201,6 +201,21 @@ func TestUIRouteSchemaHidesShadowedTypes(t *testing.T) {
 	}
 	if strings.Contains(body, "annotates") {
 		t.Errorf("shadowed relationship must not render: %s", body)
+	}
+
+	// The winning type is project-owned, so no blueprint heading survives to
+	// carry its origin: the row itself must name and link the pack, in the
+	// summary the reader sees while the card is collapsed (the shadowing spec's
+	// step 3 asserts exactly that visibility).
+	doc := parseDOM(t, body)
+	card := schemaCardFor(t, doc, "note")
+	if card == nil {
+		t.Fatal("winning note card missing")
+	}
+	if link := findLinkHref(elementChild(card, "summary"), "/schema/packs/pack-overrides"); link == nil {
+		t.Error("the winning project-owned type must link its pack from the visible summary")
+	} else if !strings.Contains(nodeText(link), "project-schema-overrides v1.0.0") {
+		t.Errorf("pack badge text = %q", nodeText(link))
 	}
 }
 
