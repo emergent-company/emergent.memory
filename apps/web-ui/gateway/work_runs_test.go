@@ -160,7 +160,7 @@ func TestWorkPreviewBoardSlotRendersWorkRuns(t *testing.T) {
 		"12/30 steps",
 		"1m",
 		`href="https://github.com/acme/repo/pull/42"`,
-		"Opened https://github.com/acme/repo/pull/42.",
+		`Opened <a href="https://github.com/acme/repo/pull/42"`,
 		`href="/runs/run-1"`,
 		`data-testid="board-run-link"`,
 	} {
@@ -184,6 +184,72 @@ func TestWorkPreviewBoardSlotRendersWorkRuns(t *testing.T) {
 	// The Activity empty state no longer claims nothing happened at all.
 	if !strings.Contains(body, `data-testid="board-preview-comment-empty"`) || !strings.Contains(body, "No comments yet") {
 		t.Errorf("activity empty state must say comments, not activity:\n%s", body)
+	}
+}
+
+// TestWorkPreviewRunOutcomeRendersMarkdown is the regression for the captured
+// feedback on [data-testid="board-run-outcome"]: a run's outcome is
+// agent-authored markdown, so it renders as authored (headings, bold, links)
+// instead of printing "## PR" and "**URL:**" literally. The drawer body is
+// clamped to ten lines so one summary cannot push the section off the narrow
+// pane, and "Full text" opens a modal carrying the complete, unclamped outcome.
+func TestWorkPreviewRunOutcomeRendersMarkdown(t *testing.T) {
+	outcome := "## PR\n- **URL:** https://github.com/acme/repo/pull/7\n\n<script>alert(1)</script>"
+	body := renderHTML(t, workPreviewRuns([]WorkItemRun{{
+		ID:        "run-md",
+		AgentName: "coding",
+		Status:    "completed",
+		StartedAt: "2026-11-18T09:00:00Z",
+		Summary:   map[string]any{"summary": outcome},
+	}}))
+
+	for _, want := range []string{
+		`data-testid="board-run-outcome"`,
+		"<h2>PR</h2>",
+		"<strong>URL:</strong>",
+		`data-testid="board-run-outcome-expand"`,
+		`data-dialog-open="board-run-outcome-modal-run-md"`,
+		`id="board-run-outcome-modal-run-md"`,
+		`data-testid="board-run-outcome-full"`,
+		"Run outcome",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("run outcome missing %q:\n%s", want, body)
+		}
+	}
+	for _, not := range []string{"## PR", "**URL:**", "<script"} {
+		if strings.Contains(body, not) {
+			t.Errorf("run outcome still contains %q:\n%s", not, body)
+		}
+	}
+	// The clamp belongs to the drawer body only: the modal exists to show the
+	// whole outcome, so clamping it too would defeat the control.
+	if got := strings.Count(body, "line-clamp-10"); got != 1 {
+		t.Errorf("line-clamp-10 appears %d times, want only the drawer body:\n%s", got, body)
+	}
+	// Both the clamped body and the modal carry the rendered markdown.
+	if got := strings.Count(body, "<h2>PR</h2>"); got != 2 {
+		t.Errorf("rendered markdown appears %d times, want drawer + modal:\n%s", got, body)
+	}
+}
+
+// TestWorkPreviewRunOutcomeKeepsToneClass pins that rendering the outcome as
+// markdown does not drop its severity: a failure still reads in the error
+// colour and a parked run in the warning colour.
+func TestWorkPreviewRunOutcomeKeepsToneClass(t *testing.T) {
+	cases := []struct {
+		tone  string
+		class string
+	}{
+		{"error", "text-error"},
+		{"warning", "text-warning"},
+		{"", "text-muted"},
+	}
+	for _, c := range cases {
+		body := renderHTML(t, workPreviewRunOutcome(boardRunRow{ID: "run-1", Outcome: "outcome", OutcomeTone: c.tone}))
+		if !strings.Contains(body, "memory-md line-clamp-10 text-xs break-words "+c.class) {
+			t.Errorf("tone %q: outcome body missing %q:\n%s", c.tone, c.class, body)
+		}
 	}
 }
 
