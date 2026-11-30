@@ -103,7 +103,44 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 
 	r.applyTypeTree(ctx, projectID, response)
 
+	// A pack installed before #1515 still declares the reserved root, because a
+	// stored pack is not rewritten and the write-time guard (reserved_root_
+	// declaration.go) only refuses new declarations. The root is implicit and
+	// declares nothing, so it is not a compiled type: every compiled read below
+	// (the Schema page, the agent/board type pickers, the object preview) would
+	// otherwise offer the reserved root as an ordinary selectable type, and a
+	// picker that writes an allowlist then sends it back to a write that refuses
+	// it (agents.ValidateObjectTypesAllowlist, #1570). Drop it after the tree has
+	// resolved, so the ancestry and the resolved property set of every real type
+	// are unchanged and only the entry the view offers goes away.
+	response.ObjectTypes = dropReservedRootObjectType(response.ObjectTypes)
+
 	return response, nil
+}
+
+// dropReservedRootObjectType removes the reserved root from the compiled object
+// types. It is the read-side half of the rule the write paths enforce: the root
+// is implicit in every project, declares nothing and cannot be created
+// (ValidateCreateTypeName) or named in an object-type allowlist
+// (agents.ValidateObjectTypesAllowlist), so a compiled view must not offer it.
+//
+// A stale declaration arrives from a pack installed before #1515, and the
+// registry row it materialised is removed by the object-type-hierarchy backfill
+// (task 2.14); until that lands, this filter is what keeps the pickers honest.
+//
+// Matching is the exact reserved spelling modulo surrounding space, the same
+// rule as the write refusal. Case is deliberately NOT folded: a live project
+// type spelled differently from the root only in case (design D3/D8, task 2.10)
+// is a type of its own, and hiding it would remove a legitimate picker entry.
+func dropReservedRootObjectType(objectTypes []ObjectTypeSchema) []ObjectTypeSchema {
+	kept := objectTypes[:0]
+	for _, objectType := range objectTypes {
+		if strings.TrimSpace(objectType.Name) == RootTypeName {
+			continue
+		}
+		kept = append(kept, objectType)
+	}
+	return kept
 }
 
 // addProjectedAncestors appends the project's live projected registry rows to the
