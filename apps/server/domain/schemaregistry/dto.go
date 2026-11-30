@@ -96,7 +96,13 @@ type ObjectTypeVersionDTO struct {
 	Namespace        *string         `bun:"namespace" json:"namespace"`
 	CreatedBy        *string         `bun:"created_by" json:"created_by"`
 	CreatedAt        time.Time       `bun:"created_at" json:"created_at"`
-	Active           bool            `bun:"-" json:"active"`
+	// ParentType is the parent edge in force when this version was written, not
+	// the live edge: the version trigger copies parent_type whenever it changes,
+	// so a re-parent is explainable through the history. It is null for a
+	// direct child of the reserved root and for snapshots written before the
+	// hierarchy column existed.
+	ParentType *string `bun:"parent_type" json:"parentType,omitempty"`
+	Active     bool    `bun:"-" json:"active"`
 }
 
 // ObjectTypeHistoryResponse is the API response for a type's version history.
