@@ -5,6 +5,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/domain/agents"
 	"github.com/emergent-company/emergent.memory/domain/schemas"
+	"github.com/emergent-company/emergent.memory/domain/skills"
 )
 
 // BlueprintManifest is the typed shape of a blueprint's opaque manifest JSON.
@@ -271,8 +272,39 @@ type AgentToolPolicy struct {
 type SkillManifest struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
-	Content     string         `json:"content"`
+	Content     string         `json:"content"` // the SKILL.md body
 	Metadata    map[string]any `json:"metadata,omitempty"`
+	// Files are the skill's sibling files (scripts/, references/, assets/),
+	// excluding SKILL.md itself. A blueprint's directory tree is authoritative:
+	// applying it replaces the stored bundle, so a file the tree no longer
+	// carries is deleted.
+	Files []SkillFileManifest `json:"files,omitempty"`
+}
+
+// SkillFileManifest is one bundle file as stored in a blueprint manifest.
+// Content is base64 in JSON (encoding/json's form for []byte) because
+// skills.SkillFile deliberately never serialises its bytes — a REST response
+// must not carry them.
+type SkillFileManifest struct {
+	Path    string `json:"path"`
+	Content []byte `json:"content"`
+	Mode    int    `json:"mode,omitempty"` // 420 (0644) | 493 (0755); 0 means 0644
+}
+
+// SkillFiles converts the manifest wire form to the domain form.
+func SkillFiles(in []SkillFileManifest) []skills.SkillFile {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]skills.SkillFile, len(in))
+	for i, f := range in {
+		mode := f.Mode
+		if mode == 0 {
+			mode = skills.FileModeData
+		}
+		out[i] = skills.SkillFile{Path: f.Path, Content: f.Content, Mode: mode}
+	}
+	return out
 }
 
 // SeedManifest describes seed graph objects and relationships.

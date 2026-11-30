@@ -757,6 +757,10 @@ func (s *Service) applyAgents(ctx context.Context, projectID, blueprintID, bpNam
 // org_id NULL). Both paths run the exported skills validation (name pattern,
 // non-empty description/content, content size cap). Updates preserve
 // provenance metadata unless the manifest explicitly provides new metadata.
+//
+// The skill row and its file bundle are written in one transaction. The
+// manifest's directory tree is authoritative for the bundle: re-applying a
+// blueprint whose skill lost a file deletes that file.
 func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifest, provenance *SkillProvenance) (ApplyCounts, error) {
 	var counts ApplyCounts
 	existing, err := s.skillsRepo.FindAll(ctx, nil, nil)
@@ -783,7 +787,7 @@ func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifes
 			if err := skills.ValidateUpdateSkill(*dto, maxContentSize); err != nil {
 				return counts, err
 			}
-			if _, err := s.skillsRepo.Update(ctx, cur.ID, dto); err != nil {
+			if _, err := s.skillsRepo.UpdateWithFiles(ctx, cur.ID, dto, SkillFiles(sm.Files)); err != nil {
 				return counts, err
 			}
 			counts.Updated++
@@ -815,7 +819,7 @@ func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifes
 			Metadata:    md,
 			// nil ProjectID/OrgID = global scope
 		}
-		if err := s.skillsRepo.Create(ctx, skill); err != nil {
+		if err := s.skillsRepo.CreateWithFiles(ctx, skill, SkillFiles(sm.Files)); err != nil {
 			return counts, err
 		}
 		counts.Created++

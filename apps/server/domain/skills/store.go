@@ -39,6 +39,18 @@ func WithMaxContentSize(n int) RepositoryOption {
 	return func(r *Repository) { r.maxContentSize = n }
 }
 
+// WithMaxBundleBytes overrides the maximum total size of a skill's file bundle.
+// Values <= 0 fall back to DefaultMaxBundleBytes.
+func WithMaxBundleBytes(n int) RepositoryOption {
+	return func(r *Repository) { r.maxBundleBytes = n }
+}
+
+// WithMaxBundleFiles overrides the maximum number of files in a skill bundle.
+// Values <= 0 fall back to DefaultMaxBundleFiles.
+func WithMaxBundleFiles(n int) RepositoryOption {
+	return func(r *Repository) { r.maxBundleFiles = n }
+}
+
 // WithNotifier installs the lifecycle announcer. Absent means this process has
 // no notifications domain (the CLI, the dev MCP, unit tests), so writes are
 // silent by design.
@@ -52,6 +64,8 @@ type Repository struct {
 	log            *slog.Logger
 	embedder       Embedder // nil when embeddings are disabled/unavailable
 	maxContentSize int
+	maxBundleBytes int
+	maxBundleFiles int
 	notifier       SkillEventNotifier // nil when the notifications domain is not loaded
 }
 
@@ -61,6 +75,8 @@ func NewRepository(db bun.IDB, log *slog.Logger, opts ...RepositoryOption) *Repo
 		db:             db,
 		log:            log.With(logger.Scope("skills.repo")),
 		maxContentSize: DefaultMaxContentSize,
+		maxBundleBytes: DefaultMaxBundleBytes,
+		maxBundleFiles: DefaultMaxBundleFiles,
 	}
 	for _, o := range opts {
 		o(r)
@@ -72,6 +88,16 @@ func NewRepository(db bun.IDB, log *slog.Logger, opts ...RepositoryOption) *Repo
 // default when unset).
 func (r *Repository) MaxContentSize() int {
 	return normalizeMaxContentSize(r.maxContentSize)
+}
+
+// MaxBundleBytes returns the configured bundle size cap.
+func (r *Repository) MaxBundleBytes() int {
+	return normalizeMaxBundleBytes(r.maxBundleBytes)
+}
+
+// MaxBundleFiles returns the configured bundle file-count cap.
+func (r *Repository) MaxBundleFiles() int {
+	return normalizeMaxBundleFiles(r.maxBundleFiles)
 }
 
 // computeContentHash returns the lowercase hex SHA-256 of the given content.
@@ -394,30 +420,42 @@ func (r *Repository) GetOrgIDForProject(ctx context.Context, projectID string) (
 // write path (REST, MCP, CLI, blueprint) shares the same behavior; embedding failure is
 // non-fatal and leaves the embedding null.
 func (r *Repository) Create(ctx context.Context, s *Skill) error {
-	ensureMetadata(s)
-	s.Metadata.ContentHash = computeContentHash(s.Content)
-	embedding := r.embedDescription(ctx, s.Description)
-
-	// Step 1: insert via Bun ORM, skipping the vector column entirely.
-	_, err := r.db.NewInsert().Model(s).ExcludeColumn("description_embedding").Exec(ctx)
-	if err != nil {
-		return r.wrapDBError("failed to create skill", err)
-	}
-
-	// Step 2: if an embedding was generated, update the vector column via raw SQL.
-	// The ?::vector cast works correctly in an UPDATE (single parameter binding).
-	if embedding != nil {
-		vectorStr := pgutils.FormatVector(embedding)
-		_, err = r.db.ExecContext(ctx,
-			`UPDATE kb.skills SET description_embedding = ?::vector WHERE id = ?`,
-			vectorStr, s.ID,
-		)
-		if err != nil {
-			return r.wrapDBError("failed to set skill embedding", err)
-		}
+	embedding := r.prepareCreate(ctx, s)
+	if err := r.createTx(ctx, r.db, s, embedding); err != nil {
+		return err
 	}
 	r.announce(ctx, SkillEventCreated, s)
 	return nil
+}
+
+// CreateWithFiles inserts a skill and its whole file bundle in one transaction:
+// a failure leaves neither the skill nor its files. This is the blueprint
+// ingestion path, where a skill without its scripts would be a broken skill.
+func (r *Repository) CreateWithFiles(ctx context.Context, s *Skill, files []SkillFile) error {
+	hash, err := r.prepareFiles(s.ID, files)
+	if err != nil {
+		return err
+	}
+	embedding := r.prepareCreate(ctx, s)
+	err = r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := r.createTx(ctx, tx, s, embedding); err != nil {
+			return err
+		}
+		return r.replaceFilesTx(ctx, tx, s.ID, files, hash)
+	})
+	if err != nil {
+		return err
+	}
+	r.announce(ctx, SkillEventCreated, s)
+	return nil
+}
+
+// prepareCreate applies the server-owned fields Create and CreateWithFiles
+// share, and returns the description embedding (nil when unavailable).
+func (r *Repository) prepareCreate(ctx context.Context, s *Skill) []float32 {
+	ensureMetadata(s)
+	s.Metadata.ContentHash = computeContentHash(s.Content)
+	return r.embedDescription(ctx, s.Description)
 }
 
 // Update applies partial updates to an existing skill. When content changes the
@@ -425,14 +463,59 @@ func (r *Repository) Create(ctx context.Context, s *Skill) error {
 // preserved verbatim. When the description changes a fresh embedding is
 // generated (non-fatal on failure — the old embedding is cleared as stale).
 func (r *Repository) Update(ctx context.Context, id uuid.UUID, dto *UpdateSkillDTO) (*Skill, error) {
-	// Load existing
 	existing, err := r.FindByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	descriptionChanged := applyUpdateFields(existing, dto)
 
-	now := time.Now()
+	var embedding []float32
+	if descriptionChanged {
+		embedding = r.embedDescription(ctx, existing.Description)
+	}
+	if err := r.updateTx(ctx, r.db, existing, descriptionChanged, embedding); err != nil {
+		return nil, err
+	}
+	// One announcement per call, on the single exit: the three write shapes above
+	// (embedding, no embedding, plain update) must not each announce.
+	r.announce(ctx, SkillEventUpdated, existing)
+	return existing, nil
+}
 
+// UpdateWithFiles applies an update and replaces the whole file bundle in one
+// transaction. Used by blueprint ingestion, where the manifest's directory tree
+// is authoritative: a file the tree no longer carries must disappear.
+func (r *Repository) UpdateWithFiles(ctx context.Context, id uuid.UUID, dto *UpdateSkillDTO, files []SkillFile) (*Skill, error) {
+	hash, err := r.prepareFiles(id, files)
+	if err != nil {
+		return nil, err
+	}
+	existing, err := r.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	descriptionChanged := applyUpdateFields(existing, dto)
+
+	var embedding []float32
+	if descriptionChanged {
+		embedding = r.embedDescription(ctx, existing.Description)
+	}
+	err = r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := r.updateTx(ctx, tx, existing, descriptionChanged, embedding); err != nil {
+			return err
+		}
+		return r.replaceFilesTx(ctx, tx, id, files, hash)
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.announce(ctx, SkillEventUpdated, existing)
+	return existing, nil
+}
+
+// applyUpdateFields mutates existing in place from dto and reports whether the
+// description changed (and therefore needs a fresh embedding).
+func applyUpdateFields(existing *Skill, dto *UpdateSkillDTO) bool {
 	if dto.Description != nil {
 		existing.Description = *dto.Description
 	}
@@ -446,39 +529,55 @@ func (r *Repository) Update(ctx context.Context, id uuid.UUID, dto *UpdateSkillD
 	// (it is the one metadata field the server owns and may overwrite).
 	ensureMetadata(existing)
 	existing.Metadata.ContentHash = computeContentHash(existing.Content)
-	existing.UpdatedAt = now
+	existing.UpdatedAt = time.Now()
+	return dto.Description != nil
+}
 
-	descriptionChanged := dto.Description != nil
+// createTx inserts an already-prepared skill on exec. Always Bun ORM for the
+// INSERT (excluding the vector column to avoid pgx binding issues with
+// vector(768)), then a separate raw UPDATE for description_embedding.
+func (r *Repository) createTx(ctx context.Context, exec bun.IDB, s *Skill, embedding []float32) error {
+	if _, err := exec.NewInsert().Model(s).ExcludeColumn("description_embedding").Exec(ctx); err != nil {
+		return r.wrapDBError("failed to create skill", err)
+	}
+	if embedding != nil {
+		if _, err := exec.ExecContext(ctx,
+			`UPDATE kb.skills SET description_embedding = ?::vector WHERE id = ?`,
+			pgutils.FormatVector(embedding), s.ID,
+		); err != nil {
+			return r.wrapDBError("failed to set skill embedding", err)
+		}
+	}
+	return nil
+}
+
+// updateTx writes an already-mutated skill on exec. A nil embedding after a
+// description change clears the old (stale) vector.
+func (r *Repository) updateTx(ctx context.Context, exec bun.IDB, existing *Skill, descriptionChanged bool, embedding []float32) error {
+	now := existing.UpdatedAt
 	var writeErr error
 	if descriptionChanged {
-		embedding := r.embedDescription(ctx, existing.Description)
 		if embedding != nil {
-			vectorStr := pgutils.FormatVector(embedding)
-			_, writeErr = r.db.ExecContext(ctx,
+			_, writeErr = exec.ExecContext(ctx,
 				`UPDATE kb.skills SET description = ?, content = ?, metadata = ?, description_embedding = ?::vector, updated_at = ? WHERE id = ?`,
-				existing.Description, existing.Content, existing.Metadata, vectorStr, now, id,
+				existing.Description, existing.Content, existing.Metadata, pgutils.FormatVector(embedding), now, existing.ID,
 			)
 		} else {
-			// Description changed but no embedding available: clear the old (stale) embedding.
-			_, writeErr = r.db.ExecContext(ctx,
+			_, writeErr = exec.ExecContext(ctx,
 				`UPDATE kb.skills SET description = ?, content = ?, metadata = ?, description_embedding = NULL, updated_at = ? WHERE id = ?`,
-				existing.Description, existing.Content, existing.Metadata, now, id,
+				existing.Description, existing.Content, existing.Metadata, now, existing.ID,
 			)
 		}
 	} else {
-		// No description change: update other fields with Bun ORM
-		_, writeErr = r.db.NewUpdate().Model(existing).
+		_, writeErr = exec.NewUpdate().Model(existing).
 			Column("description", "content", "metadata", "updated_at").
-			Where("id = ?", id).
+			Where("id = ?", existing.ID).
 			Exec(ctx)
 	}
 	if writeErr != nil {
-		return nil, r.wrapDBError("failed to update skill", writeErr)
+		return r.wrapDBError("failed to update skill", writeErr)
 	}
-	// One announcement per call, on the single exit: the three write shapes above
-	// (embedding, no embedding, plain update) must not each announce.
-	r.announce(ctx, SkillEventUpdated, existing)
-	return existing, nil
+	return nil
 }
 
 // RestoreSkill returns a skill to the active lifecycle state without replacing
@@ -528,6 +627,159 @@ func (r *Repository) Delete(ctx context.Context, id uuid.UUID) error {
 	n, _ := result.RowsAffected()
 	if n == 0 {
 		return apperror.NewNotFound("skill", id.String())
+	}
+	return nil
+}
+
+// ──────────────────────────────────────────────
+// Bundle files (kb.skill_files)
+// ──────────────────────────────────────────────
+
+// ListFiles returns the metadata of a skill's stored files, ordered by path.
+// Contents are never read here: a list response must not carry every bundle's
+// bytes.
+func (r *Repository) ListFiles(ctx context.Context, skillID uuid.UUID) ([]SkillFileMeta, error) {
+	var files []*SkillFile
+	err := r.db.NewSelect().
+		Model(&files).
+		Column("path", "size", "mode", "sha256").
+		Where("sf.skill_id = ?", skillID).
+		OrderExpr("sf.path ASC").
+		Scan(ctx)
+	if err != nil {
+		return nil, apperror.NewInternal("failed to list skill files", err)
+	}
+	metas := make([]SkillFileMeta, len(files))
+	for i, f := range files {
+		metas[i] = f.Meta()
+	}
+	return metas, nil
+}
+
+// ListFilesWithContent returns a skill's stored files including their bytes.
+// It is the materialisation and export read path; every other caller should use
+// ListFiles.
+func (r *Repository) ListFilesWithContent(ctx context.Context, skillID uuid.UUID) ([]SkillFile, error) {
+	var files []*SkillFile
+	err := r.db.NewSelect().
+		Model(&files).
+		Where("sf.skill_id = ?", skillID).
+		OrderExpr("sf.path ASC").
+		Scan(ctx)
+	if err != nil {
+		return nil, apperror.NewInternal("failed to read skill files", err)
+	}
+	out := make([]SkillFile, len(files))
+	for i, f := range files {
+		out[i] = *f
+	}
+	return out, nil
+}
+
+// GetFile returns one stored file by its relative path.
+func (r *Repository) GetFile(ctx context.Context, skillID uuid.UUID, filePath string) (*SkillFile, error) {
+	if err := ValidateFilePath(filePath); err != nil {
+		return nil, err
+	}
+	f := new(SkillFile)
+	err := r.db.NewSelect().
+		Model(f).
+		Where("sf.skill_id = ?", skillID).
+		Where("sf.path = ?", filePath).
+		Scan(ctx)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, apperror.NewNotFound("skill file", filePath)
+		}
+		return nil, apperror.NewInternal("failed to get skill file", err)
+	}
+	return f, nil
+}
+
+// ReplaceFiles replaces a skill's whole file set in one transaction: files
+// absent from the new set are deleted, the new ones are upserted, and
+// metadata.files_hash is updated. Replacing with an empty set clears the bundle.
+//
+// Replace, not upsert-each, is the contract: a re-import that drops a file must
+// make it disappear, and a crash must not leave half a bundle. Passing files is
+// how a body-only update stays possible — that path never calls this method, so
+// the files are untouched.
+//
+// The returned hash is the bundle hash now stored in metadata.files_hash; it is
+// the idempotency anchor for re-import.
+func (r *Repository) ReplaceFiles(ctx context.Context, skillID uuid.UUID, files []SkillFile) (string, error) {
+	hash, err := r.prepareFiles(skillID, files)
+	if err != nil {
+		return "", err
+	}
+	if err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return r.replaceFilesTx(ctx, tx, skillID, files, hash)
+	}); err != nil {
+		return "", err
+	}
+	return hash, nil
+}
+
+// prepareFiles validates and stamps a bundle, returning its hash. Validation
+// runs before any transaction so a rejected bundle writes nothing.
+func (r *Repository) prepareFiles(skillID uuid.UUID, files []SkillFile) (string, error) {
+	if err := ValidateBundleFiles(files, r.MaxBundleBytes(), r.MaxBundleFiles()); err != nil {
+		return "", err
+	}
+	for i := range files {
+		files[i].Size = len(files[i].Content)
+		files[i].SHA256 = FileSHA256(files[i].Content)
+	}
+	return BundleHash(files), nil
+}
+
+// replaceFilesTx is the transaction body shared by ReplaceFiles and the
+// blueprint-ish *WithFiles paths: stale paths are deleted, the rest upserted,
+// and metadata.files_hash recorded, all on exec.
+func (r *Repository) replaceFilesTx(ctx context.Context, exec bun.IDB, skillID uuid.UUID, files []SkillFile, hash string) error {
+	// The skill row is the anchor: verify it in-language (bun's Scan into a
+	// scalar returns sql.ErrNoRows) so a stray skill_id cannot insert files
+	// that dangle until the FK check fires with a confusing error.
+	var exists bool
+	if err := exec.NewSelect().TableExpr("kb.skills").ColumnExpr("true").
+		Where("id = ?", skillID).Scan(ctx, &exists); err != nil {
+		if err == sql.ErrNoRows {
+			return apperror.NewNotFound("skill", skillID.String())
+		}
+		return apperror.NewInternal("failed to resolve skill for file update", err)
+	}
+
+	// The id is stamped here, not before the transaction: CreateWithFiles has no
+	// skill id until its INSERT returns one.
+	for i := range files {
+		files[i].SkillID = skillID
+	}
+
+	del := exec.NewDelete().Model((*SkillFile)(nil)).Where("skill_id = ?", skillID)
+	if len(files) > 0 {
+		paths := make([]string, len(files))
+		for i := range files {
+			paths[i] = files[i].Path
+		}
+		del = del.Where("path NOT IN (?)", bun.In(paths))
+	}
+	if _, err := del.Exec(ctx); err != nil {
+		return apperror.NewInternal("failed to remove stale skill files", err)
+	}
+
+	if len(files) > 0 {
+		if _, err := exec.NewInsert().Model(&files).
+			On("CONFLICT (skill_id, path) DO UPDATE SET content = EXCLUDED.content, size = EXCLUDED.size, mode = EXCLUDED.mode, sha256 = EXCLUDED.sha256").
+			Exec(ctx); err != nil {
+			return apperror.NewInternal("failed to write skill files", err)
+		}
+	}
+
+	if _, err := exec.ExecContext(ctx,
+		`UPDATE kb.skills
+		    SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{files_hash}', to_jsonb(?::text), true)
+		  WHERE id = ?`, hash, skillID); err != nil {
+		return apperror.NewInternal("failed to record skill bundle hash", err)
 	}
 	return nil
 }
