@@ -1114,3 +1114,35 @@ func TestObjectWorkBlockPanelPageSurfaceKeepsRedirect(t *testing.T) {
 		}
 	}
 }
+
+// TestObjectWorkControlMenusUnfoldRightInDrawer is the captured feedback from
+// #1497: the preview drawer's status menu was anchored by its end edge
+// (dropdown-end), so it hung most of a menu width past the drawer's leading
+// edge and was clipped by the drawer body's scroll container — it read as
+// sliding under the page content. The drawer's status/assignee pickers must
+// unfold to the right (start-edge alignment) so the whole menu stays inside the
+// drawer. The full object page's metadata rail has room to the left and keeps
+// the end alignment.
+func TestObjectWorkControlMenusUnfoldRightInDrawer(t *testing.T) {
+	obj := &GraphObject{ID: "o1", Type: "Task", Key: "t1", Status: "ready", Assignee: "sam"}
+	drawer := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{TypeLabel: "Task", HasWorkflow: true}, nil, objectPreviewChrome{
+		Status:    &objectStatusControl{Show: true, Options: []string{"ready", "review", "done"}},
+		Assignees: []boardAssigneeCandidate{{Value: "sam", Label: "sam"}},
+		Surface:   objectWorkControlTarget{ObjectID: obj.ID, Preview: true, Actions: "board"},
+	}))
+	if got := strings.Count(drawer, `class="dropdown dropdown-start"`); got != 2 {
+		t.Errorf("drawer status/assignee pickers should unfold right (dropdown-start), got %d:\n%s", got, drawer)
+	}
+	if strings.Contains(drawer, "dropdown-end") {
+		t.Errorf("drawer picker still anchors its end edge, so its menu hangs outside the drawer:\n%s", drawer)
+	}
+
+	page := renderHTML(t, objectWorkflowPanel(obj,
+		&objectStatusControl{Show: true, Options: []string{"ready", "review", "done"}},
+		[]boardAssigneeCandidate{{Value: "sam", Label: "sam"}},
+		objectWorkControlTarget{ObjectID: obj.ID},
+	))
+	if got := strings.Count(page, `class="dropdown dropdown-end"`); got != 2 {
+		t.Errorf("object page rail should keep the end alignment, got %d:\n%s", got, page)
+	}
+}
