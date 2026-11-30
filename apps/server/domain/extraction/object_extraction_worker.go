@@ -18,6 +18,7 @@ import (
 
 	domainagents "github.com/emergent-company/emergent.memory/domain/agents"
 	"github.com/emergent-company/emergent.memory/domain/branches"
+	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/documents"
 	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
 	"github.com/emergent-company/emergent.memory/domain/graph"
@@ -1536,19 +1537,20 @@ func (w *ObjectExtractionWorker) persistResults(
 	// path relies on the static EntityExtractionSchema fallback and must not be
 	// zeroed) and can be turned off per project via extract.strict_types.
 	strict := true
-	quarantine := true
+	// unknownTypeFallback is the resolved three-way policy: what an object whose
+	// type is outside the effective schema becomes. The default is quarantine
+	// (retain for review, write no object), which was the only behaviour before
+	// the policy existed.
+	unknownTypeFallback := pipeline.UnknownTypeQuarantine
 	if w.projectsRepo != nil {
 		if project, perr := w.projectsRepo.GetByID(ctx, job.ProjectID, false); perr == nil && project != nil {
 			if pol, polerr := pipeline.Resolve(project.PipelineMode, project.PipelinePolicy); polerr == nil {
 				strict = pol.Extract.StrictTypes
 				// The resolved fallback, not the legacy flag directly: an unset
-				// fallback resolves to the flag's value, so this is the same
-				// answer for every policy stored before extract.unknown_type_fallback
-				// existed. It is deliberately "!= drop" rather than
-				// "== quarantine" because a `thing` fallback has no write branch
-				// yet and must retain the payload (quarantine) instead of
-				// discarding it until that branch exists.
-				quarantine = pol.Extract.ResolveUnknownTypeFallback(pol.Apply) != pipeline.UnknownTypeDrop
+				// fallback resolves through apply.quarantine_unknown_types, so
+				// this is the same answer for every policy stored before
+				// extract.unknown_type_fallback existed.
+				unknownTypeFallback = pol.Extract.ResolveUnknownTypeFallback(pol.Apply)
 			}
 		}
 	}
@@ -1607,26 +1609,50 @@ func (w *ObjectExtractionWorker) persistResults(
 	droppedObjectTypes := []string{}
 	seenDroppedObjectTypes := map[string]bool{}
 	var quarantined []QuarantineItem
+	// rootSchema is the catalogue's root definition, resolved once per run and
+	// used only to validate a `thing` fallback write. It is never added to
+	// `schemas.ObjectSchemas`, so the type list the extractor is asked to
+	// produce is unchanged by the fallback (design D12).
+	var rootSchema *agents.ObjectSchema
 	for _, entity := range output.Entities {
+		// unclassified is set when this entity's type is outside the schema and
+		// the policy persists it under the reserved root instead of discarding it.
+		unclassified := false
 		if filterObjects && !allowedObjects[entity.Type] {
-			droppedObjects++
+			// The proposed type is recorded whichever branch runs: this list is
+			// the run's report of what the extractor proposed outside the schema.
 			if !seenDroppedObjectTypes[entity.Type] {
 				seenDroppedObjectTypes[entity.Type] = true
 				droppedObjectTypes = append(droppedObjectTypes, entity.Type)
 			}
-			if quarantine {
-				quarantined = append(quarantined, QuarantineItem{
-					Kind:     "object",
-					TypeName: entity.Type,
-					Payload: map[string]any{
-						"type":        entity.Type,
-						"name":        entity.Name,
-						"description": entity.Description,
-						"properties":  entity.Properties,
-					},
-				})
+			switch unknownTypeFallback {
+			case pipeline.UnknownTypeDrop:
+				// Drop writes neither an object nor a quarantine row.
+				droppedObjects++
+				continue
+			case pipeline.UnknownTypeThing:
+				// Persisted under the root below, so it is not discarded and not
+				// counted as a dropped object.
+				unclassified = true
+				if rootSchema == nil {
+					resolved, serr := loadRootObjectSchema()
+					if serr != nil {
+						// No root definition means the fallback cannot validate its
+						// write. Fail closed to quarantine rather than storing an
+						// unvalidated object or losing the payload.
+						w.log.Warn("unclassified fallback: catalogue root unavailable, quarantining instead",
+							logger.Error(serr))
+						droppedObjects++
+						quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
+						continue
+					}
+					rootSchema = &resolved
+				}
+			default: // pipeline.UnknownTypeQuarantine
+				droppedObjects++
+				quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
+				continue
 			}
-			continue
 		}
 		// Identity resolution: when the extractor referenced an existing
 		// object (prompt context from the project's main graph), persist the
@@ -1669,10 +1695,33 @@ func (w *ObjectExtractionWorker) persistResults(
 			properties["_extraction_source"] = *job.SourceType
 		}
 
+		objectType := entity.Type
+		if unclassified {
+			// Rewrite the write into the reserved root and validate it against the
+			// catalogue's root definition — the project's schema set need not carry
+			// the root, and graph validation would pass the type through unvalidated.
+			validated, fallbackErr := applyUnclassifiedFallback(entity, properties, *rootSchema, job)
+			if fallbackErr != nil {
+				// Refused: the payload does not satisfy the root's definition, so it
+				// is not written as a root object. Quarantine it instead of losing
+				// it, which is also the pre-policy behaviour for an unknown type.
+				w.log.Warn("unclassified fallback refused, quarantining instead",
+					slog.String("name", entity.Name),
+					slog.String("type", entity.Type),
+					logger.Error(fallbackErr))
+				droppedObjects++
+				quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
+				continue
+			}
+			properties = validated
+			objectType = catalog.RootTypeName
+		}
+
+		var persistedObjectID uuid.UUID
 		if key != "" {
 			// Upsert: merge into existing object when (project_id, type, key) matches.
 			graphObj, created, err := w.graphWriter.CreateOrUpdate(ctx, projectID, &graph.CreateGraphObjectRequest{
-				Type:            entity.Type,
+				Type:            objectType,
 				Key:             &key,
 				Name:            &name,
 				Properties:      properties,
@@ -1687,6 +1736,7 @@ func (w *ObjectExtractionWorker) persistResults(
 					logger.Error(err))
 				continue
 			}
+			persistedObjectID = graphObj.ID
 			tempIDToObjectID[entity.TempID] = graphObj.ID
 			createdObjectIDs = append(createdObjectIDs, graphObj.ID.String())
 			if created {
@@ -1697,7 +1747,7 @@ func (w *ObjectExtractionWorker) persistResults(
 		} else {
 			// No name → cannot key for dedup, fall back to plain Create.
 			graphObj, err := w.graphWriter.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
-				Type:            entity.Type,
+				Type:            objectType,
 				Properties:      properties,
 				Status:          stringPtr("suggested"),
 				BranchID:        stagingBranchID,
@@ -1709,9 +1759,17 @@ func (w *ObjectExtractionWorker) persistResults(
 					logger.Error(err))
 				continue
 			}
+			persistedObjectID = graphObj.ID
 			tempIDToObjectID[entity.TempID] = graphObj.ID
 			createdObjectIDs = append(createdObjectIDs, graphObj.ID.String())
 			objectsCreated++
+		}
+
+		if unclassified {
+			// The row records the proposed type while pointing at the object that
+			// now carries the content, so a reviewer can find and reclassify it.
+			id := persistedObjectID.String()
+			quarantined = append(quarantined, unknownTypeQuarantineItem(entity, &id))
 		}
 	}
 
@@ -1721,7 +1779,12 @@ func (w *ObjectExtractionWorker) persistResults(
 	for _, rel := range output.Relationships {
 		if filterRelationships && !allowedRelationships[rel.Type] {
 			droppedRelationships++
-			if quarantine {
+			// A relationship type has no root fallback: rewriting an edge to the
+			// object root would invent a relationship type out of an object type
+			// namespace. So `drop` discards it and both `quarantine` and `thing`
+			// retain it for review — the fallback that says "keep the leak" keeps
+			// this one too, and only `drop` (which writes nothing at all) loses it.
+			if unknownTypeFallback != pipeline.UnknownTypeDrop {
 				quarantined = append(quarantined, QuarantineItem{
 					Kind:     "relationship",
 					TypeName: rel.Type,
