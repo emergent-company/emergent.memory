@@ -3,6 +3,7 @@ package extraction
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -356,4 +357,80 @@ func TestPersistResultsUnknownTypeThingMarkerIsSearchable(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, byReason, 2, "both fallback writes carry the rejection reason")
+}
+
+// failingGraphWriter fails every object write, so the fallback's writer-error
+// path can be driven without injecting a database fault.
+type failingGraphWriter struct{ err error }
+
+func (f *failingGraphWriter) Create(_ context.Context, _ uuid.UUID, _ *graph.CreateGraphObjectRequest, _ *uuid.UUID) (*graph.GraphObjectResponse, error) {
+	return nil, f.err
+}
+
+func (f *failingGraphWriter) CreateOrUpdate(_ context.Context, _ uuid.UUID, _ *graph.CreateGraphObjectRequest, _ *uuid.UUID) (*graph.GraphObjectResponse, bool, error) {
+	return nil, false, f.err
+}
+
+func (f *failingGraphWriter) CreateRelationship(_ context.Context, _ uuid.UUID, _ *graph.CreateGraphRelationshipRequest, _ *uuid.UUID) (*graph.GraphRelationshipResponse, error) {
+	return nil, f.err
+}
+
+// TestPersistResultsUnknownTypeThingQuarantinesFailedWrite pins the third way a
+// `thing` write can end: a graph writer error must not drop the extraction. The
+// payload is retained in quarantine with the proposed type, exactly as a write
+// the root definition refuses is. Both writer paths are covered — the named
+// entity upsert and the unnamed entity create.
+func TestPersistResultsUnknownTypeThingQuarantinesFailedWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		entity agents.InternalEntity
+	}{
+		{
+			name: "upsert path",
+			entity: agents.InternalEntity{
+				TempID: "p1", Name: "Ada", Type: fallbackFixtureType,
+				Description: "an invented type",
+				Properties:  map[string]any{"role": "CEO"},
+			},
+		},
+		{
+			name: "create path (no name)",
+			entity: agents.InternalEntity{
+				TempID: "p1", Type: fallbackFixtureType,
+				Description: "an invented type",
+				Properties:  map[string]any{"role": "CEO"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFallbackHarness(t, pipeline.UnknownTypeThing)
+			h.worker.graphWriter = &failingGraphWriter{err: errors.New("simulated graph write failure")}
+
+			result, err := h.worker.persistResults(
+				h.ctx,
+				h.job(),
+				&agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{tc.entity}},
+				nil, 0, nil, h.schemas,
+			)
+			require.NoError(t, err)
+
+			require.Empty(t, h.objects(t), "a failed fallback write must not persist an object")
+
+			rows := h.quarantineRows(t)
+			require.Len(t, rows, 1, "the failed fallback payload is retained for review")
+			require.Equal(t, "object", rows[0].Kind)
+			require.Equal(t, fallbackFixtureType, rows[0].TypeName, "the row keeps the proposed type")
+			require.Equal(t, QuarantineReasonUnknownType, rows[0].Reason)
+			require.Nil(t, rows[0].ObjectID, "no object was written to point at")
+			require.Equal(t, tc.entity.Name, rows[0].Payload["name"])
+			props, ok := rows[0].Payload["properties"].(map[string]any)
+			require.True(t, ok, "the proposed properties are retained")
+			require.Equal(t, "CEO", props["role"])
+
+			require.Equal(t, 0, result.ObjectsCreated)
+			require.Equal(t, 0, result.ObjectsMerged)
+			require.Equal(t, 1, result.DroppedObjects, "an unwritten fallback is a dropped object")
+			require.Equal(t, 1, result.Quarantined)
+		})
+	}
 }

@@ -93,7 +93,8 @@ func unclassifiedMarker(entity agents.InternalEntity, job *ObjectExtractionJob) 
 // unknownTypeQuarantineItem builds the quarantine row for an entity whose type
 // is outside the effective schema. objectID is set only by the `thing` fallback,
 // where the payload was persisted as a root-typed object and the row points at
-// it; it is nil when the payload was retained without being written.
+// it; it is nil when the payload was retained without being written, including
+// when the fallback's graph write itself failed.
 func unknownTypeQuarantineItem(entity agents.InternalEntity, objectID *string) QuarantineItem {
 	return QuarantineItem{
 		Kind:     "object",

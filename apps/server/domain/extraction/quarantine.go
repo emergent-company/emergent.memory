@@ -30,7 +30,8 @@ type QuarantineItem struct {
 	// ObjectID is the graph object the payload was persisted as, set only by the
 	// `thing` fallback: the row keeps the proposed type for review while pointing
 	// at the root-typed object that now carries the content. Nil for a payload
-	// that was not written (quarantine, drop, or a refused fallback write).
+	// that was not written (quarantine, drop, a refused fallback write, or a
+	// fallback write the graph writer failed).
 	ObjectID *string `json:"object_id,omitempty"`
 }
 
