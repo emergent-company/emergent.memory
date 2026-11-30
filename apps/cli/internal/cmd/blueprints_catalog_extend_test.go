@@ -136,6 +136,27 @@ func TestCatalogInstallReportsProjectedAncestors(t *testing.T) {
 	}
 }
 
+// TestCatalogInstallReportsRefusedNames pins the CLI half of the retired-type
+// report: the server installs the rest of the request and lists the retired name
+// under `refused`, so the command must name it instead of printing `Types (1)`
+// and leaving the user to wonder why one requested type is missing.
+func TestCatalogInstallReportsRefusedNames(t *testing.T) {
+	srv, fake := newCatalogInstallServer(t)
+	fake.response = `{"packId":"p1","created":false,"types":["Movie"],"refused":["RetiredType"]}`
+	isolateCatalogCLIState(t, srv.URL)
+
+	out, err := runCatalogInstall(t, "Movie", "RetiredType")
+	if err != nil {
+		t.Fatalf("catalog-install: %v", err)
+	}
+	if !strings.Contains(out, "Refused (1") || !strings.Contains(out, "RetiredType") {
+		t.Errorf("output does not report the refused name: %q", out)
+	}
+	if strings.Contains(out, "Unknown types") {
+		t.Errorf("a refused catalogue type must not be reported as unknown: %q", out)
+	}
+}
+
 // TestCatalogInstallOmitsExtendWhenUnset keeps the read-only default: a plain
 // install sends no extend, so a cross-pack collision is a server-side refusal
 // rather than a merge the user did not ask for.
