@@ -59,7 +59,7 @@ func TestGetTypeVersionRowsSelectsByRegistryID(t *testing.T) {
 	require.Equal(t, "person", rows[1].TypeName, "a version written under the old spelling must stay in the history")
 	require.NotNil(t, rows[0].ParentType, "each version carries the parent edge in force when it was written")
 	require.Equal(t, "Agent", *rows[0].ParentType)
-	require.Nil(t, rows[1].ParentType, "a direct child of the reserved root has no parent edge")
+	require.Nil(t, rows[1].ParentType, "a snapshot written before the hierarchy column existed has no parent edge")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
