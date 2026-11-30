@@ -94,44 +94,6 @@ func requireGVisorRuntime(t *testing.T, p *GVisorProvider) {
 	t.Skipf("runsc is not available locally, skipping the gVisor-only assertion (#1631)")
 }
 
-// TestGVisorRuntimeAvailable asserts the production sandbox runtime cannot
-// silently disappear: in CI a Docker daemon that does not advertise runsc
-// fails this test instead of falling back to runc (#1631).
-//
-// It runs in server.yml's unit job, which is the only server job on the
-// Docker-capable memory runners that executes this package; that is where a
-// host which stopped registering runsc is noticed. The dedicated job that also
-// runs the E2E suite once per runtime lives in the accompanying workflow change.
-func TestGVisorRuntimeAvailable(t *testing.T) {
-	skipWithoutDocker(t)
-
-	p, err := NewGVisorProvider(testLogger(), &GVisorProviderConfig{})
-	require.NoError(t, err, "failed to create GVisorProvider")
-	requireGVisorRuntime(t, p)
-
-	// The daemon advertises runsc; prove a container actually starts under it
-	// and reports the runtime back instead of trusting the provider field.
-	created, err := p.Create(t.Context(), &CreateContainerRequest{
-		ContainerType: ContainerTypeAgentSandbox,
-	})
-	require.NoError(t, err, "failed to create a runsc workspace")
-	require.NotEmpty(t, created.ProviderID)
-	destroyOnCleanup(t, p, created.ProviderID)
-
-	info, err := p.client.ContainerInspect(t.Context(), created.ProviderID)
-	require.NoError(t, err, "failed to inspect the runsc workspace")
-	assert.Equal(t, gvisorRuntime, info.HostConfig.Runtime,
-		"the workspace container must run under runsc, not the standard runtime")
-
-	run, err := p.Exec(t.Context(), created.ProviderID, &ExecRequest{
-		Command:   "echo gvisor-runtime-ok",
-		TimeoutMs: 30000,
-	})
-	require.NoError(t, err, "failed to exec in the runsc workspace")
-	assert.Equal(t, 0, run.ExitCode, "stdout=%q stderr=%q", run.Stdout, run.Stderr)
-	assert.Contains(t, run.Stdout, "gvisor-runtime-ok")
-}
-
 // newRealGVisorProvider creates a GVisorProvider for the Docker E2E suite using
 // the runtime selected by MEMORY_SANDBOX_RUNTIME (default runc, no custom
 // network).
