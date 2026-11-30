@@ -156,6 +156,28 @@ func gallerySeed() []GalleryEntry {
 			},
 		},
 		{
+			ID: "PropertyTable", Slug: "property-table", Name: "PropertyTable", Layer: LayerComposite,
+			Category: "Metadata", Subcategory: "property-table", SourceFile: "components/property_table.templ",
+			PropsType:   "PropertyTableOpts",
+			Description: "A record's fields as the app's small two-column lookup table: the label in a row header, the value in the cell beside it.",
+			Render: func() templ.Component {
+				row := func(label, value string) templ.Component {
+					return withChildren(components.PropertyTableRow(label), templ.Raw(value))
+				}
+				return withChildren(components.PropertyTable(components.PropertyTableOpts{TestID: "gallery-property-table"}),
+					join(row("Model", "litellm/deepseek-v4-flash"), row("Visibility", "project")))
+			},
+		},
+		{
+			ID: "PropertyTableRow", Slug: "property-table-row", Name: "PropertyTableRow", Layer: LayerComposite,
+			Category: "Metadata", Subcategory: "property-table", SourceFile: "components/property_table.templ",
+			PropsType:   "PropertyTableRowOpts",
+			Description: "One label/value row of a PropertyTable; the value slot accepts any component (a badge, mono text).",
+			Render: func() templ.Component {
+				return withChildren(components.PropertyTableRow("Model"), templ.Raw("litellm/deepseek-v4-flash"))
+			},
+		},
+		{
 			ID: "EmptyDash", Slug: "empty-dash", Name: "EmptyDash", Layer: LayerComposite,
 			Category: "Metadata", Subcategory: "fallback", SourceFile: "components/meta.templ",
 			PropsType:   "—",

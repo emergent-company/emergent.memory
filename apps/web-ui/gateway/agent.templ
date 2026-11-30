@@ -101,8 +101,14 @@ templ agentSummaryCard(data agentDashboardData) {
 				<h2 class="text-lg font-semibold">{ data.Agent.Name }</h2>
 			</div>
 		</div>
-		<div class="mt-5 grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
-			@agentSummaryField("Model") {
+		// The summary facts are a lookup, so they render through the same small
+		// two-column table the object pages list a record's properties in
+		// (components.PropertyTable, "key facts"): a label column on the left, the
+		// value on the right, one row per field. The four-up grid this replaced read
+		// as four unrelated tiles and squeezed the model name into a quarter of the
+		// card.
+		@components.PropertyTable(components.PropertyTableOpts{TestID: "agent-summary-properties", Class: "mt-5"}) {
+			@components.PropertyTableRow("Model") {
 				if name, isDefault := agentModelName(data.Agent, data.DefaultModel); name != "" {
 					<span class="font-mono text-sm">{ name }</span>
 					if isDefault {
@@ -112,7 +118,7 @@ templ agentSummaryCard(data agentDashboardData) {
 					<span class="text-muted-faint text-sm">auto — default model</span>
 				}
 			}
-			@agentSummaryField("Visibility") {
+			@components.PropertyTableRow("Visibility") {
 				@ui.Badge(ui.BadgeProps{
 					Label:   visibilityLabel(data.Agent.Visibility),
 					Variant: visibilityIntent(data.Agent.Visibility),
@@ -120,7 +126,7 @@ templ agentSummaryCard(data agentDashboardData) {
 					Dot:     true,
 				})
 			}
-			@agentSummaryField("Tools") {
+			@components.PropertyTableRow("Tools") {
 				@ui.Badge(ui.BadgeProps{
 					Label:   strconv.Itoa(data.Agent.ToolCount) + " tool" + plural(data.Agent.ToolCount),
 					Variant: ui.BadgeGhost,
@@ -128,7 +134,7 @@ templ agentSummaryCard(data agentDashboardData) {
 					Icon:    "lucide--wrench",
 				})
 			}
-		</div>
+		}
 		<div class="mt-5 flex flex-wrap items-center gap-2 border-t border-base-content/10 pt-4">
 			@ui.Button(ui.ButtonProps{
 				Type:    ui.ButtonTypeLink,
@@ -270,14 +276,6 @@ templ agentModelWarningBox(sev, message string) {
 				Set a default model
 			}
 		}
-	</div>
-}
-
-templ agentSummaryField(label string) {
-	<div>
-		@ui.Eyebrow(label, ui.EyebrowProps{Size: "text-[11px]"})
-		<div class="mt-1.5">{ children... }
-</div>
 	</div>
 }
 

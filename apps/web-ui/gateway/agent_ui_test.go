@@ -177,6 +177,33 @@ func TestAgentSummaryCardActions(t *testing.T) {
 	}
 }
 
+// TestAgentSummaryPropertiesTable pins the #1384 feedback: the summary facts are
+// listed in the same small two-column lookup table the object pages use for a
+// record's properties (object_wiki.templ, "key facts") — the label in a row
+// header on the left, the value in the cell beside it — instead of the four-up
+// tile grid that squeezed the model name into a quarter of the card.
+func TestAgentSummaryPropertiesTable(t *testing.T) {
+	html := renderHTML(t, agentSummaryCard(agentDashboardData{
+		Agent: &AgentDefinition{ID: "a1", Name: "diane", Visibility: agentVisibilityProject, ToolCount: 2},
+	}))
+
+	if !strings.Contains(html, `class="table table-sm mt-5"`) || !strings.Contains(html, `data-testid="agent-summary-properties"`) {
+		t.Fatalf("summary card is not the shared property table\n%s", html)
+	}
+	if strings.Contains(html, "lg:grid-cols-4") {
+		t.Error("summary card still lays the facts out in the old four-up grid")
+	}
+	for _, label := range []string{"Model", "Visibility", "Tools"} {
+		want := `<th scope="row" class="text-muted-faint w-40 py-1 align-top text-xs font-medium whitespace-normal">` + label + `</th>`
+		if !strings.Contains(html, want) {
+			t.Errorf("summary table has no row header for %q\n%s", label, html)
+		}
+	}
+	if !strings.Contains(html, `<td class="py-1 text-sm break-words">`) {
+		t.Errorf("summary table rows carry no value cell\n%s", html)
+	}
+}
+
 // TestUIAgentRoutes exercises both UI routes against the fake backend:
 // dashboard data assembly (agent + filtered conversations) and the
 // agent-scoped objects subpage (provenance-prefiltered browse), plus the
