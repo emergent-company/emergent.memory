@@ -2289,6 +2289,9 @@ func TestUIObjectsStatsPartialBranchScoped(t *testing.T) {
 	if f.lastCountBranch != "b1" {
 		t.Fatalf("CountObjects branch = %q, want b1", f.lastCountBranch)
 	}
+	if f.lastCountType != "" {
+		t.Fatalf("stats count type filter = %q, want none (it is a project-wide total)", f.lastCountType)
+	}
 	if !strings.Contains(rec.Body.String(), "7") {
 		t.Errorf("stats partial missing branch-scoped count 7: %s", rec.Body.String())
 	}

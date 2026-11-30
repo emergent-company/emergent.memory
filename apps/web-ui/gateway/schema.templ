@@ -28,12 +28,14 @@ templ SchemaPage(view *SchemaListView, loadErr error) {
 				var compiled *CompiledSchemaTypes
 				var provenance map[string]*ProvenanceInfo
 				var discovery *SchemaDiscoveryView
+				var shadowed int
 				var flashMsg string
 				var flashErr error
 				if view != nil {
 					compiled = view.Compiled
 					provenance = view.Provenance
 					discovery = view.Discovery
+					shadowed = view.ShadowedObjectTypes
 					flashMsg = view.FlashMsg
 					flashErr = view.FlashErr
 				}
@@ -54,7 +56,7 @@ templ SchemaPage(view *SchemaListView, loadErr error) {
 					})
 				} else {
 					@sectionCount(compiledTypeCountLabel(compiled))
-					@objectTypeTreeSection(compiled.ObjectTypes, provenance)
+					@objectTypeTreeSection(compiled.ObjectTypes, provenance, shadowed)
 					@compiledTypeCards("Relationship types", compiled.RelationshipTypes, true, "", provenance)
 				}
 			}
@@ -359,18 +361,25 @@ templ compiledTypeCards(title string, types []CompiledType, endpoints bool, link
 // flat list (they have endpoints, not a supertype). Blueprint provenance moves
 // from the group heading to a per-row badge, so the origin still reads without
 // implying a hierarchy.
-templ objectTypeTreeSection(types []CompiledType, provenance map[string]*ProvenanceInfo) {
+templ objectTypeTreeSection(types []CompiledType, provenance map[string]*ProvenanceInfo, shadowed int) {
 	{{ tree := buildObjectTypeTree(types) }}
 	@ui.Section("Object types", ui.SectionProps{
 		Margin:     "mb-8",
 		Raw:        true,
-		Empty:      len(types) == 0,
+		Empty:      len(tree.Roots) == 0,
 		EmptyIcon:  "lucide--box",
 		EmptyTitle: "No Object types",
 		EmptyDesc:  "None compiled yet.",
 	}) {
 		<div class="flex flex-col gap-3" data-testid="schema-type-tree">
 			@objectTypeTreeHeader(tree)
+			if shadowed > 0 {
+				<div data-testid="schema-type-tree-shadowed">
+					@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+						{ countLabel(shadowed, "shadowed declaration is", "shadowed declarations are") } hidden here: a higher-precedence declaration of the same name won. Edit the winning type to change what is shown.
+					}
+				</div>
+			}
 			if len(tree.Roots) > 0 {
 				<ul class="ml-1 flex flex-col gap-2 border-l border-base-content/10 pl-4" data-testid="schema-type-tree-roots">
 					for _, node := range tree.Roots {
@@ -390,8 +399,14 @@ templ objectTypeTreeHeader(tree objectTypeTree) {
 		@ui.IconTile("lucide--layers", ui.IconTileProps{Tone: "primary"})
 		<div class="min-w-0">
 			<p class="truncate text-sm font-semibold">{ tree.headerLabel() }</p>
-			@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
-				Reserved root type — a header, not an installed type. Every top-level type below inherits from it.
+			if tree.RootName != "" {
+				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+					Reserved root type — a header, not an installed type. Every top-level type below inherits from it.
+				}
+			} else {
+				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+					Every type with no declared parent hangs here. No reserved root is named: the compiled data does not prove one.
+				}
 			}
 		</div>
 	</div>
@@ -406,6 +421,7 @@ templ objectTypeTreeNode(node *objectTypeNode, depth int, provenance map[string]
 		@objectTypeCard(node.Type, "/schema/object-types/"+url.PathEscape(node.Type.Name), objectTypeCardMeta{
 			Provenance:    provenance[provenanceKindObject+":"+node.Type.Name],
 			MissingParent: node.MissingParent,
+			CycleParent:   node.CycleParent,
 		})
 		if len(node.Children) > 0 {
 			<ul class="ml-4 flex flex-col gap-2 border-l border-base-content/10 pl-4" data-testid="schema-type-tree-children">
@@ -424,6 +440,10 @@ templ objectTypeTreeNode(node *objectTypeNode, depth int, provenance map[string]
 type objectTypeCardMeta struct {
 	Provenance    *ProvenanceInfo
 	MissingParent string
+	// CycleParent is set on the member of a parent cycle promoted to the top
+	// level; it names the type it declared as its parent, so the row can explain
+	// the cycle instead of claiming that parent is missing.
+	CycleParent string
 }
 
 // objectTypeCard is one collapsed object type: the declared icon, the label
@@ -441,6 +461,9 @@ templ objectTypeCard(t CompiledType, href string, meta objectTypeCardMeta) {
 		}
 		if meta.MissingParent != "" {
 			data-schema-missing-parent={ meta.MissingParent }
+		}
+		if meta.CycleParent != "" {
+			data-schema-cycle={ meta.CycleParent }
 		}
 	>
 		<summary class="flex cursor-pointer list-none items-center gap-3 px-3 py-2.5 select-none [&::-webkit-details-marker]:hidden">
@@ -466,6 +489,9 @@ templ objectTypeCard(t CompiledType, href string, meta objectTypeCardMeta) {
 				if meta.MissingParent != "" {
 					<span class="text-muted-faint text-[11px]">Declared parent "{ meta.MissingParent }" is not in this project.</span>
 				}
+				if meta.CycleParent != "" {
+					<span class="text-muted-faint text-[11px]">Declared parent "{ meta.CycleParent }" forms a parent cycle; promoted to the top level.</span>
+				}
 			</div>
 			<div class="flex shrink-0 items-center gap-2">
 				if meta.Provenance != nil {
@@ -476,6 +502,9 @@ templ objectTypeCard(t CompiledType, href string, meta objectTypeCardMeta) {
 				}
 				if meta.MissingParent != "" {
 					@ui.Badge(ui.BadgeProps{Label: "Parent missing", Variant: ui.BadgeNeutral, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--unlink"})
+				}
+				if meta.CycleParent != "" {
+					@ui.Badge(ui.BadgeProps{Label: "Parent cycle", Variant: ui.BadgeNeutral, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--refresh-cw"})
 				}
 				if len(properties) > 0 {
 					@ui.Badge(ui.BadgeProps{
@@ -634,7 +663,7 @@ templ SchemaObjectTypePage(view *SchemaObjectTypeView, loadErr error) {
 			}
 		} else {
 			@schemaObjectTypeHeader(view.Detail, view.Icon, view.Color)
-			@flashToasts(view.FlashMsg, view.FlashErr)
+			@flashToastsWarn(view.FlashMsg, view.WarnMsg, view.FlashErr)
 			@layout.Rail(schemaSubNav("compiled"), nil) {
 				if view.Detail.Description != "" {
 					@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "mt-1"}) {

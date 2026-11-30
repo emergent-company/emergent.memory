@@ -9,12 +9,17 @@ import (
 
 // objectTypeNode is one object type in the Schema page's tree. MissingParent is
 // set when the type declares a parent that is not in the compiled set (and is
-// not the reserved root), so the node is attached to the header and the page can
-// say why rather than let the type disappear.
+// not the reserved root), so the node attaches to the header and the page can
+// say why rather than let the type disappear. Cycle is set on the one member of
+// a parent cycle the tree promotes to the top level; CycleParent is the member
+// it declared as its parent, so the page can name the cycle rather than claim
+// the parent is missing.
 type objectTypeNode struct {
 	Type          CompiledType
 	Children      []*objectTypeNode
 	MissingParent string
+	Cycle         bool
+	CycleParent   string
 }
 
 // objectTypeTree is the Schema page's object-type hierarchy. RootName is the
@@ -35,35 +40,82 @@ func (t objectTypeTree) headerLabel() string {
 	return "Top-level types"
 }
 
-// rootTypeName derives the reserved root's name from the compiled data. A type
-// that declares no parent is, by the server's contract, a child of the root, so
-// its chain's terminal element is the root. When no such type exists (a tree
-// whose leaves all declare parents, e.g. a discovery-applied chain) the most
-// common terminal wins, with a deterministic tie-break.
+// rootTypeName derives the reserved root's name from the compiled data, and
+// returns "" when the data does not corroborate one.
 //
-// The gateway cannot import the server's root constant, and spelling the literal
-// here would trip scripts/preflight/type-root-literal.sh, so this derivation is
-// the only source of the name.
+// The server's contract is that a type declaring no parent is a child of the
+// root, so such a type's chain necessarily ends at the root; that is the strong
+// signal and the normal case, and every unparented type must agree on it. A tree
+// with no unparented type (a discovery-applied or projected chain) is accepted
+// only when every chain ends at the same terminal and a projected row names that
+// terminal as its declared parent — catalogue ancestors chain up to the root. A
+// terminal that merely appears as an unknown parent is indistinguishable from
+// the root in the compiled payload (both are names the set does not define), so
+// it is not claimed: the header falls back to a generic label instead of
+// asserting a root the data cannot prove.
+//
+// The gateway cannot import the server's root constant, and this file is outside
+// scripts/preflight/type-root-literal.sh's apps/server scan, so the
+// literal-free derivation here is verified by inspection, not by that gate.
 func rootTypeName(types []CompiledType) string {
+	if term := rootFromUnparented(types); term != "" {
+		return term
+	}
+	terminal, ok := commonTerminal(types)
+	if !ok {
+		return ""
+	}
 	for _, t := range types {
-		if t.Parent == "" && len(t.Ancestors) > 0 {
-			return t.Ancestors[len(t.Ancestors)-1]
+		if t.Projected && t.Parent == terminal {
+			// A projected catalogue ancestor names the root as its parent.
+			return terminal
 		}
 	}
-	counts := map[string]int{}
+	return ""
+}
+
+// rootFromUnparented returns the root named by the types that declare no parent,
+// or "" when there are none or they disagree (the payload would then contradict
+// the server's contract, so no name is claimed).
+func rootFromUnparented(types []CompiledType) string {
+	root := ""
+	for _, t := range types {
+		if t.Parent != "" || len(t.Ancestors) == 0 {
+			continue
+		}
+		term := t.Ancestors[len(t.Ancestors)-1]
+		if term == "" {
+			return ""
+		}
+		if root != "" && term != root {
+			return ""
+		}
+		root = term
+	}
+	return root
+}
+
+// commonTerminal returns the single terminal element shared by every non-empty
+// ancestor chain, or ok=false when chains disagree or none carry a chain.
+func commonTerminal(types []CompiledType) (string, bool) {
+	terminal, seen := "", false
 	for _, t := range types {
 		if len(t.Ancestors) == 0 {
 			continue
 		}
-		counts[t.Ancestors[len(t.Ancestors)-1]]++
-	}
-	best, bestCount := "", 0
-	for name, count := range counts {
-		if count > bestCount || (count == bestCount && name < best) {
-			best, bestCount = name, count
+		term := t.Ancestors[len(t.Ancestors)-1]
+		if term == "" {
+			return "", false
+		}
+		if !seen {
+			terminal, seen = term, true
+			continue
+		}
+		if term != terminal {
+			return "", false
 		}
 	}
-	return best
+	return terminal, seen
 }
 
 // buildObjectTypeTree assembles the parent/child hierarchy from the compiled
@@ -104,9 +156,13 @@ func buildObjectTypeTree(types []CompiledType) objectTypeTree {
 		}
 	}
 	// Attach in dependency order: a node can only be a child once its parent is
-	// placed, which also makes a cycle self-limiting.
-	for progress := true; progress; {
-		progress = false
+	// placed. When a pass makes no progress, break one cycle by promoting its
+	// lexicographically smallest member to the top level (deterministically, so
+	// the same data always produces the same tree), then attach again. A cycle
+	// is a persisted state the reconciler refuses to create but can find, and it
+	// must not be reported as a missing parent that is in fact present.
+	for {
+		progress := false
 		for _, name := range order {
 			if placed[name] {
 				continue
@@ -120,9 +176,16 @@ func buildObjectTypeTree(types []CompiledType) objectTypeTree {
 			placed[name] = true
 			progress = true
 		}
+		if progress {
+			continue
+		}
+		if !breakCycle(nodes, order, placed, &tree) {
+			break
+		}
 	}
-	// Anything still unplaced either names a missing parent or sits in a cycle.
-	// Promote it to the root so it is still reachable.
+	// Anything still unplaced names a parent the compiled set does not define.
+	// Promote it to the top level so the type is still reachable, and record the
+	// missing parent for the page to explain.
 	for _, name := range order {
 		if placed[name] {
 			continue
@@ -138,6 +201,47 @@ func buildObjectTypeTree(types []CompiledType) objectTypeTree {
 		sortObjectTypeNodes(n.Children)
 	}
 	return tree
+}
+
+// breakCycle finds one cycle among the unplaced nodes and promotes its
+// lexicographically smallest member to the top level, so the rest of the cycle
+// (and anything hanging off it) can attach on the next pass. It returns false
+// when no unplaced node sits on a cycle, leaving the remaining nodes to be
+// classified as missing-parent.
+func breakCycle(nodes map[string]*objectTypeNode, order []string, placed map[string]bool, tree *objectTypeTree) bool {
+	for _, start := range order {
+		if placed[start] {
+			continue
+		}
+		path := []string{}
+		index := map[string]int{}
+		cur := start
+		for !placed[cur] {
+			if at, ok := index[cur]; ok {
+				cycle := path[at:]
+				head := cycle[0]
+				for _, name := range cycle[1:] {
+					if name < head {
+						head = name
+					}
+				}
+				n := nodes[head]
+				n.Cycle = true
+				n.CycleParent = n.Type.Parent
+				tree.Roots = append(tree.Roots, n)
+				placed[head] = true
+				return true
+			}
+			index[cur] = len(path)
+			path = append(path, cur)
+			parent, ok := nodes[nodes[cur].Type.Parent]
+			if !ok {
+				break
+			}
+			cur = parent.Type.Name
+		}
+	}
+	return false
 }
 
 // sortObjectTypeNodes orders sibling nodes by display label, then key, so the
@@ -230,20 +334,24 @@ func descendantsOf(types []CompiledType, self string) map[string]bool {
 
 // parentOptionLabel labels a parent option with the type's own ancestor chain
 // (root-first) so two types with the same display name in different branches are
-// distinguishable.
+// distinguishable. A projected ancestor is still a legal parent (it exists in
+// the compiled tree) but is not installed, so its option says so.
 func parentOptionLabel(t CompiledType) string {
 	label := compiledTypeLabel(t)
 	if t.Name != label {
 		label += " (" + t.Name + ")"
 	}
-	if len(t.Ancestors) == 0 {
-		return label
+	if len(t.Ancestors) > 0 {
+		chain := make([]string, 0, len(t.Ancestors))
+		for i := len(t.Ancestors) - 1; i >= 0; i-- {
+			chain = append(chain, t.Ancestors[i])
+		}
+		label += " — " + strings.Join(chain, " > ")
 	}
-	chain := make([]string, 0, len(t.Ancestors))
-	for i := len(t.Ancestors) - 1; i >= 0; i-- {
-		chain = append(chain, t.Ancestors[i])
+	if t.Projected {
+		label += " · ancestor only"
 	}
-	return label + " — " + strings.Join(chain, " > ")
+	return label
 }
 
 // parentOptionValues reports whether value is one of options' values.

@@ -665,7 +665,7 @@ func (s *Server) uiObjectsStatsPartial(c echo.Context) error {
 		progressErr error
 	)
 	var g errgroup.Group
-	g.Go(func() error { count, countErr = s.memory.CountObjects(ctx, branchID); return nil })
+	g.Go(func() error { count, countErr = s.memory.CountObjects(ctx, branchID, ""); return nil })
 	g.Go(func() error { progress, progressErr = s.memory.GetEmbeddingProgress(ctx); return nil })
 	_ = g.Wait()
 	captureError(countErr)

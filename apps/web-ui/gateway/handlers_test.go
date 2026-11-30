@@ -411,6 +411,7 @@ type fakeMemory struct {
 	objectCount          int                  // returned by CountObjects
 	objectCountErr       error                // CountObjects failure
 	lastCountBranch      string               // last branchID passed to CountObjects
+	lastCountType        string               // last type filter passed to CountObjects
 	searchResults        []ObjectSearchResult // returned by SearchObjects
 	searchHasMore        bool                 // returned by SearchObjects
 	searchObjectsErr     error                // SearchObjects failure
@@ -1964,11 +1965,12 @@ func (f *fakeMemory) ListGraphObjectsPage(ctx context.Context, p ObjectListParam
 	return out, f.nextPageCursor, nil
 }
 
-func (f *fakeMemory) CountObjects(ctx context.Context, branchID string) (int, error) {
+func (f *fakeMemory) CountObjects(ctx context.Context, branchID, typeName string) (int, error) {
 	if f.objectCountErr != nil {
 		return 0, f.objectCountErr
 	}
 	f.lastCountBranch = branchID
+	f.lastCountType = typeName
 	return f.objectCount, nil
 }
 

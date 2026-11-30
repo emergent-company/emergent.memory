@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -25,8 +26,13 @@ type SchemaListView struct {
 	// Discovery is the schema-discovery card's state (newest job + document
 	// count). Nil renders a card that can still start a run.
 	Discovery *SchemaDiscoveryView
-	FlashMsg  string
-	FlashErr  error
+	// ShadowedObjectTypes counts compiled object rows hidden from the tree
+	// because a higher-precedence declaration of the same name won. The tree
+	// states the count so a dropped duplicate is a decision the reader can see,
+	// not a row that vanished.
+	ShadowedObjectTypes int
+	FlashMsg            string
+	FlashErr            error
 }
 
 // SchemaObjectTypeView is the object-type detail view model: the type, its
@@ -43,7 +49,11 @@ type SchemaObjectTypeView struct {
 	History       []SchemaHistoryItem
 	HistoryErr    bool
 	FlashMsg      string
-	FlashErr      error
+	// WarnMsg is the non-blocking re-parent warning ("N live objects still use
+	// this type"). It coexists with FlashMsg: the save succeeded, and the
+	// warning only says the stored data did not move with the parent.
+	WarnMsg  string
+	FlashErr error
 }
 
 // SchemaAddView is the "Add schema" view model: the installable pack list.
@@ -119,8 +129,12 @@ func (s *Server) uiSchema(c echo.Context) error {
 		Compiled:   visible,
 		Provenance: prov,
 		Discovery:  s.loadSchemaDiscovery(ctx),
-		FlashMsg:   flashMsg,
-		FlashErr:   flashError(c),
+		// Every compiled row not in the visible set was shadowed by a
+		// higher-precedence declaration of the same name; the tree reports the
+		// count instead of dropping them silently.
+		ShadowedObjectTypes: len(compiled.ObjectTypes) - len(visible.ObjectTypes),
+		FlashMsg:            flashMsg,
+		FlashErr:            flashError(c),
 	}, nil))
 }
 
@@ -198,6 +212,11 @@ func (s *Server) uiSchemaObjectType(c echo.Context) error {
 	s.attachSchemaHistory(ctx, view, found.SchemaID)
 	if c.QueryParam("updated") != "" {
 		view.FlashMsg = "Object type saved."
+	}
+	if raw := c.QueryParam("reparented"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			view.WarnMsg = reparentWarningMessage(n)
+		}
 	}
 	view.FlashErr = flashError(c)
 	return s.page(c, pageTitle(objectTypeLabel(view.Detail)), SchemaObjectTypePage(view, nil))
@@ -604,6 +623,19 @@ func (s *Server) uiSchemaObjectTypeUpdate(c echo.Context) error {
 	// its edit onto the effective type's existing definitions — otherwise enum,
 	// default, x-embedding-target, … would be dropped by the save.
 	edit.Properties = mergePropertyEdits(found.Properties, edit.Properties)
+	// Task 9.3: re-parenting a type that live objects still carry is
+	// non-blocking — the write below succeeds — but the user must be told their
+	// stored data did not move with it. The count comes from the server's
+	// existing type-filtered count endpoint, not a new one. A count failure
+	// drops the warning, never the save.
+	oldParent := normalizedDeclaredParent(found.Parent, compiled.ObjectTypes)
+	reparented := edit.ParentSet && strings.TrimSpace(edit.Parent) != oldParent
+	liveObjects := 0
+	if reparented {
+		if n, err := s.memory.CountObjects(ctx, "", name); err == nil {
+			liveObjects = n
+		}
+	}
 	prov := provenanceFor(s.buildProvenanceIndex(ctx), *found)
 	if prov != nil {
 		// Blueprint-derived type: copy into the project-owned override pack
@@ -637,7 +669,34 @@ func (s *Server) uiSchemaObjectTypeUpdate(c echo.Context) error {
 			}
 		}
 	}
-	return c.Redirect(http.StatusSeeOther, "/schema/object-types/"+url.PathEscape(name)+"?updated=1")
+	target := "/schema/object-types/" + url.PathEscape(name) + "?updated=1"
+	if reparented && liveObjects > 0 {
+		target += "&reparented=" + strconv.Itoa(liveObjects)
+	}
+	return c.Redirect(http.StatusSeeOther, target)
+}
+
+// normalizedDeclaredParent renders a type's declared parent for comparison: a
+// parent that names the reserved root is the same as "no parent" for the tree,
+// so removing an explicit root edge is not a re-parent.
+func normalizedDeclaredParent(parent string, types []CompiledType) string {
+	parent = strings.TrimSpace(parent)
+	if parent == rootTypeName(types) {
+		return ""
+	}
+	return parent
+}
+
+// reparentWarningMessage is the non-blocking notice shown after a type is
+// re-parented while live objects still carry it: the save succeeded, and the
+// stored objects keep their data.
+func reparentWarningMessage(liveObjects int) string {
+	verb := "use"
+	if liveObjects == 1 {
+		verb = "uses"
+	}
+	return fmt.Sprintf("Re-parented: %s still %s this type. Stored data is unchanged; only the type's declared parent moved.",
+		countLabel(liveObjects, "live object", "live objects"), verb)
 }
 
 // objectTypeUpdateError renders an object-type update failure: the editor

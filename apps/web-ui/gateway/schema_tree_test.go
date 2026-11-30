@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -94,6 +95,9 @@ func TestObjectTypeTreeNestsChildUnderParent(t *testing.T) {
 	}
 	if !strings.Contains(nodeText(orphanCard), "not in this project") {
 		t.Error("Orphan must explain that its parent is not in the project")
+	}
+	if !strings.Contains(nodeText(orphanCard), "Parent missing") {
+		t.Error("Orphan must carry the visible Parent missing badge text")
 	}
 }
 
@@ -221,44 +225,356 @@ func TestParentPickerOptionsExcludesSelfAndDescendants(t *testing.T) {
 	}
 }
 
-// TestUISchemaObjectTypeUpdateCanClearParent pins the parent-clearing contract:
-// the editor always posts parent_set, so an empty selection is a deliberate
-// clear (not an omitted field the pack merge would preserve) and a chosen
+// schemaPackStub is a minimal Memory HTTP API for the object-type update
+// handler: it serves the compiled types, the project's schema catalog, the pack
+// being edited and the object count, and records the object-type blob the
+// handler PUTs back. Asserting on that blob — not on the gateway's
+// ObjectTypeEdit — is what proves the wire form the server actually stores.
+type schemaPackStub struct {
+	compiled []map[string]any
+	pack     []map[string]any
+	count    int
+	putBody  []byte
+}
+
+func (st *schemaPackStub) handler(t *testing.T) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/compiled-types"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"objectTypes":       st.compiled,
+				"relationshipTypes": []any{},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/blueprints/applied":
+			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/schemas/projects/proj":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schemas": []map[string]any{{"id": "pack-1", "name": "p", "project_id": "proj"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/graph/objects/count":
+			_ = json.NewEncoder(w).Encode(map[string]any{"count": st.count})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/schemas/pack-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "pack-1", "objectTypeSchemas": st.pack})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/schemas/pack-1":
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read PUT body: %v", err)
+			}
+			st.putBody = body
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+}
+
+// putObjectType returns the object-type row named name from the blob the handler
+// PUT to the pack, failing the test when the write never happened.
+func (st *schemaPackStub) putObjectType(t *testing.T, name string) map[string]any {
+	t.Helper()
+	if st.putBody == nil {
+		t.Fatal("handler did not write the pack")
+	}
+	var req SchemaPackWriteRequest
+	if err := json.Unmarshal(st.putBody, &req); err != nil {
+		t.Fatalf("decode PUT body: %v", err)
+	}
+	var types []map[string]any
+	if err := json.Unmarshal(req.ObjectTypeSchemas, &types); err != nil {
+		t.Fatalf("decode object_type_schemas %s: %v", req.ObjectTypeSchemas, err)
+	}
+	for _, typ := range types {
+		if strAny(typ["name"]) == name {
+			return typ
+		}
+	}
+	t.Fatalf("type %q missing from the written blob %s", name, req.ObjectTypeSchemas)
+	return nil
+}
+
+// TestUISchemaObjectTypeUpdateCanClearParent pins the parent-clearing contract
+// at the pack blob: the editor always posts parent_set, so an empty selection is
+// a deliberate clear and must delete the parent key from what is written back
+// (the pack merge would otherwise preserve the stale edge), while a chosen
 // parent is carried through.
 func TestUISchemaObjectTypeUpdateCanClearParent(t *testing.T) {
-	newServer := func() (*Server, *fakeMemory, *echo.Echo) {
-		f := &fakeMemory{
-			compiled: &CompiledSchemaTypes{ObjectTypes: []CompiledType{
-				{Name: "Employee", Parent: "Person", SchemaID: "pack-1", Ancestors: []string{"Person", "Node"}},
-				{Name: "Person", SchemaID: "pack-1", Ancestors: []string{"Node"}},
-			}},
-			schemas: []SchemaInfo{{ID: "pack-1", ProjectID: "proj"}},
+	newServer := func() (*echo.Echo, *schemaPackStub) {
+		st := &schemaPackStub{
+			compiled: []map[string]any{
+				{"name": "Employee", "parent": "Person", "schemaId": "pack-1", "ancestors": []string{"Person", "Node"}},
+				{"name": "Person", "schemaId": "pack-1", "ancestors": []string{"Node"}},
+				{"name": "Team", "schemaId": "pack-1", "ancestors": []string{"Node"}},
+			},
+			pack: []map[string]any{
+				{"name": "Employee", "parent": "Person"},
+				{"name": "Person"},
+			},
 		}
-		s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+		srv := httptest.NewServer(st.handler(t))
+		t.Cleanup(srv.Close)
+		s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: NewMemoryClient(srv.URL, "proj")}
 		e := echo.New()
 		e.POST("/schema/object-types/:name", s.uiSchemaObjectTypeUpdate)
-		return s, f, e
+		return e, st
 	}
 
-	_, f, e := newServer()
+	e, st := newServer()
 	rec := schemaFormPost(e, "/schema/object-types/Employee", url.Values{"parent_set": {"1"}, "parent": {""}})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("clear: status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	if f.updatedSchemaPackEdit == nil || !f.updatedSchemaPackEdit.ParentSet {
-		t.Fatalf("clear: edit = %+v, want ParentSet true", f.updatedSchemaPackEdit)
+	if p, ok := st.putObjectType(t, "Employee")["parent"]; ok {
+		t.Errorf("clear: written blob still carries parent %v, want the key deleted", p)
 	}
-	if f.updatedSchemaPackEdit.Parent != "" {
-		t.Errorf("clear: parent = %q, want empty", f.updatedSchemaPackEdit.Parent)
+	// The unrelated type survives the read-modify-write untouched.
+	if p := strAny(st.putObjectType(t, "Person")["parent"]); p != "" {
+		t.Errorf("clear: Person parent = %q, want none", p)
 	}
 
-	_, f2, e2 := newServer()
-	rec = schemaFormPost(e2, "/schema/object-types/Employee", url.Values{"parent_set": {"1"}, "parent": {"Person"}})
+	e2, st2 := newServer()
+	rec = schemaFormPost(e2, "/schema/object-types/Employee", url.Values{"parent_set": {"1"}, "parent": {"Team"}})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("set: status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	if f2.updatedSchemaPackEdit == nil || f2.updatedSchemaPackEdit.Parent != "Person" {
-		t.Errorf("set: edit = %+v, want parent Person", f2.updatedSchemaPackEdit)
+	if p := strAny(st2.putObjectType(t, "Employee")["parent"]); p != "Team" {
+		t.Errorf("set: written parent = %q, want Team", p)
+	}
+}
+
+// TestUISchemaObjectTypeUpdateReparentWarnsOnLiveObjects is task 9.3: moving a
+// type's declared parent while objects still carry it is non-blocking. The write
+// succeeds, the redirect carries the live-object count, and the detail page
+// surfaces it as a visible warning rather than dropping it.
+func TestUISchemaObjectTypeUpdateReparentWarnsOnLiveObjects(t *testing.T) {
+	st := &schemaPackStub{
+		compiled: []map[string]any{
+			{"name": "Employee", "parent": "Person", "schemaId": "pack-1", "ancestors": []string{"Person", "Node"}},
+			{"name": "Person", "schemaId": "pack-1", "ancestors": []string{"Node"}},
+			{"name": "Team", "schemaId": "pack-1", "ancestors": []string{"Node"}},
+		},
+		pack:  []map[string]any{{"name": "Employee", "parent": "Person"}, {"name": "Person"}},
+		count: 7,
+	}
+	srv := httptest.NewServer(st.handler(t))
+	defer srv.Close()
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: NewMemoryClient(srv.URL, "proj")}
+	e := echo.New()
+	e.POST("/schema/object-types/:name", s.uiSchemaObjectTypeUpdate)
+
+	rec := schemaFormPost(e, "/schema/object-types/Employee", url.Values{"parent_set": {"1"}, "parent": {"Team"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("re-parent must not be blocked: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	loc := rec.Header().Get("Location")
+	if !strings.Contains(loc, "reparented=7") {
+		t.Errorf("redirect %q must carry the live-object count", loc)
+	}
+	// The write landed with the new parent.
+	if p := strAny(st.putObjectType(t, "Employee")["parent"]); p != "Team" {
+		t.Errorf("written parent = %q, want Team", p)
+	}
+
+	// Following the redirect shows the warning. The detail page renders the app
+	// shell, so it runs against the in-process fake rather than the pack stub.
+	f := &fakeMemory{compiled: &CompiledSchemaTypes{ObjectTypes: []CompiledType{
+		{Name: "Employee", Parent: "Team", SchemaID: "pack-1"},
+	}}}
+	s2 := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e2 := echo.New()
+	e2.GET("/schema/object-types/:name", s2.uiSchemaObjectType)
+	detail := httptest.NewRecorder()
+	e2.ServeHTTP(detail, httptest.NewRequest(http.MethodGet, loc, nil))
+	if detail.Code != http.StatusOK {
+		t.Fatalf("detail: status = %d", detail.Code)
+	}
+	body := detail.Body.String()
+	if !strings.Contains(body, "7 live objects") || !strings.Contains(body, "Stored data is unchanged") {
+		t.Errorf("detail page missing the re-parent warning: %s", body)
+	}
+}
+
+// TestRootTypeNameRequiresACommonTerminal pins the root derivation's fallback:
+// when no type declares itself unparented, the root is named only if every chain
+// ends at the same terminal AND something corroborates it — a projected row that
+// declares it, or a type whose empty parent makes it structural. A chain ending
+// somewhere else must not be out-voted by the most common terminal.
+func TestRootTypeNameRequiresACommonTerminal(t *testing.T) {
+	// The normal case: an unparented type's chain ends at the root by contract.
+	normal := []CompiledType{
+		{Name: "Person", Parent: "", Ancestors: []string{"Node"}},
+		{Name: "Employee", Parent: "Person", Ancestors: []string{"Person", "Node"}},
+	}
+	if got := rootTypeName(normal); got != "Node" {
+		t.Errorf("normal: root = %q, want Node", got)
+	}
+
+	// No unparented type, but every chain ends at Node and a projected row names
+	// it as its declared parent: catalogue ancestors chain up to the root.
+	projected := []CompiledType{
+		{Name: "Record", Parent: "Node", Projected: true, Ancestors: []string{"Node"}},
+		{Name: "Dataset", Parent: "Record", Projected: true, Ancestors: []string{"Record", "Node"}},
+		{Name: "Table", Parent: "Dataset", Ancestors: []string{"Dataset", "Record", "Node"}},
+	}
+	if got := rootTypeName(projected); got != "Node" {
+		t.Errorf("projected: root = %q, want Node", got)
+	}
+
+	// A single shared terminal with nothing corroborating it is not proven.
+	unproven := []CompiledType{
+		{Name: "Table", Parent: "Dataset", Ancestors: []string{"Dataset", "Record"}},
+	}
+	if got := rootTypeName(unproven); got != "" {
+		t.Errorf("unproven: root = %q, want empty", got)
+	}
+
+	// Chains that end differently cannot share a root, so there is no name — the
+	// old most-common-terminal fallback would have named one of them.
+	disagree := []CompiledType{
+		{Name: "A", Parent: "B", Ancestors: []string{"B", "Node"}},
+		{Name: "C", Parent: "D", Ancestors: []string{"D", "Gone"}},
+	}
+	if got := rootTypeName(disagree); got != "" {
+		t.Errorf("disagree: root = %q, want empty", got)
+	}
+}
+
+// TestObjectTypeTreeHeaderFallsBackWithoutDerivableRoot pins the reader-facing
+// half of the same rule: an unprovable root renders a generic header label, and
+// says so, instead of asserting a root the data cannot prove.
+func TestObjectTypeTreeHeaderFallsBackWithoutDerivableRoot(t *testing.T) {
+	types := []CompiledType{
+		{Name: "A", Label: "A", Parent: "B", Ancestors: []string{"B", "Node"}},
+		{Name: "C", Label: "C", Parent: "D", Ancestors: []string{"D", "Gone"}},
+	}
+	doc := parseDOM(t, renderHTML(t, SchemaPage(&SchemaListView{Compiled: &CompiledSchemaTypes{ObjectTypes: types}}, nil)))
+	header := findElementByAttr(doc, "data-testid", "schema-type-tree-root")
+	if header == nil {
+		t.Fatal("tree header missing")
+	}
+	if got := attrOf(header, "data-schema-root-type"); got != "" {
+		t.Errorf("root marker = %q, want empty when the data proves no root", got)
+	}
+	text := nodeText(header)
+	if !strings.Contains(text, "Top-level types") {
+		t.Errorf("header must fall back to a generic label, got %q", text)
+	}
+	if strings.Contains(text, "Reserved root type") {
+		t.Error("header must not claim a reserved root the data does not prove")
+	}
+}
+
+// TestObjectTypeTreeNamesAParentCycle pins finding 2: a cycle is its own
+// outcome, not a missing parent — the parent is present, which is exactly why
+// the attach pass cannot use it. One member is promoted (the lexicographically
+// smallest, so the same data always yields the same tree) and the row explains
+// the cycle.
+func TestObjectTypeTreeNamesAParentCycle(t *testing.T) {
+	types := []CompiledType{
+		{Name: "X", Label: "X", Parent: "Y", Ancestors: []string{"Y"}},
+		{Name: "Y", Label: "Y", Parent: "X", Ancestors: []string{"X"}},
+		{Name: "Z", Label: "Z", Parent: "Y", Ancestors: []string{"Y", "X"}},
+	}
+	// Deterministic: the promoted member is X every time.
+	if got := buildObjectTypeTree(types); len(got.Roots) != 1 || got.Roots[0].Type.Name != "X" {
+		t.Fatalf("promoted root = %v, want X", rootNames(got))
+	}
+
+	doc := parseDOM(t, renderHTML(t, SchemaPage(&SchemaListView{Compiled: &CompiledSchemaTypes{ObjectTypes: types}}, nil)))
+	x := schemaCardFor(t, doc, "X")
+	if got := attrOf(x, "data-schema-cycle"); got != "Y" {
+		t.Errorf("X cycle marker = %q, want its declared parent Y", got)
+	}
+	if got := attrOf(x, "data-schema-missing-parent"); got != "" {
+		t.Errorf("a cycle must not also be marked as a missing parent (got %q)", got)
+	}
+	xText := nodeText(x)
+	if !strings.Contains(xText, "forms a parent cycle") {
+		t.Errorf("X must explain the cycle: %q", xText)
+	}
+	if strings.Contains(xText, "not in this project") {
+		t.Error("a cycle must not be reported as a parent that is not in the project")
+	}
+	if !strings.Contains(xText, "Parent cycle") {
+		t.Errorf("X must carry the Parent cycle badge: %q", xText)
+	}
+
+	// The rest of the cycle still attaches, so nothing is lost.
+	y := findElementByAttr(doc, "data-schema-type", "Y")
+	if y == nil || attrOf(y, "data-schema-depth") != "1" {
+		t.Fatalf("Y must hang under X at depth 1: %s", nodeDesc(y))
+	}
+	if got := attrOf(schemaCardFor(t, doc, "Y"), "data-schema-cycle"); got != "" {
+		t.Errorf("Y must not be promoted too (cycle marker %q)", got)
+	}
+	z := findElementByAttr(doc, "data-schema-type", "Z")
+	if z == nil || attrOf(z, "data-schema-depth") != "2" {
+		t.Fatalf("Z must hang under Y at depth 2: %s", nodeDesc(z))
+	}
+}
+
+// rootNames lists a tree's promoted top-level names, for failure messages.
+func rootNames(tree objectTypeTree) []string {
+	out := make([]string, 0, len(tree.Roots))
+	for _, r := range tree.Roots {
+		out = append(out, r.Type.Name)
+	}
+	return out
+}
+
+// TestObjectTypeTreeStatesShadowedDeclarations pins minor 4: a shadowed
+// (losing) duplicate is dropped from the tree, but the drop is stated so the
+// reader knows a declaration exists and is not shown. With none shadowed the
+// note is absent, so the page does not cry wolf.
+func TestObjectTypeTreeStatesShadowedDeclarations(t *testing.T) {
+	view := &SchemaListView{
+		Compiled:            &CompiledSchemaTypes{ObjectTypes: []CompiledType{{Name: "Person", Ancestors: []string{"Node"}}}},
+		ShadowedObjectTypes: 2,
+	}
+	doc := parseDOM(t, renderHTML(t, SchemaPage(view, nil)))
+	note := findElementByAttr(doc, "data-testid", "schema-type-tree-shadowed")
+	if note == nil {
+		t.Fatal("shadowed declarations were dropped without a word")
+	}
+	if !strings.Contains(nodeText(note), "2 shadowed declarations are hidden here") {
+		t.Errorf("shadowed note text = %q", nodeText(note))
+	}
+
+	clear := renderHTML(t, SchemaPage(&SchemaListView{
+		Compiled: &CompiledSchemaTypes{ObjectTypes: []CompiledType{{Name: "Person", Ancestors: []string{"Node"}}}},
+	}, nil))
+	if strings.Contains(clear, "shadowed declaration") {
+		t.Error("the shadowed note must be absent when nothing is shadowed")
+	}
+}
+
+// TestUISchemaObjectTypeEditOffersProjectedAncestor pins minor 6 through the
+// handler: a projected ancestor is a legal parent (it is in the compiled tree),
+// so the picker offers it and says "ancestor only" rather than letting the user
+// pick an installed-looking type that is not installed in this project.
+func TestUISchemaObjectTypeEditOffersProjectedAncestor(t *testing.T) {
+	f := &fakeMemory{compiled: &CompiledSchemaTypes{ObjectTypes: []CompiledType{
+		{Name: "Record", Parent: "", Ancestors: []string{"Node"}},
+		{Name: "Dataset", Parent: "Record", Projected: true, Ancestors: []string{"Record", "Node"}},
+		{Name: "Table", Parent: "Dataset", Ancestors: []string{"Dataset", "Record", "Node"}},
+	}}}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/schema/object-types/:name/edit", s.uiSchemaObjectTypeEdit)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/schema/object-types/Table/edit", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `value="Dataset"`) {
+		t.Error("a projected ancestor must be offered as a legal parent")
+	}
+	if !strings.Contains(body, "ancestor only") {
+		t.Errorf("a projected parent option must say it is an ancestor only: %s", body)
 	}
 }
 
