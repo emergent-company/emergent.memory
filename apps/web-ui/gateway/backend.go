@@ -343,6 +343,12 @@ type MemoryBackend interface {
 	UpdateSkill(ctx context.Context, id, description, content string) (*Skill, error)
 	DeleteSkill(ctx context.Context, id string) error
 	RestoreSkill(ctx context.Context, id string, pin bool) (*Skill, error)
+	// ListSkillFiles lists a skill bundle's stored file metadata; the listing
+	// never carries bytes.
+	ListSkillFiles(ctx context.Context, skillID string) ([]SkillFileMeta, error)
+	// DownloadSkillFile streams one stored file's bytes and the content type
+	// memory sniffed from them.
+	DownloadSkillFile(ctx context.Context, skillID, filePath string) (io.ReadCloser, string, error)
 	// ListSkillCaptureProposals lists the proposal inbox/history: status is
 	// pending, applied, rejected, failed or all, limit caps the rows returned.
 	ListSkillCaptureProposals(ctx context.Context, status string, limit int) ([]SkillCaptureProposal, error)

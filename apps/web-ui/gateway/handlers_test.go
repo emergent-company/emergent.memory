@@ -551,6 +551,16 @@ type fakeMemory struct {
 	restoredSkillID string  // last id passed to RestoreSkill
 	restoredPinned  bool    // last pin flag passed to RestoreSkill
 
+	skillFiles             []SkillFileMeta   // returned by ListSkillFiles
+	skillFilesErr          error             // failure for ListSkillFiles only
+	skillFileBodies        map[string][]byte // file path → bytes returned by DownloadSkillFile
+	skillFileCT            string            // content type DownloadSkillFile reports
+	skillFileErr           error             // failure for DownloadSkillFile
+	skillFileReadSkill     string            // last skill id passed to a file read
+	skillFileReadPath      string            // last file path passed to DownloadSkillFile
+	skillFileListCalls     int               // ListSkillFiles invocations
+	skillFileDownloadCalls int               // DownloadSkillFile invocations
+
 	skillProposals     []SkillCaptureProposal // returned by ListSkillCaptureProposals
 	skillProposalErr   error                  // failure for any proposal read/action
 	proposalListStatus string                 // last status passed to ListSkillCaptureProposals
@@ -2565,6 +2575,40 @@ func (f *fakeMemory) RestoreSkill(ctx context.Context, id string, pin bool) (*Sk
 		}
 	}
 	return &Skill{ID: id, Name: "restored"}, nil
+}
+
+// ListSkillFiles and DownloadSkillFile mirror memory's bundle read routes. The
+// listing is metadata-only; the bytes come from skillFileBodies so a test can
+// pin what the gateway streams and which headers it sets. The call counters are
+// what let a route test prove a rejected request never reached the backend.
+func (f *fakeMemory) ListSkillFiles(ctx context.Context, skillID string) ([]SkillFileMeta, error) {
+	f.skillFileListCalls++
+	f.skillFileReadSkill = skillID
+	if f.skillFilesErr != nil {
+		return nil, f.skillFilesErr
+	}
+	return f.skillFiles, nil
+}
+
+func (f *fakeMemory) DownloadSkillFile(ctx context.Context, skillID, filePath string) (io.ReadCloser, string, error) {
+	f.skillFileDownloadCalls++
+	f.skillFileReadSkill = skillID
+	f.skillFileReadPath = filePath
+	if f.skillFileErr != nil {
+		return nil, "", f.skillFileErr
+	}
+	body, ok := f.skillFileBodies[filePath]
+	if !ok {
+		// Memory answers a non-2xx with the parsed envelope, so the fake does
+		// too: the download proxy classifies by carried status, not by the text
+		// of a plain error.
+		return nil, "", &memoryHTTPError{Status: http.StatusNotFound, Code: "not_found", Message: "file not found"}
+	}
+	contentType := f.skillFileCT
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	return io.NopCloser(bytes.NewReader(body)), contentType, nil
 }
 
 func (f *fakeMemory) ListSkillCaptureProposals(ctx context.Context, status string, limit int) ([]SkillCaptureProposal, error) {
