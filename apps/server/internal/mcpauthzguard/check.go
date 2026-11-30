@@ -38,6 +38,8 @@ var skillRepoRules = map[string]skillRepoRule{
 	"Create":               {why: "project-scoped create (ProjectID forced to the caller's project); cannot cross a project boundary"},
 	"Update":               {requiresAuthorizer: []string{"AuthorizeSkillWrite"}, why: "by-UUID mutation can cross a project boundary; must be gated by AuthorizeSkillWrite"},
 	"Delete":               {requiresAuthorizer: []string{"AuthorizeSkillWrite"}, why: "by-UUID mutation can cross a project boundary; must be gated by AuthorizeSkillWrite"},
+	"ListFiles":            {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "lists one skill's file metadata by UUID, which can cross a project boundary; must be gated by an Authorize* helper in the same function"},
+	"GetFile":              {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "reads one stored file by UUID+path, which can cross a project boundary; must be gated by an Authorize* helper in the same function"},
 	"RecordSkillPatch":     {why: "usage telemetry upsert (patch_count/last_patched_at); no content read or write"},
 }
 

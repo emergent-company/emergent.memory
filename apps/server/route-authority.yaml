@@ -1360,6 +1360,18 @@ routes:
       level: auth
       note: RequireAuth
     - method: GET
+      path: /api/orgs/:orgId/skills/:id/files
+      level: auth
+      note: RequireAuth
+    - method: PUT
+      path: /api/orgs/:orgId/skills/:id/files
+      level: auth
+      note: RequireAuth
+    - method: GET
+      path: /api/orgs/:orgId/skills/:id/files/*
+      level: auth
+      note: RequireAuth
+    - method: GET
       path: /api/orgs/:orgId/source-apps
       level: auth
       note: RequireAuth
@@ -1839,6 +1851,18 @@ routes:
       path: /api/projects/:projectId/skills/:id
       level: project-token
       note: RequireAuth, RequireProjectTokenScope
+    - method: GET
+      path: /api/projects/:projectId/skills/:id/files
+      level: project-token
+      note: RequireAuth, RequireProjectTokenScope
+    - method: PUT
+      path: /api/projects/:projectId/skills/:id/files
+      level: project-token
+      note: RequireAuth, RequireProjectTokenScope
+    - method: GET
+      path: /api/projects/:projectId/skills/:id/files/*
+      level: project-token
+      note: RequireAuth, RequireProjectTokenScope
     - method: POST
       path: /api/projects/:projectId/skills/:id/restore
       level: project-token
@@ -2145,6 +2169,18 @@ routes:
       note: RequireAuth
     - method: PATCH
       path: /api/skills/:id
+      level: auth
+      note: RequireAuth
+    - method: GET
+      path: /api/skills/:id/files
+      level: auth
+      note: RequireAuth
+    - method: PUT
+      path: /api/skills/:id/files
+      level: auth
+      note: RequireAuth
+    - method: GET
+      path: /api/skills/:id/files/*
       level: auth
       note: RequireAuth
     - method: GET

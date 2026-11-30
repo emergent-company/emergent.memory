@@ -300,10 +300,11 @@ var consolidatedFamilies = []consolidatedFamily{
 	{
 		Name:        "skill",
 		Scope:       "skills:read",
-		Description: "Read project skills. action=list lists available skills; action=get returns a skill's full content.",
+		Description: "Read project skills. action=list lists available skills; action=get returns a skill's full content and file list; action=file reads one supporting file as text without a sandbox.",
 		Actions: []consolidatedAction{
 			{Action: "list", Handler: "skill-list", Description: "list skills"},
-			{Action: "get", Handler: "skill-get", Description: "one skill with content"},
+			{Action: "get", Handler: "skill-get", Description: "one skill with content and file list"},
+			{Action: "file", Handler: "skill-file-get", Description: "one supporting file as text"},
 		},
 	},
 	{

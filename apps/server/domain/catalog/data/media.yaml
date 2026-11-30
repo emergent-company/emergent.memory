@@ -714,3 +714,110 @@ objectTypeSchemas:
       description: What the series is about.
   required:
   - name
+- name: 3DModel
+  label: 3D Model
+  description: A three-dimensional model representing 3D content in one or more encodings.
+  category: media
+  parent: MediaObject
+  labels:
+  - 3d model
+  - 3d asset
+  - 3d object
+  ui:
+    icon: tabler--box
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Model title.
+    url:
+      type: url
+      title: URL
+      description: URL of the model file or page.
+    encoding_format:
+      type: string
+      title: Encoding format
+      description: MIME type or file format, e.g. model/gltf-binary.
+  required:
+  - name
+- name: DataDownload
+  label: Data Download
+  description: All or part of a dataset in downloadable form.
+  category: media
+  parent: MediaObject
+  labels:
+  - data download
+  - dataset download
+  - downloadable dataset
+  ui:
+    icon: tabler--database
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the download.
+    url:
+      type: url
+      title: URL
+      description: URL of the downloadable file.
+    encoding_format:
+      type: string
+      title: Encoding format
+      description: MIME type or file format, e.g. text/csv.
+  required:
+  - name
+- name: TextObject
+  label: Text Object
+  description: A text file whose content may be unformatted or contain markup.
+  category: media
+  parent: MediaObject
+  labels:
+  - text object
+  - plain text file
+  - plain text
+  ui:
+    icon: tabler--file-text
+    color: '#C2410C'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the text file.
+    url:
+      type: url
+      title: URL
+      description: URL of the text file.
+    text:
+      type: string
+      description: The text content.
+  required:
+  - name
+- name: Barcode
+  label: Barcode
+  description: An image of a visual machine-readable code such as a barcode or QR code.
+  category: media
+  parent: ImageObject
+  labels:
+  - barcode
+  - qr code
+  - qr code image
+  ui:
+    icon: tabler--tag
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Barcode title or caption.
+    content_url:
+      type: url
+      title: Content URL
+      description: URL of the code image.
+    code_value:
+      type: string
+      title: Code value
+      description: Value encoded in the code.
+  required:
+  - name

@@ -353,7 +353,8 @@ objectTypeSchemas:
   parent: MedicalEntity
   labels:
   - medical study
-  - clinical trial
+  # "clinical trial" moved to MedicalTrial in batch 15: the concrete interventional
+  # study owns the word, the general study type does not.
   ui:
     icon: tabler--file-text
     color: '#BE123C'
@@ -575,8 +576,9 @@ objectTypeSchemas:
   category: health
   parent: MedicalEntity
   labels:
-  - risk calculator
   - risk estimator
+  # "risk calculator" moved to MedicalRiskCalculator in batch 15: the concrete
+  # calculator owns the word, the estimator family does not.
   ui:
     icon: lucide--cog
     color: '#BE185D'
@@ -1113,5 +1115,842 @@ objectTypeSchemas:
       type: string
       title: Normal range
       description: Expected range for a healthy adult, including units.
+  required:
+  - name
+# Anatomy, dosage/coding and lifestyle vocabulary (batch 15). The anatomy types
+# hang under AnatomicalStructure, the dosage and coding types under
+# MedicalIntangible, and lifestyle and study types under MedicalEntity,
+# MedicalGuideline and MedicalStudy. Three types in this batch are multi-parent
+# upstream and are anchored at one parent each (see the notes on Diet,
+# ExercisePlan and MedicalCode); every other type has exactly one schema.org
+# parent, checked mechanically against the vocabulary before this batch landed.
+- name: Vessel
+  label: Vessel
+  description: A tubular structure that carries blood or lymph through the body.
+  category: health
+  parent: AnatomicalStructure
+  labels:
+  - blood vessel
+  - vascular structure
+  ui:
+    icon: tabler--user-heart
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The vessel's name.
+    description:
+      type: string
+      description: What the vessel carries and where it runs.
+    part_of:
+      type: string
+      description: Larger vessel or body region the vessel belongs to, as plain text.
+  required:
+  - name
+- name: Artery
+  label: Artery
+  description: A blood vessel that carries blood away from the heart to the tissues.
+  category: health
+  parent: Vessel
+  labels:
+  - arterial vessel
+  - arterial branch
+  ui:
+    icon: tabler--user-heart
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      description: The artery's name.
+    description:
+      type: string
+      description: The tissues the artery supplies.
+    part_of:
+      type: string
+      description: Larger artery or body region the artery branches from, as plain text.
+  required:
+  - name
+- name: Vein
+  label: Vein
+  description: A blood vessel that returns blood toward the heart from the tissues.
+  category: health
+  parent: Vessel
+  labels:
+  - venous vessel
+  - vena
+  ui:
+    icon: tabler--user-heart
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The vein's name.
+    description:
+      type: string
+      description: The tissues the vein drains.
+    part_of:
+      type: string
+      description: Larger vein or body region the vein joins, as plain text.
+  required:
+  - name
+- name: LymphaticVessel
+  label: Lymphatic Vessel
+  description: A vessel of the lymphatic system that carries lymph toward the venous circulation.
+  category: health
+  parent: Vessel
+  labels:
+  - lymph vessel
+  - lymphatic duct
+  ui:
+    icon: tabler--map-2
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      description: The lymphatic vessel's name.
+    description:
+      type: string
+      description: The region the vessel drains.
+    part_of:
+      type: string
+      description: Larger lymphatic vessel or trunk it joins, as plain text.
+  required:
+  - name
+- name: Bone
+  label: Bone
+  description: A rigid organ of the skeleton that supports the body and protects its internal structures.
+  category: health
+  parent: AnatomicalStructure
+  labels:
+  - skeletal bone
+  - osseous structure
+  ui:
+    icon: tabler--user-heart
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The bone's name.
+    description:
+      type: string
+      description: Where the bone sits and what it supports.
+    part_of:
+      type: string
+      description: Skeletal region the bone belongs to, as plain text.
+  required:
+  - name
+- name: BrainStructure
+  label: Brain Structure
+  description: A distinct anatomical structure of the brain, such as a lobe, nucleus or tract.
+  category: health
+  parent: AnatomicalStructure
+  labels:
+  - brain region
+  - brain area
+  ui:
+    icon: tabler--user-heart
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The structure's name.
+    description:
+      type: string
+      description: The function the structure is associated with.
+    part_of:
+      type: string
+      description: Larger brain structure it belongs to, as plain text.
+    located_in:
+      type: string
+      description: Brain region or lobe the structure sits in, as plain text.
+  required:
+  - name
+- name: Joint
+  label: Joint
+  description: The articulation at which two or more bones meet and movement may occur.
+  category: health
+  parent: AnatomicalStructure
+  labels:
+  - articulation
+  - articular joint
+  ui:
+    icon: tabler--user-heart
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The joint's name.
+    description:
+      type: string
+      description: The bones it connects and the movement it allows.
+    part_of:
+      type: string
+      description: Body region the joint belongs to, as plain text.
+  required:
+  - name
+- name: Ligament
+  label: Ligament
+  description: A band of fibrous tissue that connects bones or holds an organ in place.
+  category: health
+  parent: AnatomicalStructure
+  labels:
+  - ligamentous structure
+  - ligament band
+  ui:
+    icon: tabler--user-heart
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      description: The ligament's name.
+    description:
+      type: string
+      description: The structures it connects or stabilises.
+    part_of:
+      type: string
+      description: Body region the ligament belongs to, as plain text.
+  required:
+  - name
+- name: Muscle
+  label: Muscle
+  description: A contractile tissue that produces movement or maintains the posture of a body part.
+  category: health
+  parent: AnatomicalStructure
+  labels:
+  - muscle tissue
+  - musculature
+  ui:
+    icon: tabler--user-heart
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The muscle's name.
+    description:
+      type: string
+      description: The movement the muscle produces.
+    part_of:
+      type: string
+      description: Muscle group or body region it belongs to, as plain text.
+    located_in:
+      type: string
+      description: Body region the muscle sits in, as plain text.
+  required:
+  - name
+- name: Nerve
+  label: Nerve
+  description: A bundle of fibers that carries electrical impulses between the nervous system and the body.
+  category: health
+  parent: AnatomicalStructure
+  labels:
+  - nerve tissue
+  - neural structure
+  ui:
+    icon: lucide--zap
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The nerve's name.
+    description:
+      type: string
+      description: The structures the nerve supplies or senses.
+    part_of:
+      type: string
+      description: Larger nerve or plexus it branches from, as plain text.
+  required:
+  - name
+- name: SuperficialAnatomy
+  label: Superficial Anatomy
+  description: An anatomical structure that lies at or near the body surface and is described in surface anatomy.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - surface anatomy
+  - superficial structure
+  ui:
+    icon: tabler--user-heart
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      description: The structure's name.
+    description:
+      type: string
+      description: Where on the body surface it is found.
+    located_in:
+      type: string
+      description: Body region it appears in, as plain text.
+  required:
+  - name
+- name: MedicalIntangible
+  label: Medical Intangible
+  description: An abstract medical concept that is not a tangible entity, such as a code, schedule or legal status.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - medical concept
+  - clinical concept
+  ui:
+    icon: tabler--category
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The concept's name.
+    description:
+      type: string
+      description: What the concept expresses.
+  required:
+  - name
+- name: DoseSchedule
+  label: Dose Schedule
+  description: A dosing plan that specifies how much of a drug is taken and how often.
+  category: health
+  parent: MedicalIntangible
+  labels:
+  - dosage schedule
+  - dosing schedule
+  - dose regimen
+  ui:
+    icon: tabler--calendar-event
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The schedule's name.
+    description:
+      type: string
+      description: The drug and the use the schedule applies to.
+    dose_value:
+      type: number
+      title: Dose value
+      description: Amount of drug in a single dose.
+    dose_unit:
+      type: string
+      title: Dose unit
+      description: Unit the dose is expressed in, e.g. mg, mL or tablet.
+    frequency:
+      type: string
+      description: How often the dose is taken, e.g. twice daily or every 8 hours.
+  required:
+  - name
+- name: MaximumDoseSchedule
+  label: Maximum Dose Schedule
+  description: A dose schedule that gives the upper limit of a drug that may safely be taken.
+  category: health
+  parent: DoseSchedule
+  labels:
+  - maximum dose
+  - max dose
+  ui:
+    icon: tabler--calendar-event
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The schedule's name.
+    description:
+      type: string
+      description: The population or use the limit applies to.
+    dose_value:
+      type: number
+      title: Dose value
+      description: Maximum amount of drug permitted.
+    dose_unit:
+      type: string
+      title: Dose unit
+      description: Unit the limit is expressed in.
+  required:
+  - name
+- name: RecommendedDoseSchedule
+  label: Recommended Dose Schedule
+  description: A dose schedule that gives the dose a clinician recommends for a given use.
+  category: health
+  parent: DoseSchedule
+  labels:
+  - recommended dose
+  - recommended dosage
+  ui:
+    icon: tabler--calendar-event
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The schedule's name.
+    description:
+      type: string
+      description: The use the recommendation covers.
+    dose_value:
+      type: number
+      title: Dose value
+      description: Amount of drug the recommendation is for.
+    dose_unit:
+      type: string
+      title: Dose unit
+      description: Unit the dose is expressed in.
+  required:
+  - name
+- name: ReportedDoseSchedule
+  label: Reported Dose Schedule
+  description: A dose schedule as reported by a patient, label or study rather than recommended by a clinician.
+  category: health
+  parent: DoseSchedule
+  labels:
+  - reported dose
+  - reported dosage
+  ui:
+    icon: tabler--calendar-event
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      description: The schedule's name.
+    description:
+      type: string
+      description: Who reported the schedule and in what context.
+    dose_value:
+      type: number
+      title: Dose value
+      description: Amount of drug reported.
+    dose_unit:
+      type: string
+      title: Dose unit
+      description: Unit the reported dose is expressed in.
+  required:
+  - name
+- name: DrugCost
+  label: Drug Cost
+  description: The cost of a drug, including the currency and any applicable pharmacy or insurance category.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - drug price
+  - medication cost
+  - drug pricing
+  ui:
+    icon: tabler--receipt
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The cost record's name.
+    description:
+      type: string
+      description: What the cost covers and where it applies.
+    cost_currency:
+      type: string
+      title: Cost currency
+      description: Currency the cost is quoted in, e.g. USD or EUR.
+    cost_category:
+      type: string
+      title: Cost category
+      description: Pricing category, e.g. retail, wholesale or insurance copay.
+  required:
+  - name
+- name: DrugLegalStatus
+  label: Drug Legal Status
+  description: The legal classification that governs how a drug may be prescribed, dispensed or possessed.
+  category: health
+  parent: MedicalIntangible
+  labels:
+  - legal status
+  - controlled substance schedule
+  ui:
+    icon: tabler--shield
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The status record's name.
+    description:
+      type: string
+      description: What the classification permits or restricts.
+    legal_status:
+      type: string
+      title: Legal status
+      description: Jurisdiction and schedule or class the drug is placed in.
+  required:
+  - name
+- name: DrugStrength
+  label: Drug Strength
+  description: The amount of active ingredient in a given quantity of a drug product.
+  category: health
+  parent: MedicalIntangible
+  labels:
+  - dosage strength
+  - concentration
+  ui:
+    icon: tabler--pill
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The strength record's name.
+    description:
+      type: string
+      description: The product and form the strength describes.
+    active_ingredient:
+      type: string
+      title: Active ingredient
+      description: Ingredient the strength is measured for.
+    strength_value:
+      type: string
+      title: Strength value
+      description: Amount and unit per quantity, e.g. 500 mg per tablet.
+  required:
+  - name
+- name: DDxElement
+  label: DDx Element
+  description: One element of a differential diagnosis, pairing a possible condition with the signs that support it.
+  category: health
+  parent: MedicalIntangible
+  labels:
+  - differential diagnosis
+  - ddx
+  ui:
+    icon: tabler--list-check
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The element's name.
+    description:
+      type: string
+      description: Why the condition is being considered.
+    diagnosis:
+      type: string
+      description: Possible condition in the differential.
+    distinguishing_sign:
+      type: string
+      title: Distinguishing sign
+      description: Sign or symptom that argues for the condition.
+  required:
+  - name
+- name: MedicalConditionStage
+  label: Medical Condition Stage
+  description: A stage of a disease or condition that groups findings and prognosis, such as a cancer stage.
+  category: health
+  parent: MedicalIntangible
+  labels:
+  - disease stage
+  - condition stage
+  - stage grouping
+  ui:
+    icon: tabler--list-check
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      description: The stage's name.
+    description:
+      type: string
+      description: The findings and prognosis the stage groups.
+    stage_as_number:
+      type: string
+      title: Stage as number
+      description: Numeric or roman stage label, e.g. II or 3.
+    stage_group:
+      type: string
+      title: Stage group
+      description: Grouping the stage belongs to, e.g. TNM or FIGO.
+  required:
+  - name
+- name: MedicalCode
+  label: Medical Code
+  description: A code from a clinical coding system, such as a billing, diagnosis or classification code.
+  category: health
+  # schema.org gives MedicalCode two parents: CategoryCode and MedicalIntangible.
+  # It anchors at MedicalIntangible because CategoryCode and DefinedTerm are not in
+  # the catalogue, and a billing or classification code is clinical data here. The
+  # CategoryCode branch is the one not carried.
+  parent: MedicalIntangible
+  labels:
+  - billing code
+  - classification code
+  - diagnosis code
+  ui:
+    icon: tabler--id-badge
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The code's name.
+    description:
+      type: string
+      description: What the code denotes.
+    code_value:
+      type: string
+      title: Code value
+      description: The code itself, e.g. E11.9 or 99213.
+    coding_system:
+      type: string
+      title: Coding system
+      description: System the code belongs to, e.g. ICD-10, CPT or SNOMED.
+  required:
+  - name
+- name: LifestyleModification
+  label: Lifestyle Modification
+  description: A deliberate change in behaviour or circumstances that is intended to improve health.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - lifestyle change
+  - lifestyle intervention
+  ui:
+    icon: tabler--user-heart
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      description: The modification's name.
+    description:
+      type: string
+      description: The behaviour changed and the health goal.
+  required:
+  - name
+- name: PhysicalActivity
+  label: Physical Activity
+  description: A lifestyle modification that involves bodily movement undertaken for health, fitness or rehabilitation.
+  category: health
+  parent: LifestyleModification
+  labels:
+  - exercise
+  - physical exercise
+  - activity
+  ui:
+    icon: tabler--user-heart
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      description: The activity's name.
+    description:
+      type: string
+      description: What the activity involves and what it is for.
+    activity_type:
+      type: string
+      title: Activity type
+      description: Kind of movement, e.g. aerobic, strength or flexibility.
+  required:
+  - name
+- name: Diet
+  label: Diet
+  description: A lifestyle modification that specifies the foods and drinks a person habitually consumes.
+  category: health
+  # schema.org gives Diet two parents: CreativeWork and LifestyleModification. It
+  # anchors at LifestyleModification because a diet is a clinical or lifestyle
+  # record here, not a document, so it must not inherit content_location or
+  # authored_by. DietarySupplement ships the same judgement at MedicalEntity.
+  parent: LifestyleModification
+  labels:
+  - dietary pattern
+  - nutrition plan
+  - diet plan
+  ui:
+    icon: tabler--chef-hat
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The diet's name.
+    description:
+      type: string
+      description: The foods it includes or excludes and its purpose.
+    dietary_pattern:
+      type: string
+      title: Dietary pattern
+      description: Pattern the diet follows, e.g. Mediterranean, ketogenic or low sodium.
+  required:
+  - name
+- name: ExercisePlan
+  label: Exercise Plan
+  description: A physical activity plan that sets out a course of exercise over time.
+  category: health
+  # schema.org gives ExercisePlan two parents: CreativeWork and PhysicalActivity.
+  # It anchors at PhysicalActivity, so it keeps the LifestyleModification to
+  # MedicalEntity chain and stays off the document branch.
+  parent: PhysicalActivity
+  labels:
+  - exercise program
+  - workout plan
+  - training plan
+  ui:
+    icon: tabler--list-check
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The plan's name.
+    description:
+      type: string
+      description: The activity prescribed and the goal it serves.
+    frequency:
+      type: string
+      description: How often the exercise is performed, e.g. three times a week.
+    duration:
+      type: string
+      description: How long each session or the whole plan lasts.
+  required:
+  - name
+- name: InfectiousDisease
+  label: Infectious Disease
+  description: A medical condition caused by a pathogen such as a bacterium, virus, fungus or parasite.
+  category: health
+  parent: MedicalCondition
+  labels:
+  - infection
+  - communicable disease
+  - infectious condition
+  ui:
+    icon: tabler--shield
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The disease's name.
+    description:
+      type: string
+      description: The illness it causes and the population at risk.
+    infectious_agent:
+      type: string
+      title: Infectious agent
+      description: Pathogen responsible, e.g. a bacterium, virus, fungus or parasite.
+    transmission_mode:
+      type: string
+      title: Transmission mode
+      description: How the pathogen spreads, e.g. airborne, contact or vector-borne.
+  required:
+  - name
+- name: MedicalGuidelineContraindication
+  label: Medical Guideline Contraindication
+  description: A guideline statement that a therapy should be withheld in a particular situation.
+  category: health
+  parent: MedicalGuideline
+  labels:
+  - guideline contraindication
+  - contraindicated by guideline
+  ui:
+    icon: lucide--x
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The statement's name.
+    description:
+      type: string
+      description: The situation and why the therapy is withheld.
+    contraindicated_therapy:
+      type: string
+      title: Contraindicated therapy
+      description: Therapy the guideline advises against.
+  required:
+  - name
+- name: MedicalGuidelineRecommendation
+  label: Medical Guideline Recommendation
+  description: A guideline statement that recommends a particular course of diagnosis or treatment.
+  category: health
+  parent: MedicalGuideline
+  labels:
+  - guideline recommendation
+  - clinical recommendation
+  ui:
+    icon: lucide--check-circle
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The statement's name.
+    description:
+      type: string
+      description: The course it recommends and whom it is for.
+    recommended_therapy:
+      type: string
+      title: Recommended therapy
+      description: Therapy or course of action the guideline recommends.
+  required:
+  - name
+- name: MedicalObservationalStudy
+  label: Medical Observational Study
+  description: A medical study in which investigators observe participants without assigning an intervention.
+  category: health
+  parent: MedicalStudy
+  labels:
+  - observational study
+  - cohort study
+  - epidemiological study
+  ui:
+    icon: tabler--file-text
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      description: The study's title.
+    description:
+      type: string
+      description: The population observed and the exposure measured.
+    study_status:
+      type: string
+      title: Study status
+      description: Recruitment or reporting status of the study.
+    study_location:
+      type: string
+      title: Study location
+      description: Site or region where the study is conducted.
+  required:
+  - name
+- name: MedicalTrial
+  label: Medical Trial
+  description: A medical study in which participants are assigned to one or more interventions to compare their effects.
+  category: health
+  parent: MedicalStudy
+  labels:
+  - clinical trial
+  - trial
+  - interventional study
+  ui:
+    icon: tabler--file-text
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      description: The trial's title.
+    description:
+      type: string
+      description: The intervention tested and the participants enrolled.
+    study_status:
+      type: string
+      title: Study status
+      description: Recruitment or reporting status of the trial.
+    study_location:
+      type: string
+      title: Study location
+      description: Site or region where the trial is conducted.
+  required:
+  - name
+- name: MedicalRiskCalculator
+  label: Medical Risk Calculator
+  description: A medical risk estimator that computes a risk score from a set of patient factors.
+  category: health
+  parent: MedicalRiskEstimator
+  labels:
+  - risk calculator
+  - risk calculation tool
+  ui:
+    icon: lucide--cog
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The calculator's name.
+    description:
+      type: string
+      description: The risk it computes and the population it applies to.
+    risk_factors:
+      type: array
+      title: Risk factors
+      description: Patient factors the calculator takes as input.
+      items:
+        type: string
   required:
   - name

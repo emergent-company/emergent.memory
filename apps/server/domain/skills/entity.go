@@ -190,6 +190,29 @@ type ListSkillsResponse struct {
 	Data []*SkillDTO `json:"skills"`
 }
 
+// ListSkillFilesResponse is the response of a bundle file listing: metadata
+// only, never bytes.
+type ListSkillFilesResponse struct {
+	Files []SkillFileMeta `json:"files"`
+}
+
+// PutSkillFilesDTO is the request body of PUT …/files. It is the complete new
+// file set: a file absent from it is deleted. Send an empty array to clear the
+// bundle.
+type PutSkillFilesDTO struct {
+	Files []PutSkillFileDTO `json:"files"`
+}
+
+// PutSkillFileDTO is one file in a bundle replacement. Content is base64 because
+// a bundle may hold bytes that are not valid UTF-8.
+type PutSkillFileDTO struct {
+	Path          string `json:"path"`
+	ContentBase64 string `json:"content_base64"`
+	// Mode is the stored permission: 0644 (420, the default when omitted) or
+	// 0755 (493). Any other value is rejected.
+	Mode int `json:"mode,omitempty"`
+}
+
 // CreateSkillDTO is the request body for creating a skill.
 type CreateSkillDTO struct {
 	Name        string         `json:"name"        validate:"required"`

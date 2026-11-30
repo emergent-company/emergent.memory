@@ -52,13 +52,18 @@ func buildFindPathPatterns(searchPath, pattern string) []string {
 
 // buildFindListCommand builds the `find` pipeline used by ListFiles. limit > 0
 // caps the number of returned entries.
+//
+// The search root and each -path pattern are caller-supplied (both providers run
+// this through a shell, and an E2B agent chooses path/pattern), so they go
+// through shellQuoteArg. The single-quoted word stays literal to the shell while
+// find still sees the glob characters it must expand.
 func buildFindListCommand(searchPath, pattern string, limit int) string {
 	conditions := make([]string, 0, 2)
 	for _, p := range buildFindPathPatterns(searchPath, pattern) {
-		conditions = append(conditions, fmt.Sprintf("-path %q", p))
+		conditions = append(conditions, "-path "+shellQuoteArg(p))
 	}
-	cmd := fmt.Sprintf("find %q \\( %s \\) -printf '%%T@ %%y %%s %%p\\n' 2>/dev/null | sort -rn",
-		searchPath, strings.Join(conditions, " -o "))
+	cmd := fmt.Sprintf("find %s \\( %s \\) -printf '%%T@ %%y %%s %%p\\n' 2>/dev/null | sort -rn",
+		shellQuoteArg(searchPath), strings.Join(conditions, " -o "))
 	if limit > 0 {
 		cmd += fmt.Sprintf(" | head -%d", limit)
 	}
