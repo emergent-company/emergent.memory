@@ -237,15 +237,16 @@ func TestCatalogExtendUnknown(t *testing.T) {
 }
 
 // TestCatalogRequestedReservedRoot pins the selector behind the refusal: only a
-// name the caller passed is a reason to refuse, a case variant is the root, and
-// a spelling repeated in another case is named once.
+// name the caller passed is a reason to refuse, a case variant is matched as the
+// root by an install-path rule (see catalogRequestedReservedRoot), and a
+// spelling repeated in another case is named once.
 func TestCatalogRequestedReservedRoot(t *testing.T) {
 	require.Equal(t, []string{catalog.RootTypeName}, catalogRequestedReservedRoot([]string{catalog.RootTypeName}))
 	require.Equal(t, []string{catalog.RootTypeName}, catalogRequestedReservedRoot([]string{"Movie", catalog.RootTypeName}))
 	require.Equal(t, []string{catalog.RootTypeName}, catalogRequestedReservedRoot([]string{" Thing ", "THING", "thing"}),
 		"spellings of one name are reported once, in request order, trimmed")
 	require.Equal(t, []string{"THING"}, catalogRequestedReservedRoot([]string{"THING", "Movie", "thing"}),
-		"a second casing of the same name is the same name: the registry folds case, so it is refused once")
+		"two spellings of the one refused name are named once, so the message carries the name and not every casing")
 	require.Nil(t, catalogRequestedReservedRoot([]string{"Movie", "Person"}),
 		"a request that never names the root is not the refusal's business")
 	require.Nil(t, catalogRequestedReservedRoot(nil))

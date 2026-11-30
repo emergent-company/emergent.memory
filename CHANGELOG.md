@@ -137,13 +137,17 @@
   the Schema page (design D3). A request that names the root is refused wherever
   it appears in the list — alone or beside another type — with one message
   saying why the root cannot be installed and that the whole request installs
-  nothing, so a name the caller supplied is never silently dropped from the
+  nothing, so the `Thing` the caller supplied is never silently dropped from the
   response (`{"Thing","Movie"}` used to answer `200` with `Movie` installed and
-  no report of the ignored `Thing`). The exemption is the set the install
+  no report of the ignored `Thing`). A spelling that differs from the root only
+  in case is refused the same way on this path, where it can only mean the root
+  or a name the catalogue does not declare. The exemption is the set the install
   derives from what the project already holds, so a project still carrying a
   root row written before this change can re-install; a request that names the
   root itself, including a client echoing its installed set back as a `replace`,
-  is refused like any other caller.
+  is refused like any other caller. A requested name the project has retired is
+  still omitted from the report without a field of its own (#1557); that
+  predates this change and is unchanged.
 
 - Retiring a type a schema pack contributes now stops it being offered, and a
   pack re-install no longer resurrects it. Retirement keeps the definition

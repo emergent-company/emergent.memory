@@ -161,11 +161,15 @@ func TestInstallCatalogRefusesTheReservedRootWhereverItAppears(t *testing.T) {
 		"a refused request creates no catalogue pack")
 }
 
-// TestInstallCatalogRefusesACaseVariantOfTheReservedRoot pins the spelling rule
-// the case is folded under everywhere else: every reader resolves a case variant
-// of the root to the root (schemas.ResolveTypeName on a parent edge, the
-// pack-definition guard, the write path's create default), so a request spelling
-// it `THING` is the same request.
+// TestInstallCatalogRefusesACaseVariantOfTheReservedRoot pins the one place the
+// refusal is deliberately wider than the tree's exact-spelling root rule. The
+// registry create path and the reconciler both match the root by exact spelling,
+// so a row spelled `THING` is not the root. On the install path a case variant
+// can only mean the root (which must be refused) or a name the catalogue does
+// not declare (which the projection would report under `unknown` and install
+// nothing for), so refusing it loses nothing installable — and it is better than
+// answering a caller who meant the root with "unknown type". This is an
+// install-path decision only; how the registry spells the root is unchanged.
 func TestInstallCatalogRefusesACaseVariantOfTheReservedRoot(t *testing.T) {
 	db := connectTestDB(t)
 	svc, _, _ := newMigrationService(t, db)
@@ -288,11 +292,15 @@ func TestInstallCatalogInstallsAPositiveRequest(t *testing.T) {
 	require.ElementsMatch(t, []string{"CreativeWork", "Movie"}, liveRegistryTypeNames(t, ctx, db, projectID))
 }
 
-// TestInstallCatalogStillReportsAnUnknownName is the second half of "no name the
-// caller supplied is silently dropped": a name the catalog does not know is
-// reported under Unknown rather than dropped, and the known names still install.
-// The last clause of task 4.9 is a general assertion, so it is pinned for the
-// reporting path and not only for the root refusal.
+// TestInstallCatalogStillReportsAnUnknownName pins the reporting path the
+// reserved-root refusal sits beside: a requested name the catalog does not know
+// is reported under Unknown rather than dropped, and the known names still
+// install. So a refused mixed request names what to remove instead of silently
+// dropping it, and the pre-existing unknown report is unchanged.
+//
+// This is not a general "no requested name is ever dropped": a requested name
+// the project has RETIRED is still subtracted from Types with no field of its
+// own (product #1557). Task 4.9 guarantees the reserved root, not every name.
 func TestInstallCatalogStillReportsAnUnknownName(t *testing.T) {
 	db := connectTestDB(t)
 	svc, _, _ := newMigrationService(t, db)

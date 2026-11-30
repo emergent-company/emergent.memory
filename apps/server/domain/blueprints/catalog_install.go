@@ -351,11 +351,20 @@ func catalogExtendUnknown(extend, requested []string) []string {
 }
 
 // catalogRequestedReservedRoot returns the caller-supplied spellings that name
-// the reserved root, deduplicated by folded spelling and in request order. A
-// case variant of the root is the root: every reader resolves the name that way
-// (schemas.ResolveTypeName on a parent edge, the pack-definition guard, the
-// write path's create default), so a request spelling it `THING` is the same
-// request and gets the same refusal.
+// the reserved root, deduplicated by folded spelling and in request order.
+//
+// The match folds case, which is deliberately wider than the tree's
+// exact-spelling root rule: a registry row spelled `THING` is not the root (the
+// create path and the reconciler both compare the name exactly), so this is an
+// install-path decision and not a change to how the registry or the reconciler
+// spell the root. On this path a spelling that differs from the root only in
+// case can only be one of two things — the caller meant the root, which must be
+// refused, or the name is not a catalogue type at all, which the projection
+// would report under `unknown` and install nothing for. So one clear refusal
+// loses nothing that would have installed, and it is better than answering a
+// caller who meant the root with "unknown type". The one behaviour this widens
+// is a mixed request: `{"thing","Movie"}` changes from 200 with
+// `unknown=["thing"]` to 400.
 //
 // It is deliberately a function over the request alone. The install derives a
 // larger set from the projection and from what the project already holds, and
@@ -525,6 +534,14 @@ func catalogPackConflict(catalogTypes map[string]bool, installed []string) (stri
 // the skipped path is only reachable for a projected ancestor, and Types'
 // refusal subtraction is proven load-bearing by the retired case in
 // TestDescribeCatalogInstallSeparatesProjectionsAndRefusals.
+//
+// That leaves one caller-supplied name this endpoint still drops without a
+// field of its own: a requested name the project has RETIRED. It reaches
+// RetiredTypes, is subtracted from Types here, and is reported under neither
+// list — no name is installed and nothing says why. That is pre-existing and out
+// of scope for the reserved-root refusal (task 4.9 guarantees the root, not
+// every name); product #1557 adds Refused/Problems to the report using the set
+// this function already computes.
 func catalogRefusedTypes(assign *schemas.AssignPackResult) []string {
 	if assign == nil {
 		return nil
