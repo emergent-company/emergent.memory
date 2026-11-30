@@ -20,17 +20,17 @@ func TestProjectProjectsTheAncestorClosure(t *testing.T) {
 	require.Empty(t, proj.Unknown)
 	require.Empty(t, proj.Problems)
 
-	// Projected is the ancestor subsequence of Types: both lists are emitted in
-	// the catalog's own order, so the order does not depend on the request order.
-	var inTypesOrder []string
-	for _, tp := range cat.Types {
-		for _, name := range proj.Projected {
-			if tp.Name == name {
-				inTypesOrder = append(inTypesOrder, tp.Name)
-			}
-		}
-	}
-	require.Equal(t, inTypesOrder, proj.Projected)
+	// Projected is in catalogue declaration order — deterministic and the
+	// ancestor subsequence of Types, but not topologically sorted — and does not
+	// depend on the order the caller named its types in. Equipment is the proof
+	// it is not "root first": its own parent Product is declared after it in the
+	// catalogue, so the ancestor precedes its parent.
+	forward := Project(cat, []string{"Movie", "Person"})
+	backward := Project(cat, []string{"Person", "Movie"})
+	require.Equal(t, []string{"Thing", "CreativeWork"}, forward.Projected)
+	require.Equal(t, []string{"Thing", "CreativeWork"}, backward.Projected)
+	require.Equal(t, []string{"Product", "Thing", "Device"}, Project(cat, []string{"Equipment"}).Projected,
+		"declaration order, not root-first: Equipment's chain is Product, Thing, Device")
 
 	// The closure does not widen the relationship gate: endpoints are still the
 	// requested set, so Movie's edge to an unrequested Person stays deferred.
@@ -38,10 +38,12 @@ func TestProjectProjectsTheAncestorClosure(t *testing.T) {
 	require.True(t, hasPair(proj.Deferred, "directed_by", "Movie", "Person"))
 }
 
-// TestProjectDoesNotDuplicateAHeldAncestor pins the spec's "already-held ancestor
-// is not duplicated" scenario: a chain the caller already names is not projected
-// again, so only the genuinely missing ancestors are added.
-func TestProjectDoesNotDuplicateAHeldAncestor(t *testing.T) {
+// TestProjectDoesNotDuplicateARequestedAncestor pins the "already-held ancestor
+// is not duplicated" scenario at the projection layer: a chain the caller
+// already names is not projected again, so only the genuinely missing ancestors
+// are added. Project cannot see what the project holds — the install computes
+// the union it passes in — so the request is the thing this test varies.
+func TestProjectDoesNotDuplicateARequestedAncestor(t *testing.T) {
 	cat := loadCat(t)
 	proj := Project(cat, []string{"Movie", "CreativeWork"})
 
@@ -95,6 +97,20 @@ func TestProjectingAnAncestorDoesNotActivateItsEdge(t *testing.T) {
 	require.Empty(t, proj.Relationships, "a projected ancestor activates no edge")
 	require.True(t, hasPair(proj.Deferred, "creator", "CreativeWork", "Person"))
 	require.True(t, hasPair(proj.Deferred, "directed_by", "Movie", "Person"))
+
+	// A mixed selection is the case that distinguishes "requested" from
+	// "present": Person is requested, CreativeWork is only projected. The gate
+	// must still read the requested set, so creator(CreativeWork->Person) stays
+	// deferred even though both endpoints are now present. Mutating the gate to
+	// test membership of the closure instead makes this assertion fail.
+	mixed := Project(cat, []string{"Movie", "Person"})
+	require.True(t, hasType(mixed.Types, "CreativeWork"), "CreativeWork is projected, not requested")
+	require.True(t, hasType(mixed.Types, "Person"), "Person is requested")
+	require.False(t, hasPair(mixed.Relationships, "creator", "CreativeWork", "Person"),
+		"a projected endpoint must not activate its edge")
+	require.True(t, hasPair(mixed.Deferred, "creator", "CreativeWork", "Person"))
+	require.True(t, hasPair(mixed.Relationships, "directed_by", "Movie", "Person"),
+		"the edge between two requested types is active")
 
 	// Requesting the ancestor explicitly is what activates its edge.
 	requested := Project(cat, []string{"Movie", "CreativeWork", "Person", "Thing"})

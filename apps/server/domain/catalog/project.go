@@ -3,10 +3,12 @@ package catalog
 import "fmt"
 
 // Projection is the endpoint-gated subset of the catalog for a set of type
-// names. Relationships are active only when BOTH endpoints are projected;
+// names. Relationships are active only when BOTH endpoints are requested;
 // Deferred holds the rest (activate them later by re-projecting with the
-// missing type added). Unknown names requested and Problems in the catalog
-// itself are reported rather than silently dropped.
+// missing type added). Projected ancestors are endpoints, not requested
+// activations, so they never activate an edge — see Project. Unknown names
+// requested and Problems in the catalog itself are reported rather than
+// silently dropped.
 //
 // Types is the closure: the requested types the catalog defines plus, for each
 // of them, the ancestors the request did not name (Project adds them so every
@@ -21,8 +23,10 @@ type Projection struct {
 	Problems      []string
 	// Projected names the ancestors the closure added — the entries of Types the
 	// caller did not request — so an install can report them separately from the
-	// types it was asked for. It is empty when every requested type's chain is
-	// already requested.
+	// types it was asked for. It is in catalogue declaration order: deterministic
+	// and the ancestor subsequence of Types, but not topologically sorted (an
+	// ancestor can precede its own parent). It is empty when every requested
+	// type's chain is already requested.
 	Projected []string
 }
 
