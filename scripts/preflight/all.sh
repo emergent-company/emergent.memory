@@ -65,7 +65,16 @@ status=0
 # later rebase. catalog-version.test.sh is its hermetic suite (throwaway bare
 # origin, no network). Its type-count sibling needed no guard: the count is now
 # derived from the data files in catalog_test.go.
-for script in catalog-version.sh catalog-version.test.sh base-check.sh base-check.test.sh fetch-hygiene.sh fetch-hygiene.test.sh version-drift.test.sh release-tag.sh release-tag.test.sh migration-number.sh go-decl-collision.sh gofmt-tracked.sh cli-skill-pin.sh docs-stale-paths.sh skip-census.sh mcp-authz.sh modelref-split.sh runrole-guard.sh schemadrift-guard.sh gitleaks-waivers.sh gitleaks-env-files.sh connector-lint-self-test.sh ui-guard.sh design-system.test.sh design-system.sh gh-pages-budget.sh type-root-literal.sh fx-graph.test.sh fx-graph.sh registry-read-predicate.test.sh registry-read-predicate.sh; do
+# go-decl-collision.test.sh is go-decl-collision.sh's hermetic suite (throwaway
+# git repositories; no network, no toolchain beyond git and awk), and it was the
+# one preflight suite this file did not run (#1466). The guard's judgements --
+# a per-receiver method, a build-constrained file, `init`/`_`, and (since #1465)
+# an identical blob double-landed on both sides are all legal, while the same
+# path with differing bytes is a redeclaration -- are exactly the ones that
+# invert silently, and nothing in CI noticed when #1465 changed two of them. A
+# suite that pins those judgements has to run with the guard, or the next edit
+# to the exemption merges green and the collision the guard exists for returns.
+for script in catalog-version.sh catalog-version.test.sh base-check.sh base-check.test.sh fetch-hygiene.sh fetch-hygiene.test.sh version-drift.test.sh release-tag.sh release-tag.test.sh migration-number.sh go-decl-collision.sh go-decl-collision.test.sh gofmt-tracked.sh cli-skill-pin.sh docs-stale-paths.sh skip-census.sh mcp-authz.sh modelref-split.sh runrole-guard.sh schemadrift-guard.sh gitleaks-waivers.sh gitleaks-env-files.sh connector-lint-self-test.sh ui-guard.sh design-system.test.sh design-system.sh gh-pages-budget.sh type-root-literal.sh fx-graph.test.sh fx-graph.sh registry-read-predicate.test.sh registry-read-predicate.sh; do
   echo "==> $script"
   if bash "$dir/$script"; then
     echo "==> $script PASSED"
@@ -159,4 +168,4 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions, gofmt, CLI skill pin, stale docs, Astro docs port, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, fx graph build/validation, registry-read liveness)"
+echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, Astro docs port, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, fx graph build/validation, registry-read liveness)"
