@@ -188,6 +188,12 @@ func (s *Service) maybeAutoApply(ctx context.Context, projectID, jobID, schemaID
 	}
 	isExtend := installed != nil
 
+	// newTypes is the requested set minus what the project already holds. It
+	// deliberately never includes the catalogue ancestors the apply projects: a
+	// projected ancestor is a structural row that makes a requested type's
+	// declared parent resolvable, not a new concept, and its addition is bounded
+	// by the catalogue's depth (design D13). Counting it would charge a run twice
+	// for one type and decline a run that is well inside the budget.
 	newTypes := make([]string, 0, len(accepted))
 	for _, name := range accepted {
 		if !registered[name] {
@@ -199,6 +205,11 @@ func (s *Service) maybeAutoApply(ctx context.Context, projectID, jobID, schemaID
 	case isExtend && len(newTypes) > pol.Apply.MaxNewTypesPerRun:
 		decline("too many new types in one run")
 		return
+	// max_total_types bounds the types a run would install that the shipped
+	// catalogue does not declare, not the accepted set: a catalogue type is
+	// baseline vocabulary every project may carry, so counting it would make the
+	// budget decay with every catalogue batch (#1546). The projected ancestors are
+	// written after this gate and are counted by neither budget.
 	case exceedsTypeBudget(s.catalog, accepted, pol.Discovery.MaxTotalTypes):
 		decline("would exceed max_total_types")
 		return
