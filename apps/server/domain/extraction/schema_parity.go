@@ -374,8 +374,20 @@ func compareParityProperties(typeName string, extraction, compiled map[string]st
 // extractionParityViews reads the extraction view and projects it. Property
 // declarations are canonicalised through agents.PropertyDef, the model the
 // extraction read carries, so both sides are compared in the same shape.
+//
+// The read deliberately ignores the enable/disable axis (schemaReadOptions
+// .includeDisabled): a per-assignment enabledTypes/disabledTypes entry and a
+// registry row with enabled = false both withhold a name from what extraction is
+// offered, but the compiled read does not model either — it never reads
+// customizations and ObjectTypeSchema has no enabled field. Comparing the
+// filtered offer against the unfiltered compiled set would report a supported
+// configuration (a type an operator turned off) as a divergence on every CLI run
+// and every startup sweep. The exemption is the axis, not the type: a disabled
+// type is still in both views, so its parent, ancestors and effective properties
+// are compared and a real divergence on it still fails.
 func extractionParityViews(ctx context.Context, db bun.IDB, log *slog.Logger, projectID string) (*ParityViews, error) {
-	got, err := NewMemorySchemaProvider(db, log).GetProjectSchemas(ctx, projectID)
+	got, err := NewMemorySchemaProvider(db, log).
+		getProjectSchemas(ctx, projectID, schemaReadOptions{includeDisabled: true})
 	if err != nil {
 		return nil, fmt.Errorf("read extraction schemas: %w", err)
 	}

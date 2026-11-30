@@ -203,9 +203,45 @@ func (p *MemorySchemaProvider) WithEmbeddingService(svc EmbeddingService) *Memor
 // disabledTypes keeps. A declared name with no live registry row is still
 // offered: the registry is a per-project overlay on the pack's declarations, not
 // a precondition for them.
+//
+// Both enable/disable filters are offered-set filters only. The parity gate opts
+// out of them (schemaReadOptions.includeDisabled) because the compiled read does
+// not model enablement at all; see that type.
 func (p *MemorySchemaProvider) GetProjectSchemas(
 	ctx context.Context,
 	projectID string,
+) (*ExtractionSchemas, error) {
+	return p.getProjectSchemas(ctx, projectID, schemaReadOptions{})
+}
+
+// schemaReadOptions are the internal knobs of the extraction read. The public
+// GetProjectSchemas uses the zero value, so every caller that serves extraction
+// keeps the enable/disable rule below. The parity gate is the one caller that
+// sets includeDisabled.
+type schemaReadOptions struct {
+	// includeDisabled keeps a name the enable/disable axis would otherwise
+	// withhold from the offered set: a per-assignment customizations
+	// enabledTypes/disabledTypes entry, or a live registry row with
+	// enabled = false.
+	//
+	// The parity gate sets it because enablement is an extraction-offer concern
+	// (design D10) that the compiled read does not model at all:
+	// schemas.Repository.GetCompiledTypesByProject never reads customizations,
+	// and ObjectTypeSchema has no enabled field, so a project that legitimately
+	// turned a type off would otherwise be reported as an offered-set divergence
+	// on every CLI run and every startup sweep.
+	//
+	// Ignoring the axis is not the same as removing the type from the
+	// comparison: a disabled type is still compared on its parent, ancestors and
+	// effective properties, so a real divergence on it still fails. Exempting the
+	// offered-set entry alone would hide exactly that.
+	includeDisabled bool
+}
+
+func (p *MemorySchemaProvider) getProjectSchemas(
+	ctx context.Context,
+	projectID string,
+	opts schemaReadOptions,
 ) (*ExtractionSchemas, error) {
 	var assignments []ProjectMemorySchema
 	err := p.db.NewSelect().
@@ -223,7 +259,7 @@ func (p *MemorySchemaProvider) GetProjectSchemas(
 		return nil, fmt.Errorf("query project memory schemas: %w", err)
 	}
 
-	declared, offered, relationshipSchemas := mergeSchemaAssignments(assignments)
+	declared, offered, relationshipSchemas := mergeSchemaAssignments(assignments, opts)
 
 	// A type authored in the project's own registry has no pack to declare it, so
 	// the assignment merge above never sees it. Union those rows into both views
@@ -282,11 +318,13 @@ func (p *MemorySchemaProvider) GetProjectSchemas(
 	// "off" means the same thing on both surfaces. Like a per-assignment
 	// disabledTypes entry this filters the offer, not the definition universe: a
 	// disabled ancestor still contributes its properties to its children.
-	disabled, err := p.disabledRegistryTypeNames(ctx, projectID)
-	if err != nil {
-		return nil, fmt.Errorf("read disabled type names: %w", err)
+	if !opts.includeDisabled {
+		disabled, err := p.disabledRegistryTypeNames(ctx, projectID)
+		if err != nil {
+			return nil, fmt.Errorf("read disabled type names: %w", err)
+		}
+		dropDisabledOfferedTypeNames(offered, disabled)
 	}
-	dropDisabledOfferedTypeNames(offered, disabled)
 
 	objectSchemas := resolveOfferedSchemas(p.log, projectID, declared, offered)
 
@@ -316,7 +354,11 @@ func (p *MemorySchemaProvider) GetProjectSchemas(
 //
 // Relationship types carry no inheritance, so they are merged under the same
 // per-assignment filter in one pass.
-func mergeSchemaAssignments(assignments []ProjectMemorySchema) (
+//
+// opts.includeDisabled skips the per-assignment filter, so every declared name
+// is also offered. That is the parity read's view: it compares against a
+// compiled read that never reads customizations (see schemaReadOptions).
+func mergeSchemaAssignments(assignments []ProjectMemorySchema, opts schemaReadOptions) (
 	declared map[string]agents.ObjectSchema,
 	offered map[string]struct{},
 	relationshipSchemas map[string]agents.RelationshipSchema,
@@ -357,11 +399,13 @@ func mergeSchemaAssignments(assignments []ProjectMemorySchema) (
 			}
 			declared[typeName] = objSchema
 
-			if disabledTypes[typeName] {
-				continue
-			}
-			if len(enabledTypes) > 0 && !enabledTypes[typeName] {
-				continue
+			if !opts.includeDisabled {
+				if disabledTypes[typeName] {
+					continue
+				}
+				if len(enabledTypes) > 0 && !enabledTypes[typeName] {
+					continue
+				}
 			}
 			offered[typeName] = struct{}{}
 		}
@@ -369,13 +413,15 @@ func mergeSchemaAssignments(assignments []ProjectMemorySchema) (
 		// Merge relationship type schemas
 		relSchemas := parseRelationshipTypeSchemas(schema.RelationshipTypeSchemas)
 		for typeName, relSchema := range relSchemas {
-			// Skip disabled types
-			if disabledTypes[typeName] {
-				continue
-			}
-			// If enabledTypes is set, only include those types
-			if len(enabledTypes) > 0 && !enabledTypes[typeName] {
-				continue
+			if !opts.includeDisabled {
+				// Skip disabled types
+				if disabledTypes[typeName] {
+					continue
+				}
+				// If enabledTypes is set, only include those types
+				if len(enabledTypes) > 0 && !enabledTypes[typeName] {
+					continue
+				}
 			}
 
 			relationshipSchemas[typeName] = relSchema

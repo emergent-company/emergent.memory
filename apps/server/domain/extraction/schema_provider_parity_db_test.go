@@ -45,6 +45,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/schemas"
@@ -293,6 +294,153 @@ func TestRunSchemaParitySweepCleanProject(t *testing.T) {
 	require.Equal(t, 0, result.Unverified)
 }
 
+// TestCheckProjectSchemaParityIgnoresTheEnableDisableAxis pins the exemption the
+// gate needs for a project that legitimately turned a type off.
+//
+// A per-assignment customizations enabledTypes/disabledTypes entry and a live
+// registry row with enabled = false both withhold a name from what extraction is
+// offered, but the compiled read does not model either: it never reads
+// customizations and ObjectTypeSchema has no enabled field. Comparing the
+// filtered offer against the unfiltered compiled set made the gate report a
+// supported configuration — a first-class UI action — as a divergence on every
+// CLI run and every startup sweep.
+//
+// The exemption is the axis, not the type: both views must still carry the
+// disabled types, so their parent, ancestors and effective properties are
+// compared and a real divergence on one still fails. Child proves the other
+// half: a disabled ancestor still contributes its property to an offered child.
+func TestCheckProjectSchemaParityIgnoresTheEnableDisableAxis(t *testing.T) {
+	ctx, db, log := paritySetup(t, "extraction_schema_parity_disabled_axis")
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	orgID := parityOrg(t, ctx, db)
+	projectID := parityProject(t, ctx, db, orgID, "Parity Disabled Axis")
+
+	basePackID := paritySeed(t, ctx, db, projectID, parityFixturePack{
+		Name: "base-pack",
+		ObjectTypes: `{
+			"Base":{"description":"ancestor","properties":{"base_only":{"type":"string"}}},
+			"Child":{"parent":"Base","description":"child","properties":{"child_only":{"type":"string"}}},
+			"RegistryDisabled":{"description":"turned off in the registry","properties":{"registry_only":{"type":"string"}}},
+			"AssignmentDisabled":{"description":"turned off on the assignment","properties":{"assignment_only":{"type":"string"}}}
+		}`,
+		Customizations: `{"disabledTypes":["AssignmentDisabled"]}`,
+		Active:         true,
+		InstalledAt:    base,
+	})
+	paritySeed(t, ctx, db, projectID, parityFixturePack{
+		Name: "enabled-list-pack",
+		ObjectTypes: `{
+			"EnabledListOnly":{"description":"in the allowlist"},
+			"LeftOut":{"description":"not in the allowlist","properties":{"left_out_only":{"type":"string"}}}
+		}`,
+		Customizations: `{"enabledTypes":["EnabledListOnly"]}`,
+		Active:         true,
+		InstalledAt:    base.Add(time.Hour),
+	})
+	// The Schema page's enable toggle writes this row (#1586).
+	parityDisableRegistryType(t, ctx, db, projectID, basePackID, "RegistryDisabled")
+
+	before := testutil.ToFloat64(schemaParityDiffsTotal.WithLabelValues(OfferedDiffKindSet))
+
+	report, err := CheckProjectSchemaParity(ctx, db, log, projectID)
+	require.NoError(t, err)
+	require.True(t, report.Verified(), "extraction=%v compiled=%v", report.ExtractionErr, report.CompiledErr)
+	require.False(t, report.Differs(), "a type the project disabled is not a divergence: %v", offeredDiffStrings(report.OfferedDiff))
+	require.Empty(t, report.OfferedDiff)
+	require.Empty(t, report.MissingTypeDiffs())
+
+	// The exemption is the axis and not the type: the disabled types are still
+	// in both views, so a real difference on one is still compared.
+	for _, name := range []string{"RegistryDisabled", "AssignmentDisabled", "LeftOut"} {
+		require.Contains(t, report.Extraction.Parent, name, "extraction view must still carry %q", name)
+		require.Contains(t, report.Compiled.Parent, name, "compiled view must still carry %q", name)
+	}
+
+	// The disabled ancestor stays in the resolution universe: Child is offered
+	// and inherits Base's property on both sides.
+	require.Equal(t, "Base", report.Extraction.Parent["Child"])
+	require.Contains(t, report.Extraction.Properties["Child"], "base_only")
+
+	// The startup sweep must not turn this supported configuration into a metric
+	// increment either.
+	result := RunSchemaParitySweep(ctx, db, log)
+	require.Equal(t, 1, result.Checked)
+	require.Equal(t, 0, result.Differing)
+	require.Equal(t, 0, result.Unverified)
+	require.Equal(t, before, testutil.ToFloat64(schemaParityDiffsTotal.WithLabelValues(OfferedDiffKindSet)),
+		"a disabled type must not increment extraction_schema_parity_differences_total")
+	require.Equal(t, float64(0), testutil.ToFloat64(schemaParityDifferingProjects))
+}
+
+// TestCheckProjectSchemaParityReportsAChangedOfferedSet is the fixture task 6.6
+// names: one project's offered set really changes between the two reads, and the
+// production check — not only the pure comparator — has to report it. It exercises
+// the assembly line in CheckProjectSchemaParity that decides a differing pair of
+// views is a difference (schema_parity.go), which the clean fixtures above never
+// reach.
+//
+// The one-sided source is a project-authored registry type: extraction offers it
+// after #1588 (projectAuthoredTypes), and the compiled read has no authored-type
+// path, so the offered sets differ. That is a genuine product difference rather
+// than one of the exempt axes, and the compiled read missing authored types is
+// tracked separately (#1645). The fixture asserts the report names the project
+// and the type; a property difference would carry Field, and the pure comparator
+// test covers that case.
+func TestCheckProjectSchemaParityReportsAChangedOfferedSet(t *testing.T) {
+	ctx, db, log := paritySetup(t, "extraction_schema_parity_divergent")
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	orgID := parityOrg(t, ctx, db)
+	projectID := parityProject(t, ctx, db, orgID, "Parity Divergent")
+
+	paritySeed(t, ctx, db, projectID, parityFixturePack{
+		Name:        "base-pack",
+		ObjectTypes: `{"Movie":{"description":"film","properties":{"duration":{"type":"integer"}}}}`,
+		Active:      true,
+		InstalledAt: base,
+	})
+	parityAuthoredType(t, ctx, db, projectID, "Lighthouse", "Thing",
+		`{"type":"object","properties":{"height":{"type":"number"}}}`)
+
+	before := testutil.ToFloat64(schemaParityDiffsTotal.WithLabelValues(OfferedDiffKindSet))
+
+	report, err := CheckProjectSchemaParity(ctx, db, log, projectID)
+	require.NoError(t, err)
+	require.True(t, report.Verified(), "extraction=%v compiled=%v", report.ExtractionErr, report.CompiledErr)
+	require.True(t, report.Differs(), "an offered-set difference must not read as clean")
+	require.Equal(t, projectID, report.ProjectID)
+
+	require.Contains(t, report.Extraction.Parent, "Lighthouse", "extraction offers the project-authored type")
+	require.NotContains(t, report.Compiled.Parent, "Lighthouse", "the compiled view has no authored-type path")
+
+	var found *OfferedDiff
+	for i := range report.OfferedDiff {
+		diff := report.OfferedDiff[i]
+		if diff.Name == "Lighthouse" && diff.Kind == OfferedDiffKindSet && diff.Side == ParitySideExtraction {
+			found = &report.OfferedDiff[i]
+			break
+		}
+	}
+	require.NotNil(t, found, "the report must name the type and the side: %v", offeredDiffStrings(report.OfferedDiff))
+	require.Contains(t, found.String(), "Lighthouse")
+
+	// The sweep reports it and increments the metric the alerting keys on.
+	result := RunSchemaParitySweep(ctx, db, log)
+	require.Equal(t, 1, result.Checked)
+	require.Equal(t, 1, result.Differing)
+	require.Equal(t, 0, result.Unverified)
+	require.Greater(t, testutil.ToFloat64(schemaParityDiffsTotal.WithLabelValues(OfferedDiffKindSet)), before)
+	require.Equal(t, float64(1), testutil.ToFloat64(schemaParityDifferingProjects))
+}
+
+// offeredDiffStrings renders differences for a failure message.
+func offeredDiffStrings(diffs []OfferedDiff) []string {
+	out := make([]string, 0, len(diffs))
+	for _, diff := range diffs {
+		out = append(out, diff.String())
+	}
+	return out
+}
+
 // TestGetProjectSchemasDisabledTypesFilterOnlyTheOfferedSet pins the half of
 // 6.3's rule this refactor moved into place: an assignment's enabled/disabled
 // filter narrows what is *offered*, never the declaration universe the resolver
@@ -300,12 +448,12 @@ func TestRunSchemaParitySweepCleanProject(t *testing.T) {
 // it, so a disabled ancestor contributed nothing to a child that stayed offered;
 // now the name is declared (and resolved over) and only the offer is withheld.
 //
-// It is extraction-only on purpose. The compiled read ignores customizations
-// (domain/schemas never reads disabledTypes), so its view of this project is the
-// whole pack; a parity comparison here would fail for a reason that is 6.3's to
-// settle, not a divergence in this read. 6.3 still owns the rest of the rule —
-// enabledTypes, and the union across assignments as a documented contract rather
-// than a side effect of this loop.
+// It reads the public GetProjectSchemas, which applies the filter; the parity
+// gate deliberately does not (schemaReadOptions.includeDisabled), because the
+// compiled read ignores customizations entirely. That exemption is pinned by
+// TestCheckProjectSchemaParityIgnoresTheEnableDisableAxis. 6.3 still owns the
+// rest of the rule — enabledTypes, and the union across assignments as a
+// documented contract rather than a side effect of this loop.
 func TestGetProjectSchemasDisabledTypesFilterOnlyTheOfferedSet(t *testing.T) {
 	ctx, db, log := paritySetup(t, "extraction_schema_disabled_types")
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -450,7 +598,9 @@ func parityProject(t *testing.T, ctx context.Context, db bun.IDB, orgID, name st
 	return id
 }
 
-func paritySeed(t *testing.T, ctx context.Context, db bun.IDB, projectID string, pack parityFixturePack) {
+// paritySeed writes one pack and its assignment, returning the pack id so a
+// test can also write the registry rows an install materialises.
+func paritySeed(t *testing.T, ctx context.Context, db bun.IDB, projectID string, pack parityFixturePack) string {
 	t.Helper()
 	schemaID := uuid.NewString()
 	_, err := db.NewRaw(`
@@ -465,6 +615,33 @@ func paritySeed(t *testing.T, ctx context.Context, db bun.IDB, projectID string,
 		INSERT INTO kb.project_schemas (id, project_id, schema_id, active, removed_at, installed_at, customizations, created_at, updated_at)
 		VALUES (?::uuid, ?::uuid, ?::uuid, ?, ?, ?, ?::jsonb, NOW(), NOW())`,
 		uuid.NewString(), projectID, schemaID, pack.Active, pack.RemovedAt, pack.InstalledAt, customizations).Exec(ctx)
+	require.NoError(t, err)
+	return schemaID
+}
+
+// parityDisableRegistryType writes the live registry row that turns a
+// pack-declared type off, the way the Schema page's enable toggle does (#1586).
+// It is the registry half of the enable/disable axis the parity gate ignores.
+func parityDisableRegistryType(t *testing.T, ctx context.Context, db bun.IDB, projectID, schemaID, typeName string) {
+	t.Helper()
+	_, err := db.NewRaw(`
+		INSERT INTO kb.project_object_schema_registry
+			(id, project_id, type_name, source, schema_id, schema_version, json_schema, enabled, created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?, 'template', ?::uuid, 1, '{"type":"object"}'::jsonb, false, NOW(), NOW())`,
+		uuid.NewString(), projectID, typeName, schemaID).Exec(ctx)
+	require.NoError(t, err)
+}
+
+// parityAuthoredType writes a project-authored registry row: source 'custom',
+// no schema_id, a real parent and JSON Schema. This is the row the registry
+// create path writes (schemaregistry.Repository.CreateType).
+func parityAuthoredType(t *testing.T, ctx context.Context, db bun.IDB, projectID, typeName, parent, jsonSchema string) {
+	t.Helper()
+	_, err := db.NewRaw(`
+		INSERT INTO kb.project_object_schema_registry
+			(id, project_id, type_name, source, schema_id, schema_version, json_schema, parent_type, enabled, projected, created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?, 'custom', NULL, 1, ?::jsonb, ?, true, false, NOW(), NOW())`,
+		uuid.NewString(), projectID, typeName, jsonSchema, parent).Exec(ctx)
 	require.NoError(t, err)
 }
 

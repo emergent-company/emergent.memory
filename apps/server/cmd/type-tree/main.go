@@ -18,7 +18,7 @@
 //	type-tree -all-projects -parity                  # check parity for every live project
 //
 // -parity is read-only and reports something different from the tree check: for
-// each project it reads what an extraction run is offered
+// each project it reads the extraction view
 // (MemorySchemaProvider.GetProjectSchemas) and what every other reader is shown
 // (schemas.Repository.GetCompiledTypesByProject), compares them, and reports any
 // offered-set difference plus the own-vs-resolved report over the compiled set.
@@ -26,6 +26,13 @@
 // differs and 2 when a project could not be read (an unread project is not a
 // clean one). It is the same comparison the startup sweep logs and the 6.1 DB
 // test asserts.
+//
+// The comparison runs on the axis the two reads share. A per-assignment
+// enabledTypes/disabledTypes entry and a registry row with enabled = false
+// withhold a name from what extraction is offered, but the compiled read does not
+// model either, so the extraction side is read with those filters off: a type the
+// project turned off is not a divergence. It is not hidden either — it stays in
+// both views and its parent, ancestors and effective properties are compared.
 //
 // Re-running -apply is idempotent: a reconciled project changes nothing, and the
 // one-time discovery.max_total_types lift only moves a stored value of 40. An
@@ -103,7 +110,7 @@ func run(args []string, getenv func(string) string) int {
 	fs.BoolVar(&allProjects, "all-projects", false, "reconcile or check every live project")
 	fs.BoolVar(&apply, "apply", false, "reconcile the tree; without it the command only reports violations")
 	fs.StringVar(&cutType, "cut", "", "cut this type's parent edge and reparent it to the reserved root (requires -apply and -project)")
-	fs.BoolVar(&parity, "parity", false, "check extraction/compiled schema parity (read-only; refuses -apply and -cut)")
+	fs.BoolVar(&parity, "parity", false, "check extraction/compiled schema parity (read-only; refuses -apply and -cut; exits 1 on a difference, 2 when a project cannot be read)")
 	fs.BoolVar(&allowLocal, "allow-localhost", false, "permit a loopback database (a mutating run refuses one by default)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -279,6 +286,11 @@ func check(ctx context.Context, reconciler *schemaregistry.TreeReconciler, proje
 // project could not be read: an unread project is not a clean one, and
 // unverified is the stronger claim, so 2 wins when both occur. Both conditions
 // are still reported, so one unreadable project does not hide a divergence.
+//
+// The finding lines go to stdout, because that is the report this mode exists to
+// print and a caller piping the command wants them alone. Diagnostics (a read
+// that failed) and a non-clean summary go to stderr with the rest of the
+// binary's errors, so they cannot be mistaken for a finding.
 func checkParity(ctx context.Context, db *bun.DB, projectIDs []string, projectID string, allProjects bool) int {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
@@ -294,12 +306,12 @@ func checkParity(ctx context.Context, db *bun.DB, projectIDs []string, projectID
 		}
 		if !report.Verified() {
 			unverified++
-			fmt.Printf("project %s\n", id)
+			fmt.Fprintf(os.Stderr, "project %s\n", id)
 			if report.ExtractionErr != nil {
-				fmt.Printf("  [unverified] extraction view could not be read: %v\n", report.ExtractionErr)
+				fmt.Fprintf(os.Stderr, "  [unverified] extraction view could not be read: %v\n", report.ExtractionErr)
 			}
 			if report.CompiledErr != nil {
-				fmt.Printf("  [unverified] compiled view could not be read: %v\n", report.CompiledErr)
+				fmt.Fprintf(os.Stderr, "  [unverified] compiled view could not be read: %v\n", report.CompiledErr)
 			}
 			continue
 		}
@@ -318,12 +330,12 @@ func checkParity(ctx context.Context, db *bun.DB, projectIDs []string, projectID
 	}
 
 	if unverified > 0 {
-		fmt.Printf("schema parity could not be verified in %s: %d project(s) unreadable, %d differing\n",
+		fmt.Fprintf(os.Stderr, "schema parity could not be verified in %s: %d project(s) unreadable, %d differing\n",
 			scope(projectID, allProjects), unverified, differing)
 		return exitRefused
 	}
 	if differing > 0 {
-		fmt.Printf("schema parity diverges in %d project(s)\n", differing)
+		fmt.Fprintf(os.Stderr, "schema parity diverges in %d project(s)\n", differing)
 		return exitError
 	}
 	fmt.Printf("schema parity holds in %s\n", scope(projectID, allProjects))

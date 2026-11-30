@@ -205,6 +205,10 @@ func RegisterGovernorModeWatcherLifecycle(lc fx.Lifecycle, gov *governor.Governo
 // and the comparison live, and because this is the "worker startup" the change
 // names: it runs once per server process, before the HTTP server is listening,
 // but off the startup path.
+//
+// The goroutine also recovers a panic for the same reason: a panic on any
+// goroutine takes the whole process down, and this check must never be able to.
+// A recovered panic is logged with SchemaParityAlertMarker and the sweep ends.
 func RegisterSchemaParitySweepLifecycle(lc fx.Lifecycle, db bun.IDB, log *slog.Logger) {
 	// The sweep outlives OnStart, so its cancel is kept for OnStop: a server
 	// shutting down must stop the sweep instead of letting it query a closed
@@ -222,6 +226,20 @@ func RegisterSchemaParitySweepLifecycle(lc fx.Lifecycle, db bun.IDB, log *slog.L
 			mu.Unlock()
 			go func() {
 				defer cancelSweep()
+				// The contract is "log-only, cannot hurt the server", and a panic
+				// in any goroutine takes the process down. Swallow one here and
+				// log it with the same alert marker, so a bug in the check is
+				// reported like a divergence instead of crashing a serving
+				// process. The sweep ends; it is not retried.
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						if log != nil {
+							log.Error("schema parity sweep panicked; sweep ended",
+								slog.String("alert", SchemaParityAlertMarker),
+								slog.Any("panic", recovered))
+						}
+					}
+				}()
 				RunSchemaParitySweep(sweepCtx, db, log)
 			}()
 			return nil
