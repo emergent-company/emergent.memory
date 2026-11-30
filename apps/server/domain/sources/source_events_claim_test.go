@@ -14,7 +14,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/emergent-company/emergent.memory/domain/agents"
 	"github.com/emergent-company/emergent.memory/domain/githubapp"
+	"github.com/emergent-company/emergent.memory/domain/graph"
 	cryptoutil "github.com/emergent-company/emergent.memory/pkg/crypto"
 )
 
@@ -27,10 +31,11 @@ func claimTestRSAKeyPEM(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 }
 
-// TestClaimIssueFailsClosedOnPartialLabelWrite is the regression test for the
-// review blocker: a successful HTTP response that omits a requested label must
-// roll back the claim instead of leaving a status label with no manager label.
-func TestClaimIssueFailsClosedOnPartialLabelWrite(t *testing.T) {
+// TestClaimIssueDegradesOnPartialLabelWrite is the regression test for issue
+// #1438. A successful HTTP response that omits a requested claim label used to
+// abort the whole delivery. It must instead retry once, roll the mirror back and
+// degrade: the claim result carries the reason and the caller keeps dispatching.
+func TestClaimIssueDegradesOnPartialLabelWrite(t *testing.T) {
 	keyHex, err := cryptoutil.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +49,7 @@ func TestClaimIssueFailsClosedOnPartialLabelWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var labelCreates, removedLabels, removedAssignees int
+	var labelCreates, labelAdds, removedLabels, removedAssignees int
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
@@ -63,8 +68,10 @@ func TestClaimIssueFailsClosedOnPartialLabelWrite(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/7/labels":
+			labelAdds++
 			// Deliberately omit manager: memory-coding to simulate GitHub
-			// silently dropping an unknown label.
+			// silently dropping an unknown label. The retry gets the same
+			// answer, so the claim must degrade rather than abort.
 			_, _ = w.Write([]byte(`[{"name":"status: in-progress"}]`))
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/issues/7/labels/"):
 			removedLabels++
@@ -92,16 +99,185 @@ func TestClaimIssueFailsClosedOnPartialLabelWrite(t *testing.T) {
 	p.Installation.ID = 42
 	p.Issue.Number = 7
 
-	if _, err := d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true); err == nil {
-		t.Fatal("expected a partial label write to fail the claim")
+	claim, err := d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true, nil)
+	if err != nil {
+		t.Fatalf("a dropped claim label must degrade, not abort the dispatch: %v", err)
 	}
-	if labelCreates != 2 {
-		t.Fatalf("label creates = %d, want 2", labelCreates)
+	if claim.degraded == "" {
+		t.Fatal("expected the degraded claim to carry the failure reason")
 	}
+	if !strings.Contains(claim.degraded, "add issue claim labels") {
+		t.Fatalf("degraded reason = %q, want the claim-label failure", claim.degraded)
+	}
+	if labelAdds != 2 {
+		t.Fatalf("label adds = %d, want 1 attempt + 1 retry", labelAdds)
+	}
+	if labelCreates != 4 {
+		t.Fatalf("label creates = %d, want 2 labels ensured twice", labelCreates)
+	}
+	// The mirror stays honest: the partial claim is rolled back.
 	if removedLabels != 2 {
 		t.Fatalf("removed labels = %d, want 2", removedLabels)
 	}
 	if removedAssignees != 1 {
 		t.Fatalf("removed assignees = %d, want 1", removedAssignees)
+	}
+	if claim.foreign {
+		t.Fatal("a degraded claim is ours, not a peer's")
+	}
+}
+
+// TestBoardIssueClaimConflict pins the durable, board-side one-owner guard: a
+// degraded claim rolls the GitHub labels back, so a later delivery must decide
+// ownership from the marker the dispatch wrote to the board instead of reading
+// an unclaimed issue and starting a duplicate run (issue #1438).
+func TestBoardIssueClaimConflict(t *testing.T) {
+	sourceA := uuid.New()
+	sourceB := uuid.New()
+	for _, tc := range []struct {
+		name      string
+		obj       *graph.GraphObject
+		wantOurs  bool
+		wantOther bool
+	}{
+		{"no board item", nil, false, false},
+		{"observation-only mirror", &graph.GraphObject{Properties: map[string]any{
+			"source_id": sourceA.String(), "status": "ready",
+		}}, false, false},
+		{"same source", &graph.GraphObject{Properties: map[string]any{
+			"source_id": sourceA.String(), "source_trigger_id": "t1", "dispatched_by": "coding",
+		}}, true, false},
+		{"another source", &graph.GraphObject{Properties: map[string]any{
+			"source_id": sourceB.String(), "source_trigger_id": "t1", "dispatched_by": "coding",
+		}}, false, true},
+		{"same lane without a source", &graph.GraphObject{Properties: map[string]any{
+			"dispatched_by": "coding",
+		}}, true, false},
+		{"another lane without a source", &graph.GraphObject{Properties: map[string]any{
+			"dispatched_by": "peer",
+		}}, false, true},
+		{"unattributable trigger marker", &graph.GraphObject{Properties: map[string]any{
+			"source_trigger_id": "t1",
+		}}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ours, foreign := boardIssueClaimConflict(tc.obj, sourceA, "coding")
+			if ours != tc.wantOurs || foreign != tc.wantOther {
+				t.Fatalf("ours=%v foreign=%v, want ours=%v foreign=%v", ours, foreign, tc.wantOurs, tc.wantOther)
+			}
+		})
+	}
+}
+
+// TestClaimIssueHonoursDurableBoardClaim proves a second lane cannot re-claim an
+// issue whose degraded dispatch left the mirror clean, and that the owning
+// source stays ours.
+func TestClaimIssueHonoursDurableBoardClaim(t *testing.T) {
+	keyHex, err := cryptoutil.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes, err := hex.DecodeString(keyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedKey, err := SealSourceBlob(keyBytes, claimTestRSAKeyPEM(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var writes int
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/issues/7":
+			_, _ = w.Write([]byte(`{"number":7,"title":"fix","state":"open","labels":[],"assignees":[]}`))
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/"):
+			writes++
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+
+	d := NewSourceEventDispatcher(nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.key = keyBytes
+	d.apiBaseURL = fake.URL
+	d.minter = githubapp.NewTokenMinter(fake.URL, fake.Client())
+	d.newClient = func(_, token string) *githubapp.Client {
+		return githubapp.NewClient(fake.URL, token, fake.Client())
+	}
+
+	src := &Source{Config: map[string]any{"assignee_login": "mkucharz"}}
+	src.ID = uuid.New()
+	app := &SourceApp{AppID: 99, PrivateKeyEncrypted: sealedKey}
+	p := &githubapp.WebhookPayload{}
+	p.Installation.ID = 42
+	p.Issue.Number = 7
+
+	// Another source already dispatched this issue; its claim write degraded, so
+	// the live mirror shows no claim at all.
+	other := &graph.GraphObject{Properties: map[string]any{
+		"source_id": uuid.NewString(), "source_trigger_id": "t1", "dispatched_by": "peer",
+	}}
+	claim, err := d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !claim.foreign {
+		t.Fatal("a durable claim from another source must be foreign even with a clean mirror")
+	}
+	if writes != 0 {
+		t.Fatalf("claim writes = %d, want 0: a foreign claim must not be written", writes)
+	}
+
+	// The same source owns it: no second receipt, and the mirror is healed.
+	mine := &graph.GraphObject{Properties: map[string]any{
+		"source_id": src.ID.String(), "source_trigger_id": "t1", "dispatched_by": "coding",
+	}}
+	claim, err = d.claimIssue(context.Background(), &VerifiedSourceEvent{App: app, Payload: p}, src, "owner/repo", "coding", true, mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.foreign || !claim.ours {
+		t.Fatalf("ours=%v foreign=%v, want the same source to stay ours", claim.ours, claim.foreign)
+	}
+}
+
+// TestPreserveIssueDispatchMarkers pins the non-start half of the dispatch
+// contract: a labelled/edited delivery replaces the board property bag, so it
+// must carry forward the markers an earlier start wrote, and must never mint
+// one for an item that carries none — otherwise a backfilled issue would look
+// source-dispatched and the reconciler would enqueue a run for it (issue
+// #1438).
+func TestPreserveIssueDispatchMarkers(t *testing.T) {
+	stamped := &graph.GraphObject{Properties: map[string]any{
+		"source_id": "source-1", "source_trigger_id": "trigger-1", agents.SourceDispatchedByProperty: "coding",
+	}}
+	props := map[string]any{"source_id": "source-1", "status": "ready"}
+	preserveIssueDispatchMarkers(stamped, props)
+	if props["source_trigger_id"] != "trigger-1" {
+		t.Fatalf("source_trigger_id = %v, want the earlier start marker carried forward", props["source_trigger_id"])
+	}
+	if props[agents.SourceDispatchedByProperty] != "coding" {
+		t.Fatalf("dispatched_by = %v, want the earlier start marker carried forward", props[agents.SourceDispatchedByProperty])
+	}
+
+	backfill := &graph.GraphObject{Properties: map[string]any{"source_id": "source-1", "status": "ready"}}
+	props = map[string]any{"source_id": "source-1", "status": "ready"}
+	preserveIssueDispatchMarkers(backfill, props)
+	if _, ok := props["source_trigger_id"]; ok {
+		t.Fatal("a non-start delivery must not stamp source_trigger_id on a backfilled item")
+	}
+	if _, ok := props[agents.SourceDispatchedByProperty]; ok {
+		t.Fatal("a non-start delivery must not stamp dispatched_by on a backfilled item")
+	}
+
+	preserveIssueDispatchMarkers(nil, props)
+	if len(props) != 2 {
+		t.Fatalf("props = %v, want no marker added without an existing item", props)
 	}
 }

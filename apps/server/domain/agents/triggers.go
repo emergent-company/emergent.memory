@@ -632,10 +632,9 @@ func (ts *TriggerService) enqueueWorkRun(ctx context.Context, agent *Agent, agen
 	}
 	// A backfilled GitHub issue is created unassigned. It must wait for a human
 	// assignment; otherwise a bulk import starts a run for every historical
-	// issue. Auto-start items are created with the trigger agent as assignee.
-	if skipUnassignedIssue(objectType, assignee) {
-		return
-	}
+	// issue. Auto-start items are created with the trigger agent as assignee,
+	// and a source-trigger item is ours even when the mirrored assignee was
+	// lost, so the skip needs the loaded HEAD (issue #1438).
 
 	// Pickup match: rules-based agents match an (objectType, status) trigger
 	// row (status_changed and created-in-status); legacy agents keep the 4-way
@@ -675,6 +674,20 @@ func (ts *TriggerService) enqueueWorkRun(ctx context.Context, agent *Agent, agen
 		if head == nil {
 			return // object gone
 		}
+	}
+	if skipUnassignedIssue(ctx, ts.workInvocation, projectID, objectType, assignee, head) {
+		return
+	}
+	// A source-dispatched item whose lane markers are both gone cannot be
+	// routed: an empty assignee matches every listener of the type, so this
+	// would start duplicate runs (issue #1438).
+	if unrouteableSourceDispatch(ctx, ts.workInvocation, projectID, head) {
+		ts.log.Info("skipping object-driven run: source-dispatched item has no lane",
+			slog.String("object_type", objectType),
+			slog.String("project_id", projectID),
+			slog.String("canonical_id", canonicalID),
+		)
+		return
 	}
 	// A board item mirrored from a GitHub issue another lane already claimed
 	// must not start a second run. The claim lives in the issue's labels

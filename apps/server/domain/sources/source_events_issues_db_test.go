@@ -7,12 +7,14 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -138,10 +140,18 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 	_, hasInvocation := store.req.Properties["run_invocation"]
 	require.False(t, hasInvocation, "invocation must not be trusted from graph properties")
 
-	resolver := NewSourceTriggerInvocationResolver(repo)
+	resolver := NewSourceTriggerInvocationResolver(repo, agentsRepo)
 	resolved, err := resolver.ResolveSourceTriggerInvocation(ctx, projectID.String(), sourceID.String(), trigger.ID.String())
 	require.NoError(t, err)
 	require.Equal(t, "provider/coding", resolved.Model)
+	row, err := resolver.ResolveSourceTriggerRow(ctx, projectID.String(), sourceID.String(), trigger.ID.String())
+	require.NoError(t, err)
+	require.Equal(t, trigger.ID.String(), row.TriggerID)
+	require.Equal(t, "coding-agent", row.AgentName)
+	// The proof must name the source: a bare trigger id only shows some trigger
+	// in the project exists, which a property writer can satisfy (issue #1438).
+	_, err = resolver.ResolveSourceTriggerRow(ctx, projectID.String(), "", trigger.ID.String())
+	require.Error(t, err, "a trigger pointer with no source must not prove a dispatch")
 
 	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-issue")
 	require.NoError(t, err)
@@ -174,6 +184,182 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 	require.Equal(t, "blocked", *store.req.Status)
 	require.Nil(t, store.req.Assignee)
 	require.Equal(t, true, store.req.Properties["claim_conflict"])
+
+	// A delivery that cannot start work must not stamp the dispatch markers on
+	// an item that is already ready and unassigned (the bulk-backfill shape).
+	// The reconciler treats a stamped item as source-dispatched and starts a
+	// run, so a `labeled`/`edited` delivery on a backfilled issue must leave it
+	// unstamped and idle (issue #1438). The claim check still runs (write=false)
+	// to mirror labels and refuse a peer claim; here the issue is unclaimed.
+	liveLabels = `[]`
+	for _, action := range []string{"labeled", "edited"} {
+		store.req = nil
+		store.head = &graph.GraphObject{
+			CanonicalID: uuid.New(), Type: "GitHubIssue", Status: ptr("ready"), Assignee: ptr(""),
+			Properties: map[string]any{},
+		}
+		delivery := "d-issue-backfill-" + action
+		nonStart := []byte(`{"action":"` + action + `","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[],"user":{"login":"mkucharz","type":"User"}}}`)
+		require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", delivery, signWebhook(webhookSecret, nonStart), nonStart))
+		require.NotNil(t, store.req, "a non-start delivery still mirrors the board item")
+		_, stamped := store.req.Properties["source_trigger_id"]
+		require.False(t, stamped, "a %s delivery must not mark the item source-dispatched", action)
+		_, stampedLane := store.req.Properties[agents.SourceDispatchedByProperty]
+		require.False(t, stampedLane, "a %s delivery must not stamp dispatched_by", action)
+		require.Nil(t, store.req.Assignee, "a non-start delivery must not assign the item")
+		require.Equal(t, "ready", *store.req.Status)
+		ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, delivery)
+		require.NoError(t, err)
+		require.Equal(t, SourceEventSkipped, ev.State)
+	}
+}
+
+// TestSourceEventDispatcherIssueClaimDegradesAndDispatches is the regression
+// test for issue #1438. A claim-label write GitHub drops (the add response omits
+// a label, which the retry cannot fix) must not cancel the dispatch: the item is
+// still created with the source trigger id, the dispatched lane and the
+// degradation reason, and the delivery reports dispatched. The second scenario
+// pins the post-condition: a start delivery whose persisted board item has no
+// assignee and no trigger id is recorded failed, never a healthy `dispatched`.
+func TestSourceEventDispatcherIssueClaimDegradesAndDispatches(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	db := testutilDB(t, ctx, "source_issue_claim_degraded")
+	defer db.Close()
+	repo := NewRepository(db.DB, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	agentsRepo := agents.NewRepository(db.DB)
+
+	orgID, projectID, agentID, sourceID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	_, err := db.DB.ExecContext(ctx, `INSERT INTO kb.orgs (id, name) VALUES (?, ?)`, orgID, "degraded-org")
+	require.NoError(t, err)
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.projects (id, organization_id, name) VALUES (?, ?, ?)`, projectID, orgID, "degraded-project")
+	require.NoError(t, err)
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id) VALUES (?, ?, 'definition', '', ?)`, agentID, "coding-agent", projectID)
+	require.NoError(t, err)
+
+	keyHex, err := cryptoutil.GenerateKey()
+	require.NoError(t, err)
+	keyBytes, err := hex.DecodeString(keyHex)
+	require.NoError(t, err)
+	const webhookSecret = "whsec-degraded"
+	sealedKey, err := SealSourceBlob(keyBytes, testRSAKeyPEM(t))
+	require.NoError(t, err)
+	sealedSecret, err := SealSourceBlob(keyBytes, []byte(webhookSecret))
+	require.NoError(t, err)
+	app := &SourceApp{OrgID: orgID, Provider: "github", AppID: 99, Slug: "memory-coder", PrivateKeyEncrypted: sealedKey, WebhookSecretEncrypted: sealedSecret}
+	require.NoError(t, repo.CreateSourceApp(ctx, app))
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.sources (id, project_id, provider, display_name, app_id, external_account_id, config, status)
+		VALUES (?, ?, 'github_app', 'issues', ?, '42', '{"repos":["owner/repo"],"assignee_login":"mkucharz"}'::jsonb, 'active')`, sourceID, projectID, app.ID)
+	require.NoError(t, err)
+	trigger := &SourceTrigger{
+		ProjectID: projectID, SourceID: sourceID, EventType: "issues", AgentID: agentID,
+		Queue: "coding", EventFilter: map[string]any{}, Enabled: true,
+	}
+	require.NoError(t, repo.CreateSourceTrigger(ctx, trigger))
+
+	var mu sync.Mutex
+	dropClaimLabels := true
+	liveLabels := []string{"bug"}
+	claimLabelAdds := 0
+	issueJSON := func() string {
+		quoted := make([]string, 0, len(liveLabels))
+		for _, label := range liveLabels {
+			quoted = append(quoted, `{"name":"`+label+`"}`)
+		}
+		return `{"number":737,"title":"fix it","body":"details","state":"open","labels":[` + strings.Join(quoted, ",") + `],"assignees":[]}`
+	}
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/issues/737":
+			_, _ = w.Write([]byte(issueJSON()))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/labels/"):
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/labels":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/737/assignees":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/737/labels":
+			claimLabelAdds++
+			if dropClaimLabels {
+				// GitHub silently drops the labels it did not have yet.
+				_, _ = w.Write([]byte(`[{"name":"status: in-progress"}]`))
+				return
+			}
+			var req struct {
+				Labels []string `json:"labels"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			liveLabels = appendUnique(liveLabels, req.Labels...)
+			out := make([]map[string]string, 0, len(liveLabels))
+			for _, name := range liveLabels {
+				out = append(out, map[string]string{"name": name})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/issues/737/labels/"):
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/repos/owner/repo/issues/737/assignees":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+
+	dispatcher := NewSourceEventDispatcher(repo, agentsRepo, &config.Config{
+		LLMProvider:  config.LLMProviderConfig{EncryptionKey: keyHex},
+		GitHubSource: config.GitHubSourceConfig{APIBaseURL: fake.URL},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	dispatcher.minter = githubapp.NewTokenMinter(fake.URL, fake.Client())
+	dispatcher.newClient = func(_, token string) *githubapp.Client {
+		return githubapp.NewClient(fake.URL, token, fake.Client())
+	}
+	store := &fakeIssueWorkStore{}
+	dispatcher.workObjects = store
+
+	body := []byte(`{"action":"opened","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[{"name":"bug"}],"user":{"login":"mkucharz","type":"User"}}}`)
+	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-degraded", signWebhook(webhookSecret, body), body))
+
+	require.NotNil(t, store.req, "a dropped claim label must not cancel the board item")
+	require.Equal(t, "coding-agent", *store.req.Assignee)
+	require.Equal(t, "ready", *store.req.Status)
+	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"],
+		"the trigger id must not depend on the mirrored assignee")
+	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
+	degraded, _ := store.req.Properties["claim_degraded"].(string)
+	require.NotEmpty(t, degraded, "a degraded claim must be visible on the item")
+	require.Contains(t, degraded, "add issue claim labels")
+	require.Equal(t, 2, claimLabelAdds, "the claim is retried once before it degrades")
+
+	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-degraded")
+	require.NoError(t, err)
+	require.Equal(t, SourceEventDispatched, ev.State)
+	require.Nil(t, ev.Error)
+
+	// Post-condition: the persisted item cannot dispatch, so the delivery must
+	// be recorded failed with the reason rather than a healthy `dispatched`.
+	dropClaimLabels = false
+	store.req = nil
+	store.head = &graph.GraphObject{
+		CanonicalID: uuid.New(), Type: "GitHubIssue", Status: ptr("ready"), Assignee: ptr(""),
+		Properties: map[string]any{},
+	}
+	err = dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-no-assignee", signWebhook(webhookSecret, body), body)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "cannot dispatch")
+	ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-no-assignee")
+	require.NoError(t, err)
+	require.Equal(t, SourceEventFailed, ev.State)
+	require.NotNil(t, ev.Error)
+	require.Contains(t, *ev.Error, "cannot dispatch")
 }
 
 func testRSAKeyPEM(t *testing.T) []byte {

@@ -106,6 +106,14 @@ type WorkItem struct {
 	BlockedAt         *time.Time
 
 	Unroutable bool
+	// Stalled is derived by the agents domain: a ready item with no live run and
+	// no pending job for longer than the stall threshold. Its shape is always
+	// abnormal — a healthy queued item looks different — so the board surfaces
+	// it with StalledReason, the last diagnostic attached.
+	Stalled bool
+	// StalledReason names the last run's status and failure class (or that no
+	// run was ever enqueued) for a stalled item.
+	StalledReason string
 }
 
 // WorkObjectTransition describes a single status transition applied through the
