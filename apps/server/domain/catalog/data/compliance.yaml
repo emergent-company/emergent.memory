@@ -1,0 +1,126 @@
+name: schemaorg
+# Compliance vocabulary. schema.org has Certification and Legislation as
+# CreativeWork subtypes; Standard is a catalogue extension, because the standard
+# a product is assessed against is the thing engineers cite and it is not a
+# piece of legislation.
+objectTypeSchemas:
+- name: Certification
+  label: Certification
+  description: An official statement, issued by an independent body, that a product, service, person or organization meets a standard.
+  category: compliance
+  parent: CreativeWork
+  labels:
+  - certification
+  - certificate
+  - conformity assessment
+  - compliance certificate
+  ui:
+    icon: lucide--shield-check
+    color: '#15803D'
+  properties:
+    name:
+      type: string
+      description: Certification name.
+    description:
+      type: string
+      description: What is certified and against which standard.
+    certifying_body:
+      type: string
+      title: Certifying body
+      description: Organization that issued the certification.
+    standard:
+      type: string
+      title: Standard
+      description: Standard or scheme the subject was assessed against.
+    valid_from:
+      type: date
+      title: Valid from
+      description: Start of the validity period (YYYY-MM-DD).
+    valid_until:
+      type: date
+      title: Valid until
+      description: End of the validity period (YYYY-MM-DD).
+    status:
+      type: string
+      title: Status
+      description: Current standing of the certification.
+      enum:
+      - active
+      - suspended
+      - expired
+      - withdrawn
+  required:
+  - name
+- name: Legislation
+  label: Legislation
+  description: A law, regulation or other legally binding instrument — including the regulatory regime a system or product must comply with.
+  category: compliance
+  parent: CreativeWork
+  labels:
+  - legislation
+  - regulation
+  - legal instrument
+  - policy instrument
+  - regulatory regime
+  - law
+  ui:
+    icon: tabler--building-bank
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Short title of the instrument.
+    description:
+      type: string
+      description: What it requires and whom it binds.
+    jurisdiction:
+      type: string
+      title: Jurisdiction
+      description: Country, region or supranational body that enacted it.
+    instrument_type:
+      type: string
+      title: Instrument type
+      description: Kind of legal instrument.
+      enum:
+      - act
+      - regulation
+      - directive
+      - ordinance
+      - treaty
+    effective_date:
+      type: date
+      title: Effective date
+      description: When it took effect (YYYY-MM-DD).
+  required:
+  - name
+- name: Standard
+  label: Standard
+  description: A technical or regulatory standard a product, process or system is assessed against — an ISO, IEC, national or industry standard.
+  category: compliance
+  parent: CreativeWork
+  labels:
+  - standard
+  - technical standard
+  - compliance standard
+  - regulatory standard
+  - standard category
+  ui:
+    icon: lucide--book-open
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Standard name and number, e.g. 'ISO 9001'.
+    description:
+      type: string
+      description: Scope of the standard and what it governs.
+    issuing_body:
+      type: string
+      title: Issuing body
+      description: Organization that publishes the standard.
+    reference:
+      type: string
+      title: Reference
+      description: Clause or section reference, when citing one.
+  required:
+  - name

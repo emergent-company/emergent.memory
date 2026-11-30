@@ -237,7 +237,6 @@ objectTypeSchemas:
   parent: MedicalEntity
   labels:
   - substance
-  - chemical compound
   ui:
     icon: tabler--pill
     color: '#DB2777'

@@ -11,7 +11,7 @@ objectTypeSchemas:
   - adr
   - decision log
   ui:
-    icon: tabler--file-check
+    icon: lucide--check-circle
     color: '#0EA5E9'
   properties:
     name:
@@ -48,7 +48,7 @@ objectTypeSchemas:
   - machine
   - hardware
   ui:
-    icon: tabler--tool
+    icon: tabler--tools
     color: '#F59E0B'
   properties:
     name:
@@ -83,7 +83,7 @@ objectTypeSchemas:
   - battery system
   - energy storage technology
   ui:
-    icon: tabler--battery
+    icon: tabler--database
     color: '#10B981'
   properties:
     name:

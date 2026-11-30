@@ -80,7 +80,7 @@ objectTypeSchemas:
   labels:
   - episode
   ui:
-    icon: tabler--player-play
+    icon: lucide--play
     color: '#0EA5E9'
   properties:
     name:
