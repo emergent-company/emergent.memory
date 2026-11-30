@@ -489,6 +489,32 @@ func TestEnsureIssuePRLink(t *testing.T) {
 	require.NotNil(t, store.issueReq)
 	require.Equal(t, "done", *store.issueReq.Status)
 	require.Equal(t, "done", store.issueReq.Properties["status"])
+
+	// A merged PR that closes the issue is the only signal the issue is
+	// closed: GitHub closes it on merge, and the dispatcher's own CloseIssue
+	// is bot-authored so its `issues` closed webhook is filtered. The PR path
+	// must mirror state=closed so the board item never advertises a closed
+	// issue as open.
+	store.issue.Status = ptr("in_progress")
+	store.issue.Properties = map[string]any{
+		"repo": "emergent-company/emergent.memory", "issue_number": 7,
+		"source_id": sourceID.String(), "title": "fix", "state": "open",
+	}
+	store.issueReq = nil
+	mergedClose := &githubapp.WebhookPayload{
+		Action:     "closed",
+		Repository: githubapp.WebhookRepo{FullName: "owner/repo"},
+		PullRequest: githubapp.WebhookPullRequest{
+			Number: 45, Title: "fix", Body: "Closes #7", State: "closed", Merged: true,
+			Head: githubapp.WebhookRef{Ref: "fix/7-fix", SHA: strings.Repeat("d", 40)},
+		},
+	}
+	_, err = d.ensureIssuePRLink(ctx, src, mergedClose, &githubapp.PullRequestState{State: "closed", HeadSHA: strings.Repeat("d", 40)}, "owner/repo#45")
+	require.NoError(t, err)
+	require.NotNil(t, store.issueReq)
+	require.Equal(t, "done", *store.issueReq.Status)
+	require.Equal(t, "done", store.issueReq.Properties["status"])
+	require.Equal(t, "closed", store.issueReq.Properties["state"])
 }
 
 func ptr(s string) *string { return &s }
