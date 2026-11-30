@@ -238,7 +238,11 @@ func (h *Handler) CreateType(c echo.Context) error {
 	if req.TypeName == "" {
 		return apperror.NewBadRequest("type_name is required")
 	}
-	if err := schemas.ValidateTypeName(req.TypeName); err != nil {
+	// The create-time rule refuses a create that names the reserved root (#1555):
+	// the root is implicit and declares nothing, so creating it would write the
+	// root row #1510/#1515 removed from the catalogue path. It stays a bad request
+	// (design D3) and is answered before anything reaches the repository.
+	if err := schemas.ValidateCreateTypeName(req.TypeName); err != nil {
 		return apperror.NewBadRequest(err.Error())
 	}
 	if len(req.JSONSchema) == 0 {

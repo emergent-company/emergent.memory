@@ -662,11 +662,14 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 		if err := r.requireProject(ctx, tx, projectID); err != nil {
 			return err
 		}
-		// The name rule is the same one the HTTP handler applies, enforced here so
-		// a caller that reaches the repository directly (an internal path, a test,
-		// a future MCP write) cannot store a spelling the tree cannot resolve.
-		// apperror keeps this a 400 rather than a 500 whatever the caller is.
-		if err := schemas.ValidateTypeName(req.TypeName); err != nil {
+		// The create-time name rule is the one the HTTP handler applies — the
+		// shared spelling rule plus the refusal of the reserved root (#1555) —
+		// enforced here so a caller that reaches the repository directly (an
+		// internal path, a test, a future MCP write) cannot store a spelling the
+		// tree cannot resolve, nor create the root row the root's implicitness
+		// makes impossible to remove (design D3). apperror keeps this a 400 rather
+		// than a 500 whatever the caller is.
+		if err := schemas.ValidateCreateTypeName(req.TypeName); err != nil {
 			return apperror.NewBadRequest(err.Error())
 		}
 		if err := takeTreeLock(ctx, tx, projectID); err != nil {
