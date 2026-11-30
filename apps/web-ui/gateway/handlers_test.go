@@ -2592,7 +2592,10 @@ func (f *fakeMemory) DownloadSkillFile(ctx context.Context, skillID, filePath st
 	}
 	body, ok := f.skillFileBodies[filePath]
 	if !ok {
-		return nil, "", fmt.Errorf("memory 404: file not found")
+		// Memory answers a non-2xx with the parsed envelope, so the fake does
+		// too: the download proxy classifies by carried status, not by the text
+		// of a plain error.
+		return nil, "", &memoryHTTPError{Status: http.StatusNotFound, Code: "not_found", Message: "file not found"}
 	}
 	contentType := f.skillFileCT
 	if contentType == "" {

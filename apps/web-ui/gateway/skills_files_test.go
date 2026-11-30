@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -179,12 +180,23 @@ func TestSkillFilesSectionStates(t *testing.T) {
 		`href="/skills/s1/files/references/api.md"`, `download="references/api.md"`,
 		`hx-get="/skills/s1/file-preview/scripts/run.sh"`,
 		`hx-target="#skill-file-preview"`,
+		`hx-sync="#skill-file-preview-slot:replace"`,
+		`id="skill-file-preview-slot"`,
 		`id="skill-file-preview"`, `aria-live="polite"`,
+		`id="skill-file-preview-live"`,
 		`id="skill-file-preview-loading"`, "htmx-indicator",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("files section missing %q", want)
 		}
+	}
+
+	// The live region must outlive the swap: aria-live on the node that
+	// hx-swap="outerHTML" replaces is not an established region when the new
+	// content lands, so the wrapper has to enclose the swapped region.
+	liveWrapsRegion := regexp.MustCompile(`<div[^>]*id="skill-file-preview-live"[^>]*aria-live="polite"[^>]*>\s*<div[^>]*id="skill-file-preview"`)
+	if !liveWrapsRegion.MatchString(html) {
+		t.Errorf("the live region must wrap the swapped region: %s", html)
 	}
 
 	empty := renderHTML(t, skillFilesSection("s1", nil, nil))
@@ -215,6 +227,12 @@ func TestSkillFilePreviewFragments(t *testing.T) {
 	}
 	if strings.Contains(text, "Only the start of this file") {
 		t.Error("a complete preview must not claim truncation")
+	}
+	// The fragment IS the swapped node, so it must not own the live region; the
+	// persistent wrapper in the slot does, or the swap would swallow the
+	// announcement.
+	if strings.Contains(text, "aria-live") {
+		t.Error("the swapped fragment must not carry aria-live — the wrapper outside it does")
 	}
 
 	truncated := renderHTML(t, skillFilePreviewRegion(skillFilePreviewText("big.log", "start", 300000, true)))
@@ -318,6 +336,30 @@ func TestSkillFileRoutes(t *testing.T) {
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/files/scripts/run.sh", nil))
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("failed download = %d", rec.Code)
+		}
+	})
+
+	// A client error is about this request, so the proxy must not relabel it as
+	// a gateway fault: the API's 4xx status survives.
+	t.Run("an upstream 4xx keeps its status", func(t *testing.T) {
+		f.skillFileErr = &memoryHTTPError{Status: http.StatusBadRequest, Code: "bad_request", Message: "invalid file path"}
+		defer func() { f.skillFileErr = nil }()
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/files/scripts/run.sh", nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("client error = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+	})
+
+	// A 5xx is the gateway's own "upstream unusable" answer, not a status to
+	// relay verbatim.
+	t.Run("an upstream 5xx is a 502", func(t *testing.T) {
+		f.skillFileErr = &memoryHTTPError{Status: http.StatusInternalServerError, Message: "boom"}
+		defer func() { f.skillFileErr = nil }()
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/files/scripts/run.sh", nil))
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("server error = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
 	})
 

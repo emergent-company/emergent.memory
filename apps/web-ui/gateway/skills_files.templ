@@ -70,6 +70,11 @@ templ skillFilesTable(skillID string, files []SkillFileMeta) {
 // shell's <main> carries hx-target="#main-content" and htmx inherits it down,
 // and it drives the region's own indicator rather than the button. Download is
 // a plain link through the gateway's file proxy, so it works with JS off.
+//
+// hx-sync="…:replace" is what keeps the region coherent: every row's Preview
+// shares the slot's request queue, so clicking a second file aborts the first
+// request instead of letting two responses land out of order and leave the panel
+// showing the wrong file. "replace" means last click wins.
 templ skillFileRow(skillID string, f SkillFileMeta) {
 	@table.TableRow("", true, templ.Attributes{"class": "memory-rise"}) {
 		@table.TableCell("", nil) {
@@ -96,7 +101,8 @@ templ skillFileRow(skillID string, f SkillFileMeta) {
 						"hx-get":       skillFilePreviewPath(skillID, f.Path),
 						"hx-target":    "#" + skillFilePreviewRegionID,
 						"hx-swap":      "outerHTML",
-						"hx-indicator": "#" + skillFilePreviewRegionID + "-loading",
+						"hx-sync":      "#" + skillFilePreviewSlotID + ":replace",
+						"hx-indicator": "#" + skillFilePreviewIndicatorID,
 					},
 				}) {
 					Preview
@@ -117,24 +123,35 @@ templ skillFileRow(skillID string, f SkillFileMeta) {
 	}
 }
 
-// skillFilePreviewSlot is the preview region's initial state plus the region's
-// loading indicator. The indicator sits outside the region so it survives the
-// swap: the region is replaced on every preview, and a spinner that was inside
-// it would vanish exactly when the next request needs it.
+// skillFilePreviewSlot is the preview region's initial state plus the two nodes
+// that must outlive a swap: the loading indicator and the live region.
+//
+// The indicator sits outside the region so it survives the swap — the region is
+// replaced on every preview, and a spinner that was inside it would vanish
+// exactly when the next request needs it. The aria-live wrapper is outside for
+// the same structural reason: hx-swap="outerHTML" removes and re-adds the node
+// it targets, and a live region that is itself replaced is not an established
+// region when the new content arrives, so the announcement can be swallowed.
+//
+// The slot's id is the shared hx-sync target for every Preview control.
 templ skillFilePreviewSlot() {
-	<div class="mt-3 flex items-center gap-2">
-		<span id={ skillFilePreviewRegionID + "-loading" } class="htmx-indicator loading loading-spinner loading-xs" aria-hidden="true"></span>
-		<span class="text-muted-faint text-xs">No preview open — choose Preview on a file to read its text here.</span>
+	<div id={ skillFilePreviewSlotID } class="mt-3">
+		<div class="flex items-center gap-2">
+			<span id={ skillFilePreviewIndicatorID } class="htmx-indicator loading loading-spinner loading-xs" aria-hidden="true"></span>
+			<span class="text-muted-faint text-xs">No preview open — choose Preview on a file to read its text here.</span>
+		</div>
+		<div id={ skillFilePreviewLiveID } aria-live="polite">
+			@skillFilePreviewRegion(skillFilePreviewIdle())
+		</div>
 	</div>
-	@skillFilePreviewRegion(skillFilePreviewIdle())
 }
 
 // skillFilePreviewRegion is the one id both halves agree on: the slot renders
 // it, a row's Preview targets it, and the fragment response carries it back.
-// aria-live announces the swap, so a keyboard or screen-reader user learns that
-// the text they asked for arrived.
+// It deliberately carries no aria-live: this node is what outerHTML replaces, so
+// the announcement belongs to the persistent wrapper in skillFilePreviewSlot.
 templ skillFilePreviewRegion(body templ.Component) {
-	<div id={ skillFilePreviewRegionID } data-testid="skill-file-preview" aria-live="polite">
+	<div id={ skillFilePreviewRegionID } data-testid="skill-file-preview">
 		@body
 	</div>
 }

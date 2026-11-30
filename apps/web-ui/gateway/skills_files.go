@@ -23,6 +23,25 @@ import (
 // it back (ui-pattern htmx.region-refresh).
 const skillFilePreviewRegionID = "skill-file-preview"
 
+// skillFilePreviewSlotID names the stable element that owns the panel's preview
+// requests: every row's Preview carries hx-sync="#skill-file-preview-slot
+// :replace", so the slot's request queue is shared and a second click aborts the
+// first request instead of letting two responses race into one region. The slot
+// is never swapped (only the region inside it is), so the queue outlives a swap.
+const skillFilePreviewSlotID = "skill-file-preview-slot"
+
+// skillFilePreviewLiveID names the live-region wrapper that holds the preview.
+// It must sit OUTSIDE the swapped region: an aria-live attribute on the node
+// hx-swap="outerHTML" replaces is removed and re-added with the swap, which
+// suppresses the announcement. The wrapper persists, so the new content lands in
+// an established live region.
+const skillFilePreviewLiveID = "skill-file-preview-live"
+
+// skillFilePreviewIndicatorID names the spinner. Like the live wrapper it sits
+// outside the region: a spinner rendered inside the swapped node would disappear
+// at the exact moment the next request needs it.
+const skillFilePreviewIndicatorID = skillFilePreviewRegionID + "-loading"
+
 // skillFilePreviewMaxBytes caps what a preview renders. A bundle file may be up
 // to 1 MiB; a preview is a glance and the download is the whole file, so the
 // region stays small and the truncation is stated on screen.
@@ -148,8 +167,12 @@ func trimPartialRune(data []byte) []byte {
 // the response headers itself rather than trusting the hop — Content-Disposition
 // is always an attachment and X-Content-Type-Options is always nosniff, so a
 // stored HTML file cannot execute in the gateway origin even if the upstream
-// ever stopped sending one. A backend 404 maps to a gateway 404, any other
-// failure to a 502.
+// ever stopped sending one.
+//
+// Status mapping: a 4xx from memory is about this request (a path no longer in
+// the bundle, a path memory rejects), so its status is preserved — the proxy
+// must not turn a client error into a server error. Transport failures and 5xx
+// mean the gateway could not get a usable answer and become 502.
 func (s *Server) uiSkillFile(c echo.Context) error {
 	filePath := c.Param("*")
 	if strings.TrimSpace(filePath) == "" {
@@ -157,8 +180,8 @@ func (s *Server) uiSkillFile(c echo.Context) error {
 	}
 	body, contentType, err := s.memory.DownloadSkillFile(c.Request().Context(), c.Param("id"), filePath)
 	if err != nil {
-		if isMemoryNotFound(err) {
-			return c.NoContent(http.StatusNotFound)
+		if status := memoryStatus(err); status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+			return c.NoContent(status)
 		}
 		return c.NoContent(http.StatusBadGateway)
 	}
