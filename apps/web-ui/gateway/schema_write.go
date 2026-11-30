@@ -31,7 +31,7 @@ type SchemaPackWriteRequest struct {
 }
 
 // ObjectTypeEdit is one object-type mutation: the type's identity plus the
-// editable description, type-level ui accent (icon/color), and the full
+// editable description, type-level ui accent (icon/color), parent and the full
 // (replacement) property set. Name is immutable on edit; other type-level keys
 // (label, embedding, …) on an existing type are preserved.
 type ObjectTypeEdit struct {
@@ -40,7 +40,13 @@ type ObjectTypeEdit struct {
 	Description string
 	Icon        string
 	Color       string
-	Properties  map[string]any
+	// Parent is the declared supertype. ParentSet distinguishes "no parent
+	// submitted" (leave the stored edge alone) from "top level selected"
+	// (remove the stored edge): an empty string alone cannot express a clear,
+	// because the pack write is a merge that preserves unset keys.
+	Parent     string
+	ParentSet  bool
+	Properties map[string]any
 }
 
 // objectTypeMapFromEdit renders the new-type form of an edit (used when the
@@ -55,6 +61,9 @@ func objectTypeMapFromEdit(edit ObjectTypeEdit) map[string]any {
 	}
 	if ui := editUIBlock(edit.Icon, edit.Color); ui != nil {
 		m["ui"] = ui
+	}
+	if edit.ParentSet && strings.TrimSpace(edit.Parent) != "" {
+		m["parent"] = strings.TrimSpace(edit.Parent)
 	}
 	if edit.Properties != nil {
 		m["properties"] = edit.Properties
@@ -146,6 +155,16 @@ func applyObjectTypeEdit(types []map[string]any, edit ObjectTypeEdit) []map[stri
 			}
 			t["description"] = edit.Description
 			applyEditUI(t, edit.Icon, edit.Color)
+			if edit.ParentSet {
+				if p := strings.TrimSpace(edit.Parent); p != "" {
+					t["parent"] = p
+				} else {
+					// An explicit empty selection is a clear: the type becomes a
+					// child of the reserved root. Deleting the key is what the
+					// server reads as "no declared parent".
+					delete(t, "parent")
+				}
+			}
 			if edit.Properties != nil {
 				t["properties"] = edit.Properties
 			}
@@ -373,6 +392,9 @@ func compiledTypeMap(t CompiledType, relationship bool) map[string]any {
 	}
 	if v, ok := rawJSONValue(t.UI); ok {
 		out["ui"] = v
+	}
+	if t.Parent != "" {
+		out["parent"] = t.Parent
 	}
 	if relationship {
 		if t.SourceType != "" {

@@ -62,8 +62,15 @@ type SchemaEditView struct {
 	Provenance *ProvenanceInfo
 	Icon       string
 	Color      string
-	SaveErr    error
-	Err        error
+	// Parent is the type's current declared parent, normalised so the reserved
+	// root reads as "" (top level). ParentOptions is the legal parent set for
+	// this type; ParentUnavailable carries a stored parent that is not in the
+	// compiled set so the editor can say why it is not selectable.
+	Parent            string
+	ParentOptions     []parentOption
+	ParentUnavailable string
+	SaveErr           error
+	Err               error
 }
 
 // --- Schema browser handlers ---
@@ -538,9 +545,19 @@ func (s *Server) uiSchemaObjectTypeEdit(c echo.Context) error {
 			BoardEnabled:    found.BoardEnabled,
 			AllowedStatuses: found.AllowedStatuses,
 		},
-		Icon:       compiledTypeIcon(*found),
-		Color:      compiledTypeColor(*found),
-		Provenance: provenanceFor(s.buildProvenanceIndex(ctx), *found),
+		Icon:          compiledTypeIcon(*found),
+		Color:         compiledTypeColor(*found),
+		Provenance:    provenanceFor(s.buildProvenanceIndex(ctx), *found),
+		ParentOptions: parentPickerOptions(compiled.ObjectTypes, found.Name),
+	}
+	// A declared parent that names the reserved root is rendered as top level:
+	// the root is the tree header, not a pickable parent.
+	view.Parent = found.Parent
+	if view.Parent == rootTypeName(compiled.ObjectTypes) {
+		view.Parent = ""
+	}
+	if view.Parent != "" && !parentOptionValues(view.ParentOptions, view.Parent) {
+		view.ParentUnavailable = view.Parent
 	}
 	return s.page(c, pageTitle("Edit "+name), SchemaObjectTypeEditPage(view))
 }
@@ -658,12 +675,17 @@ func (s *Server) renderEditorError(c echo.Context, name string, failure error) e
 		Detail:  objectTypeDetailFromForm(name, c),
 		Icon:    c.FormValue("icon"),
 		Color:   c.FormValue("color"),
+		Parent:  strings.TrimSpace(c.FormValue("parent")),
 		SaveErr: redactBackendError(failure),
 	}
 	if compiled, err := s.memory.GetCompiledTypes(ctx); err == nil {
+		view.ParentOptions = parentPickerOptions(compiled.ObjectTypes, name)
 		if found := findCompiledObjectType(compiled, name); found != nil {
 			view.Provenance = provenanceFor(s.buildProvenanceIndex(ctx), *found)
 		}
+	}
+	if view.Parent != "" && !parentOptionValues(view.ParentOptions, view.Parent) {
+		view.ParentUnavailable = view.Parent
 	}
 	return s.page(c, pageTitle("Edit "+name), SchemaObjectTypeEditPage(view))
 }
@@ -774,7 +796,12 @@ func objectTypeEditFromForm(name string, c echo.Context) ObjectTypeEdit {
 		Description: c.FormValue("description"),
 		Icon:        c.FormValue("icon"),
 		Color:       c.FormValue("color"),
-		Properties:  props,
+		Parent:      strings.TrimSpace(c.FormValue("parent")),
+		// The picker always posts parent_set=1, so an empty parent is an explicit
+		// "top level", while its absence means the caller did not submit the
+		// field at all and the stored edge is preserved.
+		ParentSet:  c.FormValue("parent_set") != "",
+		Properties: props,
 	}
 }
 

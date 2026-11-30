@@ -39,6 +39,18 @@ type CompiledType struct {
 	Shadowed        bool            `json:"shadowed,omitempty"`
 	BoardEnabled    bool            `json:"boardEnabled,omitempty"`
 	AllowedStatuses []string        `json:"allowedStatuses,omitempty"`
+	// Parent is the type's single declared supertype (schema.org subClassOf).
+	// Empty means "child of the reserved root". It is the pack's declaration,
+	// not a resolved edge.
+	Parent string `json:"parent,omitempty"`
+	// Projected marks an ancestor the server materialised only to make a
+	// descendant's chain resolvable. Such a type is not installed and has no
+	// pack of its own.
+	Projected bool `json:"projected,omitempty"`
+	// Ancestors is the resolved ancestor chain, nearest-first and ending at the
+	// reserved root (or at a parent the project does not define). The terminal
+	// element is how the tree header names the root without spelling it.
+	Ancestors []string `json:"ancestors,omitempty"`
 }
 
 // CompiledSchemaTypes is the merged object + relationship types across active
@@ -62,6 +74,9 @@ func (m *MemoryClient) GetCompiledTypes(ctx context.Context) (*CompiledSchemaTyp
 			Shadowed        bool            `json:"shadowed"`
 			BoardEnabled    bool            `json:"boardEnabled"`
 			AllowedStatuses []string        `json:"allowedStatuses"`
+			Parent          string          `json:"parent"`
+			Projected       bool            `json:"projected"`
+			Ancestors       []string        `json:"ancestors"`
 		} `json:"objectTypes"`
 		RelationshipTypes []struct {
 			Name          string `json:"name"`
@@ -95,6 +110,9 @@ func (m *MemoryClient) GetCompiledTypes(ctx context.Context) (*CompiledSchemaTyp
 			Shadowed:        w.Shadowed,
 			BoardEnabled:    w.BoardEnabled,
 			AllowedStatuses: w.AllowedStatuses,
+			Parent:          w.Parent,
+			Projected:       w.Projected,
+			Ancestors:       w.Ancestors,
 		})
 	}
 	for _, w := range wire.RelationshipTypes {
