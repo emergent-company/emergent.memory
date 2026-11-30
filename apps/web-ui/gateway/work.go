@@ -786,7 +786,12 @@ func (s *Server) uiWorkAgentDefaults(c echo.Context) error {
 	if err := c.Request().ParseForm(); err != nil {
 		return redirectWithError(c, "/work/"+workSettingsSection, err)
 	}
-	agentID := strings.TrimSpace(c.FormValue("agentId"))
+	// The form's action carries the agent in the route; the hidden agentId
+	// field is a fallback, so a save never depends on the body alone.
+	agentID := strings.TrimSpace(c.Param("id"))
+	if agentID == "" {
+		agentID = strings.TrimSpace(c.FormValue("agentId"))
+	}
 	def, err := s.memory.GetAgentDefinition(ctx, agentID)
 	if err != nil {
 		return redirectWithError(c, "/work/"+workSettingsSection, err)
