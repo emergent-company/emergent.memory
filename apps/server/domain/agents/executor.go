@@ -4059,13 +4059,17 @@ func (ae *AgentExecutor) runPipeline(
 	// delegation side doors (spawn_agents, trigger_agent) visible to the model.
 	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req))
 
+	// The final tool names are needed twice: persisted on the run record for
+	// observability, and read by the foreground capture prompt so it names only
+	// tools this run can actually call (#1501).
+	resolvedToolNames := make([]string, 0, len(resolvedTools))
+	for _, t := range resolvedTools {
+		resolvedToolNames = append(resolvedToolNames, t.Name())
+	}
+
 	// Persist the final tool list on the run record for observability
 	if len(resolvedTools) > 0 {
-		toolNames := make([]string, len(resolvedTools))
-		for i, t := range resolvedTools {
-			toolNames[i] = t.Name()
-		}
-		if err := ae.repo.UpdateRunTools(dbCtx, run.ID, toolNames); err != nil {
+		if err := ae.repo.UpdateRunTools(dbCtx, run.ID, resolvedToolNames); err != nil {
 			ae.log.Warn("failed to persist tools on agent run",
 				slog.String("run_id", run.ID),
 				slog.String("error", err.Error()),
@@ -4109,7 +4113,7 @@ func (ae *AgentExecutor) runPipeline(
 
 	// Foreground capture policy. Only projects/agents that opted in see the
 	// block, so the default instruction stays byte-identical (prompt cache).
-	if block := ae.skillCapturePrompt(ctx, req); block != "" {
+	if block := ae.skillCapturePrompt(ctx, req, resolvedToolNames); block != "" {
 		instruction += "\n\n" + block
 	}
 
@@ -6527,23 +6531,41 @@ func (ae *AgentExecutor) effectiveSkillCapture(ctx context.Context, req ExecuteR
 
 // skillCapturePrompt is the foreground half of the capture loop: it tells the
 // agent that preserving a durable lesson is welcome, and how to do it through
-// the skill tools. It is appended only when capture is enabled.
-func (ae *AgentExecutor) skillCapturePrompt(ctx context.Context, req ExecuteRequest) string {
+// the skill tools. It is appended only when capture is enabled AND the run's
+// resolved tool set actually contains a skill write tool (#1501): a block that
+// names a tool the model cannot call costs the run a step and teaches nothing.
+// The background review path needs no instruction, so a run without the tools
+// gets no block at all.
+func (ae *AgentExecutor) skillCapturePrompt(ctx context.Context, req ExecuteRequest, toolNames []string) string {
 	cfg, mode := ae.effectiveSkillCapture(ctx, req)
 	if cfg == nil || mode == skills.SkillCaptureOff || req.AgentDefinition == nil {
 		return ""
 	}
-	prefix := skills.AgentSkillPrefix(req.AgentDefinition.Name)
-	disposition := "A human reviews every proposal before it is applied."
-	if mode == skills.SkillCaptureAuto {
-		disposition = "Proposals that pass every guardrail may be applied automatically; the rest wait for a human."
+	hasCreate, hasPatch := false, false
+	for _, name := range toolNames {
+		switch name {
+		case "skill-create":
+			hasCreate = true
+		case "skill-patch":
+			hasPatch = true
+		}
 	}
+	if !hasCreate && !hasPatch {
+		return ""
+	}
+	prefix := skills.AgentSkillPrefix(req.AgentDefinition.Name)
 	var b strings.Builder
 	b.WriteString("## Skill capture\n")
 	b.WriteString("When a run teaches a durable, reusable lesson, you may preserve it for future runs. ")
-	b.WriteString(disposition + "\n\n")
-	b.WriteString("- Use `skill-create` with a name starting `" + prefix + "` (for example `" + prefix + "topic`) and a short Markdown procedure.\n")
-	b.WriteString("- Use `skill-patch` to extend an existing learned skill. `old` must be an exact, unique substring of its current content.\n")
+	// The write tools apply immediately; only the background review stages
+	// proposals for a human. Saying otherwise here was false for this path.
+	b.WriteString("The tools below apply the skill immediately, without review.\n\n")
+	if hasCreate {
+		b.WriteString("- Use `skill-create` with a name starting `" + prefix + "` (for example `" + prefix + "topic`) and a short Markdown procedure.\n")
+	}
+	if hasPatch {
+		b.WriteString("- Use `skill-patch` to extend an existing learned skill. `old` must be an exact, unique substring of its current content.\n")
+	}
 	b.WriteString("- Write lessons, not logs: no dates, ticket or PR numbers, quoted chat, user names, secrets, or one-off facts.\n")
 	b.WriteString("- Only do this when the lesson will clearly help a future run. Most runs teach nothing; do nothing then.\n")
 	if cfg.MaxAgentSkills > 0 {
