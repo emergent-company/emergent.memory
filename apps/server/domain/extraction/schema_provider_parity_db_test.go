@@ -24,6 +24,10 @@ package extraction
 // side. The provider already filtered removed_at before 6.1, so this pins the
 // halves that must stay equal rather than fixing them — the divergence here is
 // order and inheritance, not liveness.
+//
+// A third fixture covers the pre-#1515 pack shape, where the stored declaration
+// set still names the reserved root. Neither read may offer it; the compiled
+// read learned that in #1570/#1571, and this one gained it in review.
 
 import (
 	"context"
@@ -48,9 +52,11 @@ import (
 type parityFixturePack struct {
 	Name        string
 	ObjectTypes string
-	Active      bool
-	RemovedAt   *time.Time
-	InstalledAt time.Time
+	// Customizations is the assignment's customizations JSONB ('{}' when empty).
+	Customizations string
+	Active         bool
+	RemovedAt      *time.Time
+	InstalledAt    time.Time
 }
 
 // parityViews is one read path projected onto a comparable shape. Property
@@ -202,6 +208,138 @@ func TestSchemaProviderParityCollision(t *testing.T) {
 	parityAssertSameTree(t, again, ext)
 }
 
+// TestSchemaProviderParityStaleReservedRoot covers the shape a project installed
+// before #1515 still carries: the stored pack declares the reserved root beside
+// the types below it. A stored pack is not rewritten and the write-time guard
+// only refuses new declarations, so this row exists on real projects. The
+// compiled read drops the root after resolving (#1570/#1571); this read must do
+// the same, or extraction offers a type the compiled view does not — and a
+// picker that round-trips the extraction set sends back a name the write path
+// refuses.
+//
+// The array-shaped pack below is the pre-#1515 catalogue form, and Thing
+// declares `identifier` itself so the test also proves the drop happens *after*
+// the merge: Movie must still inherit that property.
+func TestSchemaProviderParityStaleReservedRoot(t *testing.T) {
+	ctx, db, log := paritySetup(t, "extraction_schema_parity_stale_root")
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	orgID := parityOrg(t, ctx, db)
+	projectID := parityProject(t, ctx, db, orgID, "Parity Stale Root")
+
+	paritySeed(t, ctx, db, projectID, parityFixturePack{
+		Name: "pre-1515",
+		ObjectTypes: `[
+			{"name":"Thing","properties":{"identifier":{"type":"string"}}},
+			{"name":"CreativeWork","parent":"Thing","properties":{"headline":{"type":"string"}}},
+			{"name":"Movie","parent":"CreativeWork","properties":{"duration":{"type":"integer"}}},
+			{"name":"thing","properties":{}}
+		]`,
+		Active:      true,
+		InstalledAt: base,
+	})
+
+	ext := parityExtraction(t, ctx, db, log, projectID)
+	comp := parityCompiled(t, ctx, db, log, projectID)
+
+	// The blocker. Before the drop this reported extraction
+	// [CreativeWork Movie Thing thing] against compiled [CreativeWork Movie thing].
+	parityAssertSameOfferedSet(t, ext, comp)
+	parityAssertSameTree(t, ext, comp)
+	parityAssertAbsent(t, ext, comp, "Thing")
+
+	// A case variant is a different name and a real project type (design
+	// D3/D8), and resolution ran over the declared root before it was dropped:
+	// Movie keeps Thing in its chain and inherits the root's own property.
+	if _, ok := ext.parent["thing"]; !ok {
+		t.Fatalf("%q is a case variant of the root, not the root: it must stay offered", "thing")
+	}
+	if want := []string{"CreativeWork", "Thing"}; !slices.Equal(ext.ancestors["Movie"], want) {
+		t.Fatalf("extraction Movie ancestors = %v, want %v", ext.ancestors["Movie"], want)
+	}
+	if _, ok := ext.properties["Movie"]["identifier"]; !ok {
+		t.Fatalf("extraction Movie lost the declared root's property: %v", paritySortedKeys(ext.properties["Movie"]))
+	}
+}
+
+// TestGetProjectSchemasDisabledTypesFilterOnlyTheOfferedSet pins the half of
+// 6.3's rule this refactor moved into place: an assignment's enabled/disabled
+// filter narrows what is *offered*, never the declaration universe the resolver
+// walks. Before the refactor the merge skipped a disabled name before recording
+// it, so a disabled ancestor contributed nothing to a child that stayed offered;
+// now the name is declared (and resolved over) and only the offer is withheld.
+//
+// It is extraction-only on purpose. The compiled read ignores customizations
+// (domain/schemas never reads disabledTypes), so its view of this project is the
+// whole pack; a parity comparison here would fail for a reason that is 6.3's to
+// settle, not a divergence in this read. 6.3 still owns the rest of the rule —
+// enabledTypes, and the union across assignments as a documented contract rather
+// than a side effect of this loop.
+func TestGetProjectSchemasDisabledTypesFilterOnlyTheOfferedSet(t *testing.T) {
+	ctx, db, log := paritySetup(t, "extraction_schema_disabled_types")
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	orgID := parityOrg(t, ctx, db)
+	projectID := parityProject(t, ctx, db, orgID, "Disabled Types")
+
+	paritySeed(t, ctx, db, projectID, parityFixturePack{
+		Name: "base-pack",
+		ObjectTypes: `{
+			"Base":{"description":"ancestor","properties":{"base_only":{"type":"string"}}},
+			"Child":{"parent":"Base","description":"child","properties":{"child_only":{"type":"string"}}},
+			"Shared":{"description":"base definition","properties":{"shared_v1":{"type":"string"}}}
+		}`,
+		Customizations: `{"disabledTypes":["Base"]}`,
+		Active:         true,
+		InstalledAt:    base,
+	})
+	paritySeed(t, ctx, db, projectID, parityFixturePack{
+		Name: "later-pack",
+		ObjectTypes: `{
+			"Shared":{"description":"later definition","properties":{"shared_v2":{"type":"string"}}},
+			"OnlyLater":{"description":"only this pack contributes it"}
+		}`,
+		Customizations: `{"disabledTypes":["Shared","OnlyLater"]}`,
+		Active:         true,
+		InstalledAt:    base.Add(time.Hour),
+	})
+
+	got, err := NewMemorySchemaProvider(db, log).GetProjectSchemas(ctx, projectID)
+	require.NoError(t, err)
+
+	// The filter still withholds what it names, on the assignment that
+	// contributes it: Base comes only from base-pack, which disables it.
+	for _, name := range []string{"Base", "OnlyLater"} {
+		if _, offered := got.ObjectSchemas[name]; offered {
+			t.Fatalf("%q is disabled on the only assignment that contributes it and must not be offered", name)
+		}
+	}
+
+	// ...but the disabled ancestor stays in the declaration universe: Child is
+	// offered and resolves through it.
+	child, ok := got.ObjectSchemas["Child"]
+	require.True(t, ok, "Child is not disabled and must stay offered")
+	if child.Parent != "Base" {
+		t.Errorf("Child parent = %q, want Base", child.Parent)
+	}
+	if want := []string{"Base", schemas.RootTypeName}; !slices.Equal(child.Ancestors, want) {
+		t.Errorf("Child ancestors = %v, want %v", child.Ancestors, want)
+	}
+	if _, ok := child.Properties["base_only"]; !ok {
+		t.Errorf("Child lost the disabled ancestor's property: %v", paritySortedKeys(child.Properties))
+	}
+
+	// The union rule: Shared is contributed by base-pack (which does not disable
+	// it) and by later-pack (which does), so it stays offered, and precedence
+	// still picks the later definition.
+	shared, ok := got.ObjectSchemas["Shared"]
+	require.True(t, ok, "Shared is contributed by an assignment that does not disable it and must stay offered")
+	if _, ok := shared.Properties["shared_v2"]; !ok {
+		t.Errorf("Shared definition = %v, want later-pack's shared_v2", paritySortedKeys(shared.Properties))
+	}
+	if _, ok := shared.Properties["shared_v1"]; ok {
+		t.Errorf("Shared still carries base-pack's shared_v1 alongside the later definition: %v", paritySortedKeys(shared.Properties))
+	}
+}
+
 // parityAssertSameOfferedSet fails unless the two paths offer the same names.
 func parityAssertSameOfferedSet(t *testing.T, ext, comp *parityViews) {
 	t.Helper()
@@ -336,10 +474,14 @@ func paritySeed(t *testing.T, ctx context.Context, db bun.IDB, projectID string,
 		INSERT INTO kb.graph_schemas (id, name, version, object_type_schemas, relationship_type_schemas, created_at, updated_at)
 		VALUES (?::uuid, ?, '1.0.0', ?::jsonb, '{}'::jsonb, NOW(), NOW())`, schemaID, pack.Name, pack.ObjectTypes).Exec(ctx)
 	require.NoError(t, err)
+	customizations := pack.Customizations
+	if customizations == "" {
+		customizations = "{}"
+	}
 	_, err = db.NewRaw(`
-		INSERT INTO kb.project_schemas (id, project_id, schema_id, active, removed_at, installed_at, created_at, updated_at)
-		VALUES (?::uuid, ?::uuid, ?::uuid, ?, ?, ?, NOW(), NOW())`,
-		uuid.NewString(), projectID, schemaID, pack.Active, pack.RemovedAt, pack.InstalledAt).Exec(ctx)
+		INSERT INTO kb.project_schemas (id, project_id, schema_id, active, removed_at, installed_at, customizations, created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?::uuid, ?, ?, ?, ?::jsonb, NOW(), NOW())`,
+		uuid.NewString(), projectID, schemaID, pack.Active, pack.RemovedAt, pack.InstalledAt, customizations).Exec(ctx)
 	require.NoError(t, err)
 }
 

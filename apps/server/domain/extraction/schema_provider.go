@@ -340,6 +340,13 @@ func mergeSchemaAssignments(assignments []ProjectMemorySchema) (
 // is offered: parent, ancestors and effective (inherited) properties come from
 // the shared resolver, and only the offered names are returned.
 //
+// The reserved root is resolved over — a stale pack declaration of it still
+// contributes its properties to its children — and then dropped from the
+// offered set, the same post-resolution split the compiled read makes
+// (schemas.Repository.GetCompiledTypesByProject). It is implicit, declares
+// nothing a caller may name, and a write that carries it is refused, so it must
+// never be offered as an extractable type.
+//
 // A tree the resolver refuses does not fail the read. The compiled read makes
 // the same choice (schemas.Repository.applyTypeTree logs and leaves the derived
 // fields unset) so a legacy project whose pack declares a chain the write gates
@@ -394,6 +401,18 @@ func resolveOfferedSchemas(
 	for typeName := range offered {
 		objSchema, ok := declared[typeName]
 		if !ok {
+			continue
+		}
+		// The reserved root stays in the resolution universe above — a stale
+		// pack declaration of it still contributes properties to its children —
+		// but it is never offered as an extractable type. A pack installed
+		// before #1515 still declares it (a stored pack is not rewritten, and
+		// the write-time guard only refuses new declarations), and the compiled
+		// read drops it after resolving for the same reason. Matching is the
+		// exact reserved spelling modulo surrounding space, case NOT folded:
+		// a project type spelled differently only in case is a type of its own
+		// (design D3/D8) and stays.
+		if strings.TrimSpace(typeName) == schemas.RootTypeName {
 			continue
 		}
 		if eff, ok := resolved[typeName]; ok {
