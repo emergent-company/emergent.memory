@@ -595,6 +595,8 @@ func main() {
 	e.GET("/skills", s.uiSkills)
 	e.GET("/skills/new", s.uiNewSkill)
 	e.GET("/skills/:id", s.uiSkill)
+	e.GET("/skills/:id/files/*", s.uiSkillFile)
+	e.GET("/skills/:id/file-preview/*", s.uiSkillFilePreview)
 	e.POST("/skills", s.uiCreateSkill)
 	e.POST("/skills/proposals/:id/approve", s.uiApproveSkillCaptureProposal)
 	e.POST("/skills/proposals/:id/reject", s.uiRejectSkillCaptureProposal)

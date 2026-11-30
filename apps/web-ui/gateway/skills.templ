@@ -424,10 +424,12 @@ templ skillRow(rowID string, s Skill, usedBy int) {
 // --- Skill detail ---
 
 // SkillDetailPage renders one skill: scope + provenance badges, the full
-// content, an edit form (description + content only — name is immutable), and
-// a delete confirm dialog. A failed fetch renders the whole-page error state;
+// content, the read-only Files panel (a bundle's stored files, with a download
+// and an on-demand text preview), an edit form (description + content only —
+// name is immutable), and a delete confirm dialog. A failed fetch renders the
+// whole-page error state; a failed files fetch degrades only that panel;
 // flashMsg/flashErr surface PRG feedback from the update flow.
-templ SkillDetailPage(skill *Skill, loadErr error, flashMsg string, flashErr error) {
+templ SkillDetailPage(skill *Skill, files []SkillFileMeta, filesErr error, loadErr error, flashMsg string, flashErr error) {
 	@layout.Container(layout.ContainerLG, nil) {
 		if loadErr != nil {
 			@pageError("Skill unavailable", loadErr)
@@ -437,6 +439,7 @@ templ SkillDetailPage(skill *Skill, loadErr error, flashMsg string, flashErr err
 			@skillLifecycleSection(skill)
 			@flashToasts(flashMsg, flashErr)
 			@skillContentBlock(skill)
+			@skillFilesSection(skill.ID, files, filesErr)
 			@skillEditForm(skill)
 			@skillDeleteSection(skill)
 			@skillDeleteDialog(skill)
