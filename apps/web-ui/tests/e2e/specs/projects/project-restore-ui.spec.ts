@@ -38,8 +38,8 @@ async function listActiveProjects(page: Page): Promise<ProjectRef[]> {
 
 // rowForProject locates the data-table row rendering a project by its name. It
 // is deliberately not keyed on the delete checkbox: a project pending deletion
-// still renders a row, but with a disabled placeholder checkbox and a
-// "Scheduled for deletion" badge instead of the named one.
+// still renders a row — in the separate "Scheduled for deletion" table, with a
+// badge and no checkbox at all.
 function rowForProject(page: Page, projectName: string) {
   return page.locator('tr').filter({ has: page.getByText(projectName, { exact: true }) });
 }
@@ -118,15 +118,16 @@ test.describe('Project restore', () => {
       await page.waitForURL(new RegExp(`/o/${orgId}\\?deleted=1`), { timeout: 20_000 });
       await page.waitForLoadState('domcontentloaded');
 
-      // Resulting state: soft-deleted. The row stays but is flagged pending,
-      // its named checkbox gives way to a disabled placeholder, and the API no
-      // longer lists it as an active project.
+      // Resulting state: soft-deleted. The row moves to the separate
+      // "Scheduled for deletion" table below the active one, its checkbox is
+      // gone entirely, and the API no longer lists it as an active project.
+      await expect(
+        page.getByRole('heading', { name: 'Scheduled for deletion' }),
+      ).toBeVisible();
       const pendingRow = rowForProject(page, projectName);
       await expect(pendingRow.getByText('Scheduled for deletion', { exact: true })).toBeVisible();
       await expect(page.locator(`input[aria-label="Select ${projectName}"]`)).toHaveCount(0);
-      await expect(
-        page.locator(`input[aria-label="${projectName} is scheduled for deletion and cannot be selected"]`),
-      ).toHaveCount(1);
+      await expect(pendingRow.locator('input[type="checkbox"]')).toHaveCount(0);
       await expect
         .poll(
           async () => (await listActiveProjects(page)).some((p) => p.id === projectId),
