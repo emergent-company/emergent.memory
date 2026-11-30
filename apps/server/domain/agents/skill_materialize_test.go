@@ -69,6 +69,24 @@ func materializeFixture() (*fakeBundleRepo, *skills.Skill) {
 	}, sk
 }
 
+// TestSandboxSkillWriter_BoundsExec pins the production adapter's timeout. Every
+// other provider call in domain/sandbox bounds its exec (checkout.go bounds
+// clone, push/pull and hook install); the materialiser runs on the critical path
+// before the first model call, so an unbounded exec could hang the run instead
+// of degrading to the store-backed read path (#1635).
+func TestSandboxSkillWriter_BoundsExec(t *testing.T) {
+	provider := newTestProvider()
+	w := sandboxSkillWriter{provider: provider, providerID: "ws-1"}
+
+	_, _, err := w.Exec(context.Background(), `printf %s "$HOME"`)
+	require.NoError(t, err)
+
+	require.NotNil(t, provider.lastExecReq)
+	assert.Equal(t, skillMaterializeTimeoutMs, provider.lastExecReq.TimeoutMs,
+		"the production adapter must pass a timeout, like every other provider call")
+	assert.Greater(t, provider.lastExecReq.TimeoutMs, 0)
+}
+
 // TestApplySkillLayout_RecordsPaths is the successful half of 5.2: the layout is
 // recorded and names the directory the workspace holds.
 func TestApplySkillLayout_RecordsPaths(t *testing.T) {
