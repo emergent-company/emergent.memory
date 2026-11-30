@@ -238,7 +238,12 @@ type AgentRun struct {
 	Summary            map[string]any `bun:"summary,type:jsonb,default:'{}'" json:"summary"`
 	ErrorMessage       *string        `bun:"error_message" json:"errorMessage"`
 	SkipReason         *string        `bun:"skip_reason" json:"skipReason"`
-	CreatedAt          time.Time      `bun:"created_at,nullzero,notnull,default:current_timestamp" json:"createdAt"`
+	// CancelledBy names the principal that stopped the run, so a `cancelled` row
+	// says "who" without an audit-log lookup (issue #1266). NULL when the stop
+	// was system-driven or predates attribution; summary.reason carries the
+	// "why" either way.
+	CancelledBy *string   `bun:"cancelled_by" json:"cancelledBy,omitempty"`
+	CreatedAt   time.Time `bun:"created_at,nullzero,notnull,default:current_timestamp" json:"createdAt"`
 
 	// Trigger Source Tracking
 	TriggerSource   *string        `bun:"trigger_source" json:"triggerSource"`

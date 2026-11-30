@@ -698,6 +698,10 @@ func workFailureClassLabel(class string) string {
 		return "timeout"
 	case "cancelled":
 		return "cancelled"
+	case "worker_lost":
+		return "worker lost"
+	case "superseded":
+		return "superseded"
 	case "failed":
 		return "failed"
 	default:
@@ -726,6 +730,10 @@ func workAttentionText(class string) string {
 		return "interrupted by a server restart"
 	case "cancelled":
 		return "cancelled by a person"
+	case "worker_lost":
+		return "the worker running it disappeared"
+	case "superseded":
+		return "replaced by a newer run"
 	default:
 		return "the run ended without finishing"
 	}

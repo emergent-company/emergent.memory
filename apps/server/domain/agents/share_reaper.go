@@ -103,7 +103,7 @@ func (r *ShareRunReaper) reap(ctx context.Context) {
 
 		// Cancel the run only if it is STILL paused (input-required). A visitor may
 		// have approved in between; the conditional update skips resumed runs.
-		cancelled, err := r.repo.CancelRunIfPaused(ctx, c.RunID)
+		cancelled, err := r.repo.CancelRunIfPaused(ctx, c.RunID, CancelledBy(CancelReasonSuperseded, ""))
 		if err != nil {
 			r.log.Warn("failed to cancel stale share run",
 				slog.String("run_id", c.RunID),

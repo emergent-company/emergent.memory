@@ -236,6 +236,16 @@ func boardRunOutcome(run WorkItemRun) (string, string) {
 			return "Step limit reached", "warning"
 		case "awaiting_user_input":
 			return "Waiting for your response", "warning"
+		case "step-budget":
+			return "Stopped at its step budget", "warning"
+		case "operator":
+			return "Cancelled by an operator", "warning"
+		case "supervisor":
+			return "Cancelled by a supervisor", "warning"
+		case "worker-lost":
+			return "Cancelled — the worker was lost", "error"
+		case "superseded":
+			return "Superseded by a newer run", "warning"
 		}
 	}
 	if summary, ok := run.Summary["summary"].(string); ok && strings.TrimSpace(summary) != "" {

@@ -119,6 +119,9 @@ type AgentRun struct {
 	Summary      map[string]any `json:"summary"`
 	ErrorMessage *string        `json:"errorMessage"`
 	SkipReason   *string        `json:"skipReason"`
+	// CancelledBy names the principal that stopped the run; empty when the stop
+	// was system-driven. Summary["reason"] carries why (issue #1266).
+	CancelledBy *string `json:"cancelledBy,omitempty"`
 
 	// Model and provider used for this run
 	Model    *string `json:"model,omitempty"`

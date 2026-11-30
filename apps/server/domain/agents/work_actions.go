@@ -301,7 +301,7 @@ func (s *WorkActionService) supersedePausedRunsForSubject(ctx context.Context, c
 		if r == nil || r.Status != RunStatusPaused {
 			continue
 		}
-		cancelled, err := s.repo.CancelRunIfPaused(ctx, r.ID)
+		cancelled, err := s.repo.CancelRunIfPaused(ctx, r.ID, CancelledBy(CancelReasonSuperseded, ""))
 		if err != nil {
 			return "", err
 		}
@@ -654,7 +654,7 @@ func (s *WorkActionService) Cancel(ctx context.Context, projectID, canonicalID s
 		s.log.Warn("cancel: failed to find live runs", slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
 	} else {
 		for _, r := range runs {
-			if _, err := s.repo.RequestRunCancellation(ctx, r.ID); err != nil {
+			if _, err := s.repo.RequestRunCancellation(ctx, r.ID, CancelledBy(CancelReasonOperator, CancellerFromContext(ctx))); err != nil {
 				s.log.Warn("cancel: failed to cancel run", slog.String("run_id", r.ID), slog.String("error", err.Error()))
 			}
 		}
