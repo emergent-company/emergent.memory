@@ -218,6 +218,40 @@ func TestCompiledTypeNamedACatalogueTypeInheritsRoot(t *testing.T) {
 	}
 }
 
+// TestCompiledTypeNamedACatalogueTypeStoppingBelowRootInheritsNothing is the
+// third cell of the scope rule: a catalogue spelling is not enough on its own.
+// The chain must also end at the reserved root, so a `Movie` under a parent the
+// set does not define inherits nothing even though the catalogue defines the
+// name. The same decision applies under a catalogue spelling with no catalogue
+// in the set — the chain stops at the undefined parent and never reaches the
+// root — which is the shape the earlier sentence missed: own name catalogue and
+// no inheritance at once.
+func TestCompiledTypeNamedACatalogueTypeStoppingBelowRootInheritsNothing(t *testing.T) {
+	own := json.RawMessage(`{"runtime":{"type":"integer"}}`)
+	for _, tc := range []struct {
+		label string
+		tp    ObjectTypeSchema
+	}{
+		{"under an undefined parent", resolveCompiled(t, []ObjectTypeSchema{
+			{Name: "Movie", Parent: "Foo", Properties: own},
+		})["Movie"]},
+		{"under an uninstalled catalogue parent", resolveCompiled(t, []ObjectTypeSchema{
+			{Name: "Movie", Parent: "CreativeWork", Properties: own},
+		})["Movie"]},
+	} {
+		label, tp := tc.label, tc.tp
+		if got := tp.Ancestors; len(got) == 0 || got[len(got)-1] == RootTypeName {
+			t.Errorf("%s: Movie ancestors = %v, want a chain that stops below the root", label, got)
+		}
+		if got, want := resolvedPropertyNames(t, tp), []string{"runtime"}; !slices.Equal(got, want) {
+			t.Errorf("%s: Movie resolved properties = %v, want only its own %v", label, got, want)
+		}
+		if len(tp.ResolvedRequired) != 0 {
+			t.Errorf("%s: Movie resolved required = %v, want none", label, tp.ResolvedRequired)
+		}
+	}
+}
+
 // TestCompiledTypeProjectOnlyNameInheritsNothingEitherWay is the negative half of
 // the scope rule: a name the catalogue does not define, whose chain passes through
 // no catalogue type, inherits none of the root's catalogue declarations — whether
