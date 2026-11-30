@@ -3198,7 +3198,10 @@ func proposedNameOf(proposal DiscoveredType) string {
 //   - a proposed `required` entry the declaration's own `required` list lacks;
 //   - a type-level schema key the proposal declares with a value the declaration
 //     does not carry, excluding `parent` (the edge is not discovery's),
-//     `properties` and `required` (compared above).
+//     `properties` and `required` (compared above). The top-level `type` is the one
+//     exception: a declaration that omits it is read as the `"object"` schema the
+//     pack builder always emits, so a compatible reuse of a row stored without a
+//     top-level `type` is not recorded as a redefinition on every run.
 //
 // A proposal that OMITS a declared property or a declared type-level key is a
 // subset, not a redefinition: nothing is added or changed, so nothing is
@@ -3246,6 +3249,17 @@ func extensionFor(canonicalName string, proposed any, declared JSONMap, proposal
 // discovery does not own that edge (applyCatalogParents does), and `properties`
 // and `required` because extensionFor compares them on their own. A key the
 // proposal omits is not a change: it is a subset.
+//
+// The proposal side is the pack builder's shape (typesToObjectSchemas emits only
+// `type`, `required`, `properties` and an optional `parent`), while the declared
+// side is the registry row's stored json_schema and may carry any type-level key.
+// In a live run this branch therefore only reaches the declaration's own `type`:
+// the pipeline proposes `"object"`, so a row declared with a different top-level
+// type (or, before typeLevelKeysAgree, with none at all) is the only thing it can
+// report. A type-level `title`/`description` the row carries is never compared
+// because the proposal does not carry one; that is the stored-declaration shape
+// this branch is written for, not the pipeline's. The direct unit test
+// TestExtensionForComparesTypeLevelKeys exercises that fuller shape.
 func changedTypeLevelKeys(proposed, declared map[string]any) []string {
 	var changed []string
 	for _, key := range sortedMapKeys(proposed) {
@@ -3253,12 +3267,31 @@ func changedTypeLevelKeys(proposed, declared map[string]any) []string {
 		case "parent", "properties", "required":
 			continue
 		}
-		if declaredValue, ok := declared[key]; ok && jsonValueEqual(proposed[key], declaredValue) {
+		declaredValue, declaredHas := declared[key]
+		if typeLevelKeysAgree(key, proposed[key], declaredValue, declaredHas) {
 			continue
 		}
 		changed = append(changed, key)
 	}
 	return changed
+}
+
+// typeLevelKeysAgree reports whether a proposed type-level key matches the
+// declaration's. A declaration that omits the top-level `type` is read as
+// `"object"`: that is what the pack builder always emits, and JSON Schema's
+// implicit root type for a `properties`-bearing schema is `object`, so a
+// `source='custom'` row written by an older path without a `type` is not a
+// redefinition on every compatible reuse. Every other type-level key keeps the
+// strict rule — a value the declaration does not carry is a change.
+func typeLevelKeysAgree(key string, proposed, declared any, declaredHas bool) bool {
+	if declaredHas {
+		return jsonValueEqual(proposed, declared)
+	}
+	if key != "type" {
+		return false
+	}
+	proposedType, ok := proposed.(string)
+	return ok && proposedType == "object"
 }
 
 // asPropertyMap reads a `properties` value whatever map spelling decoded JSON
