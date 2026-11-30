@@ -3151,8 +3151,9 @@ func registeredDefinitions(registered []RegisteredType) map[string]JSONMap {
 // It is deliberately verbatim: discoveryOwnedTypes classifies a row by exact jsonb
 // equality between the pack declaration and the registry row's json_schema, so an
 // entry that injected or dropped a key (a "parent" the row does not carry, say)
-// would read as a project edit and turn the apply into a preserved type instead of
-// a refresh.
+// would read as a project edit: the apply files it under curated_types and never
+// rewrites it, instead of refreshing it. (preserved_types is the different class of
+// a row the pack does not own — schema_id NULL or foreign — not this one.)
 func declaredDefinition(def JSONMap) map[string]any {
 	out := make(map[string]any, len(def))
 	for key, value := range def {

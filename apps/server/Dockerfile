@@ -31,9 +31,10 @@ WORKDIR /build
 
 # Copy go.mod and go.sum first for dependency caching
 COPY apps/server/go.mod apps/server/go.sum ./
-# The go.mod replace directive points at ./pkg/sdk, so its module files must be
-# present before the dependency graph can be resolved.
+# The go.mod replace directives point at ./pkg/sdk and ./pkg/skillbundle, so
+# their module files must be present before the dependency graph is resolved.
 COPY apps/server/pkg/sdk/go.mod apps/server/pkg/sdk/go.sum ./pkg/sdk/
+COPY apps/server/pkg/skillbundle/go.mod apps/server/pkg/skillbundle/go.sum ./pkg/skillbundle/
 
 # Download dependencies (cached if go.mod/go.sum unchanged)
 RUN go mod download

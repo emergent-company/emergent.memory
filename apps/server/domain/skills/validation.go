@@ -3,9 +3,8 @@ package skills
 import (
 	"io/fs"
 	"regexp"
-	"strings"
-	"unicode/utf8"
 
+	"github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
@@ -17,7 +16,27 @@ var nameRegex = regexp.MustCompile(NamePattern)
 const DefaultMaxContentSize = 1 << 20
 
 // maxNameLength is the maximum allowed skill name length in characters.
-const maxNameLength = 64
+const maxNameLength = skillbundle.MaxNameLength
+
+// Bundle caps and file modes come from the shared rule engine (see bundle.go);
+// these aliases keep the domain's public names — and the server's configured
+// caps, which clamp to the same ceilings — pointing at one set of values.
+const (
+	DefaultMaxBundleBytes = skillbundle.DefaultMaxBundleBytes
+	DefaultMaxBundleFiles = skillbundle.DefaultMaxBundleFiles
+	DefaultMaxFileBytes   = skillbundle.DefaultMaxFileBytes
+
+	MaxFileBytesCeiling   = skillbundle.MaxFileBytesCeiling
+	MaxBundleBytesCeiling = skillbundle.MaxBundleBytesCeiling
+	MaxBundleFilesCeiling = skillbundle.MaxBundleFilesCeiling
+
+	MaxDescriptionLength = skillbundle.MaxDescriptionLength
+
+	// maxFilePathLen and maxPathSegmentLen are the shared path bounds; the
+	// unexported aliases keep this package's tests reading the same values.
+	maxFilePathLen    = skillbundle.MaxFilePathLen
+	maxPathSegmentLen = skillbundle.MaxPathSegmentLen
+)
 
 // normalizeMaxContentSize returns max when positive, falling back to DefaultMaxContentSize.
 func normalizeMaxContentSize(max int) int {
@@ -84,188 +103,40 @@ func ValidateUpdateSkill(dto UpdateSkillDTO, maxContentSize int) error {
 	return nil
 }
 
-// Bundle caps. A skill bundle is a SKILL.md body plus small supporting files
-// (scripts, references, assets); these bounds keep one import from exhausting a
-// workspace or a database backup, and are configurable per server.
-//
-// The defaults are deployment policy: an operator may tighten or loosen them.
-// The ceilings are what the storage and the parser can represent at all — the
-// per-file ceiling is the kb.skill_files CHECK, and the bundle bounds keep a
-// single import from reading an unbounded stream into memory. A configured cap
-// is clamped to its ceiling rather than accepted and then failing at the
-// database, and the directory walker enforces the ceilings while the repository
-// enforces the policy, so one policy value cannot be silently unusable on one
-// of the two write paths.
-const (
-	DefaultMaxBundleBytes = 5 << 20 // 5 MiB total across a bundle
-	DefaultMaxBundleFiles = 200     // files per bundle
-	DefaultMaxFileBytes   = 1 << 20 // 1 MiB per file
-
-	MaxFileBytesCeiling   = 16 << 20 // 16 MiB per file; matches kb.skill_files_size_check
-	MaxBundleBytesCeiling = 64 << 20 // 64 MiB total; bounds one directory read
-	MaxBundleFilesCeiling = 1000     // files per bundle; bounds one directory walk
-
-	MaxDescriptionLength = 1024 // agentskills.io description limit
-	maxFilePathLen       = 1024 // bytes, whole relative path
-	maxPathSegmentLen    = 255  // bytes, one path segment
-)
-
 // NormalizeFileMode maps a source file mode to the only two values the store
-// represents: 0755 when any execute bit is set, 0644 otherwise. Ingestion
-// normalises rather than rejects because a real tarball commonly carries 0600
-// or 0664, and that bit has no meaning inside the sandbox.
-func NormalizeFileMode(m fs.FileMode) int {
-	if m&0o111 != 0 {
-		return FileModeExec
-	}
-	return FileModeData
-}
+// represents: 0755 when any execute bit is set, 0644 otherwise.
+func NormalizeFileMode(m fs.FileMode) int { return skillbundle.NormalizeFileMode(m) }
 
 // ValidateFileMode rejects a mode that is not one of the two stored values.
-// Callers normalise first; this guards the store against a direct write.
-func ValidateFileMode(mode int) error {
-	if mode != FileModeData && mode != FileModeExec {
-		return apperror.NewValidationf("file mode must be 0644 (420) or 0755 (493)")
-	}
-	return nil
-}
+func ValidateFileMode(mode int) error { return validationError(skillbundle.ValidateFileMode(mode)) }
 
-// ValidateFilePath checks that path is a contained relative POSIX path: no
-// leading slash or backslash, no "." or ".." segment, no control character, no
-// empty segment, no .git directory, and bounded segment and total length. It
-// returns an error naming the offending path so an importer can report which
-// file was rejected.
-func ValidateFilePath(p string) error {
-	if p == "" {
-		return apperror.NewValidationf("file path is required")
-	}
-	if len(p) > maxFilePathLen {
-		return apperror.NewValidationf("file path %q exceeds %d bytes", p, maxFilePathLen)
-	}
-	if strings.HasPrefix(p, "/") {
-		return apperror.NewValidationf("file path %q must be relative", p)
-	}
-	if strings.ContainsRune(p, '\\') {
-		return apperror.NewValidationf("file path %q must use forward slashes", p)
-	}
-	for _, r := range p {
-		if r < 0x20 || r == 0x7f {
-			return apperror.NewValidationf("file path %q contains a control character", p)
-		}
-	}
-	// modelref:allow — this splits a skill-relative file path into segments to
-	// reject traversal; it is not a routed model name, so modelref.Parse does
-	// not apply here.
-	segments := strings.Split(p, "/")
-	for _, seg := range segments {
-		switch seg {
-		case "":
-			return apperror.NewValidationf("file path %q contains an empty segment", p)
-		case ".":
-			return apperror.NewValidationf("file path %q contains a . segment", p)
-		case "..":
-			return apperror.NewValidationf("file path %q escapes the skill directory", p)
-		case ".git":
-			return apperror.NewValidationf("file path %q is inside .git", p)
-		}
-		if len(seg) > maxPathSegmentLen {
-			return apperror.NewValidationf("file path %q has a segment longer than %d bytes", p, maxPathSegmentLen)
-		}
-	}
-	return nil
-}
+// ValidateFilePath checks that p is a contained relative POSIX path.
+func ValidateFilePath(p string) error { return validationError(skillbundle.ValidateFilePath(p)) }
 
 // ValidateBundleFiles applies the bundle rules to a complete file set: every
 // path is contained, no path is the skill body, every mode is normalised, and
 // the per-file, total-size and file-count caps hold. It is all-or-nothing — an
 // importer must never store a partial bundle.
 func ValidateBundleFiles(files []SkillFile, maxFileBytes, maxBundleBytes, maxBundleFiles int) error {
-	maxFileBytes = normalizeMaxFileBytes(maxFileBytes)
-	maxBundleBytes = normalizeMaxBundleBytes(maxBundleBytes)
-	maxBundleFiles = normalizeMaxBundleFiles(maxBundleFiles)
-
-	if len(files) > maxBundleFiles {
-		return apperror.NewValidationf(
-			"skill bundle has %d files; the limit is %d", len(files), maxBundleFiles)
-	}
-	seen := make(map[string]struct{}, len(files))
-	total := 0
-	for _, f := range files {
-		if err := ValidateFilePath(f.Path); err != nil {
-			return err
-		}
-		if strings.EqualFold(f.Path, "SKILL.md") {
-			return apperror.NewValidationf(
-				"file path %q is the skill body; store it as the skill content instead", f.Path)
-		}
-		if _, dup := seen[f.Path]; dup {
-			return apperror.NewValidationf("duplicate file path %q", f.Path)
-		}
-		seen[f.Path] = struct{}{}
-		if err := ValidateFileMode(f.Mode); err != nil {
-			return err
-		}
-		size := len(f.Content)
-		if size > maxFileBytes {
-			return apperror.NewValidationf(
-				"file %q is %d bytes; the per-file limit is %d", f.Path, size, maxFileBytes)
-		}
-		total += size
-		if total > maxBundleBytes {
-			return apperror.NewValidationf(
-				"skill bundle exceeds the %d-byte limit", maxBundleBytes)
-		}
-	}
-	return nil
+	return validationError(skillbundle.ValidateFiles(toSharedFiles(files), maxFileBytes, maxBundleBytes, maxBundleFiles))
 }
 
-// normalizeMaxFileBytes returns max when positive and within the storage
+// NormalizeMaxFileBytes returns max when positive and within the storage
 // ceiling, the default when unset, and the ceiling when max is larger than the
 // database can store.
-func normalizeMaxFileBytes(max int) int {
-	if max <= 0 {
-		return DefaultMaxFileBytes
-	}
-	if max > MaxFileBytesCeiling {
-		return MaxFileBytesCeiling
-	}
-	return max
-}
+func normalizeMaxFileBytes(max int) int { return skillbundle.NormalizeMaxFileBytes(max) }
 
 // normalizeMaxBundleBytes returns max when positive and within the parser
 // ceiling, the default when unset.
-func normalizeMaxBundleBytes(max int) int {
-	if max <= 0 {
-		return DefaultMaxBundleBytes
-	}
-	if max > MaxBundleBytesCeiling {
-		return MaxBundleBytesCeiling
-	}
-	return max
-}
+func normalizeMaxBundleBytes(max int) int { return skillbundle.NormalizeMaxBundleBytes(max) }
 
 // normalizeMaxBundleFiles returns max when positive and within the parser
 // ceiling, the default when unset.
-func normalizeMaxBundleFiles(max int) int {
-	if max <= 0 {
-		return DefaultMaxBundleFiles
-	}
-	if max > MaxBundleFilesCeiling {
-		return MaxBundleFilesCeiling
-	}
-	return max
-}
+func normalizeMaxBundleFiles(max int) int { return skillbundle.NormalizeMaxBundleFiles(max) }
 
 // ValidateDescription checks the agentskills.io description bound (1024
 // characters) in addition to non-emptiness. Character count is measured in
 // runes, which is what the format's 1024-character limit means.
 func ValidateDescription(desc string) error {
-	if strings.TrimSpace(desc) == "" {
-		return apperror.NewValidationf("description is required")
-	}
-	if utf8.RuneCountInString(desc) > MaxDescriptionLength {
-		return apperror.NewValidationf(
-			"description is %d characters; the limit is %d", utf8.RuneCountInString(desc), MaxDescriptionLength)
-	}
-	return nil
+	return validationError(skillbundle.ValidateDescription(desc))
 }

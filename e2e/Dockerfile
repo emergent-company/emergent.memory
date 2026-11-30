@@ -14,8 +14,8 @@
 # The container runs against a live Memory server injected via MEMORY_TEST_SERVER
 # at runtime (see docker-compose.yml).
 #
-# Build from the REPO ROOT — the context must include apps/cli and
-# apps/server/pkg/sdk:
+# Build from the REPO ROOT — the context must include apps/cli, apps/server/pkg/sdk
+# and apps/server/pkg/skillbundle (the two modules apps/cli/go.mod replaces):
 #   docker build -f e2e/Dockerfile -t emergent-cli-test .
 #   docker run --rm \
 #     -e MEMORY_TEST_SERVER=http://host.docker.internal:3002 \
@@ -26,8 +26,10 @@ FROM golang:1.25-alpine AS cli-builder
 
 WORKDIR /build/cli
 
-# The SDK must be staged at the path apps/cli/go.mod's replace directive expects.
+# The SDK and the shared bundle module must be staged at the paths apps/cli's
+# replace directives expect.
 COPY apps/server/pkg/sdk/ /apps/server/pkg/sdk/
+COPY apps/server/pkg/skillbundle/ /apps/server/pkg/skillbundle/
 
 # Dependency cache layer.
 COPY apps/cli/go.mod apps/cli/go.sum ./

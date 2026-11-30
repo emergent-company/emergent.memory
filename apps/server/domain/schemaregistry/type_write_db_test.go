@@ -52,6 +52,17 @@ func projectedFlag(t *testing.T, ctx context.Context, db bun.IDB, projectID, typ
 	return projected
 }
 
+func enabledFlag(t *testing.T, ctx context.Context, db bun.IDB, projectID, typeName string) bool {
+	t.Helper()
+	var enabled bool
+	require.NoError(t, db.NewRaw(`
+		SELECT enabled
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = ? AND superseded_at IS NULL
+	`, projectID, typeName).Scan(ctx, &enabled))
+	return enabled
+}
+
 // TestCreateTypeChildOfInstalledType is the ordinary case: a parent the project
 // already holds is stored as its live spelling and needs no projection.
 func TestCreateTypeChildOfInstalledType(t *testing.T) {
@@ -485,4 +496,36 @@ func TestCreateTypeRefusesReservedRootAtTheRepository(t *testing.T) {
 	require.Equal(t, schemas.RootTypeName, parentOfType(t, ctx, db, projectID, "Movie"))
 	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Thing"),
 		"the accepted child must not project a root row")
+}
+
+// TestCreateTypeStoresADisabledTypeAsDisabled is #1650: `enabled: false` on a
+// create is a documented request field, but the insert sent no `enabled` column
+// (bun drops a zero value that carries a `default` tag), so the column default
+// `true` applied and a type the operator created switched off was immediately
+// offered by the registry reads and compiled into type pickers. This create is
+// the fixture the compiled view's disabled-authored-type test builds.
+func TestCreateTypeStoresADisabledTypeAsDisabled(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Write Disabled Create")
+	repo := newRegistryRepository(t, db)
+
+	disabled := false
+	entry, err := repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+		TypeName:   "SwitchedOff",
+		JSONSchema: emptyTypeSchema(),
+		Enabled:    &disabled,
+	})
+	require.NoError(t, err)
+	require.False(t, entry.Enabled, "the create response reports the requested state")
+	require.False(t, enabledFlag(t, ctx, db, projectID, "SwitchedOff"),
+		"a create with enabled:false must store the row disabled, not fall back to the column default")
+
+	// An omitted enabled still takes the documented default: true.
+	entry, err = repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+		TypeName:   "SwitchedOn",
+		JSONSchema: emptyTypeSchema(),
+	})
+	require.NoError(t, err)
+	require.True(t, entry.Enabled)
+	require.True(t, enabledFlag(t, ctx, db, projectID, "SwitchedOn"))
 }
