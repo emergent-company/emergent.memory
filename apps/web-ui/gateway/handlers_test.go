@@ -550,6 +550,14 @@ type fakeMemory struct {
 	restoredSkillID string  // last id passed to RestoreSkill
 	restoredPinned  bool    // last pin flag passed to RestoreSkill
 
+	skillFiles         []SkillFileMeta   // returned by ListSkillFiles
+	skillFilesErr      error             // failure for ListSkillFiles only
+	skillFileBodies    map[string][]byte // file path → bytes returned by DownloadSkillFile
+	skillFileCT        string            // content type DownloadSkillFile reports
+	skillFileErr       error             // failure for DownloadSkillFile
+	skillFileReadSkill string            // last skill id passed to a file read
+	skillFileReadPath  string            // last file path passed to DownloadSkillFile
+
 	skillProposals     []SkillCaptureProposal // returned by ListSkillCaptureProposals
 	skillProposalErr   error                  // failure for any proposal read/action
 	proposalListStatus string                 // last status passed to ListSkillCaptureProposals
@@ -2563,6 +2571,34 @@ func (f *fakeMemory) RestoreSkill(ctx context.Context, id string, pin bool) (*Sk
 		}
 	}
 	return &Skill{ID: id, Name: "restored"}, nil
+}
+
+// ListSkillFiles and DownloadSkillFile mirror memory's bundle read routes. The
+// listing is metadata-only; the bytes come from skillFileBodies so a test can
+// pin what the gateway streams and which headers it sets.
+func (f *fakeMemory) ListSkillFiles(ctx context.Context, skillID string) ([]SkillFileMeta, error) {
+	f.skillFileReadSkill = skillID
+	if f.skillFilesErr != nil {
+		return nil, f.skillFilesErr
+	}
+	return f.skillFiles, nil
+}
+
+func (f *fakeMemory) DownloadSkillFile(ctx context.Context, skillID, filePath string) (io.ReadCloser, string, error) {
+	f.skillFileReadSkill = skillID
+	f.skillFileReadPath = filePath
+	if f.skillFileErr != nil {
+		return nil, "", f.skillFileErr
+	}
+	body, ok := f.skillFileBodies[filePath]
+	if !ok {
+		return nil, "", fmt.Errorf("memory 404: file not found")
+	}
+	contentType := f.skillFileCT
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	return io.NopCloser(bytes.NewReader(body)), contentType, nil
 }
 
 func (f *fakeMemory) ListSkillCaptureProposals(ctx context.Context, status string, limit int) ([]SkillCaptureProposal, error) {

@@ -1,0 +1,193 @@
+package main
+
+import (
+	"net/url"
+
+	components "github.com/emergent-company/emergent.memory/apps/web-ui/components"
+	"github.com/emergent-company/go-daisy/components/table"
+	ui "github.com/emergent-company/go-daisy/components/ui"
+)
+
+// --- Skill files ---
+
+// skillFilesSection is the read-only Files panel on the skill detail page: one
+// row per stored file with its path, human-readable size and a download, plus
+// an on-demand text preview. The listing is metadata only (memory never sends
+// bytes in a listing), so the preview is a second request made when a person
+// asks for one file — a bundle is capped at 200 files / 5 MiB, so rendering
+// every file inline would fetch the whole bundle on every page view.
+//
+// The empty state is a first-class case, not an accident of the table: a skill
+// authored as a single SKILL.md body has no files at all, which is the normal
+// shape for every skill that predates bundles.
+templ skillFilesSection(skillID string, files []SkillFileMeta, loadErr error) {
+	@ui.Section("Files", ui.SectionProps{
+		Margin:    "mb-6",
+		BodyClass: "memory-density-comfortable",
+	}) {
+		if loadErr != nil {
+			<p class="text-error text-xs">Supporting files could not be loaded: { loadErr.Error() }</p>
+		} else if len(files) == 0 {
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Icon: "lucide--folder-open"}) {
+				This skill is its SKILL.md body only — it ships no supporting files.
+			}
+		} else {
+			@skillFilesTable(skillID, files)
+			@skillFilePreviewSlot()
+		}
+	}
+}
+
+// skillFilesTable lists the bundle. It mirrors the skills list table (a
+// components.TableCard around the go-daisy table primitives) so both skill
+// surfaces read the same; the stacked-table variables give the mobile
+// breakpoint its Field/Value pairs.
+templ skillFilesTable(skillID string, files []SkillFileMeta) {
+	@components.TableCard(nil) {
+		@table.TableWithProps(table.TableProps{Bordered: false, WrapperClass: "stacked-table", Attrs: templ.Attributes{"style": "--h1:'File';--h2:'Size';--h3:''", "data-testid": "skill-files-table"}}) {
+			@table.TableHead() {
+				@table.TableHeadRow() {
+					@table.TableHeadCell("File")
+					@table.TableHeadCell("Size")
+					@table.TableHeadCell("")
+				}
+			}
+			@table.TableBody() {
+				for _, f := range files {
+					@skillFileRow(skillID, f)
+				}
+			}
+		}
+	}
+}
+
+// skillFileRow is one stored file: its path, its size (a person reads "1.5 KiB",
+// not 1536), an optional exec marker for a script stored with the exec bit, and
+// the two read actions.
+//
+// Preview is an htmx request because the page must not fetch the bundle to show
+// a listing: it names its target explicitly (#skill-file-preview) because the
+// shell's <main> carries hx-target="#main-content" and htmx inherits it down,
+// and it drives the region's own indicator rather than the button. Download is
+// a plain link through the gateway's file proxy, so it works with JS off.
+templ skillFileRow(skillID string, f SkillFileMeta) {
+	@table.TableRow("", true, templ.Attributes{"class": "memory-rise"}) {
+		@table.TableCell("", nil) {
+			<div class="flex min-w-0 items-center gap-2">
+				@ui.IconSpan("lucide--file-code", "size-4 shrink-0 text-muted-faint")
+				<span class="truncate font-mono text-xs">{ f.Path }</span>
+				if f.Executable() {
+					@ui.Badge(ui.BadgeProps{Label: "exec", Variant: ui.BadgeNeutral, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--terminal"})
+				}
+			</div>
+		}
+		@table.TableCell("", nil) {
+			<span class="text-muted whitespace-nowrap text-xs">{ formatFileSize(f.Size) }</span>
+		}
+		@table.TableCell("text-right", nil) {
+			<div class="flex flex-wrap items-center justify-end gap-2">
+				@ui.Button(ui.ButtonProps{
+					Type:      ui.ButtonTypeButton,
+					Variant:   ui.ButtonGhost,
+					Size:      ui.ButtonSM,
+					Icon:      "lucide--eye",
+					AriaLabel: "Preview " + f.Path,
+					Attrs: templ.Attributes{
+						"hx-get":       skillFilePreviewPath(skillID, f.Path),
+						"hx-target":    "#" + skillFilePreviewRegionID,
+						"hx-swap":      "outerHTML",
+						"hx-indicator": "#" + skillFilePreviewRegionID + "-loading",
+					},
+				}) {
+					Preview
+				}
+				@ui.Button(ui.ButtonProps{
+					Type:      ui.ButtonTypeLink,
+					Href:      skillFileDownloadPath(skillID, f.Path),
+					Variant:   ui.ButtonGhost,
+					Size:      ui.ButtonSM,
+					Icon:      "lucide--download",
+					AriaLabel: "Download " + f.Path,
+					Attrs:     templ.Attributes{"download": f.Path},
+				}) {
+					Download
+				}
+			</div>
+		}
+	}
+}
+
+// skillFilePreviewSlot is the preview region's initial state plus the region's
+// loading indicator. The indicator sits outside the region so it survives the
+// swap: the region is replaced on every preview, and a spinner that was inside
+// it would vanish exactly when the next request needs it.
+templ skillFilePreviewSlot() {
+	<div class="mt-3 flex items-center gap-2">
+		<span id={ skillFilePreviewRegionID + "-loading" } class="htmx-indicator loading loading-spinner loading-xs" aria-hidden="true"></span>
+		<span class="text-muted-faint text-xs">No preview open — choose Preview on a file to read its text here.</span>
+	</div>
+	@skillFilePreviewRegion(skillFilePreviewIdle())
+}
+
+// skillFilePreviewRegion is the one id both halves agree on: the slot renders
+// it, a row's Preview targets it, and the fragment response carries it back.
+// aria-live announces the swap, so a keyboard or screen-reader user learns that
+// the text they asked for arrived.
+templ skillFilePreviewRegion(body templ.Component) {
+	<div id={ skillFilePreviewRegionID } data-testid="skill-file-preview" aria-live="polite">
+		@body
+	</div>
+}
+
+// skillFilePreviewIdle renders nothing: the hint above the region already says
+// how to open one, and an empty live region announces nothing.
+templ skillFilePreviewIdle() {
+}
+
+// skillFilePreviewText is one file's text, verbatim. templ escapes it, so a
+// file containing markup is shown as text — never innerHTML (ui-rule
+// no-innerhtml-untrusted). The <pre> scrolls both ways inside its own box so a
+// long line cannot widen the page.
+//
+// size is what this read returned, not the stored file's size: a truncated
+// preview must not claim the file ends where the read did, so the label says
+// "over <cap>" instead of an exact count.
+templ skillFilePreviewText(filePath, text string, size int, truncated bool) {
+	<div class="flex flex-wrap items-center justify-between gap-2">
+		<span class="truncate font-mono text-xs">{ filePath }</span>
+		<span class="text-muted-faint whitespace-nowrap text-xs">{ skillFilePreviewSize(size, truncated) }</span>
+	</div>
+	if truncated {
+		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Icon: "lucide--scissors", Class: "mt-2"}) {
+			Only the start of this file is shown — download it for the rest.
+		}
+	}
+	<pre class="bg-base-200 rounded-box mt-2 max-h-96 overflow-auto p-3 font-mono text-xs">{ text }</pre>
+}
+
+// skillFilePreviewNotice is the region's non-text state: a binary file, or a
+// file that could not be read. It replaces the region like a successful preview
+// does (200 + the region), so a failed request never swaps an error page into a
+// live region.
+templ skillFilePreviewNotice(filePath, note, icon string) {
+	<div class="flex flex-wrap items-center gap-2">
+		<span class="truncate font-mono text-xs">{ filePath }</span>
+	</div>
+	@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Icon: icon, Class: "mt-2"}) {
+		{ note }
+	}
+}
+
+// skillFilePreviewPath is the gateway route that renders one file's preview
+// fragment. It is a partial route of its own (not the page URL): a preview is
+// not a navigable location, so nothing about it belongs in history.
+func skillFilePreviewPath(skillID, filePath string) string {
+	return "/skills/" + url.PathEscape(skillID) + "/file-preview/" + escapeFilePath(filePath)
+}
+
+// skillFileDownloadPath is the gateway's file proxy for one stored file. The
+// bytes come from memory through the gateway, so the API host is never in the
+// page and the attachment/nosniff headers stay the gateway's to set.
+func skillFileDownloadPath(skillID, filePath string) string {
+	return "/skills/" + url.PathEscape(skillID) + "/files/" + escapeFilePath(filePath)
+}

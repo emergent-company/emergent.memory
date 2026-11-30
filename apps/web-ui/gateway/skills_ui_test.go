@@ -603,7 +603,11 @@ func TestRenderSkillDetailPage(t *testing.T) {
 		Metadata:     &SkillMetadata{Source: "github", License: "MIT", Version: "1.0.0"},
 		UpdatedAt:    "2026-08-26T11:00:00Z",
 	}
-	html := renderHTML(t, SkillDetailPage(sk, nil, "", nil))
+	files := []SkillFileMeta{
+		{Path: "scripts/run.sh", Size: 1536, Mode: 0o755, SHA256: "abc"},
+		{Path: "references/api.md", Size: 512, Mode: 0o644, SHA256: "def"},
+	}
+	html := renderHTML(t, SkillDetailPage(sk, files, nil, nil, "", nil))
 	for _, want := range []string{
 		"summarize-email", "Condenses threads",
 		"You summarize email threads.", "Read every message.",
@@ -612,18 +616,26 @@ func TestRenderSkillDetailPage(t *testing.T) {
 		"can't be changed", "Save changes",
 		`action="/skills/s1/delete"`, "Delete skill?",
 		`href="/skills"`, "Skills", "breadcrumbs text-sm",
+		// Files panel: rows, sizes, a download and the preview wiring.
+		"Files", "scripts/run.sh", "references/api.md", "1.5 KiB", "512 B", "exec",
+		`href="/skills/s1/files/scripts/run.sh"`, `download="scripts/run.sh"`,
+		`hx-get="/skills/s1/file-preview/scripts/run.sh"`,
+		`hx-target="#skill-file-preview"`, `hx-swap="outerHTML"`,
+		`hx-indicator="#skill-file-preview-loading"`,
+		`id="skill-file-preview"`, `data-testid="skill-file-preview"`, `aria-live="polite"`,
+		"Preview", "Download",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("detail page missing %q", want)
 		}
 	}
 
-	htmlErr := renderHTML(t, SkillDetailPage(nil, errTest, "", nil))
+	htmlErr := renderHTML(t, SkillDetailPage(nil, nil, nil, errTest, "", nil))
 	if !strings.Contains(htmlErr, "Skill unavailable") {
 		t.Error("error state missing")
 	}
 
-	htmlFlash := renderHTML(t, SkillDetailPage(sk, nil, "Skill updated.", nil))
+	htmlFlash := renderHTML(t, SkillDetailPage(sk, files, nil, nil, "Skill updated.", nil))
 	if !strings.Contains(htmlFlash, "Skill updated.") {
 		t.Error("flash message missing")
 	}
