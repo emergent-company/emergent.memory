@@ -427,17 +427,27 @@ func (s *WorkActionService) ClearBlock(ctx context.Context, projectID, canonical
 // failure ledger. It also accepts an unblocked item whose latest run is
 // terminal and no run is live (issue #1416): a run that finished having
 // produced nothing is retryable from the board, not only a blocked one.
-// Returns a conflict when the item has a live run, is awaiting input, or has no
-// terminal run to retry.
+// Returns a conflict when the issue is claimed by another lane, the item has a
+// live run, is awaiting input, or has no terminal run to retry, and any other
+// enqueue failure is surfaced instead of reported as a successful retry.
 func (s *WorkActionService) Retry(ctx context.Context, projectID, canonicalID string) (*WorkActionResult, error) {
 	head, agent, def, err := s.resolveWorkContext(ctx, projectID, canonicalID)
 	if err != nil {
 		return nil, err
 	}
-	blocked, err := s.repo.IsWorkBlocked(ctx, canonicalID)
+	// Refuse before clearing the durable block (and before any status move):
+	// the issue is owned by another lane, so this item must not start work.
+	// Unblock has always refused here; Retry used to clear the block, move
+	// blocked→ready and then discard the enqueue refusal, leaving the item
+	// ready with no run for the reconciler to pick up (issue #1507).
+	if err := foreignIssueClaimConflict(head); err != nil {
+		return nil, err
+	}
+	prevBlock, err := s.repo.GetWorkBlock(ctx, canonicalID)
 	if err != nil {
 		return nil, err
 	}
+	blocked := prevBlock != nil
 	st := def.EffectiveWorkStatus(head.Type)
 	if !blocked && head.Status != st.Blocked {
 		// No block: the only other retryable shape is a finished run with
@@ -470,6 +480,7 @@ func (s *WorkActionService) Retry(ctx context.Context, projectID, canonicalID st
 		return nil, err
 	}
 	// Legacy rows may still be in the blocked status; return them to ready.
+	movedToReady := false
 	if head.Status == st.Blocked {
 		if ok, err := s.workObjects.TransitionWorkObject(ctx, projectID, canonicalID, graph.WorkObjectTransition{
 			FromStatus: st.Blocked,
@@ -479,23 +490,64 @@ func (s *WorkActionService) Retry(ctx context.Context, projectID, canonicalID st
 		} else if !ok {
 			return nil, apperror.New(http.StatusConflict, "conflict", "work item is not blocked")
 		}
+		movedToReady = true
 	}
 	_ = s.repo.ClearWorkItemState(ctx, projectID, canonicalID)
 	res := &WorkActionResult{}
 	if agent != nil {
-		if runID, err := s.enqueueWorkRun(ctx, head, agent, def, nil, ""); err != nil {
-			if !errors.Is(err, ErrWorkItemBusy) {
-				s.log.Warn("retry: enqueue failed; reconciler will retry", slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
+		runID, eerr := s.enqueueWorkRun(ctx, head, agent, def, nil, "")
+		if eerr != nil {
+			// A retry whose enqueue failed must not report success: restore the
+			// block and the blocked status so the item stays where the human
+			// found it, then surface the real reason (issue #1507).
+			s.restoreRetryState(ctx, projectID, canonicalID, st, movedToReady, prevBlock)
+			if errors.Is(eerr, ErrWorkItemBusy) {
+				return nil, apperror.New(http.StatusConflict, "conflict",
+					"work item already has a live run; cancel it before retrying")
 			}
-		} else {
-			res.RunID = runID
+			// Preserve an app error (notably the peer-claim 409) so the handler
+			// surfaces the real status instead of a generic 500.
+			if appErr, ok := errors.AsType[*apperror.Error](eerr); ok {
+				return nil, appErr
+			}
+			return nil, apperror.NewInternal("failed to enqueue retry run", eerr)
 		}
+		res.RunID = runID
 	}
 	res.Head, err = s.workObjects.GetHeadObject(ctx, projectID, canonicalID)
 	if err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// restoreRetryState undoes the committed part of a retry whose enqueue failed:
+// the legacy blocked→ready move and the cleared durable block. A failed retry
+// must leave the item where it found it, the same guarantee RequestChanges
+// gives its compensating revert. The failure ledger is not restored: a retry
+// clears it by design, so a human retrying again starts with the full budget.
+// Best-effort — the caller already has the enqueue failure to return, and the
+// claim-safe reconciler does not dispatch a blocked item either way.
+func (s *WorkActionService) restoreRetryState(ctx context.Context, projectID, canonicalID string, st AgentWorkStatusConfig, movedToReady bool, prevBlock *WorkBlock) {
+	if movedToReady {
+		ok, err := s.workObjects.TransitionWorkObject(ctx, projectID, canonicalID, graph.WorkObjectTransition{
+			FromStatus: st.Ready,
+			ToStatus:   st.Blocked,
+		})
+		if err != nil {
+			s.log.Warn("retry: failed to restore the blocked status after a failed enqueue",
+				slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
+		} else if !ok {
+			s.log.Warn("retry: item left the ready status before its block could be restored",
+				slog.String("canonical_id", canonicalID))
+		}
+	}
+	if prevBlock != nil {
+		if err := s.repo.UpsertWorkBlock(ctx, prevBlock); err != nil {
+			s.log.Warn("retry: failed to restore the durable block after a failed enqueue",
+				slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
+		}
+	}
 }
 
 // Continue resumes a work item parked by a recoverable block (step_limit or
