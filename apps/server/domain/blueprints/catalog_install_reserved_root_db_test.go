@@ -163,8 +163,9 @@ func TestInstallCatalogRefusesTheReservedRootWhereverItAppears(t *testing.T) {
 
 // TestInstallCatalogRefusesACaseVariantOfTheReservedRoot pins the one place the
 // refusal is deliberately wider than the tree's exact-spelling root rule. The
-// registry create path and the reconciler both match the root by exact spelling,
-// so a row spelled `THING` is not the root. On the install path a case variant
+// reconciler still matches the root by exact spelling, so a stored row spelled
+// `THING` is not the root (the create path folds case and refuses such a name
+// since #1558, but pre-#1558 rows remain). On the install path a case variant
 // can only mean the root (which must be refused) or a name the catalogue does
 // not declare (which the projection would report under `unknown` and install
 // nothing for), so refusing it loses nothing installable — and it is better than
@@ -299,8 +300,9 @@ func TestInstallCatalogInstallsAPositiveRequest(t *testing.T) {
 // dropping it, and the pre-existing unknown report is unchanged.
 //
 // This is not a general "no requested name is ever dropped": a requested name
-// the project has RETIRED is still subtracted from Types with no field of its
-// own (product #1557). Task 4.9 guarantees the reserved root, not every name.
+// the project has RETIRED is subtracted from Types and reported under Refused
+// (#1559), not under Unknown, so the two refusals stay distinguishable. Task 4.9
+// guarantees the reserved root, not every name.
 func TestInstallCatalogStillReportsAnUnknownName(t *testing.T) {
 	db := connectTestDB(t)
 	svc, _, _ := newMigrationService(t, db)
