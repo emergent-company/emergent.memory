@@ -503,21 +503,38 @@ type SchemaParitySweepResult struct {
 // RunSchemaParitySweep runs CheckProjectSchemaParity over every live project. It
 // is log-only: it never returns an error and never fails startup. A project that
 // differs is logged at WARN with SchemaParityAlertMarker; a project that could
-// not be read is logged at WARN too, because an unread project is not a clean
-// one. Aggregate counts feed the extraction_schema_parity_* metrics.
+// not be read — or whose check panicked — is logged at WARN too, because an
+// unread project is not a clean one. Aggregate counts feed the
+// extraction_schema_parity_* metrics.
 func RunSchemaParitySweep(ctx context.Context, db bun.IDB, log *slog.Logger) SchemaParitySweepResult {
 	if log == nil {
 		log = slog.Default()
 	}
-	result := SchemaParitySweepResult{}
 
 	projectIDs, err := parityLiveProjectIDs(ctx, db)
 	if err != nil {
 		log.Warn("schema parity sweep could not list projects; skipping",
 			slog.String("alert", SchemaParityAlertMarker), logger.Error(err))
-		return result
+		return SchemaParitySweepResult{}
 	}
-	result.Checked = len(projectIDs)
+
+	return sweepSchemaParityProjects(ctx, log, projectIDs, func(projectCtx context.Context, projectID string) (ProjectParityReport, error) {
+		return CheckProjectSchemaParity(projectCtx, db, log, projectID)
+	})
+}
+
+// parityProjectCheckFunc is one project's check as the sweep runs it. It is a
+// parameter rather than a direct call so the panic boundary and the
+// continue-past-one-bad-project property can be tested without a database.
+type parityProjectCheckFunc func(ctx context.Context, projectID string) (ProjectParityReport, error)
+
+// sweepSchemaParityProjects fans the check out over projectIDs and aggregates the
+// reports. The per-project worker runs behind checkParityProjectRecovering, so a
+// panic on one project is an unverified result for that project and the rest of
+// the sweep still runs: a panic escaping a worker goroutine would take the whole
+// process down, and this check is on the startup path (#1660).
+func sweepSchemaParityProjects(ctx context.Context, log *slog.Logger, projectIDs []string, check parityProjectCheckFunc) SchemaParitySweepResult {
+	result := SchemaParitySweepResult{Checked: len(projectIDs)}
 
 	reports := make([]ProjectParityReport, len(projectIDs))
 	semaphore := make(chan struct{}, schemaParitySweepConcurrency)
@@ -531,12 +548,9 @@ func RunSchemaParitySweep(ctx context.Context, db bun.IDB, log *slog.Logger) Sch
 
 			projectCtx, cancel := context.WithTimeout(ctx, schemaParityProjectTimeout)
 			defer cancel()
-			report, err := CheckProjectSchemaParity(projectCtx, db, log, id)
-			if err != nil && report.Verified() {
-				// Defensive: an error must never read as a verified report.
-				report.ExtractionErr = err
-			}
-			reports[i] = report
+			reports[i] = checkParityProjectRecovering(id, log, func() (ProjectParityReport, error) {
+				return check(projectCtx, id)
+			})
 		}(i, id)
 	}
 	wg.Wait()
@@ -602,6 +616,45 @@ func RunSchemaParitySweep(ctx context.Context, db bun.IDB, log *slog.Logger) Sch
 		slog.Int("differing", result.Differing),
 		slog.Int("unverified", result.Unverified))
 	return result
+}
+
+// checkParityProjectRecovering runs one project's check with a panic boundary of
+// its own. The sweep's workers run on their own goroutines, and a panic on any
+// goroutine takes the whole process down; the comparison parses stored
+// declarations, so a malformed one can panic. A recovered panic is reported as
+// this project being unverified — never as a divergence and never as a clean
+// result — and is logged with SchemaParityAlertMarker. The sweep continues with
+// the other projects, the same property a per-project read error already has.
+func checkParityProjectRecovering(projectID string, log *slog.Logger, check func() (ProjectParityReport, error)) (report ProjectParityReport) {
+	if log == nil {
+		log = slog.Default()
+	}
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		// Discard whatever the check had built before panicking: a partially
+		// projected view is not a report anyone may act on.
+		report = ProjectParityReport{
+			ProjectID:     projectID,
+			ExtractionErr: fmt.Errorf("schema parity check panicked: %v", recovered),
+		}
+		log.Error("schema parity check panicked; project unverified",
+			slog.String("alert", SchemaParityAlertMarker),
+			slog.String("project_id", projectID),
+			slog.Any("panic", recovered))
+	}()
+
+	report, err := check()
+	if report.ProjectID == "" {
+		report.ProjectID = projectID
+	}
+	if err != nil && report.Verified() {
+		// Defensive: an error must never read as a verified report.
+		report.ExtractionErr = err
+	}
+	return report
 }
 
 // parityLiveProjectIDs lists the projects a sweep checks, in the same order the
