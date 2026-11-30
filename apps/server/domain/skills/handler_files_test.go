@@ -257,6 +257,51 @@ func TestHandler_ProjectSkillFiles_PutClearsBundle(t *testing.T) {
 	assert.Empty(t, files)
 }
 
+// A body that omits "files" is a client bug, not a request to clear the bundle:
+// distinguishing null from [] is the whole point of sending the complete set.
+func TestHandler_ProjectSkillFiles_PutNullFilesRejected(t *testing.T) {
+	h, db, orgID, projectID := newOrgSkillHandler(t)
+	ctx := context.Background()
+
+	sk := testSkill("bundle-"+uuid.NewString(), &projectID)
+	require.NoError(t, h.repo.Create(ctx, sk))
+	_, err := h.repo.ReplaceFiles(ctx, sk.ID, []SkillFile{mkFile("a.sh", "a", FileModeData)})
+	require.NoError(t, err)
+
+	c, _ := projectFileCtx(t, h, db, orgID, projectID, sk.ID,
+		http.MethodPut, "/api/projects/"+projectID+"/skills/"+sk.ID.String()+"/files", []byte(`{"files":null}`), "")
+
+	assertStatus(t, h.PutProjectSkillFiles(c), http.StatusUnprocessableEntity)
+
+	files, err := h.repo.ListFiles(ctx, sk.ID)
+	require.NoError(t, err)
+	assert.Len(t, files, 1, "a rejected request must not touch the stored bundle")
+}
+
+// An omitted mode is the data default (0644, 420), not a mode of zero.
+func TestHandler_ProjectSkillFiles_PutDefaultsMode(t *testing.T) {
+	h, db, orgID, projectID := newOrgSkillHandler(t)
+	ctx := context.Background()
+
+	sk := testSkill("bundle-"+uuid.NewString(), &projectID)
+	require.NoError(t, h.repo.Create(ctx, sk))
+
+	body, err := json.Marshal(PutSkillFilesDTO{Files: []PutSkillFileDTO{
+		{Path: "notes.md", ContentBase64: base64.StdEncoding.EncodeToString([]byte("notes"))},
+	}})
+	require.NoError(t, err)
+	c, rec := projectFileCtx(t, h, db, orgID, projectID, sk.ID,
+		http.MethodPut, "/api/projects/"+projectID+"/skills/"+sk.ID.String()+"/files", body, "")
+
+	require.NoError(t, h.PutProjectSkillFiles(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	stored, err := h.repo.GetFile(ctx, sk.ID, "notes.md")
+	require.NoError(t, err)
+	assert.Equal(t, FileModeData, stored.Mode)
+	assert.Equal(t, 420, stored.Mode)
+}
+
 func TestHandler_ProjectSkillFiles_DownloadRejectsEscapingPath(t *testing.T) {
 	h, db, orgID, projectID := newOrgSkillHandler(t)
 	ctx := context.Background()

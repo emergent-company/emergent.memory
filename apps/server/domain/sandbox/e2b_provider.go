@@ -325,14 +325,7 @@ func (p *E2BProvider) Exec(ctx context.Context, providerID string, req *ExecRequ
 	}
 
 	// The exec helper script reads the command from the cmd file
-	execScript := fmt.Sprintf(`#!/bin/bash
-cd %q 2>/dev/null || cd /home/user
-START_MS=$(($(date +%%s%%N)/1000000))
-timeout %d bash /tmp/.e2b-exec-cmd >%s 2>%s
-echo $? > %s
-END_MS=$(($(date +%%s%%N)/1000000))
-echo $((END_MS - START_MS)) > %s
-`, workdir, timeoutSec, e2bExecStdoutPath, e2bExecStderrPath, e2bExecExitCodePath, e2bExecDurationPath)
+	execScript := e2bExecScript(workdir, timeoutSec)
 
 	// Write exec script
 	if err := p.envdWriteFile(ctx, sandbox, e2bExecHelperPath, execScript); err != nil {
@@ -392,13 +385,13 @@ func (p *E2BProvider) ReadFile(ctx context.Context, providerID string, req *File
 	}
 
 	// For directories, use exec to list
-	checkResult, err := p.envdExecCommand(ctx, sandbox, fmt.Sprintf("test -d %q && echo DIR || echo FILE", req.FilePath))
+	checkResult, err := p.envdExecCommand(ctx, sandbox, e2bPathTypeCommand(req.FilePath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to check path type: %w", err)
 	}
 
 	if strings.TrimSpace(checkResult.Stdout) == "DIR" {
-		dirResult, err := p.envdExecCommand(ctx, sandbox, fmt.Sprintf("ls -1F %q 2>/dev/null", req.FilePath))
+		dirResult, err := p.envdExecCommand(ctx, sandbox, e2bListDirCommand(req.FilePath))
 		if err != nil {
 			return nil, err
 		}
@@ -465,7 +458,7 @@ func (p *E2BProvider) WriteFile(ctx context.Context, providerID string, req *Fil
 	// Create parent directories safely
 	if idx := strings.LastIndex(req.FilePath, "/"); idx > 0 {
 		dir := req.FilePath[:idx]
-		if _, err := p.envdExecCommand(ctx, sandbox, fmt.Sprintf("mkdir -p %q", dir)); err != nil {
+		if _, err := p.envdExecCommand(ctx, sandbox, e2bMkdirCommand(dir)); err != nil {
 			p.log.Warn("failed to create parent directories", "path", dir, "error", err)
 		}
 	}
@@ -675,6 +668,36 @@ func (p *E2BProvider) envdWriteFile(ctx context.Context, sandbox *e2bSandbox, fi
 // envdExecCommand executes a command in the sandbox.
 // This uses a two-step approach: writes a script via /files, then triggers execution
 // via the envd HTTP API. If direct exec isn't available, falls back to polling.
+// E2B runs caller-supplied paths through a shell, exactly as the gVisor provider
+// does, and skills.Materialize writes a stored path that an importer chose. %q is
+// not a shell quote — `$(...)` and backticks still expand inside double quotes —
+// so every such path goes through shellQuoteArg and produces one literal word.
+// The builders exist so the quoting is testable without an E2B account.
+func e2bPathTypeCommand(path string) string {
+	return fmt.Sprintf("test -d %s && echo DIR || echo FILE", shellQuoteArg(path))
+}
+
+func e2bListDirCommand(path string) string {
+	return fmt.Sprintf("ls -1F %s 2>/dev/null", shellQuoteArg(path))
+}
+
+func e2bMkdirCommand(dir string) string {
+	return fmt.Sprintf("mkdir -p %s", shellQuoteArg(dir))
+}
+
+// e2bExecScript builds the exec helper wrapper. The workdir comes from the
+// caller (an agent tool argument), so it is quoted the same way as a path.
+func e2bExecScript(workdir string, timeoutSec int) string {
+	return fmt.Sprintf(`#!/bin/bash
+cd %s 2>/dev/null || cd /home/user
+START_MS=$(($(date +%%s%%N)/1000000))
+timeout %d bash /tmp/.e2b-exec-cmd >%s 2>%s
+echo $? > %s
+END_MS=$(($(date +%%s%%N)/1000000))
+echo $((END_MS - START_MS)) > %s
+`, shellQuoteArg(workdir), timeoutSec, e2bExecStdoutPath, e2bExecStderrPath, e2bExecExitCodePath, e2bExecDurationPath)
+}
+
 func (p *E2BProvider) envdExecCommand(ctx context.Context, sandbox *e2bSandbox, command string) (*ExecResult, error) {
 	start := time.Now()
 

@@ -2070,8 +2070,9 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 		initialSteps = int(run.StepCount)
 	}
 
-	// Retain materialised skill files across the resume: the workspace may be the
-	// one the paused run was using, and its skill directories are still there.
+	// Materialise again on resume rather than trusting what the paused run left:
+	// the workspace may be the same one, and Materialize rewrites each skill
+	// directory from the stored bundle so a half-written tree cannot survive.
 	ae.materializeSkills(ctx, run, &req, wsResult)
 
 	result, err := ae.runPipeline(ctx, run, req, maxSteps, initialSteps, startTime, wsResult, nil)
