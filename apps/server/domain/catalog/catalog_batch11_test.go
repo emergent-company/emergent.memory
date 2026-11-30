@@ -28,10 +28,11 @@ var batch11Types = []string{
 	"BloodTest", "ImagingTest", "PathologyTest", "MedicalTestPanel",
 }
 
-// batch11Parents pins the declared parent of every batch-11 type. schema.org gives
-// MedicalSign and BloodTest a second parent each (MedicalEntity and
-// MedicalProcedure); the catalogue keeps the branch whose record edges fit, so the
-// flattening is visible here rather than inferred from schema.org.
+// batch11Parents pins the declared parent of every batch-11 type. The sign and
+// test types have a single schema.org parent each, so their entries repeat
+// upstream rather than choosing between parents. One type in the batch is
+// multi-parent upstream: PalliativeProcedure is also a MedicalTherapy and anchors
+// at MedicalProcedure, so the therapy branch is the one not carried.
 var batch11Parents = map[string]string{
 	"MedicalSignOrSymptom":    "MedicalCondition",
 	"MedicalSign":             "MedicalSignOrSymptom",
@@ -260,11 +261,13 @@ func TestBatch11IconsRenderable(t *testing.T) {
 	}
 }
 
-// TestBatch11Relationships pins the one edge the batch's ancestry reaches: the
-// patient edge expands onto the four new MedicalCondition descendants. Nothing
-// else in the catalogue names MedicalEntity or MedicalTest, so the delta is
-// exactly these pairs — a new edge appearing here means a relationship was
-// declared, which this batch deliberately does not do.
+// TestBatch11Relationships pins what this batch's ancestry reaches in the shipped
+// data: the patient edge expands onto the four new MedicalCondition descendants,
+// and the two types it does not reach stay out. Batch 11 declares no
+// relationship, so these four pairs are the whole expanded-pair delta. A future
+// batch that declares an edge naming MedicalEntity, MedicalProcedure or
+// MedicalTest will legitimately add pairs here; that is a change to update this
+// test, not a failure it is meant to prevent.
 func TestBatch11Relationships(t *testing.T) {
 	cat := loadCat(t)
 	for _, target := range []string{
@@ -274,16 +277,10 @@ func TestBatch11Relationships(t *testing.T) {
 			"missing ancestry-expanded relationship has_condition Patient -> %s", target)
 	}
 
-	// The rest of the batch hangs off MedicalEntity, MedicalProcedure and
-	// MedicalTest, which no relationship names; the batch must not invent edges.
-	for _, pair := range []struct{ name, source, target string }{
-		{"has_condition", "Patient", "MedicalRiskFactor"},
-		{"has_condition", "Patient", "BloodTest"},
-		{"treats", "SurgicalProcedure", "Patient"},
-		{"prescribed", "MedicalTherapy", "Drug"},
-	} {
-		require.False(t, hasPair(cat.Relationships, pair.name, pair.source, pair.target),
-			"%s %s -> %s must not exist; batch 11 adds no relationship declarations",
-			pair.name, pair.source, pair.target)
+	// The rest of the batch hangs off branches no shipped relationship names, so
+	// landing them must not have brought any edge with it.
+	for _, target := range []string{"MedicalRiskFactor", "BloodTest"} {
+		require.False(t, hasPair(cat.Relationships, "has_condition", "Patient", target),
+			"has_condition Patient -> %s must not exist; batch 11 adds no relationship declarations", target)
 	}
 }

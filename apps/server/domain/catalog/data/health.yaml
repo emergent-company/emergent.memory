@@ -443,13 +443,12 @@ objectTypeSchemas:
   - name
 # Clinical vocabulary (batch 11): the signs, causes, risk and indication entities a
 # clinical record names, the procedure and therapy branches under MedicalProcedure,
-# and the concrete tests under MedicalTest. schema.org gives MedicalSign and
-# MedicalTest two parents each (MedicalSign is both a MedicalSignOrSymptom and a
-# MedicalEntity; BloodTest is both a MedicalTest and a MedicalProcedure); the
-# catalogue flattens each to the branch whose record edges fit, per the one-parent
-# rule.
+# and the concrete tests under MedicalTest. The sign and test types have a single
+# schema.org parent each, so nothing is flattened there. One type in this batch is
+# multi-parent upstream: PalliativeProcedure is also a MedicalTherapy, and it
+# anchors at MedicalProcedure (see the note on its entry).
 - name: MedicalSignOrSymptom
-  label: Sign or Symptom
+  label: Medical Sign or Symptom
   description: A feature associated with a medical condition, whether a sign observed by a clinician or a symptom reported by the patient.
   category: health
   parent: MedicalCondition
@@ -571,7 +570,7 @@ objectTypeSchemas:
   required:
   - name
 - name: MedicalRiskEstimator
-  label: Risk Estimator
+  label: Medical Risk Estimator
   description: A rule set or interactive tool for estimating the risk of developing a condition or complication.
   category: health
   parent: MedicalEntity
@@ -594,7 +593,7 @@ objectTypeSchemas:
   required:
   - name
 - name: MedicalRiskScore
-  label: Risk Score
+  label: Medical Risk Score
   description: A simple system that adds up risk factors to yield a score associated with prognosis, such as the TIMI risk score.
   category: health
   parent: MedicalRiskEstimator
@@ -616,7 +615,7 @@ objectTypeSchemas:
   required:
   - name
 - name: MedicalContraindication
-  label: Contraindication
+  label: Medical Contraindication
   description: A condition or factor that is a reason to withhold a medical therapy, either absolutely or relative to its expected benefit.
   category: health
   parent: MedicalEntity
@@ -637,7 +636,7 @@ objectTypeSchemas:
   required:
   - name
 - name: MedicalIndication
-  label: Indication
+  label: Medical Indication
   description: A condition or factor that indicates the use of a medical therapy, including signs, symptoms and risk factors.
   category: health
   parent: MedicalEntity
@@ -839,6 +838,11 @@ objectTypeSchemas:
   label: Palliative Procedure
   description: A medical procedure intended primarily to relieve the symptoms of an underlying health condition.
   category: health
+  # schema.org gives PalliativeProcedure two parents: MedicalProcedure and
+  # MedicalTherapy. It anchors at MedicalProcedure, so the therapy branch is the
+  # one not carried (no MedicalTherapy properties or edges come with it). A later
+  # type that must sit on the therapy branch is a new type, not a reparent: moving
+  # this one would change every installed project's projected ancestry.
   parent: MedicalProcedure
   labels:
   - palliative care
