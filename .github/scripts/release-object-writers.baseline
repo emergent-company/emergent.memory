@@ -1,0 +1,40 @@
+# Known-unfixed tag fan-out writers that still blind-create the shared `v*`
+# Release object, for .github/scripts/ensure-release.test.sh.
+#
+# Format: <workflow file name under .github/workflows/>
+#
+# This is a SHRINKING list, not an allowlist to add to. Every entry is a bug:
+# five tag-triggered workflows need the same Release object and start within
+# seconds of each other, so "check, then create" races. On v0.103.0 a sibling
+# workflow created the object first, cli-release.yml's
+# softprops/action-gh-release found nothing through getReleaseByTag, tried to
+# CREATE, got HTTP 422 `already_exists`, retried the create twice more and gave
+# up -- so the memory-cli-* upload never ran and the published release (the one
+# customers install from) had no CLI binaries at all (#1031).
+#
+# The fix is .github/scripts/ensure-release.sh: create only when
+# `gh release view` says the object is absent, treat *any* create failure as
+# "re-check, a concurrent writer may have won", and take the update path when
+# it did. These five files need one call-site change each, which cannot be
+# pushed from a coding-agent lane: the installation token has no `workflows`
+# permission, so a push touching .github/workflows/** is refused ("refusing to
+# allow a GitHub App to create or update workflow ... without `workflows`
+# permission").
+#
+# Replace, in each file, the blind create
+#
+#   softprops/action-gh-release@v2  (cli-release.yml)
+#   gh release create "${GITHUB_REF_NAME}" ... || true      (connector, mac)
+#   a 15-minute `gh release view` wait loop                 (images, versions)
+#
+# with `.github/scripts/ensure-release.sh "${GITHUB_REF_NAME}"` (or "$TAG"),
+# then upload the assets in a separate step and delete that entry here. The
+# suite fails on a stale entry, which is what keeps this list honest.
+#
+# When all five entries are gone, delete this file; the suite's default keeps
+# working with an empty list.
+cli-release.yml
+connector-release.yml
+mac-release.yml
+publish-self-hosted-images.yml
+release-versions.yml
