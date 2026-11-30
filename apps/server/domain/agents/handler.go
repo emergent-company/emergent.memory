@@ -1022,7 +1022,7 @@ func (h *Handler) CancelRun(c echo.Context) error {
 	// reports cancelled:false with the current status, so it never claims a
 	// cancel it did not perform (issue #1149) and never clobbers a completion.
 	ctx := c.Request().Context()
-	accepted, err := h.repo.RequestRunCancellation(ctx, runID)
+	accepted, err := h.repo.RequestRunCancellation(ctx, runID, CancelledBy(CancelReasonOperator, user.ID))
 	if err != nil {
 		return apperror.NewInternal("failed to cancel run", err)
 	}

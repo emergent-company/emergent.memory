@@ -3846,7 +3846,7 @@ func (ae *AgentExecutor) runPipeline(
 	// transition to cancelled (issue #1166).
 	if ae.durablyCancelling(run.ID) {
 		cancelHandle.cancelWithReason(userCancelReason)
-		_, _ = ae.repo.CancelRunWithSteps(context.Background(), run.ID, userCancelReason, initialSteps)
+		_, _ = ae.repo.CancelRunWithSteps(context.Background(), run.ID, userCancelReason, initialSteps, CancelledBy(CancelReasonOperator, ""))
 		return &ExecuteResult{
 			RunID:    run.ID,
 			Status:   RunStatusCancelled,
@@ -5470,7 +5470,7 @@ func (ae *AgentExecutor) runPipeline(
 		)
 
 		if status == RunStatusCancelled {
-			_, _ = ae.repo.CancelRunWithSteps(dbCtx, run.ID, errMsg, steps)
+			_, _ = ae.repo.CancelRunWithSteps(dbCtx, run.ID, errMsg, steps, CancelledBy(CancelReasonOperator, ""))
 		} else {
 			_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, errMsg, steps)
 		}

@@ -341,6 +341,49 @@ func TestBoardRunOutcomeIgnoresStaleErrorOnCompleted(t *testing.T) {
 	}
 }
 
+// TestBoardRunOutcomeNamesCancellationReason pins issue #1266 on the read side:
+// a cancelled run's recorded summary.reason must say why, instead of the board
+// guessing "cancelled by a person" for every stop.
+func TestBoardRunOutcomeNamesCancellationReason(t *testing.T) {
+	cases := []struct {
+		reason string
+		want   string
+		tone   string
+	}{
+		{"step-budget", "Stopped at its step budget", "warning"},
+		{"operator", "Cancelled by an operator", "warning"},
+		{"worker-lost", "Cancelled — the worker was lost", "error"},
+		{"superseded", "Superseded by a newer run", "warning"},
+	}
+	for _, tc := range cases {
+		outcome, tone := boardRunOutcome(WorkItemRun{
+			Status:  "cancelled",
+			Summary: map[string]any{"reason": tc.reason},
+		})
+		if outcome != tc.want || tone != tc.tone {
+			t.Errorf("reason %q: boardRunOutcome = %q/%q, want %q/%q", tc.reason, outcome, tone, tc.want, tc.tone)
+		}
+	}
+}
+
+// TestWorkAttentionTextNamesWorkerLostAndSuperseded pins the board's wording for
+// the two new cancel outcome classes, so they never fall through as a raw
+// snake_case identifier.
+func TestWorkAttentionTextNamesWorkerLostAndSuperseded(t *testing.T) {
+	cases := map[string]string{
+		"worker_lost": "the worker running it disappeared",
+		"superseded":  "replaced by a newer run",
+	}
+	for class, want := range cases {
+		if got := workAttentionText(class); got != want {
+			t.Errorf("workAttentionText(%q) = %q, want %q", class, got, want)
+		}
+	}
+	if got := workFailureClassLabel("worker_lost"); got != "worker lost" {
+		t.Errorf("workFailureClassLabel(worker_lost) = %q", got)
+	}
+}
+
 // TestWorkWaitLabel pins the compact wait format a queued card shows. The board
 // prints it next to the run state, so it must stay short and must not round a
 // long wait down to something that reads as recent.

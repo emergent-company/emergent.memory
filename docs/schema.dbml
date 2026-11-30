@@ -501,6 +501,7 @@ Table "kb"."agent_runs" {
   "executor_instance_id" text [note: 'Process instance that most recently owned the run, so a restarted instance can reclaim its own runs at once']
   "lease_expires_at" timestamptz [note: 'Liveness lease refreshed by the run heartbeat while an executor is alive; expired means the executor is gone']
   "profile" text [note: 'Agent profile the run executes in (see kb.agent_definitions.config->profiles). NULL is the default build profile. Fixed at run creation and inherited by resume.']
+  "cancelled_by" text [note: 'Principal (user profile id, or a token id prefixed token:) that cancelled the run; NULL when the cancel was system-driven or predates attribution']
 
   Indexes {
     (agent_id) [name: "idx_agent_runs_agent_id"]

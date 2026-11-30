@@ -608,7 +608,7 @@ func (d *SourceEventDispatcher) processPullRequestSource(ctx context.Context, v 
 		return err
 	}
 	if !attached {
-		_, _ = d.agents.RequestRunCancellation(ctx, run.ID)
+		_, _ = d.agents.RequestRunCancellation(ctx, run.ID, agents.CancelledBy(agents.CancelReasonSuperseded, ""))
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventSkipped, nil, nil)
 		return nil
 	}
@@ -1609,7 +1609,7 @@ func (d *SourceEventDispatcher) markEvent(ctx context.Context, projectID, id uui
 
 func (d *SourceEventDispatcher) cancelRuns(ctx context.Context, runIDs []uuid.UUID) {
 	for _, id := range runIDs {
-		if _, err := d.agents.RequestRunCancellation(ctx, id.String()); err != nil && d.log != nil {
+		if _, err := d.agents.RequestRunCancellation(ctx, id.String(), agents.CancelledBy(agents.CancelReasonSuperseded, "")); err != nil && d.log != nil {
 			d.log.Warn("failed to cancel superseded source run", "runId", id, "error", err)
 		}
 	}
@@ -1879,7 +1879,7 @@ func (d *SourceEventDispatcher) cancelSubjectRuns(ctx context.Context, canonical
 	}
 	for _, run := range runs {
 		if run != nil {
-			_, _ = d.agents.RequestRunCancellation(ctx, run.ID)
+			_, _ = d.agents.RequestRunCancellation(ctx, run.ID, agents.CancelledBy(agents.CancelReasonSuperseded, ""))
 		}
 	}
 }

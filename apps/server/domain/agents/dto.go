@@ -52,6 +52,9 @@ type AgentRunDTO struct {
 	ErrorMessage *string        `json:"errorMessage"`
 	SkipReason   *string        `json:"skipReason"`
 	FailureClass *string        `json:"failureClass,omitempty"`
+	// CancelledBy names the principal that stopped the run (issue #1266).
+	// Absent when the stop was system-driven or predates attribution.
+	CancelledBy *string `json:"cancelledBy,omitempty"`
 
 	// Multi-agent coordination fields
 	ParentRunID *string `json:"parentRunId,omitempty"`
@@ -282,6 +285,7 @@ func (r *AgentRun) ToDTO() *AgentRunDTO {
 		ErrorMessage:      r.ErrorMessage,
 		SkipReason:        r.SkipReason,
 		FailureClass:      r.FailureClass,
+		CancelledBy:       r.CancelledBy,
 		ParentRunID:       r.ParentRunID,
 		StepCount:         r.StepCount,
 		MaxSteps:          r.MaxSteps,

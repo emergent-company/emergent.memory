@@ -90,6 +90,32 @@ func TestClassifyRunOutcome(t *testing.T) {
 			want:   FailureClassCancelled,
 		},
 		{
+			name:   "a step-budget cancel is a step-limit stop, not a person",
+			status: RunStatusCancelled,
+			errMsg: userCancelReason,
+			facts:  runOutcomeFacts{CancelReason: CancelReasonStepBudget},
+			want:   FailureClassStepLimit,
+		},
+		{
+			name:   "a worker-lost cancel is worker_lost",
+			status: RunStatusCancelled,
+			facts:  runOutcomeFacts{CancelReason: CancelReasonWorkerLost},
+			want:   FailureClassWorkerLost,
+		},
+		{
+			name:   "a superseded cancel is superseded",
+			status: RunStatusCancelled,
+			facts:  runOutcomeFacts{CancelReason: CancelReasonSuperseded},
+			want:   FailureClassSuperseded,
+		},
+		{
+			name:   "an operator cancel stays cancelled",
+			status: RunStatusCancelled,
+			errMsg: userCancelReason,
+			facts:  runOutcomeFacts{CancelReason: CancelReasonOperator},
+			want:   FailureClassCancelled,
+		},
+		{
 			name:   "a cancel with a watchdog reason keeps the real class",
 			status: RunStatusCancelled,
 			errMsg: "agent stopped: step watchdog timeout — no progress within 10m0s",

@@ -719,7 +719,7 @@ func (h *A2AHandler) streamRun(
 		// and detached from the request context, which may already be gone.
 		if runID != "" {
 			cancelCtx, stopCancel := context.WithTimeout(bgCtx, a2aAbandonTimeout)
-			if _, err := h.repo.RequestRunCancellation(cancelCtx, runID); err != nil {
+			if _, err := h.repo.RequestRunCancellation(cancelCtx, runID, CancelledBy(CancelReasonWorkerLost, "")); err != nil {
 				h.log.Warn("failed to request cancel for abandoned a2a stream run",
 					slog.String("run_id", runID),
 					slog.String("task_id", taskID),
@@ -836,7 +836,7 @@ func (h *A2AHandler) streamRun(
 		// reaching the pipeline (or whose executor never observed the intent)
 		// must not stay non-terminal. CancelRun is guarded, so a run that
 		// already reached a terminal state is left untouched.
-		if _, err := h.repo.CancelRun(bgCtx, abandonedRunID); err != nil {
+		if _, err := h.repo.CancelRun(bgCtx, abandonedRunID, CancelledBy(CancelReasonWorkerLost, "")); err != nil {
 			h.log.Warn("failed to finalize abandoned a2a stream run",
 				slog.String("run_id", abandonedRunID),
 				slog.String("task_id", taskID),

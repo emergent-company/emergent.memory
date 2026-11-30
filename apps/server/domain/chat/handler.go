@@ -1412,7 +1412,7 @@ func (h *Handler) CancelRun(c echo.Context) error {
 		return apperror.NewNotFound("AgentRun", runID)
 	}
 
-	accepted, err := h.agentRepo.RequestRunCancellation(ctx, runID)
+	accepted, err := h.agentRepo.RequestRunCancellation(ctx, runID, agents.CancelledBy(agents.CancelReasonOperator, user.ID))
 	if err != nil {
 		return apperror.NewInternal("failed to cancel run", err)
 	}
