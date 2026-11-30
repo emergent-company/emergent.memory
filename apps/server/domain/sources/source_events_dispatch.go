@@ -740,9 +740,17 @@ func (d *SourceEventDispatcher) ensureIssuePRLink(ctx context.Context, src *Sour
 		linkState = "open"
 	}
 	issueStatus := "review"
+	// A merged closing PR is the authoritative signal the issue is closed:
+	// GitHub closes the issue on merge, and the dispatcher's own CloseIssue
+	// (bot-sender) then emits an `issues` closed webhook that AuthoredBySender
+	// filters out, so the `state` mirror is never updated through the issue
+	// path. Mirror it here so the board item never advertises a closed issue
+	// as open.
+	issueState := ""
 	if merged && closesIssue {
 		linkState = "merged"
 		issueStatus = "done"
+		issueState = "closed"
 	} else if closed {
 		linkState = "closed"
 		issueStatus = "cancelled"
@@ -776,6 +784,9 @@ func (d *SourceEventDispatcher) ensureIssuePRLink(ctx context.Context, src *Sour
 	issueProps["pr_head_sha"] = headSHA
 	if issue.Status != nil && (*issue.Status == "done" || *issue.Status == "cancelled") && issueStatus == "review" {
 		issueStatus = *issue.Status
+	}
+	if issueState != "" {
+		issueProps["state"] = issueState
 	}
 	issueProps["status"] = issueStatus
 	issueRef := githubRef(issueSourceID, repoName, issueNumber, "")
