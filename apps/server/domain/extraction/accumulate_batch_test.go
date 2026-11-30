@@ -136,12 +136,13 @@ func TestSyncDebugInfoRunTotals(t *testing.T) {
 	}
 	for key, wantValue := range map[string]any{"relationship_count": 98, "orphan_rate": 0.5} {
 		if got := result.DebugInfo[key]; got != wantValue {
-			t.Fatalf("debug_info[%q] = %v, want the per-batch value %v left untouched", key, got, wantValue)
+			t.Fatalf("debug_info[%q] = %v, want batch 1's value %v left untouched (residual defect, #1622)", key, got, wantValue)
 		}
 	}
 
-	// A result with no payload (the agent-selected path builds a different one)
-	// must not grow keys it never had.
+	// A result with no payload must not grow keys it never had. That is the empty
+	// result of a run whose batch loop produced nothing, not the agent-selected
+	// path: that one builds its own non-nil payload and never folds.
 	bare := &ObjectExtractionResults{}
 	syncDebugInfoRunTotals(bare)
 	if bare.DebugInfo != nil {

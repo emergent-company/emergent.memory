@@ -247,9 +247,10 @@ func TestPersistResultsFoldsRejectedCountsIntoStoredDebugInfo(t *testing.T) {
 	// entity_count is what each batch proposed (len(output.Entities)) and
 	// TotalItems is the column MarkCompleted writes from that same expression, so
 	// the rebuild keeps them in step: the payload reports the run's 5, not batch
-	// 1's 2. relationship_count is the one proposed count left per-batch — no
-	// persisted column carries a proposed relationship total — and orphan_rate is
-	// a ratio (see syncDebugInfoRunTotals).
+	// 1's 2. relationship_count is still left at batch 1's value — a run total in
+	// intent, but no accumulated counterpart yet — and orphan_rate likewise; both
+	// are the residual defect tracked by #1622, not a per-batch category of key
+	// (see syncDebugInfoRunTotals).
 	require.Equal(t, float64(5), stored.DebugInfo["entity_count"],
 		"entity_count is folded from TotalItems so it agrees with total_items in the same record")
 	require.Equal(t, 5, stored.TotalItems,

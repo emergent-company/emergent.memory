@@ -985,19 +985,29 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 // persists is the whole run's and not the first batch's (8.6). persistResults
 // builds a fresh DebugInfo per batch; only the struct survives the fold.
 //
-// It is deliberately not a generic "fold every key" pass. A generic fold has to
-// pick a rule per key, and two keys in this map are not run totals:
+// It is deliberately not a generic "fold every key" pass: a generic fold has to
+// pick a rule per key, and a ratio does not add. Two keys are left at batch 1's
+// value — and that is a residual DEFECT, tracked by #1622, not a category of key
+// that is deliberately per batch:
 //
-//   - relationship_count is what a single batch PROPOSED
-//     (len(output.Relationships)), not what it persisted: a relationship whose
-//     endpoints did not resolve counts there and not in RelationshipsCreated,
-//     and neither the struct nor a persisted column carries a proposed total to
-//     rebuild it from. entity_count is the same kind of quantity but does have
-//     one — TotalItems, which MarkCompleted writes from the same
+//   - relationship_count is a run total in intent: it is len(output.Relationships)
+//     for a batch, additive exactly like entity_count. What it lacks is an
+//     accumulated counterpart, not a run-total meaning — neither the struct nor
+//     a persisted column carries a proposed relationship total to rebuild it
+//     from. It counts what a batch PROPOSED, not what it persisted (a
+//     relationship whose endpoints did not resolve counts there and not in
+//     RelationshipsCreated). entity_count is the same kind of quantity and DOES
+//     have a counterpart — TotalItems, which MarkCompleted writes from the same
 //     len(output.Entities) (dev #1616) — so it is rebuilt below; leaving it at
 //     batch 1's value would put it in the same record as a folded total_items
 //     and disagree with it.
-//   - orphan_rate is a ratio of the batch's own two counts, which does not add.
+//   - orphan_rate is a ratio of the batch's own two counts, so it genuinely does
+//     not add; that is a reason it needs re-deriving rather than summing, not a
+//     reason it belongs in a run-level record per batch.
+//
+// So on a chunked run both keys still report batch 1. #1622 tracks the fix
+// (accumulate the proposed totals and re-derive both keys, or delete the keys if
+// nothing reads them); it is not fixed in this change.
 //
 // The keys rebuilt below are exactly the ones whose debug value is the same
 // variable the struct field is built from: sums (objects_created, objects_merged,
