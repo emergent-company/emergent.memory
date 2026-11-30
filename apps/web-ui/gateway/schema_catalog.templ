@@ -10,6 +10,54 @@ import (
 
 // --- Catalog browser ---
 
+// catalogInstallReportPanel renders what the last install did, carried across
+// the PRG redirect by the page's query state. The three lists stay separate on
+// purpose: Projected are ancestors the install materialised so a requested
+// type's parent resolves — names the reader did not ask for; Types is the
+// catalog pack's set after an additive install (requested plus what it already
+// held, minus the projected ancestors and every refused name); Refused is the
+// names the registry would not write, so they were not installed at all.
+//
+// An empty projection renders an affirmative zero rather than an empty row, so
+// a re-install of an already-held type says so instead of showing nothing. An
+// empty refused list renders nothing: a refusal is not a normal outcome of an
+// install, so there is nothing affirmative to say about not having one.
+templ catalogInstallReportPanel(r *catalogInstallReport) {
+	if r != nil && (len(r.Types) > 0 || len(r.Projected) > 0 || len(r.Refused) > 0) {
+		<div class="mb-4 rounded-box border border-success/40 bg-success/5 px-4 py-3" data-testid="catalog-install-report">
+			<p class="text-sm font-medium">Catalog install report</p>
+			if len(r.Types) > 0 {
+				<div class="mt-2 flex flex-wrap items-center gap-1" data-testid="catalog-install-types">
+					<span class="text-muted-faint text-xs">Types ({ strconv.Itoa(len(r.Types)) }):</span>
+					for _, name := range r.Types {
+						@ui.Badge(ui.BadgeProps{Label: name, Variant: ui.BadgeGhost, Size: ui.BadgeSizeSM})
+					}
+				</div>
+				@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "mt-1"}) {
+					The catalog pack's types after an additive install: what you requested plus what the pack already held, minus any name it refused.
+				}
+			}
+			<div class="mt-2 flex flex-wrap items-center gap-1" data-testid="catalog-install-projected">
+				<span class="text-muted-faint text-xs">Projected ancestors ({ strconv.Itoa(len(r.Projected)) }):</span>
+				if len(r.Projected) == 0 {
+					<span class="text-muted text-xs">none — every parent type this install needed was already in the project</span>
+				}
+				for _, name := range r.Projected {
+					@ui.Badge(ui.BadgeProps{Label: name, Variant: ui.BadgeSecondary, Size: ui.BadgeSizeSM, Icon: "lucide--git-branch"})
+				}
+			</div>
+			if len(r.Refused) > 0 {
+				<div class="mt-2 flex flex-wrap items-center gap-1" data-testid="catalog-install-refused">
+					<span class="text-muted-faint text-xs">Refused ({ strconv.Itoa(len(r.Refused)) }, not installed — retired by the project or owned by another pack):</span>
+					for _, name := range r.Refused {
+						@ui.Badge(ui.BadgeProps{Label: name, Variant: ui.BadgeWarning, Size: ui.BadgeSizeSM, Icon: "lucide--ban"})
+					}
+				</div>
+			}
+		</div>
+	}
+}
+
 // SchemaCatalogPage renders the built-in catalog: category facets, a lexical
 // filter, and one card per type with an install action for types the project
 // does not already have.
@@ -28,9 +76,10 @@ templ SchemaCatalogPage(view *SchemaCatalogView, loadErr error) {
 			if v.Catalog != nil {
 				total = v.Catalog.Total
 			} }}
-			@detailHeader(crumbsActive(nav.Crumbs("Schema", "/schema", "Catalog")), "", "Catalog", "Built-in entity types you can install into this project. Only requested types are installed, and relationships appear when both endpoint types are present. A name another pack already provides keeps that pack's definition, so it is shown as provided rather than installable.")
+			@detailHeader(crumbsActive(nav.Crumbs("Schema", "/schema", "Catalog")), "", "Catalog", "Built-in entity types you can install into this project. Installing a type may also install the parent types it needs, and relationships appear when both endpoint types are present. A name another pack already provides keeps that pack's definition, so it is shown as provided rather than installable.")
 			@flashToasts(v.FlashMsg, v.FlashErr)
 			@layout.Rail(schemaSubNav("catalog"), nil) {
+				@catalogInstallReportPanel(v.Report)
 				<form method="get" action="/schema/catalog" class="mb-4 flex flex-wrap items-center gap-2" data-testid="catalog-search-form">
 					<input type="search" name="q" value={ v.Query } placeholder="Search the catalog — name, alias, category…" class="input input-sm w-full max-w-md" autocomplete="off" aria-label="Search catalog"/>
 					if v.Category != "" {
@@ -156,6 +205,7 @@ templ SchemaCatalogTypePage(view *SchemaCatalogTypeView, loadErr error) {
 			@detailHeader(crumbsActive(nav.Crumbs("Schema", "/schema", "Catalog")), "", catalogTypeTitle(d), t.Description)
 			@flashToasts(v.FlashMsg, v.FlashErr)
 			@layout.Rail(schemaSubNav("catalog"), nil) {
+				@catalogInstallReportPanel(v.Report)
 				<div class="flex flex-col gap-6" data-testid="catalog-type-detail" data-catalog-type={ t.Name }>
 					<div class="flex flex-wrap items-start gap-3 rounded-box border border-base-content/10 bg-base-100 p-4">
 						@typeIconTile(t.UI.icon(), t.UI.color(), typeIconTileLead)
