@@ -378,13 +378,12 @@ func catalogExtendUnknown(extend, requested []string) []string {
 // `objectTypes` allowlist refuses only the exact spelling, because a case variant
 // there may name a live project type adopted by the root
 // (agents.ValidateObjectTypesAllowlist). On this path a spelling that differs
-// from the root only in
-// case can only be one of two things — the caller meant the root, which must be
-// refused, or the name is not a catalogue type at all, which the projection
-// would report under `unknown` and install nothing for. So one clear refusal
-// loses nothing that would have installed, and it is better than answering a
-// caller who meant the root with "unknown type". The one behaviour this widens
-// is a mixed request: `{"thing","Movie"}` changes from 200 with
+// from the root only in case can only be one of two things — the caller meant the
+// root, which must be refused, or the name is not a catalogue type at all, which
+// the projection would report under `unknown` and install nothing for. So one
+// clear refusal loses nothing that would have installed, and it is better than
+// answering a caller who meant the root with "unknown type". The one behaviour
+// this widens is a mixed request: `{"thing","Movie"}` changes from 200 with
 // `unknown=["thing"]` to 400.
 //
 // It is deliberately a function over the request alone. The install derives a
