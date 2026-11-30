@@ -643,12 +643,13 @@ in the set fails the build rather than drawing nothing.
   mode its docs prescribe for Starlight's client-side navigation) renders all
   420 endpoints from the published `swagger.json`, full width, with try-it.
 - **Search**: Pagefind, indexed at build time (`dist/pagefind/`).
-- **LLM reference files**: `/llms.txt` (discovery index) and
-  `/llms.md`, `/llms-go-sdk.md`, `/llms-python-sdk.md` are emitted by endpoints
-  in `src/pages/`, reading the repo-root `docs/llms*.md` at build time — one
-  authored copy, no duplication. The old MkDocs site copied the same three files
-  into its output; the Astro port lost that, and the docs host answered 404 until
-  these endpoints restored them.
+- **LLM reference files**: `/llms.md`, `/llms-go-sdk.md` and
+  `/llms-python-sdk.md` are emitted by endpoints in `src/pages/` that read the
+  repo-root `docs/llms*.md` at build time — one authored copy, no duplication —
+  and `/llms.txt` is a generated discovery index (`llmsIndex()` in
+  `src/lib/llms.ts`), which has no repo-root source. The old MkDocs site copied
+  the three files into its output; the Astro port lost that, and the docs host
+  answered 404 until these endpoints restored them.
 - **Mobile**, both themes, no FOUC (theme-aware pre-paint colour guard mirroring
   `foucBackgroundGuard()` in `ui.templ`).
 
