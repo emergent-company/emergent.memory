@@ -44,29 +44,38 @@ func (r *e2eBundleReader) ListFilesWithContent(_ context.Context, id uuid.UUID) 
 // reads back. It also covers the "an updated skill replaces its files" scenario
 // against a real filesystem.
 //
-// The test runs the same materialisation under both runtimes. runc is the
-// fallback a developer machine gets; runsc is what production runs, and a
-// runsc-only failure (a write path it refuses, a mode it cannot apply, an exec
-// of a script from a mount) must not reach production unobserved (#1631).
+// The standard-runtime pass always runs. The gVisor pass runs the same
+// materialisation under runsc — what production runs — but only when
+// MEMORY_SANDBOX_RUNTIME explicitly asks for it, because whether a host
+// advertises runsc is an infra decision and a generic unit job must not depend
+// on it (#1631, #1634). A runsc-only failure (a write path it refuses, a mode it
+// cannot apply, an exec of a script from a mount) must not reach production
+// unobserved, so a job that does ask for runsc and does not get it is red.
 //
 // It is deliberately NOT short-gated: server.yml's unit job is the only server
 // job on the Docker-capable memory runners that executes this package, and
-// skipping there is how the production runtime lost coverage in the first
-// place. Docker itself is still a skip (skipWithoutDocker): a host without a
-// daemon cannot run the matrix at all.
+// skipping the standard pass there is how runc coverage would disappear. Docker
+// itself is still a skip (skipWithoutDocker): a host without a daemon cannot run
+// either pass.
 func TestSkillMaterializationE2E(t *testing.T) {
 	skipWithoutDocker(t)
+
+	requested, err := gVisorRuntimeRequested()
+	require.NoError(t, err)
 
 	for _, mode := range []string{"standard", "gvisor"} {
 		t.Run(mode, func(t *testing.T) {
 			forceStandard := mode == "standard"
+			if !forceStandard && !requested {
+				t.Skipf("%s does not request gvisor; the gVisor pass runs only on a host that advertises runsc, and host runtime availability is an infra decision (see #1631)", sandboxRuntimeEnv)
+			}
 			p, err := NewGVisorProvider(testLogger(), &GVisorProviderConfig{
 				ForceStandardRuntime: forceStandard,
 			})
 			require.NoError(t, err, "failed to create GVisorProvider")
 			if !forceStandard {
-				// In CI a daemon without runsc fails here instead of letting the
-				// test quietly fall back to runc; locally it skips via the helper.
+				// The request was explicit: a daemon without runsc fails here
+				// instead of letting the test quietly fall back to runc.
 				requireGVisorRuntime(t, p)
 			}
 			runSkillMaterialization(t, p)
