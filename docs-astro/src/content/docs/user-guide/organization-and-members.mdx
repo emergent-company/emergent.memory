@@ -98,11 +98,12 @@ Content-Type: application/json
 }
 ```
 
-Use `"role": "org_admin"` to invite an admin. To invite someone straight into a
-project as well, add `"projectId"` and send a project role instead —
-`"project_user"`, `"project_viewer"` or `"project_admin"`. Only the plain-member
-and admin roles are accepted, and an organization-role invite cannot be
-project-scoped.
+Use `"role": "org_admin"` to invite an admin — only a caller who is already an
+org admin may mint one. To invite someone straight into a project as well, add
+`"projectId"` and send a project role: `"project_user"`, `"project_viewer"` or
+`"project_admin"`. With a `projectId` the role must be a project role — an
+organization role is refused (`400`). Without one, a project role is still
+accepted and lands as plain organization membership (`member`) on acceptance.
 
 </TabItem>
 </Tabs>
@@ -228,9 +229,10 @@ Some removals are refused rather than allowed to leave a surface unmanageable:
   organization returns `409 project-without-admin`, naming the projects.
 
 Removing an organization member also removes their project memberships in that
-organization and revokes their project API tokens — the app warns about this in
-the confirmation. Removing a *project* member removes only that person's access to
-the project; the project's content is untouched.
+organization and revokes their project API tokens. The confirmation dialog names
+the project-access part; the token revocation happens server-side without being
+called out there. Removing a *project* member removes only that person's access
+to the project; the project's content is untouched.
 </Aside>
 
 ## Project membership
