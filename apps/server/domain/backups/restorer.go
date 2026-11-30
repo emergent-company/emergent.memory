@@ -179,6 +179,9 @@ func restoreTableOrder() []restoreTableSpec {
 			wipeSQL: byProject("kb.object_extraction_jobs")},
 		table("embedding_policies"),
 		table("skills"),
+		// kb.skill_files has no project_id: it follows its skill. skill_id is
+		// remapped like any other reference because kb.skills is in the snapshot.
+		{name: "skill_files", wipeSQL: "DELETE FROM kb.skill_files WHERE skill_id IN (SELECT id FROM kb.skills WHERE project_id = ?)"},
 		table("mcp_servers"),
 		table("tags"),
 		table("tasks"),

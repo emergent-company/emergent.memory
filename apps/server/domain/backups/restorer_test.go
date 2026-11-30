@@ -1,6 +1,7 @@
 package backups
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -366,5 +367,61 @@ func TestCloneSchemaLinkSpecsDeclareSkip(t *testing.T) {
 		if policy.action != refSkip {
 			t.Errorf("%s.schema_id policy = %q, want %q", table, policy.action, refSkip)
 		}
+	}
+}
+
+// An exported table with no restore spec is silently dropped on clone: the
+// importer only writes the tables restoreTableOrder names, so the archive text
+// would be present and never read. kb.skill_files was missed exactly that way
+// (the bundle bodies were archived while the skill kept metadata.files_hash), so
+// the two lists are kept in step here rather than by review attention.
+func TestEveryExportedTableHasARestoreSpec(t *testing.T) {
+	specs := make(map[string]struct{}, len(restoreTableOrder()))
+	for _, s := range restoreTableOrder() {
+		specs[s.name] = struct{}{}
+	}
+	for _, cfg := range allExportTables() {
+		if cfg.derived || cfg.table == "" {
+			continue
+		}
+		if _, ok := specs[cfg.name]; !ok {
+			t.Errorf("exported table %q (%s) has no restore spec; an archive of this table would never be imported",
+				cfg.name, cfg.table)
+		}
+	}
+}
+
+// A skill's bundle is project-scoped through its skill, not by its own column,
+// so the export must join kb.skills and the wipe must follow the same path.
+func TestSkillFilesExportAndWipeFollowTheSkill(t *testing.T) {
+	var export *tableConfig
+	for i, cfg := range allExportTables() {
+		if cfg.name == "skill_files" {
+			export = &allExportTables()[i]
+			break
+		}
+	}
+	if export == nil {
+		t.Fatal("skill_files is not exported; a bundle would be dropped from every archive")
+	}
+	if export.table != "kb.skill_files" {
+		t.Errorf("skill_files export table = %q, want kb.skill_files", export.table)
+	}
+	if !strings.Contains(export.join, "kb.skills") {
+		t.Errorf("skill_files export join = %q, want an INNER JOIN on kb.skills", export.join)
+	}
+	if export.projectFilter != "s.project_id = ?" {
+		t.Errorf("skill_files export filter = %q, want s.project_id = ?", export.projectFilter)
+	}
+
+	var wipe string
+	for _, s := range restoreTableOrder() {
+		if s.name == "skill_files" {
+			wipe = s.wipeSQL
+			break
+		}
+	}
+	if !strings.Contains(wipe, "kb.skills") || !strings.Contains(wipe, "project_id = ?") {
+		t.Errorf("skill_files wipe = %q, want a delete scoped through kb.skills.project_id", wipe)
 	}
 }

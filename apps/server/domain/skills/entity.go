@@ -46,12 +46,17 @@ type SkillMetadata struct {
 	// Provenance fields. These are preserved verbatim by the server on update and
 	// never inferred or overwritten, with the exception of ContentHash which is
 	// always computed server-side from the skill content at write time.
-	Source      string `json:"source,omitempty"`       // manual | cli | blueprint | agent | marketplace
-	License     string `json:"license,omitempty"`      // SPDX identifier or free text
-	Version     string `json:"version,omitempty"`      // skill version string
-	SourceURL   string `json:"source_url,omitempty"`   // URL the skill was imported from
-	OriginID    string `json:"origin_id,omitempty"`    // external identifier of the source skill
-	ContentHash string `json:"content_hash,omitempty"` // SHA-256 of content, computed server-side
+	Source  string `json:"source,omitempty"`  // manual | cli | blueprint | agent | marketplace
+	License string `json:"license,omitempty"` // SPDX identifier or free text
+	// Compatibility and AllowedTools are the agentskills.io optional fields, kept
+	// so an import is queryable and an export can reconstruct the frontmatter.
+	Compatibility string   `json:"compatibility,omitempty"`
+	AllowedTools  []string `json:"allowed_tools,omitempty"`
+	Version       string   `json:"version,omitempty"`      // skill version string
+	SourceURL     string   `json:"source_url,omitempty"`   // URL the skill was imported from
+	OriginID      string   `json:"origin_id,omitempty"`    // external identifier of the source skill
+	ContentHash   string   `json:"content_hash,omitempty"` // SHA-256 of content, computed server-side
+	FilesHash     string   `json:"files_hash,omitempty"`   // SHA-256 over the bundle's sorted (path, mode, sha256) triples, computed server-side
 
 	// Capture provenance. Populated when an agent-created skill is applied from
 	// a proposal; empty for user-authored skills.
@@ -137,17 +142,18 @@ func (s *Skill) Scope() string {
 
 // SkillDTO is the API response representation of a skill.
 type SkillDTO struct {
-	ID           string         `json:"id"`
-	Name         string         `json:"name"`
-	Description  string         `json:"description"`
-	Content      string         `json:"content"`
-	Metadata     *SkillMetadata `json:"metadata,omitempty"`
-	HasEmbedding bool           `json:"hasEmbedding"`
-	ProjectID    *string        `json:"projectId,omitempty"`
-	OrgID        *string        `json:"orgId,omitempty"`
-	Scope        string         `json:"scope"` // "global", "org", or "project"
-	CreatedAt    string         `json:"createdAt"`
-	UpdatedAt    string         `json:"updatedAt"`
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description"`
+	Content      string          `json:"content"`
+	Metadata     *SkillMetadata  `json:"metadata,omitempty"`
+	Files        []SkillFileMeta `json:"files,omitempty"`
+	HasEmbedding bool            `json:"hasEmbedding"`
+	ProjectID    *string         `json:"projectId,omitempty"`
+	OrgID        *string         `json:"orgId,omitempty"`
+	Scope        string          `json:"scope"` // "global", "org", or "project"
+	CreatedAt    string          `json:"createdAt"`
+	UpdatedAt    string          `json:"updatedAt"`
 }
 
 // ToDTO converts a Skill to a SkillDTO.
@@ -165,6 +171,18 @@ func (s *Skill) ToDTO() *SkillDTO {
 		CreatedAt:    s.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:    s.UpdatedAt.Format(time.RFC3339),
 	}
+}
+
+// WithFiles returns a copy of the DTO carrying the skill's file metadata. The
+// file contents are never part of a DTO: a list response would otherwise carry
+// every bundle's bytes. An empty bundle leaves the field nil so the JSON key is
+// omitted entirely; a skill with no supporting files and one whose bundle is
+// empty read the same, which is what every consumer does with the value.
+func (d *SkillDTO) WithFiles(files []SkillFileMeta) *SkillDTO {
+	if len(files) > 0 {
+		d.Files = files
+	}
+	return d
 }
 
 // ListSkillsResponse is the paginated list response.
@@ -193,4 +211,45 @@ type UpdateSkillDTO struct {
 // archiving it again.
 type RestoreSkillDTO struct {
 	Pin bool `json:"pin,omitempty"`
+}
+
+// Bundle file modes. Ingestion normalises every source mode to one of these two
+// values: the repository does not represent setuid/setgid, a sticky bit, or a
+// group-writable executable.
+const (
+	FileModeData = 0o644 // 420
+	FileModeExec = 0o755 // 493
+)
+
+// SkillFile is a supporting file of a skill bundle (a row in kb.skill_files).
+// The SKILL.md body is NOT stored here: it is kb.skills.content.
+type SkillFile struct {
+	bun.BaseModel `bun:"table:kb.skill_files,alias:sf"`
+
+	SkillID   uuid.UUID `bun:"skill_id,pk,type:uuid"          json:"-"`
+	Path      string    `bun:"path,pk"                        json:"path"`
+	Content   []byte    `bun:"content,type:bytea"             json:"-"`
+	Size      int       `bun:"size"                           json:"size"`
+	Mode      int       `bun:"mode"                           json:"mode"`
+	SHA256    string    `bun:"sha256"                         json:"sha256"`
+	CreatedAt time.Time `bun:"created_at,notnull,default:now()" json:"createdAt"`
+}
+
+// SkillFileMeta is the metadata-only view of a stored file: what a list
+// response and a directory listing carry, never the bytes.
+type SkillFileMeta struct {
+	Path   string `json:"path"`
+	Size   int    `json:"size"`
+	Mode   int    `json:"mode"`
+	SHA256 string `json:"sha256"`
+}
+
+// Meta returns the metadata-only view of the file.
+func (f *SkillFile) Meta() SkillFileMeta {
+	return SkillFileMeta{Path: f.Path, Size: f.Size, Mode: f.Mode, SHA256: f.SHA256}
+}
+
+// Executable reports whether the file's stored mode marks it executable.
+func (f *SkillFile) Executable() bool {
+	return f.Mode&0o111 != 0
 }
