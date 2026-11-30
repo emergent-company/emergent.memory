@@ -44,6 +44,38 @@ func TestDefaultPolicyByMode(t *testing.T) {
 	}
 }
 
+// TestDefaultPolicyMaxTotalTypesIs200 is plan task 4.5's policy half. The
+// default is a pin, not a change: the field shipped at 40 when the policy was
+// introduced (b0348b0d, #1095) and became 200 in 6c6b7d8c3 (#1260), the
+// schema-registry reconciliation that also ships the stored-40->200 lift for a
+// project that saved a policy before it (task 2.7). The validate cap has been 200
+// since the field existed.
+//
+// The budget it bounds counts only types the shipped catalogue does not declare
+// (#1548), so the default no longer has to grow with the catalogue: catalogue
+// types are baseline vocabulary and consume nothing, which retired the headroom
+// argument the earlier rule carried. This pins the default and the validate cap
+// at the same 200, so a project cannot store a budget larger than the default.
+//
+// Mutation that fails it: restore the old default (suggest() MaxTotalTypes 200 ->
+// 40) and every preset reads 40.
+func TestDefaultPolicyMaxTotalTypesIs200(t *testing.T) {
+	for _, mode := range []string{ModeOff, ModeSuggest, ModeAuto} {
+		got := DefaultPolicy(mode).Discovery.MaxTotalTypes
+		if got != 200 {
+			t.Fatalf("%s preset discovery.max_total_types = %d, want 200 (the validate cap, and what #1260 raised the default to)", mode, got)
+		}
+	}
+
+	// The default is also the validate cap, so a project cannot store a larger
+	// budget than the default can express.
+	over := DefaultPolicy(ModeAuto)
+	over.Discovery.MaxTotalTypes = 201
+	if err := Validate(over); err == nil {
+		t.Fatal("a max_total_types above the validate cap of 200 must be refused")
+	}
+}
+
 func TestValidate(t *testing.T) {
 	good := DefaultPolicy(ModeAuto)
 	if err := Validate(good); err != nil {
