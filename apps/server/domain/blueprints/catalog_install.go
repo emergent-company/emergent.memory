@@ -545,18 +545,16 @@ func catalogPackConflict(catalogTypes map[string]bool, installed []string) (stri
 // this install, so it is reported under neither Types nor ProjectedTypes.
 //
 // A requested name cannot reach SkippedTypes through InstallCatalog:
-// catalogTypeConflicts refuses such a request with a 400 before the assign. So
-// the skipped path is only reachable for a projected ancestor, and Types'
-// refusal subtraction is proven load-bearing by the retired case in
-// TestDescribeCatalogInstallSeparatesProjectionsAndRefusals.
+// catalogTypeConflicts refuses such a request with a 400 before the assign, so
+// the skipped path is only reachable for a projected ancestor.
 //
-// That leaves one caller-supplied name this endpoint still drops without a
-// field of its own: a requested name the project has RETIRED. It reaches
-// RetiredTypes, is subtracted from Types here, and is reported under neither
-// list — no name is installed and nothing says why. That is pre-existing and out
-// of scope for the reserved-root refusal (task 4.9 guarantees the root, not
-// every name); product #1557 adds Refused/Problems to the report using the set
-// this function already computes.
+// A requested name the project has RETIRED reaches RetiredTypes and is reported
+// under Refused like every other refusal (see describeCatalogInstall), so it is
+// never silently dropped: it is subtracted from Types and ProjectedTypes and
+// named in the report. Types' refusal subtraction is proven load-bearing by that
+// retired case in TestDescribeCatalogInstallSeparatesProjectionsAndRefusals:
+// before #1559 the name was subtracted from Types with no list of its own, so the
+// caller saw a short Types with no explanation.
 func catalogRefusedTypes(assign *schemas.AssignPackResult) []string {
 	if assign == nil {
 		return nil
