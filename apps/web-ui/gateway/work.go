@@ -23,7 +23,13 @@ var workSections = []string{workBoardSection, workSettingsSection}
 
 // workData is the payload for the global Work Board / Settings pages.
 type workData struct {
-	Section           string
+	Section string
+	// FocusedAgentID is the ?agent= the page was opened with. Settings uses it
+	// to expand that agent's defaults group, because the two things that link
+	// here by agent — the /agents/:id/settings/graph 308 and an
+	// objectTypesNeedsMigration notice a reader is trying to act on — land on a
+	// collapsed <details> otherwise.
+	FocusedAgentID    string
 	Agents            []AgentDefinitionSummary
 	Definitions       map[string]*AgentDefinition
 	ObjectTypes       []CompiledType
@@ -113,6 +119,7 @@ func (s *Server) loadWorkData(ctx context.Context, c echo.Context, data *workDat
 
 // loadWorkSettings loads the aggregated rules and agent defaults.
 func (s *Server) loadWorkSettings(ctx context.Context, c echo.Context, data *workData) error {
+	data.FocusedAgentID = strings.TrimSpace(c.QueryParam("agent"))
 	defs, err := s.memory.ListAgentDefinitions(ctx)
 	if err != nil {
 		return err
@@ -821,7 +828,13 @@ func (s *Server) uiWorkAgentDefaults(c echo.Context) error {
 	if _, err := s.memory.UpdateAgentDefinition(ctx, agentID, def); err != nil {
 		return redirectWithError(c, "/work/"+workSettingsSection, err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/work/"+workSettingsSection+"?updated=1")
+	// This form lives inside the boosted shell (ui.templ boosts <main>), so a
+	// bare 303 is followed by htmx itself: it discards the Location and swaps
+	// the target page's markup into #main-content (#1572). redirectAfterMutation
+	// answers 200 + HX-Redirect for a boosted post and 303 + Location for a
+	// plain one. The error paths above already go through redirectWithError.
+	redirectAfterMutation(c, "/work/"+workSettingsSection+"?updated=1")
+	return nil
 }
 
 // uiWorkUnblock clears a block from the board.
