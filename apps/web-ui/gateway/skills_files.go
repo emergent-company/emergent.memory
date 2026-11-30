@@ -240,12 +240,13 @@ func (s *Server) resolveSkillFile(ctx context.Context, skillID, filePath string)
 // document in the gateway origin. attachment + nosniff already stop execution,
 // so this list is the defence-in-depth layer: even if memory's sniffing changed,
 // the proxy would still refuse to label a stored file as active markup. SVG
-// carries script, HTML/XHTML are documents, and text/xml is XML the browser
-// treats as markup.
+// carries script, HTML/XHTML are documents, and both XML media types (RFC 7303
+// siblings) can carry an XSLT stylesheet, which a browser executes.
 var skillFileExecutableMediaTypes = map[string]bool{
 	"image/svg+xml":         true,
 	"text/html":             true,
 	"text/xml":              true,
+	"application/xml":       true,
 	"application/xhtml+xml": true,
 }
 
@@ -267,6 +268,11 @@ func skillFileContentType(upstream string) string {
 		strings.HasPrefix(mediaType, "image/"),
 		mediaType == "application/json",
 		mediaType == "application/pdf",
+		// application/xml stays in the passive allowlist on purpose, and the
+		// executable overlay above is what refuses it: the refusal is then
+		// explicit, and cannot be undone by accident when the allowlist is
+		// edited. (Its RFC 7303 sibling text/xml is refused by the text/ prefix
+		// plus the same overlay.)
 		mediaType == "application/xml",
 		mediaType == "application/octet-stream":
 		return upstream
@@ -276,12 +282,13 @@ func skillFileContentType(upstream string) string {
 
 // skillFileContentDisposition is the download header for a stored file name.
 // mime.FormatMediaType does the two things a hand-built quoted string gets
-// wrong: it quotes only when the value needs it, and it RFC 2231-encodes a
-// non-ASCII name (charset utf-8, percent-encoded name, sent as filename*) instead
-// of emitting raw UTF-8, which browsers reject by dropping the parameter and
-// saving the file as "download". The bare "attachment" fallback can only be
-// reached if the name itself is invalid to encode, and it still forces a
-// download.
+// wrong: it quotes only when the value needs it, and it sends a non-ASCII name
+// as RFC 6266's filename* parameter (RFC 2231 encoding) instead of raw UTF-8
+// inside a quoted-string — a form RFC 6266 does not define, which clients
+// render as mojibake, replace with a placeholder character, or ignore outright.
+// A token-safe name stays bare (filename=run.sh); browsers were verified to save
+// those exactly. The bare "attachment" fallback can only be reached if the name
+// itself is invalid to encode, and it still forces a download.
 func skillFileContentDisposition(filename string) string {
 	if header := mime.FormatMediaType("attachment", map[string]string{"filename": filename}); header != "" {
 		return header

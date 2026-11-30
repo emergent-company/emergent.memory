@@ -31,8 +31,9 @@ const BUNDLE: Record<string, { content: string; mode: number }> = {
     mode: 0o644,
   },
   'docs/café.md': {
-    // A non-ASCII name: a raw UTF-8 filename parameter is dropped by browsers,
-    // which save the file as "download", so the header must be RFC 2231-encoded.
+    // A non-ASCII name: RFC 6266 defines the filename* parameter (RFC 2231
+    // encoding) for it, while raw UTF-8 in a quoted-string is undefined and
+    // mojibakes or gets ignored.
     content: '# Café\n\n- accents in a stored path\n',
     mode: 0o644,
   },
@@ -183,8 +184,8 @@ test('the Files panel lists, previews and downloads a stored bundle', async ({ p
     );
     expect(await spacedDownload.text()).toBe(BUNDLE['references/api notes.md'].content);
 
-    // A non-ASCII name must arrive RFC 2231-encoded. Raw UTF-8 in the header is
-    // dropped by browsers, which then save the file as "download".
+    // A non-ASCII name must arrive as RFC 6266's filename* (RFC 2231), not as
+    // raw UTF-8 in a quoted-string, which clients mojibake or ignore.
     const accentedDownload = await page.request.get(
       (await page.getByRole('link', { name: 'Download docs/café.md' }).getAttribute('href'))!,
     );

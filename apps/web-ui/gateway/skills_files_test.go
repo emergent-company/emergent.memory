@@ -582,12 +582,16 @@ func TestSkillFileContentType(t *testing.T) {
 		"garbage-without-a-slash":       "application/octet-stream",
 		"":                              "application/octet-stream",
 		// Types a browser parses as a document — the proxy never echoes these,
-		// even with a parameter attached to them.
+		// even with a parameter attached to them. text/xml and application/xml
+		// are RFC 7303 siblings and both can carry an executable XSLT
+		// stylesheet, so neither is ever served as itself.
 		"image/svg+xml":                        "application/octet-stream",
 		"text/html":                            "application/octet-stream",
 		"text/html; charset=utf-8":             "application/octet-stream",
 		"text/xml":                             "application/octet-stream",
 		"text/xml; charset=utf-8":              "application/octet-stream",
+		"application/xml":                      "application/octet-stream",
+		"application/xml; charset=utf-8":       "application/octet-stream",
 		"application/xhtml+xml":                "application/octet-stream",
 		"application/xhtml+xml; charset=utf-8": "application/octet-stream",
 		"TEXT/HTML":                            "application/octet-stream",
@@ -607,9 +611,9 @@ func TestSkillFileContentDisposition(t *testing.T) {
 		"a#b.md":  "attachment; filename=a#b.md",
 		// A name with a space is a quoted string.
 		"api notes.md": `attachment; filename="api notes.md"`,
-		// A non-ASCII name must be RFC 2231-encoded: raw UTF-8 in a
-		// quoted-string makes browsers drop the parameter entirely, which is
-		// how a file used to save as "download".
+		// A non-ASCII name goes out as RFC 6266's filename* (RFC 2231
+		// encoding). Raw UTF-8 in a quoted-string has no defined meaning and
+		// clients render it as mojibake or ignore it.
 		"café.md": "attachment; filename*=utf-8''caf%C3%A9.md",
 		"日本語.txt": "attachment; filename*=utf-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.txt",
 	}
