@@ -7,8 +7,11 @@ package extraction
 // schema_provider_parity_db_test.go.
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
+
+	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
 )
 
 func TestCompareParityViewsIdenticalViewsReportNothing(t *testing.T) {
@@ -27,6 +30,50 @@ func TestCompareParityViewsIdenticalViewsReportNothing(t *testing.T) {
 
 	if diffs := CompareParityViews(extraction, compiled); len(diffs) != 0 {
 		t.Fatalf("identical views reported %d difference(s): %v", len(diffs), diffs)
+	}
+}
+
+// A project installed before the bare-scalar `items` guard (#726) still stores
+// a declaration like `{"type":"array","items":"string"}`. The compiled parity
+// view decodes every property through agents.PropertyDef's JSON unmarshaller
+// while the extraction view builds through agents.PropertyDefFromMap; the two
+// must canonicalise that legacy row identically, or the gate reports a
+// divergence on a declaration neither side is actually enforcing (#1655).
+func TestLegacyBareScalarItemsDoNotDiverge(t *testing.T) {
+	const stored = `{"type":"array","items":"string","description":"One or more THEN clauses."}`
+
+	var asMap map[string]any
+	if err := json.Unmarshal([]byte(stored), &asMap); err != nil {
+		t.Fatalf("decode stored declaration as a map: %v", err)
+	}
+	extractionDef := agents.PropertyDefFromMap(asMap)
+
+	var compiledDef agents.PropertyDef
+	if err := json.Unmarshal([]byte(stored), &compiledDef); err != nil {
+		t.Fatalf("decode stored declaration as a PropertyDef: %v", err)
+	}
+
+	extractionRaw, err := json.Marshal(extractionDef)
+	if err != nil {
+		t.Fatalf("canonicalise extraction declaration: %v", err)
+	}
+	compiledRaw, err := json.Marshal(compiledDef)
+	if err != nil {
+		t.Fatalf("canonicalise compiled declaration: %v", err)
+	}
+
+	extraction := &ParityViews{
+		Parent:     map[string]string{"Scenario": ""},
+		Properties: map[string]map[string]string{"Scenario": {"then": string(extractionRaw)}},
+	}
+	compiled := &ParityViews{
+		Parent:     map[string]string{"Scenario": ""},
+		Properties: map[string]map[string]string{"Scenario": {"then": string(compiledRaw)}},
+	}
+
+	if diffs := CompareParityViews(extraction, compiled); len(diffs) != 0 {
+		t.Fatalf("legacy bare-scalar items diverged: %v (extraction %s, compiled %s)",
+			diffStrings(diffs), extractionRaw, compiledRaw)
 	}
 }
 
