@@ -236,22 +236,33 @@ func (s *Server) resolveSkillFile(ctx context.Context, skillID, filePath string)
 	return SkillFileMeta{}, errSkillFileNotInBundle
 }
 
+// skillFileExecutableMediaTypes are the types a browser will parse and run as a
+// document in the gateway origin. attachment + nosniff already stop execution,
+// so this list is the defence-in-depth layer: even if memory's sniffing changed,
+// the proxy would still refuse to label a stored file as active markup. SVG
+// carries script, HTML/XHTML are documents, and text/xml is XML the browser
+// treats as markup.
+var skillFileExecutableMediaTypes = map[string]bool{
+	"image/svg+xml":         true,
+	"text/html":             true,
+	"text/xml":              true,
+	"application/xhtml+xml": true,
+}
+
 // skillFileContentType decides the Content-Type for a download. The upstream
 // sniffed type is echoed only for types a browser cannot execute as markup in
-// the gateway origin; anything else downloads as an opaque stream. attachment +
-// nosniff already prevent execution, so this is defence in depth against a
-// change in what memory sniffs.
+// the gateway origin; an executable type, and any type outside the passive
+// allowlist, downloads as an opaque stream.
 func skillFileContentType(upstream string) string {
 	mediaType, _, err := mime.ParseMediaType(upstream)
 	if err != nil {
 		return "application/octet-stream"
 	}
 	mediaType = strings.ToLower(mediaType)
-	switch {
-	case mediaType == "image/svg+xml":
-		// SVG is an image type that can carry script, so it is never served as
-		// one; the bytes still download as an opaque stream.
+	if skillFileExecutableMediaTypes[mediaType] {
 		return "application/octet-stream"
+	}
+	switch {
 	case strings.HasPrefix(mediaType, "text/"),
 		strings.HasPrefix(mediaType, "image/"),
 		mediaType == "application/json",
@@ -261,6 +272,21 @@ func skillFileContentType(upstream string) string {
 		return upstream
 	}
 	return "application/octet-stream"
+}
+
+// skillFileContentDisposition is the download header for a stored file name.
+// mime.FormatMediaType does the two things a hand-built quoted string gets
+// wrong: it quotes only when the value needs it, and it RFC 2231-encodes a
+// non-ASCII name (charset utf-8, percent-encoded name, sent as filename*) instead
+// of emitting raw UTF-8, which browsers reject by dropping the parameter and
+// saving the file as "download". The bare "attachment" fallback can only be
+// reached if the name itself is invalid to encode, and it still forces a
+// download.
+func skillFileContentDisposition(filename string) string {
+	if header := mime.FormatMediaType("attachment", map[string]string{"filename": filename}); header != "" {
+		return header
+	}
+	return "attachment"
 }
 
 // uiSkillFile downloads one stored file through the gateway. The page never
@@ -293,7 +319,7 @@ func (s *Server) uiSkillFile(c echo.Context) error {
 
 	c.Response().Header().Set(echo.HeaderContentType, skillFileContentType(contentType))
 	c.Response().Header().Set(echo.HeaderContentDisposition,
-		"attachment; filename="+strconv.Quote(path.Base(file.Path)))
+		skillFileContentDisposition(path.Base(file.Path)))
 	c.Response().Header().Set("X-Content-Type-Options", "nosniff")
 
 	if _, err := io.Copy(c.Response(), body); err != nil {

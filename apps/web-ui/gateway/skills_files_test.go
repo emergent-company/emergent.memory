@@ -274,12 +274,14 @@ func TestSkillFileRoutes(t *testing.T) {
 		skillFiles: []SkillFileMeta{
 			{Path: "scripts/run.sh", Size: 9, Mode: 0o755},
 			{Path: "references/api notes.md", Size: 12, Mode: 0o644},
+			{Path: "docs/café.md", Size: 6, Mode: 0o644},
 			{Path: "blob.bin", Size: 3, Mode: 0o644},
 			{Path: "big.log", Size: skillFilePreviewMaxBytes + 16, Mode: 0o644},
 		},
 		skillFileBodies: map[string][]byte{
 			"scripts/run.sh":          []byte("echo hi\n\n"),
 			"references/api notes.md": []byte("# api notes\n"),
+			"docs/café.md":            []byte("# café\n"),
 			"blob.bin":                {0x00, 0x01, 0x02},
 			"big.log":                 []byte(strings.Repeat("x", skillFilePreviewMaxBytes+16)),
 		},
@@ -300,7 +302,7 @@ func TestSkillFileRoutes(t *testing.T) {
 		if got := rec.Body.String(); got != "echo hi\n\n" {
 			t.Errorf("body = %q", got)
 		}
-		if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="run.sh"` {
+		if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename=run.sh` {
 			t.Errorf("content-disposition = %q", got)
 		}
 		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
@@ -325,6 +327,39 @@ func TestSkillFileRoutes(t *testing.T) {
 		}
 		if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="api notes.md"` {
 			t.Errorf("content-disposition = %q", got)
+		}
+	})
+
+	t.Run("a non-ASCII name downloads with an RFC 2231 filename", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/files/docs/caf%C3%A9.md", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "# café\n" {
+			t.Fatalf("download = %d %q", rec.Code, rec.Body.String())
+		}
+		if f.skillFileReadPath != "docs/café.md" {
+			t.Errorf("path passed upstream = %q", f.skillFileReadPath)
+		}
+		if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename*=utf-8''caf%C3%A9.md` {
+			t.Errorf("content-disposition = %q", got)
+		}
+	})
+
+	// A stored file memory labels as active markup must still download as an
+	// opaque stream: attachment + nosniff make it safe today, the allowlist
+	// keeps the label honest if memory's sniffing changes.
+	t.Run("an executable upstream type downloads as an opaque stream", func(t *testing.T) {
+		f.skillFileCT = "text/html"
+		defer func() { f.skillFileCT = "text/x-shellscript" }()
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/files/scripts/run.sh", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("download = %d", rec.Code)
+		}
+		if got := rec.Header().Get("Content-Type"); got != "application/octet-stream" {
+			t.Errorf("content-type = %q, want application/octet-stream", got)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("nosniff = %q", got)
 		}
 	})
 
@@ -539,19 +574,48 @@ func TestSkillFileRoutesRejectPathsOutsideTheBundle(t *testing.T) {
 func TestSkillFileContentType(t *testing.T) {
 	cases := map[string]string{
 		"text/plain":                    "text/plain",
-		"text/html; charset=utf-8":      "text/html; charset=utf-8",
 		"image/png":                     "image/png",
 		"application/json":              "application/json",
 		"application/pdf":               "application/pdf",
 		"application/octet-stream":      "application/octet-stream",
-		"image/svg+xml":                 "application/octet-stream",
 		"application/x-shockwave-flash": "application/octet-stream",
 		"garbage-without-a-slash":       "application/octet-stream",
 		"":                              "application/octet-stream",
+		// Types a browser parses as a document — the proxy never echoes these,
+		// even with a parameter attached to them.
+		"image/svg+xml":                        "application/octet-stream",
+		"text/html":                            "application/octet-stream",
+		"text/html; charset=utf-8":             "application/octet-stream",
+		"text/xml":                             "application/octet-stream",
+		"text/xml; charset=utf-8":              "application/octet-stream",
+		"application/xhtml+xml":                "application/octet-stream",
+		"application/xhtml+xml; charset=utf-8": "application/octet-stream",
+		"TEXT/HTML":                            "application/octet-stream",
 	}
 	for in, want := range cases {
 		if got := skillFileContentType(in); got != want {
 			t.Errorf("skillFileContentType(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSkillFileContentDisposition(t *testing.T) {
+	cases := map[string]string{
+		// A token-safe name stays bare, which is what a browser reads.
+		"run.sh":  "attachment; filename=run.sh",
+		"100%.md": "attachment; filename=100%.md",
+		"a#b.md":  "attachment; filename=a#b.md",
+		// A name with a space is a quoted string.
+		"api notes.md": `attachment; filename="api notes.md"`,
+		// A non-ASCII name must be RFC 2231-encoded: raw UTF-8 in a
+		// quoted-string makes browsers drop the parameter entirely, which is
+		// how a file used to save as "download".
+		"café.md": "attachment; filename*=utf-8''caf%C3%A9.md",
+		"日本語.txt": "attachment; filename*=utf-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.txt",
+	}
+	for in, want := range cases {
+		if got := skillFileContentDisposition(in); got != want {
+			t.Errorf("skillFileContentDisposition(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

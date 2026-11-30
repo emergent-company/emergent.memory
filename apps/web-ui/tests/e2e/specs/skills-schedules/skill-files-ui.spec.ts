@@ -30,6 +30,12 @@ const BUNDLE: Record<string, { content: string; mode: number }> = {
     content: '# API notes\n\n- lists are paged\n',
     mode: 0o644,
   },
+  'docs/café.md': {
+    // A non-ASCII name: a raw UTF-8 filename parameter is dropped by browsers,
+    // which save the file as "download", so the header must be RFC 2231-encoded.
+    content: '# Café\n\n- accents in a stored path\n',
+    mode: 0o644,
+  },
 };
 
 /** Create a scratch skill through the create form and return its id. */
@@ -164,7 +170,7 @@ test('the Files panel lists, previews and downloads a stored bundle', async ({ p
     // --- download streams through the gateway with the safe headers ---
     const download = await page.request.get(runHref!);
     expect(download.status()).toBe(200);
-    expect(download.headers()['content-disposition']).toBe('attachment; filename="run.sh"');
+    expect(download.headers()['content-disposition']).toBe('attachment; filename=run.sh');
     expect(download.headers()['x-content-type-options']).toBe('nosniff');
     expect(await download.text()).toBe(BUNDLE['scripts/run.sh'].content);
 
@@ -176,6 +182,18 @@ test('the Files panel lists, previews and downloads a stored bundle', async ({ p
       'attachment; filename="api notes.md"',
     );
     expect(await spacedDownload.text()).toBe(BUNDLE['references/api notes.md'].content);
+
+    // A non-ASCII name must arrive RFC 2231-encoded. Raw UTF-8 in the header is
+    // dropped by browsers, which then save the file as "download".
+    const accentedDownload = await page.request.get(
+      (await page.getByRole('link', { name: 'Download docs/café.md' }).getAttribute('href'))!,
+    );
+    expect(accentedDownload.status()).toBe(200);
+    expect(accentedDownload.headers()['content-disposition']).toBe(
+      "attachment; filename*=utf-8''caf%C3%A9.md",
+    );
+    expect(accentedDownload.headers()['x-content-type-options']).toBe('nosniff');
+    expect(await accentedDownload.text()).toBe(BUNDLE['docs/café.md'].content);
   } finally {
     await deleteSkill(page, skillId);
   }
