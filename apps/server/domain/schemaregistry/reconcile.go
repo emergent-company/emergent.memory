@@ -141,11 +141,28 @@ type TreeReconcileResult struct {
 	// PolicyLiftError is set when a stored policy could not be parsed. The tree
 	// is still reconciled and proved; the policy is left as it was and reported.
 	PolicyLiftError string
+	// ReservedRootRowsRemoved lists the ids of live registry rows this run
+	// deleted because they were the reserved root an install materialised
+	// between #1433 and #1515 (task 2.14). The root is implicit (design D3), so
+	// such a row is not a type and every reader that enumerates the registry must
+	// stop seeing it.
+	ReservedRootRowsRemoved []string
+	// ReservedRootPacksRefreshed lists the ids of stored packs this run rewrote
+	// so they stop declaring the reserved root. The declaration outlives the row
+	// on every reader that takes pack JSON at face value — the extraction
+	// allowlist parses assigned packs directly, and the pack editor's
+	// full-definition read returns the stored declarations — so the row is never
+	// removed without it. The set is not catalogue-scoped: `source = 'template'`
+	// is the mark of every AssignPackWithTypes install, and no pack name is
+	// checked, so a user-authored pack that declared the root is refreshed too.
+	ReservedRootPacksRefreshed []string
 }
 
 // Changed reports whether the run wrote anything.
 func (r *TreeReconcileResult) Changed() bool {
-	return r != nil && (r.ParentsSet > 0 || r.ParentsRepaired > 0 || len(r.Projected) > 0 || len(r.DefinitionsMerged) > 0 || r.PolicyLifted)
+	return r != nil && (r.ParentsSet > 0 || r.ParentsRepaired > 0 || len(r.Projected) > 0 ||
+		len(r.DefinitionsMerged) > 0 || r.PolicyLifted ||
+		len(r.ReservedRootRowsRemoved) > 0 || len(r.ReservedRootPacksRefreshed) > 0)
 }
 
 // TreeReconcileReport is the per-project result of a reconciliation run.
@@ -202,11 +219,35 @@ func (r *TreeReconcileReport) PoliciesLifted() int {
 	return n
 }
 
+// ReservedRootRowsRemoved totals the legacy reserved root registry rows deleted
+// across projects (task 2.14).
+func (r *TreeReconcileReport) ReservedRootRowsRemoved() int {
+	n := 0
+	for _, p := range r.Projects {
+		n += len(p.ReservedRootRowsRemoved)
+	}
+	return n
+}
+
+// ReservedRootPacksRefreshed totals the stored packs rewritten to stop declaring
+// the reserved root across projects (task 2.14).
+func (r *TreeReconcileReport) ReservedRootPacksRefreshed() int {
+	n := 0
+	for _, p := range r.Projects {
+		n += len(p.ReservedRootPacksRefreshed)
+	}
+	return n
+}
+
 // TreeReconciler backfills the parent edge and proves each project's tree.
 type TreeReconciler struct {
 	db        bun.IDB
 	catalogue Catalogue
 	byFolded  map[string]catalogType
+	// log is used by the pack writer the catalogue-root backfill refreshes a
+	// stored pack through (task 2.14). The pass's own reporting goes through
+	// TreeReconcileResult and the caller's logger, never through this one.
+	log *slog.Logger
 }
 
 // catalogType is the reconciler's view of one shipped catalogue type.
@@ -224,6 +265,7 @@ func NewTreeReconciler(db bun.IDB, catalogue Catalogue) *TreeReconciler {
 		db:        db,
 		catalogue: catalogue,
 		byFolded:  make(map[string]catalogType, len(catalogue.Spelling)),
+		log:       slog.Default(),
 	}
 	for folded, spelling := range catalogue.Spelling {
 		r.byFolded[folded] = catalogType{
@@ -333,10 +375,21 @@ func (r *TreeReconciler) reconcileOne(ctx context.Context, projectID string) (*T
 	sort.Strings(result.Projected)
 	sort.Strings(result.DefinitionsMerged)
 	sort.Strings(result.RepairedParents)
+	sort.Strings(result.ReservedRootRowsRemoved)
+	sort.Strings(result.ReservedRootPacksRefreshed)
 	return result, nil
 }
 
 func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID string, result *TreeReconcileResult) error {
+	// Converge the synthetic root an install wrote before #1515 before the tree
+	// is read (task 2.14). The row is not a type (design D3), so it must not be
+	// validated, re-blessed with a definition merge or offered by any read of the
+	// tree this pass proves. Doing it here — inside the project's transaction,
+	// under the tree lock, before loadLiveTreeRows — is what makes the declared
+	// pack, the removed row and the bumped generation one state.
+	if err := r.backfillReservedRoot(ctx, tx, projectID, result); err != nil {
+		return err
+	}
 	rows, err := loadLiveTreeRows(ctx, tx, projectID)
 	if err != nil {
 		return err
@@ -866,6 +919,7 @@ const startupReconcileTimeout = 10 * time.Minute
 func RegisterTreeReconcile(db bun.IDB, catalogue Catalogue, log *slog.Logger) error {
 	log = log.With(logger.Scope("schemaregistry.tree_reconcile"))
 	reconciler := NewTreeReconciler(db, catalogue)
+	reconciler.log = log
 	ctx, cancel := context.WithTimeout(context.Background(), startupReconcileTimeout)
 	defer cancel()
 	report, err := reconciler.ReconcileAll(ctx)
@@ -884,8 +938,19 @@ func RegisterTreeReconcile(db bun.IDB, catalogue Catalogue, log *slog.Logger) er
 		"parents_repaired", report.ParentsRepaired(),
 		"projected", report.ProjectedCount(),
 		"policies_lifted", report.PoliciesLifted(),
+		"reserved_root_rows_removed", report.ReservedRootRowsRemoved(),
+		"reserved_root_packs_refreshed", report.ReservedRootPacksRefreshed(),
 	)
 	for _, project := range report.Projects {
+		// The backfill changed the project's type set, so the ids are logged by
+		// name: an operator reading the boot log can tell which project
+		// converged and which pack was rewritten, without a query.
+		if len(project.ReservedRootRowsRemoved) > 0 || len(project.ReservedRootPacksRefreshed) > 0 {
+			log.Info("converged the legacy reserved root state",
+				"project", project.ProjectID,
+				"rows_removed", project.ReservedRootRowsRemoved,
+				"packs_refreshed", project.ReservedRootPacksRefreshed)
+		}
 		if project.PolicyLiftError != "" {
 			log.Warn("stored pipeline policy was left alone by the max_total_types lift",
 				"project", project.ProjectID, "error", project.PolicyLiftError)

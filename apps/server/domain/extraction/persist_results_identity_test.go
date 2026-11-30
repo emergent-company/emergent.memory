@@ -60,7 +60,7 @@ func TestPersistResultsHonoursExistingEntityID(t *testing.T) {
 		ExistingEntityID: "canonical-1",
 	}}}
 
-	result, err := w.persistResults(context.Background(), job, output, nil, 0, index, nil)
+	result, err := w.persistResults(context.Background(), job, output, nil, 0, index, nil, defaultExtractionPolicy())
 	require.NoError(t, err)
 	require.Empty(t, writer.creates, "a resolved reference must upsert, not insert")
 	require.Len(t, writer.upserts, 1)
@@ -93,7 +93,7 @@ func TestPersistResultsWithoutIndexUsesModelSpelling(t *testing.T) {
 		ExistingEntityID: "canonical-1",
 	}}}
 
-	result, err := w.persistResults(context.Background(), job, output, nil, 0, nil, nil)
+	result, err := w.persistResults(context.Background(), job, output, nil, 0, nil, nil, defaultExtractionPolicy())
 	require.NoError(t, err)
 	require.Len(t, writer.upserts, 1)
 
