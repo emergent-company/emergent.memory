@@ -2266,12 +2266,42 @@ func (ae *AgentExecutor) beginResumedRun(ctx context.Context, priorRun *AgentRun
 	return run, nil
 }
 
+// pausedRunOutcome builds the result for a run the executor has already paused.
+// It is consulted before any terminal writer, so a pause can never be
+// overwritten by a late cancel or failure (issue #1482), and it records the
+// step-limit failure class the board uses to tell "stopped at its step budget"
+// from "paused waiting for a human". An awaiting-input pause gets no failure
+// class: it has its own answer path and must not be offered retry/continue.
+func (ae *AgentExecutor) pausedRunOutcome(ctx context.Context, currentRun *AgentRun, steps int, duration time.Duration, askPauseState *AskPauseState) *ExecuteResult {
+	if currentRun == nil || currentRun.Status != RunStatusPaused {
+		return nil
+	}
+	pauseReason := "step_limit_reached"
+	pauseSummary := map[string]any{"reason": pauseReason, "steps": steps}
+	if askPauseState != nil && askPauseState.ShouldPause() {
+		pauseReason = "awaiting_user_input"
+		pauseSummary["reason"] = pauseReason
+		pauseSummary["question_id"] = askPauseState.QuestionID()
+	}
+	if pauseReason == "step_limit_reached" {
+		_ = ae.repo.SetRunFailureClass(ctx, currentRun.ID, FailureClassStepLimit)
+	}
+	return &ExecuteResult{
+		RunID:    currentRun.ID,
+		Status:   RunStatusPaused,
+		Summary:  pauseSummary,
+		Steps:    steps,
+		Duration: duration,
+	}
+}
+
 // pauseRunAtStepLimit records the step-limit suspend marker and then pauses the
-// run. A step-limit pause writes no question row, so the marker is the only
-// positive evidence that the pause is a continuation a follow-up message may
-// advance (issue #867); a resume surface must never infer that from a missing
-// marker. Best-effort on the marker: a failed write must not skip the pause.
-func (ae *AgentExecutor) pauseRunAtStepLimit(ctx context.Context, runID string, step int) {
+// run, naming the reason on the row (issue #1482). A step-limit pause writes no
+// question row, so the marker is the only positive evidence that the pause is a
+// continuation a follow-up message may advance (issue #867); a resume surface
+// must never infer that from a missing marker. Best-effort on the marker: a
+// failed write must not skip the pause.
+func (ae *AgentExecutor) pauseRunAtStepLimit(ctx context.Context, runID string, step, maxSteps int) {
 	sig := SuspendSignal{Reason: SuspendReasonStepLimit}
 	if err := ae.repo.UpdateSuspendContext(ctx, runID, sig.ToMap()); err != nil {
 		ae.log.Warn("failed to persist suspend_context for step limit",
@@ -2279,7 +2309,7 @@ func (ae *AgentExecutor) pauseRunAtStepLimit(ctx context.Context, runID string, 
 			slog.String("error", err.Error()),
 		)
 	}
-	_ = ae.repo.PauseRun(ctx, runID, step)
+	_ = ae.repo.PauseRunAtStepLimit(ctx, runID, step, maxSteps)
 }
 
 func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req ExecuteRequest) (*ExecuteResult, error) {
@@ -4324,7 +4354,7 @@ func (ae *AgentExecutor) runPipeline(
 			// Pause the run instead of failing, recording WHY it paused. The marker
 			// is what lets a resume surface tell a step-limit pause from an
 			// unidentified one and refuse to advance the latter (issue #867).
-			ae.pauseRunAtStepLimit(dbCtx, run.ID, currentStep)
+			ae.pauseRunAtStepLimit(dbCtx, run.ID, currentStep, maxSteps)
 			return &model.LLMResponse{
 				Content: genai.NewContentFromText("Step limit reached. Run has been paused.", genai.RoleModel),
 			}, nil
@@ -5366,9 +5396,23 @@ func (ae *AgentExecutor) runPipeline(
 		cancelHandle.cancelWithReason(userCancelReason)
 	}
 
+	// Determine final status
+	steps := tracker.current()
+	duration := time.Since(startTime)
+
+	// A pause is this execution's outcome, not a transient state: the row
+	// already says the run is parked (step limit or ask_user) and a resume must
+	// be able to consume it. Read the authoritative row BEFORE the terminal
+	// writers below. A teardown, watchdog or request cancellation that lands
+	// just after the pause used to finalize the row as cancelled — and a
+	// step-limit pause ended as a bare `cancelled` with no error_message that no
+	// resume surface could advance (issue #1482).
+	if currentRun, _ := ae.repo.FindRunByID(dbCtx, run.ID); currentRun != nil && currentRun.Status == RunStatusPaused {
+		return ae.pausedRunOutcome(dbCtx, currentRun, steps, duration, askPauseState), nil
+	}
+
 	// Check if we exited due to context cancellation (timeout or manual cancellation)
 	if ctx.Err() != nil {
-		steps := tracker.current()
 		errMsg := "Run cancelled"
 		reason := "unknown"
 		status := RunStatusError
@@ -5435,36 +5479,7 @@ func (ae *AgentExecutor) runPipeline(
 		}, nil
 	}
 
-	// Determine final status
-	steps := tracker.current()
-	duration := time.Since(startTime)
 	durationMs := int(duration.Milliseconds())
-
-	// Check if we were paused by the step limit callback or ask_user tool
-	currentRun, _ := ae.repo.FindRunByID(dbCtx, run.ID)
-	if currentRun != nil && currentRun.Status == RunStatusPaused {
-		pauseReason := "step_limit_reached"
-		pauseSummary := map[string]any{"reason": pauseReason, "steps": steps}
-		if askPauseState != nil && askPauseState.ShouldPause() {
-			pauseReason = "awaiting_user_input"
-			pauseSummary["reason"] = pauseReason
-			pauseSummary["question_id"] = askPauseState.QuestionID()
-		}
-		// A step-limit pause is a run-outcome, not a success: record it on the
-		// run so the board can tell "stopped at its step budget" from "paused
-		// waiting for a human". An awaiting-input pause gets no failure class:
-		// it has its own answer path and must not be offered retry/continue.
-		if pauseReason == "step_limit_reached" {
-			_ = ae.repo.SetRunFailureClass(dbCtx, run.ID, FailureClassStepLimit)
-		}
-		return &ExecuteResult{
-			RunID:    run.ID,
-			Status:   RunStatusPaused,
-			Summary:  pauseSummary,
-			Steps:    steps,
-			Duration: duration,
-		}, nil
-	}
 
 	// Build summary from the last event
 	summary := ae.buildSummary(lastEvent, lastTextEvent, steps)
