@@ -587,14 +587,20 @@ func (b *Blueprinter) printResult(r BlueprintsResult) {
 		fmt.Fprintf(b.out, "  error    %s %q: %v\n", r.ResourceType, r.Name, r.Error)
 	}
 
-	// A cross-pack skip leaves the registry naming the old owner while the
-	// compiled-types and graph-validation reads use the newly installed pack.
-	// Say so on the pack's output line group rather than leaving the operator to
-	// discover the disagreement with `memory schemas get` (#338).
+	// A cross-pack skip whose read paths resolve the newly installed pack also
+	// moves the registry owner to it (#1589). A project-authored row or a
+	// cross-scope fork keeps its owner, and only a merge takes it over (#338).
+	// Say which happened on the pack's output line group rather than leaving the
+	// operator to discover the disagreement with `memory schemas get`.
 	for _, s := range r.ShadowedTypes {
 		owner := s.RegistryOwnerPack
 		if owner == "" {
 			owner = "unknown"
+		}
+		if s.RegistryOwnerMoved {
+			_, _ = fmt.Fprintf(b.out, "           shadowed type %q: registry owner moved from %q to %q\n",
+				s.TypeName, owner, s.ShadowingPack)
+			continue
 		}
 		_, _ = fmt.Fprintf(b.out, "           shadowed type %q: registry owner %q, effective definition from %q (pass --merge-types to merge)\n",
 			s.TypeName, owner, s.ShadowingPack)

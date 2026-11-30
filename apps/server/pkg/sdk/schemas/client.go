@@ -385,14 +385,17 @@ type MergePreviewResult struct {
 }
 
 // ShadowedType describes a type the incoming pack declares but does not own,
-// installed without a merge confirmation. The registry keeps naming the old
-// owner while the read paths resolve the type from the newly installed pack.
+// installed without a merge confirmation. A same-scope owner is re-pointed at
+// the newly installed pack, which defines the type in force (#1589); a
+// project-authored row and a cross-scope fork keep their owner while the read
+// paths resolve the newly installed pack.
 type ShadowedType struct {
 	TypeName              string `json:"type_name"`
 	RegistryOwnerPack     string `json:"registry_owner_pack,omitempty"`
 	RegistryOwnerSchemaID string `json:"registry_owner_schema_id,omitempty"`
 	ShadowingPack         string `json:"shadowing_pack"`
 	ShadowingSchemaID     string `json:"shadowing_schema_id"`
+	RegistryOwnerMoved    bool   `json:"registry_owner_moved,omitempty"`
 }
 
 // AssignPackResult is the response from the assign endpoint.
