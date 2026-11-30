@@ -2,6 +2,7 @@ package discoveryjobs_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"testing"
@@ -106,9 +107,9 @@ func TestRegisteredTypesCarryParentInNameOrder(t *testing.T) {
 	types, err := repo.RegisteredTypes(ctx, projectUUID)
 	require.NoError(t, err)
 	require.Equal(t, []discoveryjobs.RegisteredType{
-		{Name: "CreativeWork"},
-		{Name: "Movie", Parent: "CreativeWork"},
-		{Name: "Person", Parent: "Thing"},
+		{Name: "CreativeWork", Definition: json.RawMessage(`{}`)},
+		{Name: "Movie", Parent: "CreativeWork", Definition: json.RawMessage(`{}`)},
+		{Name: "Person", Parent: "Thing", Definition: json.RawMessage(`{}`)},
 	}, types,
-		"live rows only, by name, each with its stored parent (NULL reads as no parent)")
+		"live rows only, by name, each with its stored parent (NULL reads as no parent) and its declared definition")
 }

@@ -159,9 +159,15 @@ type FinalizeDiscoveryResponse struct {
 
 // DiscoveredType represents a type discovered by the LLM
 type DiscoveredType struct {
-	TypeName    string  `json:"type_name"`
-	Description string  `json:"description"`
-	Confidence  float32 `json:"confidence"`
+	TypeName string `json:"type_name"`
+	// ProposedName is the name the run proposed before the semantic classifier
+	// or the spelling resolver converged it onto TypeName. It is in-memory only:
+	// it exists so a redefinition refused at reconcile can name both the proposal
+	// and the registered type it resolved to (task 5.4). The stored job payload
+	// keeps TypeName as the one name.
+	ProposedName string  `json:"-"`
+	Description  string  `json:"description"`
+	Confidence   float32 `json:"confidence"`
 	// Parent is the canonical supertype the type is installed under, filled in
 	// from the built-in catalog when the discovered type aligns onto a catalog
 	// type (Movie -> CreativeWork). The model never supplies it: a discovered
