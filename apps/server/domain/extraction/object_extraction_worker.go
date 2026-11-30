@@ -935,6 +935,10 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 	total.CreatedObjectIDs = append(total.CreatedObjectIDs, batch.CreatedObjectIDs...)
 	total.DroppedObjects += batch.DroppedObjects
 	total.DroppedRelationships += batch.DroppedRelationships
+	// Quarantined is a count of rows written, so it adds — and it has to be
+	// folded rather than left at the first batch's value, because
+	// syncDebugInfoRunTotals rebuilds the payload's `quarantined` key from it.
+	total.Quarantined += batch.Quarantined
 	if len(batch.DroppedObjectTypes) > 0 {
 		seen := map[string]bool{}
 		for _, t := range total.DroppedObjectTypes {
@@ -947,8 +951,12 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 			}
 		}
 	}
-	// Every batch of one run resolved the same policy, so the first batch's
-	// answer is the run's; keep it rather than letting a later batch blank it.
+	// The run reports the fallback it started under. persistResults resolves the
+	// policy once per batch, so a policy edited mid-run lets later batches resolve
+	// differently; first-wins is deliberate — the run's reported rule is the one
+	// its first batch acted on, and the alternative (last-wins) would describe a
+	// partially-mixed run by whichever value happened to be in force at the end.
+	// Pinned by TestAccumulateBatchResultsFirstResolvedFallbackWins.
 	if total.ResolvedUnknownTypeFallback == "" {
 		total.ResolvedUnknownTypeFallback = batch.ResolvedUnknownTypeFallback
 	}
@@ -960,6 +968,48 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 		}
 		total.RejectedObjectTypeCounts[typeName] += count
 	}
+	// MarkCompleted persists total.DebugInfo verbatim, and persistResults built
+	// that map for the batch it just persisted — so a fold that stopped at the
+	// struct fields would store (and the document row would render) batch 1's
+	// numbers for any chunked document. Rebuilding the run-total keys here is the
+	// only place that needs to do it: a single-batch run's payload is already
+	// built from the same locals as its fields, and this function is called for
+	// every batch after the first.
+	syncDebugInfoRunTotals(total)
+}
+
+// syncDebugInfoRunTotals rebuilds the run-total keys of result.DebugInfo from the
+// struct fields accumulateBatchResults folds, so the payload MarkCompleted
+// persists is the whole run's and not the first batch's (8.6). persistResults
+// builds a fresh DebugInfo per batch; only the struct survives the fold.
+//
+// It is deliberately not a generic "fold every key" pass. A generic fold has to
+// pick a rule per key, and three keys in this map are not run totals at all:
+//
+//   - entity_count and relationship_count are what a single batch PROPOSED
+//     (len(output.Entities), len(output.Relationships)), not what it persisted —
+//     a relationship whose endpoints did not resolve is counted there and not in
+//     RelationshipsCreated, and the struct carries no accumulated "proposed"
+//     total to rebuild them from;
+//   - orphan_rate is a ratio of the batch's own two counts, which does not add.
+//
+// The keys rebuilt below are exactly the ones whose debug value is the same
+// variable the struct field is built from: sums (objects_created, objects_merged,
+// dropped_objects, dropped_relationships, quarantined), the deduped type names,
+// and the two 8.6 keys — the counted rejections (sum per proposed type) and the
+// run's resolved fallback (first-wins, see accumulateBatchResults).
+func syncDebugInfoRunTotals(result *ObjectExtractionResults) {
+	if result == nil || result.DebugInfo == nil {
+		return
+	}
+	result.DebugInfo["objects_created"] = result.ObjectsCreated
+	result.DebugInfo["objects_merged"] = result.ObjectsMerged
+	result.DebugInfo["dropped_objects"] = result.DroppedObjects
+	result.DebugInfo["dropped_object_types"] = result.DroppedObjectTypes
+	result.DebugInfo["dropped_relationships"] = result.DroppedRelationships
+	result.DebugInfo["quarantined"] = result.Quarantined
+	result.DebugInfo["unknown_type_fallback"] = result.ResolvedUnknownTypeFallback
+	result.DebugInfo["rejected_object_type_counts"] = result.RejectedObjectTypeCounts
 }
 
 // autoMergeEnabled reports whether the project has auto-merge enabled: the

@@ -123,6 +123,19 @@ func (h *fallbackHarness) quarantineRows(t *testing.T) []QuarantineEntry {
 	return rows
 }
 
+// processingJob inserts a job row in the state MarkCompleted writes over: it only
+// updates a job that is still 'processing', so a run that must persist its
+// result needs a real row and not the detached id h.job() returns.
+func (h *fallbackHarness) processingJob(t *testing.T) *ObjectExtractionJob {
+	t.Helper()
+	var jobID string
+	require.NoError(t, h.db.NewRaw(`INSERT INTO kb.object_extraction_jobs
+		(id, project_id, status, created_at, updated_at)
+		VALUES (gen_random_uuid(), ?, 'processing', now(), now())
+		RETURNING id::text`, h.projectID).Scan(h.ctx, &jobID))
+	return &ObjectExtractionJob{ID: jobID, ProjectID: h.projectID}
+}
+
 // TestPersistResultsReportsResolvedFallbackAndRejectedTypeCounts is task 8.6:
 // the run result reports the fallback actually in force and a count per
 // proposed type that was not accepted, for every one of the three policies.
@@ -176,6 +189,65 @@ func TestPersistResultsReportsResolvedFallbackAndRejectedTypeCounts(t *testing.T
 			require.Equal(t, wantCounts, result.DebugInfo["rejected_object_type_counts"])
 		})
 	}
+}
+
+// TestPersistResultsFoldsRejectedCountsIntoStoredDebugInfo is the two-batch test
+// the single-call 8.6 test cannot be. A chunked document runs persistResults once
+// per batch and accumulateBatchResults folds the run total; MarkCompleted then
+// persists totalResult.DebugInfo verbatim. The report is therefore only correct
+// if the fold reaches the payload, and the only place to prove that is the stored
+// job record — asserting the in-memory struct would pass while the operator's row
+// showed batch 1 (the defect this test was added for).
+func TestPersistResultsFoldsRejectedCountsIntoStoredDebugInfo(t *testing.T) {
+	h := newFallbackHarness(t, pipeline.UnknownTypeThing)
+	job := h.processingJob(t)
+
+	personnel := func(tempID, name string) agents.InternalEntity {
+		return agents.InternalEntity{TempID: tempID, Name: name, Type: "Personnel"}
+	}
+	batchOne := &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{
+		personnel("p1", "Ada"), personnel("p2", "Grace"),
+	}}
+	batchTwo := &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{
+		personnel("p3", "Linus"), personnel("p4", "Barbara"),
+		{TempID: "a1", Name: "Spruce Goose", Type: "Aircraft"},
+	}}
+
+	// The two batches exactly as processSingleJob drives them: persist one batch
+	// at a time, fold each later batch into the first batch's result.
+	total, err := h.worker.persistResults(h.ctx, job, batchOne, nil, 0, nil, h.schemas)
+	require.NoError(t, err)
+	second, err := h.worker.persistResults(h.ctx, job, batchTwo, nil, 0, nil, h.schemas)
+	require.NoError(t, err)
+	accumulateBatchResults(total, second)
+
+	require.Equal(t, map[string]int{"Personnel": 4, "Aircraft": 1}, total.RejectedObjectTypeCounts,
+		"the in-memory run total counts every entity across both batches")
+
+	require.NoError(t, h.jobs.MarkCompleted(h.ctx, job.ID, *total))
+
+	// Read the job back through the same model the admin DTO and the gateway's
+	// document row are built from: this is what an operator actually sees.
+	stored, err := h.jobs.FindByID(h.ctx, job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+
+	require.Equal(t, "thing", stored.DebugInfo["unknown_type_fallback"],
+		"the stored payload must name the resolved fallback")
+	require.Equal(t, map[string]any{"Personnel": float64(4), "Aircraft": float64(1)},
+		stored.DebugInfo["rejected_object_type_counts"],
+		"the stored payload must carry the folded counts, not batch 1's {Personnel: 2}")
+	require.Equal(t, float64(5), stored.DebugInfo["objects_created"],
+		"every run-total key backed by a struct field is rebuilt from the fold")
+	require.Equal(t, []any{"Personnel", "Aircraft"}, stored.DebugInfo["dropped_object_types"])
+	require.Equal(t, float64(0), stored.DebugInfo["dropped_objects"],
+		"thing writes each entity as the root, so nothing is dropped")
+	require.Equal(t, float64(5), stored.DebugInfo["quarantined"],
+		"thing records one quarantine row per rewritten entity")
+	// entity_count is a per-batch measurement (what one batch proposed), not a
+	// run total, so the rebuild deliberately leaves it alone — see
+	// syncDebugInfoRunTotals. Pinned here so the boundary is visible.
+	require.Equal(t, float64(2), stored.DebugInfo["entity_count"])
 }
 
 // TestPersistResultsReportsResolvedFallbackWithoutRejections pins the other half

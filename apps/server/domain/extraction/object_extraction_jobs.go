@@ -508,10 +508,28 @@ type ObjectExtractionResults struct {
 	// sets skipExtraction (sorted). They are also written to DebugInfo.
 	SkippedTypes []string
 	// DroppedObjects / DroppedRelationships count entities/relationships the
-	// model produced whose type is not in the effective installed schema; they
-	// are discarded (strict typing) and reported rather than persisted.
-	DroppedObjects       int
-	DroppedObjectTypes   []string
+	// run produced but did not persist. For an unknown type that depends on the
+	// fallback in force: `drop` counts the entity here and discards it;
+	// `quarantine` counts it here and parks its payload (see Quarantined);
+	// `thing` writes it as the root, so it is counted in ObjectsCreated and
+	// DroppedObjects stays 0 — the one case that also bumps DroppedObjects is a
+	// `thing` write that fails, which fails closed to quarantine.
+	DroppedObjects int
+	// DroppedObjectTypes names the proposed types that were outside the effective
+	// schema, deduped, in first-seen order. Despite the name it does not mean
+	// "what was dropped": the proposed type is recorded whichever branch runs, so
+	// under `thing` it lists a type for entities that were written (nothing was
+	// dropped — DroppedObjects is 0) and under `quarantine` for payloads that are
+	// parked rather than lost. The name is kept because its debug_info key
+	// `dropped_object_types` is on the wire (admin job DTO, `memory extraction
+	// jobs get --json`) and every stored job already carries it;
+	// RejectedObjectTypeCounts is the count-bearing field for the same branch,
+	// counted per entity rather than per type.
+	DroppedObjectTypes []string
+	// DroppedRelationships counts relationships the run produced whose type is
+	// outside the effective schema. A relationship type has no root fallback, so
+	// `drop` discards it while `quarantine` and `thing` park the payload for
+	// review; the count is the same either way.
 	DroppedRelationships int
 	// ResolvedUnknownTypeFallback is the unknown-type fallback actually in force
 	// for this run (quarantine | thing | drop), resolved once by persistResults
