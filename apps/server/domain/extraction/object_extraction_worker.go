@@ -854,10 +854,6 @@ func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtr
 	return totalResult, nil
 }
 
-// accumulateBatchResults folds one extraction batch's counts into the run
-// total. It must add ObjectsMerged: persistResults upserts by (project, type,
-// name), so a later batch can merge what an earlier one created, and the
-// zero-object warning judges "produced" on created+merged (#233).
 // existingEntitiesMax caps how many existing entities are fetched as
 // identity-resolution context. The prompt renders at most
 // agents.ExistingEntityPromptMaxTotal of them, and the persistence index is
@@ -928,25 +924,48 @@ func (w *ObjectExtractionWorker) existingEntitiesForTypes(ctx context.Context, p
 	return out
 }
 
+// accumulateBatchResults folds one extraction batch's results into the run
+// total. Every value MarkCompleted persists must be folded here: the item
+// counts are sums, and the type lists are dedupe-unions. Taking them from the
+// first batch alone under-reports any document the chunker splits into more
+// than one batch (#1614).
+//
+// It must add ObjectsMerged: persistResults upserts by (project, type, name),
+// so a later batch can merge what an earlier one created, and the zero-object
+// warning judges "produced" on created+merged (#233).
 func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 	total.ObjectsCreated += batch.ObjectsCreated
 	total.ObjectsMerged += batch.ObjectsMerged
 	total.RelationshipsCreated += batch.RelationshipsCreated
+	total.TotalItems += batch.TotalItems
+	total.ProcessedItems += batch.ProcessedItems
+	total.SuccessfulItems += batch.SuccessfulItems
+	total.FailedItems += batch.FailedItems
 	total.CreatedObjectIDs = append(total.CreatedObjectIDs, batch.CreatedObjectIDs...)
 	total.DroppedObjects += batch.DroppedObjects
 	total.DroppedRelationships += batch.DroppedRelationships
-	if len(batch.DroppedObjectTypes) > 0 {
-		seen := map[string]bool{}
-		for _, t := range total.DroppedObjectTypes {
-			seen[t] = true
-		}
-		for _, t := range batch.DroppedObjectTypes {
-			if !seen[t] {
-				seen[t] = true
-				total.DroppedObjectTypes = append(total.DroppedObjectTypes, t)
-			}
+	total.DroppedObjectTypes = unionUnique(total.DroppedObjectTypes, batch.DroppedObjectTypes)
+	total.DiscoveredTypes = unionUnique(total.DiscoveredTypes, batch.DiscoveredTypes)
+}
+
+// unionUnique appends src's values that dst does not already hold, preserving
+// first-seen order. The run-total type lists are unions rather than
+// concatenations: a type found in several overlapping batches is one type.
+func unionUnique[T comparable](dst, src []T) []T {
+	if len(src) == 0 {
+		return dst
+	}
+	seen := make(map[T]bool, len(dst)+len(src))
+	for _, v := range dst {
+		seen[v] = true
+	}
+	for _, v := range src {
+		if !seen[v] {
+			seen[v] = true
+			dst = append(dst, v)
 		}
 	}
+	return dst
 }
 
 // autoMergeEnabled reports whether the project has auto-merge enabled: the

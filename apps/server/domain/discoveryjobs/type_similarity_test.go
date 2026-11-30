@@ -376,3 +376,44 @@ func TestRelationshipPhaseSeesCanonicalTypeNames(t *testing.T) {
 		}
 	}
 }
+
+// TestMergeSemanticallySimilarTypesKeepsANearNameBelowThreshold pins the
+// conservative side of the classifier's threshold through the path a run takes,
+// not just the classifier on its own: "Company" is lexically near "Country", the
+// classifier answers 0.89 (below the 0.90 line), and the discovered type keeps
+// its own name all the way into the pack instead of being quietly re-typed onto
+// a curated type it does not mean.
+func TestMergeSemanticallySimilarTypesKeepsANearNameBelowThreshold(t *testing.T) {
+	svc := &Service{
+		typeSimilarity: NewClassifierTypeSimilarity(fakeComplete(
+			`{"matches":[{"type":"Company","same_as":"Country","confidence":0.89}]}`),
+			0.90, quietLogger()),
+		log: quietLogger(),
+	}
+	registered := []string{"Country"}
+	types := []DiscoveredType{{
+		TypeName:   "Company",
+		Properties: map[string]any{"name": map[string]any{"type": "string"}},
+	}}
+
+	merged := svc.mergeSemanticallySimilarTypes(context.Background(), types, registered, nil)
+	if len(merged) != 1 || merged[0].TypeName != "Company" {
+		t.Fatalf("a sub-threshold match must keep the discovered name, got %+v", typeNames(merged))
+	}
+
+	reconciled := svc.reconcileDiscoveredSchema(registered, nil, merged, nil)
+	if got := typeNames(reconciled.Types); len(got) != 1 || got[0] != "Company" {
+		t.Fatalf("the near-name must stay its own type, got %v", got)
+	}
+	if _, ok := reconciled.ObjectTypeSchemas["Country"]; ok {
+		t.Fatalf("the near-name must not be written under the registered type: %v",
+			schemaKeys(reconciled.ObjectTypeSchemas))
+	}
+	definition, ok := reconciled.ObjectTypeSchemas["Company"].(map[string]any)
+	if !ok {
+		t.Fatalf("Company missing from the pack: %v", schemaKeys(reconciled.ObjectTypeSchemas))
+	}
+	if _, ok := definition["properties"].(map[string]any)["name"]; !ok {
+		t.Fatalf("Company kept its own property: %v", definition["properties"])
+	}
+}
