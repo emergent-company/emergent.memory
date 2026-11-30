@@ -6628,6 +6628,42 @@ memory skills delete [id] [flags]
   -h, --help      help for delete
 ```
 
+## memory skills export
+
+Export a skill to a directory as SKILL.md plus its files
+
+### Synopsis
+
+Write a skill to disk as an agentskills.io skill directory: SKILL.md carrying
+the skill's name, description and stored optional fields, plus every stored file
+at its relative path with its stored mode (0644 or 0755).
+
+The directory is <dir>/<name>, so the frontmatter name and the directory name
+match — which is what a later `memory skills import --from-dir` requires.
+
+  memory skills export deploy-checklist --dir ./skills
+  memory skills export deploy-checklist --project <project-id> --dir .
+  memory skills export deploy-checklist --dir ./skills --force
+
+The skill is looked up by name in the scope flags select (--project, --org or
+--global), and its files are read from whichever scope it actually lives in: a
+project listing also returns org and global skills.
+
+An existing <dir>/<name> is only replaced with --force, and a forced export is a
+full replacement — files removed since the last export do not linger.
+
+```
+memory skills export <name> [flags]
+```
+
+### Options
+
+```
+      --dir string   Parent directory to write <dir>/<name>/ into (default ".")
+      --force        Replace an existing non-empty <dir>/<name> (a full replacement: stale files are removed)
+  -h, --help         help for export
+```
+
 ## memory skills get
 
 Get a skill by ID
@@ -6739,6 +6775,39 @@ memory skills update [id] [flags]
       --content-file string   Path to file with new content
       --description string    New description
   -h, --help                  help for update
+```
+
+## memory skills validate
+
+Check skill directories locally against the bundle rules
+
+### Synopsis
+
+Check a skill directory (or a directory of skill directories) against the same
+rules the server applies at ingestion, without contacting the server.
+
+The rules are the ones in the shared bundle walker: SKILL.md frontmatter
+(name, description, the agentskills.io limits), name equal to the directory name,
+contained relative file paths, no symbolic links, the two stored modes, and the
+default caps (1 MiB per file, 5 MiB per bundle, 200 files). Every problem is
+printed — the first one does not hide the rest.
+
+  memory skills validate .agents/skills/deploy-checklist
+  memory skills validate .agents/skills
+  memory skills validate ./skills --json
+
+A directory that contains SKILL.md is validated as one skill; otherwise each of
+its immediate subdirectories containing SKILL.md is validated. Exit status is 1
+when any error was found; warnings alone do not fail.
+
+```
+memory skills validate <dir> [dir...] [flags]
+```
+
+### Options
+
+```
+  -h, --help   help for validate
 ```
 
 ## memory status
