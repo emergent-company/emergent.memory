@@ -88,6 +88,11 @@ pos colon-tight    'see infra:#364'
 pos double-space   'see infra  #365'
 pos tab-issue      $'see infra\tissue\t#123'
 pos tight          'see infra#366'
+# The literal line #996 was filed about (#935 merged it into a Go doc comment).
+# A leak that arrives inside a `//` comment is the ordinary case, not an
+# exception: the scan must not grow a "skip comment lines" shortcut to cope with
+# the probe literals in its own two files — those are exempt by path instead.
+pos go-comment     '// its go-daisy checkout opt-in (infra#1312) — the css task installs this'
 pos issue-word     'see infra issue #123'
 pos tracking-issue 'see infra tracking issue #321'
 pos memory-hetzner 'prod runs on memory-hetzner'
@@ -125,7 +130,7 @@ case "$out" in
   *'::error::Internal hostnames'*) ok "the failure is announced for the job log" ;;
   *) no "the failure is announced for the job log" ;;
 esac
-for name in prose upper colon colon-tight double-space tab-issue tight \
+for name in prose upper colon colon-tight double-space tab-issue tight go-comment \
   issue-word tracking-issue memory-hetzner uppercase-host tailnet users-mcj \
   mcj-family mcj-bare paseo infra-repo fleet-repo rig-root tailnet-ip tenant mac-site \
   old-repo-slug old-pages-url old-repo-eol old-repo-git old-repo-ssh \
