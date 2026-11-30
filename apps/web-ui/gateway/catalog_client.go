@@ -95,15 +95,20 @@ type CatalogTypeDetail struct {
 
 // CatalogInstallResult mirrors the install endpoint's response.
 type CatalogInstallResult struct {
-	PackID        string   `json:"packId"`
-	Created       bool     `json:"created"`
-	Types         []string `json:"types"`
-	Relationships []string `json:"relationships"`
-	Deferred      []string `json:"deferred"`
-	Removed       []string `json:"removed"`
-	Merged        []string `json:"merged"`
-	Unknown       []string `json:"unknown"`
-	Problems      []string `json:"problems"`
+	PackID  string `json:"packId"`
+	Created bool   `json:"created"`
+	// Types is the requested ∪ already-held set; the reserved root never
+	// appears (it has no registry row).
+	Types []string `json:"types"`
+	// ProjectedTypes are the catalogue ancestors the install materialised so a
+	// requested type's parent resolves (the endpoint's projectedTypes).
+	ProjectedTypes []string `json:"projectedTypes,omitempty"`
+	Relationships  []string `json:"relationships"`
+	Deferred       []string `json:"deferred"`
+	Removed        []string `json:"removed"`
+	Merged         []string `json:"merged"`
+	Unknown        []string `json:"unknown"`
+	Problems       []string `json:"problems"`
 }
 
 // ListCatalog browses the built-in catalog.

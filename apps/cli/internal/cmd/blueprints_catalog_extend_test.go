@@ -118,6 +118,24 @@ func TestCatalogInstallSendsExtendAndReportsMerged(t *testing.T) {
 	}
 }
 
+// TestCatalogInstallReportsProjectedAncestors pins the CLI half of the
+// projected-ancestor report: installing a type also installs the ancestors below
+// the reserved root, so the command must name them instead of printing
+// `Types (1): Movie` and leaving the user to wonder where CreativeWork went.
+func TestCatalogInstallReportsProjectedAncestors(t *testing.T) {
+	srv, fake := newCatalogInstallServer(t)
+	fake.response = `{"packId":"p1","created":true,"types":["Movie"],"projectedTypes":["CreativeWork"]}`
+	isolateCatalogCLIState(t, srv.URL)
+
+	out, err := runCatalogInstall(t, "Movie")
+	if err != nil {
+		t.Fatalf("catalog-install: %v", err)
+	}
+	if !strings.Contains(out, "Projected ancestors (1") || !strings.Contains(out, "CreativeWork") {
+		t.Errorf("output does not report the projected ancestor: %q", out)
+	}
+}
+
 // TestCatalogInstallOmitsExtendWhenUnset keeps the read-only default: a plain
 // install sends no extend, so a cross-pack collision is a server-side refusal
 // rather than a merge the user did not ask for.
