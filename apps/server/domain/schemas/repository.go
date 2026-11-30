@@ -124,9 +124,12 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 // (ValidateCreateTypeName) or named in an object-type allowlist
 // (agents.ValidateObjectTypesAllowlist), so a compiled view must not offer it.
 //
-// A stale declaration arrives from a pack installed before #1515, and the
-// registry row it materialised is removed by the object-type-hierarchy backfill
-// (task 2.14); until that lands, this filter is what keeps the pickers honest.
+// A stale declaration arrives from a pack installed before #1515. The
+// reconciliation pass removes both halves of that state (the stored declaration,
+// through the ordinary pack update, and the registry row it materialised) —
+// object-type-hierarchy task 2.14 — but this filter stays: a compiled view is
+// derived from stored packs, and a read must not depend on a backfill having
+// run. It is the read-side guard, not a substitute for converging the state.
 //
 // Matching is the exact reserved spelling modulo surrounding space, the same
 // rule as the write refusal. Case is deliberately NOT folded: a live project
