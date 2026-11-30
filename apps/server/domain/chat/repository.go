@@ -63,6 +63,18 @@ func (r *Repository) ListConversations(ctx context.Context, params ListConversat
 		Model((*Conversation)(nil)).
 		Where("project_id = ?", params.ProjectID)
 
+	// A canonical filter pins the page to one object's conversations. The handler
+	// validates the query param, so a parse failure here is a programming error
+	// (an internal caller passing a non-UUID); surface it rather than silently
+	// returning the unfiltered project page.
+	if params.CanonicalID != "" {
+		canonicalID, err := uuid.Parse(params.CanonicalID)
+		if err != nil {
+			return nil, fmt.Errorf("list conversations: invalid canonical id filter: %w", err)
+		}
+		query = query.Where("canonical_id = ?", canonicalID)
+	}
+
 	// Apply the owner-or-shared filter. An ownerless caller (device credential)
 	// still gets the project-shared predicate rather than an unfiltered list.
 	if params.OwnerUserID != nil {

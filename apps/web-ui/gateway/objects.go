@@ -948,6 +948,30 @@ func (s *Server) uiObjectSimilarPage(c echo.Context) error {
 	return s.page(c, pageTitle(graphObjectLabel(*data.Obj)+" · Similar"), objectSimilarPage(data))
 }
 
+// uiObjectSessionsPage renders the Sessions subpage: every session related to
+// the object (its standing chat and the agent runs dispatched for it), each
+// linking into the chat workspace. The conversation read is the page's real
+// data and surfaces its failure; object runs are best-effort decoration (see
+// objectSessions).
+func (s *Server) uiObjectSessionsPage(c echo.Context) error {
+	ctx := c.Request().Context()
+	id := c.Param("id")
+	data := s.loadObjectDetailShell(ctx, id, c.QueryParam("from"), objectDetailSurfaceReader)
+	data.Active = "sessions"
+	data.FlashErr = flashError(c)
+	if c.QueryParam("updated") != "" {
+		data.FlashMsg = "Object updated."
+	}
+	if data.LoadErr != nil {
+		return s.page(c, pageTitle("Object"), objectSessionsPage(data, nil, nil))
+	}
+	sessions, err := s.objectSessions(ctx, data.Obj)
+	if err != nil {
+		captureError(err)
+	}
+	return s.page(c, pageTitle(graphObjectLabel(*data.Obj)+" · Sessions"), objectSessionsPage(data, sessions, err))
+}
+
 // uiObjectRelationshipsPage renders the Relationships subpage: the shared
 // object shell plus the relationship list/empty state and the Connect dialog.
 // Edges are already loaded by the shell (for the rail count), so the page does

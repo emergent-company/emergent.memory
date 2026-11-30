@@ -1,0 +1,126 @@
+package main
+
+import (
+	"net/url"
+
+	components "github.com/emergent-company/emergent.memory/apps/web-ui/components"
+	ui "github.com/emergent-company/go-daisy/components/ui"
+)
+
+// objectSessionsPage renders the object's Sessions subpage: every session
+// related to this object — its standing chat (plus a sub-chat it spawned) and
+// the agent runs dispatched for it — with the run state and the actor each was
+// started by, each row opening that session in the chat workspace.
+//
+// The list is the object's own view of the chat timeline, so it uses the same
+// row affordance as the Sessions page (components.LinkRow) rather than the chat
+// rail's client-driven resume rows: a server-rendered link is what makes a
+// session reachable without JavaScript, and a "Sessions" rail item that only
+// worked with chat.js loaded would be a dead tab on the object page.
+templ objectSessionsPage(data objectDetailShellData, sessions []objectSession, loadErr error) {
+	@objectDetailShell(data) {
+		<div data-testid="object-sessions-page">
+			@ui.Section("Sessions", ui.SectionProps{
+				BodyClass: "memory-density-comfortable",
+			}) {
+				if loadErr != nil {
+					@ui.Alert(ui.AlertProps{
+						Type:    ui.AlertError,
+						Style:   ui.AlertStyleOutline,
+						Icon:    "lucide--circle-x",
+						Message: loadErr.Error(),
+						Attrs:   templ.Attributes{"data-testid": "object-sessions-error"},
+					})
+				} else if len(sessions) == 0 {
+					@ui.EmptyState(ui.EmptyStateProps{
+						Icon:        "lucide--messages-square",
+						Title:       "No sessions",
+						Description: "Chat about this object, or let an agent work on it, and the sessions will appear here.",
+						Bordered:    true,
+						ActionHref:  "/objects/" + url.PathEscape(data.Obj.ID) + "/chat",
+						ActionLabel: "Chat about object",
+						ActionIcon:  "lucide--messages-square",
+					})
+				} else {
+					@sectionCount(countLabel(len(sessions), "session", "sessions"))
+					<div class="divide-base-content/5 divide-y" data-testid="object-sessions-list">
+						for _, sess := range sessions {
+							@objectSessionRow(sess)
+						}
+					</div>
+				}
+			}
+		</div>
+	}
+}
+
+// objectSessionRow is one session's row: its agent (or the person mark for a
+// chat no agent has bound), title, who started it and when, and the run-state
+// badge. The whole row links to the session in the chat workspace (?s= accepts
+// either a conversation or a run id).
+templ objectSessionRow(sess objectSession) {
+	{{ meta := "Started by " + sess.StartedBy + " · " + relTime(sess.ActivityAt) }}
+	@components.LinkRow(templ.URL(sess.Href), objectSessionLeading(sess), sess.Title, meta, components.LinkRowOpts{
+		Attrs: templ.Attributes{
+			"data-testid":  "object-session-row",
+			"data-session": sess.ID,
+			"data-kind":    sess.Kind,
+			"data-bucket":  sess.Status,
+		},
+	}) {
+		@objectSessionStatusBadge(sess)
+		if sess.IsArchived {
+			@ui.Badge(ui.BadgeProps{
+				Label:      "Archived",
+				Variant:    ui.BadgeGhost,
+				Size:       ui.BadgeSizeXS,
+				Icon:       "lucide--archive",
+				LabelClass: "font-normal",
+				Attrs:      templ.Attributes{"data-testid": "object-session-archived"},
+			})
+		}
+	}
+}
+
+// objectSessionLeading is the row's leading mark: the bound agent's own glyph,
+// or the neutral person mark for a chat no agent has worked yet.
+templ objectSessionLeading(sess objectSession) {
+	if sess.AgentDefinitionID == "" && sess.Kind == "chat" {
+		@ui.IconSpan("lucide--user", "size-4 shrink-0 text-muted-faint")
+	} else {
+		@agentInlineGlyph(sess.ActorIcon, sess.ActorColor)
+	}
+}
+
+// objectSessionStatusBadge renders the derived run state as a labelled badge.
+// Unlike the chat rail's badge (which hides the idle state to keep rows quiet),
+// the object's Sessions page always names a state: the rail item exists to
+// answer "what happened to the work on this object", and a missing badge would
+// read as unknown rather than idle.
+templ objectSessionStatusBadge(sess objectSession) {
+	{{ label, icon, variant := objectSessionStatus(sess.Status) }}
+	@ui.Badge(ui.BadgeProps{
+		Label:   label,
+		Variant: variant,
+		Size:    ui.BadgeSizeXS,
+		Icon:    icon,
+		Attrs:   templ.Attributes{"data-testid": "object-session-status"},
+	})
+	if sess.Failure != "" {
+		<p class="text-error min-w-0 truncate text-[11px]" title={ sess.Failure } data-testid="object-session-failure">{ sess.Failure }</p>
+	}
+}
+
+// objectSessionStatus maps a run bucket onto the badge's label, icon and tone.
+func objectSessionStatus(bucket string) (label, icon string, variant ui.BadgeIntent) {
+	switch bucket {
+	case runBucketRunning:
+		return "Running", "lucide--loader-circle", ui.BadgeInfo
+	case runBucketNeedsInput:
+		return "Needs input", "lucide--circle-help", ui.BadgeWarning
+	case runBucketFailed:
+		return "Failed", "lucide--circle-x", ui.BadgeError
+	default:
+		return "Idle", "lucide--circle-check", ui.BadgeGhost
+	}
+}
