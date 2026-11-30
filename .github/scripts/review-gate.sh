@@ -173,8 +173,35 @@ case "$verdict" in
     # comment did not move the head, so no pull_request_target event exists).
     gh workflow run merge-guard.yml --repo "$REPO" -f pr="$PR" \
       || echo "warning: could not dispatch merge-guard"
-    gh pr merge "$PR" --repo "$REPO" --auto --squash \
-      || echo "warning: could not enable auto-merge"
+    # The method follows the PR's shape (#1473). Squash is right for a feature,
+    # docs, chore or hotfix branch: one linear commit on the base. It is wrong
+    # for the two shapes that exist to carry *ancestry*:
+    #
+    #   * `dev -> main` (the promotion). Squashed, `dev`'s commits never join
+    #     `main`'s history, the merge base stays where the last unsquashed
+    #     promotion left it, and every later promotion re-presents the whole
+    #     divergence to a reviewer -- that is #1464: one real change, 102 files
+    #     re-reviewed, and the change still had to ship as a hotfix to `main`;
+    #   * any PR whose head *tip* is itself a merge commit -- the `main -> dev`
+    #     merge-back that is the cheap way out of a squashed promotion. Squash
+    #     keeps the tree and deletes the ancestry the PR was opened to add, so
+    #     the divergence survives while looking repaired (#1475).
+    #
+    # Read from the API, not from the runner's checkout: `actions/checkout@v4`
+    # may be shallow and need not contain the head at all.
+    base=$(gh pr view "$PR" --repo "$REPO" --json baseRefName --jq '.baseRefName')
+    head_ref=$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq '.headRefName')
+    method=--squash
+    if [[ "$base" == main && "$head_ref" == dev ]]; then
+      method=--merge
+    else
+      parents=$(gh api "repos/${REPO}/commits/${head}" --jq '.parents | length' 2>/dev/null || true)
+      if [[ "${parents:-1}" -gt 1 ]]; then
+        method=--merge
+      fi
+    fi
+    gh pr merge "$PR" --repo "$REPO" --auto "$method" \
+      || echo "warning: could not enable auto-merge (${method#--})"
     # The armed merge is completed by the platform as `app/github-actions`, whose
     # GITHUB_TOKEN push starts no workflow runs -- so `auto-tag.yml` never fires
     # and a release bump lands untagged (#1363). The dispatch is exempt from that
