@@ -6,14 +6,9 @@ package graph_test
 // The type-write half is refusal: a child that redeclares an inherited property
 // with an incompatible type or format is refused when the *type* is written
 // (design D7 check 6, D9), pinned in domain/schemas by
-// TestValidateTypeTreeRefusals's "incompatible property override" and
-// "incompatible property format" cases — a clash with the *parent's* own
-// declaration — and by TestValidateTypeTreeRefusesAMultiHopCatalogueConflict
-// (type_tree_validate_test.go:464), the ancestor the walk once missed: a
-// property declared two catalogue hops above the written type's parent
-// (CreativeWork's author_name, seen from a Paper parented on ScholarlyArticle).
-// That test also accepts the same property declared compatibly through the same
-// chain, so it pins inheritance rather than a blanket refusal.
+// TestValidateTypeTreeRefusals's "incompatible property override"/"incompatible
+// property format" cases and
+// TestValidateTypeTreeRefusesAnIncompatibleDeclarationOfAGrandparentProperty.
 //
 // The object-write half is acceptance, and it was unasserted — worse, it did not
 // hold: graph's schema provider read each pack declaration on its own, so the

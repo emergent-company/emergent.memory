@@ -508,11 +508,51 @@ type ObjectExtractionResults struct {
 	// sets skipExtraction (sorted). They are also written to DebugInfo.
 	SkippedTypes []string
 	// DroppedObjects / DroppedRelationships count entities/relationships the
-	// model produced whose type is not in the effective installed schema; they
-	// are discarded (strict typing) and reported rather than persisted.
-	DroppedObjects       int
-	DroppedObjectTypes   []string
+	// run produced but did not persist. For an unknown type that depends on the
+	// fallback in force: `drop` counts the entity here and discards it;
+	// `quarantine` counts it here and parks its payload (see Quarantined);
+	// `thing` writes it as the root, so it is counted in ObjectsCreated and
+	// DroppedObjects stays 0. A `thing` write that cannot complete is the only
+	// way a `thing` entity bumps it: the catalogue root is unavailable, the root
+	// definition refuses the entity's properties, or the graph writer errors —
+	// each fails closed to quarantine.
+	DroppedObjects int
+	// DroppedObjectTypes names the proposed types that were outside the effective
+	// schema, deduped, in first-seen order. Despite the name it does not mean
+	// "what was dropped": the proposed type is recorded whichever branch runs, so
+	// under `thing` it lists a type for entities that were written (nothing was
+	// dropped — DroppedObjects is 0) and under `quarantine` for payloads that are
+	// parked rather than lost. The name is kept because its debug_info key
+	// `dropped_object_types` is on the wire (admin job DTO, `memory extraction
+	// jobs get --json`) and every stored job already carries it;
+	// RejectedObjectTypeCounts is the count-bearing field for the same branch,
+	// counted per entity rather than per type.
+	DroppedObjectTypes []string
+	// DroppedRelationships counts relationships the run produced whose type is
+	// outside the effective schema. A relationship type has no root fallback, so
+	// `drop` discards it while `quarantine` and `thing` park the payload for
+	// review; the count is the same either way.
 	DroppedRelationships int
+	// ResolvedUnknownTypeFallback is the unknown-type fallback actually in force
+	// for this run (quarantine | thing | drop). It is the run's resolved policy
+	// — extractionPolicy.UnknownTypeFallback, resolved once from the project by
+	// processJob before the batch loop (#1626) and threaded into every
+	// persistResults call — reported back unchanged so the record names the rule
+	// that was applied. It is reported for every run that persisted
+	// results — including one that rejected nothing — because "which policy was
+	// in force" is what makes a run's rejections readable later (extraction
+	// settings requirement, design D12). Empty when the run persisted nothing
+	// through persistResults (the agent-selected extraction path counts rows
+	// instead of persisting them).
+	ResolvedUnknownTypeFallback string
+	// RejectedObjectTypeCounts counts, per proposed object type, how many
+	// entities took the unknown-type branch — that is, proposed a type outside
+	// the effective schema and were handled by the resolved fallback. The
+	// proposed type was rejected under all three policies; whether the entity
+	// was written (thing), quarantined (quarantine) or discarded (drop) is what
+	// DroppedObjects and Quarantined report. Empty when nothing was rejected.
+	// DroppedObjectTypes keeps its deduped-names meaning; this adds the counts.
+	RejectedObjectTypeCounts map[string]int
 	// Quarantined counts the dropped unknown-type results recorded to
 	// kb.extraction_quarantine (when apply.quarantine_unknown_types is on);
 	// zero when quarantine is off or nothing was dropped.
