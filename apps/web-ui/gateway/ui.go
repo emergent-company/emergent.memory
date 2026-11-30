@@ -2332,7 +2332,8 @@ func (s *Server) uiCreateSkill(c echo.Context) error {
 	if _, err := s.memory.CreateSkill(ctx, name, description, content); err != nil {
 		return redirectWithError(c, "/skills/new", err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills?created=1")
+	redirectAfterMutation(c, "/skills?created=1")
+	return nil
 }
 
 // uiUpdateSkill handles the edit form on the detail page (PRG). Only
@@ -2345,7 +2346,8 @@ func (s *Server) uiUpdateSkill(c echo.Context) error {
 	if _, err := s.memory.UpdateSkill(ctx, id, description, content); err != nil {
 		return redirectWithError(c, "/skills/"+url.PathEscape(id), err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills/"+url.PathEscape(id)+"?updated=1")
+	redirectAfterMutation(c, "/skills/"+url.PathEscape(id)+"?updated=1")
+	return nil
 }
 
 // uiDeleteSkill handles the delete confirm form on the detail page (PRG).
@@ -2354,7 +2356,8 @@ func (s *Server) uiDeleteSkill(c echo.Context) error {
 	if err := s.memory.DeleteSkill(c.Request().Context(), id); err != nil {
 		return redirectWithError(c, "/skills", err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills?deleted=1")
+	redirectAfterMutation(c, "/skills?deleted=1")
+	return nil
 }
 
 // uiRestoreSkill un-archives a skill the curator aged out (PRG). Memory changes
@@ -2367,7 +2370,8 @@ func (s *Server) uiRestoreSkill(c echo.Context) error {
 	if _, err := s.memory.RestoreSkill(c.Request().Context(), id, pin); err != nil {
 		return redirectWithError(c, "/skills/"+url.PathEscape(id), err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills/"+url.PathEscape(id)+"?restored=1")
+	redirectAfterMutation(c, "/skills/"+url.PathEscape(id)+"?restored=1")
+	return nil
 }
 
 // uiApproveSkillCaptureProposal applies a staged proposal and returns to the review
@@ -2380,7 +2384,8 @@ func (s *Server) uiApproveSkillCaptureProposal(c echo.Context) error {
 	if err := s.memory.ApproveSkillCaptureProposal(c.Request().Context(), id); err != nil {
 		return redirectWithError(c, "/skills", err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills?proposalApproved=1")
+	redirectAfterMutation(c, "/skills?proposalApproved=1")
+	return nil
 }
 
 // uiRejectSkillCaptureProposal rejects a staged proposal without writing to the skill
@@ -2390,5 +2395,6 @@ func (s *Server) uiRejectSkillCaptureProposal(c echo.Context) error {
 	if err := s.memory.RejectSkillCaptureProposal(c.Request().Context(), id); err != nil {
 		return redirectWithError(c, "/skills", err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills?proposalRejected=1")
+	redirectAfterMutation(c, "/skills?proposalRejected=1")
+	return nil
 }
