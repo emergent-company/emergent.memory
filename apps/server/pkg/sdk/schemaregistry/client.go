@@ -68,7 +68,8 @@ type SchemaRegistryEntry struct {
 	// reads.
 	ParentType *string `json:"parentType,omitempty"`
 	// Projected marks a row that exists only to make a descendant's ancestor
-	// chain resolvable. Projected rows are not offered to extraction.
+	// chain resolvable. A projected row has no pack declaration, so extraction
+	// is not offered it.
 	Projected bool `json:"projected"`
 	// ProjectedAncestors is set only on a create/update response: it names, in
 	// chain order (deepest ancestor first), the catalogue types the write

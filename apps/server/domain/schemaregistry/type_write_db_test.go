@@ -97,7 +97,7 @@ func TestCreateTypeProjectsCatalogueParent(t *testing.T) {
 	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "CreativeWork"),
 		"the projected ancestor carries its catalogue parent")
 	require.True(t, projectedFlag(t, ctx, db, projectID, "CreativeWork"),
-		"a projected ancestor is marked as such so extraction does not offer it")
+		"a projected ancestor is marked as such so the compiled view serves it as a projection")
 	require.False(t, projectedFlag(t, ctx, db, projectID, "Movie"),
 		"the type actually requested is not projected")
 

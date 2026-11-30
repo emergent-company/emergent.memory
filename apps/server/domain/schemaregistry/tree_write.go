@@ -104,11 +104,11 @@ func trimmedParent(parent *string) (declared string, named bool) {
 }
 
 // writeTree is the project's live registry as the write validator needs it: the
-// nodes ValidateTypeTree checks, and the folded-name -> live-spelling map that
-// resolveAncestor walks (and extends as it projects ancestors).
+// shared state (the nodes ValidateTypeTree checks, the folded-name -> live-spelling
+// map resolveAncestor walks, and the projected flag a create or update reads to
+// tell a declaration from a projection, design D5).
 type writeTree struct {
-	nodes []schemas.TypeNode
-	live  map[string]string
+	state schemas.TypeTreeState
 }
 
 // loadWriteTree reads the project's live rows inside the write transaction, so
@@ -120,14 +120,14 @@ func (r *Repository) loadWriteTree(ctx context.Context, q bun.IDB, projectID str
 	if err != nil {
 		return nil, err
 	}
-	return &writeTree{nodes: state.Nodes, live: state.Live}, nil
+	return &writeTree{state: state}, nil
 }
 
 // stored returns the live node whose stored spelling is exactly name. Updates
 // address a type by its stored spelling, so this is an exact match, not a folded
 // one: a request for "person" does not update a row spelled "Person".
 func (wt *writeTree) stored(name string) (schemas.TypeNode, bool) {
-	for _, node := range wt.nodes {
+	for _, node := range wt.state.Nodes {
 		if node.Name == name {
 			return node, true
 		}
@@ -135,26 +135,20 @@ func (wt *writeTree) stored(name string) (schemas.TypeNode, bool) {
 	return schemas.TypeNode{}, false
 }
 
-// loadProjectedTypeNames returns the project's live rows that exist only as a
-// structural projection, keyed by folded name. The batch writer asks this before
-// refusing a name: a projected row carries no authored definition, so a write
-// that names it adopts the row instead of colliding with it.
-func loadProjectedTypeNames(ctx context.Context, q bun.IDB, projectID string) (map[string]bool, error) {
-	var rows []struct {
-		TypeName string `bun:"type_name"`
-	}
-	if err := q.NewRaw(`
-		SELECT type_name
-		FROM kb.project_object_schema_registry
-		WHERE project_id = ? AND projected AND superseded_at IS NULL
-	`, projectID).Scan(ctx, &rows); err != nil {
-		return nil, fmt.Errorf("read the project's projected object types: %w", err)
-	}
-	projected := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		projected[strings.ToLower(row.TypeName)] = true
-	}
-	return projected, nil
+// holds reports whether the project already holds name, folding case the way the
+// registry's uniqueness does.
+func (wt *writeTree) holds(name string) bool {
+	_, ok := wt.state.Live[strings.ToLower(strings.TrimSpace(name))]
+	return ok
+}
+
+// isProjected reports whether the row the project holds for name is a structural
+// projection rather than a declaration (design D5), folding case. It is the one
+// reading of "projected" every write path uses — the writeTree's state is the
+// project's live rows, so a create, an update and the batch writer cannot disagree
+// about which held names are projections.
+func (wt *writeTree) isProjected(name string) bool {
+	return wt.state.IsProjected(name)
 }
 
 // PreparedTypeBatch is the outcome of PrepareTypeBatch: the rows to persist, the
@@ -196,13 +190,13 @@ type PreparedTypeBatch struct {
 //
 // The one held name the batch does not refuse is a structural projection: a row
 // that exists only to make a descendant's ancestor chain resolvable
-// (project_object_schema_registry.projected). Such a row carries no authored
-// definition to preserve, so the batch adopts it — the requested definition
-// replaces the catalogue copy, the projected marker is cleared by the caller, and
-// the edge the row already stores is kept (D14: only a registry write re-parents
-// a type). The adopted spellings are returned separately so the caller updates
-// those rows instead of inserting duplicates; a non-projected live name is still
-// refused.
+// (project_object_schema_registry.projected, read through the same
+// TypeTreeState a create and an update read — design D5). Such a row carries no
+// authored definition to preserve, so the batch adopts it: the requested
+// definition replaces the catalogue copy, the projected marker is cleared by the
+// caller, and the edge the row already stores is kept (D14: re-parenting is the
+// registry update's write, and the caller named the type, not a new parent for
+// it). A non-projected live name is still refused.
 //
 // q must be a transaction: the advisory lock is transaction-scoped and the reads
 // must see the tree the inserts are about to change. The caller owns that
@@ -244,18 +238,17 @@ func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID 
 	if err != nil {
 		return nil, err
 	}
-	projected, err := loadProjectedTypeNames(ctx, q, projectID)
-	if err != nil {
-		return nil, err
-	}
 	var adopted []string
 	for i := range writes {
-		folded := strings.ToLower(writes[i].Name)
-		spelling, exists := wt.live[folded]
+		folded := strings.ToLower(strings.TrimSpace(writes[i].Name))
+		spelling, exists := wt.state.Live[folded]
 		if !exists {
 			continue
 		}
-		if !projected[folded] {
+		// A held name that is not a projection is an authored declaration: the
+		// batch is additive and must not collide with it (the create-schema tool
+		// adopts a projection — #1580 — but still refuses an authored type).
+		if !wt.isProjected(writes[i].Name) {
 			return nil, apperror.NewValidationf("type %q is already registered in this project", writes[i].Name)
 		}
 		// Adoption keeps the edge the projection stored (D14): the caller named
@@ -275,7 +268,7 @@ func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID 
 	// — each parent resolved to the spelling the registry holds — and its ancestors
 	// are the catalogue rows this batch needs; the batch's own names are held, so a
 	// type it declares is never projected as its own ancestor.
-	plan, err := schemas.PlanTypeTree(wt.nodes, r.catalogueNodes, writes)
+	plan, err := schemas.PlanTypeTree(wt.state.Nodes, r.catalogueNodes, writes)
 	if err != nil {
 		return nil, err
 	}
