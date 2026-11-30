@@ -40,19 +40,44 @@ func (r *e2eBundleReader) ListFilesWithContent(_ context.Context, id uuid.UUID) 
 }
 
 // TestSkillMaterializationE2E is task 5.4: a skill's files are materialised into
-// a real gVisor workspace, the executable script runs there, and the reference
-// file reads back. It also covers the "an updated skill replaces its files"
-// scenario against a real filesystem.
+// a real workspace, the executable script runs there, and the reference file
+// reads back. It also covers the "an updated skill replaces its files" scenario
+// against a real filesystem.
 //
-// Docker is required; without it the test skips and says so rather than
-// pretending to pass.
+// The test runs the same materialisation under both runtimes. runc is the
+// fallback a developer machine gets; runsc is what production runs, and a
+// runsc-only failure (a write path it refuses, a mode it cannot apply, an exec
+// of a script from a mount) must not reach production unobserved (#1631).
+//
+// It is deliberately NOT short-gated: server.yml's unit job is the only server
+// job on the Docker-capable memory runners that executes this package, and
+// skipping there is how the production runtime lost coverage in the first
+// place. Docker itself is still a skip (skipWithoutDocker): a host without a
+// daemon cannot run the matrix at all.
 func TestSkillMaterializationE2E(t *testing.T) {
 	skipWithoutDocker(t)
-	if testing.Short() {
-		t.Skip("skipping long Docker E2E test in short mode (#215)")
-	}
 
-	p := newRealGVisorProvider(t)
+	for _, mode := range []string{"standard", "gvisor"} {
+		t.Run(mode, func(t *testing.T) {
+			forceStandard := mode == "standard"
+			p, err := NewGVisorProvider(testLogger(), &GVisorProviderConfig{
+				ForceStandardRuntime: forceStandard,
+			})
+			require.NoError(t, err, "failed to create GVisorProvider")
+			if !forceStandard {
+				// In CI a daemon without runsc fails here instead of letting the
+				// test quietly fall back to runc; locally it skips via the helper.
+				requireGVisorRuntime(t, p)
+			}
+			runSkillMaterialization(t, p)
+		})
+	}
+}
+
+// runSkillMaterialization exercises the stored bundle against a real workspace
+// created by p. The caller decides which runtime p is pinned to.
+func runSkillMaterialization(t *testing.T, p *GVisorProvider) {
+	t.Helper()
 
 	created, err := p.Create(t.Context(), &CreateContainerRequest{
 		ContainerType: ContainerTypeAgentSandbox,
@@ -78,7 +103,7 @@ func TestSkillMaterializationE2E(t *testing.T) {
 	require.NotNil(t, layout, "materialisation must report where it wrote")
 	dir := layout.PathFor("greeter")
 	require.NotEmpty(t, dir)
-	t.Logf("materialised greeter at %s", dir)
+	t.Logf("materialised greeter at %s (runtime %q)", dir, p.runtimeName)
 
 	// The script was stored executable and is executable on disk.
 	run, err := p.Exec(t.Context(), created.ProviderID, &ExecRequest{
