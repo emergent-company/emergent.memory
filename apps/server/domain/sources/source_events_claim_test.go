@@ -281,3 +281,31 @@ func TestPreserveIssueDispatchMarkers(t *testing.T) {
 		t.Fatalf("props = %v, want no marker added without an existing item", props)
 	}
 }
+
+// TestIssueClaimGate pins the #1478 guard: a delivery for a disabled agent may
+// neither write a claim nor even read the live issue, while an enabled agent
+// keeps the #1378 C split between a start delivery (writes the claim) and a
+// labelled/edit delivery (observes it to mirror labels and refuse a peer's).
+func TestIssueClaimGate(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		wantStart   bool
+		observable  bool
+		agentEnable bool
+		wantWrite   bool
+		wantCheck   bool
+	}{
+		{"enabled start delivery writes and checks", true, true, true, true, true},
+		{"enabled non-start delivery only checks", false, true, true, false, true},
+		{"enabled delivery with nothing to observe", false, false, true, false, false},
+		{"disabled start delivery never writes or checks", true, true, false, false, false},
+		{"disabled non-start delivery never checks", false, true, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write, check := issueClaimGate(tc.wantStart, tc.observable, tc.agentEnable)
+			if write != tc.wantWrite || check != tc.wantCheck {
+				t.Fatalf("write=%v check=%v, want write=%v check=%v", write, check, tc.wantWrite, tc.wantCheck)
+			}
+		})
+	}
+}

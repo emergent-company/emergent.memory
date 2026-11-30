@@ -1098,6 +1098,20 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 	return result, nil
 }
 
+// issueClaimGate decides what an issue delivery may do to the live GitHub
+// claim. A delivery whose action can start work writes the claim; one that
+// cannot (a label change, an edit) only observes it, to mirror labels and
+// refuse a peer's claim (issue #1378 C). A disabled agent gets neither: writing
+// a claim for a run the executor refuses marks the issue "taken" while nobody
+// owns it, and even observing it would mint a token and touch GitHub for work
+// nothing will ever run (issue #1478).
+func issueClaimGate(wantStart, observable, agentEnabled bool) (writeClaim, checkClaim bool) {
+	if !agentEnabled {
+		return false, false
+	}
+	return wantStart, observable
+}
+
 // applyClaimLabels adds the missing claim labels and verifies the add response.
 // GitHub silently ignores an unknown label, and an add response can lag the
 // write, so a label the caller asked for and did not get back is the signal to
@@ -1178,8 +1192,12 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 		return err
 	}
 	agentName := ""
+	agentEnabled := false
 	if trigger != nil {
-		agentName = d.triggerAgentName(ctx, src.ProjectID, trigger.AgentID)
+		// The enabled flag is the executor's own gate (agent_run_once.go), read
+		// here so a delivery never claims an issue for work that cannot start
+		// (issue #1478).
+		agentName, agentEnabled = d.triggerAgent(ctx, src.ProjectID, trigger.AgentID)
 	}
 	// Serialize every delivery for one issue. Issue creation arrives as a burst
 	// of distinct deliveries (opened/labeled/status_changed) within a second;
@@ -1187,7 +1205,7 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 	// each one "claims" it and posts a receipt, and a run can be enqueued from a
 	// board version that predates the claim's source_trigger_id (issue #1378).
 	return d.repo.WithSubjectLock(ctx, issueSubjectLockKey(src.ID, subject), func(ctx context.Context) error {
-		return d.applyIssueSource(ctx, v, src, ev, trigger, agentName)
+		return d.applyIssueSource(ctx, v, src, ev, trigger, agentName, agentEnabled)
 	})
 }
 
@@ -1204,7 +1222,7 @@ func issuePayloadLabelNames(labels []githubapp.WebhookLabel) []any {
 // applyIssueSource is the serialized body of processIssueSource: it runs while
 // the per-subject lock is held, so the claim read, the claim write, and the
 // board upsert that enqueues the run cannot interleave with a sibling delivery.
-func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, ev *SourceEvent, trigger *SourceTrigger, agentName string) error {
+func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, ev *SourceEvent, trigger *SourceTrigger, agentName string, agentEnabled bool) error {
 	p := v.Payload
 	issue := p.Issue
 	repoName := p.Repository.FullName
@@ -1245,12 +1263,20 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		return err
 	}
+	// A disabled agent cannot run: the executor refuses every run it starts with
+	// "agent is disabled" (agent_run_once.go). It must never claim the issue
+	// first — the claim writes `status: in-progress` and an assignee to the live
+	// GitHub issue, which reads as "taken" to a human and to
+	// `claim-issue.sh --scan`, while the run that would own it is refused before
+	// it starts. The A2A path checks its kill switch before claiming anything;
+	// this is the same guard for the issue dispatch path (issue #1478).
+	//
 	// Only an action that can start work may write a claim. A labelled or
 	// status_changed delivery may still observe the live claim (to mirror labels
 	// and refuse a peer's), but must never re-claim or narrate one (issue #1378 C).
-	writeClaim := wantStart
-	checkClaim := trigger != nil && !closed && (wantStart ||
+	observable := trigger != nil && !closed && (wantStart ||
 		(existing != nil && (status == "ready" || status == "in_progress")))
+	writeClaim, checkClaim := issueClaimGate(wantStart, observable, agentEnabled)
 	claim := issueClaimResult{}
 	if checkClaim {
 		claim, err = d.claimIssue(ctx, v, src, repoName, agentName, writeClaim, existing)
@@ -1275,7 +1301,7 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	} else if claim.foreign {
 		status = "blocked"
 		assignee = ""
-	} else if trigger != nil && p.IsRelevantIssueAction() {
+	} else if trigger != nil && p.IsRelevantIssueAction() && agentEnabled {
 		switch {
 		case existing == nil || existing.Status == nil:
 			status = "ready"
@@ -1317,7 +1343,7 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	// source-dispatched. Stamping it would let the reconciler skip the
 	// unassigned-backfill guard for an item no trigger started and enqueue a run
 	// — the bulk-backfill storm this path exists to prevent (issue #1438).
-	if wantStart && trigger != nil && !closed && !claim.foreign {
+	if wantStart && agentEnabled && trigger != nil && !closed && !claim.foreign {
 		// Only the server-owned trigger id is stored. The invocation (including
 		// the credential request) is re-resolved from kb.source_triggers by the
 		// board, so a writable graph property can never mint a write token. The
@@ -1360,7 +1386,7 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	if (closed || claim.foreign) && resp != nil {
 		d.cancelSubjectRuns(ctx, resp.CanonicalID.String())
 	}
-	started := wantStart && !claim.foreign
+	started := wantStart && agentEnabled && !claim.foreign
 	if started {
 		// Post-condition: "dispatched" must mean a board item a run can actually
 		// pick up. An item a source trigger started with no assignee or no
@@ -1374,10 +1400,22 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		}
 	}
 	state := SourceEventSkipped
+	var skipCause error
 	if started {
 		state = SourceEventDispatched
+	} else if wantStart && !agentEnabled {
+		// Not a delivery failure — a retry cannot enable the agent — but an
+		// operator needs to see why a new issue produced no run. Nothing was
+		// written to GitHub and the board item carries no dispatch marker, so the
+		// issue stays free and a later delivery, once the agent is enabled again,
+		// can still claim and start it (issue #1478).
+		skipCause = fmt.Errorf("sources: issue trigger %s is bound to disabled agent %q; nothing was claimed and no run was started", trigger.ID, agentName)
+		if d.log != nil {
+			d.log.Info("issue dispatch skipped: agent disabled",
+				"repo", repoName, "issue", issue.Number, "agent", agentName)
+		}
 	}
-	d.markEvent(ctx, src.ProjectID, ev.ID, state, nil, nil)
+	d.markEvent(ctx, src.ProjectID, ev.ID, state, nil, skipCause)
 	return nil
 }
 
@@ -1429,18 +1467,23 @@ func (d *SourceEventDispatcher) assertIssueDispatchable(ctx context.Context, src
 	return nil
 }
 
-// triggerAgentName resolves the runtime agent's display name for a board item
-// assignee. Board routing matches assignees by name.
-func (d *SourceEventDispatcher) triggerAgentName(ctx context.Context, projectID uuid.UUID, agentID uuid.UUID) string {
+// triggerAgent resolves the runtime agent a source trigger dispatches to: its
+// display name for a board item assignee, and whether it may run at all. The
+// enabled flag is the same check the executor makes before a run
+// (agent_run_once.go), read here so the dispatch path can refuse to claim work
+// for a disabled agent instead of writing a claim the run will never honour
+// (issue #1478). An agent that cannot be resolved reports an empty name; the
+// caller records that as a failed delivery, as before.
+func (d *SourceEventDispatcher) triggerAgent(ctx context.Context, projectID uuid.UUID, agentID uuid.UUID) (string, bool) {
 	if d.agents == nil || agentID == uuid.Nil {
-		return ""
+		return "", false
 	}
 	pid := projectID.String()
 	agent, err := d.agents.FindByID(ctx, agentID.String(), &pid)
 	if err != nil || agent == nil {
-		return ""
+		return "", false
 	}
-	return agent.Name
+	return agent.Name, agent.Enabled
 }
 
 func (d *SourceEventDispatcher) handleInstallation(ctx context.Context, v *VerifiedSourceEvent) error {
