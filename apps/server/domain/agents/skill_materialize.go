@@ -8,6 +8,14 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/skills"
 )
 
+// skillMaterializeTimeoutMs bounds every exec the materialiser issues through
+// the production adapter. Materialisation runs on the run's critical path
+// before the first model call, so an unbounded exec — a wedged shell, a
+// container that stopped answering — would hang the run instead of degrading
+// to the store-backed file read path. The bound matches the hook install in
+// domain/sandbox/checkout.go.
+const skillMaterializeTimeoutMs = 60000
+
 // sandboxSkillWriter adapts a provisioned workspace to skills.WorkspaceWriter.
 // It lives here, not in either domain, so domain/skills does not import
 // domain/sandbox and the dependency stays one-way.
@@ -17,7 +25,10 @@ type sandboxSkillWriter struct {
 }
 
 func (w sandboxSkillWriter) Exec(ctx context.Context, command string) (string, int, error) {
-	res, err := w.provider.Exec(ctx, w.providerID, &sandbox.ExecRequest{Command: command})
+	res, err := w.provider.Exec(ctx, w.providerID, &sandbox.ExecRequest{
+		Command:   command,
+		TimeoutMs: skillMaterializeTimeoutMs,
+	})
 	if err != nil {
 		return "", 0, err
 	}
