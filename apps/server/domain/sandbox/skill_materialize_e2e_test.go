@@ -49,7 +49,7 @@ func (r *e2eBundleReader) ListFilesWithContent(_ context.Context, id uuid.UUID) 
 func TestSkillMaterializationE2E(t *testing.T) {
 	skipWithoutDocker(t)
 	if testing.Short() {
-		t.Skip("skipping long Docker E2E test in short mode")
+		t.Skip("skipping long Docker E2E test in short mode (#215)")
 	}
 
 	p := newRealGVisorProvider(t)
