@@ -146,6 +146,168 @@ func (h *fallbackHarness) quarantineRows(t *testing.T) []QuarantineEntry {
 	return rows
 }
 
+// processingJob inserts a job row in the state MarkCompleted writes over: it only
+// updates a job that is still 'processing', so a run that must persist its
+// result needs a real row and not the detached id h.job() returns.
+func (h *fallbackHarness) processingJob(t *testing.T) *ObjectExtractionJob {
+	t.Helper()
+	var jobID string
+	require.NoError(t, h.db.NewRaw(`INSERT INTO kb.object_extraction_jobs
+		(id, project_id, status, created_at, updated_at)
+		VALUES (gen_random_uuid(), ?, 'processing', now(), now())
+		RETURNING id::text`, h.projectID).Scan(h.ctx, &jobID))
+	return &ObjectExtractionJob{ID: jobID, ProjectID: h.projectID}
+}
+
+// TestPersistResultsReportsResolvedFallbackAndRejectedTypeCounts is task 8.6:
+// the run result reports the fallback actually in force and a count per
+// proposed type that was not accepted, for every one of the three policies.
+//
+// The count is per *entity*, not per type name: two Personnel mentions are two
+// rejected entities, which is the information DroppedObjectTypes (deduped names)
+// cannot carry. Under `thing` the entity is still written — as the root — so the
+// count is the only place the run says three entities proposed a type outside the
+// schema.
+func TestPersistResultsReportsResolvedFallbackAndRejectedTypeCounts(t *testing.T) {
+	// Two Personnel entities and one Aircraft: three rejected entities across two
+	// proposed types.
+	output := func() *agents.ExtractionPipelineOutput {
+		return &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{
+			{TempID: "p1", Name: "Ada", Type: "Personnel", Properties: map[string]any{"role": "CEO"}},
+			{TempID: "p2", Name: "Grace", Type: "Personnel", Properties: map[string]any{"role": "engineer"}},
+			{TempID: "a1", Name: "Spruce Goose", Type: "Aircraft", Properties: map[string]any{"wingspan": "97m"}},
+		}}
+	}
+	wantCounts := map[string]int{"Personnel": 2, "Aircraft": 1}
+
+	for _, tc := range []struct {
+		policy      string
+		wantObjects int // quarantine/drop write none; thing writes all three
+		wantDropped int
+	}{
+		{pipeline.UnknownTypeQuarantine, 0, 3},
+		{pipeline.UnknownTypeDrop, 0, 3},
+		{pipeline.UnknownTypeThing, 3, 0},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			h := newFallbackHarness(t, tc.policy)
+
+			result, err := h.worker.persistResults(h.ctx, h.job(), output(), nil, 0, nil, h.schemas, h.policy)
+			require.NoError(t, err)
+
+			require.Equal(t, tc.policy, result.ResolvedUnknownTypeFallback,
+				"the run result must name the fallback actually in force")
+			require.Equal(t, wantCounts, result.RejectedObjectTypeCounts,
+				"one count per proposed type, counted per entity")
+			require.ElementsMatch(t, []string{"Personnel", "Aircraft"}, result.DroppedObjectTypes,
+				"the deduped name list keeps its existing meaning")
+
+			require.Equal(t, tc.wantObjects, result.ObjectsCreated)
+			require.Equal(t, tc.wantDropped, result.DroppedObjects)
+
+			// The report reaches the persisted job through debug_info — the
+			// surface the admin job API and `memory extraction jobs get --json`
+			// read (see the PR body).
+			require.Equal(t, tc.policy, result.DebugInfo["unknown_type_fallback"])
+			require.Equal(t, wantCounts, result.DebugInfo["rejected_object_type_counts"])
+		})
+	}
+}
+
+// TestPersistResultsFoldsRejectedCountsIntoStoredDebugInfo is the two-batch test
+// the single-call 8.6 test cannot be. A chunked document runs persistResults once
+// per batch and accumulateBatchResults folds the run total; MarkCompleted then
+// persists totalResult.DebugInfo verbatim. The report is therefore only correct
+// if the fold reaches the payload, and the only place to prove that is the stored
+// job record — asserting the in-memory struct would pass while the operator's row
+// showed batch 1 (the defect this test was added for).
+func TestPersistResultsFoldsRejectedCountsIntoStoredDebugInfo(t *testing.T) {
+	h := newFallbackHarness(t, pipeline.UnknownTypeThing)
+	job := h.processingJob(t)
+
+	personnel := func(tempID, name string) agents.InternalEntity {
+		return agents.InternalEntity{TempID: tempID, Name: name, Type: "Personnel"}
+	}
+	batchOne := &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{
+		personnel("p1", "Ada"), personnel("p2", "Grace"),
+	}}
+	batchTwo := &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{
+		personnel("p3", "Linus"), personnel("p4", "Barbara"),
+		{TempID: "a1", Name: "Spruce Goose", Type: "Aircraft"},
+	}}
+
+	// The two batches exactly as processSingleJob drives them: persist one batch
+	// at a time, fold each later batch into the first batch's result.
+	total, err := h.worker.persistResults(h.ctx, job, batchOne, nil, 0, nil, h.schemas, h.policy)
+	require.NoError(t, err)
+	second, err := h.worker.persistResults(h.ctx, job, batchTwo, nil, 0, nil, h.schemas, h.policy)
+	require.NoError(t, err)
+	accumulateBatchResults(total, second)
+	// The run's post-loop rewrites, exactly as processSingleJob calls them after
+	// the batch loop.
+	syncDebugInfoRunPayload(total)
+
+	require.Equal(t, map[string]int{"Personnel": 4, "Aircraft": 1}, total.RejectedObjectTypeCounts,
+		"the in-memory run total counts every entity across both batches")
+
+	require.NoError(t, h.jobs.MarkCompleted(h.ctx, job.ID, *total))
+
+	// Read the job back through the same model the admin DTO and the gateway's
+	// document row are built from: this is what an operator actually sees.
+	stored, err := h.jobs.FindByID(h.ctx, job.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+
+	require.Equal(t, "thing", stored.DebugInfo["unknown_type_fallback"],
+		"the stored payload must name the resolved fallback")
+	require.Equal(t, map[string]any{"Personnel": float64(4), "Aircraft": float64(1)},
+		stored.DebugInfo["rejected_object_type_counts"],
+		"the stored payload must carry the folded counts, not batch 1's {Personnel: 2}")
+	require.Equal(t, float64(5), stored.DebugInfo["objects_created"],
+		"every run-total key backed by a struct field is rebuilt from the fold")
+	require.Equal(t, []any{"Personnel", "Aircraft"}, stored.DebugInfo["dropped_object_types"])
+	require.Equal(t, float64(0), stored.DebugInfo["dropped_objects"],
+		"thing writes each entity as the root, so nothing is dropped")
+	require.Equal(t, float64(5), stored.DebugInfo["quarantined"],
+		"thing records one quarantine row per rewritten entity")
+	// All three proposed keys are run totals now. entity_count is what each batch
+	// proposed (len(output.Entities)) and TotalItems is the column MarkCompleted
+	// writes from that same expression, so the rebuild keeps them in step: the
+	// payload reports the run's 5, not batch 1's 2. relationship_count and
+	// orphan_rate were the same shape and are folded by dev (#1622, fixed by
+	// #1625): ProposedRelationships and OrphanEntities accumulate, and
+	// syncDebugInfoProposedTotals rewrites both keys from them. These two
+	// entities have no relationships, so every entity is an orphan: 0 proposed
+	// relationships and an orphan_rate of 5/5.
+	require.Equal(t, float64(5), stored.DebugInfo["entity_count"],
+		"entity_count is folded from TotalItems so it agrees with total_items in the same record")
+	require.Equal(t, float64(0), stored.DebugInfo["relationship_count"],
+		"relationship_count is the folded ProposedRelationships, not batch 1's")
+	require.Equal(t, float64(1), stored.DebugInfo["orphan_rate"],
+		"orphan_rate is re-derived over the folded totals, not batch 1's rate")
+	require.Equal(t, 5, stored.TotalItems,
+		"the persisted column the payload now agrees with (dev #1616 folds it)")
+}
+
+// TestPersistResultsReportsResolvedFallbackWithoutRejections pins the other half
+// of the report: a run that rejected nothing still says which policy was in
+// force, so a run's result is self-describing rather than silent about the rule
+// it applied.
+func TestPersistResultsReportsResolvedFallbackWithoutRejections(t *testing.T) {
+	h := newFallbackHarness(t, pipeline.UnknownTypeThing)
+	output := &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{
+		{TempID: "p1", Name: "Ada", Type: "Person"}, // installed, so nothing is rejected
+	}}
+
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
+	require.NoError(t, err)
+
+	require.Equal(t, pipeline.UnknownTypeThing, result.ResolvedUnknownTypeFallback)
+	require.Empty(t, result.RejectedObjectTypeCounts, "nothing was rejected, so there is no count to report")
+	require.Equal(t, 1, result.ObjectsCreated)
+	require.Equal(t, 0, result.DroppedObjects)
+}
+
 // TestPersistResultsUnknownTypeQuarantine pins the default branch: an object
 // whose type is outside the effective schema is not written, and exactly one
 // quarantine row retains its payload.

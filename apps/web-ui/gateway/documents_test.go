@@ -2039,6 +2039,76 @@ func TestRenderExtractionJobRowBadgeCount(t *testing.T) {
 	}
 }
 
+// TestRenderExtractionJobRowRejectedTypes pins 8.6's operator surface: the
+// document's extraction-history row names each proposed type the run rejected,
+// with its per-entity count, and the fallback policy that decided their fate.
+// The counts arrive through debug_info as decoded JSON (float64), which is the
+// shape the gateway actually receives.
+func TestRenderExtractionJobRowRejectedTypes(t *testing.T) {
+	job := ExtractionJob{
+		ID:        "job1",
+		Status:    "completed",
+		CreatedAt: "2026-08-26T10:00:00Z",
+		DebugInfo: map[string]any{
+			"unknown_type_fallback":       "quarantine",
+			"rejected_object_type_counts": map[string]any{"Personnel": float64(2), "Aircraft": float64(1)},
+		},
+	}
+	html := renderHTML(t, extractionJobRow("d1", job, nil))
+
+	if !strings.Contains(html, `data-testid="extraction-rejected-type"`) {
+		t.Fatalf("row must render the rejected-type badges:\n%s", html)
+	}
+	if !strings.Contains(html, "Personnel ×2") || !strings.Contains(html, "Aircraft ×1") {
+		t.Errorf("row must render one badge per rejected type with its count:\n%s", html)
+	}
+	// Sorted by type name, so the rendering does not depend on map order.
+	if strings.Index(html, "Aircraft ×1") > strings.Index(html, "Personnel ×2") {
+		t.Errorf("rejected types must be sorted by name:\n%s", html)
+	}
+	if !strings.Contains(html, "fallback: quarantine") {
+		t.Errorf("row must name the resolved fallback:\n%s", html)
+	}
+}
+
+// TestRenderExtractionJobRowNoRejectedTypes pins the negative: a run that
+// rejected nothing (or predates the report) renders no rejected-type badge and
+// no fallback badge, so an ordinary run's row is unchanged.
+func TestRenderExtractionJobRowNoRejectedTypes(t *testing.T) {
+	for _, debugInfo := range []map[string]any{
+		nil,
+		{"unknown_type_fallback": "thing"}, // the policy was reported, nothing was rejected
+	} {
+		job := ExtractionJob{ID: "job1", Status: "completed", CreatedAt: "2026-08-26T10:00:00Z", DebugInfo: debugInfo}
+		html := renderHTML(t, extractionJobRow("d1", job, nil))
+		if strings.Contains(html, `data-testid="extraction-rejected-type"`) {
+			t.Errorf("a run with no rejections must render no rejected-type badge:\n%s", html)
+		}
+		if strings.Contains(html, "fallback:") {
+			t.Errorf("the fallback badge is only meaningful beside rejections:\n%s", html)
+		}
+	}
+}
+
+// TestExtractionJobRejectedTypeCountsValues pins the helper's number handling:
+// int (structs built in tests) and float64/int64 (decoded JSON) all decode, and
+// an unparsable value is skipped rather than rendered as 0.
+func TestExtractionJobRejectedTypeCountsValues(t *testing.T) {
+	job := ExtractionJob{DebugInfo: map[string]any{
+		"rejected_object_type_counts": map[string]any{
+			"Int":    2,
+			"Float":  1.0,
+			"Int64":  int64(3),
+			"String": "nonsense",
+		},
+	}}
+	got := job.RejectedTypeCounts()
+	want := []RejectedTypeCount{{Type: "Float", Count: 1}, {Type: "Int", Count: 2}, {Type: "Int64", Count: 3}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("RejectedTypeCounts() = %+v, want %+v", got, want)
+	}
+}
+
 // TestDocumentSubPageRoutes exercises the chunks/extractions sub-pages, the
 // lazy per-job detail partial, the binary file proxy, and the merge PRG flow
 // against the fake backend.
