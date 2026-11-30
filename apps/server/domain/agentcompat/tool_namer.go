@@ -109,12 +109,13 @@ var internalToolNames = map[string]struct{}{
 	"document-delete": {},
 
 	// ── Skills ──────────────────────────────────────────────────────────────
-	"skill-list":   {},
-	"skill-get":    {},
-	"skill-create": {},
-	"skill-update": {},
-	"skill-patch":  {},
-	"skill-delete": {},
+	"skill-list":     {},
+	"skill-get":      {},
+	"skill-file-get": {},
+	"skill-create":   {},
+	"skill-update":   {},
+	"skill-patch":    {},
+	"skill-delete":   {},
 
 	// ── Blueprints ──────────────────────────────────────────────────────────
 	"blueprint-list":                   {},
