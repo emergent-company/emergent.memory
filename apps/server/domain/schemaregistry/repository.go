@@ -796,7 +796,27 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 			ProjectedAncestors: projected,
 		}
 
-		_, err = tx.NewInsert().Model(entry).Returning("id, created_at, updated_at").Exec(ctx)
+		// Write the row with `enabled` named explicitly. The entity tags the
+		// column `default:true`, and bun omits a zero-valued field that carries
+		// a `default` tag from the INSERT — so a struct-model insert would send
+		// no `enabled` column and the database default `true` would apply over a
+		// request's `enabled: false` (#1650). The tag is right for every writer
+		// that does not mention the column, and this is the one create that can
+		// legitimately carry `false`, so the insert names the column rather than
+		// dropping the tag (which would make an unset Enabled write `false`
+		// instead of taking the column default).
+		_, err = tx.NewRaw(`
+			INSERT INTO kb.project_object_schema_registry
+				(id, project_id, type_name, source, schema_version, json_schema,
+				 ui_config, extraction_config, enabled, description, namespace,
+				 created_by, created_at, updated_at, parent_type, projected)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			entry.ID, entry.ProjectID, entry.TypeName, entry.Source, entry.SchemaVersion,
+			string(entry.JSONSchema), jsonValue(entry.UIConfig), jsonValue(entry.ExtractionConfig),
+			entry.Enabled, entry.Description, entry.Namespace, userID,
+			entry.CreatedAt, entry.UpdatedAt, entry.ParentType, entry.Projected,
+		).Exec(ctx)
 		if err != nil {
 			if isDuplicateTypeName(err) {
 				// The pre-check above is a race window, not a guard: a concurrent
