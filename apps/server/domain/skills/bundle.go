@@ -31,12 +31,12 @@ const agentskillsNamePattern = `^[a-z0-9]+(-[a-z0-9]+)*$`
 // and the importer carries. Unknown keys are ignored: the format is additive and
 // a bundle must not fail because a newer field exists.
 type BundleFrontmatter struct {
-	Name          string            `yaml:"name"                    json:"name"`
-	Description   string            `yaml:"description"             json:"description"`
-	License       string            `yaml:"license,omitempty"       json:"license,omitempty"`
-	Compatibility string            `yaml:"compatibility,omitempty" json:"compatibility,omitempty"`
-	AllowedTools  StringList        `yaml:"allowed-tools,omitempty" json:"allowed-tools,omitempty"`
-	Metadata      map[string]string `yaml:"metadata,omitempty"      json:"metadata,omitempty"`
+	Name          string         `yaml:"name"                    json:"name"`
+	Description   string         `yaml:"description"             json:"description"`
+	License       string         `yaml:"license,omitempty"       json:"license,omitempty"`
+	Compatibility string         `yaml:"compatibility,omitempty" json:"compatibility,omitempty"`
+	AllowedTools  StringList     `yaml:"allowed-tools,omitempty" json:"allowed-tools,omitempty"`
+	Metadata      map[string]any `yaml:"metadata,omitempty"      json:"metadata,omitempty"`
 }
 
 // StringList decodes a YAML value that may be either a sequence or the
@@ -214,7 +214,7 @@ func WalkSkillDir(fsys fs.FS, dir string) (*Bundle, []string, error) {
 	sort.Strings(warnings)
 
 	sort.Slice(bundle.Files, func(i, j int) bool { return bundle.Files[i].Path < bundle.Files[j].Path })
-	if err := ValidateBundleFiles(bundle.Files, 0, 0); err != nil {
+	if err := ValidateBundleFiles(bundle.Files, DefaultMaxFileBytes, DefaultMaxBundleBytes, DefaultMaxBundleFiles); err != nil {
 		return nil, nil, err
 	}
 	return bundle, warnings, nil

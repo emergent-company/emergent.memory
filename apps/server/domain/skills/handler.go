@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -55,9 +56,9 @@ func (h *Handler) ListGlobalSkills(c echo.Context) error {
 		return err
 	}
 
-	dtos := make([]*SkillDTO, 0, len(skills))
-	for _, s := range skills {
-		dtos = append(dtos, s.ToDTO())
+	dtos, err := h.withFiles(c.Request().Context(), skills)
+	if err != nil {
+		return err
 	}
 	return c.JSON(http.StatusOK, ListSkillsResponse{Data: dtos})
 }
@@ -133,7 +134,11 @@ func (h *Handler) GetSkill(c echo.Context) error {
 		return err
 	}
 
-	return c.JSON(http.StatusOK, skill.ToDTO())
+	dto, err := h.skillWithFiles(c.Request().Context(), skill)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, dto)
 }
 
 // UpdateGlobalSkill handles PATCH /api/skills/:id
@@ -180,7 +185,11 @@ func (h *Handler) UpdateSkill(c echo.Context) error {
 		return err
 	}
 
-	return c.JSON(http.StatusOK, skill.ToDTO())
+	out, err := h.skillWithFiles(c.Request().Context(), skill)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, out)
 }
 
 // DeleteGlobalSkill handles DELETE /api/skills/:id
@@ -248,9 +257,9 @@ func (h *Handler) ListOrgSkills(c echo.Context) error {
 		return err
 	}
 
-	dtos := make([]*SkillDTO, 0, len(skills))
-	for _, s := range skills {
-		dtos = append(dtos, s.ToDTO())
+	dtos, err := h.withFiles(c.Request().Context(), skills)
+	if err != nil {
+		return err
 	}
 	return c.JSON(http.StatusOK, ListSkillsResponse{Data: dtos})
 }
@@ -395,9 +404,9 @@ func (h *Handler) ListProjectSkills(c echo.Context) error {
 		return err
 	}
 
-	dtos := make([]*SkillDTO, 0, len(skills))
-	for _, s := range skills {
-		dtos = append(dtos, s.ToDTO())
+	dtos, err := h.withFiles(c.Request().Context(), skills)
+	if err != nil {
+		return err
 	}
 	return c.JSON(http.StatusOK, ListSkillsResponse{Data: dtos})
 }
@@ -511,7 +520,11 @@ func (h *Handler) RestoreProjectSkill(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, restored.ToDTO())
+	out, err := h.skillWithFiles(c.Request().Context(), restored)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, out)
 }
 
 // DeleteProjectSkill handles DELETE /api/projects/:projectId/skills/:id
@@ -539,6 +552,34 @@ func (h *Handler) DeleteProjectSkill(c echo.Context) error {
 }
 
 // --- Helpers ---
+
+// withFiles attaches each skill's file metadata to a page in one query. The
+// bytes stay behind the per-file read surface: a list response carries paths,
+// sizes, modes and hashes only.
+func (h *Handler) withFiles(ctx context.Context, list []*Skill) ([]*SkillDTO, error) {
+	ids := make([]uuid.UUID, len(list))
+	for i, s := range list {
+		ids[i] = s.ID
+	}
+	byID, err := h.repo.FilesBySkillIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	dtos := make([]*SkillDTO, 0, len(list))
+	for _, s := range list {
+		dtos = append(dtos, s.ToDTO().WithFiles(byID[s.ID]))
+	}
+	return dtos, nil
+}
+
+// skillWithFiles attaches one skill's file metadata for a single-skill response.
+func (h *Handler) skillWithFiles(ctx context.Context, s *Skill) (*SkillDTO, error) {
+	byID, err := h.repo.FilesBySkillIDs(ctx, []uuid.UUID{s.ID})
+	if err != nil {
+		return nil, err
+	}
+	return s.ToDTO().WithFiles(byID[s.ID]), nil
+}
 
 // requireOrgMember asserts the authenticated caller is a member of orgID.
 // Returns 401 when no authenticated user is present, 403 when the caller is not

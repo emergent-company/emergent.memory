@@ -46,13 +46,17 @@ type SkillMetadata struct {
 	// Provenance fields. These are preserved verbatim by the server on update and
 	// never inferred or overwritten, with the exception of ContentHash which is
 	// always computed server-side from the skill content at write time.
-	Source      string `json:"source,omitempty"`       // manual | cli | blueprint | agent | marketplace
-	License     string `json:"license,omitempty"`      // SPDX identifier or free text
-	Version     string `json:"version,omitempty"`      // skill version string
-	SourceURL   string `json:"source_url,omitempty"`   // URL the skill was imported from
-	OriginID    string `json:"origin_id,omitempty"`    // external identifier of the source skill
-	ContentHash string `json:"content_hash,omitempty"` // SHA-256 of content, computed server-side
-	FilesHash   string `json:"files_hash,omitempty"`   // SHA-256 over the bundle's sorted (path, mode, sha256) triples, computed server-side
+	Source  string `json:"source,omitempty"`  // manual | cli | blueprint | agent | marketplace
+	License string `json:"license,omitempty"` // SPDX identifier or free text
+	// Compatibility and AllowedTools are the agentskills.io optional fields, kept
+	// so an import is queryable and an export can reconstruct the frontmatter.
+	Compatibility string   `json:"compatibility,omitempty"`
+	AllowedTools  []string `json:"allowed_tools,omitempty"`
+	Version       string   `json:"version,omitempty"`      // skill version string
+	SourceURL     string   `json:"source_url,omitempty"`   // URL the skill was imported from
+	OriginID      string   `json:"origin_id,omitempty"`    // external identifier of the source skill
+	ContentHash   string   `json:"content_hash,omitempty"` // SHA-256 of content, computed server-side
+	FilesHash     string   `json:"files_hash,omitempty"`   // SHA-256 over the bundle's sorted (path, mode, sha256) triples, computed server-side
 
 	// Capture provenance. Populated when an agent-created skill is applied from
 	// a proposal; empty for user-authored skills.

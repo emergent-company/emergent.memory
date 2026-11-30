@@ -965,23 +965,46 @@ func loadSkillDir(fsys fs.FS, dir string) ([]SkillManifest, error) {
 	}
 	var out []SkillManifest
 	for _, e := range entries {
+		name := e.Name()
+		// A symlinked skill directory is skipped, not followed: the walker
+		// refuses symlinks inside a bundle, and following one here would make
+		// the imported content depend on where the repository was checked out.
+		if e.Type()&fs.ModeSymlink != 0 {
+			slog.Default().Warn("skipping symlinked skill directory",
+				slog.String("skills_dir", dir), slog.String("entry", name))
+			continue
+		}
 		if !e.IsDir() {
 			continue
 		}
-		bundle, warnings, err := skills.WalkSkillDir(fsys, path.Join(dir, e.Name()))
+		// A subdirectory without SKILL.md is not a skill (README directories,
+		// scratch folders). Skip it with a warning rather than failing the whole
+		// blueprint import; a directory that DOES have SKILL.md is validated
+		// strictly by the walker.
+		if _, statErr := fs.Stat(fsys, path.Join(dir, name, skills.SkillDirFile)); statErr != nil {
+			slog.Default().Warn("skipping directory without SKILL.md",
+				slog.String("skills_dir", dir), slog.String("entry", name))
+			continue
+		}
+		bundle, warnings, err := skills.WalkSkillDir(fsys, path.Join(dir, name))
 		if err != nil {
-			return nil, apperror.NewValidationf("invalid skill %s: %v", e.Name(), err)
+			return nil, apperror.NewValidationf("invalid skill %s: %v", name, err)
 		}
 		for _, w := range warnings {
 			slog.Default().Warn("skill bundle warning", slog.String("skill", e.Name()), slog.String("warning", w))
 		}
-		sm := SkillManifest{
-			Name:        bundle.Frontmatter.Name,
-			Description: bundle.Frontmatter.Description,
-			Content:     bundle.Body,
-		}
+		files := make([]SkillFileManifest, 0, len(bundle.Files))
 		for _, f := range bundle.Files {
-			sm.Files = append(sm.Files, SkillFileManifest{Path: f.Path, Content: f.Content, Mode: f.Mode})
+			files = append(files, SkillFileManifest{Path: f.Path, Content: f.Content, Mode: f.Mode})
+		}
+		sm := SkillManifest{
+			Name:          bundle.Frontmatter.Name,
+			Description:   bundle.Frontmatter.Description,
+			Content:       bundle.Body,
+			License:       bundle.Frontmatter.License,
+			Compatibility: bundle.Frontmatter.Compatibility,
+			AllowedTools:  bundle.Frontmatter.AllowedTools,
+			Files:         &files,
 		}
 		if len(bundle.Frontmatter.Metadata) > 0 {
 			sm.Metadata = make(map[string]any, len(bundle.Frontmatter.Metadata))

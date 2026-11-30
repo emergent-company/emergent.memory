@@ -775,6 +775,7 @@ func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifes
 	maxContentSize := s.skillsRepo.MaxContentSize()
 	for _, sm := range skillManifests {
 		md := toSkillMetadata(sm.Metadata)
+		md = mergeFrontmatterMetadata(md, sm)
 
 		if cur := byName[sm.Name]; cur != nil {
 			dto := &skills.UpdateSkillDTO{
@@ -787,7 +788,14 @@ func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifes
 			if err := skills.ValidateUpdateSkill(*dto, maxContentSize); err != nil {
 				return counts, err
 			}
-			if _, err := s.skillsRepo.UpdateWithFiles(ctx, cur.ID, dto, SkillFiles(sm.Files)); err != nil {
+			files, replace := SkillFiles(sm.Files)
+			var err error
+			if replace {
+				_, err = s.skillsRepo.UpdateWithFiles(ctx, cur.ID, dto, files)
+			} else {
+				_, err = s.skillsRepo.Update(ctx, cur.ID, dto)
+			}
+			if err != nil {
 				return counts, err
 			}
 			counts.Updated++
@@ -819,7 +827,8 @@ func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifes
 			Metadata:    md,
 			// nil ProjectID/OrgID = global scope
 		}
-		if err := s.skillsRepo.CreateWithFiles(ctx, skill, SkillFiles(sm.Files)); err != nil {
+		files, _ := SkillFiles(sm.Files)
+		if err := s.skillsRepo.CreateWithFiles(ctx, skill, files); err != nil {
 			return counts, err
 		}
 		counts.Created++
@@ -1385,6 +1394,30 @@ func agentUIConfig(ui *AgentUIManifest) json.RawMessage {
 		return nil
 	}
 	return raw
+}
+
+// mergeFrontmatterMetadata folds the optional agentskills.io frontmatter
+// fields (license, compatibility, allowed-tools) into the manifest's opaque
+// metadata, so an import is queryable rather than parsed and dropped. A field
+// the source leaves empty is not written, which keeps an update from clearing
+// provenance it did not provide.
+func mergeFrontmatterMetadata(md *skills.SkillMetadata, sm SkillManifest) *skills.SkillMetadata {
+	if sm.License == "" && sm.Compatibility == "" && len(sm.AllowedTools) == 0 {
+		return md
+	}
+	if md == nil {
+		md = &skills.SkillMetadata{}
+	}
+	if sm.License != "" {
+		md.License = sm.License
+	}
+	if sm.Compatibility != "" {
+		md.Compatibility = sm.Compatibility
+	}
+	if len(sm.AllowedTools) > 0 {
+		md.AllowedTools = append([]string(nil), sm.AllowedTools...)
+	}
+	return md
 }
 
 // toSkillMetadata converts manifest metadata (opaque map) into a typed

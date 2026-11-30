@@ -39,6 +39,12 @@ func WithMaxContentSize(n int) RepositoryOption {
 	return func(r *Repository) { r.maxContentSize = n }
 }
 
+// WithMaxFileBytes overrides the maximum allowed size of one file in a skill
+// bundle. Values <= 0 fall back to DefaultMaxFileBytes.
+func WithMaxFileBytes(n int) RepositoryOption {
+	return func(r *Repository) { r.maxFileBytes = n }
+}
+
 // WithMaxBundleBytes overrides the maximum total size of a skill's file bundle.
 // Values <= 0 fall back to DefaultMaxBundleBytes.
 func WithMaxBundleBytes(n int) RepositoryOption {
@@ -64,6 +70,7 @@ type Repository struct {
 	log            *slog.Logger
 	embedder       Embedder // nil when embeddings are disabled/unavailable
 	maxContentSize int
+	maxFileBytes   int
 	maxBundleBytes int
 	maxBundleFiles int
 	notifier       SkillEventNotifier // nil when the notifications domain is not loaded
@@ -75,6 +82,7 @@ func NewRepository(db bun.IDB, log *slog.Logger, opts ...RepositoryOption) *Repo
 		db:             db,
 		log:            log.With(logger.Scope("skills.repo")),
 		maxContentSize: DefaultMaxContentSize,
+		maxFileBytes:   DefaultMaxFileBytes,
 		maxBundleBytes: DefaultMaxBundleBytes,
 		maxBundleFiles: DefaultMaxBundleFiles,
 	}
@@ -88,6 +96,11 @@ func NewRepository(db bun.IDB, log *slog.Logger, opts ...RepositoryOption) *Repo
 // default when unset).
 func (r *Repository) MaxContentSize() int {
 	return normalizeMaxContentSize(r.maxContentSize)
+}
+
+// MaxFileBytes returns the configured per-file size cap.
+func (r *Repository) MaxFileBytes() int {
+	return normalizeMaxFileBytes(r.maxFileBytes)
 }
 
 // MaxBundleBytes returns the configured bundle size cap.
@@ -431,15 +444,25 @@ func (r *Repository) Create(ctx context.Context, s *Skill) error {
 // CreateWithFiles inserts a skill and its whole file bundle in one transaction:
 // a failure leaves neither the skill nor its files. This is the blueprint
 // ingestion path, where a skill without its scripts would be a broken skill.
+//
+// A nil files slice is a plain create (no bundle described, so no
+// metadata.files_hash); a non-nil slice, including an empty one, records the
+// bundle and its hash.
 func (r *Repository) CreateWithFiles(ctx context.Context, s *Skill, files []SkillFile) error {
-	hash, err := r.prepareFiles(s.ID, files)
-	if err != nil {
-		return err
+	var hash string
+	if files != nil {
+		var err error
+		if hash, err = r.prepareFiles(s.ID, files); err != nil {
+			return err
+		}
 	}
 	embedding := r.prepareCreate(ctx, s)
-	err = r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if err := r.createTx(ctx, tx, s, embedding); err != nil {
 			return err
+		}
+		if files == nil {
+			return nil
 		}
 		return r.replaceFilesTx(ctx, tx, s.ID, files, hash)
 	})
@@ -485,10 +508,19 @@ func (r *Repository) Update(ctx context.Context, id uuid.UUID, dto *UpdateSkillD
 // UpdateWithFiles applies an update and replaces the whole file bundle in one
 // transaction. Used by blueprint ingestion, where the manifest's directory tree
 // is authoritative: a file the tree no longer carries must disappear.
+//
+// A nil files slice means the caller did not describe a bundle, so the stored
+// files are left untouched; an empty, non-nil slice is authoritative and
+// clears them. Use ReplaceFiles to delete a bundle explicitly. The distinction
+// exists because a JSON blueprint manifest without a `files` key must not
+// silently wipe a skill's scripts, while a directory import must.
 func (r *Repository) UpdateWithFiles(ctx context.Context, id uuid.UUID, dto *UpdateSkillDTO, files []SkillFile) (*Skill, error) {
-	hash, err := r.prepareFiles(id, files)
-	if err != nil {
-		return nil, err
+	var hash string
+	if files != nil {
+		var err error
+		if hash, err = r.prepareFiles(id, files); err != nil {
+			return nil, err
+		}
 	}
 	existing, err := r.FindByID(ctx, id)
 	if err != nil {
@@ -504,6 +536,9 @@ func (r *Repository) UpdateWithFiles(ctx context.Context, id uuid.UUID, dto *Upd
 		if err := r.updateTx(ctx, tx, existing, descriptionChanged, embedding); err != nil {
 			return err
 		}
+		if files == nil {
+			return nil
+		}
 		return r.replaceFilesTx(ctx, tx, id, files, hash)
 	})
 	if err != nil {
@@ -516,6 +551,12 @@ func (r *Repository) UpdateWithFiles(ctx context.Context, id uuid.UUID, dto *Upd
 // applyUpdateFields mutates existing in place from dto and reports whether the
 // description changed (and therefore needs a fresh embedding).
 func applyUpdateFields(existing *Skill, dto *UpdateSkillDTO) bool {
+	// files_hash is server-owned like content_hash: a metadata replacement must
+	// not clear it (which would make the bundle look unhashed) or forge it.
+	prevFilesHash := ""
+	if existing.Metadata != nil {
+		prevFilesHash = existing.Metadata.FilesHash
+	}
 	if dto.Description != nil {
 		existing.Description = *dto.Description
 	}
@@ -529,6 +570,9 @@ func applyUpdateFields(existing *Skill, dto *UpdateSkillDTO) bool {
 	// (it is the one metadata field the server owns and may overwrite).
 	ensureMetadata(existing)
 	existing.Metadata.ContentHash = computeContentHash(existing.Content)
+	if prevFilesHash != "" {
+		existing.Metadata.FilesHash = prevFilesHash
+	}
 	existing.UpdatedAt = time.Now()
 	return dto.Description != nil
 }
@@ -656,6 +700,30 @@ func (r *Repository) ListFiles(ctx context.Context, skillID uuid.UUID) ([]SkillF
 	return metas, nil
 }
 
+// FilesBySkillIDs returns file metadata for a page of skills in one query,
+// keyed by skill id. A list handler must not issue one query per skill, and it
+// must not read bytes.
+func (r *Repository) FilesBySkillIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]SkillFileMeta, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var files []*SkillFile
+	err := r.db.NewSelect().
+		Model(&files).
+		Column("skill_id", "path", "size", "mode", "sha256").
+		Where("sf.skill_id IN (?)", bun.In(ids)).
+		OrderExpr("sf.skill_id ASC, sf.path ASC").
+		Scan(ctx)
+	if err != nil {
+		return nil, apperror.NewInternal("failed to list skill files", err)
+	}
+	out := make(map[uuid.UUID][]SkillFileMeta, len(ids))
+	for _, f := range files {
+		out[f.SkillID] = append(out[f.SkillID], f.Meta())
+	}
+	return out, nil
+}
+
 // ListFilesWithContent returns a skill's stored files including their bytes.
 // It is the materialisation and export read path; every other caller should use
 // ListFiles.
@@ -723,7 +791,7 @@ func (r *Repository) ReplaceFiles(ctx context.Context, skillID uuid.UUID, files 
 // prepareFiles validates and stamps a bundle, returning its hash. Validation
 // runs before any transaction so a rejected bundle writes nothing.
 func (r *Repository) prepareFiles(skillID uuid.UUID, files []SkillFile) (string, error) {
-	if err := ValidateBundleFiles(files, r.MaxBundleBytes(), r.MaxBundleFiles()); err != nil {
+	if err := ValidateBundleFiles(files, r.MaxFileBytes(), r.MaxBundleBytes(), r.MaxBundleFiles()); err != nil {
 		return "", err
 	}
 	for i := range files {

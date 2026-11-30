@@ -185,3 +185,86 @@ func TestRepository_ReplaceFiles_EnforcesCaps(t *testing.T) {
 	require.NoError(t, listErr)
 	assert.Empty(t, files)
 }
+
+// A nil file list means "the caller did not describe a bundle" and must leave
+// the stored one alone; an empty list means "the source tree has no files" and
+// must clear it. Only the second is destructive.
+func TestRepository_UpdateWithFiles_NilLeavesBundleEmptyClears(t *testing.T) {
+	repo, s := createBundleSkill(t)
+	ctx := context.Background()
+
+	_, err := repo.ReplaceFiles(ctx, s.ID, []SkillFile{mkFile("keep.md", "k", FileModeData)})
+	require.NoError(t, err)
+
+	body := "new body"
+	_, err = repo.UpdateWithFiles(ctx, s.ID, &UpdateSkillDTO{Content: &body}, nil)
+	require.NoError(t, err)
+	files, err := repo.ListFiles(ctx, s.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"keep.md"}, filePaths(files), "nil must not delete the bundle")
+
+	_, err = repo.UpdateWithFiles(ctx, s.ID, &UpdateSkillDTO{Content: &body}, []SkillFile{})
+	require.NoError(t, err)
+	files, err = repo.ListFiles(ctx, s.ID)
+	require.NoError(t, err)
+	assert.Empty(t, files, "an authoritative empty tree deletes the bundle")
+}
+
+// files_hash is computed by the server. A client metadata body must not be able
+// to clear it (which would make the bundle look unhashed) or forge it.
+func TestRepository_Update_PreservesFilesHash(t *testing.T) {
+	repo, s := createBundleSkill(t)
+	ctx := context.Background()
+
+	hash, err := repo.ReplaceFiles(ctx, s.ID, []SkillFile{mkFile("a.md", "a", FileModeData)})
+	require.NoError(t, err)
+
+	body := "changed"
+	_, err = repo.Update(ctx, s.ID, &UpdateSkillDTO{
+		Content:  &body,
+		Metadata: &SkillMetadata{FilesHash: "forged", Source: "cli"},
+	})
+	require.NoError(t, err)
+
+	refreshed, err := repo.FindByID(ctx, s.ID)
+	require.NoError(t, err)
+	require.NotNil(t, refreshed.Metadata)
+	assert.Equal(t, hash, refreshed.Metadata.FilesHash, "files_hash stays server-owned")
+	assert.Equal(t, "cli", refreshed.Metadata.Source, "the rest of a metadata replacement still applies")
+}
+
+func TestRepository_WithMaxFileBytes(t *testing.T) {
+	repo, s := createBundleSkill(t, WithMaxFileBytes(4))
+	ctx := context.Background()
+
+	require.Equal(t, 4, repo.MaxFileBytes())
+	_, err := repo.ReplaceFiles(ctx, s.ID, []SkillFile{mkFile("big.bin", "12345", FileModeData)})
+	requireValidationErr(t, err)
+
+	_, err = repo.ReplaceFiles(ctx, s.ID, []SkillFile{mkFile("ok.bin", "1234", FileModeData)})
+	require.NoError(t, err)
+}
+
+// A list handler reads every skill's metadata in one query, not one query per
+// skill.
+func TestRepository_FilesBySkillIDs(t *testing.T) {
+	repo, s := createBundleSkill(t)
+	ctx := context.Background()
+	other := testSkill("bundle-"+uuid.NewString(), s.ProjectID)
+	require.NoError(t, repo.Create(ctx, other))
+
+	_, err := repo.ReplaceFiles(ctx, s.ID, []SkillFile{
+		mkFile("a.md", "a", FileModeData),
+		mkFile("b.md", "b", FileModeData),
+	})
+	require.NoError(t, err)
+
+	byID, err := repo.FilesBySkillIDs(ctx, []uuid.UUID{s.ID, other.ID})
+	require.NoError(t, err)
+	require.Len(t, byID[s.ID], 2)
+	assert.Empty(t, byID[other.ID], "a skill with no bundle has no entry")
+
+	empty, err := repo.FilesBySkillIDs(ctx, nil)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+}

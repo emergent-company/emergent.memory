@@ -90,7 +90,7 @@ func ValidateUpdateSkill(dto UpdateSkillDTO, maxContentSize int) error {
 const (
 	DefaultMaxBundleBytes = 5 << 20 // 5 MiB total across a bundle
 	DefaultMaxBundleFiles = 200     // files per bundle
-	MaxSkillFileBytes     = 1 << 20 // 1 MiB per file
+	DefaultMaxFileBytes   = 1 << 20 // 1 MiB per file
 	MaxDescriptionLength  = 1024    // agentskills.io description limit
 	maxFilePathLen        = 1024    // bytes, whole relative path
 	maxPathSegmentLen     = 255     // bytes, one path segment
@@ -162,7 +162,8 @@ func ValidateFilePath(p string) error {
 // path is contained, no path is the skill body, every mode is normalised, and
 // the per-file, total-size and file-count caps hold. It is all-or-nothing — an
 // importer must never store a partial bundle.
-func ValidateBundleFiles(files []SkillFile, maxBundleBytes, maxBundleFiles int) error {
+func ValidateBundleFiles(files []SkillFile, maxFileBytes, maxBundleBytes, maxBundleFiles int) error {
+	maxFileBytes = normalizeMaxFileBytes(maxFileBytes)
 	maxBundleBytes = normalizeMaxBundleBytes(maxBundleBytes)
 	maxBundleFiles = normalizeMaxBundleFiles(maxBundleFiles)
 
@@ -188,9 +189,9 @@ func ValidateBundleFiles(files []SkillFile, maxBundleBytes, maxBundleFiles int) 
 			return err
 		}
 		size := len(f.Content)
-		if size > MaxSkillFileBytes {
+		if size > maxFileBytes {
 			return apperror.NewValidationf(
-				"file %q is %d bytes; the per-file limit is %d", f.Path, size, MaxSkillFileBytes)
+				"file %q is %d bytes; the per-file limit is %d", f.Path, size, maxFileBytes)
 		}
 		total += size
 		if total > maxBundleBytes {
@@ -199,6 +200,14 @@ func ValidateBundleFiles(files []SkillFile, maxBundleBytes, maxBundleFiles int) 
 		}
 	}
 	return nil
+}
+
+// normalizeMaxFileBytes returns max when positive, falling back to the default.
+func normalizeMaxFileBytes(max int) int {
+	if max <= 0 {
+		return DefaultMaxFileBytes
+	}
+	return max
 }
 
 // normalizeMaxBundleBytes returns max when positive, falling back to the default.

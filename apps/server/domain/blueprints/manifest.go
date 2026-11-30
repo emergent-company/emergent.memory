@@ -274,11 +274,20 @@ type SkillManifest struct {
 	Description string         `json:"description"`
 	Content     string         `json:"content"` // the SKILL.md body
 	Metadata    map[string]any `json:"metadata,omitempty"`
+	// Optional agentskills.io frontmatter fields, carried so an import is
+	// queryable through the skill's metadata and an export can rebuild the
+	// frontmatter.
+	License       string   `json:"license,omitempty"`
+	Compatibility string   `json:"compatibility,omitempty"`
+	AllowedTools  []string `json:"allowed_tools,omitempty"`
 	// Files are the skill's sibling files (scripts/, references/, assets/),
-	// excluding SKILL.md itself. A blueprint's directory tree is authoritative:
-	// applying it replaces the stored bundle, so a file the tree no longer
-	// carries is deleted.
-	Files []SkillFileManifest `json:"files,omitempty"`
+	// excluding SKILL.md itself. The pointer distinguishes two contracts:
+	// nil means the source did not describe a bundle (a hand-written JSON
+	// manifest with no `files` key) and the stored bundle is left untouched;
+	// non-nil, including an empty slice, means the source tree is
+	// authoritative — applying it replaces the bundle, so a file the tree no
+	// longer carries is deleted.
+	Files *[]SkillFileManifest `json:"files,omitempty"`
 }
 
 // SkillFileManifest is one bundle file as stored in a blueprint manifest.
@@ -291,20 +300,28 @@ type SkillFileManifest struct {
 	Mode    int    `json:"mode,omitempty"` // 420 (0644) | 493 (0755); 0 means 0644
 }
 
-// SkillFiles converts the manifest wire form to the domain form.
-func SkillFiles(in []SkillFileManifest) []skills.SkillFile {
-	if len(in) == 0 {
-		return nil
+// SkillFiles converts the manifest wire form to the domain form. The boolean
+// reports whether the manifest described a bundle at all: false means "leave
+// the stored bundle alone", while true with an empty slice means "the source
+// tree has no files, so delete them".
+func SkillFiles(in *[]SkillFileManifest) ([]skills.SkillFile, bool) {
+	if in == nil {
+		return nil, false
 	}
-	out := make([]skills.SkillFile, len(in))
-	for i, f := range in {
+	if len(*in) == 0 {
+		// Non-nil on purpose: the store reads nil as "bundle not described"
+		// (leave it alone) and an empty slice as "authoritative empty" (clear).
+		return []skills.SkillFile{}, true
+	}
+	out := make([]skills.SkillFile, len(*in))
+	for i, f := range *in {
 		mode := f.Mode
 		if mode == 0 {
 			mode = skills.FileModeData
 		}
 		out[i] = skills.SkillFile{Path: f.Path, Content: f.Content, Mode: mode}
 	}
-	return out
+	return out, true
 }
 
 // SeedManifest describes seed graph objects and relationships.

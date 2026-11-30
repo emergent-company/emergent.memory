@@ -879,6 +879,15 @@ type SkillsConfig struct {
 	// MaxContentSizeBytes is the maximum allowed skill content size in bytes.
 	// Default: 1 MiB (1048576). Values <= 0 fall back to the default.
 	MaxContentSizeBytes int `env:"SKILL_MAX_CONTENT_SIZE_BYTES" envDefault:"1048576"`
+	// MaxFileSizeBytes is the maximum size of one file in a skill bundle, in
+	// bytes. Default: 1 MiB (1048576). Values <= 0 fall back to the default.
+	MaxFileSizeBytes int `env:"SKILL_MAX_FILE_SIZE_BYTES" envDefault:"1048576"`
+	// MaxBundleSizeBytes is the maximum total size of a skill's bundle, in
+	// bytes. Default: 5 MiB (5242880). Values <= 0 fall back to the default.
+	MaxBundleSizeBytes int `env:"SKILL_MAX_BUNDLE_SIZE_BYTES" envDefault:"5242880"`
+	// MaxBundleFiles is the maximum number of files in a skill bundle.
+	// Default: 200. Values <= 0 fall back to the default.
+	MaxBundleFiles int `env:"SKILL_MAX_BUNDLE_FILES" envDefault:"200"`
 }
 
 // MaxContentSize returns the effective content size cap (normalized to the
