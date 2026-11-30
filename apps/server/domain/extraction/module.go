@@ -206,9 +206,13 @@ func RegisterGovernorModeWatcherLifecycle(lc fx.Lifecycle, gov *governor.Governo
 // names: it runs once per server process, before the HTTP server is listening,
 // but off the startup path.
 //
-// The goroutine also recovers a panic for the same reason: a panic on any
-// goroutine takes the whole process down, and this check must never be able to.
-// A recovered panic is logged with SchemaParityAlertMarker and the sweep ends.
+// The goroutine also recovers a panic that escapes the sweep for the same
+// reason: a panic on any goroutine takes the whole process down, and this check
+// must never be able to. A panic inside one project's check is recovered by the
+// sweep's own worker instead, so it makes that project unverified and the rest
+// of the sweep still runs; only a panic on the launching goroutine's own work
+// (listing or aggregating) ends the sweep. Either way the panic is logged with
+// SchemaParityAlertMarker rather than crashing a serving process.
 func RegisterSchemaParitySweepLifecycle(lc fx.Lifecycle, db bun.IDB, log *slog.Logger) {
 	// The sweep outlives OnStart, so its cancel is kept for OnStop: a server
 	// shutting down must stop the sweep instead of letting it query a closed
@@ -230,7 +234,9 @@ func RegisterSchemaParitySweepLifecycle(lc fx.Lifecycle, db bun.IDB, log *slog.L
 				// in any goroutine takes the process down. Swallow one here and
 				// log it with the same alert marker, so a bug in the check is
 				// reported like a divergence instead of crashing a serving
-				// process. The sweep ends; it is not retried.
+				// process. This is the last line of defence for work on this
+				// goroutine; the per-project workers recover their own panics.
+				// The sweep ends; it is not retried.
 				defer func() {
 					if recovered := recover(); recovered != nil {
 						if log != nil {

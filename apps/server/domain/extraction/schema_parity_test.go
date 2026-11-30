@@ -7,8 +7,13 @@ package extraction
 // schema_provider_parity_db_test.go.
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
@@ -178,4 +183,98 @@ func diffStrings(diffs []OfferedDiff) []string {
 		out = append(out, fmt.Sprintf("%s/%s/%s/%s", diff.Kind, diff.Name, diff.Field, diff.Side))
 	}
 	return out
+}
+
+// The sweep fans one check out per live project on a goroutine of its own
+// (#1660). A panic inside one project's check would otherwise take the whole
+// server process down at startup. It must instead be that project's unverified
+// result: the panic is logged with the alert marker, and the sweep still reports
+// the other projects.
+func TestSchemaParitySweepRecoversOneProjectPanic(t *testing.T) {
+	var logs bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&logs, nil))
+
+	differing := ProjectParityReport{
+		ProjectID:   "differing",
+		Extraction:  &ParityViews{Parent: map[string]string{"Movie": "CreativeWork"}},
+		Compiled:    &ParityViews{Parent: map[string]string{}},
+		OfferedDiff: []OfferedDiff{{Name: "Movie", Kind: OfferedDiffKindSet, Side: ParitySideExtraction}},
+	}
+
+	result := sweepSchemaParityProjects(context.Background(), log, []string{"clean", "poisoned", "differing"},
+		func(_ context.Context, projectID string) (ProjectParityReport, error) {
+			switch projectID {
+			case "poisoned":
+				panic("unexpected type assertion while comparing property declarations")
+			case "differing":
+				return differing, nil
+			default:
+				return ProjectParityReport{ProjectID: projectID, Extraction: &ParityViews{}, Compiled: &ParityViews{}}, nil
+			}
+		})
+
+	if result.Checked != 3 {
+		t.Fatalf("Checked = %d, want 3", result.Checked)
+	}
+	if result.Unverified != 1 {
+		t.Fatalf("Unverified = %d, want 1 (the panicking project)", result.Unverified)
+	}
+	if result.Differing != 1 {
+		t.Fatalf("Differing = %d, want 1: a panic on one project must not hide the others' results", result.Differing)
+	}
+	logged := logs.String()
+	for _, want := range []string{SchemaParityAlertMarker, "poisoned", "panicked"} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("panic was not logged with %q; log:\n%s", want, logged)
+		}
+	}
+}
+
+// A recovered panic is an unverified project, not a divergence and not a clean
+// result: a partially built report must never read as either.
+func TestCheckParityProjectRecoveringPanicIsUnverified(t *testing.T) {
+	var logs bytes.Buffer
+	report := checkParityProjectRecovering("poisoned", slog.New(slog.NewTextHandler(&logs, nil)), func() (ProjectParityReport, error) {
+		panic("nil map in property comparison")
+	})
+
+	if report.Verified() {
+		t.Fatalf("a panicking check read as verified: %+v", report)
+	}
+	if report.ProjectID != "poisoned" {
+		t.Fatalf("ProjectID = %q, want the panicking project", report.ProjectID)
+	}
+	if report.ExtractionErr == nil || !strings.Contains(report.ExtractionErr.Error(), "panicked") {
+		t.Fatalf("ExtractionErr = %v, want a panic error", report.ExtractionErr)
+	}
+	if report.Differs() {
+		t.Fatal("a panic must not be reported as a divergence")
+	}
+	if report.Extraction != nil || report.Compiled != nil || len(report.OfferedDiff) != 0 {
+		t.Fatalf("partial report survived the panic: %+v", report)
+	}
+	if !strings.Contains(logs.String(), SchemaParityAlertMarker) {
+		t.Fatalf("panic log lacks the alert marker: %s", logs.String())
+	}
+}
+
+// Without a panic, the worker keeps the behaviour it always had: the check's
+// own report comes back, a returned error marks it unverified, and a report that
+// names no project is attributed to the one it was run for.
+func TestCheckParityProjectRecoveringKeepsCheckResult(t *testing.T) {
+	readErr := errors.New("read failed")
+	var logs bytes.Buffer
+	report := checkParityProjectRecovering("p1", slog.New(slog.NewTextHandler(&logs, nil)), func() (ProjectParityReport, error) {
+		return ProjectParityReport{Extraction: &ParityViews{Parent: map[string]string{}}}, readErr
+	})
+
+	if report.ProjectID != "p1" {
+		t.Fatalf("ProjectID = %q, want p1", report.ProjectID)
+	}
+	if report.Verified() {
+		t.Fatal("a check that returned an error read as verified")
+	}
+	if !errors.Is(report.ExtractionErr, readErr) {
+		t.Fatalf("ExtractionErr = %v, want %v", report.ExtractionErr, readErr)
+	}
 }
