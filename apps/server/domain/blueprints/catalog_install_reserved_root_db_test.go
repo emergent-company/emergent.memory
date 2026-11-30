@@ -248,8 +248,15 @@ func TestInstallCatalogReinstallsOnAStaleRootProject(t *testing.T) {
 // task 2.14's backfill is what makes the echo stoppable without lying, because
 // it clears both the row and the stored declaration the client is echoing.
 //
-// The echoed set is read from the same compiled view the install derives it
-// from, so the test cannot drift from the client's view of "installed".
+// The echoed set is read from a registry-backed list, not from the compiled
+// view: #1571 (fixing #1570) filters the reserved root out of
+// GetCompiledTypesByProject, so the compiled view no longer offers it at all.
+// The stale row is still visible wherever the registry is enumerated —
+// schemaregistry list/get, discovery's existing-type list, the MCP type lists —
+// and that is where a client assembles an "installed set" from today. Those are
+// the surfaces task 2.14 converges, so this test cannot outlive the backfill by
+// accident: the day 2.14 removes the row, liveRegistryTypeNames stops naming
+// the root and this test's fixture assertion fails loudly.
 func TestInstallCatalogRefusesAnEchoedInstalledSetWithTheReservedRoot(t *testing.T) {
 	db := connectTestDB(t)
 	svc, _, schemasRepo := newMigrationService(t, db)
@@ -257,13 +264,11 @@ func TestInstallCatalogRefusesAnEchoedInstalledSetWithTheReservedRoot(t *testing
 	_, projectID := seedProject(t, db)
 	seedPreReservedRootCatalogueProject(t, ctx, db, projectID)
 
-	compiled, err := svc.schemasSvc.GetCompiledTypes(ctx, projectID)
-	require.NoError(t, err)
-	echoed := catalogInstalledTypes(compiled, staleRootPackName)
+	echoed := liveRegistryTypeNames(t, ctx, db, projectID)
 	require.Contains(t, echoed, catalog.RootTypeName,
-		"the stale project's installed set contains the root, which is what a client echoes back")
+		"the stale project's registry lists the root, which is what a client echoes back")
 
-	_, err = svc.InstallCatalog(ctx, projectID, uuid.NewString(), echoed, CatalogPackOptions{}, true, nil)
+	_, err := svc.InstallCatalog(ctx, projectID, uuid.NewString(), echoed, CatalogPackOptions{}, true, nil)
 	require.Error(t, err, "an echoed installed set names the root and is refused")
 	require.Contains(t, err.Error(), "reserved root")
 
