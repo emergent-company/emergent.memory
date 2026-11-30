@@ -1,0 +1,83 @@
+package components
+
+import (
+	"github.com/emergent-company/go-daisy/devmode"
+)
+
+// PropertyTableOpts tunes a PropertyTable.
+type PropertyTableOpts struct {
+	// ID names the table element. A page that folds empty rows names it so its
+	// control can find the rows it owns. Empty emits no id.
+	ID string
+	// TestID is the table's stable data-testid. Empty emits none.
+	TestID string
+	// Class is extra spacing/width classes for the table. The shared
+	// "table table-sm" treatment always applies.
+	Class string
+}
+
+// PropertyTable renders a record's fields as the app's small two-column lookup
+// table: the field name in a row header on the left, its value in the cell
+// beside it, one row per field. Every surface that lists a record as facts
+// rather than as a form renders through here — the object pages' "key facts"
+// and the agent dashboard summary — so the two cannot drift.
+templ PropertyTable(opts ...PropertyTableOpts) {
+	{{ var o PropertyTableOpts
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	class := "table table-sm"
+	if o.Class != "" {
+		class += " " + o.Class
+	} }}
+	<table
+		{ devmode.Attrs(ctx, "components/PropertyTable")... }
+		class={ class }
+		if o.ID != "" {
+			id={ o.ID }
+		}
+		if o.TestID != "" {
+			data-testid={ o.TestID }
+		}
+	>
+		<tbody>
+			{ children... }
+		</tbody>
+	</table>
+}
+
+// PropertyTableRowOpts tunes a PropertyTableRow.
+type PropertyTableRowOpts struct {
+	// Empty marks the value as absent: the shared em dash renders in the value
+	// cell instead of the row's children, and the row is tagged data-empty so a
+	// fold control can find it.
+	Empty bool
+	// Hidden folds the row away with display:none while keeping it in the DOM;
+	// the page's show-empty control toggles it back.
+	Hidden bool
+}
+
+// PropertyTableRow renders one field of a PropertyTable: the label in a row
+// header, the value in the cell beside it. Children are the value slot, so a
+// caller can render a badge where another renders plain text; Empty replaces
+// them with the shared em dash.
+templ PropertyTableRow(label string, opts ...PropertyTableRowOpts) {
+	{{ var o PropertyTableRowOpts
+	if len(opts) > 0 {
+		o = opts[0]
+	} }}
+	<tr
+		{ devmode.Attrs(ctx, "components/PropertyTableRow")... }
+		data-empty?={ o.Empty }
+		style={ templ.KV("display:none", o.Hidden) }
+	>
+		<th scope="row" class="text-muted-faint w-40 py-1 align-top text-xs font-medium whitespace-normal">{ label }</th>
+		<td class="py-1 text-sm break-words">
+			if o.Empty {
+				@EmptyDash()
+			} else {
+				{ children... }
+			}
+		</td>
+	</tr>
+}
