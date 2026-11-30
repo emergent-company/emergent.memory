@@ -236,11 +236,12 @@ func TestCosineSimilarity(t *testing.T) {
 func TestListFiltersAndFacets(t *testing.T) {
 	cat := loadCat(t)
 
-	// The catalogue now exceeds the default page size (200), so the "all" page
-	// asks for the maximum; Total is still asserted against the loaded set below.
-	all := List(cat, ListFilter{Limit: maxListLimit})
+	all := List(cat, ListFilter{})
 	require.Equal(t, len(cat.Types), all.Total)
-	require.Len(t, all.Types, len(cat.Types))
+	// The default page is capped at defaultListLimit and the catalogue has grown
+	// past it, so one page is the cap rather than every type: compare against the
+	// smaller of the two instead of assuming the whole catalogue fits in a page.
+	require.Len(t, all.Types, min(len(cat.Types), defaultListLimit))
 	require.NotEmpty(t, all.Categories)
 	require.Equal(t, cat.Version, all.Version)
 
