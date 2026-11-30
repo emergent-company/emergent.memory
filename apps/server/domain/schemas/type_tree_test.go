@@ -1,11 +1,13 @@
 package schemas
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -408,4 +410,124 @@ func TestPreparePackTypeTreeClassifiesARefusedDeclaration(t *testing.T) {
 	if !strings.Contains(refusal.Error(), "whitespace") {
 		t.Fatalf("refusal = %q, want it to name the padding", refusal.Error())
 	}
+}
+
+// TestResolveTypeSetMatchesApplyTypeInheritance pins task 6.1's shared-resolution
+// contract at the pure layer: the extraction schema provider resolves a declared
+// set through ResolveTypeSet, and the compiled read fills its fields through
+// applyTypeInheritance. Both must answer with the same ancestors, required list
+// and effective properties for every non-shadowed name — that equality is what
+// lets the two read paths agree without the extraction side re-implementing the
+// walk (design D10).
+func TestResolveTypeSetMatchesApplyTypeInheritance(t *testing.T) {
+	declared := func() []ObjectTypeSchema {
+		return []ObjectTypeSchema{
+			{
+				Name:       "CreativeWork",
+				Parent:     "",
+				Properties: json.RawMessage(`{"headline":{"type":"string"}}`),
+				Required:   []string{"name"},
+			},
+			{
+				Name:       "Movie",
+				Parent:     "CreativeWork",
+				Properties: json.RawMessage(`{"duration":{"type":"integer"}}`),
+				Required:   []string{"name"},
+			},
+			{
+				Name:       "Widget",
+				Parent:     "CreativeWork",
+				Properties: json.RawMessage(`{"widget_only":{"type":"string"}}`),
+			},
+			{
+				// The losing declaration of a shadowed name: the compiled read
+				// keeps it in the response marked Shadowed, and neither entry
+				// point may resolve it.
+				Name:       "Movie",
+				Shadowed:   true,
+				Properties: json.RawMessage(`{"loser_only":{"type":"string"}}`),
+			},
+		}
+	}
+
+	resolved, err := ResolveTypeSet(declared())
+	if err != nil {
+		t.Fatalf("ResolveTypeSet: %v", err)
+	}
+	if len(resolved) != 3 {
+		t.Fatalf("resolved %d names, want 3 (shadowed declaration must be skipped): %v", len(resolved), keysOf(resolved))
+	}
+
+	types := declared()
+	if err := applyTypeInheritanceFromSet(t, types); err != nil {
+		t.Fatalf("applyTypeInheritance: %v", err)
+	}
+
+	for _, ty := range types {
+		if ty.Shadowed {
+			if ty.ResolvedProperties != nil || len(ty.Ancestors) != 0 {
+				t.Fatalf("shadowed %q resolved: %+v", ty.Name, ty)
+			}
+			continue
+		}
+		eff, ok := resolved[ty.Name]
+		if !ok {
+			t.Fatalf("%q missing from ResolveTypeSet", ty.Name)
+		}
+		if !slices.Equal(eff.Ancestors, ty.Ancestors) {
+			t.Fatalf("%q ancestors: ResolveTypeSet %v, applyTypeInheritance %v", ty.Name, eff.Ancestors, ty.Ancestors)
+		}
+		if !slices.Equal(eff.Required, ty.ResolvedRequired) {
+			t.Fatalf("%q required: ResolveTypeSet %v, applyTypeInheritance %v", ty.Name, eff.Required, ty.ResolvedRequired)
+		}
+		wantRaw, err := json.Marshal(eff.Properties)
+		if err != nil {
+			t.Fatalf("marshal effective properties: %v", err)
+		}
+		if len(eff.Properties) == 0 {
+			wantRaw = nil
+		}
+		if !bytes.Equal(wantRaw, ty.ResolvedProperties) {
+			t.Fatalf("%q effective properties: ResolveTypeSet %s, applyTypeInheritance %s",
+				ty.Name, wantRaw, ty.ResolvedProperties)
+		}
+	}
+
+	// The resolution is not vacuous: Movie carries its own declaration, its
+	// declared ancestor's, and the reserved root's — including the root's
+	// required name, which the pack set does not declare.
+	movie := resolved["Movie"]
+	if !slices.Equal(movie.Ancestors, []string{"CreativeWork", "Thing"}) {
+		t.Fatalf("Movie ancestors = %v", movie.Ancestors)
+	}
+	for _, key := range []string{"duration", "headline", "url", "identifier"} {
+		if _, ok := movie.Properties[key]; !ok {
+			t.Fatalf("Movie effective properties missing %q: %v", key, keysOf(movie.Properties))
+		}
+	}
+	if !slices.Contains(movie.Required, "name") {
+		t.Fatalf("Movie effective required = %v, want the root's name", movie.Required)
+	}
+}
+
+// applyTypeInheritanceFromSet runs the compiled read's own entry point over a
+// declared set, so the test compares the two exported paths rather than a
+// re-implementation of either.
+func applyTypeInheritanceFromSet(t *testing.T, types []ObjectTypeSchema) error {
+	t.Helper()
+	resolver, err := NewTypeTreeResolver(compileTypeNodes(types))
+	if err != nil {
+		return err
+	}
+	return applyTypeInheritance(resolver, types)
+}
+
+// keysOf lists a map's keys sorted, for failure messages.
+func keysOf[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

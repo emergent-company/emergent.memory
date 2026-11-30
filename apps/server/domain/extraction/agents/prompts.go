@@ -112,6 +112,22 @@ type ObjectSchema struct {
 	// the flat fields (boardEnabled, skipEmbeddings, ...) promote onto the
 	// ObjectSchema itself.
 	ObjectTypeWorkConfig
+	// Parent is the parent edge the type declares, as the resolved type tree
+	// read it: empty when the pack declares none (and the type therefore sits
+	// directly under the reserved root).
+	//
+	// Parent and Ancestors are deliberately outside the JSON shape. The agent
+	// extraction prompt serialises this map as-is (buildAgentExtractionMessage),
+	// and rendering a type's ancestry in that prompt is task 6.5, which owns a
+	// golden prompt test; growing the prompt shape here would change what the
+	// model is asked to produce without that test. They exist so a read path —
+	// and the parity gate — can compare the extraction set's tree position with
+	// the compiled view's, which is the requirement 6.1 implements.
+	Parent string `json:"-"`
+	// Ancestors is the resolved ancestor chain, nearest-first, ending at the
+	// reserved root when the type descends through it. It is what the effective
+	// Properties were merged over.
+	Ancestors []string `json:"-"`
 }
 
 // PropertyDef defines a property in a schema.
