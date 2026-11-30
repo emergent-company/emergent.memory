@@ -1,0 +1,62 @@
+name: schemaorg
+# Edges that make the engineering and energy types usable as a graph. Endpoints
+# are declared on the most general type and expanded down the hierarchy at load
+# time, so Product covers Component, Material and EnergyCarrier.
+relationshipTypeSchemas:
+- name: has_component
+  label: Has component
+  description: The system is assembled from this component.
+  sourceType: System
+  targetType: Component
+- name: part_of_system
+  label: Part of system
+  description: The component belongs to this system.
+  sourceType: Component
+  targetType: System
+- name: specified_by
+  label: Specified by
+  description: The design, operating or boundary parameter that governs this system, component or product.
+  sourceTypes:
+  - System
+  - Product
+  targetType: PropertyValueSpecification
+- name: made_of
+  label: Made of
+  description: The material this product or component is made from.
+  sourceType: Product
+  targetType: Material
+- name: uses_carrier
+  label: Uses energy carrier
+  description: The energy carrier the system stores, consumes or converts.
+  sourceType: System
+  targetType: EnergyCarrier
+- name: governed_by
+  label: Governed by
+  description: The legislation or standard this system, component or product must satisfy.
+  sourceTypes:
+  - System
+  - Product
+  targetTypes:
+  - Legislation
+  - Standard
+- name: observed_on
+  label: Observed on
+  description: The system or product this measurement was taken on.
+  sourceType: Observation
+  targetTypes:
+  - System
+  - Product
+- name: failure_mode_of
+  label: Failure mode of
+  description: The system or product this failure mode applies to.
+  sourceType: FailureMode
+  targetTypes:
+  - System
+  - Product
+- name: has_certification
+  label: Has certification
+  description: The certification held by this organization or product.
+  sourceTypes:
+  - Organization
+  - Product
+  targetType: Certification
