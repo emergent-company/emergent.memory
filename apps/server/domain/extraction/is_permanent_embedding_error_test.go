@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/emergent-company/emergent.memory/pkg/embeddings"
+	"github.com/emergent-company/emergent.memory/pkg/embeddings/embederr"
 )
 
 func TestIsPermanentEmbeddingError(t *testing.T) {
@@ -79,6 +80,16 @@ func TestIsPermanentEmbeddingError(t *testing.T) {
 		{
 			name: "generative ai googleapi error 404",
 			err:  errors.New("googleapi: Error 404: model not found"),
+			want: true,
+		},
+		{
+			name: "context-length 400 is permanent for that input",
+			err:  errors.New("generate embedding: openai embeddings batch 0-2: api error 400: input (2280 tokens) is larger than the max context size: (2048 tokens)"),
+			want: true,
+		},
+		{
+			name: "typed input-too-long sentinel",
+			err:  fmt.Errorf("generate embedding: %w", fmt.Errorf("%w: api error 400", embederr.ErrInputTooLong)),
 			want: true,
 		},
 		{

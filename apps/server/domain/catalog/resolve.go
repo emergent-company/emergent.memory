@@ -123,11 +123,31 @@ func ResolveTypesAgainst(types []Type, query string, limit int) []TypeMatch {
 	return matches
 }
 
+// exactTier reports how exactly a type's name, label or alias matches the
+// normalized query: tierName, tierLabel, tierAlias, or tierPartial when no field
+// is an exact match. Semantic uses it so the pure-embedding path keeps the same
+// ordering policy as the lexical one.
+func exactTier(t Type, qJoined string) int {
+	if qJoined == "" {
+		return tierPartial
+	}
+	if nameJoined := strings.Join(tokenize(t.Name), " "); nameJoined != "" && nameJoined == qJoined {
+		return tierName
+	}
+	if labelJoined := strings.Join(tokenize(t.Label), " "); labelJoined != "" && labelJoined == qJoined {
+		return tierLabel
+	}
+	for _, l := range t.Labels {
+		if aliasJoined := strings.Join(tokenize(l), " "); aliasJoined != "" && aliasJoined == qJoined {
+			return tierAlias
+		}
+	}
+	return tierPartial
+}
+
 func scoreType(t Type, qLower, qJoined string, qTokens []string) (float64, int, []string) {
 	nameTokens := tokenize(t.Name)
-	nameJoined := strings.Join(nameTokens, " ")
 	labelTokens := tokenize(t.Label)
-	labelJoined := strings.Join(labelTokens, " ")
 
 	var aliasTokens [][]string
 	for _, l := range t.Labels {
@@ -135,7 +155,7 @@ func scoreType(t Type, qLower, qJoined string, qTokens []string) (float64, int, 
 	}
 
 	var score float64
-	var tier int
+	tier := tierPartial
 	var matched []string
 	add := func(field string, v float64) {
 		if v <= 0 {
@@ -147,20 +167,16 @@ func scoreType(t Type, qLower, qJoined string, qTokens []string) (float64, int, 
 		}
 	}
 
-	if nameJoined != "" && nameJoined == qJoined {
+	switch exactTier(t, qJoined) {
+	case tierName:
 		add("name", 1.0)
 		tier = tierName
-	} else if labelJoined != "" && labelJoined == qJoined {
+	case tierLabel:
 		add("label", 0.85)
 		tier = tierLabel
-	} else {
-		for _, at := range aliasTokens {
-			if aj := strings.Join(at, " "); aj != "" && aj == qJoined {
-				add("alias", 0.8)
-				tier = tierAlias
-				break
-			}
-		}
+	case tierAlias:
+		add("alias", 0.8)
+		tier = tierAlias
 	}
 
 	add("name", 0.45*overlapRatio(qTokens, nameTokens))
@@ -175,7 +191,7 @@ func scoreType(t Type, qLower, qJoined string, qTokens []string) (float64, int, 
 	add("parent", 0.1*equalTokenRatio(qTokens, tokenize(t.Parent)))
 	add("description", 0.1*overlapRatio(qTokens, tokenize(t.Description)))
 
-	if !strings.Contains(qJoined, " ") && strings.Contains(strings.ToLower(nameJoined), qLower) {
+	if !strings.Contains(qJoined, " ") && strings.Contains(strings.ToLower(strings.Join(nameTokens, " ")), qLower) {
 		add("name", 0.15)
 	}
 	if score > 1 {

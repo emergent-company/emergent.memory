@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -88,12 +90,15 @@ func TestRenderAgentDashboard(t *testing.T) {
 		"web_search", "memory_lookup", "code_exec",
 		"Morning briefing", "Chat " + shortID("c2"),
 		`href="/chat?c=c1"`, `href="/chat?c=c2"`,
-		`href="/agents/a1/objects"`, "Objects",
-		`href="/chat?agent=a1"`,
+		`href="/search?actor=agent:a1"`, "Objects",
+		`href="/chat?agent=a1"`, "Start the chat",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("dashboard missing %q", want)
 		}
+	}
+	if strings.Contains(html, "Chat with this agent") {
+		t.Error(`dashboard still renders the old "Chat with this agent" label`)
 	}
 
 	// no tools → whole-section empty state
@@ -121,6 +126,54 @@ func TestRenderAgentDashboard(t *testing.T) {
 	htmlErr := renderHTML(t, AgentDashboardPage(agentDashboardData{LoadErr: errTest}))
 	if !strings.Contains(htmlErr, "Agent unavailable") {
 		t.Error("agent fetch error state missing")
+	}
+}
+
+// TestAgentSummaryCardActions pins the summary card's action row (issue #1387):
+// the agent's two own actions stay on the leading edge — Objects opening the
+// project search with this agent preset as the actor, then Start the chat — while
+// the sharing entry is pushed to the trailing edge with ms-auto. The primary
+// action reads "Start the chat"; the old "Chat with this agent" copy is gone.
+func TestAgentSummaryCardActions(t *testing.T) {
+	html := renderHTML(t, agentSummaryCard(agentDashboardData{
+		Agent: &AgentDefinition{ID: "a1", Name: "diane"},
+	}))
+
+	if strings.Contains(html, "Chat with this agent") {
+		t.Error(`summary card still renders the old "Chat with this agent" copy`)
+	}
+	if !strings.Contains(html, "Start the chat") {
+		t.Error(`summary card does not render the "Start the chat" action`)
+	}
+
+	objects := strings.Index(html, `href="/search?actor=agent:a1"`)
+	chat := strings.Index(html, `href="/chat?agent=a1"`)
+	share := strings.Index(html, `href="/agents/a1/settings/mcp"`)
+	if objects < 0 || chat < 0 || share < 0 {
+		t.Fatalf("action row is missing a destination: objects=%d chat=%d share=%d\n%s", objects, chat, share, html)
+	}
+	// The issue asks for the agent-scoped actions in this order, with sharing
+	// last in the row.
+	if objects >= chat || chat >= share {
+		t.Errorf("action order = objects@%d chat@%d share@%d, want Objects, Start the chat, Share via MCP", objects, chat, share)
+	}
+	// Objects is no longer the fixed per-agent sub-page: the search page's actor
+	// picker is what scopes the list, so the reader can widen it in place.
+	if strings.Contains(html, `href="/agents/a1/objects"`) {
+		t.Error("Objects still links to the fixed agent-scoped objects sub-page")
+	}
+
+	// The sharing entry is the trailing one: its own class list carries ms-auto,
+	// so it is pinned right while the two agent actions stay left. Slicing the
+	// anchor's opening tag keeps the assertion about that button, not the row.
+	start := strings.LastIndex(html[:share], "<a ")
+	end := strings.Index(html[share:], "</a>")
+	if start < 0 || end < 0 {
+		t.Fatalf("cannot locate the Share via MCP anchor\n%s", html)
+	}
+	shareBtn := html[start : share+end]
+	if !strings.Contains(shareBtn, "ms-auto") {
+		t.Errorf("Share via MCP is not pinned to the trailing edge (no ms-auto):\n%s", shareBtn)
 	}
 }
 
@@ -155,7 +208,7 @@ func TestUIAgentRoutes(t *testing.T) {
 		t.Fatalf("dashboard status %d", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"diane", "gpt-4o", "web_search", "Briefing", `/agents/a1/objects`} {
+	for _, want := range []string{"diane", "gpt-4o", "web_search", "Briefing", `/search?actor=agent:a1`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard route missing %q", want)
 		}
@@ -2972,5 +3025,263 @@ func TestAgentWorkingBox(t *testing.T) {
 	degraded := renderHTML(t, agentWorkingBox("a1", nil, errTest))
 	if !strings.Contains(degraded, `data-testid="agent-working-error"`) || !strings.Contains(degraded, "unavailable") {
 		t.Error("a failed read must degrade the box, not the dashboard")
+	}
+}
+
+// TestUIAgentWorkingHandler covers the htmx refresh endpoint behind the
+// dashboard box: it renders the box fragment alone (never the page) from the
+// requested definition's work items, and a failed work-item read still answers
+// 200 with the degraded box, so a refresh never blanks the section.
+func TestUIAgentWorkingHandler(t *testing.T) {
+	f := &fakeMemory{workingItems: []WorkItem{{
+		CanonicalID: "o1",
+		Type:        "GitHubIssue",
+		Key:         "42",
+		Name:        "Board shows the oldest tickets",
+		Status:      "ready",
+		IsWorking:   true,
+	}}}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/agents/:id/working", s.uiAgentWorking)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/working", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("working partial status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `data-testid="agent-working"`) {
+		t.Errorf("working partial should render the box, got body=%s", body)
+	}
+	if !strings.Contains(body, `data-testid="agent-working-item-o1"`) || !strings.Contains(body, "Board shows the oldest tickets") {
+		t.Errorf("working partial should render the requested definition's live items, got body=%s", body)
+	}
+	if strings.Contains(body, "Agent sections") {
+		t.Errorf("working partial must render the box, not the dashboard page, got body=%s", body)
+	}
+	if f.lastWorkingAgentID != "a1" {
+		t.Errorf("work items should be read for the :id path param, got %q", f.lastWorkingAgentID)
+	}
+
+	// A failed read degrades only the box: 200 with the error state, so htmx
+	// swaps in a degraded section instead of leaving the old one (or blanking).
+	f.workingItemsErr = errTest
+	rec = httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/working", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("degraded working partial status %d", rec.Code)
+	}
+	body = rec.Body.String()
+	if !strings.Contains(body, `data-testid="agent-working-error"`) {
+		t.Errorf("a failed read should render the degraded box, got body=%s", body)
+	}
+	if strings.Contains(body, `data-testid="agent-working-list"`) {
+		t.Errorf("a failed read must not render a stale item list, got body=%s", body)
+	}
+	if f.lastWorkingAgentID != "a1" {
+		t.Errorf("work items should still be read for the :id path param, got %q", f.lastWorkingAgentID)
+	}
+}
+
+// fullSandboxConfig returns a config with every mirror field set, so a
+// round-trip test can detect any field a save drops.
+func fullSandboxConfig() *AgentSandboxConfig {
+	return &AgentSandboxConfig{
+		Enabled:           true,
+		Provider:          "gvisor",
+		RunMode:           "mini",
+		OutputProxy:       "auto",
+		RepoSource:        &RepoSourceConfig{Type: "fixed", URL: "https://github.com/org/repo", Branch: "main"},
+		Tools:             []string{"bash", "read"},
+		ResourceLimits:    &ResourceLimits{CPU: "2", Memory: "4G", Disk: "10G"},
+		BaseImage:         "memory-workspace:latest",
+		SetupCommands:     []string{"make deps"},
+		EnvVars:           map[string]string{"FOO": "bar"},
+		GitTokenSecretRef: "SANDBOX_GIT_TOKEN",
+		GitToken:          "redacted-placeholder",
+	}
+}
+
+// sandboxFormValues builds the url.Values a browser submits for the sandbox
+// form rendered from cfg: it mirrors what agentSandboxForm renders (checkboxes
+// only when checked, selects always). It is the "form unchanged" input of the
+// round-trip tests.
+func sandboxFormValues(cfg *AgentSandboxConfig) url.Values {
+	v := url.Values{}
+	if sandboxConfigEnabled(cfg) {
+		v.Set("enabled", "on")
+	}
+	v.Set("provider", sandboxConfigProvider(cfg))
+	v.Set("runMode", sandboxRunMode(cfg))
+	v.Set("outputProxy", sandboxOutputProxy(cfg))
+	v.Set("baseImage", sandboxBaseImage(cfg))
+	v.Set("gitTokenSecretRef", sandboxGitTokenSecretRef(cfg))
+	repoType := sandboxRepoSourceType(cfg)
+	if repoType == "" {
+		repoType = "none"
+	}
+	v.Set("repoSourceType", repoType)
+	v.Set("repoSourceUrl", sandboxRepoSourceURL(cfg))
+	v.Set("repoSourceBranch", sandboxRepoSourceBranch(cfg))
+	for _, tool := range sandboxToolNames {
+		if sandboxToolEnabled(cfg, tool) {
+			v.Add("sandboxTool", tool)
+		}
+	}
+	for _, kind := range []string{"cpu", "memory", "disk"} {
+		v.Set(kind, sandboxResourceValue(cfg, kind))
+	}
+	v.Set("setupCommands", sandboxSetupCommands(cfg))
+	v.Set("envVars", sandboxEnvVars(cfg))
+	return v
+}
+
+// sandboxConfigJSONFields lists the JSON keys of every AgentSandboxConfig field.
+func sandboxConfigJSONFields(t *testing.T) []string {
+	t.Helper()
+	typ := reflect.TypeOf(AgentSandboxConfig{})
+	fields := make([]string, 0, typ.NumField())
+	for i := 0; i < typ.NumField(); i++ {
+		tag := typ.Field(i).Tag.Get("json")
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		fields = append(fields, name)
+	}
+	return fields
+}
+
+// sandboxConfigMaps marshals cfg into the JSON shape memory stores, so a test
+// can compare keys rather than fields.
+func sandboxConfigMaps(t *testing.T, cfg *AgentSandboxConfig) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal config: %v", err)
+	}
+	return out
+}
+
+// TestMergeSandboxFormRoundTrip submits the page's form unchanged and asserts
+// every field of the mirror struct survives the merge. It is table-driven over
+// the struct's JSON fields, so a field added later fails here instead of being
+// silently dropped by a save (issue #1393).
+func TestMergeSandboxFormRoundTrip(t *testing.T) {
+	stored := fullSandboxConfig()
+	merged, err := mergeSandboxForm(stored, sandboxFormValues(stored))
+	if err != nil {
+		t.Fatalf("mergeSandboxForm: %v", err)
+	}
+	storedMap := sandboxConfigMaps(t, stored)
+	mergedMap := sandboxConfigMaps(t, merged)
+	for _, field := range sandboxConfigJSONFields(t) {
+		want, inStored := storedMap[field]
+		if !inStored {
+			t.Errorf("field %q is absent from the stored config fixture: set it in fullSandboxConfig", field)
+			continue
+		}
+		if got := mergedMap[field]; !reflect.DeepEqual(got, want) {
+			t.Errorf("field %q did not survive an unchanged save: got %#v, want %#v", field, got, want)
+		}
+	}
+}
+
+// TestAgentSandboxConfigFormCoverage forces a decision on every mirror field:
+// either the sandbox form carries it (and mergeSandboxForm sets it), or a save
+// copies it from the stored config. A new field must be added to one of the two
+// sets, and be covered by the round-trip test above.
+func TestAgentSandboxConfigFormCoverage(t *testing.T) {
+	formCarried := map[string]bool{
+		"enabled":              true,
+		"provider":             true,
+		"run_mode":             true,
+		"output_proxy":         true,
+		"repo_source":          true,
+		"tools":                true,
+		"resource_limits":      true,
+		"base_image":           true,
+		"setup_commands":       true,
+		"env_vars":             true,
+		"git_token_secret_ref": true,
+	}
+	storedOnly := map[string]bool{
+		// Server-managed legacy credential; the form never sends it and a save
+		// must carry it forward.
+		"git_token": true,
+	}
+	for _, field := range sandboxConfigJSONFields(t) {
+		if !formCarried[field] && !storedOnly[field] {
+			t.Errorf("AgentSandboxConfig field %q is neither carried by the sandbox form nor marked stored-only; decide which and update mergeSandboxForm/sandboxFormValues", field)
+		}
+	}
+}
+
+// TestUIAgentSandboxPreservesUncarriedFields is the issue #1393 regression: a
+// save must keep output_proxy and run_mode (and git_token) when the form does
+// not change them, while still applying the fields it does carry.
+func TestUIAgentSandboxPreservesUncarriedFields(t *testing.T) {
+	stored := fullSandboxConfig()
+	f := &fakeMemory{
+		defs:          map[string]*AgentDefinition{"a1": {ID: "a1", Name: "diane"}},
+		sandboxConfig: stored,
+		providers:     []SandboxProvider{{Name: "gVisor (Docker)", Type: "gvisor", Healthy: true}},
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/agents/:id/sandbox", s.uiAgentSandbox)
+	e.POST("/agents/:id/sandbox/update", s.uiAgentSandboxUpdate)
+
+	// GET renders the stored behaviour flags.
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/sandbox", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sandbox GET status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`name="runMode"`, `value="mini" selected`, `name="outputProxy"`, `value="auto" selected`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("sandbox GET missing %q", want)
+		}
+	}
+
+	// Submit the rendered form with only CPU changed.
+	form := sandboxFormValues(stored)
+	form.Set("cpu", "8")
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/agents/a1/sandbox/update", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("sandbox update status %d: %s", rec.Code, rec.Header().Get("Location"))
+	}
+
+	want := fullSandboxConfig()
+	want.ResourceLimits = &ResourceLimits{CPU: "8", Memory: "4G", Disk: "10G"}
+	if got, wantMap := sandboxConfigMaps(t, f.sandboxConfig), sandboxConfigMaps(t, want); !reflect.DeepEqual(got, wantMap) {
+		t.Errorf("saved config lost fields on an unchanged-form save:\n got: %#v\nwant: %#v", f.sandboxConfig, want)
+	}
+	if f.sandboxConfig.RunMode != "mini" || f.sandboxConfig.OutputProxy != "auto" {
+		t.Errorf("output_proxy/run_mode erased by save: %+v", f.sandboxConfig)
+	}
+
+	// The two selects are form-carried: changing them persists the new values.
+	form = sandboxFormValues(stored)
+	form.Set("runMode", "structured")
+	form.Set("outputProxy", "sqz")
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/agents/a1/sandbox/update", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("sandbox update status %d", rec.Code)
+	}
+	if f.sandboxConfig.RunMode != "" || f.sandboxConfig.OutputProxy != "sqz" {
+		t.Errorf("behaviour selects not applied (run_mode %q, output_proxy %q)", f.sandboxConfig.RunMode, f.sandboxConfig.OutputProxy)
 	}
 }

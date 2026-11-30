@@ -189,6 +189,9 @@ templ workPreviewActionButtons(item *WorkItem, statusMap boardStatusMap, view ur
 		}
 		if item.Status == statusMap.Blocked {
 			@workActionButton("Retry", "lucide--rotate-cw", ui.ButtonPrimary, workActionPath(item.CanonicalID, "retry", view))
+		} else if workRunNeedsAttention(*item) {
+			{{ action := workAttentionAction(*item) }}
+			@workActionButton(workActionLabel(action), "lucide--rotate-cw", ui.ButtonPrimary, workActionPath(item.CanonicalID, action, view))
 		}
 		if item.Status != statusMap.Done {
 			@workActionButton("Cancel", "lucide--ban", ui.ButtonGhost, workActionPath(item.CanonicalID, "cancel", view))

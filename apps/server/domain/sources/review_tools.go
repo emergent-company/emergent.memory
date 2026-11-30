@@ -224,13 +224,30 @@ type ReviewToolHandler struct {
 	workItems   WorkItemStatusWriter
 	links       IssuePRLinkReader
 	reworker    WorkItemReworker
-	reviewGates *ReviewGateService
-	agentRuns   *agents.Repository
+	reviewGates reviewGateRecorder
+	agentRuns   reviewerRunReader
 	log         *slog.Logger
 	// maxResultBytes is the agent executor's per-result model-context bound. A diff
 	// bigger than this would reach the model cut while this run had already
 	// recorded evidence for it, so the tool renders below the bound instead (#1006).
 	maxResultBytes int
+}
+
+// reviewGateRecorder is the slice of the server-owned review aggregator the
+// review tool drives: it records one reviewer's verdict and moves a head with no
+// reviewable diff to its terminal state. It is an interface so a test can pin the
+// verdict-to-marker mapping of every gate branch without a database (#1406).
+type reviewGateRecorder interface {
+	RecordVerdict(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA, reviewerAgentID, reviewerName, verdict, evidence string) (*ReviewGate, error)
+	MarkUnapprovable(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA, reason string) (*ReviewGate, error)
+}
+
+// reviewerRunReader reads the run and agent that identify the reviewer behind a
+// verdict. It is an interface for the same reason as reviewGateRecorder: the
+// review tool's gate branches are exercised without a database (#1406).
+type reviewerRunReader interface {
+	FindRunByIDForProject(ctx context.Context, runID, projectID string) (*agents.AgentRun, error)
+	FindByID(ctx context.Context, id string, projectID *string) (*agents.Agent, error)
 }
 
 // WorkItemStatusWriter finalizes the board lane a review run was dispatched for.
@@ -256,10 +273,25 @@ func (h *ReviewToolHandler) SetWorkItemStatusWriter(w WorkItemStatusWriter) { h.
 func (h *ReviewToolHandler) SetWorkItemReworker(r WorkItemReworker) { h.reworker = r }
 
 // SetReviewGateService injects the server-owned review aggregator.
-func (h *ReviewToolHandler) SetReviewGateService(g *ReviewGateService) { h.reviewGates = g }
+func (h *ReviewToolHandler) SetReviewGateService(g *ReviewGateService) {
+	// Guard the typed-nil case: storing a nil *ReviewGateService in the
+	// interface would make the handler's `!= nil` check true and every verdict
+	// would route through a service that cannot record anything.
+	if g == nil {
+		h.reviewGates = nil
+		return
+	}
+	h.reviewGates = g
+}
 
 // SetAgentRuns injects the run reader used to identify the reviewer agent.
-func (h *ReviewToolHandler) SetAgentRuns(r *agents.Repository) { h.agentRuns = r }
+func (h *ReviewToolHandler) SetAgentRuns(r *agents.Repository) {
+	if r == nil {
+		h.agentRuns = nil
+		return
+	}
+	h.agentRuns = r
+}
 
 // NewReviewToolHandler builds the handler from the deployment config. The
 // credential key is the same LLM_ENCRYPTION_KEY the source dispatcher uses to

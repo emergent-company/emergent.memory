@@ -350,3 +350,35 @@ func TestWorkBoardCapReached(t *testing.T) {
 		t.Error("an empty board is not capped")
 	}
 }
+
+// TestWorkCardAttentionStrip pins issue #1416's board-case: a completed run
+// that produced nothing must no longer read as success. The strip is driven by
+// the existing latest-run failure class and disappears once a run is live.
+func TestWorkCardAttentionStrip(t *testing.T) {
+	finished := WorkItem{
+		CanonicalID:           "c1",
+		Type:                  "Task",
+		Status:                "in_progress",
+		LatestRunStatus:       "completed",
+		LatestRunFailureClass: "no_artifact",
+	}
+	html := renderHTML(t, workCard(finished, workData{FilterExplicit: true, SelectedTypes: []string{"Task"}}))
+	for _, want := range []string{"work-card-attention-c1", "no artifact", "finished without producing a change"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("completed-with-nothing card missing %q:\n%s", want, html)
+		}
+	}
+
+	live := finished
+	live.IsWorking = true
+	live.LatestRunStatus = "working"
+	if html := renderHTML(t, workCard(live, workData{FilterExplicit: true, SelectedTypes: []string{"Task"}})); strings.Contains(html, "work-card-attention-c1") {
+		t.Errorf("a live run must not render the attention strip:\n%s", html)
+	}
+
+	blocked := finished
+	blocked.Blocked = true
+	if html := renderHTML(t, workCard(blocked, workData{FilterExplicit: true, SelectedTypes: []string{"Task"}})); strings.Contains(html, "work-card-attention-c1") {
+		t.Errorf("a blocked item keeps its block panel, not the attention strip:\n%s", html)
+	}
+}

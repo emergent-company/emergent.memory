@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/tool/toolconfirmation"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -24,6 +27,11 @@ func TestRewriteRTKCommand(t *testing.T) {
 		{"git status", "rtk git status"},
 		{"git diff HEAD", "rtk git diff HEAD"},
 		{"git log --oneline -5", "rtk git log --oneline -5"},
+		// The `cd <dir> && ` wrapper the coding agent actually writes.
+		{"cd /workspace && grep -rn foo .", "cd /workspace && rtk grep -rn foo ."},
+		{"cd /workspace && ls -la", "cd /workspace && rtk ls -la"},
+		{"cd /workspace && git status", "cd /workspace && rtk git status"},
+		{"cd /workspace && cd /tmp && grep foo .", "cd /workspace && cd /tmp && grep foo ."},
 		// Not eligible: writes, arbitrary commands, shell metacharacters, quoting.
 		{"git commit -m x", "git commit -m x"},
 		{"go test ./...", "go test ./..."},
@@ -32,10 +40,55 @@ func TestRewriteRTKCommand(t *testing.T) {
 		{"grep foo | wc -l", "grep foo | wc -l"},
 		{"ls *.go", "rtk ls *.go"},
 		{"", ""},
+		// The wrapper never weakens the guard on its tail.
+		{"cd /workspace && grep -rn foo . | head -20", "cd /workspace && grep -rn foo . | head -20"},
+		{"cd /workspace && go test ./...", "cd /workspace && go test ./..."},
+		{"cd /workspace && git commit -m \"x\"", "cd /workspace && git commit -m \"x\""},
+		{"cd /workspace; grep foo .", "cd /workspace; grep foo ."},
+		{"cd /workspace && grep foo $HOME", "cd /workspace && grep foo $HOME"},
+		{"cd /workspace && grep foo . > out.txt", "cd /workspace && grep foo . > out.txt"},
+		// A directory carrying metacharacters keeps the command untouched.
+		{"cd /work space && grep foo .", "cd /work space && grep foo ."},
+		{"cd /workspace|tmp && grep foo .", "cd /workspace|tmp && grep foo ."},
+		{"cd /workspace\" && grep foo .", "cd /workspace\" && grep foo ."},
 	}
 	for _, c := range cases {
 		assert.Equal(t, c.want, rewriteRTKCommand(c.in), "rewrite %q", c.in)
 	}
+}
+
+// bashToolTestContext is an agent.Context double for invoking workspace_bash.
+// Only ToolConfirmation is used by functiontool.Run; the strict mock makes any
+// other unexpected call fail loudly.
+type bashToolTestContext struct {
+	*agent.StrictContextMock
+}
+
+func (bashToolTestContext) ToolConfirmation() *toolconfirmation.ToolConfirmation {
+	return nil
+}
+
+func TestBashTool_RTKProxyRewritesCdWrapper(t *testing.T) {
+	provider := newTestProvider()
+	tool, err := buildBashTool(WorkspaceToolDeps{
+		Provider:   provider,
+		ProviderID: "test-123",
+		Config:     &sandbox.AgentSandboxConfig{Enabled: true, OutputProxy: sandbox.OutputProxyRTK},
+	})
+	require.NoError(t, err)
+
+	runner, ok := tool.(interface {
+		Run(agent.Context, any) (map[string]any, error)
+	})
+	require.True(t, ok, "bash tool should be runnable")
+
+	mock := agent.NewStrictContextMock(t.Context())
+	_, err = runner.Run(bashToolTestContext{StrictContextMock: &mock}, map[string]any{
+		"command": "cd /workspace && grep -rn foo .",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, provider.lastExecReq)
+	assert.Equal(t, "cd /workspace && rtk grep -rn foo .", provider.lastExecReq.Command)
 }
 
 func TestCompressWithSQZ_Success(t *testing.T) {

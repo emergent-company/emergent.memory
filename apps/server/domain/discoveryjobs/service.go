@@ -796,54 +796,21 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		}
 	}
 
-	// Build memory schema schemas
-	objectTypeSchemas := make(JSONMap)
-	uiConfigs := make(JSONMap)
-
-	for _, t := range req.IncludedTypes {
-		// Skip types that should be graph edges, not entity objects
-		// (e.g. "Relationship", "CharacterRelationship", "Friendship").
-		if extraction.IsRelationshipObjectType(t.TypeName) {
-			s.log.Debug("filtering relationship-like type from object schemas",
-				slog.String("type_name", t.TypeName))
-			continue
+	// The catalog, not the caller, is the authority for a discovered type's tree
+	// edge. A request that omits `parent` (an MCP tool call assembled by a model,
+	// a third-party client) must not silently install a flat pack: derive the same
+	// edge the discovery run's reconcile applies, so a caller-supplied parent is an
+	// override rather than the only source (#1405).
+	if len(req.IncludedTypes) > 0 {
+		registered, regErr := s.repo.RegisteredTypeNames(ctx, projectID)
+		if regErr != nil {
+			return nil, fmt.Errorf("finalize: read registered type names: %w", regErr)
 		}
-		definition := map[string]any{
-			"type":       "object",
-			"required":   t.RequiredProperties,
-			"properties": t.Properties,
-		}
-		// A type the catalog placed under a canonical supertype carries that edge
-		// into the installed pack, exactly as the reconciler's own schemas do;
-		// the install tree gate validates and projects it.
-		if t.Parent != "" {
-			definition["parent"] = t.Parent
-		}
-		objectTypeSchemas[t.TypeName] = definition
-		icon := s.suggestIconForType(t.TypeName)
-		color := s.generateColorForType(t.TypeName)
-		// A type aligned onto a canonical taxonomy entry inherits its curated UI
-		// accent, so the taxonomy's Tabler icon reaches the installed schema
-		// instead of the name-guessed fallback.
-		if taxIcon, taxColor, ok := s.taxonomyUIStyle(t.TypeName); ok {
-			if taxIcon != "" {
-				icon = taxIcon
-			}
-			if taxColor != "" {
-				color = taxColor
-			}
-		}
-		uiConfigs[t.TypeName] = map[string]any{
-			"icon":        icon,
-			"color":       color,
-			"displayName": t.TypeName,
-			"description": t.Description,
-		}
-		if cat, ok := s.taxonomyCategory(t.TypeName); ok && cat != "" {
-			// Category is a free-form ui_configs key the UI reads for grouping.
-			uiConfigs[t.TypeName].(map[string]any)["category"] = cat
-		}
+		req.IncludedTypes = s.deriveIncludedParents(req.IncludedTypes, registered)
 	}
+
+	// Build memory schema schemas
+	objectTypeSchemas, uiConfigs := s.buildIncludedTypeSchemas(req.IncludedTypes)
 
 	relationshipTypeSchemas := make(JSONMap)
 	for _, rel := range req.IncludedRelationships {
@@ -3298,6 +3265,60 @@ func discoveredTypeJSON(t DiscoveredType) map[string]any {
 		entry["parent"] = t.Parent
 	}
 	return entry
+}
+
+// buildIncludedTypeSchemas turns a finalize request's types into the object
+// definitions and UI configs the pack stores. Relationship-like types are graph
+// edges, not entities, so they are filtered out here rather than installed as an
+// empty object type.
+func (s *Service) buildIncludedTypeSchemas(types []IncludedType) (JSONMap, JSONMap) {
+	objectTypeSchemas := make(JSONMap)
+	uiConfigs := make(JSONMap)
+	for _, t := range types {
+		// Skip types that should be graph edges, not entity objects
+		// (e.g. "Relationship", "CharacterRelationship", "Friendship").
+		if extraction.IsRelationshipObjectType(t.TypeName) {
+			s.log.Debug("filtering relationship-like type from object schemas",
+				slog.String("type_name", t.TypeName))
+			continue
+		}
+		definition := map[string]any{
+			"type":       "object",
+			"required":   t.RequiredProperties,
+			"properties": t.Properties,
+		}
+		// A type the catalog placed under a canonical supertype carries that edge
+		// into the installed pack, exactly as the reconciler's own schemas do;
+		// the install tree gate validates and projects it.
+		if t.Parent != "" {
+			definition["parent"] = t.Parent
+		}
+		objectTypeSchemas[t.TypeName] = definition
+		icon := s.suggestIconForType(t.TypeName)
+		color := s.generateColorForType(t.TypeName)
+		// A type aligned onto a canonical taxonomy entry inherits its curated UI
+		// accent, so the taxonomy's Tabler icon reaches the installed schema
+		// instead of the name-guessed fallback.
+		if taxIcon, taxColor, ok := s.taxonomyUIStyle(t.TypeName); ok {
+			if taxIcon != "" {
+				icon = taxIcon
+			}
+			if taxColor != "" {
+				color = taxColor
+			}
+		}
+		uiConfigs[t.TypeName] = map[string]any{
+			"icon":        icon,
+			"color":       color,
+			"displayName": t.TypeName,
+			"description": t.Description,
+		}
+		if cat, ok := s.taxonomyCategory(t.TypeName); ok && cat != "" {
+			// Category is a free-form ui_configs key the UI reads for grouping.
+			uiConfigs[t.TypeName].(map[string]any)["category"] = cat
+		}
+	}
+	return objectTypeSchemas, uiConfigs
 }
 
 func (s *Service) typesToObjectSchemas(types []DiscoveredType) JSONMap {

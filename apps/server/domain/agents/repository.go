@@ -555,11 +555,14 @@ type ReclaimResult struct {
 //
 // A run is resumable when it was dispatched through the worker pool — the
 // presence of an agent_run_jobs row is the durable proof, and also what the
-// worker poll needs to pick it up again. Interactive (HTTP/streaming) runs have
-// no job and no client waiting for them, so they keep the historical outcome:
-// failed with "server restarted while run was in progress". A run that has
-// already survived MaxAttempts interruptions is failed with an explanation
-// rather than reclaimed forever.
+// worker poll needs to pick it up again. The row's own status does not matter:
+// a graceful stop retires the job (status completed/failed) while leaving the
+// run unfinished, and reclaimRun then mints a fresh claimable row instead of
+// resurrecting the retired one. Interactive (HTTP/streaming) runs have no job
+// and no client waiting for them, so they keep the historical outcome: failed
+// with "server restarted while run was in progress". A run that has already
+// survived MaxAttempts interruptions is failed with an explanation rather than
+// reclaimed forever.
 //
 // Every transition is a single guarded UPDATE: the run must still be "working"
 // and still under the attempt cap. Two instances sweeping at once therefore
@@ -2133,7 +2136,7 @@ Key facts:
 
 Workflow:
   BRANCH_ID=$(memory graph branches create --name "my-branch" --output json | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
-  memory graph objects create --type Foo --key bar --branch "$BRANCH_ID"
+  memory graph objects create --type Foo --name bar --branch "$BRANCH_ID"
   memory graph branches merge <target-id> --source "$BRANCH_ID"          # dry run
   memory graph branches merge <target-id> --source "$BRANCH_ID" --execute # apply
 
@@ -2869,6 +2872,9 @@ func (r *Repository) CancelRunWithSteps(ctx context.Context, runID, reason strin
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		r.terminalRunOutcome(ctx, runID)
+	}
 	return n > 0, nil
 }
 
@@ -3011,13 +3017,47 @@ func (r *Repository) UpdateStepCount(ctx context.Context, runID string, stepCoun
 // cancelled with the user-cancel reason instead of failed (issue #1166).
 func (r *Repository) FailRunWithSteps(ctx context.Context, runID string, errorMessage string, stepCount int) error {
 	now := time.Now()
-	_, err := guardTerminalTransition(setTerminalStatus(r.db.NewUpdate().
+	res, err := guardTerminalTransition(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
 		Set("error_message = CASE WHEN status = ? THEN ? ELSE ? END", RunStatusCancelling, userCancelReason, errorMessage).
 		Set("step_count = ?", stepCount).
 		Where("id = ?", runID), RunStatusError)).
+		Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.terminalRunOutcome(ctx, runID)
+	}
+	return nil
+}
+
+// MarkRunInterrupted records that a live run's execution was cut short by the
+// process or queue going away — a deploy, a restart, a queue disable — without
+// finalizing it.
+//
+// The run keeps its status and its step count so the reclaim sweep (startup
+// after a restart, or the stale-run reaper) can resume its durable session
+// instead of the work being replayed from the first step. Only the interruption
+// time, the progress and a short cause are written; the lease is left alone,
+// because the heartbeat that renews it belongs to the executor that is stopping,
+// and a lease that expires on its own is what tells the sweep the run is now
+// unowned.
+func (r *Repository) MarkRunInterrupted(ctx context.Context, runID, cause string, stepCount int) error {
+	_, err := r.db.NewUpdate().
+		Model((*AgentRun)(nil)).
+		Set("interrupted_at = COALESCE(interrupted_at, now())").
+		// Never move the progress backwards: an interruption that reports fewer
+		// steps than the row already carries (a second teardown during a
+		// resumed run's provisioning reports zero) would otherwise reset the
+		// step count, under-report the run and hand it a fresh step budget.
+		Set("step_count = GREATEST(step_count, ?)", stepCount).
+		Set("last_step_at = now()").
+		Set("summary = coalesce(summary, '{}'::jsonb) || jsonb_build_object('interrupted_cause', ?::text, 'interrupted_steps', GREATEST(step_count, ?::int))", cause, stepCount).
+		Where("id = ?", runID).
+		Where("status = ?", RunStatusRunning).
 		Exec(ctx)
 	return err
 }
@@ -3048,7 +3088,7 @@ func (r *Repository) MarkRunWorkspaceShared(ctx context.Context, runID, ownerRun
 // (issue #1166).
 func (r *Repository) CompleteRunWithSteps(ctx context.Context, runID string, summary map[string]any, stepCount int, durationMs int) error {
 	now := time.Now()
-	_, err := guardTerminalTransition(durableCancelReasonSet(setTerminalStatus(r.db.NewUpdate().
+	res, err := guardTerminalTransition(durableCancelReasonSet(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
 		Set("summary = ?", summary).
@@ -3056,7 +3096,13 @@ func (r *Repository) CompleteRunWithSteps(ctx context.Context, runID string, sum
 		Set("duration_ms = ?", durationMs).
 		Where("id = ?", runID), RunStatusSuccess))).
 		Exec(ctx)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.terminalRunOutcome(ctx, runID)
+	}
+	return nil
 }
 
 // UpdateRunModel sets the model name and provider identity on an agent run.

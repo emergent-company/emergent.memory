@@ -527,7 +527,89 @@ type ModelLimitsLookup interface {
 // be asserted with a fake in tests.
 type ephemeralTokenSvc interface {
 	CreateEphemeral(ctx context.Context, projectID, orgID, userID string, ttl time.Duration) (tokenID, rawToken string, err error)
+	// CreateEphemeralReadOnly mints the downscoped credential a
+	// credential-denying run uses. It carries no scope that can mutate state or
+	// start a run, so a bash/curl step in the sandbox cannot escalate the write
+	// the profile denied. The scope set is hardcoded in domain/apitoken.
+	CreateEphemeralReadOnly(ctx context.Context, projectID, orgID, userID string, ttl time.Duration) (tokenID, rawToken string, err error)
 	RevokeEphemeral(ctx context.Context, tokenID string)
+}
+
+// ephemeralRunTokenTTL is the lifetime of a token minted for a run. It matches
+// the sandbox lifetime ceiling, so the credential cannot outlive the container.
+const ephemeralRunTokenTTL = 2 * time.Hour
+
+// runDeniesWriteCredentials reports whether the persisted run row selects a
+// profile that denies write credentials. It reads the row directly rather than
+// relying on the overlay having been applied: the token must be minted before
+// provisioning, and ApplyRunProfile runs inside provisionWorkspace (see
+// profiles.go). A run with no profile is a build run and is not narrowed.
+func runDeniesWriteCredentials(run *AgentRun, def *AgentDefinition) bool {
+	if run == nil || def == nil {
+		return false
+	}
+	id := strings.TrimSpace(derefString(run.Profile))
+	if id == "" {
+		return false
+	}
+	profile, ok := def.ProfileByID(id)
+	return ok && profile.NoWriteCredentials
+}
+
+// runAuthToken resolves the credential the run's tools use, both for the
+// in-process loopback context and for the sandbox's MEMORY_ACCOUNT_API_KEY.
+//
+// A credential-denying run must never keep the caller's token: a transport
+// supplies the caller's write-capable token, and injecting it into the sandbox
+// would hand back through bash exactly the write the profile denied (a curl to
+// the API could start another run — issue #1402). Such a run is minted a
+// read-only ephemeral token instead. If that mint is impossible it runs with no
+// token rather than falling back to a wider one; the bool reports whether the
+// caller must overwrite the context token, including with the empty string.
+//
+// A build run keeps the existing behaviour: use the request token, else the
+// transport token, else mint the full ephemeral token for background runs.
+func (ae *AgentExecutor) runAuthToken(ctx context.Context, req *ExecuteRequest, run *AgentRun) (string, bool) {
+	if req.NoWriteCredentials || runDeniesWriteCredentials(run, req.AgentDefinition) {
+		hadSandboxToken := req.AuthToken != ""
+		req.AuthToken = ""
+		if req.DisableAuthMint || ae.apiTokenSvc == nil || req.ProjectID == "" || req.OrgID == "" {
+			return "", true
+		}
+		tokenID, rawToken, err := ae.apiTokenSvc.CreateEphemeralReadOnly(ctx, req.ProjectID, req.OrgID, "", ephemeralRunTokenTTL)
+		if err != nil {
+			ae.log.Warn("failed to mint read-only ephemeral token for credential-denying run",
+				slog.String("project_id", req.ProjectID),
+				slog.String("error", err.Error()),
+			)
+			return "", true
+		}
+		req.EphemeralTokenID = tokenID
+		if hadSandboxToken {
+			// The caller's token was going to be injected into the sandbox, so
+			// replace it with the narrowed one. A background run that had no
+			// sandbox token must not gain one: read-only is still a new grant.
+			req.AuthToken = rawToken
+		}
+		return rawToken, true
+	}
+
+	effectiveToken := req.AuthToken
+	if effectiveToken == "" {
+		effectiveToken = auth.RawTokenFromContext(ctx)
+	}
+	if effectiveToken == "" && !req.DisableAuthMint && ae.apiTokenSvc != nil && req.ProjectID != "" && req.OrgID != "" {
+		if tokenID, rawToken, err := ae.apiTokenSvc.CreateEphemeral(ctx, req.ProjectID, req.OrgID, "", ephemeralRunTokenTTL); err == nil {
+			effectiveToken = rawToken
+			req.EphemeralTokenID = tokenID
+		} else {
+			ae.log.Warn("failed to mint ephemeral token for background agent run",
+				slog.String("project_id", req.ProjectID),
+				slog.String("error", err.Error()),
+			)
+		}
+	}
+	return effectiveToken, effectiveToken != ""
 }
 
 // budgetChecker is the narrow budget surface every execution entry point (and
@@ -715,6 +797,13 @@ type ExecuteRequest struct {
 	// can carry model-settable TriggerMetadata, so a credential or review binding
 	// must key on this field only.
 	SourceSubject *SourceSubject
+
+	// QueuedDispatch marks an execution the worker pool claimed from a dispatch
+	// job. Only such a run can be handed back to the queue, so only it is left
+	// resumable when its executor goes away (deploy, restart, queue disable); an
+	// inline or foreground run has no job to return to and keeps the historical
+	// terminal outcome.
+	QueuedDispatch bool
 
 	// ReasoningEffort, when non-empty, is applied to the resolved model via the
 	// provider.ReasoningEffortConfigurator interface (OpenAI Responses-only
@@ -984,6 +1073,78 @@ const userCancelReason = UserCancelReason
 // handler's.
 const UserCancelReason = "Run cancelled by user"
 
+// interruptedReason is recorded in a run's summary when its execution was cut
+// short by the process going away — a server shutdown, a deploy, a queue
+// disable — rather than by the run failing. Such a run is not finalized: it
+// keeps its status, its steps and its durable session, and the reclaim sweep
+// resumes it.
+const interruptedReason = "interrupted"
+
+// runInterruptedByTeardown reports whether a cancelled run ended because its
+// executor was going away — a server shutdown, a deploy, a queue disable —
+// rather than because the run failed or a person stopped it.
+//
+// Those are not failures and must not be finalized. The reclaim sweep only
+// examines runs that are still "working", so writing a terminal status here is
+// what let a routine deploy discard every in-flight run: the reconciler then
+// started the work over from step 0 on a fresh run.
+//
+// queued is true only for an execution the worker pool claimed from a dispatch
+// job, because that is the only execution a later worker can pick back up.
+func runInterruptedByTeardown(queued bool, ctxErr error, cancelReason, handleReason string) bool {
+	if !queued {
+		return false
+	}
+	// A real timeout is a failure, not an interruption.
+	if !errors.Is(ctxErr, context.Canceled) {
+		return false
+	}
+	// A detector that stopped the run (step watchdog, doom loop, tool-only
+	// loop) records its own reason; that run failed.
+	if cancelReason != "" {
+		return false
+	}
+	// A person pressing cancel is a terminal decision, not an interruption.
+	return handleReason != userCancelReason
+}
+
+// teardownCause names why a run's executor went away, for the record the board
+// reads: a queue disable or a worker-pool stop says so, anything else is the
+// generic server cancel that a shutdown or deploy produces.
+func teardownCause(ctx context.Context) string {
+	if _, ok := queueTeardownCancel(ctx); ok {
+		return "queue_teardown"
+	}
+	return "cancelled"
+}
+
+// interruptRun records that run's execution was cut short by its executor going
+// away, leaves the row resumable, and returns the queued outcome. The caller
+// must not also write a terminal status: the reclaim sweep resumes the run's
+// durable session, so the work continues from the step it reached instead of a
+// fresh run replaying the task from the beginning.
+func (ae *AgentExecutor) interruptRun(ctx context.Context, run *AgentRun, cause, errMsg string, steps int, startTime time.Time) *ExecuteResult {
+	ae.log.Warn("run interrupted; left resumable for the reclaim sweep",
+		slog.String("run_id", run.ID),
+		slog.String("cause", cause),
+		slog.String("error", errMsg),
+		slog.Int("steps", steps),
+	)
+	if err := ae.repo.MarkRunInterrupted(ctx, run.ID, cause, steps); err != nil {
+		ae.log.Warn("failed to record run interruption",
+			slog.String("run_id", run.ID),
+			slog.String("error", err.Error()),
+		)
+	}
+	return &ExecuteResult{
+		RunID:    run.ID,
+		Status:   RunStatusQueued,
+		Summary:  map[string]any{"error": errMsg, "reason": interruptedReason, "interrupt_cause": cause},
+		Steps:    steps,
+		Duration: time.Since(startTime),
+	}
+}
+
 // DetachedRunContext returns a context carrying every value from parent (auth,
 // project/namespace, trace span) but not its cancellation. An HTTP surface uses
 // it to start an agent run whose lifetime is detached from the request: when
@@ -1172,7 +1333,6 @@ func (ae *AgentExecutor) applyInvocation(ctx context.Context, run *AgentRun, req
 	if err := ValidateInvocation(inv); err != nil {
 		return fmt.Errorf("invalid trigger invocation: %w", err)
 	}
-
 	if inv.Model != "" && req.Model == "" {
 		req.Model = inv.Model
 	}
@@ -1202,6 +1362,17 @@ func (ae *AgentExecutor) applyInvocation(ctx context.Context, run *AgentRun, req
 	}
 
 	if inv.Credential == nil {
+		return nil
+	}
+	// A credential-denying run must never be minted a write token, and the
+	// invocation's permissions are the caller's ask, not the profile's. Skip
+	// here: provisionWorkspace mints the run's contents:read git token after
+	// ApplyRunProfile has made the profile authoritative, and only from the
+	// run's verified source subject (see applyReadOnlyGitCredential).
+	if req.NoWriteCredentials || runProfileDeniesWriteCredentials(run, req.AgentDefinition) {
+		ae.log.Debug("invocation source credential deferred to the read-only provisioning path",
+			slog.String("profile", req.Profile),
+		)
 		return nil
 	}
 	if ae.sourceCredentials == nil {
@@ -1567,24 +1738,11 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 
 	// Inject auth token into context so internal loopback calls (e.g. search-knowledge → /query)
 	// can authenticate. For HTTP-triggered runs the raw token is already in ctx via auth middleware;
-	// for background/scheduled runs there is none, so mint a short-lived ephemeral token.
+	// for background/scheduled runs there is none, so mint a short-lived ephemeral token. A
+	// credential-denying run is minted a read-only token instead (see runAuthToken).
 	{
-		effectiveToken := req.AuthToken
-		if effectiveToken == "" {
-			effectiveToken = auth.RawTokenFromContext(ctx)
-		}
-		if effectiveToken == "" && !req.DisableAuthMint && ae.apiTokenSvc != nil && req.ProjectID != "" && req.OrgID != "" {
-			if ephID, ephToken, mintErr := ae.apiTokenSvc.CreateEphemeral(ctx, req.ProjectID, req.OrgID, "", 2*time.Hour); mintErr == nil {
-				effectiveToken = ephToken
-				req.EphemeralTokenID = ephID
-			} else {
-				ae.log.Warn("failed to mint ephemeral token for background agent run",
-					slog.String("project_id", req.ProjectID),
-					slog.String("error", mintErr.Error()),
-				)
-			}
-		}
-		if effectiveToken != "" {
+		effectiveToken, replaceCtxToken := ae.runAuthToken(ctx, &req, run)
+		if replaceCtxToken {
 			ctx = auth.ContextWithRawToken(ctx, effectiveToken)
 		}
 	}
@@ -1833,24 +1991,11 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 	// AuthToken and the context may carry none, so mint a short-lived ephemeral
 	// token here — before provisioning — so the run-lifetime teardown closure in
 	// this function can revoke it via req.EphemeralTokenID. The DisableAuthMint
-	// guard keeps anonymous/share paths from minting owner credentials.
+	// guard keeps anonymous/share paths from minting owner credentials, and a
+	// credential-denying run is minted read-only (see runAuthToken).
 	{
-		effectiveToken := req.AuthToken
-		if effectiveToken == "" {
-			effectiveToken = auth.RawTokenFromContext(ctx)
-		}
-		if effectiveToken == "" && !req.DisableAuthMint && ae.apiTokenSvc != nil && req.ProjectID != "" && req.OrgID != "" {
-			if ephID, ephToken, mintErr := ae.apiTokenSvc.CreateEphemeral(ctx, req.ProjectID, req.OrgID, "", 2*time.Hour); mintErr == nil {
-				effectiveToken = ephToken
-				req.EphemeralTokenID = ephID
-			} else {
-				ae.log.Warn("failed to mint ephemeral token for background agent run",
-					slog.String("project_id", req.ProjectID),
-					slog.String("error", mintErr.Error()),
-				)
-			}
-		}
-		if effectiveToken != "" {
+		effectiveToken, replaceCtxToken := ae.runAuthToken(ctx, &req, run)
+		if replaceCtxToken {
 			ctx = auth.ContextWithRawToken(ctx, effectiveToken)
 		}
 	}
@@ -1877,6 +2022,12 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 	wsResult, wsErr = ae.provisionWorkspace(ctx, run, &req)
 	if wsErr != nil {
 		errMsg := wsErr.Error()
+		// Provisioning is where a deploy most often lands on a queued run — a
+		// workspace image build is minutes long. That is an interruption, not a
+		// failure of the run or the agent.
+		if runInterruptedByTeardown(req.QueuedDispatch, ctx.Err(), "", "") {
+			return ae.interruptRun(dbCtx, run, teardownCause(ctx), errMsg, 0, startTime), nil
+		}
 		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, errMsg, 0)
 		span.RecordError(wsErr)
 		span.SetStatus(codes.Error, errMsg)
@@ -1904,6 +2055,11 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 
 	result, err := ae.runPipeline(ctx, run, req, maxSteps, initialSteps, startTime, wsResult, nil)
 	if err != nil {
+		// A pipeline error that coincides with the executor being torn down is
+		// the teardown surfacing as an error, not a failure of the work.
+		if runInterruptedByTeardown(req.QueuedDispatch, ctx.Err(), "", "") {
+			return ae.interruptRun(dbCtx, run, teardownCause(ctx), err.Error(), initialSteps, startTime), nil
+		}
 		_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, err.Error(), initialSteps)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -2313,23 +2469,10 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 	)
 
 	// Inject auth token into context (same logic as Execute — handles background/scheduled resumes).
+	// The resumed turn keeps the prior run's profile, so a plan resume is minted read-only too.
 	{
-		effectiveToken := req.AuthToken
-		if effectiveToken == "" {
-			effectiveToken = auth.RawTokenFromContext(ctx)
-		}
-		if effectiveToken == "" && !req.DisableAuthMint && ae.apiTokenSvc != nil && req.ProjectID != "" && req.OrgID != "" {
-			if ephID, ephToken, mintErr := ae.apiTokenSvc.CreateEphemeral(ctx, req.ProjectID, req.OrgID, "", 2*time.Hour); mintErr == nil {
-				effectiveToken = ephToken
-				req.EphemeralTokenID = ephID
-			} else {
-				ae.log.Warn("failed to mint ephemeral token for background agent resume",
-					slog.String("project_id", req.ProjectID),
-					slog.String("error", mintErr.Error()),
-				)
-			}
-		}
-		if effectiveToken != "" {
+		effectiveToken, replaceCtxToken := ae.runAuthToken(ctx, &req, newRun)
+		if replaceCtxToken {
 			ctx = auth.ContextWithRawToken(ctx, effectiveToken)
 		}
 	}
@@ -2982,36 +3125,64 @@ func sharedWorkspaceResult(lease *sandbox.WorkspaceLease, def *AgentDefinition) 
 	}, ""
 }
 
+// runProfileDeniesWriteCredentials reports whether the run's recorded profile
+// denies write credentials, even though ApplyRunProfile has not run yet. The
+// invocation path resolves credentials before provisioning applies the profile,
+// so without this check a plan run could be minted a write token that only a
+// later strip keeps out of the sandbox.
+func runProfileDeniesWriteCredentials(run *AgentRun, def *AgentDefinition) bool {
+	if run == nil || def == nil || run.Profile == nil {
+		return false
+	}
+	profile, ok := def.ProfileByID(strings.TrimSpace(*run.Profile))
+	return ok && profile.NoWriteCredentials
+}
+
+// readOnlyGitPermissions is the only credential a credential-denying run may
+// hold: contents:read clones and fetches a private repository and grants no
+// push, so the profile's capability boundary survives a private checkout.
+func readOnlyGitPermissions() map[string]string {
+	return map[string]string{PermissionContents: "read"}
+}
+
 // applySourceGitCredential mints a short-lived GitHub App token for a verified
-// issue coding lane and exposes it only to this run's sandbox environment. It
-// is best-effort: a mint failure is logged and the run provisions without a
+// source and exposes it only to this run's sandbox environment. It is
+// best-effort: a mint failure is logged and the run provisions without a
 // credential (the explicit invocation path stays fail-closed in applyInvocation).
 //
-// Trust boundary: the identity comes ONLY from req.SourceSubject, the
+// A credential-denying profile gets a downscoped contents:read token instead of
+// none, so plan mode can clone and read a private repository while keeping the
+// capability boundary intact: a read-only installation token cannot push. The
+// token is minted here, after ApplyRunProfile, because the profile is what
+// decides which credential the run may hold.
+//
+// The bool reports whether a git credential is available to the sandbox: true
+// when one was minted or a caller already supplied one.
+//
+// Trust boundary: the identity comes only from a verified source subject — the
 // dispatcher-written run column copied by ExecuteWithRun/Resume. Trigger
 // metadata and work-object properties are model/user-writable and are never
-// consulted here. Only an issue subject gets an implicit write credential; a
-// pull-request subject keeps the narrower explicit-review path.
-func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID string, req *ExecuteRequest) {
+// consulted for credential identity. Only an issue subject gets an implicit
+// write credential; a pull-request subject keeps the narrower explicit-review
+// path, and a credential-denying profile is limited to the contents:read token
+// in applyReadOnlyGitCredential.
+func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID string, run *AgentRun, req *ExecuteRequest) bool {
 	if ae == nil || ae.sourceCredentials == nil || req == nil || req.AgentDefinition == nil || len(req.AgentDefinition.SandboxConfig) == 0 {
-		return
+		return false
 	}
-	// A profile that denies write credentials must not have one minted for it.
-	// This is the one credential the run cannot strip itself: it is created
-	// server-side, after the profile was applied, so the gate belongs here.
+	// A profile that denies write credentials gets a read-only credential (or
+	// none). It must never receive the implicit write token below: the profile
+	// exists to remove push capability, and a contents:read installation token
+	// is the one credential that still allows a private checkout.
 	if req.NoWriteCredentials {
-		ae.log.Debug("implicit source git credential not minted: profile denies write credentials",
-			slog.String("run_id", runID),
-			slog.String("profile", req.Profile),
-		)
-		return
+		return ae.applyReadOnlyGitCredential(ctx, runID, run, req)
 	}
 	if req.EnvVars != nil && req.EnvVars["GH_TOKEN"] != "" {
 		ae.log.Debug("source git credential skipped: caller-supplied GH_TOKEN wins",
 			slog.String("run_id", runID),
 			slog.String("project_id", req.ProjectID),
 		)
-		return
+		return true
 	}
 	if !req.SourceSubject.IssueValid() {
 		if req.SourceSubject.RepositoryValid() {
@@ -3021,7 +3192,7 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 				slog.String("repo", req.SourceSubject.Repo),
 			)
 		}
-		return
+		return false
 	}
 	subject := req.SourceSubject
 	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, subject.SourceID, subject.Repo, map[string]string{
@@ -3037,7 +3208,7 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 			slog.String("repo", subject.Repo),
 			slog.String("error", err.Error()),
 		)
-		return
+		return false
 	}
 	if req.EnvVars == nil {
 		req.EnvVars = map[string]string{}
@@ -3049,6 +3220,93 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 		slog.String("source_id", subject.SourceID),
 		slog.String("repo", subject.Repo),
 	)
+	return true
+}
+
+// applyReadOnlyGitCredential mints a contents:read installation token for a
+// credential-denying run. The target is the run's verified source subject — the
+// dispatcher-written run column that names both the source and the repository
+// the run was dispatched for.
+//
+// A run with no verified subject gets no read credential and provisions a
+// credential-free clone instead: a public repository still works, and a private
+// one now fails the run with an explicit message naming the missing read
+// credential rather than coming up as an empty workspace (see
+// provisionWorkspace).
+//
+// A caller-supplied GH_TOKEN is not preserved here. provisionWorkspace strips
+// every git-token env key before this call for a credential-denying run — a
+// token of unknown scope cannot be assumed read-only — so the minted token is
+// the only credential the run can hold, not an override of one. The "caller
+// token wins" rule in applySourceGitCredential applies only to runs that may
+// hold write credentials.
+func (ae *AgentExecutor) applyReadOnlyGitCredential(ctx context.Context, runID string, run *AgentRun, req *ExecuteRequest) bool {
+	sourceID, repo := readOnlyCredentialTarget(run, req)
+	if sourceID == "" || repo == "" {
+		ae.log.Debug("no read-only source git credential available; provisioning a credential-free clone",
+			slog.String("run_id", runID),
+			slog.String("profile", req.Profile),
+		)
+		return false
+	}
+	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, sourceID, repo, readOnlyGitPermissions())
+	if err != nil {
+		// Never log the token; the error text comes from the minter and omits it.
+		ae.log.Warn("failed to mint read-only source git credential; provisioning a credential-free clone",
+			slog.String("run_id", runID),
+			slog.String("project_id", req.ProjectID),
+			slog.String("source_id", sourceID),
+			slog.String("repo", repo),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	if req.EnvVars == nil {
+		req.EnvVars = map[string]string{}
+	}
+	req.EnvVars["GH_TOKEN"] = token
+	ae.log.Info("minted read-only source git credential for run",
+		slog.String("run_id", runID),
+		slog.String("project_id", req.ProjectID),
+		slog.String("source_id", sourceID),
+		slog.String("repo", repo),
+	)
+	return true
+}
+
+// readOnlyCredentialTarget resolves the source/repo a read-only credential may
+// be minted against. Only a fully verified source subject qualifies: it is the
+// dispatcher-written run column recording which repository the run was
+// dispatched for, and the same predicate the write path uses
+// (IssueValid/RepositoryValid) rejects a partially populated struct.
+//
+// Trigger metadata is deliberately not consulted. It is model/user-writable (an
+// HTTP trigger body, trigger_agent context, or queue metadata), so letting it
+// select the source or repo would let any actor that can influence a run's
+// metadata mint a read token for a different repository the project's
+// installation can reach. The invocation credential ref is not consulted
+// either: it names a source but never a repository, so without a verified
+// subject there is no target. A run with no verified subject gets no read
+// credential and provisions a credential-free clone (see
+// applyReadOnlyGitCredential).
+func readOnlyCredentialTarget(run *AgentRun, req *ExecuteRequest) (sourceID, repo string) {
+	// The run row is the authority when there is one; req.SourceSubject is the
+	// dispatcher-written column copied onto the request by ExecuteWithRun/Resume.
+	if run != nil && verifiedSourceSubject(run.SourceSubject) {
+		return strings.TrimSpace(run.SourceSubject.SourceID), strings.TrimSpace(run.SourceSubject.Repo)
+	}
+	if req != nil && verifiedSourceSubject(req.SourceSubject) {
+		return strings.TrimSpace(req.SourceSubject.SourceID), strings.TrimSpace(req.SourceSubject.Repo)
+	}
+	return "", ""
+}
+
+// verifiedSourceSubject reports whether a source subject carries the complete,
+// dispatcher-written identity for an issue or a pull request. A struct with only
+// SourceID and Repo populated is not verified and must not select a credential
+// target.
+func verifiedSourceSubject(subject *SourceSubject) bool {
+	return subject.IssueValid() || subject.RepositoryValid()
 }
 
 // provisionWorkspace provisions a workspace for the agent run if configured.
@@ -3135,10 +3393,20 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, 
 		req.EnvVars = filtered
 	}
 
-	// Only a run that actually provisions gets an implicit source credential.
-	// A borrowing child returned above and must never mint: its container belongs
-	// to another run and may be bound to a different source/repo entirely.
-	ae.applySourceGitCredential(ctx, runID, req)
+	// Only a run that actually provisions gets a source credential. A borrowing
+	// child returned above and must never mint: its container belongs to another
+	// run and may be bound to a different source/repo entirely.
+	//
+	// A credential-denying run receives a contents:read token when a
+	// source-backed credential exists. When none does, it provisions a
+	// credential-free clone, and a failed clone is fatal (see
+	// requiresCredentialedCheckout): a plan run that cannot see the repository
+	// must say so, not investigate an empty workspace.
+	credentialed := ae.applySourceGitCredential(ctx, runID, run, req)
+	var provisionOpts []sandbox.ProvisionOption
+	if requiresCredentialedCheckout(req, credentialed) {
+		provisionOpts = append(provisionOpts, sandbox.RequireCheckout())
+	}
 
 	// Check image readiness before attempting provisioning.
 	// If the image is still pulling or in error state, fail the run immediately
@@ -3156,7 +3424,7 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, 
 	for k, v := range req.TriggerMetadata {
 		taskMeta[k] = v
 	}
-	result, err := ae.provisioner.ProvisionForSession(ctx, req.AgentDefinition.ID, req.ProjectID, req.AgentDefinition.SandboxConfig, taskMeta, req.AuthToken, req.EnvVars)
+	result, err := ae.provisioner.ProvisionForSession(ctx, req.AgentDefinition.ID, req.ProjectID, req.AgentDefinition.SandboxConfig, taskMeta, req.AuthToken, req.EnvVars, provisionOpts...)
 	if err != nil {
 		ae.log.Error("workspace provisioning failed, failing run",
 			slog.String("run_id", runID),
@@ -3194,6 +3462,23 @@ func (ae *AgentExecutor) provisionWorkspace(ctx context.Context, run *AgentRun, 
 	}
 
 	return result, nil
+}
+
+// requiresCredentialedCheckout reports whether a clone failure must fail the
+// run. That is the credential-denying profile with no git credential: the
+// provisioner deliberately degrades a failed clone to "no workspace", which for
+// plan mode is exactly the silent empty checkout this guard replaces. With a
+// read credential in hand a clone failure is an ordinary transient error and
+// keeps the existing best-effort behaviour.
+//
+// A minted token counts as credentialed even though only the clone itself can
+// prove it can read the repository. That is deliberate: a token whose scope
+// cannot read the repo is a GitHub-side permission problem, and failing every
+// such run would turn a transient clone error into a new class of flaky runs.
+// Only the case provable before cloning — the run has no credential at all — is
+// fatal.
+func requiresCredentialedCheckout(req *ExecuteRequest, credentialed bool) bool {
+	return req != nil && req.NoWriteCredentials && !credentialed
 }
 
 // teardownWorkspace destroys the provisioned workspace after the agent run completes.
@@ -3741,7 +4026,7 @@ func (ae *AgentExecutor) runPipeline(
 	// coordination, workspace, ask and work tools are appended after the pool
 	// resolves, and a ban that only ran on the pool would leave a profile's
 	// write tools (workspace_write/workspace_edit/workspace_git) and its
-	// delegation side door (spawn_agents) visible to the model.
+	// delegation side doors (spawn_agents, trigger_agent) visible to the model.
 	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req))
 
 	// Persist the final tool list on the run record for observability
@@ -5122,6 +5407,14 @@ func (ae *AgentExecutor) runPipeline(
 			reason = "user_cancelled"
 		}
 
+		// A run whose executor is going away (server shutdown, deploy, queue
+		// disable) is interrupted, not failed. Leave it resumable: the reclaim
+		// sweep continues its durable session instead of the reconciler
+		// starting the same task over from step 0 on a fresh run.
+		if runInterruptedByTeardown(req.QueuedDispatch, ctx.Err(), cancelReason, cancelHandle.Reason()) {
+			return ae.interruptRun(dbCtx, run, reason, errMsg, steps, startTime), nil
+		}
+
 		ae.log.Warn("run cancelled by context",
 			slog.String("run_id", run.ID),
 			slog.String("reason", reason),
@@ -5156,6 +5449,13 @@ func (ae *AgentExecutor) runPipeline(
 			pauseReason = "awaiting_user_input"
 			pauseSummary["reason"] = pauseReason
 			pauseSummary["question_id"] = askPauseState.QuestionID()
+		}
+		// A step-limit pause is a run-outcome, not a success: record it on the
+		// run so the board can tell "stopped at its step budget" from "paused
+		// waiting for a human". An awaiting-input pause gets no failure class:
+		// it has its own answer path and must not be offered retry/continue.
+		if pauseReason == "step_limit_reached" {
+			_ = ae.repo.SetRunFailureClass(dbCtx, run.ID, FailureClassStepLimit)
 		}
 		return &ExecuteResult{
 			RunID:    run.ID,
@@ -5875,7 +6175,7 @@ func bannedToolsOf(req ExecuteRequest) []string {
 		banned = req.AgentDefinition.BannedTools
 	}
 	if req.NoWriteCredentials {
-		banned = unionToolNames(banned, delegationTools)
+		banned = unionToolNames(banned, credentialDeniedTools)
 	}
 	return banned
 }

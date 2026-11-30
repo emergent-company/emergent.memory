@@ -1,0 +1,251 @@
+package agents
+
+import (
+	"context"
+	"strings"
+)
+
+// Run-outcome failure classes.
+//
+// These are written on kb.agent_runs.failure_class when a run reaches a
+// terminal state, so the board can answer "why did this work item stop?"
+// without joining the work block, the tool calls or the issue. They are a
+// different axis from FailureClass (work_transitions.go): that one drives the
+// item-level failure policy (retry/block), while these describe the run's
+// outcome for a human reading the board.
+const (
+	// FailureClassNoArtifact is a completed work run that produced nothing: no
+	// file write and no commit. It is the most common bad ending and the one the
+	// board used to render as success.
+	FailureClassNoArtifact FailureClass = "no_artifact"
+	// FailureClassNonConverging is a completed work run whose last
+	// nonConvergingWindowSteps steps contain no write: it ran but stopped making
+	// progress before it finished.
+	FailureClassNonConverging FailureClass = "non_converging"
+	// FailureClassFailed is a terminal failure with an error that matches no more
+	// specific class.
+	FailureClassFailed FailureClass = "failed"
+	// FailureClassCancelled is a run a human stopped. It is distinct from a
+	// platform kill so the board does not report a user stop as a fault.
+	FailureClassCancelled FailureClass = "cancelled"
+	// FailureClassProviderError is an LLM provider failure (no choices, 5xx,
+	// exhausted quota) that is not the agent's or the item's fault.
+	FailureClassProviderError FailureClass = "provider_error"
+	// FailureClassStepWatchdog is a run killed by the no-progress watchdog.
+	FailureClassStepWatchdog FailureClass = "step_watchdog"
+	// FailureClassServerRestart is a run killed by a server restart or queue
+	// teardown, not by anything the agent or the item did.
+	FailureClassServerRestart FailureClass = "server_restarted"
+)
+
+// nonConvergingWindowSteps is N from the run-outcome design: a completed run
+// whose last N steps wrote nothing is not converging.
+const nonConvergingWindowSteps = 10
+
+// runOutcomeFacts are the run-row and tool-call facts the outcome class is
+// derived from. Deliberately no issue/PR lookup and no GitHub call: every fact
+// lives in the product database.
+type runOutcomeFacts struct {
+	// WorkRun is true when the run is attached to a work object. Only work runs
+	// are judged on whether they produced an artifact; a chat run is not.
+	WorkRun bool
+	// HasArtifact is true when the run made at least one write or commit.
+	HasArtifact bool
+	// TailArtifact is true when the run made a write or commit within its last
+	// nonConvergingWindowSteps steps.
+	TailArtifact bool
+}
+
+// classifyRunOutcome maps a terminal run to its outcome class, or "" when the
+// run needs no class (a successful chat run, a skipped run). It is pure so the
+// policy is unit-testable without a database.
+func classifyRunOutcome(status AgentRunStatus, errorMessage string, facts runOutcomeFacts) FailureClass {
+	switch status {
+	case RunStatusSuccess:
+		if !facts.WorkRun {
+			return ""
+		}
+		if !facts.HasArtifact {
+			return FailureClassNoArtifact
+		}
+		if !facts.TailArtifact {
+			return FailureClassNonConverging
+		}
+		return ""
+	case RunStatusError:
+		if cls := classifyRunErrorMessage(errorMessage); cls != "" {
+			return cls
+		}
+		return FailureClassFailed
+	case RunStatusCancelled:
+		if cls := classifyRunErrorMessage(errorMessage); cls != "" {
+			return cls
+		}
+		return FailureClassCancelled
+	default:
+		// Queued/running/paused/skipped/input-required are not terminal
+		// outcomes. A step-limit pause writes its class explicitly.
+		return ""
+	}
+}
+
+// classifyRunErrorMessage maps a terminal run's error text to an infrastructure
+// class. The patterns are the ones actually observed in production (issue
+// #1416): provider errors, the step watchdog, and restarts all used to be
+// indistinguishable from a user cancel.
+func classifyRunErrorMessage(msg string) FailureClass {
+	if msg == "" {
+		return ""
+	}
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "step watchdog") || strings.Contains(lower, "no progress within"):
+		return FailureClassStepWatchdog
+	case strings.Contains(lower, "server restarted") ||
+		strings.Contains(lower, "queue teardown") ||
+		strings.Contains(lower, "server is shutting down"):
+		return FailureClassServerRestart
+	case strings.Contains(lower, "openai-compatible") ||
+		strings.Contains(lower, "response had no choices") ||
+		strings.Contains(lower, "resource_exhausted") ||
+		strings.Contains(lower, "provider") ||
+		strings.Contains(lower, "unavailable") ||
+		strings.Contains(lower, "503"):
+		return FailureClassProviderError
+	case strings.Contains(lower, "spending limit") ||
+		strings.Contains(lower, "spending cap") ||
+		strings.Contains(lower, "budget exceeded"):
+		return FailureClassBudget
+	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded"):
+		return FailureClassTimeout
+	default:
+		return ""
+	}
+}
+
+// terminalRunOutcome combines the run's own terminal status with its tool-call
+// history and stamps failure_class when the row does not already carry one. A
+// class written by a work block (step_limit, budget) wins over any computed
+// one, so this never overwrites a more specific producer.
+func (r *Repository) terminalRunOutcome(ctx context.Context, runID string) {
+	if r == nil || runID == "" {
+		return
+	}
+	facts, status, errMsg, err := r.loadRunOutcomeFacts(ctx, runID)
+	if err != nil {
+		return // best effort: the terminal write already succeeded
+	}
+	cls := classifyRunOutcome(status, errMsg, facts)
+	if cls == "" {
+		return
+	}
+	_ = r.setRunFailureClassIfUnset(ctx, runID, cls)
+}
+
+// loadRunOutcomeFacts reads the authoritative terminal row and its tool calls in
+// one query. Reading back (instead of trusting the caller's arguments) keeps the
+// classification correct when a durable cancel rewrote the terminal status and
+// message inside the same UPDATE.
+//
+// A write counts as an artifact when the tool was workspace_write or
+// workspace_edit, or when it was a workspace_git commit -- a commit counts even
+// if no file tool ran, because the agent may have edited through bash.
+//
+// The tool names are written literally in the SQL below. `bun.In(writeToolNames)`
+// would render the identical `IN ('workspace_write', 'workspace_edit')` -- bun
+// interpolates the slice rather than binding it -- so a slice changes nothing in
+// the SQL; it would only share the two-element `IN` list while the
+// `workspace_git` half stays duplicated in both `COUNT(*) FILTER` blocks. #1452
+// declared a `writeToolNames` slice for this and never referenced it; the rule
+// lives here.
+func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (runOutcomeFacts, AgentRunStatus, string, error) {
+	var row struct {
+		WorkRun      bool   `bun:"work_run"`
+		Status       string `bun:"status"`
+		ErrorMessage string `bun:"error_message"`
+		HasArtifact  int64  `bun:"has_artifact"`
+		TailArtifact int64  `bun:"tail_artifact"`
+	}
+	err := r.db.NewRaw(`
+		SELECT
+			(ar.subject_object_id IS NOT NULL) AS work_run,
+			ar.status AS status,
+			COALESCE(ar.error_message, '') AS error_message,
+			COALESCE(tc.has_artifact, 0) AS has_artifact,
+			COALESCE(tc.tail_artifact, 0) AS tail_artifact
+		FROM kb.agent_runs ar
+		LEFT JOIN LATERAL (
+			SELECT
+				COUNT(*) FILTER (
+					WHERE c.tool_name IN ('workspace_write', 'workspace_edit')
+					   OR (c.tool_name = 'workspace_git' AND c.input->>'action' = 'commit')
+				) AS has_artifact,
+				COUNT(*) FILTER (
+					WHERE (c.tool_name IN ('workspace_write', 'workspace_edit')
+					       OR (c.tool_name = 'workspace_git' AND c.input->>'action' = 'commit'))
+					  AND c.step_number > ar.step_count - ?
+				) AS tail_artifact
+			FROM kb.agent_run_tool_calls c
+			WHERE c.run_id = ar.id
+		) tc ON true
+		WHERE ar.id = ?`, nonConvergingWindowSteps, runID).Scan(ctx, &row)
+	if err != nil {
+		return runOutcomeFacts{}, "", "", err
+	}
+	return runOutcomeFacts{
+		WorkRun:      row.WorkRun,
+		HasArtifact:  row.HasArtifact > 0,
+		TailArtifact: row.TailArtifact > 0,
+	}, AgentRunStatus(row.Status), row.ErrorMessage, nil
+}
+
+// SetRunFailureClass records an outcome class on a run, overwriting any previous
+// value. It is for the producers that own a more specific verdict than the
+// generic finalization classification (the step-limit park). Nil/empty inputs
+// are no-ops.
+func (r *Repository) SetRunFailureClass(ctx context.Context, runID string, class FailureClass) error {
+	if r == nil || runID == "" || class == "" {
+		return nil
+	}
+	_, err := r.db.NewUpdate().
+		Model((*AgentRun)(nil)).
+		Set("failure_class = ?", string(class)).
+		Where("id = ?", runID).
+		Exec(ctx)
+	return err
+}
+
+// SetLatestSubjectRunFailureClass records an outcome class on the newest run of
+// a work item. It is used by the block producers (budget park, step-limit park)
+// when the block, not a run finalization, is what explains why the item
+// stopped: the board still needs the class on the run it displays.
+func (r *Repository) SetLatestSubjectRunFailureClass(ctx context.Context, canonicalID string, class FailureClass) error {
+	if r == nil || canonicalID == "" || class == "" {
+		return nil
+	}
+	_, err := r.db.NewRaw(`
+		UPDATE kb.agent_runs
+		   SET failure_class = ?
+		 WHERE id = (
+		       SELECT id FROM kb.agent_runs
+		        WHERE subject_object_id = ?::uuid
+		        ORDER BY created_at DESC
+		        LIMIT 1
+		 )`, string(class), canonicalID).Exec(ctx)
+	return err
+}
+
+// setRunFailureClassIfUnset records an outcome class only when the run carries
+// none, so a class already written by a block wins over a computed one.
+func (r *Repository) setRunFailureClassIfUnset(ctx context.Context, runID string, class FailureClass) error {
+	if r == nil || runID == "" || class == "" {
+		return nil
+	}
+	_, err := r.db.NewUpdate().
+		Model((*AgentRun)(nil)).
+		Set("failure_class = ?", string(class)).
+		Where("id = ?", runID).
+		Where("failure_class IS NULL").
+		Exec(ctx)
+	return err
+}

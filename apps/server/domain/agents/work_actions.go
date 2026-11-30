@@ -241,7 +241,7 @@ func (s *WorkActionService) RequestChanges(ctx context.Context, projectID, canon
 		return nil, err
 	}
 
-	runIDEnqueued, err := s.enqueueWorkRun(ctx, head, agent, def, feedbackList)
+	runIDEnqueued, err := s.enqueueWorkRun(ctx, head, agent, def, feedbackList, "")
 	if err != nil {
 		// Every enqueue failure after the transition committed leaves the item
 		// with no rework run and no feedback, so all of them restore review — a
@@ -423,8 +423,11 @@ func (s *WorkActionService) ClearBlock(ctx context.Context, projectID, canonical
 }
 
 // Retry returns a blocked work item to ready and enqueues it, clearing the
-// failure ledger. Returns a conflict when the item is not blocked.
-
+// failure ledger. It also accepts an unblocked item whose latest run is
+// terminal and no run is live (issue #1416): a run that finished having
+// produced nothing is retryable from the board, not only a blocked one.
+// Returns a conflict when the item has a live run, is awaiting input, or has no
+// terminal run to retry.
 func (s *WorkActionService) Retry(ctx context.Context, projectID, canonicalID string) (*WorkActionResult, error) {
 	head, agent, def, err := s.resolveWorkContext(ctx, projectID, canonicalID)
 	if err != nil {
@@ -436,7 +439,31 @@ func (s *WorkActionService) Retry(ctx context.Context, projectID, canonicalID st
 	}
 	st := def.EffectiveWorkStatus(head.Type)
 	if !blocked && head.Status != st.Blocked {
-		return nil, apperror.New(http.StatusConflict, "conflict", "work item is not blocked")
+		// No block: the only other retryable shape is a finished run with
+		// nothing live covering the item. A paused (input-required) run is
+		// live on purpose and has its own answer path, so it is never
+		// retried here.
+		live, lerr := s.repo.FindLiveRunsForSubject(ctx, canonicalID)
+		if lerr != nil {
+			return nil, lerr
+		}
+		for _, r := range live {
+			if r != nil && r.Status == RunStatusPaused {
+				return nil, apperror.New(http.StatusConflict, "conflict",
+					"work item is awaiting input; answer the pending question instead of retrying")
+			}
+		}
+		if len(live) > 0 {
+			return nil, apperror.New(http.StatusConflict, "conflict",
+				"work item has a live run; cancel it before retrying")
+		}
+		latest, lerr := s.repo.FindLatestRunForSubject(ctx, canonicalID)
+		if lerr != nil {
+			return nil, lerr
+		}
+		if latest == nil || !isTerminalRunStatus(latest.Status) {
+			return nil, apperror.New(http.StatusConflict, "conflict", "work item is not blocked")
+		}
 	}
 	if _, err := s.repo.ClearWorkBlock(ctx, canonicalID); err != nil {
 		return nil, err
@@ -455,7 +482,7 @@ func (s *WorkActionService) Retry(ctx context.Context, projectID, canonicalID st
 	_ = s.repo.ClearWorkItemState(ctx, projectID, canonicalID)
 	res := &WorkActionResult{}
 	if agent != nil {
-		if runID, err := s.enqueueWorkRun(ctx, head, agent, def, nil); err != nil {
+		if runID, err := s.enqueueWorkRun(ctx, head, agent, def, nil, ""); err != nil {
 			if !errors.Is(err, ErrWorkItemBusy) {
 				s.log.Warn("retry: enqueue failed; reconciler will retry", slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
 			}
@@ -468,6 +495,87 @@ func (s *WorkActionService) Retry(ctx context.Context, projectID, canonicalID st
 		return nil, err
 	}
 	return res, nil
+}
+
+// Continue resumes a work item parked by a recoverable block (step_limit or
+// budget). It clears the block and dispatches one continuation run carrying the
+// same continuation note the reconciler uses, so a human continue and an
+// automatic resume reach the agent in the same shape. A budget cap is never
+// bypassed: while the project is over cap the action refuses before anything is
+// cleared and says so.
+func (s *WorkActionService) Continue(ctx context.Context, projectID, canonicalID string) (*WorkActionResult, error) {
+	head, agent, def, err := s.resolveWorkContext(ctx, projectID, canonicalID)
+	if err != nil {
+		return nil, err
+	}
+	block, err := s.repo.GetWorkBlock(ctx, canonicalID)
+	if err != nil {
+		return nil, err
+	}
+	if block == nil || block.FailureClass == nil {
+		return nil, apperror.New(http.StatusConflict, "conflict", "work item has no continuable block")
+	}
+	class := FailureClass(*block.FailureClass)
+	switch class {
+	case FailureClassStepLimit:
+	case FailureClassBudget:
+		if berr := s.repo.checkBudgetGate(ctx, projectID); berr != nil {
+			return nil, apperror.New(http.StatusConflict, "conflict",
+				fmt.Sprintf("cannot continue: %s", berr.Error()))
+		}
+	default:
+		return nil, apperror.New(http.StatusConflict, "conflict",
+			fmt.Sprintf("work item block (%s) cannot be continued; unblock or retry it instead", class))
+	}
+	cleared, err := s.repo.ClearWorkBlock(ctx, canonicalID)
+	if err != nil {
+		return nil, err
+	}
+	if !cleared {
+		return nil, apperror.New(http.StatusConflict, "conflict", "work item is not blocked")
+	}
+	_ = s.repo.ClearWorkItemState(ctx, projectID, canonicalID)
+	// Legacy rows may still sit in the blocked status; the continuation needs a
+	// pickup status to be claimed by the run it enqueues.
+	st := def.EffectiveWorkStatus(head.Type)
+	if head.Status == st.Blocked {
+		if ok, terr := s.workObjects.TransitionWorkObject(ctx, projectID, canonicalID, graph.WorkObjectTransition{
+			FromStatus: st.Blocked,
+			ToStatus:   st.Ready,
+		}); terr != nil {
+			return nil, terr
+		} else if !ok {
+			return nil, apperror.New(http.StatusConflict, "conflict", "work item is not blocked")
+		}
+	}
+	res := &WorkActionResult{}
+	if agent != nil {
+		if runID, eerr := s.enqueueWorkRun(ctx, head, agent, def, nil, workContinueMessage(class)); eerr != nil {
+			if !errors.Is(eerr, ErrWorkItemBusy) {
+				s.log.Warn("continue: enqueue failed; reconciler will retry",
+					slog.String("canonical_id", canonicalID), slog.String("error", eerr.Error()))
+			}
+		} else {
+			res.RunID = runID
+		}
+	}
+	res.Head, err = s.workObjects.GetHeadObject(ctx, projectID, canonicalID)
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// workContinueMessage is the continuation note for a human continue. It mirrors
+// stepLimitResumeMessage: re-orient from repository/PR state instead of starting
+// the work over, which is what burns the budget again.
+func workContinueMessage(class FailureClass) string {
+	if class == FailureClassBudget {
+		return "A human continued this item after it was parked by the project spending cap. " +
+			"Check the current state first (the branch, any open PR and its checks) and continue from there — do not start the work over."
+	}
+	return "A human continued this item after it stopped at its step budget. " +
+		"Check the current state first (the branch, any open PR and its checks) and continue from there — do not start the work over."
 }
 
 // Reassign sets or clears the assignee on a work item without a status move. An
@@ -695,7 +803,7 @@ func foreignIssueClaimConflict(head *graph.WorkObjectHead) error {
 // carrying the full rework feedback history in the trigger metadata. It returns
 // ErrWorkItemBusy when a live run already covers the item; callers must never
 // treat an empty run id as a successful enqueue (issue #1359).
-func (s *WorkActionService) enqueueWorkRun(ctx context.Context, head *graph.WorkObjectHead, agent *Agent, agentDef *AgentDefinition, feedback []map[string]any) (string, error) {
+func (s *WorkActionService) enqueueWorkRun(ctx context.Context, head *graph.WorkObjectHead, agent *Agent, agentDef *AgentDefinition, feedback []map[string]any, continuation string) (string, error) {
 	if agent == nil {
 		return "", fmt.Errorf("no agent to enqueue work run")
 	}
@@ -732,6 +840,10 @@ func (s *WorkActionService) enqueueWorkRun(ctx context.Context, head *graph.Work
 		}
 		opts.TriggerMetadata["work_feedback"] = feedback
 		msg := "Rework this item using the review feedback in work_feedback. Update the existing pull request branch; do not open a second pull request."
+		opts.TriggerMessage = &msg
+	}
+	if continuation != "" {
+		msg := continuation
 		opts.TriggerMessage = &msg
 	}
 	run, err := s.repo.CreateRunQueued(ctx, agent.ID, maxAttempts, opts)

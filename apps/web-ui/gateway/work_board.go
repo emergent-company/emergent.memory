@@ -492,6 +492,27 @@ func (s *Server) uiWorkRetry(c echo.Context) error {
 	return s.renderWorkBoard(c, err)
 }
 
+// uiWorkContinue resumes a recoverably blocked item (step_limit / budget).
+// It is type-asserted like unblock so a backend that does not implement the
+// action reports it instead of panicking.
+func (s *Server) uiWorkContinue(c echo.Context) error {
+	type continuer interface {
+		ContinueWorkItem(ctx context.Context, canonicalID string) (*WorkItemAction, error)
+	}
+	returnTo := safeLocalPath(c.FormValue("return_to"))
+	if returnTo == "" {
+		returnTo = workBoardReturnPath(c.Request().Form["type"])
+	}
+	cont, ok := s.memory.(continuer)
+	if !ok {
+		return redirectWithError(c, returnTo, fmt.Errorf("continue is not supported by this backend"))
+	}
+	if _, err := cont.ContinueWorkItem(c.Request().Context(), c.Param("canonicalId")); err != nil {
+		return redirectWithError(c, returnTo, err)
+	}
+	return c.Redirect(http.StatusSeeOther, returnTo)
+}
+
 func (s *Server) uiWorkCancel(c echo.Context) error {
 	_, err := s.memory.CancelWorkItem(c.Request().Context(), c.Param("canonicalId"))
 	return s.renderWorkBoard(c, err)
@@ -637,4 +658,94 @@ func decodeBoardDeliverables(summary map[string]any) []boardDeliverable {
 		out = append(out, boardDeliverable{Type: t, Key: k})
 	}
 	return out
+}
+
+// workRunNeedsAttention reports whether a work item's latest run ended with a
+// failure class while nothing is live. It is the board's "this item stopped and
+// nobody is on it" predicate; a blocked item keeps its own block panel, and a
+// live (including paused/input-required) run is never called attention.
+func workRunNeedsAttention(it WorkItem) bool {
+	if it.Blocked || it.IsWorking || it.LatestRunFailureClass == "" {
+		return false
+	}
+	switch it.LatestRunStatus {
+	case "completed", "failed", "cancelled", "skipped":
+		return true
+	default:
+		return false
+	}
+}
+
+// workFailureClassLabel humanises a run failure class for the board. Unknown
+// values fall through unchanged rather than being hidden.
+func workFailureClassLabel(class string) string {
+	switch class {
+	case "no_artifact":
+		return "no artifact"
+	case "non_converging":
+		return "not converging"
+	case "provider_error":
+		return "provider error"
+	case "step_watchdog":
+		return "step watchdog"
+	case "server_restarted":
+		return "restarted"
+	case "step_limit":
+		return "step limit"
+	case "budget":
+		return "budget"
+	case "timeout":
+		return "timeout"
+	case "cancelled":
+		return "cancelled"
+	case "failed":
+		return "failed"
+	default:
+		return class
+	}
+}
+
+// workAttentionText is the one-line explanation under the class badge.
+func workAttentionText(class string) string {
+	switch class {
+	case "no_artifact":
+		return "finished without producing a change"
+	case "non_converging":
+		return "stopped making progress before finishing"
+	case "step_limit":
+		return "stopped at its step budget"
+	case "budget":
+		return "parked by the project spending cap"
+	case "timeout":
+		return "timed out"
+	case "provider_error":
+		return "stopped by a provider error"
+	case "step_watchdog":
+		return "killed by the no-progress watchdog"
+	case "server_restarted":
+		return "interrupted by a server restart"
+	case "cancelled":
+		return "cancelled by a person"
+	default:
+		return "the run ended without finishing"
+	}
+}
+
+// workAttentionAction is the verb the attention strip offers: a recoverable
+// park continues, everything else retries.
+func workAttentionAction(it WorkItem) string {
+	switch it.LatestRunFailureClass {
+	case "step_limit", "budget":
+		return "continue"
+	default:
+		return "retry"
+	}
+}
+
+// workActionLabel is the display label for an attention action verb.
+func workActionLabel(action string) string {
+	if action == "continue" {
+		return "Continue"
+	}
+	return "Retry"
 }

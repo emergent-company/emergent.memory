@@ -1399,6 +1399,30 @@ func (s *Service) RollbackSchemaMigration(ctx context.Context, projectID string,
 	// never created_at/id/supersedes_id/deleted_at, so pages cannot be skipped
 	// or revisited.
 	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// The registry restore below rewrites kb.project_object_schema_registry:
+		// it deletes rows the from-pack does not carry and adopts or inserts the
+		// from-pack's. Every other writer of that table takes the per-project
+		// tree lock for the life of its transaction (AssignPackWithTypes, the
+		// registry create/update/batch paths, retirement and reconciliation), so
+		// this one must too — otherwise a pack install can take the lock, re-read
+		// the registry and the retirement record, and then race this restore
+		// rewriting the same rows, which is the staleness the locked re-read in
+		// the install exists to exclude (#1327, #1345, #1431).
+		//
+		// It is taken before the object scan so the whole transaction runs in one
+		// lock order: every read the restore makes (which owned rows survive,
+		// which names can be adopted, which edges are kept) happens under the
+		// same lock the writers it reconciles against hold. The from/to packs are
+		// resolved before the transaction, but they are immutable published
+		// records, so they are not what this lock protects.
+		//
+		// A data-only rollback writes no registry row and therefore takes no
+		// lock, so it cannot block type writes for the length of its scan.
+		if req.RestoreTypeRegistry {
+			if lockErr := LockTypeTree(ctx, tx, projectID); lockErr != nil {
+				return lockErr
+			}
+		}
 		scanned := 0
 		listParams := graph.ListParams{
 			ProjectID:                projectUUID,

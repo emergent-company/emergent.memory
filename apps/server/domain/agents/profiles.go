@@ -36,14 +36,25 @@ type AgentProfile struct {
 	// toolPolicies deny only fails the call after the model has chosen it.
 	BannedTools []string `json:"bannedTools,omitempty"`
 
-	// NoWriteCredentials strips every git credential the definition could
-	// provision with, so the run can read the repository but cannot push. This
-	// is the capability boundary: the sandbox is per run, so a local write is
-	// discarded, and without a credential there is nothing to deliver with.
+	// NoWriteCredentials strips every write-capable git credential the
+	// definition could provision with, so the run can read the repository but
+	// cannot push, and downscopes the run's Memory API token to the read-only
+	// scope set (see apitoken.CreateEphemeralReadOnly). The sandbox is per run,
+	// so a local write is discarded; without a push credential there is nothing
+	// to deliver with, and without a write scope bash cannot use the API to
+	// start another run or mutate the graph either (issue #1402).
+	//
+	// A source-backed run may still be minted a contents:read installation token
+	// (downscoped at mint time — see AgentExecutor.applyReadOnlyGitCredential),
+	// so plan mode can clone and read a private repository. The token is scoped
+	// to the one repository the run's verified source subject names. A run with
+	// no verified subject provisions a credential-free clone: a public
+	// repository works, and a private one fails provisioning explicitly rather
+	// than silently producing an empty workspace.
 	//
 	// It is a capability narrowing, not a network sandbox: bash still runs
-	// repository code, and the run keeps the Memory API token it needs to call
-	// tools. A hostile repository is not made safe by plan mode.
+	// repository code and can reach the network. A hostile repository is not
+	// made safe by plan mode; it simply has no write to reach.
 	NoWriteCredentials bool `json:"noWriteCredentials,omitempty"`
 
 	// SystemPromptSuffix is appended to the definition's system prompt for a run
@@ -57,16 +68,19 @@ type AgentProfile struct {
 
 // planSystemPromptSuffix is appended to the definition's prompt in plan mode.
 // It states the boundary as a property of the run, not a request: the tools are
-// absent and there are no credentials, so an attempt is a wasted step.
+// absent and the run holds at most a read-only git credential, so an attempt is
+// a wasted step.
 const planSystemPromptSuffix = `## Plan mode
 
 You are in **plan mode**. Investigate and propose; do not change anything.
 
-- You have no write, edit or git tool, and this workspace was cloned without
-  git credentials, so you cannot commit, push or otherwise deliver a change. Do
-  not try to work around it with shell redirection, a commit, the GitHub CLI, or
-  a network request: the attempt fails and costs a step.
-- You cannot delegate the change to a sub-agent either. Implementation is the
+- You have no write, edit or git tool, and this workspace holds at most a
+  read-only git credential, so you cannot commit, push or otherwise deliver a
+  change. Do not try to work around it with shell redirection, a commit, the
+  GitHub CLI, or a network request: the attempt fails and costs a step.
+- You cannot delegate the change to a sub-agent either, and the API token this
+  run holds is read-only: calling the API from bash cannot create agents, start
+  runs, answer or advance them, or write to the graph. Implementation is the
   user's next step, in build mode.
 - Read the code, run builds and tests, and then answer with the plan: the files
   to change, the edits, and how each one would be verified.
@@ -78,10 +92,35 @@ You are in **plan mode**. Investigate and propose; do not change anything.
 // provisioned and credentialed on its own, so a delegated run would bypass the
 // parent's credential strip and could deliver the write the parent was denied.
 //
-// spawn_agents and trigger_agent are the two run launchers today; a future tool
-// that starts a run belongs in this list. Tools that only list agents
-// (list_available_agents, agent-list) stay available: they read.
+// This is the run-launch subset of credentialDeniedTools, not the whole ban set.
+// stateChangeTools names the other side: tools that mutate durable state or
+// advance a run without launching one, which plan mode's "change nothing" also
+// forbids. The underlying boundary for both is the read-only token the run is
+// minted (apitoken.CreateEphemeralReadOnly), so a launcher or writer this list
+// does not yet name still cannot reach the API with a write scope. Tools that
+// only list or read (list_available_agents, agent-list, graph-query) stay
+// available.
 var delegationTools = []string{ToolNameSpawnAgents, ToolNameACPTriggerRun}
+
+// stateChangeTools mutate durable state or advance a run without launching a
+// new one: authoring a runtime agent, resuming a paused run with a
+// model-authored message, creating a webhook hook, and moving a work object
+// along its transition graph. None pushes code, so they are not a second git
+// path; they are still state changes a read-only investigation must not make.
+var stateChangeTools = []string{
+	ToolNameAgentCreate,
+	ToolNameAgentQuestionRespond,
+	ToolNameAgentHookCreate,
+	ToolNameWorkTransition,
+}
+
+// credentialDeniedTools is the union a credential-denying profile bans. It is
+// applied from the profile *and* from the NoWriteCredentials flag, so an
+// execution path that set the flag without the overlay is narrowed the same
+// way. It is not an exhaustive list of every write tool; the read-only run
+// token is the boundary, and this set keeps the model from wasting steps on
+// tools it cannot use.
+var credentialDeniedTools = append(append([]string{}, delegationTools...), stateChangeTools...)
 
 // BuiltinPlanProfile returns the built-in read-only profile. It is offered by
 // every definition with a workspace; definitions without one have no
@@ -90,12 +129,12 @@ func BuiltinPlanProfile() AgentProfile {
 	return AgentProfile{
 		ID:          ProfilePlanID,
 		Label:       "Plan",
-		Description: "Read-only investigation: propose the change, do not modify or push.",
+		Description: "Investigation with no write tools and at most a read-only git credential: propose the change, do not modify or push.",
 		BannedTools: append([]string{
 			"workspace_write",
 			"workspace_edit",
 			"workspace_git",
-		}, delegationTools...),
+		}, credentialDeniedTools...),
 		NoWriteCredentials: true,
 		SystemPromptSuffix: planSystemPromptSuffix,
 	}
@@ -276,11 +315,11 @@ func (d *AgentDefinition) WithProfile(p AgentProfile) *AgentDefinition {
 
 	if p.NoWriteCredentials {
 		effective.SandboxConfig = stripSandboxCredentials(d.SandboxConfig)
-		// A credential-denying run must not hand the write to a launched agent.
-		// Every delegation tool starts a run that is provisioned and credentialed
-		// on its own, so all of them are banned — the invariant cannot depend on a
-		// profile remembering to name each launcher.
-		effective.BannedTools = unionToolNames(effective.BannedTools, delegationTools)
+		// A credential-denying run must not change state through a tool. Every
+		// delegation tool starts a run provisioned and credentialed on its own,
+		// and the state-change tools author or advance runs — the invariant cannot
+		// depend on a profile remembering to name each one.
+		effective.BannedTools = unionToolNames(effective.BannedTools, credentialDeniedTools)
 	}
 
 	return &effective

@@ -112,13 +112,19 @@ func TestRunCleanup_NilSafe(t *testing.T) {
 // entry point minted exactly the tokens it later revoked, even when no
 // workspace was provisioned.
 type fakeEphemeralTokenSvc struct {
-	mintedTokenIDs  []string
-	revokedTokenIDs []string
+	mintedTokenIDs         []string
+	readOnlyMintedTokenIDs []string
+	revokedTokenIDs        []string
 }
 
 func (f *fakeEphemeralTokenSvc) CreateEphemeral(_ context.Context, _, _, _ string, _ time.Duration) (string, string, error) {
 	f.mintedTokenIDs = append(f.mintedTokenIDs, "eph-1")
 	return "eph-1", "emt_fake", nil
+}
+
+func (f *fakeEphemeralTokenSvc) CreateEphemeralReadOnly(_ context.Context, _, _, _ string, _ time.Duration) (string, string, error) {
+	f.readOnlyMintedTokenIDs = append(f.readOnlyMintedTokenIDs, "eph-ro-1")
+	return "eph-ro-1", "emt_fake_read_only", nil
 }
 
 func (f *fakeEphemeralTokenSvc) RevokeEphemeral(_ context.Context, tokenID string) {

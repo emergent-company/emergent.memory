@@ -230,7 +230,7 @@ objectTypeSchemas:
   label: Podcast Series
   description: 'A podcast show: an ordered set of episodes.'
   category: media
-  parent: CreativeWork
+  parent: CreativeWorkSeries
   labels:
   - podcast
   ui:
