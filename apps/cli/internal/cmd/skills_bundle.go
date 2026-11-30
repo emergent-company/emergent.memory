@@ -43,7 +43,7 @@ func skillScopeOf(s *skills.Skill) skillFileScope {
 }
 
 // listSkillFiles returns a skill's stored file metadata.
-func listSkillFiles(ctx context.Context, c *client.Client, s *skills.Skill) ([]skills.SkillFile, error) {
+func listSkillFiles(ctx context.Context, c *client.Client, s *skills.Skill) ([]skills.SkillFileMeta, error) {
 	sc := skillScopeOf(s)
 	switch {
 	case sc.projectID != "":
@@ -70,14 +70,15 @@ func downloadSkillFile(ctx context.Context, c *client.Client, s *skills.Skill, p
 
 // replaceSkillFiles uploads a complete file set for a skill.
 func replaceSkillFiles(ctx context.Context, c *client.Client, s *skills.Skill, files []skills.PutSkillFile) (*skills.Skill, error) {
+	req := &skills.PutSkillFilesRequest{Files: files}
 	sc := skillScopeOf(s)
 	switch {
 	case sc.projectID != "":
-		return c.SDK.Skills.ReplaceProjectSkillFiles(ctx, sc.projectID, s.ID, files)
+		return c.SDK.Skills.PutProjectSkillFiles(ctx, sc.projectID, s.ID, req)
 	case sc.orgID != "":
-		return c.SDK.Skills.ReplaceOrgSkillFiles(ctx, sc.orgID, s.ID, files)
+		return c.SDK.Skills.PutOrgSkillFiles(ctx, sc.orgID, s.ID, req)
 	default:
-		return c.SDK.Skills.ReplaceFiles(ctx, s.ID, files)
+		return c.SDK.Skills.PutFiles(ctx, s.ID, req)
 	}
 }
 

@@ -144,9 +144,9 @@ func (s *bundleTestServer) handleFiles(w http.ResponseWriter, r *http.Request, s
 	case http.MethodGet:
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		meta := make([]sdkskills.SkillFile, 0, len(s.files[skill.ID]))
+		meta := make([]sdkskills.SkillFileMeta, 0, len(s.files[skill.ID]))
 		for path, content := range s.files[skill.ID] {
-			meta = append(meta, sdkskills.SkillFile{
+			meta = append(meta, sdkskills.SkillFileMeta{
 				Path:   path,
 				Size:   len(content),
 				Mode:   s.modes[skill.ID][path],

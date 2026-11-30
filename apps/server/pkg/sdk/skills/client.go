@@ -59,40 +59,11 @@ type Skill struct {
 	// Files is the bundle's file metadata (path, size, mode, sha256), never the
 	// bytes: a list response carries it for every skill, so it cannot carry
 	// every bundle's contents. Omitted for a body-only skill.
-	Files     []SkillFile `json:"files,omitempty"`
-	ProjectID *string     `json:"projectId,omitempty"`
-	OrgID     *string     `json:"orgId,omitempty"`
-	CreatedAt time.Time   `json:"createdAt"`
-	UpdatedAt time.Time   `json:"updatedAt"`
-}
-
-// SkillFile is one stored file of a skill bundle: its metadata, never its bytes.
-// Mode is 420 (0644) or 493 (0755).
-type SkillFile struct {
-	Path   string `json:"path"`
-	Size   int    `json:"size"`
-	Mode   int    `json:"mode"`
-	SHA256 string `json:"sha256"`
-}
-
-// ListSkillFilesResponse is the response from the bundle file-list endpoints.
-type ListSkillFilesResponse struct {
-	Files []SkillFile `json:"files"`
-}
-
-// PutSkillFile is one file in a bundle replacement. Content is base64 because a
-// bundle may hold bytes that are not valid UTF-8. Omit Mode (or pass 0) for
-// 0644; pass 493 for an executable.
-type PutSkillFile struct {
-	Path          string `json:"path"`
-	ContentBase64 string `json:"content_base64"`
-	Mode          int    `json:"mode,omitempty"`
-}
-
-// PutSkillFilesRequest is the request body of a bundle replacement. It is the
-// complete new file set: a file absent from it is deleted.
-type PutSkillFilesRequest struct {
-	Files []PutSkillFile `json:"files"`
+	Files     []SkillFileMeta `json:"files,omitempty"`
+	ProjectID *string         `json:"projectId,omitempty"`
+	OrgID     *string         `json:"orgId,omitempty"`
+	CreatedAt time.Time       `json:"createdAt"`
+	UpdatedAt time.Time       `json:"updatedAt"`
 }
 
 // ListSkillsResponse is the response from list endpoints.
@@ -344,22 +315,11 @@ func (c *Client) ListFiles(ctx context.Context, id string) ([]SkillFileMeta, err
 }
 
 // PutFiles replaces a global skill's whole bundle. The request is authoritative:
-// files absent from it are deleted.
+// files absent from it are deleted, and an empty (non-nil) Files array clears
+// the bundle. A nil request means "clear it" — it is sent as `[]`, never as
+// `null`, because the server rejects a null file list.
 func (c *Client) PutFiles(ctx context.Context, id string, req *PutSkillFilesRequest) (*Skill, error) {
-	var result Skill
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
-	}
-	httpReq, err := c.prepareRequest(ctx, http.MethodPut, c.skillsPath()+"/"+url.PathEscape(id)+"/files", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if err := c.doJSON(httpReq, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	return c.putFiles(ctx, c.skillsPath()+"/"+url.PathEscape(id)+"/files", req)
 }
 
 // --- Org-scoped skill methods ---
@@ -401,25 +361,23 @@ func (c *Client) DeleteOrgSkill(ctx context.Context, orgID string, id string) er
 }
 
 // --- Bundle file methods ---
-
-// ListFiles returns the metadata of a global skill's stored bundle files.
-// Bytes are never included; use DownloadFile for one file.
-func (c *Client) ListFiles(ctx context.Context, id string) ([]SkillFile, error) {
-	return c.listFiles(ctx, c.skillsPath()+"/"+url.PathEscape(id)+"/files")
-}
+//
+// ListFiles and PutFiles are the global-scope calls; the org- and
+// project-scoped twins below exist because a listing returns skills from all
+// three scopes and each scope's files live on its own route.
 
 // ListOrgSkillFiles returns the metadata of an org-scoped skill's bundle files.
-func (c *Client) ListOrgSkillFiles(ctx context.Context, orgID, id string) ([]SkillFile, error) {
+func (c *Client) ListOrgSkillFiles(ctx context.Context, orgID, id string) ([]SkillFileMeta, error) {
 	return c.listFiles(ctx, c.orgSkillsPath(orgID)+"/"+url.PathEscape(id)+"/files")
 }
 
 // ListProjectSkillFiles returns the metadata of a project-scoped skill's bundle
 // files.
-func (c *Client) ListProjectSkillFiles(ctx context.Context, projectID, id string) ([]SkillFile, error) {
+func (c *Client) ListProjectSkillFiles(ctx context.Context, projectID, id string) ([]SkillFileMeta, error) {
 	return c.listFiles(ctx, c.projectSkillsPath(projectID)+"/"+url.PathEscape(id)+"/files")
 }
 
-func (c *Client) listFiles(ctx context.Context, reqURL string) ([]SkillFile, error) {
+func (c *Client) listFiles(ctx context.Context, reqURL string) ([]SkillFileMeta, error) {
 	var result ListSkillFilesResponse
 	if err := c.getJSON(ctx, reqURL, &result); err != nil {
 		return nil, err
@@ -443,28 +401,28 @@ func (c *Client) DownloadProjectSkillFile(ctx context.Context, projectID, id, pa
 	return c.getRaw(ctx, c.projectSkillsPath(projectID)+"/"+url.PathEscape(id)+"/files/"+escapeSkillFilePath(path))
 }
 
-// ReplaceFiles replaces the whole file set of a global skill (superadmin only).
-// The request is the complete new set: a stored file absent from it is deleted.
-func (c *Client) ReplaceFiles(ctx context.Context, id string, files []PutSkillFile) (*Skill, error) {
-	return c.replaceFiles(ctx, c.skillsPath()+"/"+url.PathEscape(id)+"/files", files)
+// PutOrgSkillFiles replaces the whole file set of an org-scoped skill. The
+// request is the complete new set: a stored file absent from it is deleted.
+func (c *Client) PutOrgSkillFiles(ctx context.Context, orgID, id string, req *PutSkillFilesRequest) (*Skill, error) {
+	return c.putFiles(ctx, c.orgSkillsPath(orgID)+"/"+url.PathEscape(id)+"/files", req)
 }
 
-// ReplaceOrgSkillFiles replaces the whole file set of an org-scoped skill.
-func (c *Client) ReplaceOrgSkillFiles(ctx context.Context, orgID, id string, files []PutSkillFile) (*Skill, error) {
-	return c.replaceFiles(ctx, c.orgSkillsPath(orgID)+"/"+url.PathEscape(id)+"/files", files)
+// PutProjectSkillFiles replaces the whole file set of a project-scoped skill.
+func (c *Client) PutProjectSkillFiles(ctx context.Context, projectID, id string, req *PutSkillFilesRequest) (*Skill, error) {
+	return c.putFiles(ctx, c.projectSkillsPath(projectID)+"/"+url.PathEscape(id)+"/files", req)
 }
 
-// ReplaceProjectSkillFiles replaces the whole file set of a project-scoped skill.
-func (c *Client) ReplaceProjectSkillFiles(ctx context.Context, projectID, id string, files []PutSkillFile) (*Skill, error) {
-	return c.replaceFiles(ctx, c.projectSkillsPath(projectID)+"/"+url.PathEscape(id)+"/files", files)
-}
-
-func (c *Client) replaceFiles(ctx context.Context, reqURL string, files []PutSkillFile) (*Skill, error) {
-	if files == nil {
-		files = []PutSkillFile{}
+func (c *Client) putFiles(ctx context.Context, reqURL string, req *PutSkillFilesRequest) (*Skill, error) {
+	if req == nil {
+		req = &PutSkillFilesRequest{}
+	}
+	if req.Files == nil {
+		// A nil slice marshals to null, which the server rejects: an empty
+		// (non-nil) array is how a bundle is cleared.
+		req.Files = []PutSkillFile{}
 	}
 	var result Skill
-	if err := c.doPutJSON(ctx, reqURL, &PutSkillFilesRequest{Files: files}, &result); err != nil {
+	if err := c.doPutJSON(ctx, reqURL, req, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil

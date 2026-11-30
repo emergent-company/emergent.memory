@@ -28,7 +28,7 @@ func TestListFiles(t *testing.T) {
 	mock := testutil.NewMockServer(t)
 	defer mock.Close()
 
-	want := []skills.SkillFile{{Path: "scripts/run.sh", Size: 12, Mode: 493, SHA256: "abc"}}
+	want := []skills.SkillFileMeta{{Path: "scripts/run.sh", Size: 12, Mode: 493, SHA256: "abc"}}
 	mock.OnJSON("GET", "/api/skills/skill-1/files", http.StatusOK, skills.ListSkillFilesResponse{Files: want})
 
 	got, err := newSkillsClient(t, mock.URL).ListFiles(context.Background(), "skill-1")
@@ -45,7 +45,7 @@ func TestListProjectSkillFiles(t *testing.T) {
 	defer mock.Close()
 
 	mock.OnJSON("GET", "/api/projects/proj-1/skills/skill-1/files", http.StatusOK,
-		skills.ListSkillFilesResponse{Files: []skills.SkillFile{}})
+		skills.ListSkillFilesResponse{Files: []skills.SkillFileMeta{}})
 
 	got, err := newSkillsClient(t, mock.URL).ListProjectSkillFiles(context.Background(), "proj-1", "skill-1")
 	if err != nil {
@@ -94,7 +94,7 @@ func TestDownloadProjectSkillFile(t *testing.T) {
 	}
 }
 
-func TestReplaceFiles(t *testing.T) {
+func TestPutFiles(t *testing.T) {
 	mock := testutil.NewMockServer(t)
 	defer mock.Close()
 
@@ -120,22 +120,24 @@ func TestReplaceFiles(t *testing.T) {
 		testutil.JSONResponse(t, w, &skills.Skill{ID: "skill-1", Name: "sk"})
 	})
 
-	got, err := newSkillsClient(t, mock.URL).ReplaceFiles(context.Background(), "skill-1", []skills.PutSkillFile{
-		{Path: "a.txt", ContentBase64: base64.StdEncoding.EncodeToString([]byte("a"))},
-		{Path: "scripts/run.sh", ContentBase64: base64.StdEncoding.EncodeToString([]byte("#!/bin/sh\n")), Mode: 493},
+	got, err := newSkillsClient(t, mock.URL).PutFiles(context.Background(), "skill-1", &skills.PutSkillFilesRequest{
+		Files: []skills.PutSkillFile{
+			{Path: "a.txt", ContentBase64: base64.StdEncoding.EncodeToString([]byte("a"))},
+			{Path: "scripts/run.sh", ContentBase64: base64.StdEncoding.EncodeToString([]byte("#!/bin/sh\n")), Mode: 493},
+		},
 	})
 	if err != nil {
-		t.Fatalf("ReplaceFiles() error = %v", err)
+		t.Fatalf("PutFiles() error = %v", err)
 	}
 	if got.ID != "skill-1" {
-		t.Fatalf("ReplaceFiles() returned %+v", got)
+		t.Fatalf("PutFiles() returned %+v", got)
 	}
 }
 
 // TestReplaceFiles_ClearsBundle pins that an empty set is sent as `[]`, not
 // omitted: the server treats a missing field as a bad request and an empty array
 // as "delete every file".
-func TestReplaceFiles_ClearsBundle(t *testing.T) {
+func TestPutFiles_ClearsBundle(t *testing.T) {
 	mock := testutil.NewMockServer(t)
 	defer mock.Close()
 
@@ -150,7 +152,7 @@ func TestReplaceFiles_ClearsBundle(t *testing.T) {
 		testutil.JSONResponse(t, w, &skills.Skill{ID: "skill-1"})
 	})
 
-	if _, err := newSkillsClient(t, mock.URL).ReplaceFiles(context.Background(), "skill-1", nil); err != nil {
-		t.Fatalf("ReplaceFiles() error = %v", err)
+	if _, err := newSkillsClient(t, mock.URL).PutFiles(context.Background(), "skill-1", nil); err != nil {
+		t.Fatalf("PutFiles() error = %v", err)
 	}
 }
