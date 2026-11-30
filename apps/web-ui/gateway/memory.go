@@ -782,14 +782,21 @@ type AgentDefinition struct {
 	// so "inherit" clears a stored override by sending {}.
 	SkillCapture *AgentSkillCapture `json:"skillCapture,omitempty"`
 	Config       map[string]any     `json:"config"`
-	Delegation   *Delegation        `json:"delegation,omitempty"`
-	Visibility   string             `json:"visibility,omitempty"`
-	DispatchMode string             `json:"dispatchMode,omitempty"`
-	DefaultQueue string             `json:"defaultQueue,omitempty"`
-	Enabled      bool               `json:"enabled"`
-	ToolCount    int                `json:"toolCount,omitempty"`
-	CreatedAt    string             `json:"createdAt,omitempty"`
-	UpdatedAt    string             `json:"updatedAt,omitempty"`
+	// ObjectTypesNeedsMigration is the server-computed read-only signal that the
+	// stored Config["objectTypes"] still names the reserved root. It is rendered
+	// on the forms that edit the type scope so the person can migrate the
+	// definition; the gateway never derives it from Config (the server's
+	// exact-spelling comparison is the authority), so sanitizeAgentWrite clears
+	// it before a write rather than round-tripping a value memory computes.
+	ObjectTypesNeedsMigration bool        `json:"objectTypesNeedsMigration,omitempty"`
+	Delegation                *Delegation `json:"delegation,omitempty"`
+	Visibility                string      `json:"visibility,omitempty"`
+	DispatchMode              string      `json:"dispatchMode,omitempty"`
+	DefaultQueue              string      `json:"defaultQueue,omitempty"`
+	Enabled                   bool        `json:"enabled"`
+	ToolCount                 int         `json:"toolCount,omitempty"`
+	CreatedAt                 string      `json:"createdAt,omitempty"`
+	UpdatedAt                 string      `json:"updatedAt,omitempty"`
 	// UIConfig is the agent's user-picked appearance blob
 	// ({"icon":"<kebab-lucide-name>","color":"<CSS color>"}); absent/{} means no
 	// appearance. Parsed by agentUIOf; see agent_ui.go.
@@ -807,14 +814,16 @@ type AgentDefinition struct {
 
 // sanitizeAgentWrite clears server-computed, read-only fields from an agent
 // definition before it is sent to memory. ToolGroups is computed on read from
-// the stored policies + catalog; the gateway must never depend on it
-// round-tripping, so the write path drops it rather than relying on the server
-// to ignore an unknown field. WorkConfig is intentionally preserved: it is a
-// first-class persisted field the Work settings form writes, and every other
-// section save round-trips the stored value unchanged.
+// the stored policies + catalog, and ObjectTypesNeedsMigration is computed from
+// the stored objectTypes; the gateway must never depend on either round-tripping,
+// so the write path drops them rather than relying on the server to ignore an
+// unknown field. WorkConfig is intentionally preserved: it is a first-class
+// persisted field the Work settings form writes, and every other section save
+// round-trips the stored value unchanged.
 func sanitizeAgentWrite(def *AgentDefinition) {
 	if def != nil {
 		def.ToolGroups = nil
+		def.ObjectTypesNeedsMigration = false
 	}
 }
 

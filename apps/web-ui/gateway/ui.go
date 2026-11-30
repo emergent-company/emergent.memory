@@ -1568,6 +1568,22 @@ const (
 	agentVisibilityInternalNote    = "Internal agents don't appear in the agents list. You can still open this one from its direct link, and other agents can still call it."
 )
 
+// agentObjectTypesMigrationNotice explains the legacy reserved-root object
+// allowlist on the form that rewrites the scope (Work settings → Agent
+// defaults), where the control actually renders: /agents/:id/settings/graph
+// 308-redirects there. The stored Config["objectTypes"] still names the
+// reserved root; memory's check is exact-spelling, so a case variant is a
+// project type and is not flagged. Saving the exact root is refused, so the
+// definition is unrestricted until the person saves the scope they want (or
+// none, to stay unrestricted).
+//
+// Only the stored list is legacy. The compiled view the picker renders from
+// drops the reserved root (#1571, dropReservedRootObjectType), and this page
+// loads it through GetCompiledTypes, so the root cannot appear as a checkbox
+// and the copy must not claim it does. The remaining work is the rewrite on
+// save; nothing here can be "unchecked".
+const agentObjectTypesMigrationNotice = "This agent's stored object types still include Thing, the reserved root. Thing means every object type, so the agent is currently unrestricted on the object axis, and Thing can no longer be saved as a selection: the picker below no longer offers it. Saving this page rewrites the stored object types from the boxes below — leave them all unchecked to keep the agent unrestricted, or select the types it should be limited to."
+
 // agentVisibilityNormalize maps a stored or submitted visibility to one of the
 // three valid levels, defaulting empty/missing to project (the server default).
 // It returns false for anything else, so callers never forward garbage.

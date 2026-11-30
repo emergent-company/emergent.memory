@@ -16,7 +16,11 @@ import (
 // htmx/fetch follows a 3xx transparently, discards its headers, and swaps the
 // followed page's markup into #main-content — the sidebar stays, the URL never
 // changes, and the target page renders nested inside the old shell (#1572).
-// These tests pin the three surfaces that still answered with a bare 303.
+// These tests pin every boosted mutation family that answered a bare 303: the
+// skill, platform-email and blueprint-migration forms #1577 fixed, the agent
+// settings, MCP, agent-work, token and backup forms #1582 fixed (#1581), and
+// the Agent defaults form, which is 7.5's migration remedy and was not part of
+// that sweep.
 
 // htmxPost issues the request the way a boosted form submit does.
 func htmxPost(e *echo.Echo, target, form string) *httptest.ResponseRecorder {
@@ -276,4 +280,40 @@ func TestUIBackupMutationsBoostedPostRedirectsViaHXRedirect(t *testing.T) {
 
 	assertBoostedRedirect(t, htmxPost(e, "/backups", "retentionDays=14"), "/backups?created=1")
 	assertBoostedRedirect(t, htmxPost(e, "/backups/b1/delete", ""), "/backups?deleted=1")
+}
+
+// The Agent defaults form (Work settings) is the remedy 7.5's notice names:
+// saving it rewrites the stored object types. It sits inside the boosted main
+// too, so its success path must answer HX-Redirect rather than a bare 303 — the
+// #1572 shape. #1582 already fixed the five families its sweep issue named
+// (applyAgentSettingsSection, MCP, agent work, tokens, backups); this form is
+// uiWorkAgentDefaults' own success path, which that change did not touch.
+func TestUIWorkAgentDefaultsBoostedPostRedirectsViaHXRedirect(t *testing.T) {
+	f := &fakeMemory{
+		defs:   map[string]*AgentDefinition{"a1": {ID: "a1", Name: "diane"}},
+		agents: []AgentDefinitionSummary{{ID: "a1", Name: "diane"}},
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.POST("/work/settings/agents/:id", s.uiWorkAgentDefaults)
+
+	assertBoostedRedirect(t, htmxPost(e, "/work/settings/agents/a1", ""), "/work/settings?updated=1")
+	if f.updatedAgent == nil {
+		t.Fatal("the boosted save must still persist the definition")
+	}
+
+	// A plain (unboosted) POST keeps the PRG 303 + Location the browser follows.
+	f.updatedAgent = nil
+	plain := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/work/settings/agents/a1", nil)
+	e.ServeHTTP(plain, req)
+	if plain.Code != http.StatusSeeOther {
+		t.Fatalf("plain post status = %d, want 303", plain.Code)
+	}
+	if got := plain.Header().Get(echo.HeaderLocation); got != "/work/settings?updated=1" {
+		t.Fatalf("plain post Location = %q, want /work/settings?updated=1", got)
+	}
+	if f.updatedAgent == nil {
+		t.Fatal("the plain save must still persist the definition")
+	}
 }

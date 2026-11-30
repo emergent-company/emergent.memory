@@ -397,7 +397,11 @@ templ workSettingsView(data workData) {
 		<div class="flex flex-col gap-2">
 			for _, a := range data.Agents {
 				{{ def := data.Definitions[a.ID] }}
-				<details class="rounded-box border border-base-content/10 p-3">
+				// Open the group the reader came for: ?agent= (the 308 from
+				// /agents/:id/settings/graph) or a legacy definition whose
+				// notice is the reason to be here. A collapsed <details> would
+				// hide the notice from the person it is addressed to.
+				<details id={ "work-agent-" + a.ID } open?={ a.ID == data.FocusedAgentID || (def != nil && def.ObjectTypesNeedsMigration) } class="rounded-box border border-base-content/10 p-3">
 					<summary class="cursor-pointer text-sm font-medium">{ a.Name }</summary>
 					@workAgentDefaultsForm(a, def, data)
 				</details>
@@ -640,6 +644,19 @@ templ workAgentDefaultsForm(a AgentDefinitionSummary, def *AgentDefinition, data
 	<form method="post" action={ templ.SafeURL("/work/settings/agents/" + url.PathEscape(a.ID)) } class="mt-3 flex flex-col gap-3">
 		<input type="hidden" name="agentId" value={ a.ID }/>
 		{{ wc := workConfigOf(def) }}
+		// The legacy reserved-root signal lives on the page that rewrites the
+		// allowlist: this form's "Visible object types" picker, saved through
+		// applyAgentGraphSection. The /agents/:id/settings/graph subpage
+		// 308-redirects here (agent.go, uiAgentSettingsSection), so this is the
+		// reachable copy of the same control.
+		if def != nil && def.ObjectTypesNeedsMigration {
+			@ui.Alert(ui.AlertProps{
+				Type:    ui.AlertWarning,
+				Style:   ui.AlertStyleSoft,
+				Icon:    "lucide--alert-triangle",
+				Message: agentObjectTypesMigrationNotice,
+			})
+		}
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 			@form.FormControl("work-def-"+a.ID+"-review", "Require review", form.LabelAbove, "Route completions through a human review.", "", nil) {
 				<input type="hidden" name="workRequiresReview" value="false"/>
