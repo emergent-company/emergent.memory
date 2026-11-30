@@ -14,6 +14,7 @@ require (
 	github.com/caarlos0/env/v11 v11.3.1
 	github.com/docker/docker v28.5.2+incompatible
 	github.com/emergent-company/emergent.memory/apps/server/pkg/sdk v0.24.0
+	github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle v0.0.0
 	github.com/firecracker-microvm/firecracker-go-sdk v1.0.0
 	github.com/google/jsonschema-go v0.4.3
 	github.com/google/uuid v1.6.0
@@ -205,3 +206,5 @@ require (
 )
 
 replace github.com/emergent-company/emergent.memory/apps/server/pkg/sdk => ./pkg/sdk
+
+replace github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle => ./pkg/skillbundle

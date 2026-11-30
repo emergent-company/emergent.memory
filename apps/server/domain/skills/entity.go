@@ -6,6 +6,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
+
+	"github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle"
 )
 
 // NamePattern is the validation regex for skill names: lowercase alphanumeric
@@ -240,8 +242,8 @@ type RestoreSkillDTO struct {
 // values: the repository does not represent setuid/setgid, a sticky bit, or a
 // group-writable executable.
 const (
-	FileModeData = 0o644 // 420
-	FileModeExec = 0o755 // 493
+	FileModeData = skillbundle.FileModeData // 420
+	FileModeExec = skillbundle.FileModeExec // 493
 )
 
 // SkillFile is a supporting file of a skill bundle (a row in kb.skill_files).
