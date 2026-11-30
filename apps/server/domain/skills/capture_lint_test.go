@@ -85,6 +85,41 @@ func TestParseReviewOutput(t *testing.T) {
 	}
 }
 
+func TestParseReviewOutputIgnoresTrailingContent(t *testing.T) {
+	// A complete object followed by content the old brace slice swallowed.
+	cases := []struct {
+		name string
+		in   string
+	}{
+		{"fenced object", "```json\n{\"candidates\":[]}\n```"},
+		{"trailing period", `{"candidates":[]}.`},
+		{"object followed by prose", "{\"candidates\":[]}\nThis run taught nothing worth keeping {really}."},
+		{"object followed by a second example", "{\"candidates\":[]}\n{\"candidates\":[]}"},
+	}
+	for _, tc := range cases {
+		out, err := parseReviewOutput(tc.in)
+		if err != nil {
+			t.Fatalf("%s: parseReviewOutput: %v", tc.name, err)
+		}
+		if len(out.Candidates) != 0 {
+			t.Fatalf("%s: expected no candidates, got %+v", tc.name, out)
+		}
+	}
+}
+
+func TestReviewParseReason(t *testing.T) {
+	_, err := parseReviewOutput(`{"candidates":[{"action":"create","content":"`)
+	if err == nil {
+		t.Fatal("expected an error for a truncated object")
+	}
+	if got := reviewParseReason(err, 4096, 4096); got != "parse: output truncated at 4096 tokens" {
+		t.Fatalf("a failure at the output cap must name the truncation, got %q", got)
+	}
+	if got := reviewParseReason(err, 100, 4096); !strings.HasPrefix(got, "parse: invalid JSON") {
+		t.Fatalf("a failure under the cap must keep the raw error, got %q", got)
+	}
+}
+
 func TestBuildReviewDigestTruncates(t *testing.T) {
 	review := &SkillReview{Input: map[string]any{"trigger_message": strings.Repeat("t", 5000)}}
 	entries := make([]TranscriptEntry, 0, 200)

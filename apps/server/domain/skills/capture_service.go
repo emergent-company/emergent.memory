@@ -326,11 +326,17 @@ Rules:
 - Use action "delete" only when an existing learned skill is actively harmful. It is always human-reviewed.
 - Confidence is 0..1. Use >= 0.8 only when the lesson is clear, general, and supported by the evidence.
 - Return at most %d candidates.
+- Keep each candidate's "content" under 1500 characters and the whole reply under 3000 tokens.
 - Output JSON only, no prose and no code fences:
 {"candidates":[{"action":"create|patch|delete","name":"topic-slug","description":"...","content":"...","target_skill_name":"...","patch_old":"...","patch_new":"...","evidence":"...","confidence":0.0}]}
 
 Existing project skills (name: description):
 %s`
+
+// reviewMaxOutputTokens bounds the review reply. A skill may be up to
+// maxSkillBytes (32 KiB), so two or three full-length candidates need far more
+// than the old 4096; at that cap the JSON was cut mid-object.
+const reviewMaxOutputTokens int32 = 8192
 
 type reviewCandidate struct {
 	Action          string  `json:"action"`
@@ -407,7 +413,7 @@ func (s *CaptureService) processReview(ctx context.Context, review *SkillReview)
 	req := &model.LLMRequest{
 		Contents: []*genai.Content{genai.NewContentFromText(prompt, genai.RoleUser)},
 		Config: &genai.GenerateContentConfig{
-			MaxOutputTokens: 4096,
+			MaxOutputTokens: reviewMaxOutputTokens,
 			Temperature:     genai.Ptr[float32](0.2),
 		},
 	}
@@ -436,7 +442,7 @@ func (s *CaptureService) processReview(ctx context.Context, review *SkillReview)
 
 	out, err := parseReviewOutput(text.String())
 	if err != nil {
-		s.finish(review, ReviewStatusFailed, modelName, int(inTokens), int(outTokens), 0, "parse: "+err.Error())
+		s.finish(review, ReviewStatusFailed, modelName, int(inTokens), int(outTokens), 0, reviewParseReason(err, outTokens, reviewMaxOutputTokens))
 		return
 	}
 
@@ -800,15 +806,26 @@ func parseReviewOutput(text string) (*reviewOutput, error) {
 	text = strings.TrimPrefix(text, "```")
 	text = strings.TrimSuffix(text, "```")
 	start := strings.Index(text, "{")
-	end := strings.LastIndex(text, "}")
-	if start < 0 || end <= start {
+	if start < 0 {
 		return nil, fmt.Errorf("no JSON object in model output")
 	}
+	// Decode the first JSON value only: trailing prose, a second example, or a
+	// stray brace after a complete object must not fail the whole review.
 	var out reviewOutput
-	if err := json.Unmarshal([]byte(text[start:end+1]), &out); err != nil {
+	if err := json.NewDecoder(strings.NewReader(text[start:])).Decode(&out); err != nil {
 		return nil, fmt.Errorf("invalid JSON: %w", err)
 	}
 	return &out, nil
+}
+
+// reviewParseReason is the recorded review error for a failed parse. When the
+// model used its whole output budget the JSON was cut mid-object, so name the
+// truncation rather than the downstream `invalid character` message.
+func reviewParseReason(err error, outTokens, maxTokens int32) string {
+	if maxTokens > 0 && outTokens >= maxTokens {
+		return fmt.Sprintf("parse: output truncated at %d tokens", maxTokens)
+	}
+	return "parse: " + err.Error()
 }
 
 // ApplyPatch applies an exact, unique old->new replacement. An empty old means
