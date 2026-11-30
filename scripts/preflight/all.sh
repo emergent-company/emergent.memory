@@ -147,12 +147,12 @@ done
 # requires the job to declare the environment and the environment's deployment
 # branch policy refuses agent-pushed refs. This guard keeps the tree half -- a
 # job that reads one of those secrets must declare the environment that owns it
-# -- and its baseline (check-secret-environments.baseline) is the shrinking list
-# of the four jobs whose `environment:` line still needs `workflows: write` to
-# land. It runs here because this file is what the required `ci` job executes,
-# so the guard needs no workflow-file change (the route fetch-hygiene.sh takes
-# for the same permission gap). A finding fails; a stale baseline entry fails
-# too, so the list can only shrink.
+# -- and every such job now does; the shrinking baseline
+# (check-secret-environments.baseline) is empty and may be absent. A finding
+# fails; a stale baseline entry fails too, so a regression cannot be baselined
+# silently. It runs here because this file is what the required `ci` job
+# executes, so the guard needs no workflow-file change (the route
+# fetch-hygiene.sh takes for the same permission gap).
 echo "==> .github/scripts/check-secret-environments.py"
 if python3 "$root/.github/scripts/check-secret-environments.py" --self-test \
    && python3 "$root/.github/scripts/check-secret-environments.py"; then

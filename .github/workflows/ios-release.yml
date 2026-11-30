@@ -56,6 +56,10 @@ jobs:
   build:
     name: Build & upload to TestFlight
     runs-on: [self-hosted, macOS, ARM64, mac]
+    # Signing and App Store Connect material lives in the `signing`
+    # environment, whose deployment branch policy admits only `main` and `v*`
+    # tags (#1232). Never read it from repo level.
+    environment: signing
     needs: check
     if: needs.check.outputs.changed == 'true'
     # contents: write is needed only to push the ios-release-uploaded/* marker
