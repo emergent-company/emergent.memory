@@ -577,6 +577,38 @@ func rootNames(tree objectTypeTree) []string {
 	return out
 }
 
+// TestObjectTypeTreePromotesTheSameCycleMemberInAnyOrder pins the property the
+// cycle outcome rests on: promotion is by name, not by the order the compiled
+// rows happen to arrive in. This fixture's first row is the *largest* member, so
+// promoting the first element of the cycle path would promote Gamma.
+func TestObjectTypeTreePromotesTheSameCycleMemberInAnyOrder(t *testing.T) {
+	// Gamma → Beta → Alpha → Gamma, emitted with Gamma first.
+	types := []CompiledType{
+		{Name: "Gamma", Label: "Gamma", Parent: "Beta", Ancestors: []string{"Node"}},
+		{Name: "Beta", Label: "Beta", Parent: "Alpha", Ancestors: []string{"Node"}},
+		{Name: "Alpha", Label: "Alpha", Parent: "Gamma", Ancestors: []string{"Node"}},
+	}
+	tree := buildObjectTypeTree(types)
+	if len(tree.Roots) != 1 || tree.Roots[0].Type.Name != "Alpha" {
+		t.Fatalf("promoted root = %v, want Alpha (the smallest member) whatever the input order", rootNames(tree))
+	}
+	if got := attrOf(schemaCardFor(t, parseDOM(t, renderHTML(t, SchemaPage(
+		&SchemaListView{Compiled: &CompiledSchemaTypes{ObjectTypes: types}}, nil))), "Alpha"), "data-schema-cycle"); got != "Gamma" {
+		t.Errorf("Alpha cycle marker = %q, want its declared parent Gamma", got)
+	}
+
+	// The same cycle in another order promotes the same member.
+	reordered := buildObjectTypeTree([]CompiledType{types[2], types[0], types[1]})
+	if len(reordered.Roots) != 1 || reordered.Roots[0].Type.Name != "Alpha" {
+		t.Fatalf("reordered: promoted root = %v, want Alpha", rootNames(reordered))
+	}
+
+	// The rest of the cycle still attaches beneath the promoted member.
+	if kids := tree.Roots[0].Children; len(kids) != 1 || kids[0].Type.Name != "Beta" {
+		t.Fatalf("Alpha children = %v, want Beta", rootNames(objectTypeTree{Roots: kids}))
+	}
+}
+
 // TestObjectTypeTreeStatesShadowedDeclarations pins minor 4: a shadowed
 // (losing) duplicate is dropped from the tree, but the drop is stated so the
 // reader knows a declaration exists and is not shown. With none shadowed the
