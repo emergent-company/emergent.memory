@@ -1929,15 +1929,12 @@ func (s *Service) Patch(ctx context.Context, projectID, id uuid.UUID, req *Patch
 		newLabels = current.Labels
 	}
 
-	// Handle status: prefer properties["status"] (authoritative JSONB), then
-	// req.Status (explicit field), then keep current.
-	newStatus := current.Status
-	if req.Status != nil {
-		newStatus = req.Status
-	}
-	// Sync from merged properties["status"] — this is the authoritative source
-	// so that update_entity(properties={"status":"complete"}) always wins.
-	newStatus = statusForWrite(newProps, newStatus)
+	// Handle status. A properties["status"] written by this patch is
+	// authoritative, so update_entity(properties={"status":"complete"}) always
+	// wins; otherwise an explicit status wins over the stored mirror, which
+	// describes the previous version, not this write (#1506). patchStatus also
+	// keeps the mirror in step with the column when an explicit status wins.
+	newStatus, statusChanged := patchStatus(current, req.Status, req.Properties, newProps)
 
 	// Handle key: use req.Key if provided, otherwise preserve current
 	newKey := current.Key
@@ -1972,16 +1969,19 @@ func (s *Service) Patch(ctx context.Context, projectID, id uuid.UUID, req *Patch
 	}
 
 	// Build the summary from the small request delta instead of diffing the full
-	// property maps (the merge already applied the delta to newProps).
-	newVersion.ChangeSummary = computeChangeSummaryFromDelta(current.Properties, req.Properties, newProps)
-
-	// Check if status changed
-	statusChanged := false
-	if req.Status != nil {
-		if current.Status == nil || *current.Status != *req.Status {
-			statusChanged = true
+	// property maps (the merge already applied the delta to newProps). When
+	// patchStatus synced the properties["status"] mirror to an explicit status,
+	// that change is not in the request delta, so add it: the history must not
+	// record a version whose only change is invisible.
+	summaryDelta := req.Properties
+	if req.Properties["status"] == nil && !jsonEqual(newProps["status"], current.Properties["status"]) {
+		summaryDelta = make(map[string]any, len(req.Properties)+1)
+		for k, v := range req.Properties {
+			summaryDelta[k] = v
 		}
+		summaryDelta["status"] = newProps["status"]
 	}
+	newVersion.ChangeSummary = computeChangeSummaryFromDelta(current.Properties, summaryDelta, newProps)
 
 	// Check if labels changed
 	labelsChanged := !labelsEqual(current.Labels, newLabels)

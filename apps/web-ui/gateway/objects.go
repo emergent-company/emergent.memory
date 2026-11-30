@@ -1287,7 +1287,8 @@ func similarExcludingLinked(similar []SimilarObject, linked map[string]bool) []S
 // uiObjectStatus applies the object header's status picker. A workflow object
 // with a key goes through the work-item status endpoint so status_changed events
 // and board live-refresh semantics are preserved; an object without a work item
-// (no key) falls back to the generic graph-object update. A preview surface
+// (no key) falls back to the generic graph-object update, which lets the explicit
+// status win over a stored properties["status"] mirror (#1506). A preview surface
 // re-renders the drawer body in place; a page surface redirects with PRG
 // feedback and the optional ?from= trail.
 func (s *Server) uiObjectStatus(c echo.Context) error {
@@ -1304,6 +1305,12 @@ func (s *Server) uiObjectStatus(c echo.Context) error {
 
 	if value == "" {
 		return s.renderObjectWorkResponse(c, surface, id, fmt.Errorf("choose a status"))
+	}
+
+	// The picker has nothing to do when the effective status is already the
+	// chosen one; re-writing it would only append a redundant version.
+	if strings.TrimSpace(obj.Status) == value {
+		return s.renderObjectWorkResponse(c, surface, id, nil)
 	}
 
 	updatedID := id
