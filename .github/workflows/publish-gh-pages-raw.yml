@@ -4,15 +4,14 @@ name: Publish raw files to gh-pages
 # `docs-astro/`, served from docs.memory.emergent-company.ai. What it does carry
 # is the set of files consumers fetch directly from the branch root: the API spec
 # (the docs site's API reference reads `swagger.json`), the `llms*.md` entry
-# points, the redirect pages in `deploy/gh-pages/`, and the Sparkle appcast that
+# points (also served from the docs host, kept here for existing links), the
+# redirect pages in `deploy/gh-pages/`, and the Sparkle appcast that
 # mac-release.yml / mac-dev.yml publish separately.
 #
 # This is deliberately its own workflow and not a job in docs.yml: it has to run
 # when the API changes, which has nothing to do with authoring a page, and it
-# must not pay for the Astro build (`npm ci`) to do it. Before the MkDocs site
-# was retired the spec was refreshed by the tag-triggered docs deploy, so
-# dropping that trigger without this would have frozen the published reference
-# at the last docs edit.
+# must not pay for the Astro build (`npm ci`) to do it. The spec is build output,
+# so a page edit must never be what refreshes the published reference.
 #
 # Dispatch only for the hand-run case; nothing about a merge makes this run.
 on:

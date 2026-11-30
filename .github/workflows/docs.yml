@@ -1,20 +1,19 @@
 name: Docs
 
 # The docs site is `docs-astro/` (Astro + Starlight) and it is the only docs
-# system: there is no MkDocs tree to build and no versioned deploy here. The
-# site itself is published by the infra repo (`scripts/deploy-docs.sh` →
-# `.github/workflows/deploy-docs.yml`), so what this workflow owns is the build
-# gate — that a page compiles before it can reach production.
+# system: one tree, no versioned deploy. The site itself is published by the
+# infra repo (`scripts/deploy-docs.sh` → `.github/workflows/deploy-docs.yml`),
+# so what this workflow owns is the build gate — that a page compiles before it
+# can reach production.
 #
-# Publishing the files that still live on the `gh-pages` branch root (the API
-# spec, the `llms*.md` entry points, the redirect pages) is a separate workflow,
-# `publish-gh-pages-raw.yml`: it has to run when the API changes rather than
-# when a page does, and it must not pay for this build.
+# Publishing the files that live on the `gh-pages` branch root (the API spec, the
+# redirect pages) is a separate workflow, `publish-gh-pages-raw.yml`: it has to
+# run when the API changes rather than when a page does, and it must not pay for
+# this build.
 #
-# No tag trigger: versioned docs are gone with mike, so a release has no docs
-# work to do. `docs.yml` was in `.github/release-workflows.txt` for the mike
-# deploy; it is not any more, and check-release-fanout.py keeps the manifest
-# equal to the workflows a release tag actually starts.
+# No tag trigger: a release has no docs work to do. `check-release-fanout.py`
+# keeps `.github/release-workflows.txt` equal to the workflows a release tag
+# actually starts, and this one is not in it.
 on:
   push:
     branches:
@@ -30,8 +29,7 @@ on:
   workflow_dispatch:
   # Docs build on promotion/hotfix PRs (`dev -> main`, `fix -> main`): that is
   # the gate before the site's source reaches production. Feature PRs to `dev`
-  # skip it to keep the fast lane fast — the MkDocs workflow this replaces was
-  # `main`-only in exactly the same way.
+  # skip it to keep the fast lane fast.
   pull_request:
     branches: [main]
     paths:
@@ -66,7 +64,6 @@ jobs:
         run: npm ci
 
       # The whole gate. `astro build` fails on a broken component, a page whose
-      # frontmatter is invalid, a missing asset import and an MDX syntax error —
-      # which is what `mkdocs build --strict` used to cover for the other tree.
+      # frontmatter is invalid, a missing asset import and an MDX syntax error.
       - name: Build site
         run: npm run build
