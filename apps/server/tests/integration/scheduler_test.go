@@ -34,8 +34,7 @@ func (s *SchedulerTestSuite) SetupSuite() {
 	s.log = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	// Create isolated test database
-	testDB, err := testutil.SetupTestDB(s.ctx, "scheduler")
-	s.Require().NoError(err, "Failed to setup test database")
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.ctx, "scheduler")
 	s.testDB = testDB
 }
 

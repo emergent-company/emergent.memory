@@ -318,8 +318,7 @@ func TestExtractionFixedSchema(t *testing.T) {
 func (s *ExtractionFixedSchemaTestSuite) SetupSuite() {
 	s.ctx = context.Background()
 	testutil.LoadEnvFiles()
-	testDB, err := testutil.SetupTestDB(s.ctx, "extraction")
-	s.Require().NoError(err, "setup test db")
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.ctx, "extraction")
 	s.testDB = testDB
 	s.authToken = "e2e-test-user"
 }

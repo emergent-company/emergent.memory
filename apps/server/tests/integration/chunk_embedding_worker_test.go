@@ -41,8 +41,7 @@ func (s *ChunkEmbeddingWorkerTestSuite) SetupSuite() {
 	s.log = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	// Create isolated test database with NestJS migrations
-	testDB, err := testutil.SetupTestDB(s.ctx, "chunk_embedding_worker")
-	s.Require().NoError(err, "Failed to setup test database")
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.ctx, "chunk_embedding_worker")
 	s.testDB = testDB
 
 	// Create the chunk embedding jobs service with fast polling for tests

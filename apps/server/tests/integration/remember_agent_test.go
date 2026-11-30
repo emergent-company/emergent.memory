@@ -86,8 +86,7 @@ func (s *RememberAgentTestSuite) SetupSuite() {
 	}
 
 	// In-process: set up local test DB once for the whole suite.
-	testDB, err := testutil.SetupTestDB(s.ctx, "remember")
-	s.Require().NoError(err, "setup test db")
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.ctx, "remember")
 	s.testDB = testDB
 	s.authToken = "e2e-test-user"
 }

@@ -93,10 +93,7 @@ func TestTruncateTablesConcurrent(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	db, err := SetupTestDB(ctx, "truncate_concurrent")
-	if err != nil {
-		SkipOrFatal(t, UnavailableMsg, err)
-	}
+	db := SetupTestDBOrFail(t, ctx, "truncate_concurrent")
 	defer db.Close()
 
 	const goroutines = 8

@@ -128,8 +128,7 @@ func (s *PersonalKBAgentTestSuite) SetupSuite() {
 		return
 	}
 
-	testDB, err := testutil.SetupTestDB(s.ctx, "personalkb")
-	s.Require().NoError(err, "setup test db")
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.ctx, "personalkb")
 	s.testDB = testDB
 	s.authToken = "e2e-test-user"
 }
