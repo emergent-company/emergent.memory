@@ -126,6 +126,15 @@ func classifyRunErrorMessage(msg string) FailureClass {
 		strings.Contains(lower, "queue teardown") ||
 		strings.Contains(lower, "server is shutting down"):
 		return FailureClassServerRestart
+	// Budget is checked before the generic provider signature: a spending-cap
+	// 429 arrives wrapped in the provider's own error text (the url alone
+	// contains "openai-compatible"), and calling it a bare provider error hides
+	// the one thing an operator can act on (#1532).
+	case isProviderBudgetMessage(lower) ||
+		strings.Contains(lower, "spending limit") ||
+		strings.Contains(lower, "spending cap") ||
+		strings.Contains(lower, "budget exceeded"):
+		return FailureClassBudget
 	case strings.Contains(lower, "openai-compatible") ||
 		strings.Contains(lower, "response had no choices") ||
 		strings.Contains(lower, "resource_exhausted") ||
@@ -133,10 +142,6 @@ func classifyRunErrorMessage(msg string) FailureClass {
 		strings.Contains(lower, "unavailable") ||
 		strings.Contains(lower, "503"):
 		return FailureClassProviderError
-	case strings.Contains(lower, "spending limit") ||
-		strings.Contains(lower, "spending cap") ||
-		strings.Contains(lower, "budget exceeded"):
-		return FailureClassBudget
 	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded"):
 		return FailureClassTimeout
 	default:
