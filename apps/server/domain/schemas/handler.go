@@ -187,7 +187,7 @@ func (h *Handler) GetInstalledPacks(c echo.Context) error {
 // @Description  Assigns a schema to a project, making its types available for use.
 // @Description  When dry_run=true, returns a full conflict/merge preview (HTTP 200) without making changes.
 // @Description  When merge=true, additively merges incoming type schemas into existing registered types.
-// @Description  A declared parent whose ancestors the project does not hold is materialised from the catalogue: the names that closure added are reported in "projected_types", separately from "installed_types" (the names the caller named).
+// @Description  A declared parent whose ancestors the project does not hold is materialised from the catalogue: those ancestors are reported in "projected_types" and are never one of the pack's declarations. Every type the pack declares is accounted for in exactly one outcome list: "installed_types" (no live row, or only a projected one, so this install wrote the definition), "replaced_types" (already supplied by this same pack and registry scope, so the upgrade replaces its definition), "merged_types" (the name already exists under another owner and this request asked to merge it, so the schema was additively extended), "skipped_types" (the name already exists under another owner and no merge was asked, so the stored definition stands and a same-scope owner is re-pointed at this pack — the divergence is detailed in "shadowed_types"/"conflicts"), or "retired_types" (the project retired the name, so the pack's declaration is filtered and no row is written).
 // @Tags         schemas
 // @Accept       json
 // @Produce      json

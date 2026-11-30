@@ -140,6 +140,7 @@ func (h *Handler) GetObjectType(c echo.Context) error {
 // GetTypeVersionHistory handles GET /api/schema-registry/projects/:projectId/types/:typeName/versions
 // @Summary      Get object type version history
 // @Description  Returns the persisted version history for a registered object type, newest first. A retired type's history is readable under the archived spelling RetireType returned; its definition read remains a 404.
+// @Description  Each snapshot carries "parentType", the parent edge in force when that version was written — not the live edge — so a re-parent is visible at the version where it happened. A direct child of the reserved root reports the root when its stored edge names it; the field is absent when the snapshot recorded no edge (a row written before the hierarchy column existed).
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -282,7 +283,7 @@ func (h *Handler) CreateType(c echo.Context) error {
 // UpdateType handles PUT /api/schema-registry/projects/:projectId/types/:typeName
 // @Summary      Update registered type
 // @Description  Updates an existing type in the project schema registry. Bumps schema_version when json_schema changes.
-// @Description  "parent" re-parents the type; an omitted or blank field preserves the stored edge, so an older client cannot empty a tree it does not know about. A re-parent is a version, so it bumps schema_version. A parent the project does not hold is materialised from the catalogue and reported in "projectedAncestors"; an invalid edge (a cycle) is a 400.
+// @Description  "parent" re-parents the type; an omitted or blank field preserves the stored edge, so an older client cannot empty a tree it does not know about. A re-parent is a version, so it bumps schema_version, and the version history reports the edge each snapshot was written under ("parentType"). A parent the project does not hold is materialised from the catalogue and reported in "projectedAncestors"; an invalid edge (a cycle) is a 400.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json

@@ -303,19 +303,21 @@ nothing.
 **`ObjectTypeHistoryResponse`**: `project_id`, `type_name`, `current_version`,
 and `versions[]` of `ObjectTypeVersionDTO` (each snapshot's `json_schema`,
 `ui_config`, `extraction_config`, `enabled`, `description`, `namespace`,
-`created_at`, and an `active` flag). The snapshot of the parent edge is stored but
-**not returned** by this DTO today (see the note below).
+`created_at`, an `active` flag, and `parentType` — the parent edge in force when
+that version was written, not the live one). A direct child of the reserved root
+reports `Thing` when its stored edge names the root, and omits the field when the
+snapshot recorded no edge (a row written before the hierarchy column existed). A
+re-parent is therefore explainable from the history: the version trigger copies
+`parent_type` whenever it changes, so each snapshot carries the edge it was
+written under (#1651).
 
 **`RetiredType`** — the retire response: `typeName`, `archivedTypeName`,
-`supersededAt`. **`RetiredTypeEntry`** — the retired-types list row: the archived
-spelling and when the row was retired.
+`supersededAt`. **`RetiredTypeEntry`** — the retired-types list row: `id`,
+`archivedTypeName`, `supersededAt` (the archived spelling and when the row was
+retired).
 
 **`SchemaRegistryStats`** — the stats response: total / enabled / by-source type
 counts and object distribution.
-
-**Known gap:** `ObjectTypeVersionDTO` has no `parentType`, and the version-history
-read does not select `parent_type`, so a re-parent's history cannot be explained
-through the API even though each version row snapshots the edge.
 
 ---
 
@@ -390,7 +392,7 @@ Schemas are versioned bundles of object type schemas, relationship type schemas,
 
 ### Key Entities
 
-**`MemorySchema`** — table `kb.graph_template_packs`
+**`GraphMemorySchema`** — table `kb.graph_schemas`
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -407,7 +409,10 @@ Schemas are versioned bundles of object type schemas, relationship type schemas,
 | `relationship_type_schemas` | jsonb | array of `{"name","sourceType","targetType"}`; legacy map of rel type → schema is read-compatible |
 | `ui_configs` | jsonb | map of type name → UI config |
 | `extraction_prompts` | jsonb | map of type name → prompt config |
+| `migrations` | jsonb | nullable; migration hints an upgrade may offer (`SchemaMigrationHints`) |
 | `checksum` | string | md5 of canonical content (32 hex characters) |
+| `project_id` | UUID | nullable; the owning project when the pack is project-scoped (NULL for a builtin/shared pack) |
+| `pending_review` | bool | true for discovery output awaiting an explicit install, so a client can tell "proposed by a run" from "unassigned" |
 | `draft` | bool | drafts are not visible to projects |
 | `published_at` | time.Time | nullable |
 | `deprecated_at` | time.Time | nullable |
@@ -434,15 +439,17 @@ interchangeable, and the distinction is deliberate:
   use the array. Do not "simplify" the request helper by sending the stored map
   shape.
 
-**`ProjectSchema`** — table `kb.project_template_packs` (assignment join table)
+**`ProjectMemorySchema`** — table `kb.project_schemas` (assignment join table)
 
 | Field | Type | Notes |
 |-------|------|-------|
 | `id` | UUID | PK |
 | `project_id` | UUID | |
 | `schema_id` | UUID | |
-| `active` | bool | inactive schemas don't contribute compiled types |
+| `active` | bool | the operator toggle; an inactive assignment doesn't contribute compiled types |
 | `installed_at` | time.Time | |
+| `removed_at` | time.Time | nullable; retirement. A row is live only when `active = true` AND `removed_at IS NULL` — the two drift apart is what let a superseded pack keep feeding extraction (#1246) |
+| `source_blueprint_id` | UUID | nullable; the blueprint that created this assignment, so unapply reverses only what it created (NULL = assigned outside any blueprint) |
 | `created_at` | time.Time | |
 | `updated_at` | time.Time | |
 
@@ -456,8 +463,14 @@ interchangeable, and the distinction is deliberate:
   rows (ancestors materialised for a descendant) are appended to the view too, so
   a caller walking `parent` never leaves the response.
 - `AssignPack` applies the same ancestor closure on install: the ancestors it
-  materialised are reported in `projected_types`, separately from `installed_types`
-  (the names the caller named). A dry run reports the same shape without writing.
+  materialised are reported in `projected_types` and are never one of the pack's
+  declarations. Each declared type lands in exactly one outcome list —
+  `installed_types` (newly written), `replaced_types` (this pack's own, replaced
+  by an upgrade), `merged_types` (another owner's, merged because the request
+  asked), `skipped_types` (another owner's, no merge asked, so its definition
+  stands), `retired_types` (retired by the project, so the declaration is
+  filtered rather than written). A dry run reports the same shape without
+  writing.
 - Deleting a schema that is currently assigned to any project returns a 409 Conflict.
 
 ---
