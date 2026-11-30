@@ -56,10 +56,11 @@ type runOutcomeFacts struct {
 	// WorkRun is true when the run is attached to a work object. Only work runs
 	// are judged on whether they produced an artifact; a chat run is not.
 	WorkRun bool
-	// HasArtifact is true when the run made at least one write or commit.
+	// HasArtifact is true when the run made at least one write or commit, or
+	// completed an external work product such as a review submission.
 	HasArtifact bool
-	// TailArtifact is true when the run made a write or commit within its last
-	// nonConvergingWindowSteps steps.
+	// TailArtifact is true when the run produced such an artifact within its
+	// last nonConvergingWindowSteps steps.
 	TailArtifact bool
 	// CancelReason is the run's summary.reason when it was cancelled, in the
 	// vocabulary recorded by the cancel writers (issue #1266).
@@ -177,6 +178,14 @@ func (r *Repository) terminalRunOutcome(ctx context.Context, runID string) {
 // workspace_edit, or when it was a workspace_git commit -- a commit counts even
 // if no file tool ran, because the agent may have edited through bash.
 //
+// A successful github-review-submit also counts. A review run never writes a
+// file: its work product is the external review submission, so inferring "no
+// artifact" from the absence of file writes labelled every successful review
+// no_artifact, including the runs that posted the MERGE verdict that unblocked a
+// pull request (#1534). The run's own facts supply the artifact: the step must
+// have completed and not report ok=false, so a refused or errored submit is
+// still judged as producing nothing.
+//
 // The tool names are written literally in the SQL below. `bun.In(writeToolNames)`
 // would render the identical `IN ('workspace_write', 'workspace_edit')` -- bun
 // interpolates the slice rather than binding it -- so a slice changes nothing in
@@ -207,10 +216,16 @@ func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (run
 				COUNT(*) FILTER (
 					WHERE c.tool_name IN ('workspace_write', 'workspace_edit')
 					   OR (c.tool_name = 'workspace_git' AND c.input->>'action' = 'commit')
+					   OR (c.tool_name = 'github-review-submit'
+					       AND c.status = 'completed'
+					       AND COALESCE(c.output->>'ok', 'true') <> 'false')
 				) AS has_artifact,
 				COUNT(*) FILTER (
 					WHERE (c.tool_name IN ('workspace_write', 'workspace_edit')
-					       OR (c.tool_name = 'workspace_git' AND c.input->>'action' = 'commit'))
+					       OR (c.tool_name = 'workspace_git' AND c.input->>'action' = 'commit')
+					       OR (c.tool_name = 'github-review-submit'
+					           AND c.status = 'completed'
+					           AND COALESCE(c.output->>'ok', 'true') <> 'false'))
 					  AND c.step_number > ar.step_count - ?
 				) AS tail_artifact
 			FROM kb.agent_run_tool_calls c

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -29,6 +30,18 @@ const (
 	// API will report without an unbounded request chain.
 	pullRequestFilesPerPage  = 100
 	maxPullRequestFilesPages = 30
+
+	// checkRunsPerPage and maxSupersedeSweeps bound the stale-check sweep. Each
+	// sweep re-reads the first page because completing a run removes it from the
+	// in_progress filter; the cap is a safety net, not a page count.
+	checkRunsPerPage   = 100
+	maxSupersedeSweeps = 10
+
+	// supersededCheckTitle and supersededCheckSummary are the recorded reason a
+	// superseded check run is completed with, so the PR UI says why it will
+	// never carry a verdict instead of leaving a bare "neutral".
+	supersededCheckTitle   = "reviewed: superseded"
+	supersededCheckSummary = "Superseded by a newer delivery for this head; this run recorded no verdict."
 )
 
 // PullRequestState is the live PR state read just before reviewing or posting.
@@ -366,7 +379,20 @@ func (c *Client) CreateReview(ctx context.Context, repo string, number int, head
 	}, nil)
 }
 
-// CreateCheck publishes a head-bound check run.
+// CreateCheck publishes a head-bound check run and completes any other run of the
+// same name still in_progress on the same head as neutral.
+//
+// GitHub creates a new run for every POST, so a head that receives several
+// deliveries accumulates pending rows; when a later delivery supersedes an
+// unanswered one, nothing ever completes the older run. GitHub evaluates the
+// newest run per context, so the merge itself is not blocked, but anything that
+// reads the check list as a set (the PR UI, `gh pr checks`, the merge-reviewed
+// script) sees a row that will never move (#1534). The sweep runs after the new
+// run is published and skips its id, so a failed sweep can never leave a head
+// with no pending run at all.
+//
+// Best effort: the caller's check is already published, and a listing or update
+// failure must not turn a posted verdict into an error.
 func (c *Client) CreateCheck(ctx context.Context, repo, headSHA, name, status, conclusion, title, summary string) error {
 	body := map[string]any{
 		"name":     name,
@@ -380,7 +406,79 @@ func (c *Client) CreateCheck(ctx context.Context, repo, headSHA, name, status, c
 	if conclusion != "" {
 		body["conclusion"] = conclusion
 	}
-	return c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/check-runs", repo), body, nil)
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/check-runs", repo), body, &created); err != nil {
+		return err
+	}
+	if created.ID != 0 {
+		if _, err := c.supersedeOtherPendingCheckRuns(ctx, repo, headSHA, name, created.ID); err != nil {
+			slog.Warn("githubapp: could not complete superseded check runs",
+				"repo", repo, "head_sha", headSHA, "name", name, "error", err)
+		}
+	}
+	return nil
+}
+
+// checkRunRef is the check-run subset the supersede sweep reads.
+type checkRunRef struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+}
+
+// supersedeOtherPendingCheckRuns completes every still-running check run of name
+// on headSHA, except keepID (the run just published), as neutral with the
+// superseded reason. It returns how many runs it completed.
+//
+// filter=all is load-bearing: the GitHub default (latest) returns only the newest
+// run per name, which is exactly the run that must be kept. Each sweep re-reads
+// the first page because completing a run removes it from the in_progress filter,
+// so advancing the page number would skip the next batch.
+func (c *Client) supersedeOtherPendingCheckRuns(ctx context.Context, repo, headSHA, name string, keepID int64) (int, error) {
+	completed := 0
+	for sweep := 0; sweep < maxSupersedeSweeps; sweep++ {
+		q := url.Values{}
+		q.Set("check_name", name)
+		q.Set("status", "in_progress")
+		q.Set("filter", "all")
+		q.Set("per_page", strconv.Itoa(checkRunsPerPage))
+		var out struct {
+			CheckRuns []checkRunRef `json:"check_runs"`
+		}
+		if err := c.do(ctx, http.MethodGet,
+			fmt.Sprintf("/repos/%s/commits/%s/check-runs?%s", repo, url.PathEscape(headSHA), q.Encode()), nil, &out); err != nil {
+			return completed, err
+		}
+		swept := 0
+		for _, run := range out.CheckRuns {
+			if run.ID == 0 || run.ID == keepID || run.Status != "in_progress" {
+				continue
+			}
+			if err := c.completeCheckRunNeutral(ctx, repo, run.ID); err != nil {
+				return completed, err
+			}
+			completed++
+			swept++
+		}
+		if swept == 0 || len(out.CheckRuns) < checkRunsPerPage {
+			break
+		}
+	}
+	return completed, nil
+}
+
+// completeCheckRunNeutral closes a check run with the recorded superseded reason.
+func (c *Client) completeCheckRunNeutral(ctx context.Context, repo string, id int64) error {
+	return c.do(ctx, http.MethodPatch, fmt.Sprintf("/repos/%s/check-runs/%d", repo, id), map[string]any{
+		"status":     "completed",
+		"conclusion": "neutral",
+		"output": map[string]string{
+			"title":   supersededCheckTitle,
+			"summary": supersededCheckSummary,
+		},
+	}, nil)
 }
 
 // CreateReviewedCheck publishes the head-bound "reviewed" check run.
