@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -168,4 +169,60 @@ func TestProjectAuthoredTypeIsOfferedBesideItsProjectedSibling(t *testing.T) {
 	}
 	require.NotContains(t, schemas.ObjectSchemas, "CreativeWork",
 		"a projected row is not a declaration and must not be offered")
+}
+
+// TestProjectedAncestorContributesToAChildsEffectiveSchema is the task 6.2 gap:
+// a pack that declares only Movie{parent: CreativeWork} leaves CreativeWork as a
+// projected registry row. Before the fix extraction resolved Movie to the bare
+// ancestor name and inherited nothing, while the compiled read resolved the same
+// row as a node and inherited its properties. Both reads must now report the
+// same parent, ancestors and effective property set.
+func TestProjectedAncestorContributesToAChildsEffectiveSchema(t *testing.T) {
+	ctx, db, log := paritySetup(t, "extraction_projected_ancestor")
+	orgID := parityOrg(t, ctx, db)
+	projectID := parityProject(t, ctx, db, orgID, "Projected Ancestor")
+
+	// The install shape: the pack declares the child only, so the ancestor is
+	// materialised as a projection of the shipped catalogue entry (design D5).
+	paritySeed(t, ctx, db, projectID, parityFixturePack{
+		Name: "media",
+		ObjectTypes: `{"Movie":{"parent":"CreativeWork","description":"a film",` +
+			`"properties":{"duration":{"type":"integer"}},"required":["name"]}}`,
+		Active:      true,
+		InstalledAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+	})
+	_, err := db.NewRaw(`
+		INSERT INTO kb.project_object_schema_registry
+			(project_id, type_name, source, schema_version, json_schema, parent_type, projected, enabled)
+		VALUES (?::uuid, 'CreativeWork', 'catalog', 1,
+		        '{"type":"object","properties":{"headline":{"type":"string"},"name":{"type":"string"}}}'::jsonb,
+		        'Thing', true, true)
+	`, projectID).Exec(ctx)
+	require.NoError(t, err)
+
+	ext := parityExtraction(t, ctx, db, log, projectID)
+	comp := parityCompiled(t, ctx, db, log, projectID)
+
+	// The projected ancestor is not offered by either read (it is not a
+	// declaration), and the child is offered by both with the same tree.
+	parityAssertSameOfferedSet(t, ext, comp)
+	parityAssertSameTree(t, ext, comp)
+	parityAssertAbsent(t, ext, comp, "CreativeWork")
+
+	movie, ok := ext.properties["Movie"]
+	require.True(t, ok, "the pack's Movie must be offered")
+	if _, ok := movie["duration"]; !ok {
+		t.Errorf("Movie properties = %v, want its own duration", paritySortedKeys(movie))
+	}
+	if _, ok := movie["headline"]; !ok {
+		t.Errorf("Movie properties = %v, want the projected ancestor's inherited headline", paritySortedKeys(movie))
+	}
+	require.Equal(t, []string{"CreativeWork", "Thing"}, ext.ancestors["Movie"],
+		"Movie's ancestors must walk through the projected-only ancestor to the reserved root")
+
+	// The compiled read serves Movie too; parityAssertSameTree compared the two
+	// effective sets, so naming the inherited key here documents the fix.
+	if _, ok := comp.properties["Movie"]["headline"]; !ok {
+		t.Errorf("compiled Movie properties = %v, want the projected ancestor's headline", paritySortedKeys(comp.properties["Movie"]))
+	}
 }
