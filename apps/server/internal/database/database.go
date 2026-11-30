@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/uptrace/bun"
@@ -45,6 +46,15 @@ func NewPgxPool(lc fx.Lifecycle, cfg *config.Config, log *slog.Logger) (*pgxpool
 	poolConfig.MaxConns = int32(cfg.Database.MaxOpenConns)
 	poolConfig.MinConns = int32(cfg.Database.MaxIdleConns)
 	poolConfig.MaxConnIdleTime = cfg.Database.MaxIdleTime
+
+	// Enable pgvector's iterative index scan on every connection: project-scoped
+	// ANN queries post-filter the HNSW scan, which otherwise stops after
+	// hnsw.ef_search candidates and can return far fewer rows than the LIMIT
+	// (issue #1410). See vector_scan.go for the settings and their trade-offs.
+	poolConfig.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		enableIterativeVectorScan(ctx, conn, log)
+		return nil
+	}
 
 	// Create pool. NewWithConfig does not retain this context; it only bounds
 	// the construction call itself.
