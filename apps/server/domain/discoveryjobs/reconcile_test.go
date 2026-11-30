@@ -1,6 +1,7 @@
 package discoveryjobs
 
 import (
+	"context"
 	"sort"
 	"testing"
 
@@ -155,4 +156,39 @@ func TestDedupeDiscoveredRelationshipsKeepsHighestConfidence(t *testing.T) {
 
 	require.Len(t, deduped, 1)
 	require.Equal(t, float32(0.9), deduped[0].Confidence)
+}
+
+// TestReconcileComposesClassifierAndNormaliser pins the two reuse branches
+// together, in the order a run applies them: the classifier (called from
+// runDiscovery at service.go:1442) renames a semantically-similar type onto a
+// name the project already holds, and reconcileDiscoveredSchema then collapses a
+// spelling-only variant in the same batch. Each branch is tested alone
+// (TestMergeSemanticallySimilarTypes, TestReconcileDiscoveredSchemaCollapses*);
+// what no test asserted was that one batch carrying both kinds resolves both,
+// which is what a real corpus looks like.
+func TestReconcileComposesClassifierAndNormaliser(t *testing.T) {
+	svc := &Service{
+		typeSimilarity: &fakeTypeSimilarity{mapping: map[string]string{"Company": "Organization"}},
+		log:            quietLogger(),
+	}
+	registered := []string{"Organization"}
+	types := []DiscoveredType{
+		{TypeName: "Company", Properties: map[string]any{"name": map[string]any{"type": "string"}}},
+		{TypeName: "Films", Properties: map[string]any{"title": map[string]any{"type": "string"}}},
+	}
+
+	merged := svc.mergeSemanticallySimilarTypes(context.Background(), types, registered, nil)
+	reconciled := svc.reconcileDiscoveredSchema(registered, nil, merged, nil)
+
+	require.Equal(t, []string{"Film", "Organization"}, typeNames(reconciled.Types),
+		"the classifier match and the plural collapse both land in one type set")
+	require.Equal(t, []string{"Film", "Organization"}, schemaKeys(reconciled.ObjectTypeSchemas),
+		"and the written pack is keyed by the same two names")
+
+	org := reconciled.ObjectTypeSchemas["Organization"].(map[string]any)
+	require.Contains(t, org["properties"], "name",
+		"the type the classifier merged onto keeps its payload under the reused name")
+	film := reconciled.ObjectTypeSchemas["Film"].(map[string]any)
+	require.Contains(t, film["properties"], "title",
+		"the spelling-only variant keeps its payload under the singular name")
 }

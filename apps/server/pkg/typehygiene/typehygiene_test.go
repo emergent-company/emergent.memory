@@ -23,6 +23,8 @@ func TestNormalizeKey(t *testing.T) {
 		"Species":          "species",
 		"Company":          "company",
 		"Companies":        "company",
+		"Film":             "film",
+		"Films":            "film",
 		"Status":           "status",
 		"Statuses":         "status",
 		"Address":          "address",
@@ -69,11 +71,33 @@ func TestDisplaySingular(t *testing.T) {
 		"Organizations": "Organization",
 		"people":        "person",
 		"Meeting Notes": "Meeting Note",
+		"Movie":         "Movie",
+		"Films":         "Film",
 		"Organization":  "Organization",
 	}
 	for input, want := range cases {
 		if got := DisplaySingular(input); got != want {
 			t.Errorf("DisplaySingular(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+// TestResolveOrAddSingularizesANewName pins the other half of DisplaySingular
+// (typehygiene.go:75): the resolver's new-name path (ResolveOrAdd at :143) turns
+// a plural that matches nothing already registered into its singular display
+// form, so the singular and the plural in one batch converge on one type instead
+// of adding two. The case only exercises the new-name branch — the resolver has
+// nothing to match against — which is why ResolveOrAdd has to singularize at all.
+func TestResolveOrAddSingularizesANewName(t *testing.T) {
+	resolver := NewResolver()
+
+	if got := resolver.ResolveOrAdd("Films"); got != "Film" {
+		t.Fatalf("a new plural name = %q, want Film", got)
+	}
+	if got := resolver.ResolveOrAdd("film"); got != "Film" {
+		t.Fatalf("the singular arriving second = %q, want the registered Film", got)
+	}
+	if got := resolver.ResolveOrAdd("Films"); got != "Film" {
+		t.Fatalf("the plural arriving again = %q, want Film", got)
 	}
 }

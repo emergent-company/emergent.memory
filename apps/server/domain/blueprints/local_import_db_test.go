@@ -10,22 +10,24 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/emergent-company/emergent.memory/domain/skills"
 )
 
-func writeMarketBlueprintDir(t *testing.T, name, skillName string) string {
+func writeSkillBlueprintDir(t *testing.T, name, skillName string) string {
 	t.Helper()
 	dir := t.TempDir()
 	manifest := BlueprintManifest{
 		Skills: []SkillManifest{{
 			Name:        skillName,
-			Description: "Installed from the market",
-			Content:     "# market skill",
+			Description: "A blueprint skill",
+			Content:     "# blueprint skill",
 		}},
 	}
 	raw, err := json.Marshal(blueprintDescriptor{
 		Name:              name,
 		Version:           "1.0.0",
-		Description:       "market blueprint",
+		Description:       "local blueprint",
 		Author:            "Acme",
 		BlueprintManifest: manifest,
 	})
@@ -42,7 +44,7 @@ func TestImportFromLocalDirRecordsMarketOriginAndSkillProvenance(t *testing.T) {
 
 	name := uniqueName("market-local")
 	skillName := "market-skill-" + uuid.NewString()[:8]
-	dir := writeMarketBlueprintDir(t, name, skillName)
+	dir := writeSkillBlueprintDir(t, name, skillName)
 	sourceURL := "https://market.example/listings/demo"
 
 	bp, err := svc.ImportFromLocalDir(ctx, projectID, &LocalImportRequest{
@@ -87,4 +89,31 @@ func TestImportFromLocalDirRecordsMarketOriginAndSkillProvenance(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, bp.ID, again.ID)
+}
+
+// TestImportFromLocalDirDefaultsSkillProvenanceToBlueprint pins the server-side
+// direction: a directory import applied without an explicit provenance stamps
+// source=blueprint on the skills it creates, matching the CLI applier. The
+// marketplace override direction is pinned by
+// TestImportFromLocalDirRecordsMarketOriginAndSkillProvenance.
+func TestImportFromLocalDirDefaultsSkillProvenanceToBlueprint(t *testing.T) {
+	db := connectTestDB(t)
+	svc, _, _ := newMigrationService(t, db)
+	ctx := context.Background()
+	_, projectID := seedProject(t, db)
+
+	name := uniqueName("blueprint-local")
+	skillName := "blueprint-skill-" + uuid.NewString()[:8]
+	dir := writeSkillBlueprintDir(t, name, skillName)
+
+	bp, err := svc.ImportFromLocalDir(ctx, projectID, &LocalImportRequest{Root: dir, Apply: true})
+	require.NoError(t, err)
+	assert.Equal(t, OriginImport, bp.Origin)
+
+	skillsList, err := svc.skillsRepo.FindAll(ctx, nil, nil)
+	require.NoError(t, err)
+	sk := findSkillByName(t, skillsList, skillName)
+	require.NotNil(t, sk.Metadata)
+	assert.Equal(t, skills.SourceBlueprint, sk.Metadata.Source)
+	assert.Empty(t, sk.Metadata.SourceURL)
 }
