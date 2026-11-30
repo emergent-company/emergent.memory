@@ -121,7 +121,16 @@ fi
 # `ci` job runs this file and the lane token cannot push .github/workflows/**
 # (no `workflows` permission). It exercises the scanner, the baseline's stale
 # and wrong-environment rules, and the guard's wiring below (#1232).
-for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh; do
+# `ensure-release.test.sh` is #1031's suite for the one helper that may create
+# the shared `v*` Release object. The tag fan-out's five writers still
+# blind-create (or poll for) that object, which is how v0.103.0 shipped without
+# its memory-cli-* binaries: the create lost the race with `already_exists` and
+# its retry retried the create. Their call-site change is baselined
+# (.github/scripts/release-object-writers.baseline) for the same reason as the
+# guards above -- no `workflows` permission -- so the suite runs here, drives
+# the helper against a stub `gh`, and fails on a new blind creator or a stale
+# baseline entry.
+for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh; do
   echo "==> .github/scripts/$suite"
   if bash "$root/.github/scripts/$suite"; then
     echo "==> .github/scripts/$suite PASSED"
@@ -168,4 +177,4 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, Astro docs port, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, fx graph build/validation, registry-read liveness)"
+echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, Astro docs port, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, fx graph build/validation, registry-read liveness)"
