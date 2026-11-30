@@ -10,7 +10,6 @@ objectTypeSchemas:
   labels:
   - local_business
   - business
-  - store
   ui:
     icon: tabler--building-store
     color: '#059669'
