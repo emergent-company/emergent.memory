@@ -363,3 +363,68 @@ func TestReconcileDiscoveredSchemaRepairsACarriedForwardUnion(t *testing.T) {
 	require.Empty(t, got.Extensions,
 		"repairing a carried-forward entry is not this run's proposal, so it records nothing")
 }
+
+// TestReconcileDiscoveredSchemaReusesADeclarationWithoutTopLevelType pins issue
+// #1637: a registered row whose stored json_schema omits the top-level `type` is a
+// plausible `source='custom'` shape written by an older path. The pack builder
+// always emits `"type":"object"`, so before the fix every compatible reuse recorded
+// a spurious type-level extension. A missing `type` is now read as `"object"`.
+func TestReconcileDiscoveredSchemaReusesADeclarationWithoutTopLevelType(t *testing.T) {
+	svc := &Service{log: quietLogger()}
+	declaration := `{"required":["name"],"properties":{"name":{"type":"string"},"email":{"type":"string"}}}`
+	registered := []RegisteredType{{Name: "Person", Definition: json.RawMessage(declaration)}}
+
+	got := svc.reconcileDiscoveredSchema(registered, nil, []DiscoveredType{{
+		TypeName:           "Person",
+		Properties:         map[string]any{"name": map[string]any{"type": "string"}},
+		RequiredProperties: []string{"name"},
+	}}, nil)
+
+	require.Empty(t, got.Extensions,
+		"a declaration without a top-level type is not redefined on every reuse")
+	var want map[string]any
+	require.NoError(t, json.Unmarshal([]byte(declaration), &want))
+	require.Equal(t, want, got.ObjectTypeSchemas["Person"],
+		"the pack carries the row's declaration verbatim, with no type injected")
+}
+
+// TestReconcileDiscoveredSchemaStillReportsANonObjectDeclaration pins the other
+// side of the missing-`type` rule: only an omitted `type` is read as `"object"`. A
+// registered row that declares a different top-level type is still a redefinition,
+// which is the one shape the type-level branch can reach in a live run.
+func TestReconcileDiscoveredSchemaStillReportsANonObjectDeclaration(t *testing.T) {
+	svc := &Service{log: quietLogger()}
+	registered := []RegisteredType{{
+		Name:       "Tags",
+		Definition: json.RawMessage(`{"type":"array","items":{"type":"string"}}`),
+	}}
+
+	got := svc.reconcileDiscoveredSchema(registered, nil, []DiscoveredType{{
+		TypeName:   "Tags",
+		Properties: map[string]any{"name": map[string]any{"type": "string"}},
+	}}, nil)
+
+	require.Len(t, got.Extensions, 1, "a differing top-level type is a redefinition")
+	require.Equal(t, []string{"type"}, got.Extensions[0].ChangedDefinition)
+}
+
+// TestExtensionForTreatsAMissingDeclaredTypeAsObject pins the rule at the unit
+// level, and that `type` is the only key read leniently: another type-level key the
+// declaration omits is still a change.
+func TestExtensionForTreatsAMissingDeclaredTypeAsObject(t *testing.T) {
+	declared := JSONMap{
+		"properties": map[string]any{"name": map[string]any{"type": "string"}},
+	}
+	proposed := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"name": map[string]any{"type": "string"}},
+	}
+	_, different := extensionFor("Person", proposed, declared, DiscoveredType{TypeName: "Person"})
+	require.False(t, different, "an omitted declared type is compatible with the pack builder's object")
+
+	proposed["title"] = "Person"
+	extension, different := extensionFor("Person", proposed, declared, DiscoveredType{TypeName: "Person"})
+	require.True(t, different)
+	require.Equal(t, []string{"title"}, extension.ChangedDefinition,
+		"only the omitted `type` is read leniently")
+}
