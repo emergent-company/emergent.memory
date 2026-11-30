@@ -638,6 +638,7 @@ templ WorkRulePage(data workRuleFormData) {
 // workAgentDefaultsForm edits scope + guardrails, preserving rules.
 templ workAgentDefaultsForm(a AgentDefinitionSummary, def *AgentDefinition, data workData) {
 	<form method="post" action={ templ.SafeURL("/work/settings/agents/" + url.PathEscape(a.ID)) } class="mt-3 flex flex-col gap-3">
+		<input type="hidden" name="agentId" value={ a.ID }/>
 		{{ wc := workConfigOf(def) }}
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 			@form.FormControl("work-def-"+a.ID+"-review", "Require review", form.LabelAbove, "Route completions through a human review.", "", nil) {

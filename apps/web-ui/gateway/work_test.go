@@ -1,8 +1,13 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/labstack/echo/v4"
 )
 
 func TestBuildWorkMatrixBuckets(t *testing.T) {
@@ -380,5 +385,86 @@ func TestWorkCardAttentionStrip(t *testing.T) {
 	blocked.Blocked = true
 	if html := renderHTML(t, workCard(blocked, workData{FilterExplicit: true, SelectedTypes: []string{"Task"}})); strings.Contains(html, "work-card-attention-c1") {
 		t.Errorf("a blocked item keeps its block panel, not the attention strip:\n%s", html)
+	}
+}
+
+// TestUIWorkAgentDefaultsRoute exercises the Agent defaults save end-to-end
+// (#1574): the form posts to /work/settings/agents/:id and its body carries no
+// agentId, so the handler must take the agent from the route and persist the
+// guardrails and the graph type scope. A render-only test missed this bug; this
+// one posts the fields the template actually renders.
+func TestUIWorkAgentDefaultsRoute(t *testing.T) {
+	f := &fakeMemory{
+		defs: map[string]*AgentDefinition{"a1": {
+			ID: "a1", Name: "diane",
+			WorkConfig: &AgentWorkConfig{ObjectRules: []AgentObjectRule{{ObjectType: "Task"}}},
+		}},
+		agents: []AgentDefinitionSummary{{ID: "a1", Name: "diane"}},
+	}
+	s := &Server{memory: f}
+	e := echo.New()
+	e.POST("/work/settings/agents/:id", s.uiWorkAgentDefaults)
+
+	// The rendered form's fields, with no agentId: the id travels in the action.
+	form := url.Values{
+		"workRequiresReview":      {"false"},
+		"failureLimit":            {"5"},
+		"revisionLimit":           {"7"},
+		"maxAttempts":             {"4"},
+		"workRequireArtifacts":    {"false"},
+		"requiredDeliverableType": {"kb.documents"},
+		"objectType":              {"", "Task"},
+		"relationshipType":        {""},
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/work/settings/agents/a1", strings.NewReader(form.Encode()))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d (%s), want 303", rec.Code, rec.Header().Get("Location"))
+	}
+	if loc := rec.Header().Get("Location"); loc != "/work/settings?updated=1" {
+		t.Fatalf("redirect = %q, want the success redirect, not an error flash", loc)
+	}
+	if len(f.defFetches) != 1 || f.defFetches[0] != "a1" {
+		t.Fatalf("GetAgentDefinition ids = %v, want [a1]", f.defFetches)
+	}
+	u := f.updatedAgent
+	if u == nil {
+		t.Fatal("UpdateAgentDefinition not called")
+	}
+	if u.WorkConfig == nil {
+		t.Fatal("WorkConfig must survive the update")
+	}
+	wc := u.WorkConfig
+	if wc.RequiresReview || wc.FailureLimit != 5 || wc.RevisionLimit != 7 || wc.RetryPolicy.MaxAttempts != 4 {
+		t.Errorf("guardrails not saved: %+v", wc)
+	}
+	if len(wc.ObjectRules) != 1 || wc.ObjectRules[0].ObjectType != "Task" {
+		t.Errorf("per-type rules must be preserved: %+v", wc.ObjectRules)
+	}
+	if got, ok := u.Config["objectTypes"].([]string); !ok || len(got) != 1 || got[0] != "Task" {
+		t.Errorf("object scope not saved: %#v", u.Config["objectTypes"])
+	}
+	if _, ok := u.Config["relationshipTypes"]; ok {
+		t.Errorf("empty relationship scope must stay cleared: %#v", u.Config["relationshipTypes"])
+	}
+}
+
+// TestWorkAgentDefaultsFormCarriesAgentID pins the body half of #1574: the form
+// submits its agent id as a hidden field, like the per-type rule form does, so a
+// save is not solely dependent on the route.
+func TestWorkAgentDefaultsFormCarriesAgentID(t *testing.T) {
+	a := AgentDefinitionSummary{ID: "a1", Name: "diane"}
+	html := renderHTML(t, workAgentDefaultsForm(a, &AgentDefinition{ID: "a1", Name: "diane"}, workData{}))
+	for _, want := range []string{
+		`action="/work/settings/agents/a1"`,
+		`name="agentId"`,
+		`value="a1"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("agent defaults form missing %q", want)
+		}
 	}
 }
