@@ -534,11 +534,11 @@ type ObjectExtractionResults struct {
 	// review; the count is the same either way.
 	DroppedRelationships int
 	// ResolvedUnknownTypeFallback is the unknown-type fallback actually in force
-	// for this run (quarantine | thing | drop), resolved by persistResults from
-	// the project policy — once per persist pass, and a persist pass is one
-	// batch. If a policy edit makes batches disagree, the run reports the first
-	// batch's value (first-wins; see accumulateBatchResults). It is reported for
-	// every run that persisted
+	// for this run (quarantine | thing | drop). It is the run's resolved policy
+	// — extractionPolicy.UnknownTypeFallback, resolved once from the project by
+	// processJob before the batch loop (#1626) and threaded into every
+	// persistResults call — reported back unchanged so the record names the rule
+	// that was applied. It is reported for every run that persisted
 	// results — including one that rejected nothing — because "which policy was
 	// in force" is what makes a run's rejections readable later (extraction
 	// settings requirement, design D12). Empty when the run persisted nothing

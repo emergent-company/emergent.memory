@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -40,6 +41,9 @@ type fallbackHarness struct {
 	graphRepo *graph.Repository
 	worker    *ObjectExtractionWorker
 	schemas   *ExtractionSchemas
+	// policy is the extraction policy resolved from the seeded project, as
+	// processJob resolves it once per run before the batch loop.
+	policy extractionPolicy
 }
 
 // newFallbackHarness seeds a project whose stored pipeline policy selects the
@@ -91,7 +95,26 @@ func newFallbackHarness(t *testing.T, fallback string) *fallbackHarness {
 				"KNOWS": {Name: "KNOWS"},
 			},
 		},
+		policy: extractionPolicy{
+			StrictTypes:         policy.Extract.StrictTypes,
+			UnknownTypeFallback: policy.Extract.ResolveUnknownTypeFallback(policy.Apply),
+		},
 	}
+}
+
+// setStoredFallback rewrites the project's stored pipeline policy to a different
+// unknown-type fallback without touching the policy a run already resolved.
+func (h *fallbackHarness) setStoredFallback(t *testing.T, fallback string) {
+	t.Helper()
+	updated := pipeline.DefaultPolicy(pipeline.ModeSuggest)
+	updated.Extract.UnknownTypeFallback = fallback
+	raw, err := json.Marshal(updated)
+	require.NoError(t, err)
+	_, err = h.db.NewRaw(
+		`UPDATE kb.projects SET pipeline_mode = ?, pipeline_policy = ?::jsonb WHERE id = ?`,
+		updated.Mode, string(raw), h.projectID,
+	).Exec(h.ctx)
+	require.NoError(t, err)
 }
 
 func (h *fallbackHarness) job() *ObjectExtractionJob {
@@ -169,7 +192,7 @@ func TestPersistResultsReportsResolvedFallbackAndRejectedTypeCounts(t *testing.T
 		t.Run(tc.policy, func(t *testing.T) {
 			h := newFallbackHarness(t, tc.policy)
 
-			result, err := h.worker.persistResults(h.ctx, h.job(), output(), nil, 0, nil, h.schemas)
+			result, err := h.worker.persistResults(h.ctx, h.job(), output(), nil, 0, nil, h.schemas, h.policy)
 			require.NoError(t, err)
 
 			require.Equal(t, tc.policy, result.ResolvedUnknownTypeFallback,
@@ -215,9 +238,9 @@ func TestPersistResultsFoldsRejectedCountsIntoStoredDebugInfo(t *testing.T) {
 
 	// The two batches exactly as processSingleJob drives them: persist one batch
 	// at a time, fold each later batch into the first batch's result.
-	total, err := h.worker.persistResults(h.ctx, job, batchOne, nil, 0, nil, h.schemas)
+	total, err := h.worker.persistResults(h.ctx, job, batchOne, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
-	second, err := h.worker.persistResults(h.ctx, job, batchTwo, nil, 0, nil, h.schemas)
+	second, err := h.worker.persistResults(h.ctx, job, batchTwo, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 	accumulateBatchResults(total, second)
 	// The run's post-loop rewrites, exactly as processSingleJob calls them after
@@ -276,7 +299,7 @@ func TestPersistResultsReportsResolvedFallbackWithoutRejections(t *testing.T) {
 		{TempID: "p1", Name: "Ada", Type: "Person"}, // installed, so nothing is rejected
 	}}
 
-	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
 	require.Equal(t, pipeline.UnknownTypeThing, result.ResolvedUnknownTypeFallback)
@@ -296,7 +319,7 @@ func TestPersistResultsUnknownTypeQuarantine(t *testing.T) {
 		Properties:  map[string]any{"role": "CEO"},
 	}}}
 
-	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
 	require.Empty(t, h.objects(t), "quarantine must write no graph object")
@@ -314,6 +337,33 @@ func TestPersistResultsUnknownTypeQuarantine(t *testing.T) {
 	require.Equal(t, []string{fallbackFixtureType}, result.DroppedObjectTypes)
 }
 
+// TestPersistResultsTwoBatchesUseTheRunPolicy is the #1624 regression on a
+// chunked document: the fallback is resolved once per run, so a policy edited
+// while the job is in flight must not change the batches that follow. The
+// harness seeds quarantine and the run's policy is resolved from it; the stored
+// policy then flips to thing, which is what a per-batch read would have applied
+// to the second batch.
+func TestPersistResultsTwoBatchesUseTheRunPolicy(t *testing.T) {
+	h := newFallbackHarness(t, pipeline.UnknownTypeQuarantine)
+	runPolicy := h.policy
+	h.setStoredFallback(t, pipeline.UnknownTypeThing)
+
+	for batch := 1; batch <= 2; batch++ {
+		output := &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{{
+			TempID: fmt.Sprintf("p%d", batch),
+			Name:   fmt.Sprintf("Ada %d", batch),
+			Type:   fallbackFixtureType,
+		}}}
+		_, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, runPolicy)
+		require.NoError(t, err)
+	}
+
+	require.Empty(t, h.objects(t),
+		"the run's quarantine policy applies to every batch, not only the first")
+	rows := h.quarantineRows(t)
+	require.Len(t, rows, 2, "both batches' rejected objects are retained for review")
+}
+
 // TestPersistResultsUnknownTypeDrop pins the drop branch: neither an object nor a
 // quarantine row is written, and the run reports the type as dropped.
 func TestPersistResultsUnknownTypeDrop(t *testing.T) {
@@ -322,7 +372,7 @@ func TestPersistResultsUnknownTypeDrop(t *testing.T) {
 		TempID: "p1", Name: "Ada", Type: fallbackFixtureType,
 	}}}
 
-	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
 	require.Empty(t, h.objects(t), "drop must write no graph object")
@@ -352,7 +402,7 @@ func TestPersistResultsUnknownTypeThing(t *testing.T) {
 		},
 	}}}
 
-	result, err := h.worker.persistResults(h.ctx, job, output, nil, 0, nil, h.schemas)
+	result, err := h.worker.persistResults(h.ctx, job, output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
 	objects := h.objects(t)
@@ -415,7 +465,7 @@ func TestPersistResultsUnknownTypeThingKeepsSameNameProposalsApart(t *testing.T)
 		{TempID: "c", Name: "Acme", Type: "Customer", Properties: map[string]any{"role": "buyer"}},
 	}}
 
-	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
 	objects := h.objects(t)
@@ -460,7 +510,7 @@ func TestPersistResultsUnknownTypeThingStillCollapsesRepeatedMention(t *testing.
 		{TempID: "b", Name: "Acme", Type: "Vendor"},
 	}}
 
-	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
 	require.Len(t, h.objects(t), 1, "the same (name, proposed type) mention still dedupes")
@@ -479,7 +529,7 @@ func TestPersistResultsUnknownTypeThingRefusesInvalidRootProperty(t *testing.T) 
 		Properties: map[string]any{"url": "not a url"},
 	}}}
 
-	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
 	require.Empty(t, h.objects(t), "a root write that fails the root definition must not be persisted")
@@ -506,7 +556,7 @@ func TestPersistResultsUnknownTypeThingLeavesRelationshipsQuarantined(t *testing
 		},
 	}
 
-	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
 	require.Equal(t, 2, result.ObjectsCreated, "known types are unaffected")
@@ -533,7 +583,7 @@ func TestPersistResultsUnknownTypeDropDiscardsRelationships(t *testing.T) {
 		},
 	}
 
-	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
 	require.Equal(t, 0, result.RelationshipsCreated)
@@ -556,7 +606,7 @@ func TestPersistResultsUnknownTypeThingMarkerIsSearchable(t *testing.T) {
 		{TempID: "b", Name: "Spruce Goose", Type: "Aircraft", Properties: map[string]any{"wingspan": "97m"}},
 	}}
 
-	_, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	_, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 	require.Len(t, h.objects(t), 2, "both unknown types are persisted under the root")
 
@@ -639,7 +689,7 @@ func TestPersistResultsUnknownTypeThingQuarantinesFailedWrite(t *testing.T) {
 				h.ctx,
 				h.job(),
 				&agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{tc.entity}},
-				nil, 0, nil, h.schemas,
+				nil, 0, nil, h.schemas, h.policy,
 			)
 			require.NoError(t, err)
 

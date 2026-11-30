@@ -575,6 +575,57 @@ func (e *extractionBatchError) Error() string {
 
 func (e *extractionBatchError) Unwrap() error { return e.Err }
 
+// extractionPolicy is the extraction behaviour a run applies, resolved once
+// from the project's pipeline policy before the batch loop. Every batch of a
+// chunked document and the run's result therefore describe the same policy
+// (extraction-settings: "resolved once per run"), so a policy edited while a
+// job is in flight applies to the next run instead of splitting one run's
+// batches across two policies.
+type extractionPolicy struct {
+	// StrictTypes is extract.strict_types: only the effective schema's types
+	// may be persisted.
+	StrictTypes bool
+	// UnknownTypeFallback is the resolved three-way policy (quarantine | thing |
+	// drop) for an object whose type is outside the effective schema.
+	UnknownTypeFallback string
+}
+
+// defaultExtractionPolicy is the behaviour when the project's policy cannot be
+// read: strict typing on and unknown types quarantined, which was the only
+// behaviour before the policy existed.
+func defaultExtractionPolicy() extractionPolicy {
+	return extractionPolicy{
+		StrictTypes:         true,
+		UnknownTypeFallback: pipeline.UnknownTypeQuarantine,
+	}
+}
+
+// resolveExtractionPolicy reads the project's policy and resolves the fields
+// persistence applies. It must be called once per run, before the batch loop:
+// persistResults no longer reads the project, so no batch can see a policy a
+// sibling batch did not.
+func (w *ObjectExtractionWorker) resolveExtractionPolicy(ctx context.Context, projectID string) extractionPolicy {
+	resolvedPolicy := defaultExtractionPolicy()
+	if w.projectsRepo == nil {
+		return resolvedPolicy
+	}
+	project, err := w.projectsRepo.GetByID(ctx, projectID, false)
+	if err != nil || project == nil {
+		return resolvedPolicy
+	}
+	pol, err := pipeline.Resolve(project.PipelineMode, project.PipelinePolicy)
+	if err != nil {
+		return resolvedPolicy
+	}
+	resolvedPolicy.StrictTypes = pol.Extract.StrictTypes
+	// The resolved fallback, not the legacy flag directly: an unset fallback
+	// resolves through apply.quarantine_unknown_types, so this is the same
+	// answer for every policy stored before extract.unknown_type_fallback
+	// existed.
+	resolvedPolicy.UnknownTypeFallback = pol.Extract.ResolveUnknownTypeFallback(pol.Apply)
+	return resolvedPolicy
+}
+
 // processJob processes a single extraction job.
 func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtractionJob) (result *ObjectExtractionResults, err error) {
 	// Resolve the project's extraction agent before opening the transcript run:
@@ -775,6 +826,13 @@ func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtr
 			return nil, fmt.Errorf("create pipeline: %w", err)
 		}
 
+		// Resolve the extraction policy once for the whole run, before the batch
+		// loop. persistResults applies this value for every batch, so a policy
+		// edited while the job is in flight cannot make batch 1 and batch 2 of
+		// the same document follow different rules (or report a value only one
+		// of them used).
+		runPolicy := w.resolveExtractionPolicy(ctx, job.ProjectID)
+
 		// Run extraction over each batch, accumulating results.
 		// persistResults upserts by (project_id, type, name) so duplicate entities
 		// across overlapping batches are merged naturally.
@@ -805,7 +863,7 @@ func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtr
 				return nil, &extractionBatchError{Batch: i + 1, Total: len(batches), Err: err}
 			}
 
-			result, err := w.persistResults(ctx, job, pipelineOutput, stagingBranchID, documentVersion, existingByIdentityID, schemas)
+			result, err := w.persistResults(ctx, job, pipelineOutput, stagingBranchID, documentVersion, existingByIdentityID, schemas, runPolicy)
 			if err != nil {
 				w.deleteStagingBranch(ctx, job, stagingBranchID)
 				return nil, fmt.Errorf("persist results (batch %d/%d): %w", i+1, len(batches), err)
@@ -960,12 +1018,10 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 	// overlapping batches is one type, in first-seen order.
 	total.DroppedObjectTypes = unionUnique(total.DroppedObjectTypes, batch.DroppedObjectTypes)
 	total.DiscoveredTypes = unionUnique(total.DiscoveredTypes, batch.DiscoveredTypes)
-	// The run reports the fallback it started under. persistResults resolves the
-	// policy once per batch (see the note there), so a policy edited mid-run lets
-	// later batches resolve differently; first-wins is deliberate — the run's
-	// reported rule is the one its first batch acted on, and the alternative
-	// (last-wins) would describe a partially-mixed run by whichever value happened
-	// to be in force at the end. Pinned by
+	// The fallback is a per-run constant (#1626 resolves the policy once in
+	// processJob and threads it into persistResults), so this fold only carries
+	// that one value onto the total; first-wins is kept as the fold's rule so a
+	// total that already carries a value cannot be overwritten. Pinned by
 	// TestAccumulateBatchResultsFirstResolvedFallbackWins.
 	if total.ResolvedUnknownTypeFallback == "" {
 		total.ResolvedUnknownTypeFallback = batch.ResolvedUnknownTypeFallback
@@ -1666,6 +1722,7 @@ func (w *ObjectExtractionWorker) persistResults(
 	documentVersion int,
 	existingByIdentityID map[string]agents.ExistingEntityContext,
 	schemas *ExtractionSchemas,
+	runPolicy extractionPolicy,
 ) (*ObjectExtractionResults, error) {
 	projectID, err := uuid.Parse(job.ProjectID)
 	if err != nil {
@@ -1680,29 +1737,16 @@ func (w *ObjectExtractionWorker) persistResults(
 	// Strictness is skipped when no schema is installed (the bootstrap/open
 	// path relies on the static EntityExtractionSchema fallback and must not be
 	// zeroed) and can be turned off per project via extract.strict_types.
-	strict := true
-	// unknownTypeFallback is the resolved three-way policy: what an object whose
-	// type is outside the effective schema becomes. The default is quarantine
-	// (retain for review, write no object), which was the only behaviour before
-	// the policy existed.
-	unknownTypeFallback := pipeline.UnknownTypeQuarantine
-	if w.projectsRepo != nil {
-		if project, perr := w.projectsRepo.GetByID(ctx, job.ProjectID, false); perr == nil && project != nil {
-			if pol, polerr := pipeline.Resolve(project.PipelineMode, project.PipelinePolicy); polerr == nil {
-				strict = pol.Extract.StrictTypes
-				// The resolved fallback, not the legacy flag directly: an unset
-				// fallback resolves through apply.quarantine_unknown_types, so
-				// this is the same answer for every policy stored before
-				// extract.unknown_type_fallback existed.
-				unknownTypeFallback = pol.Extract.ResolveUnknownTypeFallback(pol.Apply)
-			}
-		}
-	}
-	// This function runs once per batch, so it resolves the fallback per batch: a
-	// policy edited while a chunked job is in flight can resolve a later batch
-	// differently. The run reports the first batch's answer — first-wins,
-	// documented where accumulateBatchResults folds it — so a reader of this
-	// function is not left guessing which of two values the record carries.
+	//
+	// The policy is the run's, resolved once by the caller before the batch
+	// loop: reading the project here again would let a policy edited while a
+	// chunked job is in flight apply to some batches and not others, while the
+	// run result can describe only one value. A mid-flight edit therefore takes
+	// effect on the next run, not on the remaining batches of this one.
+	strict := runPolicy.StrictTypes
+	// unknownTypeFallback is the run's resolved three-way policy: what an object
+	// whose type is outside the effective schema becomes.
+	unknownTypeFallback := runPolicy.UnknownTypeFallback
 	filterObjects := strict && schemas != nil && len(schemas.ObjectSchemas) > 0
 	allowedObjects := map[string]bool{}
 	if filterObjects {
@@ -2050,8 +2094,11 @@ func (w *ObjectExtractionWorker) persistResults(
 		DroppedRelationships:  droppedRelationships,
 		// The resolved policy is reported even when nothing was rejected: it is
 		// the run result's own record of the rule that was applied, which is what
-		// makes rejected_object_type_counts readable after the fact (8.6).
-		ResolvedUnknownTypeFallback: unknownTypeFallback,
+		// makes rejected_object_type_counts readable after the fact (8.6). It is
+		// read from runPolicy directly rather than from the local copy the
+		// switch uses below, so the record is provably the run's resolved rule
+		// (#1626).
+		ResolvedUnknownTypeFallback: runPolicy.UnknownTypeFallback,
 		RejectedObjectTypeCounts:    rejectedObjectTypeCounts,
 		Quarantined:                 quarantinedCount,
 		DebugInfo: JSON{

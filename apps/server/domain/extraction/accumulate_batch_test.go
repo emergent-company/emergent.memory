@@ -74,11 +74,13 @@ func TestAccumulateBatchResultsFoldsRejectedTypeCounts(t *testing.T) {
 	}
 }
 
-// TestAccumulateBatchResultsFirstResolvedFallbackWins pins which value the run
-// reports when two batches resolved differently — the only way that happens is a
-// policy edited mid-run, because persistResults re-resolves the fallback per
-// batch. First-wins is deliberate: the run reports the rule its first batch
-// acted on rather than whichever value was in force at the end.
+// TestAccumulateBatchResultsFirstResolvedFallbackWins pins the fold's rule for
+// ResolvedUnknownTypeFallback: a total that already carries a value keeps it.
+// Since #1626 the worker supplies a per-run constant (the policy is resolved once
+// in processJob), so the two-different-values case below is not reachable from
+// persistResults — the rule is pinned because the fold must not silently become
+// last-wins for a caller that varies it, and because an empty total has to
+// inherit the batch's value.
 func TestAccumulateBatchResultsFirstResolvedFallbackWins(t *testing.T) {
 	total := &ObjectExtractionResults{ResolvedUnknownTypeFallback: "quarantine"}
 	accumulateBatchResults(total, &ObjectExtractionResults{ResolvedUnknownTypeFallback: "thing"})
