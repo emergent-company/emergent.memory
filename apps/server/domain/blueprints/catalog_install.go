@@ -134,9 +134,10 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 	// This reads the caller's names, never the union the install derives below.
 	// An additive install unions in what the catalog pack already holds, and a
 	// project installed in the #1433–#1515 window still holds a root row (and a
-	// root declaration in its stored pack) that the catalogue wrote; the row
-	// backfill is task 2.14. Exempting the derived set is what keeps such a
-	// project re-installable, while a client that echoes its installed set back
+	// root declaration in its stored pack) that the catalogue wrote; the
+	// reconciliation pass's catalogue-root backfill converges that project, and
+	// this path is not what runs it. Exempting the derived set is what keeps such
+	// a project re-installable, while a client that echoes its installed set back
 	// as a replace request names the root itself and is refused like any caller.
 	if named := catalogRequestedReservedRoot(requested); len(named) > 0 {
 		return nil, apperror.NewBadRequest(catalogReservedRootMessage(named))
@@ -263,7 +264,8 @@ func catalogPack(p catalog.Projection, opts CatalogPackOptions) PackManifest {
 // already holds, and a project installed in the #1433–#1515 window holds a root
 // declaration in its stored pack, so the root can enter the projection from the
 // derived side. Dropping it there is what re-declares no root row for such a
-// project; task 2.14 removes the stored declaration.
+// project; the reconciliation pass's backfill removes the stored declaration
+// (object-type-hierarchy task 2.14).
 func withoutReservedRoot(types []catalog.Type) []catalog.Type {
 	out := make([]catalog.Type, 0, len(types))
 	for _, t := range types {
@@ -390,8 +392,8 @@ func catalogExtendUnknown(extend, requested []string) []string {
 // larger set from the projection and from what the project already holds, and
 // that set may legitimately contain the root: a project installed between #1433
 // and #1515 still carries the root row and the stored pack declaration that
-// window wrote (task 2.14 removes both). Only a name the caller supplied is a
-// reason to refuse.
+// window wrote, and the reconciliation pass's backfill converges it (task 2.14)
+// rather than this path. Only a name the caller supplied is a reason to refuse.
 func catalogRequestedReservedRoot(requested []string) []string {
 	var out []string
 	seen := make(map[string]bool, len(requested))
@@ -512,8 +514,9 @@ func planCatalogUnion(installed, requested []string, replace bool) (union, remov
 // The reserved root is always kept. The pack never declares it (design D3) and
 // the install writes no row for it, so an install can never remove it; a project
 // still carrying the pre-#1515 root row therefore must not report Thing, even
-// though the compiled view the install reads lists it. The root backfill is
-// object-type-hierarchy task 2.14, not this path.
+// though the compiled view the install reads lists it. Converging that row is
+// the reconciliation pass's backfill (object-type-hierarchy task 2.14), not this
+// path.
 func catalogRemovedTypes(raw []string, p catalog.Projection) []string {
 	if len(raw) == 0 {
 		return raw

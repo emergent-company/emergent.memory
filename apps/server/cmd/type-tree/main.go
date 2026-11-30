@@ -20,7 +20,13 @@
 // edge that no longer resolves — its parent row was deleted through the API,
 // which does not check for children — is repaired to the reserved root and
 // reported, so the tool can clear a state the server would otherwise refuse to
-// start on.
+// start on. -apply also converges the synthetic root an install wrote between
+// #1433 and #1515: it removes the reserved root's registry row, refreshes the
+// stored pack that still declares it through the ordinary pack update, and bumps
+// the schema generation, reporting every id it changed. The pack is not matched
+// by name — any pack declaring the reserved root is refreshed — and the root is
+// implicit (design D3), so that row is not a type and both halves must go
+// together.
 //
 // A cycle is the one state -apply cannot repair by itself: every parent is
 // already set, and an already-set parent is untouched. -cut names the type whose
@@ -200,6 +206,10 @@ func run(args []string, getenv func(string) string) int {
 	}
 	fmt.Printf("\n%d project(s) checked, %d changed, %d parent(s) set, %d parent(s) repaired, %d ancestor(s) projected, %d policy lifted.\n",
 		len(report.Projects), report.Changed(), report.ParentsSet(), report.ParentsRepaired(), report.ProjectedCount(), report.PoliciesLifted())
+	if report.ReservedRootRowsRemoved() > 0 || report.ReservedRootPacksRefreshed() > 0 {
+		fmt.Printf("%d legacy reserved root row(s) removed, %d pack(s) that declared it refreshed.\n",
+			report.ReservedRootRowsRemoved(), report.ReservedRootPacksRefreshed())
+	}
 	return exitOK
 }
 
@@ -269,6 +279,12 @@ func printResult(res *schemaregistry.TreeReconcileResult) {
 	}
 	if len(res.DefinitionsMerged) > 0 {
 		fmt.Printf("  catalogue Thing definition merged into: %s\n", strings.Join(res.DefinitionsMerged, ", "))
+	}
+	if len(res.ReservedRootRowsRemoved) > 0 {
+		fmt.Printf("  legacy reserved root rows removed: %s\n", strings.Join(res.ReservedRootRowsRemoved, ", "))
+	}
+	if len(res.ReservedRootPacksRefreshed) > 0 {
+		fmt.Printf("  packs refreshed to stop declaring the reserved root: %s\n", strings.Join(res.ReservedRootPacksRefreshed, ", "))
 	}
 	if res.PolicyLifted {
 		fmt.Printf("  discovery.max_total_types lifted 40 -> 200\n")

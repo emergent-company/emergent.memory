@@ -10,8 +10,11 @@ package blueprints
 // {"Thing","Movie"} are the same refusal with the same explanation, a re-install
 // on a project still carrying the pre-#1515 root row is not refused, and a
 // client that echoes that installed set back as a replace request names the root
-// itself and is refused like any caller. Converting the stale project is task
-// 2.14's backfill, which removes both the row and the stored pack declaration.
+// itself and is refused like any caller. Converting the stale project is the
+// reconciliation pass's backfill (object-type-hierarchy task 2.14), which removes
+// both the row and the stored pack declaration; none of the install-path tests
+// here run that pass, so they pin the install's behaviour on a project that still
+// holds the stale state.
 
 import (
 	"context"
@@ -38,7 +41,8 @@ const staleRootPackName = "schemaorg-catalog"
 // JSON declares the root beside the types below it, plus the root registry row
 // the install materialised, owned by that pack. Both places are written because
 // the install reads the pack (the compiled view) and the row outlives the pack
-// on the registry-backed reads; task 2.14 removes both.
+// on the registry-backed reads; the reconciliation pass's backfill removes both
+// (task 2.14).
 //
 // The pack is inserted directly: CreatePack refuses a pack that declares the
 // root (schemas/reserved_root_declaration.go), which is the write guard #1528
@@ -204,8 +208,9 @@ func TestInstallCatalogRefusesACaseVariantOfTheReservedRoot(t *testing.T) {
 // The fixture matters. An additive install passes installed ∪ requested to the
 // projection, so the derived set contains Thing — a check that read the union
 // instead of the request would refuse this install. The install must also leave
-// the stale row alone (2.14 removes it) while refreshing the stored declaration
-// it rewrites.
+// the stale row alone while refreshing the stored declaration it rewrites: the
+// row's convergence belongs to the reconciliation pass's backfill (task 2.14),
+// which this test does not run.
 func TestInstallCatalogReinstallsOnAStaleRootProject(t *testing.T) {
 	db := connectTestDB(t)
 	svc, _, schemasRepo := newMigrationService(t, db)
@@ -232,10 +237,11 @@ func TestInstallCatalogReinstallsOnAStaleRootProject(t *testing.T) {
 	require.ElementsMatch(t, []string{"CreativeWork", "Movie"}, packTypeNames(t, pack.ObjectTypeSchemas),
 		"the re-install refreshes the stored declaration and drops the stale root")
 
-	// The stale row is not this path's to remove (task 2.14), and a caller that
-	// names the root is still refused even though the project holds it.
+	// The stale row is not this path's to remove (the reconciliation pass's
+	// backfill is, task 2.14), and a caller that names the root is still refused
+	// even though the project holds it.
 	require.Contains(t, liveRegistryTypeNames(t, ctx, db, projectID), catalog.RootTypeName,
-		"the row backfill is task 2.14, not the install")
+		"an install converges the stored declaration, not the registry row")
 	_, err = svc.InstallCatalog(ctx, projectID, uuid.NewString(), []string{catalog.RootTypeName, "Movie"}, CatalogPackOptions{}, false, nil)
 	require.Error(t, err, "the exemption is the derived set, never a name the caller supplied")
 	require.Contains(t, err.Error(), "reserved root")
@@ -245,8 +251,10 @@ func TestInstallCatalogReinstallsOnAStaleRootProject(t *testing.T) {
 // case the task calls out. A client that reads its installed set (which on a
 // stale-root project contains Thing) and sends it back as a replace request
 // names the root itself, so it is refused like any caller. That is deliberate:
-// task 2.14's backfill is what makes the echo stoppable without lying, because
-// it clears both the row and the stored declaration the client is echoing.
+// the reconciliation pass's backfill (task 2.14) is what makes the echo stoppable
+// without lying, because it clears both the row and the stored declaration the
+// client is echoing — but it runs on the project's next reconciliation, not in
+// this install path.
 //
 // The echoed set is read from a registry-backed list, not from the compiled
 // view: #1571 (fixing #1570) filters the reserved root out of
@@ -254,9 +262,9 @@ func TestInstallCatalogReinstallsOnAStaleRootProject(t *testing.T) {
 // The stale row is still visible wherever the registry is enumerated —
 // schemaregistry list/get, discovery's existing-type list, the MCP type lists —
 // and that is where a client assembles an "installed set" from today. Those are
-// the surfaces task 2.14 converges, so this test cannot outlive the backfill by
-// accident: the day 2.14 removes the row, liveRegistryTypeNames stops naming
-// the root and this test's fixture assertion fails loudly.
+// the surfaces the backfill converges, so this fixture only holds while the pass
+// has not run: the day the project is reconciled, liveRegistryTypeNames stops
+// naming the root and this test's fixture assertion fails loudly.
 func TestInstallCatalogRefusesAnEchoedInstalledSetWithTheReservedRoot(t *testing.T) {
 	db := connectTestDB(t)
 	svc, _, schemasRepo := newMigrationService(t, db)
@@ -279,8 +287,8 @@ func TestInstallCatalogRefusesAnEchoedInstalledSetWithTheReservedRoot(t *testing
 	require.Equal(t, plainErr.Error(), err.Error())
 
 	// Nothing was written: the pack still declares the root and the row is
-	// still there, so the echoed name is visible until 2.14 converges the
-	// project.
+	// still there, so the echoed name is visible until the project reaches the
+	// reconciliation pass that converges it.
 	pack, packErr := schemasRepo.GetProjectPackByNameVersion(ctx, projectID, staleRootPackName, "1.0.0")
 	require.NoError(t, packErr)
 	require.Contains(t, packTypeNames(t, pack.ObjectTypeSchemas), catalog.RootTypeName,
