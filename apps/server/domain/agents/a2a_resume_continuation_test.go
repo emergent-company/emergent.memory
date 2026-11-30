@@ -307,7 +307,7 @@ func TestPauseRunAtStepLimit_PersistsMarkerBeforePause(t *testing.T) {
 	repo, drv := newA2AResumeRepository(t)
 	ae := &AgentExecutor{repo: repo, log: testAgentLogger()}
 
-	ae.pauseRunAtStepLimit(context.Background(), "run-1", 7)
+	ae.pauseRunAtStepLimit(context.Background(), "run-1", 7, 30)
 
 	queries := drv.queriesCopy()
 	require.GreaterOrEqual(t, len(queries), 2, "expected a marker write then the pause")
@@ -317,6 +317,8 @@ func TestPauseRunAtStepLimit_PersistsMarkerBeforePause(t *testing.T) {
 		"the persisted marker must name the step limit")
 	assert.Contains(t, queries[1], "status = 'input-required'",
 		"the pause write must follow the marker")
+	assert.Contains(t, queries[1], "step limit reached (7/30)",
+		"the pause must name why it stopped so a later writer cannot leave a bare cancelled row")
 }
 
 // TestA2AHITLMetadata_StepLimitPause pins the pause discriminator a client can

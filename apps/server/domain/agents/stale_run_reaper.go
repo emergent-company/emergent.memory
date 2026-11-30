@@ -443,7 +443,10 @@ func (r *StaleRunReaper) reapAbandonedPausedWorkRuns(ctx context.Context) {
 		return
 	}
 	for _, c := range candidates {
-		cancelled, err := r.repo.CancelRunIfPaused(ctx, c.RunID)
+		// Name the reason on the row as it is finalized (issue #1482): this is
+		// the one writer that turns a paused, resumable run into a terminal
+		// row, and a step-limit park must not end as a bare `cancelled`.
+		cancelled, err := r.repo.CancelRunIfPausedWithReason(ctx, c.RunID, abandonedPausedWorkRunTerminalReason(c, pausedWorkRunParkThreshold))
 		if err != nil {
 			r.log.Warn("failed to cancel abandoned paused work run",
 				slog.String("run_id", c.RunID),

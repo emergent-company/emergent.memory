@@ -277,6 +277,44 @@ func guardTerminalTransition(q *bun.UpdateQuery) *bun.UpdateQuery {
 	return q.Where("status IN (?)", bun.In(nonTerminalRunStatuses()))
 }
 
+// cancellableRunStatuses lists the statuses from which a *cancel* terminal
+// write is still meaningful. It deliberately omits "paused": a paused run is
+// parked for a resume, not working, so a cancel must not consume its pause and
+// turn a resumable run into a bare `cancelled` (issue #1482).
+//
+// Cancel writers are reached by paths that only know a run was non-terminal —
+// an A2A stream consumer disconnecting (a2a_stream.go), a queue teardown, a
+// superseded dispatch — and none of them may destroy a pause. A pause is only
+// consumed by a writer that means to consume it: the resume claim, or the
+// deliberate CancelRunIfPaused / CancelRunIfPausedWithReason paths.
+func cancellableRunStatuses() []string {
+	return []string{
+		string(RunStatusQueued),
+		string(RunStatusRunning),
+		string(RunStatusCancelling),
+	}
+}
+
+// guardCancelTransition restricts a cancel terminal write to runs that are
+// still cancellable, excluding "paused" (issue #1482). The guard runs as part
+// of the UPDATE, so a cancel racing a pause is serialized by the row lock:
+// either the cancel lands first (the pause write then finds a terminal row and
+// is a no-op) or the pause lands first and the cancel is a no-op.
+func guardCancelTransition(q *bun.UpdateQuery) *bun.UpdateQuery {
+	return q.Where("status IN (?)", bun.In(cancellableRunStatuses()))
+}
+
+// pausableRunStatuses lists the statuses a pause write may reach. "cancelling"
+// is excluded so a pause never drops a durable cancel committed by any instance
+// (issue #1166).
+func pausableRunStatuses() []string {
+	return []string{
+		string(RunStatusQueued),
+		string(RunStatusRunning),
+		string(RunStatusPaused),
+	}
+}
+
 // setTerminalStatus assigns the run's terminal status while honouring a durable
 // cancel. Postgres evaluates the right-hand side of SET against the pre-UPDATE
 // row, so the CASE reads the row's current status atomically as part of the same
@@ -2823,20 +2861,59 @@ func (r *Repository) PauseRun(ctx context.Context, runID string, stepCount int) 
 		Set("completed_at = ?", now).
 		Set("step_count = ?", stepCount).
 		Where("id = ?", runID).
-		Where("status IN (?)", bun.In([]string{string(RunStatusQueued), string(RunStatusRunning), string(RunStatusPaused)})).
+		Where("status IN (?)", bun.In(pausableRunStatuses())).
+		Exec(ctx)
+	return err
+}
+
+// stepLimitPauseReason is the reason recorded on a run that stopped at its step
+// budget. It is written to error_message, so a row finalized by a later writer
+// still says why it stopped instead of reading as a bare `cancelled` (issue
+// #1482).
+func stepLimitPauseReason(stepCount, maxSteps int) string {
+	if stepCount >= MaxTotalStepsPerRun || maxSteps >= MaxTotalStepsPerRun {
+		return fmt.Sprintf("step limit reached (%d/%d); run not resumable (total step cap)", stepCount, maxSteps)
+	}
+	return fmt.Sprintf("step limit reached (%d/%d); run paused and resumable", stepCount, maxSteps)
+}
+
+// PauseRunAtStepLimit pauses a run at its step budget and names the reason on
+// the row (issue #1482).
+//
+// It is PauseRun plus the reason: the step-limit pause is the one pause whose
+// cause is not obvious from the row, and a run that a later writer finalizes
+// must not end as a bare `cancelled` with a NULL error_message. An existing
+// message is preserved (a durable cancel already recorded its own reason).
+func (r *Repository) PauseRunAtStepLimit(ctx context.Context, runID string, stepCount, maxSteps int) error {
+	now := time.Now()
+	_, err := r.db.NewUpdate().
+		Model((*AgentRun)(nil)).
+		Set("status = ?", RunStatusPaused).
+		Set("completed_at = ?", now).
+		Set("step_count = ?", stepCount).
+		Set("error_message = COALESCE(NULLIF(error_message, ''), ?)", stepLimitPauseReason(stepCount, maxSteps)).
+		Where("id = ?", runID).
+		Where("status IN (?)", bun.In(pausableRunStatuses())).
 		Exec(ctx)
 	return err
 }
 
 // CancelRun marks a run as cancelled, but only if the run has not already
-// reached a terminal state. It returns true when a row was actually
-// transitioned. The guard makes cancellation race-safe against a concurrent
-// terminal write (e.g. the executor completing the run): exactly one of the two
-// wins, and the loser is a no-op, so a cancel that arrives too late cannot turn
-// a completed run into "cancelled".
+// reached a terminal state and is not paused. It returns true when a row was
+// actually transitioned. The guard makes cancellation race-safe against a
+// concurrent terminal write (e.g. the executor completing the run): exactly one
+// of the two wins, and the loser is a no-op, so a cancel that arrives too late
+// cannot turn a completed run into "cancelled".
+//
+// A paused run is deliberately not cancellable here (issue #1482): a pause is a
+// resumable outcome, not work in flight, and this writer is reached by paths
+// that only know the run was non-terminal — notably an A2A stream consumer
+// going away (a2a_stream.go). Consuming the pause turned every step-limit stop
+// into a bare `cancelled` with no error_message, which no resume surface could
+// ever advance. A deliberate pause cancel uses CancelRunIfPaused.
 func (r *Repository) CancelRun(ctx context.Context, runID string) (bool, error) {
 	now := time.Now()
-	res, err := guardTerminalTransition(r.db.NewUpdate().
+	res, err := guardCancelTransition(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("status = ?", RunStatusCancelled).
 		Set("completed_at = ?", now).
@@ -2851,7 +2928,8 @@ func (r *Repository) CancelRun(ctx context.Context, runID string) (bool, error) 
 }
 
 // CancelRunWithSteps marks a run cancelled with the step count reached and a
-// reason, but only if the run has not already reached a terminal state. It is
+// reason, but only if the run has not already reached a terminal state and is
+// not paused: like CancelRun, it must not consume a pause (issue #1482). It is
 // used when an explicit cancel request stops an in-flight run: unlike
 // FailRunWithSteps it records the terminal status as cancelled, not error, so a
 // user stop is not misreported as a server fault. The reason is stored in
@@ -2859,7 +2937,7 @@ func (r *Repository) CancelRun(ctx context.Context, runID string) (bool, error) 
 // true when a row was actually transitioned.
 func (r *Repository) CancelRunWithSteps(ctx context.Context, runID, reason string, stepCount int) (bool, error) {
 	now := time.Now()
-	res, err := guardTerminalTransition(r.db.NewUpdate().
+	res, err := guardCancelTransition(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("status = ?", RunStatusCancelled).
 		Set("completed_at = ?", now).
@@ -2882,15 +2960,27 @@ func (r *Repository) CancelRunWithSteps(ctx context.Context, runID, reason strin
 // if it is still paused, so a run resumed between listing and cancellation is
 // not clobbered. Returns true when a row was actually cancelled.
 func (r *Repository) CancelRunIfPaused(ctx context.Context, runID string) (bool, error) {
+	return r.CancelRunIfPausedWithReason(ctx, runID, "")
+}
+
+// CancelRunIfPausedWithReason is CancelRunIfPaused with a terminal reason. The
+// abandoned-pause reaper uses it so the row it finalizes at the step budget
+// records *why* the pause was given up on, instead of leaving a `cancelled` row
+// with no error_message (issue #1482). An empty reason leaves the existing
+// message untouched, which is what the pause itself wrote.
+func (r *Repository) CancelRunIfPausedWithReason(ctx context.Context, runID, reason string) (bool, error) {
 	now := time.Now()
-	res, err := r.db.NewUpdate().
+	q := r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("status = ?", RunStatusCancelled).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
 		Where("id = ?", runID).
-		Where("status = ?", RunStatusPaused).
-		Exec(ctx)
+		Where("status = ?", RunStatusPaused)
+	if reason != "" {
+		q = q.Set("error_message = ?", reason)
+	}
+	res, err := q.Exec(ctx)
 	if err != nil {
 		return false, err
 	}
