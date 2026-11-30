@@ -2,6 +2,7 @@ package skills
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -79,5 +80,27 @@ func TestHandler_ListProjectSkills_CarriesFileMetadata(t *testing.T) {
 	}
 	require.Len(t, byID[bundled.ID].Files, 1)
 	assert.Equal(t, "scripts/x.sh", byID[bundled.ID].Files[0].Path)
-	assert.Empty(t, byID[plain.ID].Files, "a body-only skill carries no files key")
+	assert.Empty(t, byID[plain.ID].Files)
+
+	// A struct decode cannot tell an absent `files` key from an empty array, and
+	// the difference is the contract: a body-only skill omits it entirely, so a
+	// client can tell "no bundle" from "bundle not returned here".
+	var raw struct {
+		Skills []map[string]any `json:"skills"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	seen := 0
+	for _, s := range raw.Skills {
+		id, _ := s["id"].(string)
+		_, hasFiles := s["files"]
+		switch uuid.MustParse(id) {
+		case bundled.ID:
+			assert.True(t, hasFiles, "a bundled skill serialises the files key")
+			seen++
+		case plain.ID:
+			assert.False(t, hasFiles, "a body-only skill omits the files key entirely")
+			seen++
+		}
+	}
+	assert.Equal(t, 2, seen, "both seeded skills must be in the response")
 }

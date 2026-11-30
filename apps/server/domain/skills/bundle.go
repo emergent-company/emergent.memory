@@ -126,9 +126,12 @@ var strictNameRegex = regexp.MustCompile(agentskillsNamePattern)
 //
 // It requires SKILL.md, requires the frontmatter name to equal the directory's
 // base name, rejects symbolic links and non-regular entries, normalises each
-// file mode to 0644/0755, and applies the bundle caps. Warnings name entries
-// that were skipped for a reason that does not invalidate the skill (currently
-// only nested empty directories); errors reject the whole import.
+// file mode to 0644/0755, and applies the storage ceilings (not the deployment's
+// configurable caps: the repository enforces those on every write, so tightening
+// a cap still rejects the import there and loosening one is not blocked by a
+// parser that cannot see the config). Warnings name entries that were skipped
+// for a reason that does not invalidate the skill (currently only nested empty
+// directories); errors reject the whole import.
 func WalkSkillDir(fsys fs.FS, dir string) (*Bundle, []string, error) {
 	base := path.Base(dir)
 	if base == "." || base == "/" || base == "" {
@@ -214,7 +217,7 @@ func WalkSkillDir(fsys fs.FS, dir string) (*Bundle, []string, error) {
 	sort.Strings(warnings)
 
 	sort.Slice(bundle.Files, func(i, j int) bool { return bundle.Files[i].Path < bundle.Files[j].Path })
-	if err := ValidateBundleFiles(bundle.Files, DefaultMaxFileBytes, DefaultMaxBundleBytes, DefaultMaxBundleFiles); err != nil {
+	if err := ValidateBundleFiles(bundle.Files, MaxFileBytesCeiling, MaxBundleBytesCeiling, MaxBundleFilesCeiling); err != nil {
 		return nil, nil, err
 	}
 	return bundle, warnings, nil

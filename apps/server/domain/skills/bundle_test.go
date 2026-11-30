@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -155,15 +156,38 @@ func TestWalkSkillDir_RejectsLongDescription(t *testing.T) {
 	assert.Contains(t, err.Error(), "the limit is 1024")
 }
 
+// The walker bounds the walk, not the deployment's policy: a bundle with more
+// files than the default cap but fewer than the ceiling parses, and the
+// repository rejects it on write against the configured cap.
 func TestWalkSkillDir_RejectsTooManyFiles(t *testing.T) {
-	extra := make(map[string]*fstest.MapFile, DefaultMaxBundleFiles+1)
-	for i := 0; i <= DefaultMaxBundleFiles; i++ {
-		extra[fmt.Sprintf("pdf-processing/references/f%03d.md", i)] = &fstest.MapFile{Data: []byte("x")}
+	extra := make(map[string]*fstest.MapFile, MaxBundleFilesCeiling+1)
+	for i := 0; i <= MaxBundleFilesCeiling; i++ {
+		extra[fmt.Sprintf("pdf-processing/references/f%04d.md", i)] = &fstest.MapFile{Data: []byte("x")}
 	}
 	fsys := testFS(extra)
 	_, _, err := WalkSkillDir(fsys, "pdf-processing")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "the limit is 200")
+	assert.Contains(t, err.Error(), fmt.Sprintf("the limit is %d", MaxBundleFilesCeiling))
+}
+
+// A single file larger than the default per-file cap but within the storage
+// ceiling is a policy question, so the parser accepts it and the store decides.
+func TestWalkSkillDir_PerFileCapIsPolicyNotFormat(t *testing.T) {
+	big := bytes.Repeat([]byte("x"), DefaultMaxFileBytes+1)
+	fsys := testFS(map[string]*fstest.MapFile{
+		"pdf-processing/references/notes.md": {Data: big},
+	})
+	bundle, _, err := WalkSkillDir(fsys, "pdf-processing")
+	require.NoError(t, err)
+	require.Len(t, bundle.Files, 1)
+
+	overCeiling := make([]byte, MaxFileBytesCeiling+1)
+	fsys = testFS(map[string]*fstest.MapFile{
+		"pdf-processing/references/notes.md": {Data: overCeiling},
+	})
+	_, _, err = WalkSkillDir(fsys, "pdf-processing")
+	require.Error(t, err, "a file above the storage ceiling must not reach the database")
+	assert.Contains(t, err.Error(), fmt.Sprintf("the per-file limit is %d", MaxFileBytesCeiling))
 }
 
 func TestWalkSkillDir_WarnsOnEmptyDirectory(t *testing.T) {

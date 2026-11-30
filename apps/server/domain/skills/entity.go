@@ -175,7 +175,9 @@ func (s *Skill) ToDTO() *SkillDTO {
 
 // WithFiles returns a copy of the DTO carrying the skill's file metadata. The
 // file contents are never part of a DTO: a list response would otherwise carry
-// every bundle's bytes.
+// every bundle's bytes. An empty bundle leaves the field nil so the JSON key is
+// omitted entirely; a skill with no supporting files and one whose bundle is
+// empty read the same, which is what every consumer does with the value.
 func (d *SkillDTO) WithFiles(files []SkillFileMeta) *SkillDTO {
 	if len(files) > 0 {
 		d.Files = files

@@ -121,6 +121,12 @@ func allExportTables() []tableConfig {
 		{name: "agent_webhook_hooks", table: "kb.agent_webhook_hooks", projectFilter: byProject},
 		// project_id = ? excludes org-level (project_id IS NULL) and global skills.
 		{name: "skills", table: "kb.skills", projectFilter: byProject, vectorColumns: []string{"description_embedding"}},
+		// A skill's bundle has no project_id of its own: it is scoped through its
+		// skill. Without this entry an archive drops the bodies while keeping the
+		// skill's metadata.files_hash, i.e. a skill that claims a bundle it no
+		// longer has. orderBy is set because the table has no id column.
+		{name: "skill_files", table: "kb.skill_files", projectFilter: "s.project_id = ?",
+			join: "INNER JOIN kb.skills s ON s.id = t.skill_id", orderBy: "skill_id"},
 		{name: "mcp_servers", table: "kb.mcp_servers", projectFilter: byProject},
 
 		// --- Taxonomy ---

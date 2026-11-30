@@ -32,7 +32,10 @@ CREATE TABLE kb.skill_files (
     CONSTRAINT skill_files_path_no_dot_segments CHECK (path !~ '(^|/)\.\.?(/|$)'),
     CONSTRAINT skill_files_path_no_backslash CHECK (strpos(path, '\') = 0),
     CONSTRAINT skill_files_path_no_control CHECK (path !~ '[[:cntrl:]]'),
-    CONSTRAINT skill_files_size_check CHECK (size >= 0 AND size <= 1048576),
+    -- 16 MiB is the ceiling domain/skills.MaxFileBytesCeiling mirrors. The
+    -- deployment cap (SKILL_MAX_FILE_SIZE_BYTES, 1 MiB by default) is enforced in
+    -- Go; this is the largest row the table will ever hold.
+    CONSTRAINT skill_files_size_check CHECK (size >= 0 AND size <= 16777216),
     CONSTRAINT skill_files_mode_check CHECK (mode IN (420, 493))
 );
 

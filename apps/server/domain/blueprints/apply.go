@@ -774,10 +774,11 @@ func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifes
 
 	maxContentSize := s.skillsRepo.MaxContentSize()
 	for _, sm := range skillManifests {
-		md := toSkillMetadata(sm.Metadata)
-		md = mergeFrontmatterMetadata(md, sm)
-
 		if cur := byName[sm.Name]; cur != nil {
+			// Merge onto what is stored, not onto an empty record: a manifest
+			// that names a license must not erase the install provenance the
+			// marketplace path stamped, and an absent field means "unchanged".
+			md := mergeSkillMetadata(cur.Metadata, sm)
 			dto := &skills.UpdateSkillDTO{
 				Description: &sm.Description,
 				Content:     &sm.Content,
@@ -802,6 +803,7 @@ func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifes
 			continue
 		}
 
+		md := mergeSkillMetadata(nil, sm)
 		if err := skills.ValidateCreateSkill(skills.CreateSkillDTO{
 			Name:        sm.Name,
 			Description: sm.Description,
@@ -1396,38 +1398,42 @@ func agentUIConfig(ui *AgentUIManifest) json.RawMessage {
 	return raw
 }
 
-// mergeFrontmatterMetadata folds the optional agentskills.io frontmatter
-// fields (license, compatibility, allowed-tools) into the manifest's opaque
-// metadata, so an import is queryable rather than parsed and dropped. A field
-// the source leaves empty is not written, which keeps an update from clearing
-// provenance it did not provide.
-func mergeFrontmatterMetadata(md *skills.SkillMetadata, sm SkillManifest) *skills.SkillMetadata {
-	if sm.License == "" && sm.Compatibility == "" && len(sm.AllowedTools) == 0 {
-		return md
+// mergeSkillMetadata overlays a manifest's metadata onto a base record. On
+// update the base is the skill's stored metadata, so every field the manifest
+// does not name keeps its value: re-applying a blueprint must not erase
+// provenance it never set (source, source_url, origin_id, pinned, the lifecycle
+// state the curator maintains). On create the base is nil.
+//
+// Only the keys the manifest actually carries are overlaid — the frontmatter
+// `metadata:` map plus the optional license / compatibility / allowed-tools
+// fields. The opaque map is decoded through JSON into the typed record, so a
+// nested or sequence value survives an import that does not understand it and
+// an unknown key is ignored rather than fatal. Returns nil when the manifest
+// describes nothing, which leaves an update's stored metadata untouched.
+func mergeSkillMetadata(base *skills.SkillMetadata, sm SkillManifest) *skills.SkillMetadata {
+	merged := map[string]any{}
+	if base != nil {
+		// base is our own record, so this round trip cannot fail on content.
+		if raw, err := json.Marshal(base); err == nil {
+			_ = json.Unmarshal(raw, &merged)
+		}
 	}
-	if md == nil {
-		md = &skills.SkillMetadata{}
+	for k, v := range sm.Metadata {
+		merged[k] = v
 	}
 	if sm.License != "" {
-		md.License = sm.License
+		merged["license"] = sm.License
 	}
 	if sm.Compatibility != "" {
-		md.Compatibility = sm.Compatibility
+		merged["compatibility"] = sm.Compatibility
 	}
 	if len(sm.AllowedTools) > 0 {
-		md.AllowedTools = append([]string(nil), sm.AllowedTools...)
+		merged["allowed_tools"] = append([]string(nil), sm.AllowedTools...)
 	}
-	return md
-}
-
-// toSkillMetadata converts manifest metadata (opaque map) into a typed
-// skills.SkillMetadata. Returns nil when the manifest provides no metadata so
-// updates preserve existing provenance fields.
-func toSkillMetadata(m map[string]any) *skills.SkillMetadata {
-	if len(m) == 0 {
+	if len(merged) == 0 {
 		return nil
 	}
-	raw, err := json.Marshal(m)
+	raw, err := json.Marshal(merged)
 	if err != nil {
 		return nil
 	}

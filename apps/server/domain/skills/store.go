@@ -478,6 +478,9 @@ func (r *Repository) CreateWithFiles(ctx context.Context, s *Skill, files []Skil
 func (r *Repository) prepareCreate(ctx context.Context, s *Skill) []float32 {
 	ensureMetadata(s)
 	s.Metadata.ContentHash = computeContentHash(s.Content)
+	// files_hash is server-owned: CreateWithFiles records the real bundle hash,
+	// so a value supplied on create is discarded rather than trusted.
+	s.Metadata.FilesHash = ""
 	return r.embedDescription(ctx, s.Description)
 }
 
@@ -570,9 +573,10 @@ func applyUpdateFields(existing *Skill, dto *UpdateSkillDTO) bool {
 	// (it is the one metadata field the server owns and may overwrite).
 	ensureMetadata(existing)
 	existing.Metadata.ContentHash = computeContentHash(existing.Content)
-	if prevFilesHash != "" {
-		existing.Metadata.FilesHash = prevFilesHash
-	}
+	// files_hash is server-owned the same way and is written only by
+	// replaceFilesTx. Restore it unconditionally: a caller-supplied value is
+	// discarded whether or not the skill already had a bundle.
+	existing.Metadata.FilesHash = prevFilesHash
 	existing.UpdatedAt = time.Now()
 	return dto.Description != nil
 }

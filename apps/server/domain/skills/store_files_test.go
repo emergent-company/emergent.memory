@@ -3,6 +3,7 @@ package skills
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -267,4 +268,60 @@ func TestRepository_FilesBySkillIDs(t *testing.T) {
 	empty, err := repo.FilesBySkillIDs(ctx, nil)
 	require.NoError(t, err)
 	assert.Empty(t, empty)
+}
+
+// A raised per-file cap must actually work: the deployment cap is policy, and a
+// file between the default 1 MiB and the configured cap used to reach the
+// kb.skill_files size CHECK and come back as a database error.
+func TestRepository_WithMaxFileBytes_AllowsARaisedCap(t *testing.T) {
+	repo, s := createBundleSkill(t, WithMaxFileBytes(4<<20))
+	ctx := context.Background()
+
+	require.Equal(t, 4<<20, repo.MaxFileBytes())
+	big := strings.Repeat("x", 2<<20)
+	_, err := repo.ReplaceFiles(ctx, s.ID, []SkillFile{{Path: "big.bin", Content: []byte(big), Mode: FileModeData}})
+	require.NoError(t, err)
+
+	stored, err := repo.GetFile(ctx, s.ID, "big.bin")
+	require.NoError(t, err)
+	require.Len(t, stored.Content, 2<<20)
+}
+
+// A cap above the storage ceiling is clamped rather than accepted: the schema
+// CHECK is the largest row the table can hold, so a config beyond it must fail
+// as a validation error before the write, not as a constraint violation after.
+func TestRepository_WithMaxFileBytes_ClampsToTheCeiling(t *testing.T) {
+	repo, s := createBundleSkill(t, WithMaxFileBytes(64<<20))
+	ctx := context.Background()
+
+	require.Equal(t, MaxFileBytesCeiling, repo.MaxFileBytes())
+	over := strings.Repeat("x", MaxFileBytesCeiling+1)
+	_, err := repo.ReplaceFiles(ctx, s.ID, []SkillFile{{Path: "over.bin", Content: []byte(over), Mode: FileModeData}})
+	requireValidationErr(t, err)
+	assert.Contains(t, err.Error(), "per-file limit")
+}
+
+// files_hash is server-owned on create too: a caller cannot stamp a hash for a
+// bundle that does not exist, which would make the skill look materialised.
+func TestRepository_Create_DiscardsClientFilesHash(t *testing.T) {
+	repo, _ := createBundleSkill(t)
+	ctx := context.Background()
+
+	sk := testSkill("forged-"+uuid.NewString(), nil)
+	sk.Metadata = &SkillMetadata{FilesHash: "forged", Source: "cli"}
+	require.NoError(t, repo.Create(ctx, sk))
+
+	stored, err := repo.FindByID(ctx, sk.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stored.Metadata)
+	assert.Empty(t, stored.Metadata.FilesHash, "create cannot forge a bundle hash")
+	assert.Equal(t, "cli", stored.Metadata.Source)
+
+	// An update with no bundle and a forged hash leaves it empty as well.
+	body := "body"
+	_, err = repo.Update(ctx, sk.ID, &UpdateSkillDTO{Content: &body, Metadata: &SkillMetadata{FilesHash: "forged-again"}})
+	require.NoError(t, err)
+	stored, err = repo.FindByID(ctx, sk.ID)
+	require.NoError(t, err)
+	assert.Empty(t, stored.Metadata.FilesHash)
 }

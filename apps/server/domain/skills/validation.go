@@ -87,13 +87,27 @@ func ValidateUpdateSkill(dto UpdateSkillDTO, maxContentSize int) error {
 // Bundle caps. A skill bundle is a SKILL.md body plus small supporting files
 // (scripts, references, assets); these bounds keep one import from exhausting a
 // workspace or a database backup, and are configurable per server.
+//
+// The defaults are deployment policy: an operator may tighten or loosen them.
+// The ceilings are what the storage and the parser can represent at all — the
+// per-file ceiling is the kb.skill_files CHECK, and the bundle bounds keep a
+// single import from reading an unbounded stream into memory. A configured cap
+// is clamped to its ceiling rather than accepted and then failing at the
+// database, and the directory walker enforces the ceilings while the repository
+// enforces the policy, so one policy value cannot be silently unusable on one
+// of the two write paths.
 const (
 	DefaultMaxBundleBytes = 5 << 20 // 5 MiB total across a bundle
 	DefaultMaxBundleFiles = 200     // files per bundle
 	DefaultMaxFileBytes   = 1 << 20 // 1 MiB per file
-	MaxDescriptionLength  = 1024    // agentskills.io description limit
-	maxFilePathLen        = 1024    // bytes, whole relative path
-	maxPathSegmentLen     = 255     // bytes, one path segment
+
+	MaxFileBytesCeiling   = 16 << 20 // 16 MiB per file; matches kb.skill_files_size_check
+	MaxBundleBytesCeiling = 64 << 20 // 64 MiB total; bounds one directory read
+	MaxBundleFilesCeiling = 1000     // files per bundle; bounds one directory walk
+
+	MaxDescriptionLength = 1024 // agentskills.io description limit
+	maxFilePathLen       = 1024 // bytes, whole relative path
+	maxPathSegmentLen    = 255  // bytes, one path segment
 )
 
 // NormalizeFileMode maps a source file mode to the only two values the store
@@ -205,26 +219,39 @@ func ValidateBundleFiles(files []SkillFile, maxFileBytes, maxBundleBytes, maxBun
 	return nil
 }
 
-// normalizeMaxFileBytes returns max when positive, falling back to the default.
+// normalizeMaxFileBytes returns max when positive and within the storage
+// ceiling, the default when unset, and the ceiling when max is larger than the
+// database can store.
 func normalizeMaxFileBytes(max int) int {
 	if max <= 0 {
 		return DefaultMaxFileBytes
 	}
-	return max
-}
-
-// normalizeMaxBundleBytes returns max when positive, falling back to the default.
-func normalizeMaxBundleBytes(max int) int {
-	if max <= 0 {
-		return DefaultMaxBundleBytes
+	if max > MaxFileBytesCeiling {
+		return MaxFileBytesCeiling
 	}
 	return max
 }
 
-// normalizeMaxBundleFiles returns max when positive, falling back to the default.
+// normalizeMaxBundleBytes returns max when positive and within the parser
+// ceiling, the default when unset.
+func normalizeMaxBundleBytes(max int) int {
+	if max <= 0 {
+		return DefaultMaxBundleBytes
+	}
+	if max > MaxBundleBytesCeiling {
+		return MaxBundleBytesCeiling
+	}
+	return max
+}
+
+// normalizeMaxBundleFiles returns max when positive and within the parser
+// ceiling, the default when unset.
 func normalizeMaxBundleFiles(max int) int {
 	if max <= 0 {
 		return DefaultMaxBundleFiles
+	}
+	if max > MaxBundleFilesCeiling {
+		return MaxBundleFilesCeiling
 	}
 	return max
 }

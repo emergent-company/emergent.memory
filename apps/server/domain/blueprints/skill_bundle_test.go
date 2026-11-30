@@ -200,7 +200,7 @@ func TestLoadBlueprintLayout_CarriesOptionalFrontmatter(t *testing.T) {
 	_, isSlice := sm.Metadata["tags"].([]any)
 	assert.True(t, isSlice, "nested/sequence metadata is opaque and must not fail the import")
 
-	md := mergeFrontmatterMetadata(toSkillMetadata(sm.Metadata), sm)
+	md := mergeSkillMetadata(nil, sm)
 	require.NotNil(t, md)
 	assert.Equal(t, "Apache-2.0", md.License)
 	assert.Equal(t, "Requires jq and git.", md.Compatibility)
@@ -315,4 +315,51 @@ func TestApplySkills_BundleReplacementIsExplicit(t *testing.T) {
 	files, err = svc.skillsRepo.ListFiles(ctx, sk.ID)
 	require.NoError(t, err)
 	assert.Empty(t, files)
+}
+
+// Re-applying a blueprint must not erase provenance the manifest did not set.
+// The update path used to replace the whole metadata record with the manifest's
+// view of it, so a license-only manifest wiped the marketplace install
+// provenance (source, source_url) and any lifecycle state the curator holds.
+func TestApplySkills_MetadataMergesOntoStoredProvenance(t *testing.T) {
+	db := connectTestDB(t)
+	svc, _, _ := newMigrationService(t, db)
+	ctx := context.Background()
+
+	name := "merge-" + uuid.NewString()[:8]
+	prov := &SkillProvenance{Source: "marketplace", SourceURL: "https://example.test/listing"}
+	first := SkillManifest{Name: name, Description: "A skill.", Content: "body", License: "Apache-2.0"}
+	_, err := svc.applySkills(ctx, []SkillManifest{first}, prov)
+	require.NoError(t, err)
+
+	all, err := svc.skillsRepo.FindAll(ctx, nil, nil)
+	require.NoError(t, err)
+	sk := findSkillByName(t, all, name)
+	require.NotNil(t, sk.Metadata)
+	require.Equal(t, "marketplace", sk.Metadata.Source)
+	require.Equal(t, "Apache-2.0", sk.Metadata.License)
+
+	// Second apply names neither provenance nor license: both survive.
+	second := SkillManifest{Name: name, Description: "A skill, revised.", Content: "body2"}
+	_, err = svc.applySkills(ctx, []SkillManifest{second}, nil)
+	require.NoError(t, err)
+	all, err = svc.skillsRepo.FindAll(ctx, nil, nil)
+	require.NoError(t, err)
+	sk = findSkillByName(t, all, name)
+	require.NotNil(t, sk.Metadata)
+	assert.Equal(t, "marketplace", sk.Metadata.Source, "re-apply must not clear install provenance")
+	assert.Equal(t, "https://example.test/listing", sk.Metadata.SourceURL)
+	assert.Equal(t, "Apache-2.0", sk.Metadata.License, "an absent optional field is unchanged")
+
+	// A field the manifest does provide still wins.
+	third := second
+	third.License = "MIT"
+	_, err = svc.applySkills(ctx, []SkillManifest{third}, nil)
+	require.NoError(t, err)
+	all, err = svc.skillsRepo.FindAll(ctx, nil, nil)
+	require.NoError(t, err)
+	sk = findSkillByName(t, all, name)
+	require.NotNil(t, sk.Metadata)
+	assert.Equal(t, "MIT", sk.Metadata.License)
+	assert.Equal(t, "marketplace", sk.Metadata.Source)
 }
