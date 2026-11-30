@@ -49,12 +49,13 @@ func (h *Handler) validateTypeScopeKey(ctx context.Context, projectID, typeName 
 // GetProjectTypes handles GET /api/schema-registry/projects/:projectId
 // @Summary      List project types
 // @Description  Returns all object types registered for a project with optional filtering
+// @Description  Each entry names its immediate "parentType" in the object-type tree (absent for a root) and whether the row is "projected" — one that exists only to make a descendant's ancestor chain resolvable, so it has no pack declaration and is not offered to extraction.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
 // @Param        projectId path string true "Project ID (UUID)"
 // @Param        enabled_only query boolean false "Filter enabled types only (default true)" default(true)
-// @Param        source query string false "Filter by source" Enums(template,custom,discovered,all)
+// @Param        source query string false "Filter by source" Enums(template,custom,discovered,catalog,all)
 // @Param        search query string false "Search in type names"
 // @Param        namespace query string false "Namespace filter: omit for default (null-namespace only), specific value for that namespace, 'all' for all namespaces"
 // @Success      200 {array} SchemaRegistryEntryDTO "List of types"
@@ -97,6 +98,7 @@ func (h *Handler) GetProjectTypes(c echo.Context) error {
 // GetObjectType handles GET /api/schema-registry/projects/:projectId/types/:typeName
 // @Summary      Get object type
 // @Description  Returns a specific object type definition including incoming/outgoing relationships
+// @Description  "parentType" is the type's immediate supertype (absent for a root); "projected" marks a row the registry materialised only so a descendant's ancestor chain resolves.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -210,6 +212,7 @@ func (h *Handler) GetTypeStats(c echo.Context) error {
 // CreateType handles POST /api/schema-registry/projects/:projectId/types
 // @Summary      Register custom type
 // @Description  Registers a new custom object type for a project with JSON schema, UI config, and extraction config
+// @Description  "parent" names the single supertype the type specialises; omitted (or blank) makes it a child of the reserved root Thing, and a name that is a case variant of the root is normalised to it. A parent the project does not hold is resolved against the shipped catalogue and its ancestor chain is materialised as projected rows, which the response reports in "projectedAncestors"; the created type itself carries "parentType" and "projected": false. An invalid edge (a cycle, or a parent the catalogue cannot resolve) is a 400, and so is a type_name that is the reserved root Thing — it is implicit and declares nothing.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -279,6 +282,7 @@ func (h *Handler) CreateType(c echo.Context) error {
 // UpdateType handles PUT /api/schema-registry/projects/:projectId/types/:typeName
 // @Summary      Update registered type
 // @Description  Updates an existing type in the project schema registry. Bumps schema_version when json_schema changes.
+// @Description  "parent" re-parents the type; an omitted or blank field preserves the stored edge, so an older client cannot empty a tree it does not know about. A re-parent is a version, so it bumps schema_version. A parent the project does not hold is materialised from the catalogue and reported in "projectedAncestors"; an invalid edge (a cycle) is a 400.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json

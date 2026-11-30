@@ -188,57 +188,134 @@ const (
 
 ### Overview
 
-Manages per-project graph node and edge type definitions. Types describe the schema of objects that can be stored in the knowledge graph. Each type carries a JSON Schema, UI config, and extraction config. Types can originate from a schema (`schema`), be hand-crafted (`custom`), or be discovered automatically by the extraction pipeline (`discovered`).
+Manages per-project graph node and edge type definitions. Types describe the schema of objects that can be stored in the knowledge graph. Each type carries a JSON Schema, UI config, and extraction config. A type's `source` records its origin: contributed by a pack (`template`), registered by hand (`custom`), proposed by the extraction pipeline (`discovered`), or materialised only as an ancestor (`catalog`, always projected).
+
+Types form a **single-parent tree** rooted at the reserved `Thing` (never a row). A type names its one supertype in `parent_type`; a type that declares none resolves as a child of the root. The chain is made resolvable by **projected** rows — ancestors materialised from the shipped catalogue when a write introduces a type whose parent the project does not hold — and a retirement keeps a definition's history after the spelling stops being offered. The tree is served through the registry's own reads; there is no separate tree endpoint.
 
 ### HTTP Routes
 
 | Method | Path | Handler | Auth |
 |--------|------|---------|------|
-| GET | `/api/schema-registry/projects/:projectId` | `ListTypes` | authenticated |
-| GET | `/api/schema-registry/projects/:projectId/types/:typeName` | `GetType` | authenticated |
-| GET | `/api/schema-registry/projects/:projectId/stats` | `GetStats` | authenticated |
-| POST | `/api/schema-registry/projects/:projectId/types` | `CreateType` | authenticated |
-| PUT | `/api/schema-registry/projects/:projectId/types/:typeName` | `UpdateType` | authenticated |
-| DELETE | `/api/schema-registry/projects/:projectId/types/:typeName` | `DeleteType` | authenticated |
+| GET | `/api/schema-registry/projects/:projectId` | `GetProjectTypes` | authenticated |
+| GET | `/api/schema-registry/projects/:projectId/retired-types` | `ListRetiredTypes` | authenticated |
+| GET | `/api/schema-registry/projects/:projectId/types/:typeName` | `GetObjectType` | authenticated |
+| GET | `/api/schema-registry/projects/:projectId/types/:typeName/versions` | `GetTypeVersionHistory` | authenticated |
+| GET | `/api/schema-registry/projects/:projectId/stats` | `GetTypeStats` | authenticated |
+| POST | `/api/schema-registry/projects/:projectId/types` | `CreateType` | authenticated, `schema:write` for API tokens |
+| PUT | `/api/schema-registry/projects/:projectId/types/:typeName` | `UpdateType` | authenticated, `schema:write` for API tokens |
+| DELETE | `/api/schema-registry/projects/:projectId/types/:typeName` | `DeleteType` | authenticated, `schema:write` for API tokens |
+| POST | `/api/schema-registry/projects/:projectId/types/:typeName/retire` | `RetireType` | authenticated, `schema:write` for API tokens |
+
+`retired-types` is a sibling of the types routes rather than `/types/retired` on
+purpose: a declared type may legitimately be named "retired", and a static route
+would shadow — and so make unreachable — the definition read of that live type.
+`versions` and `retire` are the hierarchy change's reads/writes over a definition:
+a re-parent is a version, and a retired row keeps its history under an archived
+spelling. Relationship-type CRUD (`/relationship-types`, `/relationship-types/:name`)
+is registered in the same group and is not part of the type tree.
 
 ### Key Entity
 
-**`ProjectObjectTypeRegistry`** — table `kb.project_object_type_registry`
+**`ProjectObjectSchemaRegistry`** — table `kb.project_object_schema_registry`
 
 | Field | Type | Notes |
 |-------|------|-------|
 | `id` | UUID | PK |
 | `project_id` | UUID | FK → project |
-| `type_name` | string | unique per project |
-| `source` | TypeSource | `"schema"` \| `"custom"` \| `"discovered"` |
-| `schema_id` | UUID | nullable; set when `source = "schema"` |
-| `schema_version` | int | incremented on schema changes |
-| `json_schema` | jsonb | JSON Schema for objects of this type |
+| `type_name` | string | unique per project, case-insensitively |
+| `source` | string | `"template"` \| `"custom"` \| `"discovered"` \| `"catalog"` (the last marks a projected ancestor) |
+| `schema_id` | UUID | nullable; set when the definition came from a pack |
+| `schema_version` | int | incremented on definition changes, including a re-parent |
+| `json_schema` | jsonb | the definition object; may declare `parent`, `properties`, `required` |
 | `ui_config` | jsonb | display hints for the admin UI |
 | `extraction_config` | jsonb | hints for the extraction pipeline |
 | `enabled` | bool | disabled types are skipped during extraction |
 | `discovery_confidence` | float64 | set when `source = "discovered"` |
 | `description` | string | human-readable description |
+| `namespace` | string | nullable; scopes the name |
+| `parent_type` | text | nullable; the immediate parent in the type tree. NULL reads as a child of the reserved root `Thing` (backfilled by the hierarchy reconciliation) |
+| `projected` | bool | true when the row exists only so a descendant's ancestor chain resolves (an ancestor projected from the catalogue, not requested or installed). A projected row has no pack declaration and is not offered to extraction |
+| `superseded_by` | UUID | nullable; the live row that replaced this one when a name collision was resolved in its favour. A type retired without a replacement points at itself |
+| `superseded_at` | timestamptz | nullable; when set the row is retired — never listed, counted or resolved as a live type. `superseded_at IS NULL` is the definition of a live row |
 | `created_by` | UUID | user ID |
 | `created_at` | time.Time | |
 | `updated_at` | time.Time | |
 
+### Object-type hierarchy
+
+- **One parent, one tree.** A type declares at most one supertype. `parent_type`
+  stores the name in the spelling the tree walks; the write path resolves it
+  against the project's live types and the shipped catalogue before storing it,
+  so a dangling edge is not written.
+- **The root is implicit.** `Thing` is the reserved root. It is never a row: a
+  project that installed a catalogue type between the two merges that removed it
+  may still carry a stale `Thing` row, which the reconciliation validates rather
+  than deletes. A create naming the root is refused.
+- **Projected ancestors.** Every write path that can introduce a type whose
+  parent is a catalogue type applies the same ancestor closure: it materialises
+  the missing ancestors as `projected` rows, so the chain is resolvable by
+  construction. `projected` records *why* the row exists and is cleared when the
+  type is explicitly requested — it is not a permanent label.
+- **Re-parenting is a version.** A `PUT` that names a new `parent` bumps
+  `schema_version`; an omitted or blank `parent` preserves the stored edge, so an
+  older client cannot empty a tree it has never heard of. The version row
+  snapshots the edge in force (`project_object_schema_registry_versions.parent_type`).
+- **Retirement, not deletion.** A leaf type can be retired in place: the row is
+  renamed to an archived spelling, stamped `superseded_at`, and disabled, so its
+  history survives and the original spelling is freed. A type that still has live
+  children cannot be deleted or retired (409, naming the children).
+- **No same-name redefinition.** `(project_id, lower(type_name))` is unique. A
+  same-name operation resolves to the existing row and merges under that
+  operation's rules; specialising is a *different* name with a parent.
+
 ### Enums / Constants
 
+`source` is a plain string column, not a Go enum type. Its values:
+
 ```go
-type TypeSource string
-const (
-    TypeSourceSchema     TypeSource = "schema"
-    TypeSourceCustom     TypeSource = "custom"
-    TypeSourceDiscovered TypeSource = "discovered"
-)
+//   "template"   — contributed by an installed pack (the pack still declares it;
+//                  a retirement filters that declaration)
+//   "custom"     — registered through the HTTP API
+//   "discovered" — proposed by the extraction pipeline
+//   "catalog"    — a projected ancestor: written only to make a descendant's
+//                  parent chain resolve, always with projected = true
 ```
 
 ### Request / Response DTOs
 
-**`CreateTypeRequest`** / **`UpdateTypeRequest`**: `typeName`, `jsonSchema`, `uiConfig`, `extractionConfig`, `description`, `enabled`
+**`CreateTypeRequest`**: `type_name`, `parent`, `json_schema`, `ui_config`,
+`extraction_config`, `description`, `namespace`, `enabled`. `parent` is a pointer
+so omitted is distinguishable from `""`; both read as "child of the root".
 
-**`TypeStatsResponse`**: per-project counts of total / enabled / by-source types.
+**`UpdateTypeRequest`**: the same fields, all optional (PATCH semantics).
+
+**`SchemaRegistryEntryDTO`** — the list and single-get response shape:
+`SchemaRegistryEntryDTO.parentType` (string, omitted for a root) and
+`SchemaRegistryEntryDTO.projected` (bool) carry the tree state; the definition
+itself is `json_schema`.
+
+**`ProjectObjectSchemaRegistry`** — the create/update response shape (the entity):
+`parentType`, `projected`, and `projectedAncestors` — the catalogue ancestors
+the write materialised for the declared parent. `projectedAncestors` is a
+response-only field, never a column, and is empty when the write projected
+nothing.
+
+**`ObjectTypeHistoryResponse`**: `project_id`, `type_name`, `current_version`,
+and `versions[]` of `ObjectTypeVersionDTO` (each snapshot's `json_schema`,
+`ui_config`, `extraction_config`, `enabled`, `description`, `namespace`,
+`created_at`, and an `active` flag). The snapshot of the parent edge is stored but
+**not returned** by this DTO today (see the note below).
+
+**`RetiredType`** — the retire response: `typeName`, `archivedTypeName`,
+`supersededAt`. **`RetiredTypeEntry`** — the retired-types list row: the archived
+spelling and when the row was retired.
+
+**`SchemaRegistryStats`** — the stats response: total / enabled / by-source type
+counts and object distribution.
+
+**Known gap:** `ObjectTypeVersionDTO` has no `parentType`, and the version-history
+read does not select `parent_type`, so a re-parent's history cannot be explained
+through the API even though each version row snapshots the edge.
 
 ---
 
@@ -292,22 +369,24 @@ The `project_id` is extracted from the authenticated request context (not from a
 
 ### Overview
 
-Schemas are versioned bundles of object type schemas, relationship type schemas, UI configs, and extraction prompts. They form a global catalog from which schemas can be assigned to projects. Once assigned, a project can activate or deactivate individual schemas. A helper endpoint (`compiled-types`) returns the merged type registry view for a project, combining all active schemas.
+Schemas are versioned bundles of object type schemas, relationship type schemas, UI configs, and extraction prompts. They form a global catalog from which schemas can be assigned to projects. Once assigned, a project can activate or deactivate individual schemas. A helper endpoint (`compiled-types`) returns the merged type registry view for a project, combining all active schemas, the project's own authored registry types, and the projected ancestors that make a declared parent resolvable.
 
 ### HTTP Routes
 
 | Method | Path | Handler | Auth |
 |--------|------|---------|------|
-| POST | `/api/schemas` | `CreateSchema` | authenticated (admin) |
-| GET | `/api/schemas/:schemaId` | `GetSchema` | authenticated |
-| PUT | `/api/schemas/:schemaId` | `UpdateSchema` | authenticated (admin) |
-| DELETE | `/api/schemas/:schemaId` | `DeleteSchema` | authenticated (admin) |
-| GET | `/api/schemas/projects/:projectId/available` | `ListAvailableSchemas` | project scope |
-| GET | `/api/schemas/projects/:projectId/installed` | `ListInstalledSchemas` | project scope |
+| POST | `/api/schemas` | `CreatePack` | authenticated (admin) |
+| GET | `/api/schemas/:packId` | `GetPack` | authenticated |
+| PUT | `/api/schemas/:packId` | `UpdatePack` | authenticated (admin) |
+| DELETE | `/api/schemas/:packId` | `DeletePack` | authenticated (admin) |
+| GET | `/api/schemas/projects/:projectId` | `ListPacks` | project scope |
+| GET | `/api/schemas/projects/:projectId/available` | `GetAvailablePacks` | project scope |
+| GET | `/api/schemas/projects/:projectId/installed` | `GetInstalledPacks` | project scope |
 | GET | `/api/schemas/projects/:projectId/compiled-types` | `GetCompiledTypes` | project scope |
-| POST | `/api/schemas/projects/:projectId/assign` | `AssignSchema` | project scope |
+| POST | `/api/schemas/projects/:projectId/assign` | `AssignPack` | project scope |
+| POST | `/api/schemas/projects/:projectId/merge-preview` | `PreviewMerge` | project scope |
 | PATCH | `/api/schemas/projects/:projectId/assignments/:assignmentId` | `UpdateAssignment` | project scope |
-| DELETE | `/api/schemas/projects/:projectId/assignments/:assignmentId` | `RemoveAssignment` | project scope |
+| DELETE | `/api/schemas/projects/:projectId/assignments/:assignmentId` | `DeleteAssignment` | project scope |
 
 ### Key Entities
 
@@ -324,7 +403,7 @@ Schemas are versioned bundles of object type schemas, relationship type schemas,
 | `license` | string | SPDX license ID |
 | `repository_url` | string | |
 | `documentation_url` | string | |
-| `object_type_schemas` | jsonb | array of `{"name","label","properties",...}` objects; legacy map of type name → JSON Schema is read-compatible |
+| `object_type_schemas` | jsonb | array of `{"name","label","parent","properties","required",...}` objects; a definition may declare one `parent` supertype and a type that declares none is a child of the reserved root `Thing`. Legacy map of type name → JSON Schema is read-compatible |
 | `relationship_type_schemas` | jsonb | array of `{"name","sourceType","targetType"}`; legacy map of rel type → schema is read-compatible |
 | `ui_configs` | jsonb | map of type name → UI config |
 | `extraction_prompts` | jsonb | map of type name → prompt config |
@@ -369,7 +448,16 @@ interchangeable, and the distinction is deliberate:
 
 ### Service Notes
 
-- `GetCompiledTypes` merges all active schemas for a project into a single flat type map, with later-assigned schemas overriding earlier ones for the same type name.
+- `GetCompiledTypes` merges all active schemas for a project into a single flat type map, with later-assigned schemas overriding earlier ones for the same type name. The view also carries the project's own authored registry types (`source = "custom"`, no `schema_id`, enabled, not projected) — the same set extraction offers since #1588 — so the compiled read and the extraction read agree about what a project offers. A pack declaration wins over a registry row of the same name, matched case-insensitively.
+- The compiled view is the hierarchy read: each `objectTypes[]` entry carries
+  `parent`, `projected`, `ancestors` (nearer first, ending at the root), and
+  `resolvedProperties` / `resolvedRequired` (the child-first merge over that
+  chain). `properties` / `required` stay the type's own declarations. Projected
+  rows (ancestors materialised for a descendant) are appended to the view too, so
+  a caller walking `parent` never leaves the response.
+- `AssignPack` applies the same ancestor closure on install: the ancestors it
+  materialised are reported in `projected_types`, separately from `installed_types`
+  (the names the caller named). A dry run reports the same shape without writing.
 - Deleting a schema that is currently assigned to any project returns a 409 Conflict.
 
 ---

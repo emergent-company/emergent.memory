@@ -26,7 +26,8 @@ func NewHandler(svc *Service) *Handler {
 
 // GetCompiledTypes handles GET /api/schemas/projects/:projectId/compiled-types
 // @Summary      Get compiled types
-// @Description  Returns compiled object and relationship type definitions for a project based on installed schemas
+// @Description  Returns compiled object and relationship type definitions for a project: what its installed schemas declare, its own authored (custom, no-schema) registry types, and the projected ancestor rows that make a declared parent resolvable. A pack declaration wins over a registry row of the same name, matched case-insensitively.
+// @Description  Each object type reports its hierarchy: "parent" is the single supertype it declares (empty means a child of the reserved root Thing), "projected" is true for an ancestor row that exists only to make a descendant's chain resolvable, "ancestors" is the resolved nearest-first chain ending at the root, and "resolvedProperties"/"resolvedRequired" are the effective set merged over that chain. "properties"/"required" stay the type's own declarations.
 // @Tags         schemas
 // @Accept       json
 // @Produce      json
@@ -186,6 +187,7 @@ func (h *Handler) GetInstalledPacks(c echo.Context) error {
 // @Description  Assigns a schema to a project, making its types available for use.
 // @Description  When dry_run=true, returns a full conflict/merge preview (HTTP 200) without making changes.
 // @Description  When merge=true, additively merges incoming type schemas into existing registered types.
+// @Description  A declared parent whose ancestors the project does not hold is materialised from the catalogue: the names that closure added are reported in "projected_types", separately from "installed_types" (the names the caller named).
 // @Tags         schemas
 // @Accept       json
 // @Produce      json
@@ -371,6 +373,7 @@ func (h *Handler) DeleteAssignment(c echo.Context) error {
 // CreatePack handles POST /api/schemas
 // @Summary      Create schema
 // @Description  Creates a new schema in the global registry with object type schemas, relationship schemas, and optional UI/extraction configs
+// @Description  An object type definition may declare a single "parent" supertype; a type that declares none is resolved as a child of the reserved root Thing. A parent the project does not hold is materialised as a projected ancestor when the schema is installed.
 // @Tags         schemas
 // @Accept       json
 // @Produce      json
@@ -454,6 +457,7 @@ func (h *Handler) GetPack(c echo.Context) error {
 // UpdatePack handles PUT /api/schemas/:packId
 // @Summary      Update schema
 // @Description  Partially updates an existing schema in the global registry
+// @Description  An object type definition may declare a single "parent" supertype, the same as on create; a parent the project does not hold is materialised as a projected ancestor when the schema is re-installed.
 // @Tags         schemas
 // @Accept       json
 // @Produce      json
