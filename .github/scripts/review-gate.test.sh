@@ -59,6 +59,17 @@ printf '%s\n' "$*" >>"${GH_STUB_STATE}/calls"
 if [[ "${1:-} ${2:-}" == "pr view" && "$*" == *"--json headRefOid"* ]]; then
   printf '%s\n' "${GH_STUB_HEAD:?}"
 fi
+# The PR's shape, which decides the merge method (#1473).
+if [[ "${1:-} ${2:-}" == "pr view" && "$*" == *"--json baseRefName"* ]]; then
+  printf '%s\n' "${GH_STUB_BASE:-dev}"
+fi
+if [[ "${1:-} ${2:-}" == "pr view" && "$*" == *"--json headRefName"* ]]; then
+  printf '%s\n' "${GH_STUB_HEAD_REF:-feat/thing}"
+fi
+# Parent count of the head commit: >1 means the tip is a merge commit.
+if [[ "${1:-}" == api && "${2:-}" == repos/*/commits/* ]]; then
+  printf '%s\n' "${GH_STUB_PARENTS:-1}"
+fi
 # The bot-identity lookup review-gate.sh uses when AUTHOR_TYPE is not passed.
 if [[ "${1:-}" == api && "${2:-}" == users/* ]]; then
   printf '%s\n' "${GH_STUB_USER_TYPE:-User}"
@@ -92,6 +103,9 @@ run_case() { # <author> <assoc> <id> <body> [ENV=value...]
   env -u BOT_LOGINS -u BOT_LOGIN_LEGACY -u TRUSTED_IDS -u AUTHOR_TYPE \
     PATH="${bin}:${PATH}" \
     GH_STUB_STATE="${state}" GH_STUB_HEAD="${HEAD}" \
+    GH_STUB_BASE="${GH_STUB_BASE:-dev}" \
+    GH_STUB_HEAD_REF="${GH_STUB_HEAD_REF:-feat/thing}" \
+    GH_STUB_PARENTS="${GH_STUB_PARENTS:-1}" \
     REPO="${REPO}" PR="${PR}" AUTHOR="${author}" AUTHOR_ASSOC="${assoc}" \
     AUTHOR_ID="${id}" BODY="${body}" \
     DISPATCH_RELEASE="${bin}/release-stub" \
@@ -99,7 +113,9 @@ run_case() { # <author> <assoc> <id> <body> [ENV=value...]
     bash "$script" >"${tmp}/out" 2>"${tmp}/err" || status=$?
 }
 
-armed() { grep -qxF "pr merge ${PR} --repo ${REPO} --auto --squash" "${state}/calls"; }
+armed() { grep -qE "^pr merge ${PR} --repo ${REPO} --auto (--squash|--merge)$" "${state}/calls"; }
+armed_squash() { grep -qxF "pr merge ${PR} --repo ${REPO} --auto --squash" "${state}/calls"; }
+armed_merge() { grep -qxF "pr merge ${PR} --repo ${REPO} --auto --merge" "${state}/calls"; }
 disarmed() { grep -qxF "pr merge ${PR} --repo ${REPO} --disable-auto" "${state}/calls"; }
 guard_dispatched() { grep -qxF "workflow run merge-guard.yml --repo ${REPO} -f pr=${PR}" "${state}/calls"; }
 release_started() { grep -q '^release ' "${state}/calls"; }
@@ -283,6 +299,41 @@ if ((status != 0)) || armed || ! disarmed; then
   bad "an OWNER with user.type User still denies after the lookup (exit ${status})"
 else
   ok "an OWNER with user.type User still denies after the lookup"
+fi
+
+# 19. A `dev -> main` promotion arms as a MERGE COMMIT, not a squash (#1473).
+#     Squashed, `dev`'s commits never join `main`'s history and every later
+#     promotion re-presents the whole divergence (#1464 squashed a promotion of
+#     102 files for one real change).
+run_case "$BOT" MEMBER 357094646 "$(comment "$HEAD" MERGE)" \
+  GH_STUB_BASE=main GH_STUB_HEAD_REF=dev BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
+if ((status != 0)) || ! armed_merge || armed_squash || ! guard_dispatched; then
+  bad "a dev -> main promotion arms --merge, not --squash (#1473) (exit ${status})"
+else
+  ok "a dev -> main promotion arms --merge, not --squash (#1473)"
+fi
+
+# 20. A PR whose head tip is itself a merge commit arms as a merge commit too:
+#     that shape only exists to carry ancestry (the `main -> dev` merge-back),
+#     and squashing it keeps the tree while deleting the ancestry it added. That
+#     is #1475: content equal to `main`, `main` still not an ancestor of `dev`.
+run_case "$BOT" MEMBER 357094646 "$(comment "$HEAD" MERGE)" \
+  GH_STUB_HEAD_REF=chore/sync-main-into-dev GH_STUB_PARENTS=2 \
+  BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
+if ((status != 0)) || ! armed_merge || armed_squash; then
+  bad "a merge-commit head arms --merge (#1473) (exit ${status})"
+else
+  ok "a merge-commit head arms --merge (#1473)"
+fi
+
+# 21. ... and an ordinary branch whose tip has one parent still squashes: the
+#     method follows the head's shape, not the mere presence of a base name.
+run_case "$BOT" MEMBER 357094646 "$(comment "$HEAD" MERGE)" \
+  GH_STUB_HEAD_REF=feat/thing GH_STUB_PARENTS=1 BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
+if ((status != 0)) || ! armed_squash || armed_merge; then
+  bad "a single-parent head still arms --squash (exit ${status})"
+else
+  ok "a single-parent head still arms --squash"
 fi
 
 if ((fail)); then
