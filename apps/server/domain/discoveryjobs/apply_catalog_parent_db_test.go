@@ -62,15 +62,32 @@ func TestCatalogParentSurvivesBuildInstallAndTheCompiledTypesRead(t *testing.T) 
 		GetCompiledTypesByProject(h.ctx, h.projectID.String())
 	require.NoError(t, err)
 
-	var served *schemas.ObjectTypeSchema
+	var served, creativeWork *schemas.ObjectTypeSchema
 	for i := range compiled.ObjectTypes {
-		if compiled.ObjectTypes[i].Name == "Movie" {
+		switch compiled.ObjectTypes[i].Name {
+		case "Movie":
 			served = &compiled.ObjectTypes[i]
+		case "CreativeWork":
+			creativeWork = &compiled.ObjectTypes[i]
 		}
 	}
 	require.NotNil(t, served, "Movie must be among the compiled types")
 	require.Equal(t, "CreativeWork", served.Parent,
 		"the declared parent must survive build -> install -> the compiled read")
-	require.Equal(t, []string{"CreativeWork"}, served.Ancestors,
-		"the chain ends at the parent the compiled set does not define, nearest-first")
+	require.Equal(t, []string{"CreativeWork", "Thing"}, served.Ancestors,
+		"the chain now walks through the projected ancestor to the reserved root, nearest-first")
+	require.False(t, served.Projected,
+		"a requested type is never marked projected")
+
+	// Task 4.7: the ancestor the install materialised from the catalogue is a
+	// live projected row with no pack to declare it, and the compiled read now
+	// serves it as its own entry, marked so a client can tell it from a type the
+	// project asked for. The chain Movie -> CreativeWork -> Thing is only
+	// resolvable because this entry is in the set.
+	require.NotNil(t, creativeWork,
+		"the projected ancestor must have a compiled entry, or the chain cannot resolve through it")
+	require.True(t, creativeWork.Projected,
+		"the ancestor was added for Movie's chain, so its entry is projected")
+	require.Equal(t, "Thing", creativeWork.Parent,
+		"the projected row carries the catalogue edge it was materialised with")
 }
