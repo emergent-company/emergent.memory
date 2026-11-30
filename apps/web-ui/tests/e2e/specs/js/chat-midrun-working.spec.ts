@@ -149,7 +149,17 @@ const SKELETON = `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
-<style>.hidden { display: none !important; } .memory-typing { display: inline-flex; align-items: center; gap: 4px; min-width: 1rem; min-height: 1rem; }</style>
+<style>
+.hidden { display: none !important; }
+.memory-typing { display: inline-flex; align-items: center; gap: 4px; min-width: 1rem; min-height: 1rem; }
+/* Mirror the transcript motion rules from webui/css/app.css (this harness
+   loads no stylesheet) so the entrance-animation state is observable: rows
+   animate in on first paint, and a settled row (a rebuild of content already
+   on screen) does not. */
+@keyframes memTestRise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+.memory-rise { animation: memTestRise 0.28s ease both; }
+.memory-rise.memory-rise-settled { animation: none; }
+</style>
 </head>
 <body>
 <div id="chat-root" data-conv="${CONV_ID}">
@@ -367,6 +377,28 @@ async function placeholderSurvived(page: Page): Promise<boolean> {
   });
 }
 
+// The transcript's row entrance animations: one entry per .memory-rise row,
+// recording whether the row was settled (a rebuild of content already on
+// screen) and how many .memory-rise entrance animations are attached to it.
+// An attached animation is listed even after it finished, so the first-paint
+// assertion is not timing-sensitive.
+async function riseRows(
+  page: Page,
+): Promise<Array<{ settled: boolean; riseAnimations: number }>> {
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll('#chat-messages .memory-rise')).map((el) => {
+      const anims = typeof el.getAnimations === 'function' ? el.getAnimations() : [];
+      return {
+        settled: el.classList.contains('memory-rise-settled'),
+        riseAnimations: anims.filter(
+          (a) =>
+            (a as unknown as { animationName?: string }).animationName === 'memTestRise',
+        ).length,
+      };
+    }),
+  );
+}
+
 // The live CSS animation on the placeholder's first typing dot, or null when
 // absent. startTime is non-null while running and resets to a new value (or
 // null) when an animation is restarted — so an unchanged startTime across a
@@ -484,6 +516,60 @@ test.describe('chat.js mid-run open (chat-components/chat-host/chat-stream/chat)
         }),
       ).toBe(true);
     }
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  // REGRESSION guard (#1485): a refresh-driven rebuild must not replay the row
+  // entrance animation. While an agent works, the page re-renders the whole
+  // transcript on every persisted step (SSE `refresh` frames); replaying
+  // .memory-rise on every row made the chat log fade and shift several times a
+  // minute — the "flickering" reported on #chat-messages. The rebuild is still a
+  // real rebuild (rows are re-created), but its rows are settled so they appear
+  // at their final state. First paint still animates in.
+  test('a refresh-driven rebuild settles transcript rows instead of replaying the entrance animation', async ({ page }) => {
+    const errors = await bootstrap(page);
+    // Sanity: the mid-run open rendered transcript rows.
+    expect(await page.locator('#chat-messages .memory-rise').count()).toBeGreaterThan(0);
+
+    // First paint: the rows are not settled and carry the entrance animation.
+    const initial = await riseRows(page);
+    expect(initial.length).toBeGreaterThan(0);
+    expect(initial.every((row) => !row.settled)).toBe(true);
+    expect(initial.some((row) => row.riseAnimations > 0)).toBe(true);
+
+    // Mark a row so the refresh-driven rebuild is provably a re-creation.
+    await markWorkingProbe(page);
+    expect(
+      await page.evaluate(
+        () => !!(window as unknown as { __memProbe?: Element }).__memProbe,
+      ),
+    ).toBe(true);
+
+    const refresh = {
+      type: 'refresh',
+      bucket: 'running',
+      runId: 'r1',
+      runStatus: 'working',
+      pendingApprovals: 0,
+      pendingQuestions: 0,
+    };
+    await emitSSE(page, refresh);
+    await expect.poll(() => transcriptRebuilt(page)).toBe(true);
+
+    // The rebuilt rows were already on screen: every one is settled and none
+    // replays the entrance animation.
+    const rebuilt = await riseRows(page);
+    expect(rebuilt.length).toBeGreaterThan(1);
+    expect(rebuilt.every((row) => row.settled)).toBe(true);
+    expect(rebuilt.some((row) => row.riseAnimations > 0)).toBe(false);
+
+    // A second refresh keeps the same settled state (no flip-flop between
+    // animated rebuilds).
+    await emitSSE(page, refresh);
+    await expect
+      .poll(async () => (await riseRows(page)).filter((row) => !row.settled).length)
+      .toBe(0);
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });

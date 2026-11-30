@@ -1527,6 +1527,16 @@ pre.memory-scroll::-webkit-scrollbar-thumb { background: var(--color-base-300); 
 .memory-rise:nth-child(4) { animation-delay: 0.11s; }
 .memory-rise:nth-child(5) { animation-delay: 0.14s; }
 .memory-rise:nth-child(6) { animation-delay: 0.17s; }
+/* A transcript rebuilt from persisted history (a live refresh frame re-renders
+   the whole log on every step an agent persists) must not replay this entrance
+   animation on rows the reader is already looking at: each row would fade back
+   in from opacity 0 on every frame, which reads as the transcript flickering
+   (#1485). chat-components.js marks the rows it rebuilds as settled; only a
+   scope's first paint and genuinely new rows (the live replay tail, the
+   working placeholder) animate. */
+.memory-rise.memory-rise-settled {
+  animation: none;
+}
 
 /* ---------- Assistant side panel: resize grip + modal window ---------- */
 /* Drag handle on the drawer's left edge. Half-overhangs so it is easy to
