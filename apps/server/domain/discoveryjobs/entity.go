@@ -119,4 +119,10 @@ const (
 	CandidateStatusApproved  = "approved"
 	CandidateStatusRejected  = "rejected"
 	CandidateStatusMerged    = "merged"
+	// CandidateStatusExtension marks a row that is not a proposal for a new type
+	// but a record of a proposal refused as a redefinition of a registered type.
+	// TypeName is the registered type it would have extended; InferredSchema is
+	// the part of the proposal that type does not declare (task 5.4). The status
+	// column is free text, so no migration is needed.
+	CandidateStatusExtension = "extension"
 )

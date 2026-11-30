@@ -2,6 +2,7 @@ package discoveryjobs
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"testing"
 
@@ -46,7 +47,7 @@ func TestReconcileDiscoveredSchemaCollapsesCasePluralAndSynonyms(t *testing.T) {
 		{TypeName: "Location", Properties: map[string]any{"latitude": map[string]any{"type": "number"}}},
 	}
 
-	got := svc.reconcileDiscoveredSchema([]string{"Organization"}, current, types, nil)
+	got := svc.reconcileDiscoveredSchema([]RegisteredType{{Name: "Organization"}}, current, types, nil)
 
 	require.Equal(t, []string{"Organization", "Place"}, typeNames(got.Types))
 	require.Equal(t, []string{"Organization", "Place"}, schemaKeys(got.ObjectTypeSchemas))
@@ -115,7 +116,7 @@ func TestReconcileDiscoveredSchemaKeepsExistingRelationshipTypes(t *testing.T) {
 			},
 		},
 	}
-	got := svc.reconcileDiscoveredSchema([]string{"Organization"}, current, nil, nil)
+	got := svc.reconcileDiscoveredSchema([]RegisteredType{{Name: "Organization"}}, current, nil, nil)
 
 	definition := got.RelationshipTypeSchemas["works_at"].(map[string]any)
 	require.Equal(t, []any{"Organization"}, definition["targetTypes"])
@@ -171,13 +172,16 @@ func TestReconcileComposesClassifierAndNormaliser(t *testing.T) {
 		typeSimilarity: &fakeTypeSimilarity{mapping: map[string]string{"Company": "Organization"}},
 		log:            quietLogger(),
 	}
-	registered := []string{"Organization"}
+	registered := []RegisteredType{{
+		Name:       "Organization",
+		Definition: json.RawMessage(`{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}`),
+	}}
 	types := []DiscoveredType{
 		{TypeName: "Company", Properties: map[string]any{"name": map[string]any{"type": "string"}}},
 		{TypeName: "Films", Properties: map[string]any{"title": map[string]any{"type": "string"}}},
 	}
 
-	merged := svc.mergeSemanticallySimilarTypes(context.Background(), types, registered, nil)
+	merged := svc.mergeSemanticallySimilarTypes(context.Background(), types, registeredTypeNames(registered), nil)
 	reconciled := svc.reconcileDiscoveredSchema(registered, nil, merged, nil)
 
 	require.Equal(t, []string{"Film", "Organization"}, typeNames(reconciled.Types),
@@ -188,6 +192,8 @@ func TestReconcileComposesClassifierAndNormaliser(t *testing.T) {
 	org := reconciled.ObjectTypeSchemas["Organization"].(map[string]any)
 	require.Contains(t, org["properties"], "name",
 		"the type the classifier merged onto keeps its payload under the reused name")
+	require.Empty(t, reconciled.Extensions,
+		"a proposal the registered declaration already covers is a reuse, not a redefinition")
 	film := reconciled.ObjectTypeSchemas["Film"].(map[string]any)
 	require.Contains(t, film["properties"], "title",
 		"the spelling-only variant keeps its payload under the singular name")
