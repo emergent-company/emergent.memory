@@ -32,17 +32,130 @@ func skipWithoutDocker(t *testing.T) {
 	}
 }
 
-// newRealGVisorProvider creates a GVisorProvider configured for testing
-// (standard runtime, no custom network).
+// sandboxRuntimeEnv selects which container runtime the Docker-backed tests
+// exercise. CI runs the suite once per runtime: runc is the fallback a
+// developer machine gets, runsc is what production runs, and a runsc-only
+// failure (a path it refuses, a mode it cannot apply, an exec from a mount)
+// must not reach production unobserved (#1631).
+const sandboxRuntimeEnv = "MEMORY_SANDBOX_RUNTIME"
+
+// sandboxRuntimeMode resolves MEMORY_SANDBOX_RUNTIME into whether the standard
+// runtime is forced. An empty value keeps the historical runc behaviour, so a
+// developer without gVisor still gets coverage; "gvisor" asks for runsc and the
+// caller fails (never falls back) when the daemon does not advertise it.
+func sandboxRuntimeMode(raw string) (forceStandard bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "standard", "runc":
+		return true, nil
+	case "gvisor", "runsc":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s=%q: want empty, %q or %q", sandboxRuntimeEnv, raw, "standard", "gvisor")
+	}
+}
+
+// TestSandboxRuntimeModeSelection pins the env parsing the CI job relies on:
+// the default and explicit "standard"/"runc" force runc, "gvisor"/"runsc" turn
+// detection on, and a typo fails instead of silently running the wrong runtime.
+func TestSandboxRuntimeModeSelection(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"", true},
+		{"standard", true},
+		{"RUNC", true},
+		{"gvisor", false},
+		{" runsc ", false},
+	} {
+		got, err := sandboxRuntimeMode(tc.raw)
+		require.NoError(t, err, "raw=%q", tc.raw)
+		assert.Equal(t, tc.want, got, "raw=%q", tc.raw)
+	}
+
+	if _, err := sandboxRuntimeMode("gvisor-ish"); err == nil {
+		t.Fatal("an unknown runtime name must be rejected, not silently mapped to a default")
+	}
+}
+
+// requireGVisorRuntime makes the production runtime's absence in CI a failure.
+// It is a helper so the local-only skip does not live in a test body: in CI a
+// daemon without runsc must be red, not a skip or a silent runc fallback
+// (#1631). Locally (CI unset) a developer without gVisor can still run the
+// package.
+func requireGVisorRuntime(t *testing.T, p *GVisorProvider) {
+	t.Helper()
+	if p.useGVisor {
+		return
+	}
+	if os.Getenv("CI") != "" {
+		t.Fatalf("CI requires the runsc runtime, but the Docker daemon does not advertise it; install gVisor on the host (a host decision, see #1631) rather than letting the production runtime disappear from CI")
+	}
+	t.Skipf("runsc is not available locally, skipping the gVisor-only assertion (#1631)")
+}
+
+// TestGVisorRuntimeAvailable asserts the production sandbox runtime cannot
+// silently disappear: in CI a Docker daemon that does not advertise runsc
+// fails this test instead of falling back to runc (#1631).
+//
+// It runs in server.yml's unit job, which is the only server job on the
+// Docker-capable memory runners that executes this package; that is where a
+// host which stopped registering runsc is noticed. The dedicated job that also
+// runs the E2E suite once per runtime lives in the accompanying workflow change.
+func TestGVisorRuntimeAvailable(t *testing.T) {
+	skipWithoutDocker(t)
+
+	p, err := NewGVisorProvider(testLogger(), &GVisorProviderConfig{})
+	require.NoError(t, err, "failed to create GVisorProvider")
+	requireGVisorRuntime(t, p)
+
+	// The daemon advertises runsc; prove a container actually starts under it
+	// and reports the runtime back instead of trusting the provider field.
+	created, err := p.Create(t.Context(), &CreateContainerRequest{
+		ContainerType: ContainerTypeAgentSandbox,
+	})
+	require.NoError(t, err, "failed to create a runsc workspace")
+	require.NotEmpty(t, created.ProviderID)
+	destroyOnCleanup(t, p, created.ProviderID)
+
+	info, err := p.client.ContainerInspect(t.Context(), created.ProviderID)
+	require.NoError(t, err, "failed to inspect the runsc workspace")
+	assert.Equal(t, gvisorRuntime, info.HostConfig.Runtime,
+		"the workspace container must run under runsc, not the standard runtime")
+
+	run, err := p.Exec(t.Context(), created.ProviderID, &ExecRequest{
+		Command:   "echo gvisor-runtime-ok",
+		TimeoutMs: 30000,
+	})
+	require.NoError(t, err, "failed to exec in the runsc workspace")
+	assert.Equal(t, 0, run.ExitCode, "stdout=%q stderr=%q", run.Stdout, run.Stderr)
+	assert.Contains(t, run.Stdout, "gvisor-runtime-ok")
+}
+
+// newRealGVisorProvider creates a GVisorProvider for the Docker E2E suite using
+// the runtime selected by MEMORY_SANDBOX_RUNTIME (default runc, no custom
+// network).
+//
+// In gvisor mode a daemon that does not advertise runsc FAILS the test instead
+// of quietly falling back to runc: a skip (or a fallback) is why gVisor coverage
+// could disappear without anyone noticing (#1631). Whether the host actually
+// gains runsc is an infra decision; the product suite's job is to make its
+// absence red.
 func newRealGVisorProvider(t *testing.T) *GVisorProvider {
 	t.Helper()
+	forceStandard, err := sandboxRuntimeMode(os.Getenv(sandboxRuntimeEnv))
+	require.NoError(t, err)
 	p, err := NewGVisorProvider(
 		slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		&GVisorProviderConfig{
-			ForceStandardRuntime: true, // Use runc — runsc may not be installed
-		},
+		&GVisorProviderConfig{ForceStandardRuntime: forceStandard},
 	)
 	require.NoError(t, err, "failed to create GVisorProvider")
+	if !forceStandard {
+		require.True(t, p.useGVisor,
+			"%s=gvisor requires the runsc runtime, but the Docker daemon does not advertise it; install gVisor on the host (a host decision, see #1631) rather than letting the suite fall back to runc",
+			sandboxRuntimeEnv)
+		require.Equal(t, gvisorRuntime, p.runtimeName)
+	}
 	return p
 }
 
@@ -92,6 +205,14 @@ func TestDockerE2E_FullWorkspaceLifecycle(t *testing.T) {
 		}
 	})
 	t.Logf("created workspace container: %s", result.ProviderID[:12])
+
+	// The suite runs once per runtime (MEMORY_SANDBOX_RUNTIME). Assert that the
+	// container really was created with the runtime this mode selected, so a
+	// provider that silently fell back to runc cannot pass the gVisor pass.
+	info, err := p.client.ContainerInspect(t.Context(), result.ProviderID)
+	require.NoError(t, err, "failed to inspect created container")
+	assert.Equal(t, p.runtimeName, info.HostConfig.Runtime,
+		"container runtime must match the selected sandbox runtime")
 
 	// Step 2: Verify git is available (emergent-workspace:latest includes it)
 	installResult, err := p.Exec(t.Context(), result.ProviderID, &ExecRequest{
