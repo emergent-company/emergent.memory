@@ -380,9 +380,10 @@ objectTypeSchemas:
   - name
 # Batch-8 structural roots. schema.org puts the abstract, non-physical half of
 # the tree under Intangible, and the chemical half under BioChemEntity. The
-# catalogue shipped without either, so Role, Grant and Service hung directly off
-# Thing. These roots are declared once here; the batches that need them hang
-# beneath them.
+# catalogue shipped without either, so Role, Grant and Service are anchored at
+# Thing; they stay there, because re-parenting a shipped type is a data
+# migration, not a batch edit. These roots exist so the engineering and energy
+# types hang where schema.org puts them.
 - name: Intangible
   label: Intangible
   description: 'An abstract or measurable concept that is not a physical object — a specification, a quantity, an observation, a right or a service.

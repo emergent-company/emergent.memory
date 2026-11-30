@@ -87,30 +87,50 @@ func TestBatch8ProjectionChains(t *testing.T) {
 	}
 }
 
-// TestBatch8AliasesResolve pins the discovered spellings each new type absorbs.
-// Discovery proposes the word on the left; the catalogue must resolve it to the
-// canonical type, or the same concept installs twice under two names.
+// TestBatch8AliasesResolve pins the spellings type discovery actually emits
+// (the camel-case names from the 2026-11-25 Yggdrasil pack, not the lowercase
+// aliases the YAML declares) against the canonical catalogue type. Lowercase
+// aliases are already covered by TestEveryCatalogExactFieldResolvesToItsOwner;
+// these are the forms a real discovery run puts on the wire.
 func TestBatch8AliasesResolve(t *testing.T) {
 	cat := loadCat(t)
 	cases := map[string]string{
-		"design parameter":    "PropertyValueSpecification",
-		"operating parameter": "PropertyValueSpecification",
-		"measurement":         "Observation",
-		"metric":              "Observation",
-		"working fluid":       "ChemicalSubstance",
-		"compound":            "ChemicalSubstance",
-		"storage medium":      "Material",
-		"fuel":                "EnergyCarrier",
-		"feedstock":           "EnergyCarrier",
-		"subsystem":           "System",
-		"part":                "Component",
-		"industrial process":  "Process",
-		"failure mode":        "FailureMode",
-		"certificate":         "Certification",
-		"regulation":          "Legislation",
-		"technical standard":  "Standard",
-		"research programme":  "ResearchProject",
-		"thermal energy":      "Energy",
+		"DesignParameter":        "PropertyValueSpecification",
+		"OperatingParameter":     "PropertyValueSpecification",
+		"BoundaryCondition":      "PropertyValueSpecification",
+		"TechnicalSpecification": "PropertyValueSpecification",
+		"Metric":                 "Observation",
+		"PerformanceMetric":      "Observation",
+		"TechnicalMetric":        "Observation",
+		"Measurement":            "Observation",
+		"DataPoint":              "Observation",
+		"WorkingFluid":           "ChemicalSubstance",
+		"HeatTransferFluid":      "ChemicalSubstance",
+		"Compound":               "ChemicalSubstance",
+		"StorageMedium":          "Material",
+		"Fuel":                   "EnergyCarrier",
+		"Feedstock":              "EnergyCarrier",
+		// The compound name tokenizes to "fuel or feedstock", and without the
+		// matching alias the "or" token scored against LoanOrCredit first.
+		"FuelOrFeedstock":       "EnergyCarrier",
+		"EnergySource":          "EnergyCarrier",
+		"FuelProduct":           "EnergyCarrier",
+		"TechnologySystem":      "System",
+		"HardwareSystem":        "System",
+		"EnergySystem":          "System",
+		"Subsystem":             "System",
+		"HardwareComponent":     "Component",
+		"ThermochemicalProcess": "Process",
+		"IndustrialProcess":     "Process",
+		"FailureMode":           "FailureMode",
+		"Certificate":           "Certification",
+		"ConformityAssessment":  "Certification",
+		"Regulation":            "Legislation",
+		"LegalInstrument":       "Legislation",
+		"RegulatoryRegime":      "Legislation",
+		"StandardCategory":      "Standard",
+		"ResearchProgramme":     "ResearchProject",
+		"ThermalEnergy":         "Energy",
 	}
 	for q, want := range cases {
 		got := ResolveTypes(cat, q, 5)
@@ -245,4 +265,16 @@ func TestBatch8AliasMigration(t *testing.T) {
 	require.NotContains(t, d.Type.Labels, "chemical compound",
 		"the compound alias belongs to ChemicalSubstance, not the medical Substance")
 	require.Contains(t, d.Type.Labels, "substance")
+}
+
+// TestBatch8UsesCarrierReachesStorage pins the endpoint fix: the carrier edge has
+// to reach StorageSystem (a Device, and therefore a Product), because that is the
+// catalogue's energy-storage type. Anchoring the edge only at System left the
+// type that actually stores a carrier unable to say which one.
+func TestBatch8UsesCarrierReachesStorage(t *testing.T) {
+	cat := loadCat(t)
+	for _, source := range []string{"System", "Product", "StorageSystem", "Material", "EnergyCarrier"} {
+		require.True(t, hasPair(cat.Relationships, "uses_carrier", source, "EnergyCarrier"),
+			"uses_carrier must reach %s", source)
+	}
 }
