@@ -37,9 +37,15 @@ const (
 	templateMetaTable = "public.go_test_template_meta"
 )
 
-// templateLockKey is a stable Postgres advisory-lock key that serializes the
-// go_test_template bootstrap across concurrent processes. It is a session-level
+// templateLockKey is a stable Postgres advisory-lock key that serializes
+// access to go_test_template across concurrent processes. It is a session-level
 // lock, so it is released automatically if the holding process dies.
+//
+// The bootstrap (check, drop, create, migrate) takes the exclusive lock; the
+// CREATE DATABASE ... TEMPLATE copy takes the shared lock. A shared holder
+// therefore always observes a template that is either fully migrated or absent,
+// never one that is mid-rebuild (issue #1565), while copies from different
+// package binaries still run concurrently with each other.
 const templateLockKey int64 = 0x6d656d6f7279 // "memory"
 
 // truncateLockKey is a stable Postgres advisory-lock key that serializes
@@ -58,6 +64,16 @@ const templateLockKey int64 = 0x6d656d6f7279 // "memory"
 const truncateLockKey int64 = 0x7472756e63617465 // "truncate"
 
 const (
+	// templateCopyAttempts bounds how many times SetupTestDB recreates a
+	// throwaway database from go_test_template when the copy lost the race with
+	// a rebuild: it saw the template dropped (3D000) or cloned a template that
+	// another worktree with a different migration set had just rebuilt (#1565).
+	// The retry repairs the template for this process's migration set and copies
+	// again, so a transient rebuild never reaches the suite as a half-migrated
+	// database. Three attempts ride out an interleaved rebuild without turning a
+	// permanently divergent template into an unbounded loop.
+	templateCopyAttempts = 3
+
 	// truncateAttempts bounds how many times a reset statement that failed
 	// with a transient lock error is attempted before the failure is surfaced.
 	// Four retries with short backoff ride out the brief lock-order inversion
@@ -209,9 +225,43 @@ func migrationsFingerprint() string {
 }
 
 var (
-	templateOnce sync.Once
-	templateErr  error
+	// templateMu guards the per-process template bootstrap state below. A
+	// successful verification is cached for the rest of the process (the
+	// template is not re-checked for every throwaway database); a failed one is
+	// returned as-is on later calls instead of hammering a broken Postgres.
+	//
+	// It replaces the previous sync.Once because a copy that lost the race with
+	// another process's rebuild must be able to repair the template and try
+	// again (issue #1565), which sync.Once cannot express.
+	templateMu       sync.Mutex
+	templateVerified bool
+	templateErr      error
 )
+
+// ensureTemplateDBOnce runs the template bootstrap at most once per process.
+func ensureTemplateDBOnce(ctx context.Context, baseCfg *config.Config, log *slog.Logger) error {
+	templateMu.Lock()
+	defer templateMu.Unlock()
+	if templateVerified || templateErr != nil {
+		return templateErr
+	}
+	templateErr = ensureTemplateDB(ctx, baseCfg, log)
+	templateVerified = templateErr == nil
+	return templateErr
+}
+
+// rebuildTemplateDB re-runs the bootstrap, bypassing the once-per-process
+// cache. It is called when a copy observed a template that was missing or built
+// from a different migration set, so the next copy has a chance to see the
+// schema this process needs. ensureTemplateDB is cheap when the template is
+// already correct: it re-reads the fingerprint under the exclusive lock.
+func rebuildTemplateDB(ctx context.Context, baseCfg *config.Config, log *slog.Logger) error {
+	templateMu.Lock()
+	defer templateMu.Unlock()
+	templateErr = ensureTemplateDB(ctx, baseCfg, log)
+	templateVerified = templateErr == nil
+	return templateErr
+}
 
 // TestDB holds test database resources
 type TestDB struct {
@@ -305,32 +355,34 @@ func SetupTestDB(ctx context.Context, suffix string) (*TestDB, error) {
 	baseCfg.Database.ApplicationName = "memory-testdb"
 
 	// Ensure template database exists (only done once per test run)
-	templateOnce.Do(func() {
-		templateErr = ensureTemplateDB(ctx, baseCfg, log)
-	})
-	if templateErr != nil {
-		return nil, fmt.Errorf("ensure template db: %w", templateErr)
+	if err := ensureTemplateDBOnce(ctx, baseCfg, log); err != nil {
+		return nil, fmt.Errorf("ensure template db: %w", err)
 	}
 
 	// Create unique database name with go_test prefix
 	testDBName := fmt.Sprintf("go_test_%s_%d", suffix, time.Now().UnixNano())
 
-	// Connect to postgres database to create test database from template
-	adminCfg := *baseCfg
-	adminCfg.Database.Database = "postgres"
-
-	adminPool, err := createPool(ctx, &adminCfg)
+	// Create the test database from the template (very fast - just copies file
+	// pointers). The copy takes the shared template advisory lock, and a copy
+	// that still lost the race with a rebuild is repaired and retried; see
+	// copyTestDBFromTemplate and cloneFromTemplateWithRetry (#1565).
+	err = cloneFromTemplateWithRetry(ctx, templateCloneHooks{
+		clone: func() error {
+			return copyTestDBFromTemplate(ctx, baseCfg, testDBName)
+		},
+		verify: func() error {
+			return verifyCloneFingerprint(ctx, baseCfg, testDBName)
+		},
+		discard: func() {
+			dropTestDB(ctx, baseCfg, testDBName)
+		},
+		repair: func() error {
+			return rebuildTemplateDB(ctx, baseCfg, log)
+		},
+	})
 	if err != nil {
-		return nil, fmt.Errorf("connect to postgres: %w", err)
-	}
-
-	// Create test database from template (very fast - just copies file pointers)
-	_, err = adminPool.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", testDBName, templateDBName))
-	if err != nil {
-		adminPool.Close()
 		return nil, fmt.Errorf("create test db from template: %w", err)
 	}
-	adminPool.Close()
 
 	log.Info("created test database from template", slog.String("name", testDBName))
 
@@ -401,10 +453,12 @@ func loadRepoEnvFiles() {
 }
 
 // ensureTemplateDB creates the template database with schema if it doesn't
-// already exist complete. It is called once per test run via sync.Once, but its
-// correctness does not depend on that: the whole check + create + apply-schema
-// sequence runs under a Postgres session-level advisory lock so concurrent
-// package binaries cannot race the CREATE DATABASE.
+// already exist complete. It normally runs once per test run (ensureTemplateDBOnce)
+// but is also re-run by rebuildTemplateDB after a copy lost the race with a
+// rebuild, so its correctness does not depend on being called once: the whole
+// check + create + apply-schema sequence runs under a Postgres session-level
+// advisory lock, in exclusive mode, so concurrent package binaries can neither
+// race the CREATE DATABASE nor copy the template mid-rebuild (issue #1565).
 func ensureTemplateDB(ctx context.Context, baseCfg *config.Config, log *slog.Logger) error {
 	adminCfg := *baseCfg
 	adminCfg.Database.Database = "postgres"
@@ -497,6 +551,157 @@ func ensureTemplateDB(ctx context.Context, baseCfg *config.Config, log *slog.Log
 	return nil
 }
 
+// copyTestDBFromTemplate clones templateDBName into dbName.
+//
+// It holds the template advisory lock in *shared* mode for the duration of the
+// CREATE DATABASE ... TEMPLATE. ensureTemplateDB rebuilds the template under the
+// same key in exclusive mode, so a copy can no longer observe the template
+// dropped (SQLSTATE 3D000) or created but not yet migrated (SQLSTATE 42P01 on
+// the first kb table, e.g. kb.orgs) — the race recorded in issue #1565. The
+// lock is shared rather than exclusive so package binaries running in parallel
+// still copy concurrently; only a rebuild has to wait for them.
+//
+// The shared lock also keeps a concurrent templateDBComplete probe (which opens
+// a connection to the template database) from overlapping the copy: Postgres
+// refuses to clone a database that other sessions are connected to.
+//
+// Any error is returned unwrapped so isTemplateRaceError can classify it.
+func copyTestDBFromTemplate(ctx context.Context, baseCfg *config.Config, dbName string) error {
+	adminCfg := *baseCfg
+	adminCfg.Database.Database = "postgres"
+
+	adminPool, err := createPool(ctx, &adminCfg)
+	if err != nil {
+		return fmt.Errorf("connect to postgres: %w", err)
+	}
+	defer adminPool.Close()
+
+	// Pin the shared lock and the CREATE DATABASE to one session: the advisory
+	// lock is session-scoped, so acquiring it on one pool connection and
+	// running the copy on another would protect nothing.
+	conn, err := adminPool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire template copy connection: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock_shared($1)", templateLockKey); err != nil {
+		return fmt.Errorf("acquire template copy advisory lock: %w", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock_shared($1)", templateLockKey)
+	}()
+
+	// dbName is a generated constant-shaped identifier and templateDBName is a
+	// package constant, so the interpolation is safe.
+	if _, err := conn.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", dbName, templateDBName)); err != nil {
+		return err
+	}
+	return nil
+}
+
+// errTemplateSchemaMismatch marks a clone whose recorded schema fingerprint is
+// not the one this process's migration set produces: another worktree with a
+// different migration set rebuilt the shared template between the per-process
+// verification and the copy. It is retryable: rebuilding the template for this
+// process's migrations and copying again usually fixes it.
+var errTemplateSchemaMismatch = errors.New("template database cloned with a different schema fingerprint")
+
+// isTemplateRaceError reports whether err is a lost race with a template
+// rebuild and is therefore worth retrying: the template vanished between the
+// completeness check and the copy (3D000 undefined_database), or the clone
+// carried a different schema fingerprint.
+func isTemplateRaceError(err error) bool {
+	if errors.Is(err, errTemplateSchemaMismatch) {
+		return true
+	}
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == "3D000"
+}
+
+// verifyCloneFingerprint checks that the freshly cloned database carries the
+// schema fingerprint built from this process's migration set. CREATE DATABASE
+// ... TEMPLATE copies public.go_test_template_meta along with the schema, so the
+// check needs no extra round trip against the template and catches the case
+// where another worktree rebuilt the template mid-flight (#1565).
+func verifyCloneFingerprint(ctx context.Context, baseCfg *config.Config, dbName string) error {
+	recorded, err := dbSchemaFingerprint(ctx, baseCfg, dbName)
+	if err != nil {
+		return fmt.Errorf("%w: read fingerprint from clone: %w", errTemplateSchemaMismatch, err)
+	}
+	if recorded != schemaFingerprint {
+		return fmt.Errorf("%w: got %.12s, want %.12s", errTemplateSchemaMismatch, recorded, schemaFingerprint)
+	}
+	return nil
+}
+
+// templateCloneHooks are the steps cloneFromTemplateWithRetry drives. They are
+// injected so the bounded retry policy is unit-testable without Postgres.
+type templateCloneHooks struct {
+	// clone creates the throwaway database from the template.
+	clone func() error
+	// verify confirms the clone carries this process's schema fingerprint.
+	verify func() error
+	// discard drops a partial/wrong clone before the template is repaired.
+	discard func()
+	// repair reconciles the template with this process's migration set.
+	repair func() error
+}
+
+// cloneFromTemplateWithRetry copies the template with bounded retries, repairing
+// the template whenever a copy lost the race with a rebuild. A non-race error
+// (permissions, disk) is returned immediately: retrying cannot fix it. If the
+// last attempt is still racing, the error is returned with the attempt count so
+// a persistently divergent template stays loud instead of flaky.
+func cloneFromTemplateWithRetry(ctx context.Context, hooks templateCloneHooks) error {
+	var lastErr error
+	for attempt := 0; attempt < templateCopyAttempts; attempt++ {
+		lastErr = hooks.clone()
+		if lastErr == nil {
+			lastErr = hooks.verify()
+		}
+		if lastErr == nil {
+			return nil
+		}
+		if !isTemplateRaceError(lastErr) {
+			return lastErr
+		}
+		if attempt == templateCopyAttempts-1 {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w (after %d attempt(s); retry interrupted: %w)", lastErr, attempt+1, err)
+		}
+		// DROP ... IF EXISTS, so discarding is safe both when the clone was
+		// never created and when it exists with the wrong schema.
+		hooks.discard()
+		if err := hooks.repair(); err != nil {
+			return fmt.Errorf("%w (after %d attempt(s); rebuild template db: %w)", lastErr, attempt+1, err)
+		}
+	}
+	return fmt.Errorf("%w (after %d attempts)", lastErr, templateCopyAttempts)
+}
+
+// dbSchemaFingerprint returns the schema fingerprint recorded in dbName's
+// template metadata table. Any failure (database missing, metadata table
+// missing) is returned as an error; callers treat that as "not built from the
+// current migration set".
+func dbSchemaFingerprint(ctx context.Context, baseCfg *config.Config, dbName string) (string, error) {
+	cfg := *baseCfg
+	cfg.Database.Database = dbName
+	pool, err := createPool(ctx, &cfg)
+	if err != nil {
+		return "", err
+	}
+	defer pool.Close()
+
+	var recorded string
+	if err := pool.QueryRow(ctx, fmt.Sprintf("SELECT fingerprint FROM %s LIMIT 1", templateMetaTable)).Scan(&recorded); err != nil {
+		return "", err
+	}
+	return recorded, nil
+}
+
 // templateDBComplete reports whether the template database already holds the
 // schema built from the *current* migration set. It compares the fingerprint the
 // template recorded at build time against schemaFingerprint; a template that is
@@ -504,19 +709,10 @@ func ensureTemplateDB(ctx context.Context, baseCfg *config.Config, log *slog.Log
 // that stopped before recording it) or records a different one is treated as
 // incomplete and must be rebuilt.
 func templateDBComplete(ctx context.Context, baseCfg *config.Config) (bool, error) {
-	cfg := *baseCfg
-	cfg.Database.Database = templateDBName
-	pool, err := createPool(ctx, &cfg)
+	recorded, err := dbSchemaFingerprint(ctx, baseCfg, templateDBName)
 	if err != nil {
-		// Cannot connect → template does not exist (or is not usable yet).
-		return false, nil
-	}
-	defer pool.Close()
-
-	var recorded string
-	err = pool.QueryRow(ctx, fmt.Sprintf("SELECT fingerprint FROM %s LIMIT 1", templateMetaTable)).Scan(&recorded)
-	if err != nil {
-		// Missing/unreadable fingerprint table → stale or incomplete template.
+		// Cannot connect / missing metadata table → template does not exist yet
+		// or is stale or incomplete.
 		return false, nil
 	}
 	return recorded == schemaFingerprint, nil
