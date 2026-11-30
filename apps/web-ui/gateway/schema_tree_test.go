@@ -233,8 +233,11 @@ func TestParentPickerOptionsExcludesSelfAndDescendants(t *testing.T) {
 type schemaPackStub struct {
 	compiled []map[string]any
 	pack     []map[string]any
-	count    int
-	putBody  []byte
+	// count is served only for a request carrying countType as its `type`
+	// filter, so a test cannot pass while the client forgets the filter.
+	count     int
+	countType string
+	putBody   []byte
 }
 
 func (st *schemaPackStub) handler(t *testing.T) http.Handler {
@@ -254,7 +257,11 @@ func (st *schemaPackStub) handler(t *testing.T) http.Handler {
 				"schemas": []map[string]any{{"id": "pack-1", "name": "p", "project_id": "proj"}},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/graph/objects/count":
-			_ = json.NewEncoder(w).Encode(map[string]any{"count": st.count})
+			n := 0
+			if st.countType != "" && r.URL.Query().Get("type") == st.countType {
+				n = st.count
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"count": n})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/schemas/pack-1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "pack-1", "objectTypeSchemas": st.pack})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/schemas/pack-1":
@@ -344,6 +351,42 @@ func TestUISchemaObjectTypeUpdateCanClearParent(t *testing.T) {
 	}
 }
 
+// TestUISchemaObjectTypeUpdateWithoutParentSetKeepsParent pins the other half of
+// the form contract at the same layer: this handler is also the JSON API path,
+// so a client that saves a description without a `parent_set` field must not
+// silently clear the stored edge. Only an explicit parent_set makes the parent
+// authoritative.
+func TestUISchemaObjectTypeUpdateWithoutParentSetKeepsParent(t *testing.T) {
+	st := &schemaPackStub{
+		compiled: []map[string]any{
+			{"name": "Employee", "parent": "Person", "schemaId": "pack-1", "ancestors": []string{"Person", "Node"}},
+			{"name": "Person", "schemaId": "pack-1", "ancestors": []string{"Node"}},
+		},
+		pack: []map[string]any{
+			{"name": "Employee", "parent": "Person"},
+			{"name": "Person"},
+		},
+	}
+	srv := httptest.NewServer(st.handler(t))
+	defer srv.Close()
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: NewMemoryClient(srv.URL, "proj")}
+	e := echo.New()
+	e.POST("/schema/object-types/:name", s.uiSchemaObjectTypeUpdate)
+
+	// No parent_set and no parent: a description-only save.
+	rec := schemaFormPost(e, "/schema/object-types/Employee", url.Values{"description": {"People we employ"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	row := st.putObjectType(t, "Employee")
+	if p := strAny(row["parent"]); p != "Person" {
+		t.Errorf("a save without parent_set must keep the stored parent, got %q", p)
+	}
+	if got := strAny(row["description"]); got != "People we employ" {
+		t.Errorf("description = %q, want the submitted value", got)
+	}
+}
+
 // TestUISchemaObjectTypeUpdateReparentWarnsOnLiveObjects is task 9.3: moving a
 // type's declared parent while objects still carry it is non-blocking. The write
 // succeeds, the redirect carries the live-object count, and the detail page
@@ -355,8 +398,9 @@ func TestUISchemaObjectTypeUpdateReparentWarnsOnLiveObjects(t *testing.T) {
 			{"name": "Person", "schemaId": "pack-1", "ancestors": []string{"Node"}},
 			{"name": "Team", "schemaId": "pack-1", "ancestors": []string{"Node"}},
 		},
-		pack:  []map[string]any{{"name": "Employee", "parent": "Person"}, {"name": "Person"}},
-		count: 7,
+		pack:      []map[string]any{{"name": "Employee", "parent": "Person"}, {"name": "Person"}},
+		count:     7,
+		countType: "Employee",
 	}
 	srv := httptest.NewServer(st.handler(t))
 	defer srv.Close()
@@ -438,6 +482,15 @@ func TestRootTypeNameRequiresACommonTerminal(t *testing.T) {
 	}
 	if got := rootTypeName(disagree); got != "" {
 		t.Errorf("disagree: root = %q, want empty", got)
+	}
+
+	// Corroboration does not rescue disagreeing chains: a projected row naming
+	// one chain's terminal must not make the header claim a root that is not an
+	// ancestor of every type.
+	disagreeProjected := append(disagree[:len(disagree):len(disagree)],
+		CompiledType{Name: "P", Parent: "Node", Projected: true, Ancestors: []string{"Node"}})
+	if got := rootTypeName(disagreeProjected); got != "" {
+		t.Errorf("disagree+projected: root = %q, want empty", got)
 	}
 }
 
