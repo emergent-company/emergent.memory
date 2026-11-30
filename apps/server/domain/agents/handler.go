@@ -1951,6 +1951,12 @@ func (h *Handler) CreateDefinition(c echo.Context) error {
 	if dto.RelationshipTypes != nil {
 		def.SetRelationshipTypes(dto.RelationshipTypes)
 	}
+	// The reserved root expands to every type, i.e. "unrestricted", which an empty
+	// allowlist already expresses. Refuse it at save (design D11); validating the
+	// effective list also catches a root smuggled in through the raw config map.
+	if err := validateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
+		return err
+	}
 	// Branch reads are a typed setting as well: validate it here so a bad origin
 	// or glob is a 400 rather than a run that silently reads less than asked
 	// (#265).
@@ -2100,6 +2106,13 @@ func (h *Handler) UpdateDefinition(c echo.Context) error {
 	}
 	if dto.RelationshipTypes != nil {
 		def.SetRelationshipTypes(dto.RelationshipTypes)
+	}
+	// The reserved root expands to every type, i.e. "unrestricted", which an empty
+	// allowlist already expresses. Refuse it at save (design D11). A legacy
+	// definition that still stores it must clear objectTypes in this same request
+	// (sending an empty list deletes the key) — the refinement is the migration.
+	if err := validateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
+		return err
 	}
 	// Branch reads are a typed setting as well: validate it here so a bad origin
 	// or glob is a 400 rather than a run that silently reads less than asked

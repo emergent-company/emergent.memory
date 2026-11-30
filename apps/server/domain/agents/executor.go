@@ -1020,6 +1020,11 @@ type AgentExecutor struct {
 	// (e.g. a GitHub App installation token) at run start. Nil disables the
 	// credential path; runs that do not request one are unaffected.
 	sourceCredentials SourceCredentialMinter
+
+	// typeTree expands an object-type allowlist to its descendants when the run's
+	// scope is derived. Nil leaves the allowlist with its exact-name meaning
+	// (unit tests, and a deployment without the schemas module).
+	typeTree TypeTreeReader
 }
 
 // SourceCredentialMinter is implemented by the sources domain. The executor
@@ -4095,7 +4100,7 @@ func (ae *AgentExecutor) runPipeline(
 	// follow-up). Without this, a definition that gained an allowlist (including
 	// the internal graph-query-agent) could silently widen an inherited caller
 	// boundary.
-	ctx = mcp.ContextWithTypeScope(ctx, mcp.NarrowTypeScope(mcp.TypeScopeFromContext(ctx), resolveTypeScope(req.AgentDefinition)))
+	ctx = mcp.ContextWithTypeScope(ctx, mcp.NarrowTypeScope(mcp.TypeScopeFromContext(ctx), ae.resolveTypeScope(ctx, req.ProjectID, req.AgentDefinition)))
 	// The branch read scope is derived at the same seam, and narrowed by any
 	// inherited (delegated caller) scope for the same reason: a child definition
 	// must never widen the boundary its parent ran under (#265). A run that
@@ -6312,16 +6317,6 @@ const knowledgeBaseContextHeading = "## Knowledge base context"
 // function so the block text cannot drift between surfaces.
 func knowledgeBaseContextBlock(projectInfo string) string {
 	return knowledgeBaseContextHeading + "\n\n" + projectInfo
-}
-
-// resolveTypeScope derives the per-agent-run graph type allowlist from the
-// definition's config. It returns nil when the definition is nil or configures
-// no allowlist, which the tool layer treats as "all types" (backwards
-// compatible). It is the single derivation point shared by every execution
-// surface, so trigger, A2A, chat and /v1/chat/completions enforce the identical
-// scope (issue #1695).
-func resolveTypeScope(def *AgentDefinition) *mcp.TypeScope {
-	return mcp.NewTypeScope(def.ObjectTypes(), def.RelationshipTypes())
 }
 
 // resolveBranchScope derives the per-agent-run branch read scope from the
