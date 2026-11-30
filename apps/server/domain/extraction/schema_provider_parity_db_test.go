@@ -306,9 +306,13 @@ func TestRunSchemaParitySweepCleanProject(t *testing.T) {
 // CLI run and every startup sweep.
 //
 // The exemption is the axis, not the type: both views must still carry the
-// disabled types, so their parent, ancestors and effective properties are
-// compared and a real divergence on one still fails. Child proves the other
-// half: a disabled ancestor still contributes its property to an offered child.
+// disabled names, so their parent, ancestors and effective properties are
+// compared and a real divergence on one still fails. `Base` is disabled on the
+// assignment while its child `Child` is not, so the fixture also proves the
+// resolution half in the parity read: the enabled child is offered and still
+// inherits the disabled ancestor's property, in both views. (The public read's
+// half of that rule — a disabled ancestor is withheld while its child stays
+// offered — is pinned by TestGetProjectSchemasDisabledTypesFilterOnlyTheOfferedSet.)
 func TestCheckProjectSchemaParityIgnoresTheEnableDisableAxis(t *testing.T) {
 	ctx, db, log := paritySetup(t, "extraction_schema_parity_disabled_axis")
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -323,7 +327,7 @@ func TestCheckProjectSchemaParityIgnoresTheEnableDisableAxis(t *testing.T) {
 			"RegistryDisabled":{"description":"turned off in the registry","properties":{"registry_only":{"type":"string"}}},
 			"AssignmentDisabled":{"description":"turned off on the assignment","properties":{"assignment_only":{"type":"string"}}}
 		}`,
-		Customizations: `{"disabledTypes":["AssignmentDisabled"]}`,
+		Customizations: `{"disabledTypes":["AssignmentDisabled","Base"]}`,
 		Active:         true,
 		InstalledAt:    base,
 	})
@@ -349,17 +353,20 @@ func TestCheckProjectSchemaParityIgnoresTheEnableDisableAxis(t *testing.T) {
 	require.Empty(t, report.OfferedDiff)
 	require.Empty(t, report.MissingTypeDiffs())
 
-	// The exemption is the axis and not the type: the disabled types are still
+	// The exemption is the axis and not the type: the disabled names are still
 	// in both views, so a real difference on one is still compared.
-	for _, name := range []string{"RegistryDisabled", "AssignmentDisabled", "LeftOut"} {
+	for _, name := range []string{"Base", "RegistryDisabled", "AssignmentDisabled", "LeftOut"} {
 		require.Contains(t, report.Extraction.Parent, name, "extraction view must still carry %q", name)
 		require.Contains(t, report.Compiled.Parent, name, "compiled view must still carry %q", name)
 	}
 
-	// The disabled ancestor stays in the resolution universe: Child is offered
-	// and inherits Base's property on both sides.
+	// The disabled ancestor stays in the resolution universe: the enabled Child
+	// is offered and inherits Base's property on both sides.
 	require.Equal(t, "Base", report.Extraction.Parent["Child"])
-	require.Contains(t, report.Extraction.Properties["Child"], "base_only")
+	require.Contains(t, report.Extraction.Properties["Child"], "base_only",
+		"extraction must resolve the disabled ancestor's property into its child")
+	require.Contains(t, report.Compiled.Properties["Child"], "base_only",
+		"compiled must resolve the disabled ancestor's property into its child")
 
 	// The startup sweep must not turn this supported configuration into a metric
 	// increment either.
