@@ -20,15 +20,17 @@ introduces it.
 
 The platform half cannot be checked from the tree: the environments must exist,
 their deployment branch policy must name only the refs that deploy, their
-secrets must hold the values, and no repo-level copy may remain.
-``check-secret-environments.baseline`` carries the runbook.
+secrets must hold the values, and no repo-level copy may remain. SECURITY.md
+("Workflow secrets live in environments") carries that runbook and the mapping
+below.
 
 The baseline is a SHRINKING list of jobs that still read the secret from repo
 level. Each entry is ``<path><TAB><job><TAB><expected environment>``; it
 accepts every finding in that job for that environment (and nothing else). An
 entry that matches no finding is stale and fails, so the list cannot rot: the
 PR that adds the ``environment:`` line deletes the entry. New jobs need the
-line from the start.
+line from the start. The file is optional and may be absent; there are no
+baselined jobs at the time of writing.
 
 Detection model: a small structural scan for the ``jobs:`` mapping (2-space
 indentation, as every workflow here uses), each job's 4-space

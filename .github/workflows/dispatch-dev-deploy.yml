@@ -50,6 +50,10 @@ jobs:
   dispatch:
     name: Dispatch dev deploy
     runs-on: ubuntu-latest
+    # GH_APP_ID / GH_APP_PRIVATE_KEY live in the `dev-dispatch` environment,
+    # whose deployment branch policy admits only `dev` (#1232). A repo-level
+    # copy would be readable by any workflow a pushed branch can add.
+    environment: dev-dispatch
     timeout-minutes: 5
     permissions:
       contents: read
