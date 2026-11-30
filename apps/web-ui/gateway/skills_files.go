@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -162,6 +165,104 @@ func trimPartialRune(data []byte) []byte {
 	return data
 }
 
+// skillFileIDPattern is the UUID shape memory issues for a skill id. Anything
+// else cannot name a skill, and resolving it would put a caller-controlled
+// string into the outbound URL.
+var skillFileIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+var (
+	// errSkillFileMalformed rejects a request whose skill id or path shape can
+	// never name a bundle file. Nothing is sent upstream for these.
+	errSkillFileMalformed = errors.New("skill file request is malformed")
+	// errSkillFileNotInBundle rejects a well-formed path the skill's own listing
+	// does not contain.
+	errSkillFileNotInBundle = errors.New("skill file is not in the bundle")
+)
+
+// skillFileRequestShapeOK validates the parts of the request the proxy would
+// otherwise hand to the outbound URL. url.PathEscape("..") is "..", so a
+// traversal attempt survives per-segment escaping; the shape check removes it
+// (and NUL, an absolute path, and empty segments) before it can be built.
+func skillFileRequestShapeOK(skillID, filePath string) bool {
+	if !skillFileIDPattern.MatchString(skillID) {
+		return false
+	}
+	if filePath == "" || strings.ContainsRune(filePath, 0) || strings.HasPrefix(filePath, "/") {
+		return false
+	}
+	for _, segment := range strings.Split(filePath, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// skillFileRequestedPath returns the file path a request addresses, decoded
+// exactly once. Echo routes on URL.RawPath when the request used an escape whose
+// re-encoding differs from the decoded path (a %2f, for instance), and in that
+// case the wildcard parameter still carries the escapes — so it must be decoded
+// before it is validated or compared. When RawPath is empty the router already
+// matched the decoded Path and the parameter is final.
+func skillFileRequestedPath(c echo.Context) string {
+	raw := c.Param("*")
+	if c.Request().URL.RawPath == "" {
+		return raw
+	}
+	if decoded, err := url.PathUnescape(raw); err == nil {
+		return decoded
+	}
+	return raw
+}
+
+// resolveSkillFile turns a requested (skill id, path) into the bundle entry it
+// names. The skill's own listing is authoritative: a path memory does not list
+// is not readable, so traversal is unrepresentable rather than filtered — the
+// outbound path is always one memory returned. The shape check runs first, so a
+// malformed id or path makes no request at all, not even the listing.
+func (s *Server) resolveSkillFile(ctx context.Context, skillID, filePath string) (SkillFileMeta, error) {
+	if !skillFileRequestShapeOK(skillID, filePath) {
+		return SkillFileMeta{}, errSkillFileMalformed
+	}
+	files, err := s.memory.ListSkillFiles(ctx, skillID)
+	if err != nil {
+		return SkillFileMeta{}, err
+	}
+	for _, f := range files {
+		if f.Path == filePath {
+			return f, nil
+		}
+	}
+	return SkillFileMeta{}, errSkillFileNotInBundle
+}
+
+// skillFileContentType decides the Content-Type for a download. The upstream
+// sniffed type is echoed only for types a browser cannot execute as markup in
+// the gateway origin; anything else downloads as an opaque stream. attachment +
+// nosniff already prevent execution, so this is defence in depth against a
+// change in what memory sniffs.
+func skillFileContentType(upstream string) string {
+	mediaType, _, err := mime.ParseMediaType(upstream)
+	if err != nil {
+		return "application/octet-stream"
+	}
+	mediaType = strings.ToLower(mediaType)
+	switch {
+	case mediaType == "image/svg+xml":
+		// SVG is an image type that can carry script, so it is never served as
+		// one; the bytes still download as an opaque stream.
+		return "application/octet-stream"
+	case strings.HasPrefix(mediaType, "text/"),
+		strings.HasPrefix(mediaType, "image/"),
+		mediaType == "application/json",
+		mediaType == "application/pdf",
+		mediaType == "application/xml",
+		mediaType == "application/octet-stream":
+		return upstream
+	}
+	return "application/octet-stream"
+}
+
 // uiSkillFile downloads one stored file through the gateway. The page never
 // points at the API host: memory's bytes are proxied here, and the gateway sets
 // the response headers itself rather than trusting the hop — Content-Disposition
@@ -169,30 +270,30 @@ func trimPartialRune(data []byte) []byte {
 // stored HTML file cannot execute in the gateway origin even if the upstream
 // ever stopped sending one.
 //
-// Status mapping: a 4xx from memory is about this request (a path no longer in
-// the bundle, a path memory rejects), so its status is preserved — the proxy
-// must not turn a client error into a server error. Transport failures and 5xx
-// mean the gateway could not get a usable answer and become 502.
+// The request is resolved against the skill's listing first, so this route can
+// only ever read a file the bundle contains: an unknown path (and every
+// traversal attempt) is a 404 before any outbound call.
+//
+// Status mapping: a rejected request and an absent path are both 404. A 4xx from
+// memory while reading a listed file is about this request, so its status is
+// preserved — the proxy must not turn a client error into a server error.
+// Transport failures and 5xx become 502.
 func (s *Server) uiSkillFile(c echo.Context) error {
-	filePath := c.Param("*")
-	if strings.TrimSpace(filePath) == "" {
-		return c.NoContent(http.StatusNotFound)
-	}
-	body, contentType, err := s.memory.DownloadSkillFile(c.Request().Context(), c.Param("id"), filePath)
+	ctx := c.Request().Context()
+	file, err := s.resolveSkillFile(ctx, c.Param("id"), skillFileRequestedPath(c))
 	if err != nil {
-		if status := memoryStatus(err); status >= http.StatusBadRequest && status < http.StatusInternalServerError {
-			return c.NoContent(status)
-		}
-		return c.NoContent(http.StatusBadGateway)
+		return skillFileErrorStatus(c, err)
+	}
+
+	body, contentType, err := s.memory.DownloadSkillFile(ctx, c.Param("id"), file.Path)
+	if err != nil {
+		return skillFileErrorStatus(c, err)
 	}
 	defer func() { _ = body.Close() }()
 
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-	c.Response().Header().Set(echo.HeaderContentType, contentType)
+	c.Response().Header().Set(echo.HeaderContentType, skillFileContentType(contentType))
 	c.Response().Header().Set(echo.HeaderContentDisposition,
-		"attachment; filename="+strconv.Quote(path.Base(filePath)))
+		"attachment; filename="+strconv.Quote(path.Base(file.Path)))
 	c.Response().Header().Set("X-Content-Type-Options", "nosniff")
 
 	if _, err := io.Copy(c.Response(), body); err != nil {
@@ -201,33 +302,60 @@ func (s *Server) uiSkillFile(c echo.Context) error {
 	return nil
 }
 
+// skillFileErrorStatus maps a resolve/read failure to the download response: a
+// rejected or unlisted request is a 404, a 4xx from memory keeps its status, and
+// everything else (transport, 5xx) is a 502.
+func skillFileErrorStatus(c echo.Context, err error) error {
+	if errors.Is(err, errSkillFileMalformed) || errors.Is(err, errSkillFileNotInBundle) {
+		return c.NoContent(http.StatusNotFound)
+	}
+	if status := memoryStatus(err); status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+		return c.NoContent(status)
+	}
+	return c.NoContent(http.StatusBadGateway)
+}
+
 // uiSkillFilePreview answers the Files panel's on-demand preview with the
 // preview region and nothing else. It is a fragment route, so it never branches
 // on HX-Request: the region is the whole response (ui-rule
 // htmx-fragment-scope). Failures are the region's own states — a binary file, a
-// missing file — never an error page, because htmx swaps whatever comes back
-// into a live region.
+// file that left the bundle — never an error page, because htmx swaps whatever
+// comes back into a live region.
+//
+// A malformed request is the exception: no rendered state exists for it, and it
+// is not something a person can produce by clicking, so it is a 404 with no body
+// (and, like the download route, no outbound call).
 func (s *Server) uiSkillFilePreview(c echo.Context) error {
 	ctx := c.Request().Context()
-	filePath := c.Param("*")
-	if strings.TrimSpace(filePath) == "" {
+	filePath := skillFileRequestedPath(c)
+	file, err := s.resolveSkillFile(ctx, c.Param("id"), filePath)
+	switch {
+	case errors.Is(err, errSkillFileMalformed):
 		return c.NoContent(http.StatusNotFound)
+	case errors.Is(err, errSkillFileNotInBundle):
+		s.renderSkillFilePreview(c, skillFilePreviewNotice(filePath,
+			"This file is no longer in the bundle. Reload the page to see the current files.", "lucide--file-x"))
+		return nil
+	case err != nil:
+		s.renderSkillFilePreview(c, skillFilePreviewNotice(filePath,
+			"This file could not be read. Reload the page and try again.", "lucide--file-x"))
+		return nil
 	}
 
-	body, _, err := s.memory.DownloadSkillFile(ctx, c.Param("id"), filePath)
+	body, _, err := s.memory.DownloadSkillFile(ctx, c.Param("id"), file.Path)
 	if err != nil {
 		note := "This file could not be read. Reload the page and try again."
 		if isMemoryNotFound(err) {
 			note = "This file is no longer in the bundle. Reload the page to see the current files."
 		}
-		s.renderSkillFilePreview(c, skillFilePreviewNotice(filePath, note, "lucide--file-x"))
+		s.renderSkillFilePreview(c, skillFilePreviewNotice(file.Path, note, "lucide--file-x"))
 		return nil
 	}
 	defer func() { _ = body.Close() }()
 
 	data, err := io.ReadAll(io.LimitReader(body, skillFilePreviewMaxBytes+1))
 	if err != nil {
-		s.renderSkillFilePreview(c, skillFilePreviewNotice(filePath,
+		s.renderSkillFilePreview(c, skillFilePreviewNotice(file.Path,
 			"This file could not be read. Reload the page and try again.", "lucide--file-x"))
 		return nil
 	}
@@ -237,12 +365,12 @@ func (s *Server) uiSkillFilePreview(c echo.Context) error {
 	}
 
 	if !skillFileIsText(data) {
-		s.renderSkillFilePreview(c, skillFilePreviewNotice(filePath,
+		s.renderSkillFilePreview(c, skillFilePreviewNotice(file.Path,
 			"This file is binary — download it to open it.", "lucide--file-lock"))
 		return nil
 	}
 	text := string(trimPartialRune(data))
-	s.renderSkillFilePreview(c, skillFilePreviewText(filePath, text, len(data), truncated))
+	s.renderSkillFilePreview(c, skillFilePreviewText(file.Path, text, len(data), truncated))
 	return nil
 }
 

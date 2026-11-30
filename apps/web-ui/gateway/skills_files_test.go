@@ -264,12 +264,18 @@ func TestSkillFilePreviewFragments(t *testing.T) {
 
 // --- routes ---
 
+// skillFileTestID is a UUID because the file routes validate the id shape before
+// any outbound call.
+const skillFileTestID = "3f2b6c1e-9d4a-4b7c-8a11-5c2d3e4f5a6b"
+
 func TestSkillFileRoutes(t *testing.T) {
 	f := &fakeMemory{
-		skills: []Skill{{ID: "s1", Name: "ingest", Scope: "project"}},
+		skills: []Skill{{ID: skillFileTestID, Name: "ingest", Scope: "project"}},
 		skillFiles: []SkillFileMeta{
 			{Path: "scripts/run.sh", Size: 9, Mode: 0o755},
+			{Path: "references/api notes.md", Size: 12, Mode: 0o644},
 			{Path: "blob.bin", Size: 3, Mode: 0o644},
+			{Path: "big.log", Size: skillFilePreviewMaxBytes + 16, Mode: 0o644},
 		},
 		skillFileBodies: map[string][]byte{
 			"scripts/run.sh":          []byte("echo hi\n\n"),
@@ -283,10 +289,11 @@ func TestSkillFileRoutes(t *testing.T) {
 	e := echo.New()
 	e.GET("/skills/:id/files/*", s.uiSkillFile)
 	e.GET("/skills/:id/file-preview/*", s.uiSkillFilePreview)
+	base := "/skills/" + skillFileTestID
 
 	t.Run("download keeps the attachment and nosniff headers", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/files/scripts/run.sh", nil))
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/files/scripts/run.sh", nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("download = %d %s", rec.Code, rec.Body.String())
 		}
@@ -302,14 +309,14 @@ func TestSkillFileRoutes(t *testing.T) {
 		if got := rec.Header().Get("Content-Type"); got != "text/x-shellscript" {
 			t.Errorf("content-type = %q", got)
 		}
-		if f.skillFileReadSkill != "s1" || f.skillFileReadPath != "scripts/run.sh" {
+		if f.skillFileReadSkill != skillFileTestID || f.skillFileReadPath != "scripts/run.sh" {
 			t.Errorf("read = %q %q", f.skillFileReadSkill, f.skillFileReadPath)
 		}
 	})
 
 	t.Run("a nested path with a space addresses the stored file", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/files/references/api%20notes.md", nil))
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/files/references/api%20notes.md", nil))
 		if rec.Code != http.StatusOK || rec.Body.String() != "# api notes\n" {
 			t.Fatalf("download = %d %q", rec.Code, rec.Body.String())
 		}
@@ -323,7 +330,7 @@ func TestSkillFileRoutes(t *testing.T) {
 
 	t.Run("a missing file is a 404, not a 502", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/files/missing.md", nil))
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/files/missing.md", nil))
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("missing download = %d", rec.Code)
 		}
@@ -333,7 +340,7 @@ func TestSkillFileRoutes(t *testing.T) {
 		f.skillFileErr = io.ErrUnexpectedEOF
 		defer func() { f.skillFileErr = nil }()
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/files/scripts/run.sh", nil))
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/files/scripts/run.sh", nil))
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("failed download = %d", rec.Code)
 		}
@@ -345,7 +352,7 @@ func TestSkillFileRoutes(t *testing.T) {
 		f.skillFileErr = &memoryHTTPError{Status: http.StatusBadRequest, Code: "bad_request", Message: "invalid file path"}
 		defer func() { f.skillFileErr = nil }()
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/files/scripts/run.sh", nil))
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/files/scripts/run.sh", nil))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("client error = %d, want %d", rec.Code, http.StatusBadRequest)
 		}
@@ -357,7 +364,7 @@ func TestSkillFileRoutes(t *testing.T) {
 		f.skillFileErr = &memoryHTTPError{Status: http.StatusInternalServerError, Message: "boom"}
 		defer func() { f.skillFileErr = nil }()
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/files/scripts/run.sh", nil))
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/files/scripts/run.sh", nil))
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("server error = %d, want %d", rec.Code, http.StatusBadGateway)
 		}
@@ -365,7 +372,7 @@ func TestSkillFileRoutes(t *testing.T) {
 
 	t.Run("the preview fragment is the region and nothing else", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/file-preview/scripts/run.sh", nil))
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/file-preview/scripts/run.sh", nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("preview = %d %s", rec.Code, rec.Body.String())
 		}
@@ -388,7 +395,7 @@ func TestSkillFileRoutes(t *testing.T) {
 
 	t.Run("a binary file renders a notice instead of bytes", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/file-preview/blob.bin", nil))
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/file-preview/blob.bin", nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("binary preview = %d", rec.Code)
 		}
@@ -399,7 +406,7 @@ func TestSkillFileRoutes(t *testing.T) {
 
 	t.Run("an oversized file is truncated and says so", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/file-preview/big.log", nil))
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/file-preview/big.log", nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("big preview = %d", rec.Code)
 		}
@@ -414,7 +421,7 @@ func TestSkillFileRoutes(t *testing.T) {
 
 	t.Run("a missing file replaces the region, never the page", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/skills/s1/file-preview/missing.md", nil))
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/file-preview/missing.md", nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("missing preview = %d", rec.Code)
 		}
@@ -423,4 +430,128 @@ func TestSkillFileRoutes(t *testing.T) {
 			t.Errorf("missing-file region = %q", body)
 		}
 	})
+}
+
+// TestSkillFileRoutesRejectPathsOutsideTheBundle pins the proxy's boundary: a
+// path that is not one of the skill's listed files must never be fetched, and a
+// traversal attempt must not even reach the listing. url.PathEscape("..") is
+// "..", so a shape check is the only thing standing between a route parameter
+// and a generic GET proxy into the memory API.
+func TestSkillFileRoutesRejectPathsOutsideTheBundle(t *testing.T) {
+	newServer := func() (*fakeMemory, *echo.Echo) {
+		f := &fakeMemory{
+			skills: []Skill{{ID: skillFileTestID, Name: "ingest", Scope: "project"}},
+			skillFiles: []SkillFileMeta{
+				{Path: "notes.md", Size: 5, Mode: 0o644},
+			},
+			skillFileBodies: map[string][]byte{"notes.md": []byte("hello")},
+			skillFileCT:     "text/plain",
+		}
+		s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+		e := echo.New()
+		e.GET("/skills/:id/files/*", s.uiSkillFile)
+		e.GET("/skills/:id/file-preview/*", s.uiSkillFilePreview)
+		return f, e
+	}
+	base := "/skills/" + skillFileTestID
+
+	// rawTarget builds a request whose URL.Path is exactly what the client sent,
+	// with no client-side normalisation — curl --path-as-is semantics. The
+	// encoded cases go through httptest.NewRequest so Echo performs the single
+	// percent-decode a real request gets.
+	assertRejected := func(t *testing.T, req *http.Request, route string) {
+		t.Helper()
+		f, e := newServer()
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404 (%q)", route, rec.Code, rec.Body.String())
+		}
+		if f.skillFileListCalls != 0 || f.skillFileDownloadCalls != 0 {
+			t.Fatalf("%s: rejected request reached the backend (list=%d download=%d)",
+				route, f.skillFileListCalls, f.skillFileDownloadCalls)
+		}
+	}
+
+	for _, route := range []string{"files", "file-preview"} {
+		t.Run(route+" rejects encoded traversal", func(t *testing.T) {
+			assertRejected(t, httptest.NewRequest(http.MethodGet,
+				base+"/"+route+"/..%2f..%2f..%2fprojects%2fp1%2fobjects%2f", nil), route)
+		})
+		t.Run(route+" rejects literal dot segments", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.URL.Path = base + "/" + route + "/../../projects/p1/objects"
+			req.URL.RawPath = ""
+			assertRejected(t, req, route)
+		})
+		t.Run(route+" rejects an absolute path", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.URL.Path = base + "/" + route + "//etc/passwd"
+			req.URL.RawPath = ""
+			assertRejected(t, req, route)
+		})
+		t.Run(route+" rejects an empty segment", func(t *testing.T) {
+			assertRejected(t, httptest.NewRequest(http.MethodGet,
+				base+"/"+route+"/dir//notes.md", nil), route)
+		})
+		t.Run(route+" rejects a NUL byte", func(t *testing.T) {
+			assertRejected(t, httptest.NewRequest(http.MethodGet,
+				base+"/"+route+"/notes%00.md", nil), route)
+		})
+		t.Run(route+" rejects a non-UUID skill id", func(t *testing.T) {
+			assertRejected(t, httptest.NewRequest(http.MethodGet,
+				"/skills/not-a-uuid/"+route+"/notes.md", nil), route)
+		})
+		t.Run(route+" rejects a traversal in the skill id", func(t *testing.T) {
+			assertRejected(t, httptest.NewRequest(http.MethodGet,
+				"/skills/..%2fadmin/"+route+"/notes.md", nil), route)
+		})
+	}
+
+	t.Run("a well-formed path the bundle does not list is a 404 with no read", func(t *testing.T) {
+		f, e := newServer()
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/files/secrets.env", nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("unlisted path = %d, want 404", rec.Code)
+		}
+		if f.skillFileListCalls != 1 {
+			t.Errorf("list calls = %d, want the listing consulted once", f.skillFileListCalls)
+		}
+		if f.skillFileDownloadCalls != 0 {
+			t.Errorf("download calls = %d, a path the bundle does not list must not be read", f.skillFileDownloadCalls)
+		}
+	})
+
+	t.Run("a listed path still reads", func(t *testing.T) {
+		f, e := newServer()
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/files/notes.md", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "hello" {
+			t.Fatalf("listed download = %d %q", rec.Code, rec.Body.String())
+		}
+		if f.skillFileDownloadCalls != 1 {
+			t.Errorf("download calls = %d, want 1", f.skillFileDownloadCalls)
+		}
+	})
+}
+
+func TestSkillFileContentType(t *testing.T) {
+	cases := map[string]string{
+		"text/plain":                    "text/plain",
+		"text/html; charset=utf-8":      "text/html; charset=utf-8",
+		"image/png":                     "image/png",
+		"application/json":              "application/json",
+		"application/pdf":               "application/pdf",
+		"application/octet-stream":      "application/octet-stream",
+		"image/svg+xml":                 "application/octet-stream",
+		"application/x-shockwave-flash": "application/octet-stream",
+		"garbage-without-a-slash":       "application/octet-stream",
+		"":                              "application/octet-stream",
+	}
+	for in, want := range cases {
+		if got := skillFileContentType(in); got != want {
+			t.Errorf("skillFileContentType(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

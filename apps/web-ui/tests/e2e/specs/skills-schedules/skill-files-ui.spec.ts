@@ -11,10 +11,10 @@ import { readBootstrap } from '../../helpers/bootstrap';
 // read routes (PR D), so a spec cannot create files by clicking, and the panel's
 // subject is the read surface anyway.
 //
-// The seeding route landed after the deployed backend's last release in some
-// environments, so a 404 on PUT skips the seeded assertions with a stated reason
-// instead of failing a stale deployment; the empty-state assertion above needs no
-// bundle and always runs.
+// A 404 on the seeding PUT is a hard failure naming the reason, not a skip: the
+// seeded assertions are the only coverage of the listing, preview and download
+// routes, and a skip would let a regression in any of them pass unnoticed. The
+// empty-state assertion needs no bundle and always runs.
 
 const MEMORY_API_URL = process.env.E2E_MEMORY_API_URL ?? '';
 
@@ -55,8 +55,8 @@ async function deleteSkill(page: Page, skillId: string): Promise<void> {
  * Replace a project skill's whole bundle through the memory API.
  *
  * Returns the response so the caller can classify: 404 means the deployed
- * backend predates the skill-files route (skip), 2xx means the bundle is in
- * place. The session cookie is not enough here — the memory API wants the
+ * backend predates the skill-files route (a hard failure), 2xx means the bundle
+ * is in place. The session cookie is not enough here — the memory API wants the
  * Zitadel access token and the explicit project id, which `memoryAuthHeaders`
  * lifts out of the gateway session.
  */
@@ -107,9 +107,15 @@ test('the Files panel lists, previews and downloads a stored bundle', async ({ p
     // --- seed the bundle upstream ---
     const seeded = await seedBundle(page, skillId);
     if (seeded.status() === 404) {
-      test.skip(
-        true,
-        'the deployed memory backend predates the skill-files route (PUT …/files answered 404)',
+      // A skip here would silently drop the listing/preview/download assertions
+      // and a regression in the routes under test could never show. Fail with
+      // the reason instead: either the write route (PR #1599) or this env's
+      // deployment is missing, and both need fixing before the feature is
+      // verified.
+      throw new Error(
+        'seeding the bundle failed: PUT …/skills/{id}/files answered 404. ' +
+          'The bundle write route is part of this feature (memory #1599) — a 404 means the ' +
+          'deployed backend predates it. Redeploy the environment; do not skip the panel assertions.',
       );
     }
     expect(seeded.ok(), `seeding the bundle failed: HTTP ${seeded.status()} ${await seeded.text()}`).toBeTruthy();
