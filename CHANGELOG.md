@@ -110,6 +110,33 @@
 
 ### Fixed
 
+- A catalogue type's compiled definition inherits the reserved root's
+  declarations again. #1515 stopped the catalogue install declaring the root,
+  which is right — it is implicit and has no row — but the compiled view resolves
+  a type's effective properties from the pack's declarations alone, so every
+  catalogue type resolved as if the root declared nothing while its ancestry
+  still named it: across the shipped 172 types, 171 lost `identifier` and
+  `same_as`, 62 lost `description`, 35 lost `url` and 11 lost `name`, including
+  the required half — an `Offer`'s effective required set went from
+  `[price name]` to `[price]`. The compile now merges the shipped catalogue's
+  root declaration as the farthest ancestor of a type whose chain belongs to the
+  catalogue's tree, so a nearer or own declaration still wins and the root stays
+  out of the compiled types. The scope is a conjunction, not a type's
+  provenance: a type inherits the root's declaration when its ancestor chain ends
+  at the reserved root and either its own name is a catalogue type's spelling or
+  a non-root ancestor in that chain is one; it inherits none when its chain ends
+  anywhere other than the reserved root, or when neither its own name nor an
+  ancestor below the root is a catalogue spelling — whether the type is adopted
+  by the root or declares the root as its parent, as before.
+
+- Installing catalogue types no longer materialises the reserved root `Thing` as
+  an installed type. The install's ancestor closure still resolves through the
+  root, but the pack it assigns now declares only the types below it, so no
+  registry row is written for the root — it stays implicit and out of the
+  compiled types, the extraction allowlist, discovery's existing-type list and
+  the Schema page (design D3). A request naming only the root declares nothing
+  and is refused with a message saying so.
+
 - Retiring a type a schema pack contributes now stops it being offered, and a
   pack re-install no longer resurrects it. Retirement keeps the definition
   history but the pack keeps declaring the type in

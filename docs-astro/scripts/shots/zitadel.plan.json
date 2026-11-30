@@ -1,7 +1,7 @@
 {
   "tutorial": "deploy-to-railway",
   "instance": "dev",
-  "baseUrl": "https://app.dev.memory.emergent-company.ai",
+  "baseUrl": "https://app.example.com",
   "locale": "en-US",
   "viewport": {
     "width": 1600,

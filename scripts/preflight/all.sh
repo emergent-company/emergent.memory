@@ -65,7 +65,16 @@ status=0
 # later rebase. catalog-version.test.sh is its hermetic suite (throwaway bare
 # origin, no network). Its type-count sibling needed no guard: the count is now
 # derived from the data files in catalog_test.go.
-for script in catalog-version.sh catalog-version.test.sh base-check.sh base-check.test.sh fetch-hygiene.sh fetch-hygiene.test.sh version-drift.test.sh release-tag.sh release-tag.test.sh migration-number.sh go-decl-collision.sh gofmt-tracked.sh cli-skill-pin.sh docs-stale-paths.sh skip-census.sh mcp-authz.sh modelref-split.sh runrole-guard.sh schemadrift-guard.sh gitleaks-waivers.sh gitleaks-env-files.sh connector-lint-self-test.sh ui-guard.sh design-system.test.sh design-system.sh gh-pages-budget.sh type-root-literal.sh fx-graph.test.sh fx-graph.sh registry-read-predicate.test.sh registry-read-predicate.sh; do
+# go-decl-collision.test.sh is go-decl-collision.sh's hermetic suite (throwaway
+# git repositories; no network, no toolchain beyond git and awk), and it was the
+# one preflight suite this file did not run (#1466). The guard's judgements --
+# a per-receiver method, a build-constrained file, `init`/`_`, and (since #1465)
+# an identical blob double-landed on both sides are all legal, while the same
+# path with differing bytes is a redeclaration -- are exactly the ones that
+# invert silently, and nothing in CI noticed when #1465 changed two of them. A
+# suite that pins those judgements has to run with the guard, or the next edit
+# to the exemption merges green and the collision the guard exists for returns.
+for script in catalog-version.sh catalog-version.test.sh base-check.sh base-check.test.sh fetch-hygiene.sh fetch-hygiene.test.sh version-drift.test.sh release-tag.sh release-tag.test.sh migration-number.sh go-decl-collision.sh go-decl-collision.test.sh gofmt-tracked.sh cli-skill-pin.sh docs-stale-paths.sh skip-census.sh mcp-authz.sh modelref-split.sh runrole-guard.sh schemadrift-guard.sh gitleaks-waivers.sh gitleaks-env-files.sh connector-lint-self-test.sh ui-guard.sh design-system.test.sh design-system.sh gh-pages-budget.sh type-root-literal.sh fx-graph.test.sh fx-graph.sh registry-read-predicate.test.sh registry-read-predicate.sh; do
   echo "==> $script"
   if bash "$dir/$script"; then
     echo "==> $script PASSED"
@@ -112,7 +121,16 @@ fi
 # `ci` job runs this file and the lane token cannot push .github/workflows/**
 # (no `workflows` permission). It exercises the scanner, the baseline's stale
 # and wrong-environment rules, and the guard's wiring below (#1232).
-for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh; do
+# `ensure-release.test.sh` is #1031's suite for the one helper that may create
+# the shared `v*` Release object. The tag fan-out's five writers still
+# blind-create (or poll for) that object, which is how v0.103.0 shipped without
+# its memory-cli-* binaries: the create lost the race with `already_exists` and
+# its retry retried the create. Their call-site change is baselined
+# (.github/scripts/release-object-writers.baseline) for the same reason as the
+# guards above -- no `workflows` permission -- so the suite runs here, drives
+# the helper against a stub `gh`, and fails on a new blind creator or a stale
+# baseline entry.
+for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh; do
   echo "==> .github/scripts/$suite"
   if bash "$root/.github/scripts/$suite"; then
     echo "==> .github/scripts/$suite PASSED"
@@ -129,12 +147,12 @@ done
 # requires the job to declare the environment and the environment's deployment
 # branch policy refuses agent-pushed refs. This guard keeps the tree half -- a
 # job that reads one of those secrets must declare the environment that owns it
-# -- and its baseline (check-secret-environments.baseline) is the shrinking list
-# of the four jobs whose `environment:` line still needs `workflows: write` to
-# land. It runs here because this file is what the required `ci` job executes,
-# so the guard needs no workflow-file change (the route fetch-hygiene.sh takes
-# for the same permission gap). A finding fails; a stale baseline entry fails
-# too, so the list can only shrink.
+# -- and every such job now does; the shrinking baseline
+# (check-secret-environments.baseline) is empty and may be absent. A finding
+# fails; a stale baseline entry fails too, so a regression cannot be baselined
+# silently. It runs here because this file is what the required `ci` job
+# executes, so the guard needs no workflow-file change (the route
+# fetch-hygiene.sh takes for the same permission gap).
 echo "==> .github/scripts/check-secret-environments.py"
 if python3 "$root/.github/scripts/check-secret-environments.py" --self-test \
    && python3 "$root/.github/scripts/check-secret-environments.py"; then
@@ -159,4 +177,4 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions, gofmt, CLI skill pin, stale docs, Astro docs port, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, fx graph build/validation, registry-read liveness)"
+echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, fx graph build/validation, registry-read liveness)"

@@ -1020,6 +1020,11 @@ type AgentExecutor struct {
 	// (e.g. a GitHub App installation token) at run start. Nil disables the
 	// credential path; runs that do not request one are unaffected.
 	sourceCredentials SourceCredentialMinter
+
+	// typeTree expands an object-type allowlist to its descendants when the run's
+	// scope is derived. Nil leaves the allowlist with its exact-name meaning
+	// (unit tests, and a deployment without the schemas module).
+	typeTree TypeTreeReader
 }
 
 // SourceCredentialMinter is implemented by the sources domain. The executor
@@ -2266,12 +2271,42 @@ func (ae *AgentExecutor) beginResumedRun(ctx context.Context, priorRun *AgentRun
 	return run, nil
 }
 
+// pausedRunOutcome builds the result for a run the executor has already paused.
+// It is consulted before any terminal writer, so a pause can never be
+// overwritten by a late cancel or failure (issue #1482), and it records the
+// step-limit failure class the board uses to tell "stopped at its step budget"
+// from "paused waiting for a human". An awaiting-input pause gets no failure
+// class: it has its own answer path and must not be offered retry/continue.
+func (ae *AgentExecutor) pausedRunOutcome(ctx context.Context, currentRun *AgentRun, steps int, duration time.Duration, askPauseState *AskPauseState) *ExecuteResult {
+	if currentRun == nil || currentRun.Status != RunStatusPaused {
+		return nil
+	}
+	pauseReason := "step_limit_reached"
+	pauseSummary := map[string]any{"reason": pauseReason, "steps": steps}
+	if askPauseState != nil && askPauseState.ShouldPause() {
+		pauseReason = "awaiting_user_input"
+		pauseSummary["reason"] = pauseReason
+		pauseSummary["question_id"] = askPauseState.QuestionID()
+	}
+	if pauseReason == "step_limit_reached" {
+		_ = ae.repo.SetRunFailureClass(ctx, currentRun.ID, FailureClassStepLimit)
+	}
+	return &ExecuteResult{
+		RunID:    currentRun.ID,
+		Status:   RunStatusPaused,
+		Summary:  pauseSummary,
+		Steps:    steps,
+		Duration: duration,
+	}
+}
+
 // pauseRunAtStepLimit records the step-limit suspend marker and then pauses the
-// run. A step-limit pause writes no question row, so the marker is the only
-// positive evidence that the pause is a continuation a follow-up message may
-// advance (issue #867); a resume surface must never infer that from a missing
-// marker. Best-effort on the marker: a failed write must not skip the pause.
-func (ae *AgentExecutor) pauseRunAtStepLimit(ctx context.Context, runID string, step int) {
+// run, naming the reason on the row (issue #1482). A step-limit pause writes no
+// question row, so the marker is the only positive evidence that the pause is a
+// continuation a follow-up message may advance (issue #867); a resume surface
+// must never infer that from a missing marker. Best-effort on the marker: a
+// failed write must not skip the pause.
+func (ae *AgentExecutor) pauseRunAtStepLimit(ctx context.Context, runID string, step, maxSteps int) {
 	sig := SuspendSignal{Reason: SuspendReasonStepLimit}
 	if err := ae.repo.UpdateSuspendContext(ctx, runID, sig.ToMap()); err != nil {
 		ae.log.Warn("failed to persist suspend_context for step limit",
@@ -2279,7 +2314,7 @@ func (ae *AgentExecutor) pauseRunAtStepLimit(ctx context.Context, runID string, 
 			slog.String("error", err.Error()),
 		)
 	}
-	_ = ae.repo.PauseRun(ctx, runID, step)
+	_ = ae.repo.PauseRunAtStepLimit(ctx, runID, step, maxSteps)
 }
 
 func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req ExecuteRequest) (*ExecuteResult, error) {
@@ -3816,7 +3851,7 @@ func (ae *AgentExecutor) runPipeline(
 	// transition to cancelled (issue #1166).
 	if ae.durablyCancelling(run.ID) {
 		cancelHandle.cancelWithReason(userCancelReason)
-		_, _ = ae.repo.CancelRunWithSteps(context.Background(), run.ID, userCancelReason, initialSteps)
+		_, _ = ae.repo.CancelRunWithSteps(context.Background(), run.ID, userCancelReason, initialSteps, CancelledBy(CancelReasonOperator, ""))
 		return &ExecuteResult{
 			RunID:    run.ID,
 			Status:   RunStatusCancelled,
@@ -4029,13 +4064,17 @@ func (ae *AgentExecutor) runPipeline(
 	// delegation side doors (spawn_agents, trigger_agent) visible to the model.
 	resolvedTools = filterBannedTools(resolvedTools, bannedToolsOf(req))
 
+	// The final tool names are needed twice: persisted on the run record for
+	// observability, and read by the foreground capture prompt so it names only
+	// tools this run can actually call (#1501).
+	resolvedToolNames := make([]string, 0, len(resolvedTools))
+	for _, t := range resolvedTools {
+		resolvedToolNames = append(resolvedToolNames, t.Name())
+	}
+
 	// Persist the final tool list on the run record for observability
 	if len(resolvedTools) > 0 {
-		toolNames := make([]string, len(resolvedTools))
-		for i, t := range resolvedTools {
-			toolNames[i] = t.Name()
-		}
-		if err := ae.repo.UpdateRunTools(dbCtx, run.ID, toolNames); err != nil {
+		if err := ae.repo.UpdateRunTools(dbCtx, run.ID, resolvedToolNames); err != nil {
 			ae.log.Warn("failed to persist tools on agent run",
 				slog.String("run_id", run.ID),
 				slog.String("error", err.Error()),
@@ -4061,7 +4100,7 @@ func (ae *AgentExecutor) runPipeline(
 	// follow-up). Without this, a definition that gained an allowlist (including
 	// the internal graph-query-agent) could silently widen an inherited caller
 	// boundary.
-	ctx = mcp.ContextWithTypeScope(ctx, mcp.NarrowTypeScope(mcp.TypeScopeFromContext(ctx), resolveTypeScope(req.AgentDefinition)))
+	ctx = mcp.ContextWithTypeScope(ctx, mcp.NarrowTypeScope(mcp.TypeScopeFromContext(ctx), ae.resolveTypeScope(ctx, req.ProjectID, req.AgentDefinition)))
 	// The branch read scope is derived at the same seam, and narrowed by any
 	// inherited (delegated caller) scope for the same reason: a child definition
 	// must never widen the boundary its parent ran under (#265). A run that
@@ -4079,7 +4118,7 @@ func (ae *AgentExecutor) runPipeline(
 
 	// Foreground capture policy. Only projects/agents that opted in see the
 	// block, so the default instruction stays byte-identical (prompt cache).
-	if block := ae.skillCapturePrompt(ctx, req); block != "" {
+	if block := ae.skillCapturePrompt(ctx, req, resolvedToolNames); block != "" {
 		instruction += "\n\n" + block
 	}
 
@@ -4324,7 +4363,7 @@ func (ae *AgentExecutor) runPipeline(
 			// Pause the run instead of failing, recording WHY it paused. The marker
 			// is what lets a resume surface tell a step-limit pause from an
 			// unidentified one and refuse to advance the latter (issue #867).
-			ae.pauseRunAtStepLimit(dbCtx, run.ID, currentStep)
+			ae.pauseRunAtStepLimit(dbCtx, run.ID, currentStep, maxSteps)
 			return &model.LLMResponse{
 				Content: genai.NewContentFromText("Step limit reached. Run has been paused.", genai.RoleModel),
 			}, nil
@@ -5366,9 +5405,23 @@ func (ae *AgentExecutor) runPipeline(
 		cancelHandle.cancelWithReason(userCancelReason)
 	}
 
+	// Determine final status
+	steps := tracker.current()
+	duration := time.Since(startTime)
+
+	// A pause is this execution's outcome, not a transient state: the row
+	// already says the run is parked (step limit or ask_user) and a resume must
+	// be able to consume it. Read the authoritative row BEFORE the terminal
+	// writers below. A teardown, watchdog or request cancellation that lands
+	// just after the pause used to finalize the row as cancelled — and a
+	// step-limit pause ended as a bare `cancelled` with no error_message that no
+	// resume surface could advance (issue #1482).
+	if currentRun, _ := ae.repo.FindRunByID(dbCtx, run.ID); currentRun != nil && currentRun.Status == RunStatusPaused {
+		return ae.pausedRunOutcome(dbCtx, currentRun, steps, duration, askPauseState), nil
+	}
+
 	// Check if we exited due to context cancellation (timeout or manual cancellation)
 	if ctx.Err() != nil {
-		steps := tracker.current()
 		errMsg := "Run cancelled"
 		reason := "unknown"
 		status := RunStatusError
@@ -5422,7 +5475,7 @@ func (ae *AgentExecutor) runPipeline(
 		)
 
 		if status == RunStatusCancelled {
-			_, _ = ae.repo.CancelRunWithSteps(dbCtx, run.ID, errMsg, steps)
+			_, _ = ae.repo.CancelRunWithSteps(dbCtx, run.ID, errMsg, steps, CancelledBy(CancelReasonOperator, ""))
 		} else {
 			_ = ae.repo.FailRunWithSteps(dbCtx, run.ID, errMsg, steps)
 		}
@@ -5435,36 +5488,7 @@ func (ae *AgentExecutor) runPipeline(
 		}, nil
 	}
 
-	// Determine final status
-	steps := tracker.current()
-	duration := time.Since(startTime)
 	durationMs := int(duration.Milliseconds())
-
-	// Check if we were paused by the step limit callback or ask_user tool
-	currentRun, _ := ae.repo.FindRunByID(dbCtx, run.ID)
-	if currentRun != nil && currentRun.Status == RunStatusPaused {
-		pauseReason := "step_limit_reached"
-		pauseSummary := map[string]any{"reason": pauseReason, "steps": steps}
-		if askPauseState != nil && askPauseState.ShouldPause() {
-			pauseReason = "awaiting_user_input"
-			pauseSummary["reason"] = pauseReason
-			pauseSummary["question_id"] = askPauseState.QuestionID()
-		}
-		// A step-limit pause is a run-outcome, not a success: record it on the
-		// run so the board can tell "stopped at its step budget" from "paused
-		// waiting for a human". An awaiting-input pause gets no failure class:
-		// it has its own answer path and must not be offered retry/continue.
-		if pauseReason == "step_limit_reached" {
-			_ = ae.repo.SetRunFailureClass(dbCtx, run.ID, FailureClassStepLimit)
-		}
-		return &ExecuteResult{
-			RunID:    run.ID,
-			Status:   RunStatusPaused,
-			Summary:  pauseSummary,
-			Steps:    steps,
-			Duration: duration,
-		}, nil
-	}
 
 	// Build summary from the last event
 	summary := ae.buildSummary(lastEvent, lastTextEvent, steps)
@@ -6295,16 +6319,6 @@ func knowledgeBaseContextBlock(projectInfo string) string {
 	return knowledgeBaseContextHeading + "\n\n" + projectInfo
 }
 
-// resolveTypeScope derives the per-agent-run graph type allowlist from the
-// definition's config. It returns nil when the definition is nil or configures
-// no allowlist, which the tool layer treats as "all types" (backwards
-// compatible). It is the single derivation point shared by every execution
-// surface, so trigger, A2A, chat and /v1/chat/completions enforce the identical
-// scope (issue #1695).
-func resolveTypeScope(def *AgentDefinition) *mcp.TypeScope {
-	return mcp.NewTypeScope(def.ObjectTypes(), def.RelationshipTypes())
-}
-
 // resolveBranchScope derives the per-agent-run branch read scope from the
 // definition's config (#265). It returns nil (main only) when the definition is
 // nil or configures no scope. A stored value that fails validation is an error:
@@ -6512,23 +6526,41 @@ func (ae *AgentExecutor) effectiveSkillCapture(ctx context.Context, req ExecuteR
 
 // skillCapturePrompt is the foreground half of the capture loop: it tells the
 // agent that preserving a durable lesson is welcome, and how to do it through
-// the skill tools. It is appended only when capture is enabled.
-func (ae *AgentExecutor) skillCapturePrompt(ctx context.Context, req ExecuteRequest) string {
+// the skill tools. It is appended only when capture is enabled AND the run's
+// resolved tool set actually contains a skill write tool (#1501): a block that
+// names a tool the model cannot call costs the run a step and teaches nothing.
+// The background review path needs no instruction, so a run without the tools
+// gets no block at all.
+func (ae *AgentExecutor) skillCapturePrompt(ctx context.Context, req ExecuteRequest, toolNames []string) string {
 	cfg, mode := ae.effectiveSkillCapture(ctx, req)
 	if cfg == nil || mode == skills.SkillCaptureOff || req.AgentDefinition == nil {
 		return ""
 	}
-	prefix := skills.AgentSkillPrefix(req.AgentDefinition.Name)
-	disposition := "A human reviews every proposal before it is applied."
-	if mode == skills.SkillCaptureAuto {
-		disposition = "Proposals that pass every guardrail may be applied automatically; the rest wait for a human."
+	hasCreate, hasPatch := false, false
+	for _, name := range toolNames {
+		switch name {
+		case "skill-create":
+			hasCreate = true
+		case "skill-patch":
+			hasPatch = true
+		}
 	}
+	if !hasCreate && !hasPatch {
+		return ""
+	}
+	prefix := skills.AgentSkillPrefix(req.AgentDefinition.Name)
 	var b strings.Builder
 	b.WriteString("## Skill capture\n")
 	b.WriteString("When a run teaches a durable, reusable lesson, you may preserve it for future runs. ")
-	b.WriteString(disposition + "\n\n")
-	b.WriteString("- Use `skill-create` with a name starting `" + prefix + "` (for example `" + prefix + "topic`) and a short Markdown procedure.\n")
-	b.WriteString("- Use `skill-patch` to extend an existing learned skill. `old` must be an exact, unique substring of its current content.\n")
+	// The write tools apply immediately; only the background review stages
+	// proposals for a human. Saying otherwise here was false for this path.
+	b.WriteString("The tools below apply the skill immediately, without review.\n\n")
+	if hasCreate {
+		b.WriteString("- Use `skill-create` with a name starting `" + prefix + "` (for example `" + prefix + "topic`) and a short Markdown procedure.\n")
+	}
+	if hasPatch {
+		b.WriteString("- Use `skill-patch` to extend an existing learned skill. `old` must be an exact, unique substring of its current content.\n")
+	}
 	b.WriteString("- Write lessons, not logs: no dates, ticket or PR numbers, quoted chat, user names, secrets, or one-off facts.\n")
 	b.WriteString("- Only do this when the lesson will clearly help a future run. Most runs teach nothing; do nothing then.\n")
 	if cfg.MaxAgentSkills > 0 {

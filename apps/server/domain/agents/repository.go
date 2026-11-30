@@ -277,6 +277,44 @@ func guardTerminalTransition(q *bun.UpdateQuery) *bun.UpdateQuery {
 	return q.Where("status IN (?)", bun.In(nonTerminalRunStatuses()))
 }
 
+// cancellableRunStatuses lists the statuses from which a *cancel* terminal
+// write is still meaningful. It deliberately omits "paused": a paused run is
+// parked for a resume, not working, so a cancel must not consume its pause and
+// turn a resumable run into a bare `cancelled` (issue #1482).
+//
+// Cancel writers are reached by paths that only know a run was non-terminal —
+// an A2A stream consumer disconnecting (a2a_stream.go), a queue teardown, a
+// superseded dispatch — and none of them may destroy a pause. A pause is only
+// consumed by a writer that means to consume it: the resume claim, or the
+// deliberate CancelRunIfPaused / CancelRunIfPausedWithReason paths.
+func cancellableRunStatuses() []string {
+	return []string{
+		string(RunStatusQueued),
+		string(RunStatusRunning),
+		string(RunStatusCancelling),
+	}
+}
+
+// guardCancelTransition restricts a cancel terminal write to runs that are
+// still cancellable, excluding "paused" (issue #1482). The guard runs as part
+// of the UPDATE, so a cancel racing a pause is serialized by the row lock:
+// either the cancel lands first (the pause write then finds a terminal row and
+// is a no-op) or the pause lands first and the cancel is a no-op.
+func guardCancelTransition(q *bun.UpdateQuery) *bun.UpdateQuery {
+	return q.Where("status IN (?)", bun.In(cancellableRunStatuses()))
+}
+
+// pausableRunStatuses lists the statuses a pause write may reach. "cancelling"
+// is excluded so a pause never drops a durable cancel committed by any instance
+// (issue #1166).
+func pausableRunStatuses() []string {
+	return []string{
+		string(RunStatusQueued),
+		string(RunStatusRunning),
+		string(RunStatusPaused),
+	}
+}
+
 // setTerminalStatus assigns the run's terminal status while honouring a durable
 // cancel. Postgres evaluates the right-hand side of SET against the pre-UPDATE
 // row, so the CASE reads the row's current status atomically as part of the same
@@ -434,14 +472,16 @@ func (r *Repository) CreateRun(ctx context.Context, agentID string) (*AgentRun, 
 
 // CompleteRun marks a run as successful. A durable cancel committed while the
 // run was in flight wins: the run finalizes as cancelled instead (issue #1166).
+// A summary the cancel request already annotated with its reason is left in
+// place, so a completion that loses that race cannot erase *why* the run was
+// stopped (issue #1266).
 func (r *Repository) CompleteRun(ctx context.Context, runID string, summary map[string]any) error {
 	now := time.Now()
-	_, err := guardTerminalTransition(durableCancelReasonSet(setTerminalStatus(r.db.NewUpdate().
+	_, err := guardTerminalTransition(durableCancelReasonSet(preserveCancelledRunSummary(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
-		Set("summary = ?", summary).
-		Where("id = ?", runID), RunStatusSuccess))).
+		Where("id = ?", runID), RunStatusSuccess), summary))).
 		Exec(ctx)
 	return err
 }
@@ -1809,6 +1849,12 @@ func (r *Repository) EnsureGraphQueryAgent(ctx context.Context, projectID string
 			}
 		}
 
+		// Internal ensure path, with EnsureGraphInsertAgent, EnsureCliAssistantAgent
+		// and EnsureCliAssistantAgentV2: each rewrites only model, tools, prompt,
+		// max-steps and sandbox fields — never Config — so none can introduce an
+		// object-type root, and each leaves a legacy root for the migration rather
+		// than bricking an internal agent. ValidateObjectTypesAllowlist therefore
+		// gates every user-facing definition write, not these four.
 		if updateErr := r.UpdateDefinition(ctx, existing); updateErr != nil {
 			// Non-fatal — return existing as-is rather than failing the query call.
 			return existing, nil
@@ -1991,6 +2037,7 @@ func (r *Repository) EnsureGraphInsertAgent(ctx context.Context, projectID strin
 			}
 		}
 
+		// Same internal-exemption as EnsureGraphQueryAgent: never writes Config.
 		if updateErr := r.UpdateDefinition(ctx, existing); updateErr != nil {
 			return existing, nil
 		}
@@ -2273,6 +2320,7 @@ func (r *Repository) EnsureCliAssistantAgent(ctx context.Context, projectID stri
 			}
 		}
 
+		// Same internal-exemption as EnsureGraphQueryAgent: never writes Config.
 		if updateErr := r.UpdateDefinition(ctx, existing); updateErr != nil {
 			// Non-fatal — return existing as-is rather than failing the ask call.
 			return existing, nil
@@ -2508,6 +2556,7 @@ func (r *Repository) EnsureCliAssistantAgentV2(ctx context.Context, projectID st
 		if sandboxMap != nil {
 			existing.SandboxConfig = sandboxMap
 		}
+		// Same internal-exemption as EnsureGraphQueryAgent: never writes Config.
 		if updateErr := r.UpdateDefinition(ctx, existing); updateErr != nil {
 			return existing, nil
 		}
@@ -2823,26 +2872,71 @@ func (r *Repository) PauseRun(ctx context.Context, runID string, stepCount int) 
 		Set("completed_at = ?", now).
 		Set("step_count = ?", stepCount).
 		Where("id = ?", runID).
-		Where("status IN (?)", bun.In([]string{string(RunStatusQueued), string(RunStatusRunning), string(RunStatusPaused)})).
+		Where("status IN (?)", bun.In(pausableRunStatuses())).
+		Exec(ctx)
+	return err
+}
+
+// stepLimitPauseReason is the reason recorded on a run that stopped at its step
+// budget. It is written to error_message, so a row finalized by a later writer
+// still says why it stopped instead of reading as a bare `cancelled` (issue
+// #1482).
+//
+// It names the lever as well as the condition (#1078): the pause is almost
+// always a budget that does not fit the work, and an operator reading "step
+// limit reached" alone has no way to know that max_steps on the agent
+// definition is what to raise. A review lane's budget is derived at dispatch
+// from the changed-file count; this message covers the runs that still stop.
+func stepLimitPauseReason(stepCount, maxSteps int) string {
+	if stepCount >= MaxTotalStepsPerRun || maxSteps >= MaxTotalStepsPerRun {
+		return fmt.Sprintf("step limit reached (%d/%d); run not resumable (total step cap) — max_steps on the agent definition cannot exceed the %d-step cap, split the work", stepCount, maxSteps, MaxTotalStepsPerRun)
+	}
+	return fmt.Sprintf("step limit reached (%d/%d); run paused and resumable — raise max_steps on the agent definition (or its trigger invocation) to fit the work", stepCount, maxSteps)
+}
+
+// PauseRunAtStepLimit pauses a run at its step budget and names the reason on
+// the row (issue #1482).
+//
+// It is PauseRun plus the reason: the step-limit pause is the one pause whose
+// cause is not obvious from the row, and a run that a later writer finalizes
+// must not end as a bare `cancelled` with a NULL error_message. An existing
+// message is preserved (a durable cancel already recorded its own reason).
+func (r *Repository) PauseRunAtStepLimit(ctx context.Context, runID string, stepCount, maxSteps int) error {
+	now := time.Now()
+	_, err := r.db.NewUpdate().
+		Model((*AgentRun)(nil)).
+		Set("status = ?", RunStatusPaused).
+		Set("completed_at = ?", now).
+		Set("step_count = ?", stepCount).
+		Set("error_message = COALESCE(NULLIF(error_message, ''), ?)", stepLimitPauseReason(stepCount, maxSteps)).
+		Where("id = ?", runID).
+		Where("status IN (?)", bun.In(pausableRunStatuses())).
 		Exec(ctx)
 	return err
 }
 
 // CancelRun marks a run as cancelled, but only if the run has not already
-// reached a terminal state. It returns true when a row was actually
-// transitioned. The guard makes cancellation race-safe against a concurrent
-// terminal write (e.g. the executor completing the run): exactly one of the two
-// wins, and the loser is a no-op, so a cancel that arrives too late cannot turn
-// a completed run into "cancelled".
-func (r *Repository) CancelRun(ctx context.Context, runID string) (bool, error) {
+// reached a terminal state and is not paused. It returns true when a row was
+// actually transitioned. The guard makes cancellation race-safe against a
+// concurrent terminal write (e.g. the executor completing the run): exactly one
+// of the two wins, and the loser is a no-op, so a cancel that arrives too late
+// cannot turn a completed run into "cancelled".
+//
+// A paused run is deliberately not cancellable here (issue #1482): a pause is a
+// resumable outcome, not work in flight, and this writer is reached by paths
+// that only know the run was non-terminal — notably an A2A stream consumer
+// going away (a2a_stream.go). Consuming the pause turned every step-limit stop
+// into a bare `cancelled` with no error_message, which no resume surface could
+// ever advance. A deliberate pause cancel uses CancelRunIfPaused.
+func (r *Repository) CancelRun(ctx context.Context, runID string, opts ...CancelOption) (bool, error) {
 	now := time.Now()
-	res, err := guardTerminalTransition(r.db.NewUpdate().
+	q := guardCancelTransition(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("status = ?", RunStatusCancelled).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
-		Where("id = ?", runID)).
-		Exec(ctx)
+		Where("id = ?", runID))
+	res, err := withCancelProvenance(q, applyCancelOptions(opts)).Exec(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -2851,23 +2945,26 @@ func (r *Repository) CancelRun(ctx context.Context, runID string) (bool, error) 
 }
 
 // CancelRunWithSteps marks a run cancelled with the step count reached and a
-// reason, but only if the run has not already reached a terminal state. It is
+// reason, but only if the run has not already reached a terminal state and is
+// not paused: like CancelRun, it must not consume a pause (issue #1482). It is
 // used when an explicit cancel request stops an in-flight run: unlike
 // FailRunWithSteps it records the terminal status as cancelled, not error, so a
 // user stop is not misreported as a server fault. The reason is stored in
 // error_message so the stop is self-explanatory in the run history. It returns
 // true when a row was actually transitioned.
-func (r *Repository) CancelRunWithSteps(ctx context.Context, runID, reason string, stepCount int) (bool, error) {
+func (r *Repository) CancelRunWithSteps(ctx context.Context, runID, reason string, stepCount int, opts ...CancelOption) (bool, error) {
 	now := time.Now()
-	res, err := guardTerminalTransition(r.db.NewUpdate().
+	q := guardCancelTransition(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("status = ?", RunStatusCancelled).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
 		Set("error_message = ?", reason).
 		Set("step_count = ?", stepCount).
-		Where("id = ?", runID)).
-		Exec(ctx)
+		Where("id = ?", runID))
+	// This writer usually finalizes a cancel another path requested, so its
+	// reason is a fallback: the requester's reason (e.g. superseded) wins.
+	res, err := withCancelProvenanceIfUnset(q, applyCancelOptions(opts)).Exec(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -2881,16 +2978,30 @@ func (r *Repository) CancelRunWithSteps(ctx context.Context, runID, reason strin
 // CancelRunIfPaused transitions a paused (input-required) run to cancelled only
 // if it is still paused, so a run resumed between listing and cancellation is
 // not clobbered. Returns true when a row was actually cancelled.
-func (r *Repository) CancelRunIfPaused(ctx context.Context, runID string) (bool, error) {
+func (r *Repository) CancelRunIfPaused(ctx context.Context, runID string, opts ...CancelOption) (bool, error) {
+	return r.CancelRunIfPausedWithReason(ctx, runID, "", opts...)
+}
+
+// CancelRunIfPausedWithReason is CancelRunIfPaused with a terminal reason. The
+// abandoned-pause reaper uses it so the row it finalizes at the step budget
+// records *why* the pause was given up on, instead of leaving a `cancelled` row
+// with no error_message (issue #1482). An empty reason leaves the existing
+// message untouched, which is what the pause itself wrote.
+func (r *Repository) CancelRunIfPausedWithReason(ctx context.Context, runID, reason string, opts ...CancelOption) (bool, error) {
 	now := time.Now()
-	res, err := r.db.NewUpdate().
+	q := r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("status = ?", RunStatusCancelled).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
 		Where("id = ?", runID).
-		Where("status = ?", RunStatusPaused).
-		Exec(ctx)
+		Where("status = ?", RunStatusPaused)
+	if reason != "" {
+		q = q.Set("error_message = ?", reason)
+	}
+	// This writer deliberately consumes a pause, so its reason is the
+	// authoritative explanation of why the parked run was given up on.
+	res, err := withCancelProvenance(q, applyCancelOptions(opts)).Exec(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -3085,16 +3196,17 @@ func (r *Repository) MarkRunWorkspaceShared(ctx context.Context, runID, ownerRun
 // committed by any instance wins atomically: a run parked in "cancelling"
 // finalizes as cancelled, not completed, so a cancel served by one instance can
 // never be reported cancelled while the run on another instance completes
-// (issue #1166).
+// (issue #1166). The completion summary is not written over one that already
+// carries the cancel reason, so the late write cannot erase *why* the run was
+// stopped (issue #1266).
 func (r *Repository) CompleteRunWithSteps(ctx context.Context, runID string, summary map[string]any, stepCount int, durationMs int) error {
 	now := time.Now()
-	res, err := guardTerminalTransition(durableCancelReasonSet(setTerminalStatus(r.db.NewUpdate().
+	res, err := guardTerminalTransition(durableCancelReasonSet(preserveCancelledRunSummary(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
-		Set("summary = ?", summary).
 		Set("step_count = ?", stepCount).
 		Set("duration_ms = ?", durationMs).
-		Where("id = ?", runID), RunStatusSuccess))).
+		Where("id = ?", runID), RunStatusSuccess), summary))).
 		Exec(ctx)
 	if err != nil {
 		return err
@@ -5066,12 +5178,12 @@ func (r *Repository) GetRunEventsByRunIDs(ctx context.Context, runIDs []string) 
 // This is the first step of the ACP two-step cancel protocol: the intent is
 // acknowledged but the executor hasn't stopped yet. It is guarded to non-terminal
 // rows so a cancel intent cannot overwrite a run that already finished.
-func (r *Repository) SetRunCancelling(ctx context.Context, runID string) error {
-	_, err := guardTerminalTransition(r.db.NewUpdate().
+func (r *Repository) SetRunCancelling(ctx context.Context, runID string, opts ...CancelOption) error {
+	q := guardTerminalTransition(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("status = ?", RunStatusCancelling).
-		Where("id = ?", runID)).
-		Exec(ctx)
+		Where("id = ?", runID))
+	_, err := withCancelProvenance(q, applyCancelOptions(opts)).Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("SetRunCancelling: %w", err)
 	}
@@ -5093,12 +5205,12 @@ func (r *Repository) SetRunCancelling(ctx context.Context, runID string) error {
 // executing instance (or, for a run with no live executor, the stale-run reaper)
 // observes the durable signal and takes the guarded terminal transition. This
 // keeps exactly one terminal writer while letting any instance request the stop.
-func (r *Repository) RequestRunCancellation(ctx context.Context, runID string) (bool, error) {
-	res, err := guardTerminalTransition(r.db.NewUpdate().
+func (r *Repository) RequestRunCancellation(ctx context.Context, runID string, opts ...CancelOption) (bool, error) {
+	q := guardTerminalTransition(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("status = ?", RunStatusCancelling).
-		Where("id = ?", runID)).
-		Exec(ctx)
+		Where("id = ?", runID))
+	res, err := withCancelProvenance(q, applyCancelOptions(opts)).Exec(ctx)
 	if err != nil {
 		return false, fmt.Errorf("RequestRunCancellation: %w", err)
 	}
@@ -5168,12 +5280,17 @@ func (r *Repository) FinalizeCancellingRuns(ctx context.Context, olderThan time.
 		   SET status = ?,
 		       completed_at = ?,
 		       duration_ms = (EXTRACT(EPOCH FROM (? - started_at)) * 1000)::int,
-		       error_message = COALESCE(NULLIF(error_message, ''), ?)
+		       error_message = COALESCE(NULLIF(error_message, ''), ?),
+		       summary = CASE
+		           WHEN NULLIF(summary->>'reason', '') IS NULL
+		           THEN COALESCE(summary, '{}'::jsonb) || jsonb_build_object('reason', ?::text)
+		           ELSE summary END
 		 WHERE status = ?
 		   AND COALESCE(last_step_at, started_at) < ?`,
 		RunStatusCancelling, cutoff,
 		JobStatusCompleted, now, JobStatusPending, JobStatusProcessing,
 		RunStatusCancelled, now, now, userCancelReason,
+		CancelReasonOperator,
 		RunStatusCancelling, cutoff,
 	).Exec(ctx)
 	if err != nil {

@@ -94,6 +94,7 @@ func NewHandler(svc *Service, llmClient *vertex.Client, searchSvc *search.Servic
 // @Param        offset query int false "Offset for pagination" minimum(0)
 // @Param        includeArchived query bool false "Include archived conversations (default false)"
 // @Param        includeAncestors query bool false "Include visible ancestors of listed sub-chats (default false)"
+// @Param        canonicalId query string false "Only conversations linked to this object canonical id"
 // @Success      200 {object} ListConversationsResult "List of conversations"
 // @Failure      400 {object} apperror.Error "Invalid parameters"
 // @Failure      401 {object} apperror.Error "Unauthorized"
@@ -126,6 +127,14 @@ func (h *Handler) ListConversations(c echo.Context) error {
 		offset = parsed
 	}
 
+	canonicalID := ""
+	if canonicalStr := c.QueryParam("canonicalId"); canonicalStr != "" {
+		if _, err := uuid.Parse(canonicalStr); err != nil {
+			return apperror.NewBadRequest("canonicalId must be a UUID")
+		}
+		canonicalID = canonicalStr
+	}
+
 	includeArchived := false
 	if iaStr := c.QueryParam("includeArchived"); iaStr != "" {
 		parsed, err := strconv.ParseBool(iaStr)
@@ -151,7 +160,7 @@ func (h *Handler) ListConversations(c echo.Context) error {
 	// device credential carries no user id (""), so the repository scopes it to
 	// project-shared conversations instead of comparing "" against a uuid
 	// column (SQLSTATE 22P02).
-	result, err := h.svc.ListConversations(c.Request().Context(), user.ProjectID, &user.ID, limit, offset, includeArchived, includeAncestors)
+	result, err := h.svc.ListConversations(c.Request().Context(), user.ProjectID, &user.ID, limit, offset, includeArchived, includeAncestors, canonicalID)
 	if err != nil {
 		return err
 	}
@@ -1403,7 +1412,7 @@ func (h *Handler) CancelRun(c echo.Context) error {
 		return apperror.NewNotFound("AgentRun", runID)
 	}
 
-	accepted, err := h.agentRepo.RequestRunCancellation(ctx, runID)
+	accepted, err := h.agentRepo.RequestRunCancellation(ctx, runID, agents.CancelledBy(agents.CancelReasonOperator, user.ID))
 	if err != nil {
 		return apperror.NewInternal("failed to cancel run", err)
 	}

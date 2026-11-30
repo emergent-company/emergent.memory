@@ -105,6 +105,31 @@ func (r *Repository) ListAbandonedPausedWorkRuns(ctx context.Context, olderThan 
 	return out, nil
 }
 
+// abandonedPausedWorkRunTerminalReason names why the reaper gave up on a paused
+// run when it finalizes the row as cancelled (issue #1482). A step-limit park is
+// the production case: leaving the row as a bare `cancelled` with a NULL
+// error_message made the stop invisible, indistinguishable from a user pressing
+// stop. An unidentified pause keeps whatever reason the pause itself wrote.
+func abandonedPausedWorkRunTerminalReason(c *pausedWorkRunCandidate, idleFor time.Duration) string {
+	if c.PauseReason != string(SuspendReasonStepLimit) {
+		return ""
+	}
+	if c.MaxSteps != nil && *c.MaxSteps > 0 {
+		return fmt.Sprintf("step limit reached (%d/%d); run not resumable (parked for %s without a resume)", c.StepCount, *c.MaxSteps, idleFor)
+	}
+	return fmt.Sprintf("step limit reached (%d steps); run not resumable (parked for %s without a resume)", c.StepCount, idleFor)
+}
+
+// abandonedPausedWorkRunCancelReason names, in the cancel-reason vocabulary,
+// why the reaper gave up on an abandoned paused run (issue #1266). A step-limit
+// park is a budget stop; every other abandoned pause is a worker-lost run.
+func abandonedPausedWorkRunCancelReason(c *pausedWorkRunCandidate) string {
+	if c.PauseReason == string(SuspendReasonStepLimit) {
+		return CancelReasonStepBudget
+	}
+	return CancelReasonWorkerLost
+}
+
 // abandonedPausedWorkRunBlockReason is the human-facing reason recorded on a
 // work item whose paused run was reaped. It names the condition (step budget
 // exhaustion where known) so the board says why the item stopped rather than

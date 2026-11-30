@@ -46,6 +46,51 @@ func TestPlanCatalogUnion(t *testing.T) {
 	}
 }
 
+// TestCatalogRemovedTypes pins the reporting subtraction without a database:
+// planCatalogUnion's raw drop set is narrowed to what the new pack stops
+// declaring, and the reserved root is never removed.
+//
+// The two "survives" cases are why the rule is not "subtract the projection":
+// only a name the projection dropped may be removed. The root case feeds a
+// projection that does not carry the root at all, so the explicit keep — not a
+// Projected/root inclusion — is what makes it pass.
+func TestCatalogRemovedTypes(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  []string
+		proj catalog.Projection
+		want []string
+	}{
+		{
+			name: "a re-declared ancestor survives",
+			raw:  []string{"CreativeWork"},
+			proj: catalog.Projection{Types: []catalog.Type{{Name: "Thing"}, {Name: "CreativeWork"}, {Name: "Movie"}}},
+			want: []string{},
+		},
+		{
+			name: "a genuinely dropped type and its dropped ancestor are kept",
+			raw:  []string{"CreativeWork", "Movie"},
+			proj: catalog.Projection{Types: []catalog.Type{{Name: "Thing"}, {Name: "Person"}}},
+			want: []string{"CreativeWork", "Movie"},
+		},
+		{
+			name: "the reserved root is never removed, even when the projection lacks it",
+			raw:  []string{catalog.RootTypeName},
+			proj: catalog.Projection{Types: []catalog.Type{{Name: "Person"}}},
+			want: []string{},
+		},
+		{
+			name: "nothing dropped stays nil",
+			raw:  nil,
+			proj: catalog.Projection{Types: []catalog.Type{{Name: "Thing"}}},
+			want: nil,
+		},
+	}
+	for _, c := range cases {
+		require.Equal(t, c.want, catalogRemovedTypes(c.raw, c.proj), c.name)
+	}
+}
+
 func TestDescribeCatalogInstall(t *testing.T) {
 	proj := catalog.Projection{
 		Types:         []catalog.Type{{Name: "Movie"}},
@@ -54,15 +99,103 @@ func TestDescribeCatalogInstall(t *testing.T) {
 		Unknown:       []string{"Nope"},
 		Problems:      []string{"bad edge"},
 	}
-	res := describeCatalogInstall("pack-1", true, proj, []string{"OldType"})
+	res := describeCatalogInstall("pack-1", true, proj, nil, nil, []string{"OldType"})
 	require.Equal(t, "pack-1", res.PackID)
 	require.True(t, res.Created)
 	require.Equal(t, []string{"Movie"}, res.Types)
+	require.Empty(t, res.ProjectedTypes, "no ancestor was projected")
 	require.Equal(t, []string{"directed_by(Movie->Person)"}, res.Relationships)
 	require.Equal(t, []string{"produced_by(Movie->Organization)"}, res.Deferred)
 	require.Equal(t, []string{"OldType"}, res.Removed)
 	require.Equal(t, []string{"Nope"}, res.Unknown)
 	require.Equal(t, []string{"bad edge"}, res.Problems)
+}
+
+// TestDescribeCatalogInstallSeparatesProjectionsAndRefusals pins the reporting
+// rules the endpoint-gated closure made necessary: an ancestor this install
+// newly materialised is reported under ProjectedTypes and never under Types, the
+// reserved root is reported under neither (it has no row, design D3), and a name
+// the registry refused to write is reported under neither.
+//
+// Each refused case intersects a name the projection carries, so an assertion
+// fails if the refused subtraction is dropped.
+//
+// A requested name can never reach SkippedTypes through InstallCatalog:
+// catalogTypeConflicts refuses a conflicting request with a 400 before the
+// assign, so a skipped name is always a projected ancestor. Types' own refusal
+// subtraction is therefore proven load-bearing by the retired case below, where
+// the requested Movie is refused and is not in the projection's added
+// ancestors.
+//
+// The held case is reachable only under replace (see its comment): an additive
+// install sends installed ∪ requested to Project, so a held ancestor never
+// enters Projected. Both modes are pinned end-to-end by
+// TestInstallCatalogReinstallProjectsNothing (additive) and
+// TestInstallCatalogReplaceDoesNotReportAHeldAncestor (replace).
+func TestDescribeCatalogInstallSeparatesProjectionsAndRefusals(t *testing.T) {
+	proj := catalog.Projection{
+		Types: []catalog.Type{
+			{Name: "Thing"},
+			{Name: "CreativeWork", Parent: "Thing"},
+			{Name: "Movie", Parent: "CreativeWork"},
+		},
+		Projected: []string{"Thing", "CreativeWork"},
+	}
+
+	// Clean install of {"Movie"}: the root is implicit, so the one ancestor
+	// this install wrote a row for is CreativeWork.
+	clean := describeCatalogInstall("pack-1", false, proj, nil, nil, nil)
+	require.Equal(t, []string{"Movie"}, clean.Types)
+	require.Equal(t, []string{"CreativeWork"}, clean.ProjectedTypes,
+		"only the ancestor below the root was materialised")
+
+	// Replace install: planCatalogUnion passes the request alone, so a held
+	// ancestor enters Projected even though its row is untouched. It is not
+	// newly materialised and the caller did not request it, so it is in neither
+	// list. (Additive installs cannot reach this: the union carries the held
+	// name, so Project never adds it.)
+	replaceHeld := describeCatalogInstall("pack-1", false, proj, []string{"CreativeWork"}, nil, []string{"CreativeWork"})
+	require.Equal(t, []string{"Movie"}, replaceHeld.Types,
+		"a held ancestor is not a requested type under replace")
+	require.Empty(t, replaceHeld.ProjectedTypes,
+		"the held ancestor's row pre-existed, so nothing was materialised")
+	require.Empty(t, replaceHeld.Removed,
+		"CreativeWork is still declared by the new pack, so planCatalogUnion's raw drop set is narrowed away")
+	require.NotContains(t, replaceHeld.ProjectedTypes, "CreativeWork",
+		"a name may not be both removed and projected")
+
+	// Another pack owns CreativeWork, so the registry skips it: it has no row
+	// from this install and is neither projected nor a type.
+	skipped := describeCatalogInstall("pack-1", false, proj, nil, []string{"CreativeWork"}, nil)
+	require.Equal(t, []string{"Movie"}, skipped.Types)
+	require.Empty(t, skipped.ProjectedTypes,
+		"a skipped ancestor has no row from this install")
+
+	// The requested Movie is refused (retired), so it is not a type; the
+	// ancestor CreativeWork was still materialised.
+	retired := describeCatalogInstall("pack-1", false, proj, nil, []string{"Movie"}, nil)
+	require.Empty(t, retired.Types, "a type the registry refused is not installed")
+	require.Equal(t, []string{"CreativeWork"}, retired.ProjectedTypes)
+}
+
+func TestCatalogRefusedTypes(t *testing.T) {
+	// The three refusal decisions overlap in practice: ShadowedTypes details a
+	// skip, and an upgrade can both retire and skip the same name. Each name is
+	// reported once, in the order the decisions surface it.
+	got := catalogRefusedTypes(&schemas.AssignPackResult{
+		SkippedTypes: []string{"CreativeWork", "Movie"},
+		RetiredTypes: []string{"Movie", "Book"},
+		ShadowedTypes: []schemas.ShadowedType{
+			{TypeName: "CreativeWork"},
+			{TypeName: ""},
+			{TypeName: "Book"},
+		},
+	})
+	require.Equal(t, []string{"CreativeWork", "Movie", "Book"}, got,
+		"a name in two decision lists is refused once")
+
+	require.Nil(t, catalogRefusedTypes(nil))
+	require.Nil(t, catalogRefusedTypes(&schemas.AssignPackResult{}))
 }
 
 func TestCatalogTypeConflicts(t *testing.T) {
@@ -154,4 +287,48 @@ func hasRelDef(defs []RelationshipTypeDef, name, source, target string) bool {
 		}
 	}
 	return false
+}
+
+// TestCatalogPackDoesNotDeclareTheReservedRoot pins design D3 on the pack the
+// install assigns and on the report derived from it: the projection carries the
+// reserved root because every ancestor chain resolves through it, but the pack
+// must not declare it — a declaration is a registry row, and the root has none.
+// So the pack declares [CreativeWork, Movie], and the result reports Movie as
+// requested and CreativeWork as the one ancestor this install materialised. The
+// root appears in neither list: it has no row to report.
+func TestCatalogPackDoesNotDeclareTheReservedRoot(t *testing.T) {
+	cat, err := catalog.Load()
+	require.NoError(t, err)
+	proj := catalog.Project(cat, []string{"Movie"})
+
+	hasRoot := false
+	for _, tp := range proj.Types {
+		if tp.Name == catalog.RootTypeName {
+			hasRoot = true
+		}
+	}
+	require.True(t, hasRoot, "the projection still resolves through the reserved root")
+
+	pack := catalogPack(proj, CatalogPackOptions{Name: "schemaorg-catalog", Version: "1.0.0"})
+	require.False(t, hasObjDef(pack.ObjectTypes, catalog.RootTypeName),
+		"the pack must not declare the reserved root: an install would write a synthetic root row")
+	require.True(t, hasObjDef(pack.ObjectTypes, "Movie"))
+	require.True(t, hasObjDef(pack.ObjectTypes, "CreativeWork"),
+		"the ancestor closure below the root is declared, so its parent edge resolves")
+
+	res := describeCatalogInstall("pack-1", true, proj, nil, nil, nil)
+	require.Equal(t, []string{"Movie"}, res.Types,
+		"the requested type only; the ancestor is reported as projected, not requested")
+	require.Equal(t, []string{"CreativeWork"}, res.ProjectedTypes,
+		"the one ancestor this install materialised; the reserved root has no row to report")
+}
+
+// TestWithoutReservedRootKeepsTheCallersSlice pins that filtering the root out
+// of the pack cannot mutate the projection a caller still reports from.
+func TestWithoutReservedRootKeepsTheCallersSlice(t *testing.T) {
+	in := []catalog.Type{{Name: catalog.RootTypeName}, {Name: "Movie"}}
+	out := withoutReservedRoot(in)
+	require.Len(t, out, 1)
+	require.Equal(t, "Movie", out[0].Name)
+	require.Len(t, in, 2, "the input slice is the projection's and must not be altered")
 }

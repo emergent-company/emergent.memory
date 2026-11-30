@@ -948,6 +948,30 @@ func (s *Server) uiObjectSimilarPage(c echo.Context) error {
 	return s.page(c, pageTitle(graphObjectLabel(*data.Obj)+" · Similar"), objectSimilarPage(data))
 }
 
+// uiObjectSessionsPage renders the Sessions subpage: every session related to
+// the object (its standing chat and the agent runs dispatched for it), each
+// linking into the chat workspace. The conversation read is the page's real
+// data and surfaces its failure; object runs are best-effort decoration (see
+// objectSessions).
+func (s *Server) uiObjectSessionsPage(c echo.Context) error {
+	ctx := c.Request().Context()
+	id := c.Param("id")
+	data := s.loadObjectDetailShell(ctx, id, c.QueryParam("from"), objectDetailSurfaceReader)
+	data.Active = "sessions"
+	data.FlashErr = flashError(c)
+	if c.QueryParam("updated") != "" {
+		data.FlashMsg = "Object updated."
+	}
+	if data.LoadErr != nil {
+		return s.page(c, pageTitle("Object"), objectSessionsPage(data, nil, nil))
+	}
+	sessions, err := s.objectSessions(ctx, data.Obj)
+	if err != nil {
+		captureError(err)
+	}
+	return s.page(c, pageTitle(graphObjectLabel(*data.Obj)+" · Sessions"), objectSessionsPage(data, sessions, err))
+}
+
 // uiObjectRelationshipsPage renders the Relationships subpage: the shared
 // object shell plus the relationship list/empty state and the Connect dialog.
 // Edges are already loaded by the shell (for the rail count), so the page does
@@ -1263,7 +1287,8 @@ func similarExcludingLinked(similar []SimilarObject, linked map[string]bool) []S
 // uiObjectStatus applies the object header's status picker. A workflow object
 // with a key goes through the work-item status endpoint so status_changed events
 // and board live-refresh semantics are preserved; an object without a work item
-// (no key) falls back to the generic graph-object update. A preview surface
+// (no key) falls back to the generic graph-object update, which lets the explicit
+// status win over a stored properties["status"] mirror (#1506). A preview surface
 // re-renders the drawer body in place; a page surface redirects with PRG
 // feedback and the optional ?from= trail.
 func (s *Server) uiObjectStatus(c echo.Context) error {
@@ -1280,6 +1305,12 @@ func (s *Server) uiObjectStatus(c echo.Context) error {
 
 	if value == "" {
 		return s.renderObjectWorkResponse(c, surface, id, fmt.Errorf("choose a status"))
+	}
+
+	// The picker has nothing to do when the effective status is already the
+	// chosen one; re-writing it would only append a redundant version.
+	if strings.TrimSpace(obj.Status) == value {
+		return s.renderObjectWorkResponse(c, surface, id, nil)
 	}
 
 	updatedID := id

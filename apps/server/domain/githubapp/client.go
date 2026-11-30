@@ -44,6 +44,10 @@ type PullRequestState struct {
 	HeadSHA   string   `json:"-"`
 	HeadRef   string   `json:"-"`
 	BaseRef   string   `json:"-"`
+	// ChangedFiles sizes a review lane's step budget (#1078): a review that
+	// reads every changed file needs steps roughly proportional to the number
+	// of files, so dispatch raises the definition's base budget by this count.
+	ChangedFiles int `json:"-"`
 }
 
 // APIError is a GitHub REST error carrying the API message only (never a token
@@ -258,6 +262,7 @@ func (c *Client) GetPullRequest(ctx context.Context, repo string, number int) (*
 		Base struct {
 			Ref string `json:"ref"`
 		} `json:"base"`
+		ChangedFiles int `json:"changed_files"`
 	}
 	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), nil, &raw); err != nil {
 		return nil, err
@@ -269,17 +274,18 @@ func (c *Client) GetPullRequest(ctx context.Context, repo string, number int) (*
 		}
 	}
 	return &PullRequestState{
-		Number:    raw.Number,
-		Title:     raw.Title,
-		State:     raw.State,
-		Draft:     raw.Draft,
-		Merged:    raw.Merged,
-		Labels:    labels,
-		UserLogin: raw.User.Login,
-		UserType:  raw.User.Type,
-		HeadSHA:   raw.Head.SHA,
-		HeadRef:   raw.Head.Ref,
-		BaseRef:   raw.Base.Ref,
+		Number:       raw.Number,
+		Title:        raw.Title,
+		State:        raw.State,
+		Draft:        raw.Draft,
+		Merged:       raw.Merged,
+		Labels:       labels,
+		UserLogin:    raw.User.Login,
+		UserType:     raw.User.Type,
+		HeadSHA:      raw.Head.SHA,
+		HeadRef:      raw.Head.Ref,
+		BaseRef:      raw.Base.Ref,
+		ChangedFiles: raw.ChangedFiles,
 	}, nil
 }
 

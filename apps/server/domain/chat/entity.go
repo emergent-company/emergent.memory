@@ -96,6 +96,11 @@ type ListConversationsParams struct {
 	// same project/owner/archive filters and are merged back by updated_at, so
 	// the page is never longer than necessary but is always groupable.
 	IncludeAncestors bool
+	// CanonicalID narrows the list to conversations linked to one object (their
+	// canonical id). It is how the object page finds the object's standing chat
+	// without paging through a busy project's conversation list; empty applies no
+	// filter. The handler validates it as a UUID.
+	CanonicalID string
 }
 
 // ListConversationsResult contains the result of listing conversations

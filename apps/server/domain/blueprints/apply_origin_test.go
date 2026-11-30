@@ -27,7 +27,7 @@ func TestApply_OriginBuiltin_UsesGlobalPack(t *testing.T) {
 			Name:    name,
 			Version: version,
 			ObjectTypes: []ObjectTypeDef{{
-				Name: "Thing", Label: "Thing", Properties: map[string]any{},
+				Name: "Widget", Label: "Widget", Properties: map[string]any{},
 			}},
 		}},
 	}))
@@ -76,7 +76,7 @@ func TestApply_OriginBuiltin_RefreshesStaleGlobalPack(t *testing.T) {
 	_, err := upsertBuiltinSchemaPack(ctx, schemasRepo.DB(), PackManifest{
 		Name: name, Version: version,
 		ObjectTypes: []ObjectTypeDef{{
-			Name: "Thing", Label: "Thing",
+			Name: "Widget", Label: "Widget",
 			Properties: map[string]any{"event_time": map[string]any{"type": "string"}},
 		}},
 	})
@@ -87,7 +87,7 @@ func TestApply_OriginBuiltin_RefreshesStaleGlobalPack(t *testing.T) {
 		Packs: []PackManifest{{
 			Name: name, Version: version,
 			ObjectTypes: []ObjectTypeDef{{
-				Name: "Thing", Label: "Thing",
+				Name: "Widget", Label: "Widget",
 				Properties: map[string]any{"event_time": map[string]any{"type": "string", "title": "Event time"}},
 			}},
 		}},
@@ -132,7 +132,7 @@ func TestApply_OriginUser_ProjectScopedPack_NoCrossProjectReuse(t *testing.T) {
 	manifest := json.RawMessage(mustJSON(t, BlueprintManifest{
 		Packs: []PackManifest{{
 			Name: name, Version: version,
-			ObjectTypes: []ObjectTypeDef{{Name: "Thing", Properties: map[string]any{}}},
+			ObjectTypes: []ObjectTypeDef{{Name: "Widget", Properties: map[string]any{}}},
 		}},
 	}))
 

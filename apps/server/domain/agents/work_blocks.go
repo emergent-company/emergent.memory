@@ -68,6 +68,41 @@ func (r *Repository) upsertWorkBlockReportInserted(ctx context.Context, b *WorkB
 	return inserted, err
 }
 
+// ReapOrphanedWorkBlocks deletes block rows whose canonical identity no longer
+// has a live HEAD object. It returns how many rows it removed.
+//
+// The block is keyed by canonical_id and suppresses dispatch for the HEAD of
+// that identity. Once every version is superseded by a tombstone (or the chain
+// has no live HEAD at all), there is no live subject for the block to suppress,
+// so nothing in the system can observe or clear it: the reconciler only lists
+// live main-graph HEADs (ListWorkObjectsByStatus), the board projects the HEAD,
+// and the step-limit derivation has no run to judge. Without this sweep such
+// rows accumulate silently and over-report "parked" items forever (prod #1253).
+//
+// A HEAD on any branch counts as live: a branch copy shares the canonical id,
+// and a merge can bring the object back onto the main graph, so its park must
+// survive. The delete therefore removes only identities that are gone in every
+// live form — the class of row the delete is meant to close.
+func (r *Repository) ReapOrphanedWorkBlocks(ctx context.Context) (int, error) {
+	if r == nil {
+		return 0, nil
+	}
+	res, err := r.db.NewRaw(`
+		DELETE FROM kb.work_blocks wb
+		 WHERE NOT EXISTS (
+		       SELECT 1
+		         FROM kb.graph_objects go
+		        WHERE go.canonical_id = wb.canonical_id
+		          AND go.supersedes_id IS NULL
+		          AND go.deleted_at IS NULL)`,
+	).Exec(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("reap orphaned work blocks: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // ClearWorkBlock removes the block row. It returns whether a row existed.
 func (r *Repository) ClearWorkBlock(ctx context.Context, canonicalID string) (bool, error) {
 	res, err := r.db.NewDelete().
@@ -326,7 +361,7 @@ func (r *Repository) EscalateStepLimitExhausted(ctx context.Context, projectID, 
 		return nil
 	}
 	desc := fmt.Sprintf(
-		"class=%s: automatic resume budget exhausted after %d step-limit stops. The item is still blocked; unblock or retry it to continue.",
+		"class=%s: automatic resume budget exhausted after %d step-limit stops. The item is still blocked; unblock or retry it to continue, and raise max_steps on the owning agent definition if the work does not fit its budget.",
 		FailureClassStepLimit, exhaustions,
 	)
 	sourceType := "work_object"

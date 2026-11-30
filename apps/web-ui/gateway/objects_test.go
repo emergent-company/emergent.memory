@@ -5413,6 +5413,49 @@ func TestUIObjectStatusAndAssignee(t *testing.T) {
 		}
 	})
 
+	// A source-synced issue mirror is keyless but still a board-enabled work
+	// item. It has no work-item route to call, so the header uses the generic
+	// update, which the server makes honour the explicit status over the stored
+	// properties["status"] mirror instead of silently dropping it (#1506).
+	t.Run("keyless board-enabled object falls back to the generic update", func(t *testing.T) {
+		f := &fakeMemory{
+			compiled: compiled,
+			objects: []GraphObject{{
+				ID: "o1", CanonicalID: "c1", Type: "Task",
+				Status:     "blocked",
+				Properties: map[string]any{"status": "blocked"},
+			}},
+		}
+		_, e := newServer(f)
+
+		rec := post(e, "/objects/o1/status", "status=ready")
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/objects/o1?updated=1" {
+			t.Fatalf("status redirect = %d %q, want 303 /objects/o1?updated=1", rec.Code, rec.Header().Get("Location"))
+		}
+		if f.lastStatusTo != "" {
+			t.Errorf("SetWorkItemStatus called for a keyless object: %q", f.lastStatusTo)
+		}
+		if f.lastUpdateReq == nil || f.lastUpdateReq.Status == nil || *f.lastUpdateReq.Status != "ready" {
+			t.Errorf("UpdateObject status = %+v, want ready", f.lastUpdateReq)
+		}
+	})
+
+	t.Run("choosing the effective status writes nothing", func(t *testing.T) {
+		f := &fakeMemory{
+			compiled: compiled,
+			objects:  []GraphObject{{ID: "o1", CanonicalID: "c1", Type: "Task", Status: "blocked"}},
+		}
+		_, e := newServer(f)
+
+		rec := post(e, "/objects/o1/status", "status=blocked")
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303", rec.Code)
+		}
+		if f.lastStatusTo != "" || f.lastUpdateReq != nil {
+			t.Errorf("no-op status change still wrote: SetWorkItemStatus=%q UpdateObject=%+v", f.lastStatusTo, f.lastUpdateReq)
+		}
+	})
+
 	t.Run("failure redirects with an err flash", func(t *testing.T) {
 		f := &fakeMemory{
 			compiled:      compiled,

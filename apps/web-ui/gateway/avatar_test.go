@@ -66,7 +66,7 @@ func TestAvatarSrc(t *testing.T) {
 		{"protocol-relative URL", "//cdn/x.png", "//cdn/x.png"},
 		{"root-relative path", "/static/x.png", "/static/x.png"},
 		{"session-scoped avatar proxy is dropped", "/api/user/avatar?v=k1", ""},
-		{"absolute avatar proxy is dropped", "https://app.dev.memory.emergent-company.ai/api/user/avatar?v=k1", ""},
+		{"absolute avatar proxy is dropped", "https://app.example.com/api/user/avatar?v=k1", ""},
 		{"data URI", "data:image/png;base64,AAA", "data:image/png;base64,AAA"},
 		{"bare object key is not a URL", "avatars/abc.png", ""},
 		{"empty", "", ""},

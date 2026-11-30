@@ -73,7 +73,7 @@ The app can be configured at three levels, resolved in this order when a connect
    **Settings → Credentials**. If the project has several apps for that vendor, connecting without a
    selection fails with an error asking you to choose one.
 3. **Organization** — the only org-level app for the vendor. Managed by an `org_admin` under
-   **Organization Settings → Data source OAuth apps**.
+   **Organization settings → Data source OAuth clients**.
 4. **Deployment default** — a centrally configured app set via `SOURCES_OAUTH_GOOGLE_CLIENT_ID` /
    `SOURCES_OAUTH_GOOGLE_CLIENT_SECRET` (no setup needed by users).
 
@@ -107,7 +107,7 @@ organization apps are managed by org admins.
 
 ### The organization OAuth apps table
 
-**Organization Settings → Data source OAuth apps** is the same list at organization scope, with an
+**Organization settings → Data source OAuth clients** is the same list at organization scope, with an
 **Add OAuth app** action. The editor shows the authorized redirect URIs for every provider of the
 vendor, so one Google app can be registered for both the Drive and Gmail callbacks.
 
@@ -193,7 +193,7 @@ secret, scopes, and strategy. This app is used only for that project.
 </TabItem>
 <TabItem label="Organization-level">
 
-An `org_admin` opens **Organization Settings → Data source OAuth clients**, chooses Google Drive,
+An `org_admin` opens **Organization settings → Data source OAuth clients**, chooses Google Drive,
 and enters the Client ID, Client secret, scopes, and strategy. This app is used for every project
 in the org that has not configured its own.
 

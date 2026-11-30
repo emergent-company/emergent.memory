@@ -276,12 +276,19 @@ func compileTypeNodes(types []ObjectTypeSchema) []TypeNode {
 // on each non-shadowed compiled type. Parent stays exactly what the pack
 // declared, so a caller can still tell "declared no parent" from "declared the
 // root".
+//
+// The merge is the compiled set's own declarations plus, for a type whose
+// ancestry belongs to the shipped catalogue's tree, the root's declaration the
+// set no longer carries (see type_tree_root.go): #1515 stopped the catalogue
+// install declaring the root, so without it every catalogue type would resolve
+// as if the root declared nothing while Ancestors still named it.
 func applyTypeInheritance(resolver *TypeTreeResolver, types []ObjectTypeSchema) error {
+	root, rootOK := compiledTypeRoot(resolver)
 	for i := range types {
 		if types[i].Shadowed {
 			continue
 		}
-		eff, err := resolver.Effective(types[i].Name)
+		eff, err := resolveCompiledType(resolver, root, rootOK, types[i].Name)
 		if err != nil {
 			return err
 		}
@@ -301,8 +308,9 @@ func applyTypeInheritance(resolver *TypeTreeResolver, types []ObjectTypeSchema) 
 }
 
 // TypeParityDiff is one type whose resolved property set differs from its own
-// declarations. Inherited lists the keys the resolver adds (expected: they come
-// from ancestors) and Missing lists own keys the resolved set dropped.
+// declarations. Inherited lists the keys the resolver adds — an ancestor's, or
+// the shipped root's for a catalogue type whose set does not declare it — and
+// Missing lists own keys the resolved set dropped.
 //
 // Missing is unreachable by construction — applyTypeInheritance starts from the
 // type's own declarations and lets an ancestor fill only a key the child has not
@@ -320,17 +328,23 @@ type TypeParityDiff struct {
 // set with no ancestors the two are equal and the report is empty, and for a
 // set with ancestors the only difference is the inherited keys. A Missing entry
 // is a resolution bug, not an expected difference.
+//
+// It resolves through the same path applyTypeInheritance uses, so the keys it
+// reports as inherited are exactly the ones the compiled view adds — including
+// the reserved root's declaration a catalogue type inherits from a set that no
+// longer declares the root.
 func TypeParityReport(types []ObjectTypeSchema) ([]TypeParityDiff, error) {
 	resolver, err := NewTypeTreeResolver(compileTypeNodes(types))
 	if err != nil {
 		return nil, err
 	}
+	root, rootOK := compiledTypeRoot(resolver)
 	var report []TypeParityDiff
 	for i := range types {
 		if types[i].Shadowed {
 			continue
 		}
-		eff, err := resolver.Effective(types[i].Name)
+		eff, err := resolveCompiledType(resolver, root, rootOK, types[i].Name)
 		if err != nil {
 			return nil, err
 		}

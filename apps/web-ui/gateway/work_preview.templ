@@ -110,7 +110,7 @@ templ workPreviewRuns(runs []WorkItemRun) {
 }
 
 // workPreviewRunRow is one run's summary: agent + status + start, steps and
-// duration, the outcome line, then the PR and transcript links.
+// duration, the outcome, then the PR and transcript links.
 templ workPreviewRunRow(row boardRunRow) {
 	<div class="rounded-box border border-base-content/10 px-2.5 py-1.5" data-testid="board-run-row" data-run-id={ row.ID }>
 		<div class="flex flex-wrap items-center gap-1.5">
@@ -127,7 +127,7 @@ templ workPreviewRunRow(row boardRunRow) {
 			}
 		</div>
 		if row.Outcome != "" {
-			<p class={ "mt-1 text-xs break-words " + boardRunOutcomeClass(row.OutcomeTone) } data-testid="board-run-outcome">{ row.Outcome }</p>
+			@workPreviewRunOutcome(row)
 		}
 		<div class="mt-1 flex flex-wrap items-center gap-2 text-[10px]">
 			if row.PRURL != "" {
@@ -142,6 +142,69 @@ templ workPreviewRunRow(row boardRunRow) {
 			<a href={ tpl.URL("/runs/" + url.PathEscape(row.ID)) } class="link link-hover text-muted" data-testid="board-run-link">View run</a>
 		</div>
 	</div>
+}
+
+// workPreviewRunOutcome renders a run's outcome as sanitized markdown. The
+// outcome is agent-authored prose (a final summary, a failure message), so the
+// row used to print its markdown source literally — "## PR" and "**URL:**" read
+// as punctuation rather than a heading and bold text. It now goes through
+// renderMarkdown, the same sanitized renderer the transcript and object preview
+// use, inside the `.memory-md` wrapper those surfaces share.
+//
+// The drawer is narrow and a run's summary can be long, so the rendered body is
+// clamped to ten lines (Tailwind's `line-clamp-10`; the literal class is what
+// makes the utility part of the CSS build). "Full text" opens a modal carrying
+// the complete outcome, so the clamp never hides content: it only keeps one run
+// from pushing the rest of the section off the pane.
+//
+// The captured board-run-outcome anchor stays on the wrapper, and the tone class
+// still colours the body: an error reads in the error colour, a parked run in
+// the warning colour, an ordinary summary muted.
+templ workPreviewRunOutcome(row boardRunRow) {
+	{{ body := renderMarkdown(row.Outcome) }}
+	{{ modalID := "board-run-outcome-modal-" + row.ID }}
+	<div class="mt-1" data-testid="board-run-outcome">
+		<div class={ "memory-md line-clamp-10 text-xs break-words " + boardRunOutcomeClass(row.OutcomeTone) }>@tpl.Raw(body)</div>
+		<div class="mt-1 flex justify-end">
+			@ui.Button(ui.ButtonProps{
+				Type:    ui.ButtonTypeButton,
+				Variant: ui.ButtonGhost,
+				Size:    ui.ButtonXS,
+				Icon:    "lucide--maximize-2",
+				Attrs: tpl.Attributes{
+					"data-dialog-open": modalID,
+					"data-testid":      "board-run-outcome-expand",
+				},
+			}) {
+				Full text
+			}
+		</div>
+	</div>
+	@ui.Dialog(ui.DialogProps{
+		ID:       modalID,
+		BoxClass: "max-w-2xl",
+		Attrs: tpl.Attributes{
+			"aria-labelledby": modalID + "-title",
+			"data-testid":     "board-run-outcome-modal",
+		},
+	}) {
+		@ui.DialogTitle(ui.DialogTitleProps{ID: modalID + "-title"}) {
+			Run outcome
+		}
+		<div class="mt-2" data-testid="board-run-outcome-full">
+			<div class="memory-md max-h-[70vh] overflow-auto text-sm">@tpl.Raw(body)</div>
+		</div>
+		<div class="modal-action">
+			@ui.Button(ui.ButtonProps{
+				Type:    ui.ButtonTypeButton,
+				Variant: ui.ButtonGhost,
+				Size:    ui.ButtonSM,
+				Attrs:   tpl.Attributes{"data-dialog-close": ""},
+			}) {
+				Close
+			}
+		</div>
+	}
 }
 
 // workPreviewDeliverables renders the declared deliverables of a work item's

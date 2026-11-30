@@ -483,6 +483,9 @@ func (s *Server) uiWorkComment(c echo.Context) error {
 
 func (s *Server) uiWorkRetry(c echo.Context) error {
 	_, err := s.memory.RetryWorkItem(c.Request().Context(), c.Param("canonicalId"))
+	if surface := objectWorkSurfaceFromForm(c); surface.Preview {
+		return s.renderWorkBlockPreview(c, surface, err)
+	}
 	if returnTo := safeLocalPath(c.FormValue("return_to")); returnTo != "" {
 		if err != nil {
 			return redirectWithError(c, returnTo, err)
@@ -503,12 +506,23 @@ func (s *Server) uiWorkContinue(c echo.Context) error {
 	if returnTo == "" {
 		returnTo = workBoardReturnPath(c.Request().Form["type"])
 	}
+	surface := objectWorkSurfaceFromForm(c)
 	cont, ok := s.memory.(continuer)
 	if !ok {
-		return redirectWithError(c, returnTo, fmt.Errorf("continue is not supported by this backend"))
+		err := fmt.Errorf("continue is not supported by this backend")
+		if surface.Preview {
+			return s.renderWorkBlockPreview(c, surface, err)
+		}
+		return redirectWithError(c, returnTo, err)
 	}
 	if _, err := cont.ContinueWorkItem(c.Request().Context(), c.Param("canonicalId")); err != nil {
+		if surface.Preview {
+			return s.renderWorkBlockPreview(c, surface, err)
+		}
 		return redirectWithError(c, returnTo, err)
+	}
+	if surface.Preview {
+		return s.renderWorkBlockPreview(c, surface, nil)
 	}
 	return c.Redirect(http.StatusSeeOther, returnTo)
 }
@@ -698,6 +712,10 @@ func workFailureClassLabel(class string) string {
 		return "timeout"
 	case "cancelled":
 		return "cancelled"
+	case "worker_lost":
+		return "worker lost"
+	case "superseded":
+		return "superseded"
 	case "failed":
 		return "failed"
 	default:
@@ -726,6 +744,10 @@ func workAttentionText(class string) string {
 		return "interrupted by a server restart"
 	case "cancelled":
 		return "cancelled by a person"
+	case "worker_lost":
+		return "the worker running it disappeared"
+	case "superseded":
+		return "replaced by a newer run"
 	default:
 		return "the run ended without finishing"
 	}

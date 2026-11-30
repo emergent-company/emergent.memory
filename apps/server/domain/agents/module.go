@@ -81,10 +81,21 @@ var Module = fx.Module("agents",
 		registerHandlerWorkActions,
 		registerHandlerTriggerService,
 		registerCitationSchemaRepo,
+		registerTypeTreeReader,
 		registerWorkBudgetParkNotifier,
 		registerSkillCaptureAdapter,
 	),
 )
+
+// registerTypeTreeReader installs the schemas repository as the executor's
+// object-type tree reader, so an agent's objectTypes allowlist is expanded to
+// its descendants at scope derivation (design D11). Optional: a nil dependency
+// leaves the allowlist exact-name only.
+func registerTypeTreeReader(executor *AgentExecutor, schemasRepo *schemas.Repository) {
+	if executor != nil && schemasRepo != nil {
+		executor.SetTypeTreeReader(schemasRepo)
+	}
+}
 
 // registerCitationSchemaRepo attaches the compiled-type source to the read-side
 // citation derivations (REST run transcript, share live emit, share replay,

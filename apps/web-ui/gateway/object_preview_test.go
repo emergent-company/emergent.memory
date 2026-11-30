@@ -1005,3 +1005,144 @@ func TestObjectPreviewMarkdownIsCapped(t *testing.T) {
 		t.Errorf("under-cap markdown must render whole: %q truncated=%v", body, truncated)
 	}
 }
+
+// TestObjectPreviewWorkBlockCarriesDrawerSurface is the captured feedback from
+// #1486: the durable work block the object page shows must also be exposed in
+// the shared preview drawer. In the drawer its actions swap #object-preview-body
+// and carry the drawer's surface context (surface=preview, object_id, rel), so
+// repairing a block refreshes the preview instead of navigating away.
+func TestObjectPreviewWorkBlockCarriesDrawerSurface(t *testing.T) {
+	obj := &GraphObject{ID: "o1", CanonicalID: "o1", Type: "Task", Key: "t1", Status: "in_progress"}
+	work := &WorkItem{
+		CanonicalID: "o1", Type: "Task", Key: "t1", Status: "blocked",
+		Blocked: true, BlockReason: "Agent run exhausted its step limit.", BlockedAt: "2026-11-29T14:28:53Z",
+		LatestRunFailureClass: "step_limit",
+	}
+	html := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{TypeLabel: "Task", HasWorkflow: true}, nil, objectPreviewChrome{
+		Status:  &objectStatusControl{Show: true, Options: []string{"in_progress", "done"}},
+		Surface: objectWorkControlTarget{ObjectID: obj.ID, Preview: true, Rel: "r1"},
+		Work:    work,
+	}))
+
+	for _, want := range []string{
+		`data-testid="object-work-block"`,
+		"blocked",
+		"step_limit",
+		"Agent run exhausted its step limit.",
+		"/work/items/o1/clear-block",
+		"/work/items/o1/retry",
+		`hx-target="#object-preview-body"`,
+		`hx-swap="innerHTML"`,
+		`name="surface" value="preview"`,
+		`name="object_id" value="o1"`,
+		`name="rel" value="r1"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("drawer preview work block missing %q\n%s", want, html)
+		}
+	}
+	// The drawer form must not carry the page's redirect context.
+	if strings.Contains(html, `name="return_to"`) {
+		t.Errorf("drawer work block must not post a return_to redirect:\n%s", html)
+	}
+}
+
+// TestObjectPreviewWorkBlockStaleHidesRetry pins the stale rule in the drawer:
+// an object already finished keeps only "Clear stale block"; retry would
+// re-run work nobody wants.
+func TestObjectPreviewWorkBlockStaleHidesRetry(t *testing.T) {
+	obj := &GraphObject{ID: "o1", CanonicalID: "o1", Type: "Task", Key: "t1", Status: "done"}
+	work := &WorkItem{CanonicalID: "o1", Status: "blocked", Blocked: true, BlockReason: "stuck"}
+	html := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{TypeLabel: "Task"}, nil, objectPreviewChrome{
+		Surface: objectWorkControlTarget{ObjectID: obj.ID, Preview: true},
+		Work:    work,
+	}))
+	if !strings.Contains(html, "Clear stale block") {
+		t.Errorf("stale drawer block should label its clear action:\n%s", html)
+	}
+	if strings.Contains(html, "/work/items/o1/retry") {
+		t.Errorf("stale drawer block must not offer retry:\n%s", html)
+	}
+}
+
+// TestObjectPreviewWorkOutcomeCarriesDrawerSurface pins the run-outcome strip
+// in the drawer: a terminal failure retries, a recoverable park continues, and
+// both post to the drawer surface.
+func TestObjectPreviewWorkOutcomeCarriesDrawerSurface(t *testing.T) {
+	obj := &GraphObject{ID: "o1", CanonicalID: "o1", Type: "Task", Key: "t1", Status: "in_progress"}
+	render := func(class string) string {
+		return renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{TypeLabel: "Task"}, nil, objectPreviewChrome{
+			Surface: objectWorkControlTarget{ObjectID: obj.ID, Preview: true},
+			Work: &WorkItem{
+				CanonicalID: "o1", Status: "in_progress",
+				LatestRunStatus: "failed", LatestRunFailureClass: class,
+			},
+		}))
+	}
+
+	failed := render("step_watchdog")
+	for _, want := range []string{
+		`data-testid="object-work-attention"`,
+		"/work/items/o1/retry",
+		`hx-target="#object-preview-body"`,
+		`name="surface" value="preview"`,
+	} {
+		if !strings.Contains(failed, want) {
+			t.Errorf("drawer outcome strip missing %q\n%s", want, failed)
+		}
+	}
+
+	parked := render("step_limit")
+	if !strings.Contains(parked, "/work/items/o1/continue") || strings.Contains(parked, "/work/items/o1/retry") {
+		t.Errorf("a step-limit park in the drawer must expose continue, not retry:\n%s", parked)
+	}
+}
+
+// TestObjectWorkBlockPanelPageSurfaceKeepsRedirect pins the page half: the
+// detail page's block panel still posts a return_to and does not htmx-swap the
+// drawer body.
+func TestObjectWorkBlockPanelPageSurfaceKeepsRedirect(t *testing.T) {
+	obj := &GraphObject{ID: "o1", CanonicalID: "o1", Type: "Task", Key: "t1", Status: "blocked"}
+	work := &WorkItem{CanonicalID: "o1", Status: "blocked", Blocked: true, BlockReason: "stuck"}
+	html := renderHTML(t, objectWorkBlockPanel(obj, work, objectWorkControlTarget{ObjectID: obj.ID}))
+	if !strings.Contains(html, `name="return_to" value="/objects/o1"`) {
+		t.Errorf("page block panel lost its return_to redirect:\n%s", html)
+	}
+	for _, not := range []string{`hx-target="#object-preview-body"`, `name="surface"`} {
+		if strings.Contains(html, not) {
+			t.Errorf("page block panel must not carry drawer context %q:\n%s", not, html)
+		}
+	}
+}
+
+// TestObjectWorkControlMenusUnfoldRightInDrawer is the captured feedback from
+// #1497: the preview drawer's status menu was anchored by its end edge
+// (dropdown-end), so it hung most of a menu width past the drawer's leading
+// edge and was clipped by the drawer body's scroll container — it read as
+// sliding under the page content. The drawer's status/assignee pickers must
+// unfold to the right (start-edge alignment) so the whole menu stays inside the
+// drawer. The full object page's metadata rail has room to the left and keeps
+// the end alignment.
+func TestObjectWorkControlMenusUnfoldRightInDrawer(t *testing.T) {
+	obj := &GraphObject{ID: "o1", Type: "Task", Key: "t1", Status: "ready", Assignee: "sam"}
+	drawer := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{TypeLabel: "Task", HasWorkflow: true}, nil, objectPreviewChrome{
+		Status:    &objectStatusControl{Show: true, Options: []string{"ready", "review", "done"}},
+		Assignees: []boardAssigneeCandidate{{Value: "sam", Label: "sam"}},
+		Surface:   objectWorkControlTarget{ObjectID: obj.ID, Preview: true, Actions: "board"},
+	}))
+	if got := strings.Count(drawer, `class="dropdown dropdown-start"`); got != 2 {
+		t.Errorf("drawer status/assignee pickers should unfold right (dropdown-start), got %d:\n%s", got, drawer)
+	}
+	if strings.Contains(drawer, "dropdown-end") {
+		t.Errorf("drawer picker still anchors its end edge, so its menu hangs outside the drawer:\n%s", drawer)
+	}
+
+	page := renderHTML(t, objectWorkflowPanel(obj,
+		&objectStatusControl{Show: true, Options: []string{"ready", "review", "done"}},
+		[]boardAssigneeCandidate{{Value: "sam", Label: "sam"}},
+		objectWorkControlTarget{ObjectID: obj.ID},
+	))
+	if got := strings.Count(page, `class="dropdown dropdown-end"`); got != 2 {
+		t.Errorf("object page rail should keep the end alignment, got %d:\n%s", got, page)
+	}
+}

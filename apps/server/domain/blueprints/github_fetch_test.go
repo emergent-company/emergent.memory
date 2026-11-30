@@ -695,8 +695,8 @@ func TestService_ImportFromGitHub_AtomicRollback_PackBearing(t *testing.T) {
 	packYAML := `name: ` + packName + `
 version: 1.0.0
 objectTypes:
-  - name: Thing
-    label: Thing
+  - name: Widget
+    label: Widget
 `
 	// failureLimit is an int on agents.AgentWorkConfig; a string makes
 	// applyWorkConfig fail AFTER applyPacks has created and claimed the pack.

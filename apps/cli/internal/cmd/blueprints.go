@@ -1094,15 +1094,21 @@ Examples:
 }
 
 type catalogInstallResult struct {
-	PackID        string   `json:"packId"`
-	Created       bool     `json:"created"`
-	Types         []string `json:"types"`
-	Relationships []string `json:"relationships"`
-	Deferred      []string `json:"deferred"`
-	Removed       []string `json:"removed"`
-	Merged        []string `json:"merged"`
-	Unknown       []string `json:"unknown"`
-	Problems      []string `json:"problems"`
+	PackID  string `json:"packId"`
+	Created bool   `json:"created"`
+	// Types is the requested ∪ already-held set; the reserved root never
+	// appears (it has no registry row).
+	Types []string `json:"types"`
+	// ProjectedTypes are the catalogue ancestors this install materialised so a
+	// requested type's parent resolves. The JSON field is projectedTypes; the
+	// registry's own results call the same idea projected_types.
+	ProjectedTypes []string `json:"projectedTypes"`
+	Relationships  []string `json:"relationships"`
+	Deferred       []string `json:"deferred"`
+	Removed        []string `json:"removed"`
+	Merged         []string `json:"merged"`
+	Unknown        []string `json:"unknown"`
+	Problems       []string `json:"problems"`
 }
 
 func runBlueprintsCatalogInstall(cmd *cobra.Command, args []string) error {
@@ -1153,6 +1159,9 @@ func runBlueprintsCatalogInstall(cmd *cobra.Command, args []string) error {
 	}
 	_, _ = fmt.Fprintf(out, "Catalog pack %s.\n", action)
 	_, _ = fmt.Fprintf(out, "Types (%d): %s\n", len(res.Types), strings.Join(res.Types, ", "))
+	if len(res.ProjectedTypes) > 0 {
+		_, _ = fmt.Fprintf(out, "Projected ancestors (%d, installed so the parent edges resolve): %s\n", len(res.ProjectedTypes), strings.Join(res.ProjectedTypes, ", "))
+	}
 	if len(res.Relationships) > 0 {
 		_, _ = fmt.Fprintf(out, "Active relationships (%d): %s\n", len(res.Relationships), strings.Join(res.Relationships, ", "))
 	}

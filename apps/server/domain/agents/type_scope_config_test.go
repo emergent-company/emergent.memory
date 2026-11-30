@@ -189,17 +189,17 @@ func TestGraphTypeAllowlistDTORoundTrip(t *testing.T) {
 // independent of which surface invoked the run (#1695).
 func TestResolveTypeScope(t *testing.T) {
 	t.Run("default definition is unrestricted", func(t *testing.T) {
-		if got := resolveTypeScope(nil); got != nil {
+		if got := testResolveTypeScope(t, nil); got != nil {
 			t.Fatalf("nil definition scope = %#v, want nil (all types)", got)
 		}
-		if got := resolveTypeScope(&AgentDefinition{}); got != nil {
+		if got := testResolveTypeScope(t, &AgentDefinition{}); got != nil {
 			t.Fatalf("empty definition scope = %#v, want nil (all types)", got)
 		}
 	})
 
 	t.Run("object-only allowlist leaves relationships unrestricted", func(t *testing.T) {
 		def := &AgentDefinition{Config: map[string]any{objectTypesConfigKey: []string{"Law"}}}
-		scope := resolveTypeScope(def)
+		scope := testResolveTypeScope(t, def)
 		if scope == nil || !scope.AllowsObject("Law") || scope.AllowsObject("Person") {
 			t.Fatalf("object scope wrong: %#v", scope)
 		}
@@ -210,7 +210,7 @@ func TestResolveTypeScope(t *testing.T) {
 
 	t.Run("relationship-only allowlist leaves objects unrestricted", func(t *testing.T) {
 		def := &AgentDefinition{Config: map[string]any{relationshipTypesConfigKey: []string{"CITES"}}}
-		scope := resolveTypeScope(def)
+		scope := testResolveTypeScope(t, def)
 		if scope == nil || !scope.AllowsRelationship("CITES") || scope.AllowsRelationship("AMENDS") {
 			t.Fatalf("relationship scope wrong: %#v", scope)
 		}
@@ -224,9 +224,9 @@ func TestResolveTypeScope(t *testing.T) {
 			objectTypesConfigKey:       []string{"Law", "Regulation"},
 			relationshipTypesConfigKey: []string{"CITES"},
 		}}
-		want := resolveTypeScope(def)
+		want := testResolveTypeScope(t, def)
 		for _, surface := range []string{"trigger", "a2a", "chat", "chat-completions"} {
-			got := resolveTypeScope(def)
+			got := testResolveTypeScope(t, def)
 			if got == nil {
 				t.Fatalf("%s: scope is nil", surface)
 			}
@@ -245,7 +245,7 @@ func TestResolveTypeScope(t *testing.T) {
 
 	t.Run("scope threads through context", func(t *testing.T) {
 		def := &AgentDefinition{Config: map[string]any{objectTypesConfigKey: []string{"Law"}}}
-		ctx := mcp.ContextWithTypeScope(t.Context(), resolveTypeScope(def))
+		ctx := mcp.ContextWithTypeScope(t.Context(), testResolveTypeScope(t, def))
 		got := mcp.TypeScopeFromContext(ctx)
 		if got == nil || !got.AllowsObject("Law") || got.AllowsObject("Person") {
 			t.Fatalf("context scope = %#v", got)

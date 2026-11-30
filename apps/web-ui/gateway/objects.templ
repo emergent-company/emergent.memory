@@ -1001,7 +1001,7 @@ templ ObjectDetailPage(data objectDetailShellData, labelSuggestions []string, pr
 		if data.Obj != nil {
 			<div class="grid grid-cols-1 gap-10 xl:grid-cols-[minmax(0,1fr)_17rem]" data-testid="object-detail-page">
 				<div class="order-2 flex min-w-0 flex-col gap-6 xl:order-1">
-					@objectWorkBlockPanel(data.Obj, data.WorkItem)
+					@objectWorkBlockPanel(data.Obj, data.WorkItem, data.workControlTarget())
 					if len(data.ViewSections) > 0 {
 						@objectViewSectionList(data.Obj.ID, data.ViewSections, data.TypeUIByType, objectViewSurfaceOverview)
 					} else if data.HasView {

@@ -12,8 +12,8 @@
 # the guard with --root/--baseline, and asserts the exit status plus the
 # reported evidence. The last cases keep the guard wired into
 # scripts/preflight/all.sh (a guard nobody wires is a guard nobody runs) and run
-# the real tree against its real baseline, which is the checklist of jobs that
-# still need `workflows: write` to take the `environment:` line.
+# the real tree against its real baseline, which must be empty now that every
+# signing/App job declares the environment that owns its secrets.
 #
 # Usage:
 #   .github/scripts/check-secret-environments.test.sh
@@ -229,13 +229,13 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# The real tree against the real baseline: every remaining finding is one of
-# the four known jobs, and the baseline has no stale entry.
+# The real tree against the real baseline: no job reads a signing/App secret
+# without its environment, and the baseline has no stale entry.
 # ---------------------------------------------------------------------------
 out=$(cd "$real_root" && python3 "$guard" 2>&1)
 status=$?
 expect_status 0 "the real tree passes against its baseline"
-expect_out "4 baselined job(s)" "the four blocked jobs are the whole baseline"
+expect_out "0 baselined job(s)" "no job is left awaiting its environment line"
 
 if (( failures > 0 )); then
   printf 'check-secret-environments.test: %d/%d checks failed\n' "$failures" "$checks" >&2

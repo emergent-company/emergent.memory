@@ -21,20 +21,44 @@ type CatalogPackOptions struct {
 
 // CatalogInstallResult reports what a catalog install/reconcile did.
 type CatalogInstallResult struct {
-	PackID        string   `json:"packId"`
-	Created       bool     `json:"created"`
+	PackID  string `json:"packId"`
+	Created bool   `json:"created"`
+	// Types are the types the install holds that the caller did not get through
+	// the ancestor closure: in additive mode the caller's request unioned with
+	// the types this catalog pack already provided; with replace the request is
+	// authoritative, so the requested set. Excluded either way: the ancestors the
+	// projection added, every name the registry refused to write (a type another
+	// pack owns, or a declaration the project retired), and the reserved root.
+	// The root is implicit in every project and the install writes no row for it
+	// (design D3), so reporting it here would present a reserved name as an
+	// installed type.
 	Types         []string `json:"types"`
 	Relationships []string `json:"relationships"`
 	Deferred      []string `json:"deferred"`
-	Removed       []string `json:"removed,omitempty"`
+	// Removed are the installed types this install actually stops declaring. It
+	// is derived from the new pack, not from the request-vs-installed diff: a
+	// replace install that drops one type can still need an ancestor the dropped
+	// type shared (install {"Movie","Person"} then replace {"Movie"} keeps
+	// CreativeWork because the new pack declares it), so a name the new pack
+	// still declares is not removed. The reserved root never appears either: the
+	// pack never declares it (design D3) and the install writes no root row, so
+	// there is nothing for it to stop declaring. See catalogRemovedTypes.
+	Removed []string `json:"removed,omitempty"`
 	// Merged are the requested types the caller named in Extend, which the
 	// catalog pack now owns: its declaration became the live definition and the
 	// property definitions both packs declare were merged additively.
 	Merged []string `json:"merged,omitempty"`
-	// ProjectedTypes are the catalogue ancestors the install materialised so a
-	// named type's declared parent resolves — types the caller did not ask for
-	// (design D5). The install result reports them under the same name the
-	// registry's batch and pack-install results use.
+	// ProjectedTypes are the catalogue ancestors this install newly wrote a row
+	// for so a requested type's declared parent resolves — types the caller did
+	// not ask for (design D5). A name appears here only when the install
+	// materialised it: it is below the reserved root (which has no row, design
+	// D3), it was not already held from this pack (both install modes — an
+	// additive install hides held ancestors behind the union, a replace install
+	// exposes them in the closure), and the registry did not refuse it. The list
+	// is in catalogue declaration order — deterministic, but not topologically
+	// sorted. The JSON name here is projectedTypes; the registry's own results
+	// call the same idea projected_types, and theirs is empty for a catalogue
+	// install because the pack declares the ancestors.
 	ProjectedTypes []string `json:"projectedTypes,omitempty"`
 	Unknown        []string `json:"unknown,omitempty"`
 	Problems       []string `json:"problems,omitempty"`
@@ -129,7 +153,16 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 		return nil, apperror.NewBadRequest("no catalog types requested or installed; name at least one type")
 	}
 
-	pack, created, err := s.resolvePack(ctx, projectID, OriginUser, catalogPack(proj, opts))
+	manifest := catalogPack(proj, opts)
+	if len(manifest.ObjectTypes) == 0 {
+		// The projection resolved to the reserved root alone. The root is
+		// implicit in every project (design D3): there is no row to install, so
+		// a request that names only it declares nothing.
+		return nil, apperror.NewBadRequest(fmt.Sprintf(
+			"the catalog projection names only the reserved root %q, which is implicit and has no row to install; name at least one type below it",
+			catalog.RootTypeName))
+	}
+	pack, created, err := s.resolvePack(ctx, projectID, OriginUser, manifest)
 	if err != nil {
 		return nil, err
 	}
@@ -142,16 +175,31 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 		return nil, err
 	}
 
-	res := describeCatalogInstall(pack.ID, created, proj, removed)
+	// The projection is this install's report of the ancestor closure. The
+	// registry's own ProjectedTypes is empty here because the catalog pack
+	// declares the ancestors (#1433), so reporting it would drop the ancestors
+	// the caller can see in the pack. What the registry refused to write — a
+	// name another pack owns, or a declaration the project retired — has no row
+	// from this install and is reported under neither list.
+	var merged []string
 	if assign != nil {
-		res.Merged = assign.MergedTypes
-		res.ProjectedTypes = assign.ProjectedTypes
+		merged = assign.MergedTypes
 	}
+	res := describeCatalogInstall(pack.ID, created, proj, installed, catalogRefusedTypes(assign), removed)
+	res.Merged = merged
 	return res, nil
 }
 
 // catalogPack converts a projection into the schema pack the apply path
 // consumes. Deferred relationships are excluded by construction.
+//
+// The pack never declares the reserved root. The root is implicit in every
+// project (design D3): it resolves as a parent and as a terminal ancestor
+// whether or not a row exists, so declaring it would materialise a synthetic
+// registry row that the compiled view, the extraction allowlist, discovery's
+// existing-type list and the Schema page would present as an installed type.
+// The projection still carries the root — every ancestor chain resolves through
+// it — but the pack declares the types below it.
 func catalogPack(p catalog.Projection, opts CatalogPackOptions) PackManifest {
 	name := opts.Name
 	if name == "" {
@@ -166,9 +214,23 @@ func catalogPack(p catalog.Projection, opts CatalogPackOptions) PackManifest {
 		Version:           version,
 		Description:       opts.Description,
 		Author:            opts.Author,
-		ObjectTypes:       catalogObjectTypeDefs(p.Types),
+		ObjectTypes:       catalogObjectTypeDefs(withoutReservedRoot(p.Types)),
 		RelationshipTypes: catalogRelationshipDefs(p.Relationships),
 	}
+}
+
+// withoutReservedRoot returns the projection's types minus the reserved root,
+// which is implicit in every project and never a pack declaration (design D3).
+// The caller's slice is not mutated.
+func withoutReservedRoot(types []catalog.Type) []catalog.Type {
+	out := make([]catalog.Type, 0, len(types))
+	for _, t := range types {
+		if t.Name == catalog.RootTypeName {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // catalogObjectTypeDefs converts catalog types to the pack definition shape.
@@ -325,6 +387,48 @@ func planCatalogUnion(installed, requested []string, replace bool) (union, remov
 	return dedupe(append(append([]string{}, installed...), requested...)), nil
 }
 
+// catalogRemovedTypes narrows planCatalogUnion's request-vs-installed drop set
+// to the names this install actually stops declaring.
+//
+// planCatalogUnion stays a pure request-vs-installed diff on purpose: its job is
+// the union Project is called with, and its unit table pins that. It runs before
+// the projection exists, so it cannot know which installed names the new pack
+// still declares. The reporting subtraction therefore belongs where the
+// projection is known — the report builder, describeCatalogInstall — rather than
+// in the planner.
+//
+// A name survives unless the projection dropped it, because the pack is built
+// from the projection (catalogPack declares withoutReservedRoot(p.Types)): every
+// projected name is a declaration the install keeps. The case that makes this
+// load-bearing is a replace that drops one requested type while another still
+// needs a shared ancestor (install {"Movie","Person"} then replace {"Movie"}:
+// Person is genuinely dropped, CreativeWork is re-declared for Movie and must
+// not be reported).
+//
+// The reserved root is always kept. The pack never declares it (design D3) and
+// the install writes no row for it, so an install can never remove it; a project
+// still carrying the pre-#1515 root row therefore must not report Thing, even
+// though the compiled view the install reads lists it. The root backfill is
+// object-type-hierarchy task 2.14, not this path.
+func catalogRemovedTypes(raw []string, p catalog.Projection) []string {
+	if len(raw) == 0 {
+		return raw
+	}
+	kept := make(map[string]bool, len(p.Types)+1)
+	for _, t := range p.Types {
+		kept[t.Name] = true
+	}
+	kept[catalog.RootTypeName] = true
+	out := make([]string, 0, len(raw))
+	for _, name := range raw {
+		if kept[name] {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
 // catalogPackConflict reports the first installed type that is not part of the
 // catalog — evidence the named pack is not a catalog pack.
 func catalogPackConflict(catalogTypes map[string]bool, installed []string) (string, bool) {
@@ -336,15 +440,102 @@ func catalogPackConflict(catalogTypes map[string]bool, installed []string) (stri
 	return "", false
 }
 
-func describeCatalogInstall(packID string, created bool, p catalog.Projection, removed []string) *CatalogInstallResult {
+// catalogRefusedTypes returns the names the registry's plan refused to write,
+// deduplicated: a type another pack owns (skipped), a declaration the project
+// retired, and the shadowed detail of a skip. A refused name has no row from
+// this install, so it is reported under neither Types nor ProjectedTypes.
+//
+// A requested name cannot reach SkippedTypes through InstallCatalog:
+// catalogTypeConflicts refuses such a request with a 400 before the assign. So
+// the skipped path is only reachable for a projected ancestor, and Types'
+// refusal subtraction is proven load-bearing by the retired case in
+// TestDescribeCatalogInstallSeparatesProjectionsAndRefusals.
+func catalogRefusedTypes(assign *schemas.AssignPackResult) []string {
+	if assign == nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(assign.SkippedTypes)+len(assign.RetiredTypes)+len(assign.ShadowedTypes))
+	var out []string
+	add := func(names []string) {
+		for _, name := range names {
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	add(assign.SkippedTypes)
+	add(assign.RetiredTypes)
+	shadowed := make([]string, 0, len(assign.ShadowedTypes))
+	for _, s := range assign.ShadowedTypes {
+		shadowed = append(shadowed, s.TypeName)
+	}
+	add(shadowed)
+	return out
+}
+
+// describeCatalogInstall builds the install report from the projection.
+// installed is what the catalog pack held before this install, and refused names
+// the types the registry refused to write (see catalogRefusedTypes).
+//
+// ProjectedTypes is the ancestors this install newly wrote a row for: the
+// projection's added ancestors that are below the reserved root (which has no
+// row, design D3), that the registry did not refuse, and that the pack did not
+// already hold. Every name in it is one the caller did not request, in catalogue
+// declaration order (deterministic, not topologically sorted).
+//
+// The installed subtraction is what makes the field mean "materialised" under
+// replace. An additive install passes installed ∪ requested to Project, so a
+// held ancestor is a requested name there and never appears in Projected; a
+// replace install passes the request alone (planCatalogUnion), so a held
+// ancestor does appear in Projected even though its row is untouched. It stays
+// out of Types below because the caller did not request it, and out of
+// ProjectedTypes because nothing was written.
+//
+// Types is the rest of the projection below the root. In additive mode that is
+// the requested ∪ already-provided set; with replace the request is
+// authoritative and the union is the request, so it is the requested set (minus
+// any refused name).
+//
+// removed is planCatalogUnion's request-vs-installed drop set. It is narrowed
+// here, against the projection, to what the install actually stops declaring:
+// the projection is the new pack's source, so a projected name survives (see
+// catalogRemovedTypes).
+func describeCatalogInstall(packID string, created bool, p catalog.Projection, installed, refused, removed []string) *CatalogInstallResult {
 	res := &CatalogInstallResult{
 		PackID:   packID,
 		Created:  created,
-		Removed:  removed,
+		Removed:  catalogRemovedTypes(removed, p),
 		Unknown:  p.Unknown,
 		Problems: p.Problems,
 	}
+	refusedSet := make(map[string]bool, len(refused))
+	for _, name := range refused {
+		refusedSet[name] = true
+	}
+	held := make(map[string]bool, len(installed))
+	for _, name := range installed {
+		held[name] = true
+	}
+	// added is every ancestor the closure put in the report — excluded from Types
+	// whether or not this install wrote it. Only the ones below the root, not
+	// refused and not already held are reported as newly materialised.
+	added := make(map[string]bool, len(p.Projected))
+	for _, name := range p.Projected {
+		if name == catalog.RootTypeName || refusedSet[name] {
+			continue
+		}
+		added[name] = true
+		if held[name] {
+			continue
+		}
+		res.ProjectedTypes = append(res.ProjectedTypes, name)
+	}
 	for _, t := range p.Types {
+		if t.Name == catalog.RootTypeName || added[t.Name] || refusedSet[t.Name] {
+			continue
+		}
 		res.Types = append(res.Types, t.Name)
 	}
 	for _, r := range p.Relationships {

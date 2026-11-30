@@ -36,6 +36,13 @@ const (
 	// FailureClassServerRestart is a run killed by a server restart or queue
 	// teardown, not by anything the agent or the item did.
 	FailureClassServerRestart FailureClass = "server_restarted"
+	// FailureClassWorkerLost is a cancelled run whose execution context went
+	// away: an abandoned stream, or a worker that never came back for a paused
+	// run. It is not a person giving up (issue #1266).
+	FailureClassWorkerLost FailureClass = "worker_lost"
+	// FailureClassSuperseded is a cancelled run replaced by a newer run or
+	// dispatch for the same subject (issue #1266).
+	FailureClassSuperseded FailureClass = "superseded"
 )
 
 // nonConvergingWindowSteps is N from the run-outcome design: a completed run
@@ -54,6 +61,9 @@ type runOutcomeFacts struct {
 	// TailArtifact is true when the run made a write or commit within its last
 	// nonConvergingWindowSteps steps.
 	TailArtifact bool
+	// CancelReason is the run's summary.reason when it was cancelled, in the
+	// vocabulary recorded by the cancel writers (issue #1266).
+	CancelReason string
 }
 
 // classifyRunOutcome maps a terminal run to its outcome class, or "" when the
@@ -78,6 +88,17 @@ func classifyRunOutcome(status AgentRunStatus, errorMessage string, facts runOut
 		}
 		return FailureClassFailed
 	case RunStatusCancelled:
+		// The recorded cancel reason is the most specific evidence: a stop at
+		// the step budget is not a person giving up, and a lost worker is not
+		// an operator action (issue #1266).
+		switch facts.CancelReason {
+		case CancelReasonStepBudget:
+			return FailureClassStepLimit
+		case CancelReasonWorkerLost:
+			return FailureClassWorkerLost
+		case CancelReasonSuperseded:
+			return FailureClassSuperseded
+		}
 		if cls := classifyRunErrorMessage(errorMessage); cls != "" {
 			return cls
 		}
@@ -105,6 +126,15 @@ func classifyRunErrorMessage(msg string) FailureClass {
 		strings.Contains(lower, "queue teardown") ||
 		strings.Contains(lower, "server is shutting down"):
 		return FailureClassServerRestart
+	// Budget is checked before the generic provider signature: a spending-cap
+	// 429 arrives wrapped in the provider's own error text (the url alone
+	// contains "openai-compatible"), and calling it a bare provider error hides
+	// the one thing an operator can act on (#1532).
+	case isProviderBudgetMessage(lower) ||
+		strings.Contains(lower, "spending limit") ||
+		strings.Contains(lower, "spending cap") ||
+		strings.Contains(lower, "budget exceeded"):
+		return FailureClassBudget
 	case strings.Contains(lower, "openai-compatible") ||
 		strings.Contains(lower, "response had no choices") ||
 		strings.Contains(lower, "resource_exhausted") ||
@@ -112,10 +142,6 @@ func classifyRunErrorMessage(msg string) FailureClass {
 		strings.Contains(lower, "unavailable") ||
 		strings.Contains(lower, "503"):
 		return FailureClassProviderError
-	case strings.Contains(lower, "spending limit") ||
-		strings.Contains(lower, "spending cap") ||
-		strings.Contains(lower, "budget exceeded"):
-		return FailureClassBudget
 	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded"):
 		return FailureClassTimeout
 	default:
@@ -163,6 +189,7 @@ func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (run
 		WorkRun      bool   `bun:"work_run"`
 		Status       string `bun:"status"`
 		ErrorMessage string `bun:"error_message"`
+		CancelReason string `bun:"cancel_reason"`
 		HasArtifact  int64  `bun:"has_artifact"`
 		TailArtifact int64  `bun:"tail_artifact"`
 	}
@@ -171,6 +198,7 @@ func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (run
 			(ar.subject_object_id IS NOT NULL) AS work_run,
 			ar.status AS status,
 			COALESCE(ar.error_message, '') AS error_message,
+			COALESCE(ar.summary->>'reason', '') AS cancel_reason,
 			COALESCE(tc.has_artifact, 0) AS has_artifact,
 			COALESCE(tc.tail_artifact, 0) AS tail_artifact
 		FROM kb.agent_runs ar
@@ -196,6 +224,7 @@ func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (run
 		WorkRun:      row.WorkRun,
 		HasArtifact:  row.HasArtifact > 0,
 		TailArtifact: row.TailArtifact > 0,
+		CancelReason: row.CancelReason,
 	}, AgentRunStatus(row.Status), row.ErrorMessage, nil
 }
 

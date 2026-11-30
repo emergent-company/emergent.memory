@@ -24,8 +24,8 @@ func writeBlueprintPackYAML(t *testing.T, root, file, packName, version string, 
 	content := fmt.Sprintf(`name: %s
 version: "%s"
 objectTypes:
-  - name: Thing
-    label: Thing
+  - name: Widget
+    label: Widget
     properties:
 %s
 `, packName, version, propertiesYAML)
@@ -34,13 +34,13 @@ objectTypes:
 	}
 }
 
-const baseThingPropertiesYAML = `      title:
+const baseWidgetPropertiesYAML = `      title:
         type: string
       status:
         type: string
         enum: [open, closed]`
 
-const conflictThingPropertiesYAML = `      title:
+const conflictWidgetPropertiesYAML = `      title:
         type: string
         description: incoming title
       description:
@@ -97,14 +97,14 @@ func TestCLIInstalled_BlueprintTypeConflicts_BaseInstallSucceeds(t *testing.T) {
 
 	home, projectID := setupCLIConflictProject(t, "e2e-bp-base")
 	baseDir := filepath.Join(home, "base-bp")
-	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "1.0.0", baseThingPropertiesYAML)
+	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "1.0.0", baseWidgetPropertiesYAML)
 
 	out := mustRunCLIInDirWithHome(t, "", home, "blueprints", "install", baseDir, "--project", projectID)
 	rl.CLI("memory blueprints install "+baseDir+" --project "+projectID, out)
 
-	props := cliCompiledTypeProperties(t, home, projectID, "Thing")
+	props := cliCompiledTypeProperties(t, home, projectID, "Widget")
 	if props["title"] == nil || props["status"] == nil {
-		t.Fatalf("expected base Thing properties title/status, got %v", props)
+		t.Fatalf("expected base Widget properties title/status, got %v", props)
 	}
 }
 
@@ -116,8 +116,8 @@ func TestCLIInstalled_BlueprintTypeConflicts_NonInteractiveBlocks(t *testing.T) 
 	home, projectID := setupCLIConflictProject(t, "e2e-bp-block")
 	baseDir := filepath.Join(home, "base-bp")
 	conflictDir := filepath.Join(home, "conflict-bp")
-	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "1.0.0", baseThingPropertiesYAML)
-	writeBlueprintPackYAML(t, conflictDir, "conflict.yaml", "conflict-pack", "1.0.0", conflictThingPropertiesYAML)
+	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "1.0.0", baseWidgetPropertiesYAML)
+	writeBlueprintPackYAML(t, conflictDir, "conflict.yaml", "conflict-pack", "1.0.0", conflictWidgetPropertiesYAML)
 
 	mustRunCLIInDirWithHome(t, "", home, "blueprints", "install", baseDir, "--project", projectID)
 
@@ -126,15 +126,15 @@ func TestCLIInstalled_BlueprintTypeConflicts_NonInteractiveBlocks(t *testing.T) 
 	if err == nil {
 		t.Fatalf("expected conflicting install to fail non-interactively, output:\n%s", out)
 	}
-	for _, want := range []string{"Thing", "base-pack", "conflict-pack", "description", "owner", "existing definition wins", "--merge-types"} {
+	for _, want := range []string{"Widget", "base-pack", "conflict-pack", "description", "owner", "existing definition wins", "--merge-types"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("conflicting install output missing %q:\n%s", want, truncate(out, 1500))
 		}
 	}
 
-	props := cliCompiledTypeProperties(t, home, projectID, "Thing")
+	props := cliCompiledTypeProperties(t, home, projectID, "Widget")
 	if props["description"] != nil || props["owner"] != nil {
-		t.Fatalf("blocked install mutated compiled Thing properties: %v", props)
+		t.Fatalf("blocked install mutated compiled Widget properties: %v", props)
 	}
 	installed := mustRunCLIInDirWithHome(t, "", home, "schemas", "installed", "--project", projectID)
 	if strings.Contains(installed, "conflict-pack") {
@@ -150,17 +150,17 @@ func TestCLIInstalled_BlueprintTypeConflicts_MergeFlagApplies(t *testing.T) {
 	home, projectID := setupCLIConflictProject(t, "e2e-bp-merge")
 	baseDir := filepath.Join(home, "base-bp")
 	conflictDir := filepath.Join(home, "conflict-bp")
-	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "1.0.0", baseThingPropertiesYAML)
-	writeBlueprintPackYAML(t, conflictDir, "conflict.yaml", "conflict-pack", "1.0.0", conflictThingPropertiesYAML)
+	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "1.0.0", baseWidgetPropertiesYAML)
+	writeBlueprintPackYAML(t, conflictDir, "conflict.yaml", "conflict-pack", "1.0.0", conflictWidgetPropertiesYAML)
 
 	mustRunCLIInDirWithHome(t, "", home, "blueprints", "install", baseDir, "--project", projectID)
 	out := mustRunCLIInDirWithHome(t, "", home,
 		"blueprints", "install", conflictDir, "--project", projectID, "--merge-types")
 	rl.CLI("memory blueprints install "+conflictDir+" --project "+projectID+" --merge-types", out)
 
-	props := cliCompiledTypeProperties(t, home, projectID, "Thing")
+	props := cliCompiledTypeProperties(t, home, projectID, "Widget")
 	if props["description"] == nil || props["owner"] == nil {
-		t.Fatalf("expected merged Thing properties description/owner, got %v", props)
+		t.Fatalf("expected merged Widget properties description/owner, got %v", props)
 	}
 }
 
@@ -172,8 +172,8 @@ func TestCLIInstalled_BlueprintTypeConflicts_DryRunStaysOfflineAndDoesNotMutate(
 	home, projectID := setupCLIConflictProject(t, "e2e-bp-dry")
 	baseDir := filepath.Join(home, "base-bp")
 	conflictDir := filepath.Join(home, "conflict-bp")
-	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "1.0.0", baseThingPropertiesYAML)
-	writeBlueprintPackYAML(t, conflictDir, "conflict.yaml", "conflict-pack", "1.0.0", conflictThingPropertiesYAML)
+	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "1.0.0", baseWidgetPropertiesYAML)
+	writeBlueprintPackYAML(t, conflictDir, "conflict.yaml", "conflict-pack", "1.0.0", conflictWidgetPropertiesYAML)
 
 	mustRunCLIInDirWithHome(t, "", home, "blueprints", "install", baseDir, "--project", projectID)
 	out := mustRunCLIInDirWithHome(t, "", home,
@@ -183,9 +183,9 @@ func TestCLIInstalled_BlueprintTypeConflicts_DryRunStaysOfflineAndDoesNotMutate(
 		t.Fatalf("dry-run must not fetch server conflict details, output:\n%s", truncate(out, 1500))
 	}
 
-	props := cliCompiledTypeProperties(t, home, projectID, "Thing")
+	props := cliCompiledTypeProperties(t, home, projectID, "Widget")
 	if props["description"] != nil || props["owner"] != nil {
-		t.Fatalf("dry-run mutated compiled Thing properties: %v", props)
+		t.Fatalf("dry-run mutated compiled Widget properties: %v", props)
 	}
 	installed := mustRunCLIInDirWithHome(t, "", home, "schemas", "installed", "--project", projectID)
 	if strings.Contains(installed, "conflict-pack") {
@@ -200,10 +200,10 @@ func TestCLIInstalled_BlueprintTypeConflicts_SamePackUpgradeNoMergeNeeded(t *tes
 
 	home, projectID := setupCLIConflictProject(t, "e2e-bp-upgrade")
 	baseDir := filepath.Join(home, "base-bp")
-	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "1.0.0", baseThingPropertiesYAML)
+	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "1.0.0", baseWidgetPropertiesYAML)
 	mustRunCLIInDirWithHome(t, "", home, "blueprints", "install", baseDir, "--project", projectID)
 
-	upgradedProperties := baseThingPropertiesYAML + `
+	upgradedProperties := baseWidgetPropertiesYAML + `
       extra:
         type: string`
 	writeBlueprintPackYAML(t, baseDir, "base.yaml", "base-pack", "2.0.0", upgradedProperties)
@@ -211,7 +211,7 @@ func TestCLIInstalled_BlueprintTypeConflicts_SamePackUpgradeNoMergeNeeded(t *tes
 		"blueprints", "install", baseDir, "--project", projectID, "--upgrade")
 	rl.CLI("memory blueprints install "+baseDir+" --project "+projectID+" --upgrade", out)
 
-	props := cliCompiledTypeProperties(t, home, projectID, "Thing")
+	props := cliCompiledTypeProperties(t, home, projectID, "Widget")
 	if props["extra"] == nil {
 		t.Fatalf("expected same-pack upgrade extra property, got %v", props)
 	}
@@ -224,12 +224,12 @@ func TestCLIInstalled_BlueprintTypeConflicts_NoConflictInstallUnchanged(t *testi
 
 	home, projectID := setupCLIConflictProject(t, "e2e-bp-clean")
 	cleanDir := filepath.Join(home, "clean-bp")
-	writeBlueprintPackYAML(t, cleanDir, "clean.yaml", "clean-pack", "1.0.0", conflictThingPropertiesYAML)
+	writeBlueprintPackYAML(t, cleanDir, "clean.yaml", "clean-pack", "1.0.0", conflictWidgetPropertiesYAML)
 
 	out := mustRunCLIInDirWithHome(t, "", home, "blueprints", "install", cleanDir, "--project", projectID)
 	rl.CLI("memory blueprints install "+cleanDir+" --project "+projectID, out)
 
-	props := cliCompiledTypeProperties(t, home, projectID, "Thing")
+	props := cliCompiledTypeProperties(t, home, projectID, "Widget")
 	if props["description"] == nil || props["owner"] == nil {
 		t.Fatalf("expected clean install properties, got %v", props)
 	}

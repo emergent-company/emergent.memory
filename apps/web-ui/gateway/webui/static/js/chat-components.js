@@ -2626,6 +2626,38 @@
   //   stripContextPreamble(text)             optional
   //   pendingApprovals[], renderApproval({questionId,tool,input})   optional
   //   attachTurnFooters(records), onNewestRun(runId,status,ended), afterRender(status,ended)  optional
+  //
+  // A render that replaces rows already on screen (a refresh frame rebuilds the
+  // whole transcript on every persisted step while an agent works) does NOT
+  // replay the .memory-rise entrance animation: the rebuilt rows are settled, so
+  // the log does not fade and shift again on every frame (#1485). Only a
+  // transcript's first paint and rows appended after the rebuild (the live
+  // replay tail, the working placeholder) animate in.
+
+  // hasTranscriptRows reports whether the container already holds a rendered
+  // transcript — i.e. whether this render rebuilds rows the reader can see. The
+  // preserved mid-run working placeholder is not transcript content (chat.js's
+  // begin() keeps it in place across the wipe), so it does not count.
+  function hasTranscriptRows(container) {
+    for (var el = container.firstElementChild; el; el = el.nextElementSibling) {
+      if (!el.hasAttribute("data-memory-working")) return true;
+    }
+    return false;
+  }
+
+  // settleEntrance marks just-rebuilt rows as already seen so their
+  // .memory-rise animation never starts. Applied before renderTimeline returns
+  // (no frame is painted in between), so the rows appear at their final state
+  // instead of fading in again. The preserved working placeholder is included:
+  // it predates this render too, never re-animates, and keeping the whole
+  // rebuilt container settled makes the invariant exact.
+  function settleEntrance(container) {
+    var rows = container.querySelectorAll(".memory-rise");
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].classList.add("memory-rise-settled");
+    }
+  }
+
   function renderTimeline(items, ctx, flags) {
     if (!ctx || !ctx.container) return;
     flags = flags || {};
@@ -2634,6 +2666,10 @@
     var showRunMarkers = !!flags.showRunMarkers;
     var showMeta = !!flags.showMeta;
     var silent = !!flags.silent;
+
+    // Capture before begin() wipes the rows: this render rebuilds content that
+    // is already on screen, so its rows must not re-animate (#1485).
+    var rebuiltOverContent = hasTranscriptRows(container);
 
     if (ctx.begin) ctx.begin();
     // A timeline render is a full rebuild of the transcript: start with no
@@ -3008,6 +3044,11 @@
         ctx.renderApproval({ questionId: pa.questionId, tool: pa.tool, input: pa.input });
       }
     }
+
+    // Rows the rebuild re-created were already on screen: settle their entrance
+    // animation BEFORE afterRender appends the live tail and working placeholder,
+    // which are genuinely new and still animate in (#1485).
+    if (rebuiltOverContent) settleEntrance(container);
 
     if (ctx.afterRender) ctx.afterRender(newestRunStatus, newestRunEnded);
   }

@@ -50,7 +50,7 @@ func TestMCPBlueprintConflicts_PreviewApplyAndMerge(t *testing.T) {
 	if !reflect.DeepEqual(compiledBefore.ObjectTypes, compiledAfterBlocked.ObjectTypes) {
 		t.Fatalf("blocked MCP apply mutated compiled types: before=%+v after=%+v", compiledBefore.ObjectTypes, compiledAfterBlocked.ObjectTypes)
 	}
-	thingBlocked := findCompiledType(t, compiledAfterBlocked, "Thing")
+	thingBlocked := findCompiledType(t, compiledAfterBlocked, "Widget")
 	if hasProperty(thingBlocked.Properties, "description") || hasProperty(thingBlocked.Properties, "owner") {
 		t.Fatalf("blocked MCP apply registered merged properties: %v", thingBlocked.Properties)
 	}
@@ -67,8 +67,8 @@ func TestMCPBlueprintConflicts_PreviewApplyAndMerge(t *testing.T) {
 		t.Fatalf("expected typeConflicts in MCP apply result, got %+v", merged)
 	}
 
-	thing := findCompiledType(t, compiledTypes(t, rl, projectID), "Thing")
+	thing := findCompiledType(t, compiledTypes(t, rl, projectID), "Widget")
 	if !hasProperty(thing.Properties, "description") || !hasProperty(thing.Properties, "owner") {
-		t.Fatalf("expected merged Thing properties after MCP apply, got %v", thing.Properties)
+		t.Fatalf("expected merged Widget properties after MCP apply, got %v", thing.Properties)
 	}
 }

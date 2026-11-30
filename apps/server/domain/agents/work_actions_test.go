@@ -534,6 +534,86 @@ func TestWorkActionsUnblock_AllowsOwnClaim(t *testing.T) {
 	require.False(t, blocked)
 }
 
+// TestWorkActionsRetry_SkipsForeignClaimedIssue is the #1507 regression: Retry
+// used to clear the durable block, move blocked→ready, swallow the peer-claim
+// 409 from the enqueue and report success, leaving the item ready with no run.
+// It must refuse like Unblock: 409, blocked status and block intact, no run.
+func TestWorkActionsRetry_SkipsForeignClaimedIssue(t *testing.T) {
+	ctx, db, repo, gSvc, projectID := setupWorkActions(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "coder", `{}`)
+	insertWorkAgent(t, db, ctx, projectID, "coder", defID)
+
+	cases := []struct {
+		name   string
+		key    string
+		labels []string
+	}{
+		{name: "blocked label", key: "k-retry-issue-blocked", labels: []string{"status: blocked", "manager: memory-coding"}},
+		{name: "peer manager", key: "k-retry-issue-peer", labels: []string{"status: in-progress", "manager: lane-5d320db5"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			canonicalID := createGitHubIssueWorkObject(t, ctx, gSvc, projectID, tc.key, "blocked", "coder", tc.labels)
+			require.NoError(t, repo.UpsertWorkBlock(ctx, &WorkBlock{
+				CanonicalID: canonicalID,
+				ProjectID:   projectID,
+				Reason:      "our run failed",
+			}))
+
+			_, err := newWorkActions(repo, gSvc).Retry(ctx, projectID, canonicalID)
+			require.Error(t, err)
+			var appErr *apperror.Error
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, http.StatusConflict, appErr.HTTPStatus)
+
+			require.Equal(t, "blocked", workHeadStatus(t, ctx, gSvc, projectID, canonicalID),
+				"a refused retry must leave the status untouched")
+			blocked, err := repo.IsWorkBlocked(ctx, canonicalID)
+			require.NoError(t, err)
+			require.True(t, blocked, "a refused retry must leave the durable block intact")
+			require.Equal(t, 0, countQueuedSubjectRuns(t, ctx, repo, canonicalID),
+				"a peer-claimed issue must not start a run")
+		})
+	}
+}
+
+// TestWorkActionsRetry_SurfacesEnqueueFailure pins the other half of #1507: an
+// enqueue failure after the block was cleared (here the subject's single live
+// run slot is already held) must be returned, not logged and swallowed, and the
+// item must be restored to blocked with its durable block.
+func TestWorkActionsRetry_SurfacesEnqueueFailure(t *testing.T) {
+	ctx, db, repo, gSvc, projectID := setupWorkActions(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "researcher", `{}`)
+	agentID := insertWorkAgent(t, db, ctx, projectID, "researcher", defID)
+
+	canonicalID := createWorkObject(t, ctx, gSvc, projectID, "k-retry-live", "blocked", "researcher")
+	require.NoError(t, repo.UpsertWorkBlock(ctx, &WorkBlock{
+		CanonicalID: canonicalID,
+		ProjectID:   projectID,
+		Reason:      "our run failed",
+	}))
+	objType := "ResearchRequest"
+	_, err := repo.CreateRunQueued(ctx, agentID, 1, CreateRunQueuedOptions{
+		SubjectObjectID:   &canonicalID,
+		SubjectObjectType: &objType,
+	})
+	require.NoError(t, err)
+
+	_, err = newWorkActions(repo, gSvc).Retry(ctx, projectID, canonicalID)
+	require.Error(t, err)
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, http.StatusConflict, appErr.HTTPStatus)
+
+	require.Equal(t, "blocked", workHeadStatus(t, ctx, gSvc, projectID, canonicalID),
+		"a failed enqueue must restore the blocked status")
+	blocked, err := repo.IsWorkBlocked(ctx, canonicalID)
+	require.NoError(t, err)
+	require.True(t, blocked, "a failed enqueue must restore the durable block")
+	require.Equal(t, 1, countQueuedSubjectRuns(t, ctx, repo, canonicalID),
+		"no second run is enqueued when the subject already has a live run")
+}
+
 // TestWorkActionsRequestChanges_SkipsForeignClaimedIssue verifies the related
 // #999 defect: request-changes on a peer-claimed issue must return the 409
 // before the review→revision transition, so the item is not stranded in

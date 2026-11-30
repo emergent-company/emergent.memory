@@ -1,0 +1,261 @@
+---
+title: "Organization & Members"
+description: "Create an organization, invite people, set roles, and manage project membership in Memory"
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Organizations group your projects and the people who work on them. Each project
+holds its own knowledge graph, documents, chat, agents, API tokens and usage
+budget — so there are two levels of access to administer: **who is in the
+organization**, and **who can open a project**.
+
+If you are setting up a fresh instance, do the install first —
+[Getting started](/user-guide/getting-started/) walks through creating the first
+admin account and its first project.
+
+## Two levels of access
+
+| Level | What it controls | Who manages it |
+|---|---|---|
+| **Organization** | The people in it, its projects, and organization-wide settings (tool defaults, data-source OAuth clients, deletion) | Org admins (`org_admin`) |
+| **Project** | Graph objects, documents, chat, agents, branches, data sources, API tokens, usage and budget | Project admins (`project_admin`) |
+
+An org admin is not automatically a member of every project, and a project member
+is not automatically an org admin. The two role sets are separate on purpose:
+being trusted with the company's people is not the same as being trusted with a
+particular knowledge graph.
+
+## Create an organization
+
+<Tabs>
+<TabItem label="Admin UI">
+
+Two ways in, both creating the organization with you as its first **org admin**:
+
+- the project switcher in the topbar → **New org**;
+- the **Organizations** page (`/orgs`) → **Create organization**.
+
+The only field is the name. Names are unique: a duplicate is refused rather than
+creating a second organization with the same label.
+
+</TabItem>
+<TabItem label="API">
+
+```http
+POST /api/orgs
+Content-Type: application/json
+
+{ "name": "Acme Research" }
+```
+
+The response is the new organization — there is no role field because the caller
+is always made `org_admin`:
+
+```json
+{ "id": "0f0f5a3e-…", "name": "Acme Research" }
+```
+
+`GET /api/orgs` lists the organizations you belong to, `GET /api/orgs/{id}` reads
+one, and `PATCH /api/orgs/{id}` renames it. An account is capped at 100
+organizations (`409` past that).
+
+</TabItem>
+</Tabs>
+
+## Invite someone to the organization
+
+An invitation is an email with a one-time link. The recipient signs in (or
+creates an account) and accepts; until then it stays pending and can be re-sent
+or revoked.
+
+<Tabs>
+<TabItem label="Admin UI">
+
+The organization's members page is **Organization → Members** in the sidebar —
+the group appears when an organization, rather than a project, is the active
+context, and the entry is visible to org admins only. Choose **Invite member**,
+enter the email and pick a **Role**:
+
+- **Member** — use the organization's projects they are given, no administration
+- **Org admin** — manage the organization, its projects, and its people
+
+The email field suggests registered users as you type, but you can type any
+address: someone without an account is invited to create one. The button sends
+the mail (**Send invitation**).
+
+</TabItem>
+<TabItem label="API">
+
+```http
+POST /api/invites
+Content-Type: application/json
+
+{
+  "orgId": "0f0f5a3e-…",
+  "email": "colleague@example.com",
+  "role": "org_member"
+}
+```
+
+Use `"role": "org_admin"` to invite an admin — only a caller who is already an
+org admin may mint one. To invite someone straight into a project as well, add
+`"projectId"` and send a project role: `"project_user"`, `"project_viewer"` or
+`"project_admin"`. With a `projectId` the role must be a project role — an
+organization role is refused (`400`). Without one, a project role is still
+accepted and lands as plain organization membership (`member`) on acceptance.
+
+</TabItem>
+</Tabs>
+
+<Aside type="note">
+The two endpoints name the ordinary member role differently: an **invitation**
+takes `org_member`, while a **direct add** (below) takes `member`. Both end up as
+`member` on the membership row when they complete.
+</Aside>
+
+### Pending invitations
+
+The members page lists outstanding organization invitations below the member
+table, each with a resend control and a revoke control. Revoking makes the link
+stop working immediately; re-sending mails the same invitation again, which is
+what to do when the first message was filtered.
+
+```http
+GET    /api/orgs/{orgId}/invites
+POST   /api/invites/{inviteId}/resend
+DELETE /api/invites/{inviteId}
+```
+
+`GET /api/orgs/{orgId}/invites` returns **organization-level** invitations only.
+Invitations that carry a `projectId` are listed on that project's own members
+page, not here.
+
+## Accept an invitation
+
+The link in the email opens `/invites/accept?token=…`, which routes an
+unauthenticated reader through sign-in and then joins the organization (and the
+project, if the invitation named one). The same invitations are visible in the
+app under **Profile → Invitations**, where they can be accepted or declined
+without the email.
+
+<Tabs>
+<TabItem label="Admin UI">
+
+Sign in and open **Profile → Invitations** (`/profile/invitations`). Each row
+names the organization and, for a project invitation, the project and the role
+offered, with **Accept** and **Decline**.
+
+</TabItem>
+<TabItem label="API">
+
+```http
+GET  /api/invites/pending
+POST /api/invites/accept
+Content-Type: application/json
+
+{ "token": "<token-from-email>" }
+
+POST /api/invites/{inviteId}/decline
+```
+
+</TabItem>
+</Tabs>
+
+## Add an existing user directly
+
+When the person already has an account on this instance, skip email entirely —
+adding them takes effect immediately, with no pending step.
+
+<Tabs>
+<TabItem label="Admin UI">
+
+**Organization → Members → Add member**. Enter the exact email on their account
+(the field suggests registered users as you type) and choose a role, then confirm
+with **Add member**.
+
+</TabItem>
+<TabItem label="API">
+
+```http
+POST /api/orgs/{orgId}/members
+Content-Type: application/json
+
+{ "email": "colleague@example.com", "role": "member" }
+```
+
+The role value here is `member` or `org_admin`. A `404` means no account exists
+with that email — send an invitation instead.
+
+</TabItem>
+</Tabs>
+
+## Roles
+
+Organization roles:
+
+| Role | Can |
+|---|---|
+| `org_admin` | Manage the organization, its projects, its people, and organization-wide settings |
+| `member` | Use the organization's projects they belong to; no organization administration |
+
+Project roles:
+
+| Role | Can |
+|---|---|
+| `project_admin` | Manage the project: members, invites, settings, data sources, agents, tokens |
+| `project_user` | Work with the project's graph objects, documents, chat and agents |
+| `project_viewer` | Read the project's graph objects and documents; no writes |
+
+Changing a role is immediate — there is no re-invitation. On the org members page
+each row carries a role select with a **Save role** button and a **Remove from
+organization** button; project roles are set the same way under **Project →
+Members**.
+
+```http
+PATCH  /api/orgs/{orgId}/members/{userId}      { "role": "org_admin" }
+DELETE /api/orgs/{orgId}/members/{userId}
+
+PATCH  /api/projects/{projectId}/members/{userId}   { "role": "project_user" }
+DELETE /api/projects/{projectId}/members/{userId}
+```
+
+<Aside type="caution">
+Some removals are refused rather than allowed to leave a surface unmanageable:
+
+- removing **or demoting the last org admin** returns `403 last-admin` — promote a
+  replacement first;
+- removing someone who is the **only project admin** of any project in the
+  organization returns `409 project-without-admin`, naming the projects.
+
+Removing an organization member also removes their project memberships in that
+organization and revokes their project API tokens. The confirmation dialog names
+the project-access part; the token revocation happens server-side without being
+called out there. Removing a *project* member removes only that person's access
+to the project; the project's content is untouched.
+</Aside>
+
+## Project membership
+
+Organization membership does not put anyone in a project. A person joins a project
+by accepting an invitation that names it, and a project admin manages the list
+from **Project → Members** in the sidebar (the same page is in the project's
+Settings rail).
+
+```http
+GET   /api/projects/{projectId}/members
+PATCH /api/projects/{projectId}/members/{userId}   { "role": "project_viewer" }
+DELETE /api/projects/{projectId}/members/{userId}
+```
+
+To add someone, open **Project → Members → Add member** and send an invitation
+with a project role. There is no "add an existing user" shortcut at project
+level — project membership comes from accepting an invitation. An org admin can
+also administer any project in their organization.
+
+## Your profile
+
+**Profile → Profile** (`/profile`) holds your **display name**, **first name**,
+**last name**, **phone** and profile photo. Your email address comes from the
+identity provider and is not editable there. The same area links to your **API
+tokens** and pending **invitations**.

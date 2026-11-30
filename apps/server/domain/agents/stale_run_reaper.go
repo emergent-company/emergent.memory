@@ -300,6 +300,22 @@ func (r *StaleRunReaper) reap(ctx context.Context) {
 		)
 	}
 
+	// A work block whose object is no longer a live HEAD can never be observed
+	// or cleared: the reconciler only lists live main-graph HEADs, so it never
+	// reaches the row, and the board projects the HEAD. Such rows accumulate as
+	// phantom "parked" items and over-report blocked work (prod #1253). Every
+	// durable block is written while its item is live, so an identity with no
+	// live HEAD left has no block that can still mean anything.
+	if k, err := r.repo.ReapOrphanedWorkBlocks(ctx); err != nil {
+		r.log.Warn("failed to reap orphaned work blocks",
+			slog.String("error", err.Error()),
+		)
+	} else if k > 0 {
+		r.log.Info("removed work blocks whose object is no longer a live HEAD",
+			slog.Int("count", k),
+		)
+	}
+
 	r.reapAbandonedPausedWorkRuns(ctx)
 	r.reapAwaitingChildParents(ctx)
 	r.reportStalledQueues(ctx)
@@ -443,7 +459,10 @@ func (r *StaleRunReaper) reapAbandonedPausedWorkRuns(ctx context.Context) {
 		return
 	}
 	for _, c := range candidates {
-		cancelled, err := r.repo.CancelRunIfPaused(ctx, c.RunID)
+		// Name the reason on the row as it is finalized (issue #1482): this is
+		// the one writer that turns a paused, resumable run into a terminal
+		// row, and a step-limit park must not end as a bare `cancelled`.
+		cancelled, err := r.repo.CancelRunIfPausedWithReason(ctx, c.RunID, abandonedPausedWorkRunTerminalReason(c, pausedWorkRunParkThreshold), CancelledBy(abandonedPausedWorkRunCancelReason(c), ""))
 		if err != nil {
 			r.log.Warn("failed to cancel abandoned paused work run",
 				slog.String("run_id", c.RunID),

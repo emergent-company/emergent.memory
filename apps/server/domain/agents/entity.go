@@ -85,6 +85,11 @@ const (
 	// DefaultMaxStepsPerRun is the default step limit when no max_steps is configured
 	// on the agent definition or trigger request.
 	DefaultMaxStepsPerRun = 30
+	// DefaultReviewMaxStepsPerRun is the floor for an object-driven review lane
+	// whose definition sets no max_steps. A review must read the whole changed
+	// set before it can record a verdict, so the 30-step agent default is too
+	// small even for a modest pull request (#1078).
+	DefaultReviewMaxStepsPerRun = 60
 )
 
 // AgentProcessingStatus defines the status of agent processing for a graph object
@@ -238,7 +243,12 @@ type AgentRun struct {
 	Summary            map[string]any `bun:"summary,type:jsonb,default:'{}'" json:"summary"`
 	ErrorMessage       *string        `bun:"error_message" json:"errorMessage"`
 	SkipReason         *string        `bun:"skip_reason" json:"skipReason"`
-	CreatedAt          time.Time      `bun:"created_at,nullzero,notnull,default:current_timestamp" json:"createdAt"`
+	// CancelledBy names the principal that stopped the run, so a `cancelled` row
+	// says "who" without an audit-log lookup (issue #1266). NULL when the stop
+	// was system-driven or predates attribution; summary.reason carries the
+	// "why" either way.
+	CancelledBy *string   `bun:"cancelled_by" json:"cancelledBy,omitempty"`
+	CreatedAt   time.Time `bun:"created_at,nullzero,notnull,default:current_timestamp" json:"createdAt"`
 
 	// Trigger Source Tracking
 	TriggerSource   *string        `bun:"trigger_source" json:"triggerSource"`
@@ -980,6 +990,14 @@ func (d *AgentDefinition) ObjectTypes() []string {
 // list deletes the key so "all types" carries no redundant entry.
 func (d *AgentDefinition) SetObjectTypes(types []string) {
 	setStringListConfig(d, objectTypesConfigKey, types)
+}
+
+// ObjectTypesFromConfig returns the object-type allowlist stored under the
+// "objectTypes" config key of a raw config map. It is the raw-config equivalent
+// of AgentDefinition.ObjectTypes, for write paths that receive a config map
+// before a definition exists (the MCP tools and blueprint apply).
+func ObjectTypesFromConfig(config map[string]any) []string {
+	return stringListFromConfig(&AgentDefinition{Config: config}, objectTypesConfigKey)
 }
 
 // RelationshipTypes returns the relationship-type allowlist from the

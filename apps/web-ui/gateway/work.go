@@ -278,6 +278,20 @@ type workColumn struct {
 	Count  int
 }
 
+// workColumnStatusList publishes a matrix's status order to the column-resize
+// client (#1484) as the comma-separated value of data-work-columns. Statuses
+// are schema keys (letters, digits, underscores), so a comma separator is
+// unambiguous without HTML-escaped JSON.
+func workColumnStatusList(cols []workColumn) string {
+	names := make([]string, 0, len(cols))
+	for _, c := range cols {
+		if c.Status != "" {
+			names = append(names, c.Status)
+		}
+	}
+	return strings.Join(names, ",")
+}
+
 type workGroup struct {
 	Key   string // active | attention | idle
 	Label string
@@ -824,13 +838,19 @@ func (s *Server) uiWorkUnblock(c echo.Context) error {
 }
 
 // uiWorkClearBlock removes a stale block without retrying the work item. It is
-// the state-repair action shown on an object detail page.
+// the state-repair action shown on an object detail page and in the shared
+// preview drawer; the drawer surface re-renders its own body instead of
+// navigating.
 func (s *Server) uiWorkClearBlock(c echo.Context) error {
 	returnTo := safeLocalPath(c.FormValue("return_to"))
 	if returnTo == "" {
 		returnTo = workBoardReturnPath(c.Request().Form["type"])
 	}
-	if _, err := s.memory.ClearWorkItemBlock(c.Request().Context(), c.Param("canonicalId")); err != nil {
+	_, err := s.memory.ClearWorkItemBlock(c.Request().Context(), c.Param("canonicalId"))
+	if surface := objectWorkSurfaceFromForm(c); surface.Preview {
+		return s.renderWorkBlockPreview(c, surface, err)
+	}
+	if err != nil {
 		return redirectWithError(c, returnTo, err)
 	}
 	return c.Redirect(http.StatusSeeOther, returnTo)

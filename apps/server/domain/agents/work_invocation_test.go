@@ -36,7 +36,7 @@ func TestWorkRunInvocationPrefersSourceTrigger(t *testing.T) {
 	}}
 	resolver := fakeWorkInvocationResolver{inv: &AgentInvocation{Model: "trigger/model"}}
 	trigger := &AgentWorkTrigger{Invocation: &AgentInvocation{Model: "work-rule/model"}}
-	inv := workRunInvocation(context.Background(), resolver, "project-1", head, trigger)
+	inv := workRunInvocation(context.Background(), resolver, "project-1", head, trigger, nil)
 	require.NotNil(t, inv)
 	require.Equal(t, "trigger/model", inv.Model)
 }
@@ -45,14 +45,14 @@ func TestWorkRunInvocationIgnoresWritableSnapshot(t *testing.T) {
 	head := &graph.WorkObjectHead{Type: "GitHubIssue", Properties: map[string]any{
 		"run_invocation": map[string]any{"model": "attacker/model"},
 	}}
-	inv := workRunInvocation(context.Background(), nil, "project-1", head, nil)
+	inv := workRunInvocation(context.Background(), nil, "project-1", head, nil, nil)
 	require.Nil(t, inv, "invocation must not be read from writable graph properties")
 }
 
 func TestWorkRunInvocationFallsBackToWorkTrigger(t *testing.T) {
 	inv := workRunInvocation(context.Background(), nil, "project-1", &graph.WorkObjectHead{}, &AgentWorkTrigger{
 		Invocation: &AgentInvocation{Model: "work-rule/model"},
-	})
+	}, nil)
 	require.NotNil(t, inv)
 	require.Equal(t, "work-rule/model", inv.Model)
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -51,6 +52,7 @@ func newWorkBoardEcho(f MemoryBackend) (*Server, *echo.Echo) {
 	e.POST("/work/items/:canonicalId/comments", s.uiWorkComment)
 	e.POST("/work/items/:canonicalId/retry", s.uiWorkRetry)
 	e.POST("/work/items/:canonicalId/cancel", s.uiWorkCancel)
+	e.POST("/work/items/:canonicalId/clear-block", s.uiWorkClearBlock)
 	e.POST("/work/items/:canonicalId/status", s.uiWorkSetStatus)
 	e.GET("/objects/:id/preview", s.uiObjectPreviewPartial)
 	return s, e
@@ -461,6 +463,61 @@ func TestWorkBoardLaneCarriesTheDropAffordanceHook(t *testing.T) {
 	}
 	if !strings.Contains(string(css), ".memory-board__lane[data-drop-eligible]") {
 		t.Error("app.css no longer styles the eligibility ring through .memory-board__lane[data-drop-eligible]")
+	}
+}
+
+// TestWorkBoardColumnsAreResizable pins the resize contract between the
+// template, the client and the stylesheet (#1484): the matrix publishes its
+// status order, every row grid is addressable, and each column header carries a
+// focusable separator whose floor is 280px — the minimum width the feedback
+// asked for. The stylesheet hook matters too: an unstyled separator has no hit
+// area, so the feature would be invisible with the markup present.
+func TestWorkBoardColumnsAreResizable(t *testing.T) {
+	body := renderWorkBoardPage(t, workBoardPageMemory())
+
+	// The no-JS default must already floor a column at the same 280px the
+	// client clamps to (17.5rem at the root font size).
+	if want := "minmax(17.5rem, 1fr)"; !strings.Contains(body, want) {
+		t.Errorf("matrix grid no longer floors columns at 280px (%s):\n%s", want, body)
+	}
+
+	matrix := openingTagBefore(t, body, "data-work-matrix")
+	if want := `data-work-columns="ready,in_progress,done"`; !strings.Contains(matrix, want) {
+		t.Errorf("matrix wrapper does not publish its status order (%s): %s", want, matrix)
+	}
+
+	// The header grid and every rendered row grid are rewritten together, so
+	// both must carry the hook app.js selects on.
+	if got := strings.Count(body, "data-work-board-grid"); got < 2 {
+		t.Errorf("expected a header grid plus at least one row grid carrying data-work-board-grid, got %d:\n%s", got, body)
+	}
+
+	// One grip per matrix column: the matrix has exactly the 3 statuses above.
+	if got, want := strings.Count(body, "data-work-col-resize="), 3; got != want {
+		t.Errorf("rendered %d column resize grips, want %d (one per matrix column):\n%s", got, want, body)
+	}
+
+	grip := openingTagBefore(t, body, "data-work-col-resize=")
+	for _, want := range []string{
+		"memory-board__col-resize",
+		`role="separator"`,
+		`aria-orientation="vertical"`,
+		`aria-valuemin="280"`,
+		`tabindex="0"`,
+	} {
+		if !strings.Contains(grip, want) {
+			t.Errorf("column resize grip is missing %q: %s", want, grip)
+		}
+	}
+
+	css, err := os.ReadFile("webui/css/app.css")
+	if err != nil {
+		t.Fatalf("read app.css: %v", err)
+	}
+	for _, selector := range []string{".memory-board__col-resize", "html.memory-board--resizing"} {
+		if block := cssRuleBlock(t, string(css), selector); !strings.Contains(block, "col-resize") {
+			t.Errorf("%s must present a col-resize cursor (the grip's hit area is invisible otherwise); got:\n%s", selector, block)
+		}
 	}
 }
 
@@ -1165,5 +1222,68 @@ func TestWorkPreviewActionButtonsForOutcomeClass(t *testing.T) {
 	}, sm, nil))
 	if strings.Contains(live, "/work/items/w1/retry") || strings.Contains(live, "/work/items/w1/continue") {
 		t.Errorf("a live run must not expose retry or continue:\n%s", live)
+	}
+}
+
+// TestWorkBlockActionFromDrawerReloadsPreview pins the drawer half of #1486 at
+// the handler: a work-block action posted from the preview surface re-renders
+// the preview body (so the drawer stays open and shows the new state) instead of
+// redirecting to the object page.
+func TestWorkBlockActionFromDrawerReloadsPreview(t *testing.T) {
+	blocked := &WorkItemDetail{Item: &WorkItem{
+		CanonicalID: "o1", Type: "Task", Key: "t1", Status: "blocked",
+		Blocked: true, BlockReason: "stuck",
+	}}
+	f := &fakeMemory{
+		compiled: &CompiledSchemaTypes{ObjectTypes: []CompiledType{
+			{Name: "Task", Label: "Task", BoardEnabled: true, AllowedStatuses: []string{"ready", "blocked", "done"}},
+		}},
+		objects:        []GraphObject{{ID: "o1", CanonicalID: "o1", Type: "Task", Key: "t1", Status: "blocked"}},
+		workItemDetail: blocked,
+	}
+	_, e := newWorkBoardEcho(f)
+
+	for _, tc := range []struct{ name, path, body string }{
+		{"clear block", "/work/items/o1/clear-block", "surface=preview&object_id=o1&rel=r1&actions=board"},
+		{"retry", "/work/items/o1/retry", "surface=preview&object_id=o1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postForm(t, e, tc.path, tc.body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (drawer body); body=%s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			for _, want := range []string{
+				`id="object-preview-heading"`,
+				`data-testid="object-work-block"`,
+				`hx-target="#object-preview-body"`,
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("drawer response missing %q:\n%s", want, body)
+				}
+			}
+			if f.lastWorkItemID != "o1" {
+				t.Errorf("action posted for %q, want o1", f.lastWorkItemID)
+			}
+		})
+	}
+}
+
+// TestWorkBlockActionFromPageKeepsRedirect pins the page half: without the
+// drawer surface the actions still redirect back to the object (or the flash
+// error route), so the detail page's no-JS fallback is unchanged.
+func TestWorkBlockActionFromPageKeepsRedirect(t *testing.T) {
+	f := &fakeMemory{}
+	_, e := newWorkBoardEcho(f)
+
+	rec := postForm(t, e, "/work/items/o1/clear-block", "return_to=/objects/o1")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/objects/o1" {
+		t.Fatalf("page clear-block = %d %q, want 303 /objects/o1", rec.Code, rec.Header().Get("Location"))
+	}
+
+	f.workActionErr = fmt.Errorf("boom")
+	rec = postForm(t, e, "/work/items/o1/retry", "return_to=/objects/o1")
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "err=") {
+		t.Fatalf("page retry failure = %d %q, want a 303 with an err flash", rec.Code, rec.Header().Get("Location"))
 	}
 }

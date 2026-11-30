@@ -102,6 +102,12 @@ func TestIsBudgetFailure(t *testing.T) {
 	require.False(t, isBudgetFailure(errors.New("db down")))
 	require.True(t, isBudgetFailure(&BudgetExceededError{ProjectID: "p1"}))
 	require.True(t, isBudgetFailure(fmt.Errorf("enqueue: %w", &BudgetExceededError{ProjectID: "p1"})))
+	// A provider spending-cap refusal is a budget block too (#1532): the
+	// gateway's 429 body carries no typed error and none of the quota
+	// spellings, and classifying it as an item failure wrote a permanent block.
+	require.True(t, isBudgetFailure(errors.New(`429 {"error":{"message":"Budget has been exceeded!","type":"budget_exceeded"}}`)))
+	require.True(t, isBudgetFailure(errors.New("provider said budget_exceeded")))
+	require.False(t, isBudgetFailure(errors.New("budget_usd must be positive")))
 }
 
 func TestBudgetCheckerOrNil(t *testing.T) {

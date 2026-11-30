@@ -1,10 +1,10 @@
 # docs-astro — the Memory docs site (Astro/Starlight)
 
 The published documentation: Astro 7 + Starlight, themed against the product web
-UI, served at `docs.memory.emergent-company.ai` (dev:
-`docs.dev.memory.emergent-company.ai`) by the app ingress. It is the **only**
-docs system — the MkDocs Material site that published to GitHub Pages is
-retired, and there is no second tree to keep in step.
+UI, served at `docs.memory.emergent-company.ai` by the app ingress (the dev
+environment serves the same tree at the `dev` host of that zone). It is the
+**only** docs system — the MkDocs Material site that published to GitHub Pages
+is retired, and there is no second tree to keep in step.
 
 ```
 docs-astro/
@@ -16,6 +16,8 @@ docs-astro/
   public/assets/tutorials/<slug>/   screenshots (WebP), recordings, captions, manifests
   src/components/         Card, CardGrid, CardIcon, ConnectOptions, Screenshot, ThemeToggle
   src/content/docs/       every page — authored here, tutorials generated
+  src/lib/llms.ts         reads the repo-root docs/llms*.md for the endpoints below
+  src/pages/              /llms.md, /llms.txt and the two SDK references, emitted at build
   scripts/shots.mjs       Playwright capture runner for the shot plans
   scripts/redact-tutorial-shots.mjs  PII masking for hand-captured figures
   scripts/build-figures.mjs          PNG → WebP + manifest.json, in place
@@ -73,7 +75,7 @@ and ports the `.memory-md` prose rules one-for-one:
 | `--color-accent` mint / `--color-secondary` steel | aside variants (`tip` mint, `note` steel) |
 | `html { font-size: 15px }` | same (docs type scale identical to the app) |
 | body brass/steel radial glows | same gradients on `body` |
-| `--radius-field .25 / --radius-box .5 / --radius-selector 1rem` | buttons + inline code, cards + code frames, sidebar pills |
+| `--radius-field .25 / --radius-box .5 / --radius-selector 1rem` | `--mem-radius-field/box/selector` (aliased from the design system's `radius.*` tokens), used for every radius: buttons + inline code + badges, cards + code frames + asides, sidebar pills |
 | `.memory-md` h1/h2 hairlines, table header tint, brass inline code, blockquote bar | same rules |
 | dark-only (`themes: dark --default`) | dark is canonical; light is derived (see below), one-button topbar switch, pre-paint guard in `<head>` |
 
@@ -607,8 +609,9 @@ which is how figures 09–13 were captured without paying for a second deploymen
 They pin that install's `baseUrl`, so they are a convenience for a run that is
 still up, not a reproducible entry point — the reproducible one is
 `installer.plan.json` against a fresh install. `shots/zitadel.plan.json` is the
-different one: a throwaway dev account in the `passwordChangeRequired` state at
-`https://zitadel.dev.memory.emergent-company.ai`, deleted afterwards.
+different one: a throwaway dev account in the `passwordChangeRequired` state,
+deleted afterwards — its `baseUrl` is a placeholder, so point it at the install
+under test.
 
 Figures never carry the operator's address: the admin email is a literal
 `admin@example.com` in the plan, and the temporary password is masked by the
@@ -641,6 +644,13 @@ in the set fails the build rather than drawing nothing.
   mode its docs prescribe for Starlight's client-side navigation) renders all
   420 endpoints from the published `swagger.json`, full width, with try-it.
 - **Search**: Pagefind, indexed at build time (`dist/pagefind/`).
+- **LLM reference files**: `/llms.md`, `/llms-go-sdk.md` and
+  `/llms-python-sdk.md` are emitted by endpoints in `src/pages/` that read the
+  repo-root `docs/llms*.md` at build time — one authored copy, no duplication —
+  and `/llms.txt` is a generated discovery index (`llmsIndex()` in
+  `src/lib/llms.ts`), which has no repo-root source. The old MkDocs site copied
+  the three files into its output; the Astro port lost that, and the docs host
+  answered 404 until these endpoints restored them.
 - **Mobile**, both themes, no FOUC (theme-aware pre-paint colour guard mirroring
   `foucBackgroundGuard()` in `ui.templ`).
 
@@ -658,8 +668,10 @@ in the set fails the build rather than drawing nothing.
 2. **The API reference reads the spec from gh-pages.** `api-reference.mdx` points
    Scalar at `https://emergent-company.github.io/emergent.memory/swagger.json`,
    because the OpenAPI spec is generated in CI and never committed; the docs
-   workflow syncs it to the gh-pages root. Serving it same-origin means
-   generating the spec during the docs deploy.
+   workflow syncs it to the gh-pages root. Serving it same-origin (`/swagger.json`
+   on the docs host, as the MkDocs site did) means generating the spec during the
+   docs deploy, which is not built yet — the LLM files are the part of that set
+   that could be restored without a build dependency.
 3. **Sidebar is hand-written** in `astro.config.mjs`, not `autogenerate` — a new
    page needs a file *and* a sidebar entry, and nothing catches the omission.
 4. **Fonts**: the app declares no webfont (system sans), so the docs do the

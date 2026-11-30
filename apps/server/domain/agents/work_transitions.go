@@ -38,13 +38,35 @@ const (
 	FailureClassStepLimit FailureClass = "step_limit"
 )
 
-// isBudgetFailure reports whether err is a project budget-window block.
+// isProviderBudgetMessage reports whether an error body names a provider or
+// gateway spending-cap refusal rather than an item or agent fault. The litellm
+// gateway answers a capped project with a 429 whose body reads
+// `{"error":{"message":"Budget has been exceeded! ...","type":"budget_exceeded"}}`.
+// Those spellings match neither the typed gate error nor the generic quota
+// signatures, so before #1532 such a run fell through to deterministic, was
+// treated as a poison item and wrote a durable block that outlived the budget.
+func isProviderBudgetMessage(s string) bool {
+	if s == "" {
+		return false
+	}
+	s = strings.ToLower(s)
+	return strings.Contains(s, "budget_exceeded") ||
+		strings.Contains(s, "budget has been exceeded")
+}
+
+// isBudgetFailure reports whether err is a project budget-window block: either
+// the typed gate error or a provider spending-cap refusal carrying its
+// signature. A capped project is neither the agent's fault nor the item's, so
+// every caller that routes on this predicate parks or releases the item instead
+// of consuming a failure budget.
 func isBudgetFailure(err error) bool {
 	if err == nil {
 		return false
 	}
-	_, ok := errors.AsType[*BudgetExceededError](err)
-	return ok
+	if _, ok := errors.AsType[*BudgetExceededError](err); ok {
+		return true
+	}
+	return isProviderBudgetMessage(err.Error())
 }
 
 // defaultWorkFailureLimit is the per-item failure budget applied when the agent
@@ -485,11 +507,11 @@ func (p *WorkerPool) reenqueueWork(ctx context.Context, log *slog.Logger, agent 
 	if agentDef != nil && head != nil {
 		trigger = agentDef.MatchWorkTrigger(head.Type, head.Status)
 	}
-	inv := workRunInvocation(ctx, nil, projectID, head, trigger)
+	inv := workRunInvocation(ctx, nil, projectID, head, trigger, agentDef)
 	sourceTriggerID := workSourceTriggerID(head)
 	if prev, perr := p.repo.FindLatestRunForSubject(ctx, canonicalID); perr == nil && prev != nil && prev.AgentID == agent.ID {
 		if prev.RunInvocation != nil {
-			inv = prev.RunInvocation
+			inv = withReviewStepBudget(prev.RunInvocation, head, agentDef)
 		}
 		if prev.SourceTriggerID != nil {
 			sourceTriggerID = prev.SourceTriggerID
