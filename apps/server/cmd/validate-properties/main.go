@@ -14,19 +14,22 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 
 	"github.com/emergent-company/emergent.memory/domain/graph"
+	"github.com/emergent-company/emergent.memory/domain/schemas"
 )
 
 func main() {
 	var (
-		projectID string
-		dryRun    bool
-		batchSize int
-		showHelp  bool
+		projectID    string
+		dryRun       bool
+		batchSize    int
+		declaredOnly bool
+		showHelp     bool
 	)
 
 	flag.StringVar(&projectID, "project", "", "Project ID to validate (required)")
 	flag.BoolVar(&dryRun, "dry-run", true, "Preview changes without applying (default: true)")
 	flag.IntVar(&batchSize, "batch-size", 100, "Number of entities to process in each batch")
+	flag.BoolVar(&declaredOnly, "declared", false, "Validate against each type's own declaration only, ignoring inherited properties (diagnostic)")
 	flag.BoolVar(&showHelp, "h", false, "Show help")
 	flag.Parse()
 
@@ -64,21 +67,34 @@ func main() {
 	db := bun.NewDB(sqlDB, pgdialect.New())
 	ctx := context.Background()
 
-	schemaProvider := graph.ProvideSchemaProvider(db, nil)
+	// Production validates object writes against the effective property set:
+	// each type's declaration merged child-first over every ancestor, ending at
+	// the reserved root (graph's provideSchemaProvider is wired through
+	// schemas.Module). Validating declarations alone here would report an object
+	// "valid" that the write path refuses — an inherited required entry, bound or
+	// enum would be invisible. --declared keeps the old diagnostic view.
+	schemaProvider := graph.ProvideSchemaProviderWithResolver(db, nil, schemas.NewEffectiveTypeResolver())
+	propertySet := "effective (each type merged over its ancestors)"
+	if declaredOnly {
+		schemaProvider = graph.ProvideSchemaProvider(db, nil)
+		propertySet = "declared only (--declared; inherited properties ignored)"
+	}
 
-	schemas, err := schemaProvider.GetProjectSchemas(ctx, projectID)
+	projectSchemas, err := schemaProvider.GetProjectSchemas(ctx, projectID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading project schemas: %v\n", err)
 		os.Exit(1)
 	}
 
-	if len(schemas.ObjectSchemas) == 0 {
+	fmt.Printf("Validating against %s property set\n\n", propertySet)
+
+	if len(projectSchemas.ObjectSchemas) == 0 {
 		fmt.Println("No schemas found for this project. Nothing to validate.")
 		os.Exit(0)
 	}
 
-	fmt.Printf("Found %d object schemas for project %s\n", len(schemas.ObjectSchemas), projectID)
-	for typeName := range schemas.ObjectSchemas {
+	fmt.Printf("Found %d object schemas for project %s\n", len(projectSchemas.ObjectSchemas), projectID)
+	for typeName := range projectSchemas.ObjectSchemas {
 		fmt.Printf("  - %s\n", typeName)
 	}
 	fmt.Println()
@@ -115,7 +131,7 @@ func main() {
 	unchanged := 0
 
 	for _, obj := range objects {
-		schema, hasSchema := schemas.ObjectSchemas[obj.Type]
+		schema, hasSchema := projectSchemas.ObjectSchemas[obj.Type]
 		if !hasSchema {
 			unchanged++
 			continue
@@ -156,6 +172,7 @@ func main() {
 
 	fmt.Println()
 	fmt.Println("=== SUMMARY ===")
+	fmt.Printf("Property set validated: %s\n", propertySet)
 	fmt.Printf("Total objects scanned:  %d\n", len(objects))
 	fmt.Printf("Properties changed:     %d\n", validated)
 	fmt.Printf("Validation errors:      %d\n", errors)
