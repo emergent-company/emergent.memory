@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 )
 
@@ -380,6 +381,67 @@ type ExtractionJob struct {
 	ErrorDetails map[string]any `json:"error_details,omitempty"`
 	DebugInfo    map[string]any `json:"debug_info,omitempty"`
 	RetryCount   int            `json:"retry_count"`
+}
+
+// RejectedTypeCount is one proposed object type a run rejected, with the number
+// of entities that proposed it.
+type RejectedTypeCount struct {
+	Type  string
+	Count int
+}
+
+// UnknownTypeFallback returns the unknown-type fallback the run resolved
+// (quarantine | thing | drop), or "" for a job that predates the report or
+// persisted no results (the agent-selected extraction path).
+func (j ExtractionJob) UnknownTypeFallback() string {
+	value, _ := j.DebugInfo["unknown_type_fallback"].(string)
+	return value
+}
+
+// RejectedTypeCounts reads debug_info.rejected_object_type_counts — the
+// per-proposed-type count of entities that proposed a type outside the
+// effective schema — sorted by type name so the rendering is deterministic. It
+// returns nil when the job rejected nothing or predates the report.
+//
+// debug_info arrives as decoded JSON, so the counts are float64 in production
+// and int in tests that build the struct directly; both are accepted.
+func (j ExtractionJob) RejectedTypeCounts() []RejectedTypeCount {
+	raw, ok := j.DebugInfo["rejected_object_type_counts"].(map[string]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	counts := make([]RejectedTypeCount, 0, len(raw))
+	for typeName, value := range raw {
+		count, ok := debugInfoInt(value)
+		if !ok {
+			continue
+		}
+		counts = append(counts, RejectedTypeCount{Type: typeName, Count: count})
+	}
+	sort.Slice(counts, func(i, k int) bool { return counts[i].Type < counts[k].Type })
+	return counts
+}
+
+// debugInfoInt converts one decoded debug_info number to an int.
+func debugInfoInt(value any) (int, bool) {
+	switch v := value.(type) {
+	case float64:
+		return int(v), true
+	case float32:
+		return int(v), true
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(n), true
+	default:
+		return 0, false
+	}
 }
 
 // ObjectIDs returns the object ids this job created, preferring the modern

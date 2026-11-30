@@ -947,6 +947,19 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 			}
 		}
 	}
+	// Every batch of one run resolved the same policy, so the first batch's
+	// answer is the run's; keep it rather than letting a later batch blank it.
+	if total.ResolvedUnknownTypeFallback == "" {
+		total.ResolvedUnknownTypeFallback = batch.ResolvedUnknownTypeFallback
+	}
+	// Counts add across batches — the same type proposed in two batches is two
+	// rejected entities, unlike DroppedObjectTypes which dedupes names.
+	for typeName, count := range batch.RejectedObjectTypeCounts {
+		if total.RejectedObjectTypeCounts == nil {
+			total.RejectedObjectTypeCounts = make(map[string]int, len(batch.RejectedObjectTypeCounts))
+		}
+		total.RejectedObjectTypeCounts[typeName] += count
+	}
 }
 
 // autoMergeEnabled reports whether the project has auto-merge enabled: the
@@ -1608,6 +1621,12 @@ func (w *ObjectExtractionWorker) persistResults(
 	droppedObjects := 0
 	droppedObjectTypes := []string{}
 	seenDroppedObjectTypes := map[string]bool{}
+	// rejectedObjectTypeCounts counts every entity that took the unknown-type
+	// branch below, per proposed type. The count is taken at the branch entry,
+	// before the policy switch, because the proposed type was rejected whichever
+	// branch runs: `thing` still writes the entity (as the root), and `drop`
+	// discards it, but in all three cases the type it proposed was not accepted.
+	rejectedObjectTypeCounts := map[string]int{}
 	var quarantined []QuarantineItem
 	// quarantineFailedFallback retains a `thing` payload whose graph write failed.
 	// `thing` promises an unknown type is never lost; a writer error is one of the
@@ -1617,10 +1636,11 @@ func (w *ObjectExtractionWorker) persistResults(
 		droppedObjects++
 		quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
 	}
-	// rootSchema is the catalogue's root definition, resolved once per run and
-	// used only to validate a `thing` fallback write. It is never added to
-	// `schemas.ObjectSchemas`, so the type list the extractor is asked to
-	// produce is unchanged by the fallback (design D12).
+	// rootSchema is the catalogue's root definition, resolved once per persist
+	// pass — that is, once per batch, because persistResults is called once per
+	// batch (not once per run) — and used only to validate a `thing` fallback
+	// write. It is never added to `schemas.ObjectSchemas`, so the type list the
+	// extractor is asked to produce is unchanged by the fallback (design D12).
 	var rootSchema *agents.ObjectSchema
 	for _, entity := range output.Entities {
 		// unclassified is set when this entity's type is outside the schema and
@@ -1633,6 +1653,7 @@ func (w *ObjectExtractionWorker) persistResults(
 				seenDroppedObjectTypes[entity.Type] = true
 				droppedObjectTypes = append(droppedObjectTypes, entity.Type)
 			}
+			rejectedObjectTypeCounts[entity.Type]++
 			switch unknownTypeFallback {
 			case pipeline.UnknownTypeDrop:
 				// Drop writes neither an object nor a quarantine row.
@@ -1886,17 +1907,24 @@ func (w *ObjectExtractionWorker) persistResults(
 		DroppedObjects:       droppedObjects,
 		DroppedObjectTypes:   droppedObjectTypes,
 		DroppedRelationships: droppedRelationships,
-		Quarantined:          quarantinedCount,
+		// The resolved policy is reported even when nothing was rejected: it is
+		// the run result's own record of the rule that was applied, which is what
+		// makes rejected_object_type_counts readable after the fact (8.6).
+		ResolvedUnknownTypeFallback: unknownTypeFallback,
+		RejectedObjectTypeCounts:    rejectedObjectTypeCounts,
+		Quarantined:                 quarantinedCount,
 		DebugInfo: JSON{
-			"entity_count":          len(output.Entities),
-			"objects_created":       objectsCreated,
-			"objects_merged":        objectsMerged,
-			"relationship_count":    len(output.Relationships),
-			"orphan_rate":           agents.CalculateOrphanRate(output.Entities, output.Relationships),
-			"dropped_objects":       droppedObjects,
-			"dropped_object_types":  droppedObjectTypes,
-			"dropped_relationships": droppedRelationships,
-			"quarantined":           quarantinedCount,
+			"entity_count":                len(output.Entities),
+			"objects_created":             objectsCreated,
+			"objects_merged":              objectsMerged,
+			"relationship_count":          len(output.Relationships),
+			"orphan_rate":                 agents.CalculateOrphanRate(output.Entities, output.Relationships),
+			"dropped_objects":             droppedObjects,
+			"dropped_object_types":        droppedObjectTypes,
+			"dropped_relationships":       droppedRelationships,
+			"unknown_type_fallback":       unknownTypeFallback,
+			"rejected_object_type_counts": rejectedObjectTypeCounts,
+			"quarantined":                 quarantinedCount,
 		},
 	}, nil
 }

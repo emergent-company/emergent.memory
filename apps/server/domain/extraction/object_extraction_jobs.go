@@ -513,6 +513,23 @@ type ObjectExtractionResults struct {
 	DroppedObjects       int
 	DroppedObjectTypes   []string
 	DroppedRelationships int
+	// ResolvedUnknownTypeFallback is the unknown-type fallback actually in force
+	// for this run (quarantine | thing | drop), resolved once by persistResults
+	// from the project policy. It is reported for every run that persisted
+	// results — including one that rejected nothing — because "which policy was
+	// in force" is what makes a run's rejections readable later (extraction
+	// settings requirement, design D12). Empty when the run persisted nothing
+	// through persistResults (the agent-selected extraction path counts rows
+	// instead of persisting them).
+	ResolvedUnknownTypeFallback string
+	// RejectedObjectTypeCounts counts, per proposed object type, how many
+	// entities took the unknown-type branch — that is, proposed a type outside
+	// the effective schema and were handled by the resolved fallback. The
+	// proposed type was rejected under all three policies; whether the entity
+	// was written (thing), quarantined (quarantine) or discarded (drop) is what
+	// DroppedObjects and Quarantined report. Empty when nothing was rejected.
+	// DroppedObjectTypes keeps its deduped-names meaning; this adds the counts.
+	RejectedObjectTypeCounts map[string]int
 	// Quarantined counts the dropped unknown-type results recorded to
 	// kb.extraction_quarantine (when apply.quarantine_unknown_types is on);
 	// zero when quarantine is off or nothing was dropped.

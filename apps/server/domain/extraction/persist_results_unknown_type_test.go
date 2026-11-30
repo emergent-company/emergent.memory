@@ -123,6 +123,80 @@ func (h *fallbackHarness) quarantineRows(t *testing.T) []QuarantineEntry {
 	return rows
 }
 
+// TestPersistResultsReportsResolvedFallbackAndRejectedTypeCounts is task 8.6:
+// the run result reports the fallback actually in force and a count per
+// proposed type that was not accepted, for every one of the three policies.
+//
+// The count is per *entity*, not per type name: two Personnel mentions are two
+// rejected entities, which is the information DroppedObjectTypes (deduped names)
+// cannot carry. Under `thing` the entity is still written — as the root — so the
+// count is the only place the run says three entities proposed a type outside the
+// schema.
+func TestPersistResultsReportsResolvedFallbackAndRejectedTypeCounts(t *testing.T) {
+	// Two Personnel entities and one Aircraft: three rejected entities across two
+	// proposed types.
+	output := func() *agents.ExtractionPipelineOutput {
+		return &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{
+			{TempID: "p1", Name: "Ada", Type: "Personnel", Properties: map[string]any{"role": "CEO"}},
+			{TempID: "p2", Name: "Grace", Type: "Personnel", Properties: map[string]any{"role": "engineer"}},
+			{TempID: "a1", Name: "Spruce Goose", Type: "Aircraft", Properties: map[string]any{"wingspan": "97m"}},
+		}}
+	}
+	wantCounts := map[string]int{"Personnel": 2, "Aircraft": 1}
+
+	for _, tc := range []struct {
+		policy      string
+		wantObjects int // quarantine/drop write none; thing writes all three
+		wantDropped int
+	}{
+		{pipeline.UnknownTypeQuarantine, 0, 3},
+		{pipeline.UnknownTypeDrop, 0, 3},
+		{pipeline.UnknownTypeThing, 3, 0},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			h := newFallbackHarness(t, tc.policy)
+
+			result, err := h.worker.persistResults(h.ctx, h.job(), output(), nil, 0, nil, h.schemas)
+			require.NoError(t, err)
+
+			require.Equal(t, tc.policy, result.ResolvedUnknownTypeFallback,
+				"the run result must name the fallback actually in force")
+			require.Equal(t, wantCounts, result.RejectedObjectTypeCounts,
+				"one count per proposed type, counted per entity")
+			require.ElementsMatch(t, []string{"Personnel", "Aircraft"}, result.DroppedObjectTypes,
+				"the deduped name list keeps its existing meaning")
+
+			require.Equal(t, tc.wantObjects, result.ObjectsCreated)
+			require.Equal(t, tc.wantDropped, result.DroppedObjects)
+
+			// The report reaches the persisted job through debug_info — the
+			// surface the admin job API and `memory extraction jobs get --json`
+			// read (see the PR body).
+			require.Equal(t, tc.policy, result.DebugInfo["unknown_type_fallback"])
+			require.Equal(t, wantCounts, result.DebugInfo["rejected_object_type_counts"])
+		})
+	}
+}
+
+// TestPersistResultsReportsResolvedFallbackWithoutRejections pins the other half
+// of the report: a run that rejected nothing still says which policy was in
+// force, so a run's result is self-describing rather than silent about the rule
+// it applied.
+func TestPersistResultsReportsResolvedFallbackWithoutRejections(t *testing.T) {
+	h := newFallbackHarness(t, pipeline.UnknownTypeThing)
+	output := &agents.ExtractionPipelineOutput{Entities: []agents.InternalEntity{
+		{TempID: "p1", Name: "Ada", Type: "Person"}, // installed, so nothing is rejected
+	}}
+
+	result, err := h.worker.persistResults(h.ctx, h.job(), output, nil, 0, nil, h.schemas)
+	require.NoError(t, err)
+
+	require.Equal(t, pipeline.UnknownTypeThing, result.ResolvedUnknownTypeFallback)
+	require.Empty(t, result.RejectedObjectTypeCounts, "nothing was rejected, so there is no count to report")
+	require.Equal(t, 1, result.ObjectsCreated)
+	require.Equal(t, 0, result.DroppedObjects)
+}
+
 // TestPersistResultsUnknownTypeQuarantine pins the default branch: an object
 // whose type is outside the effective schema is not written, and exactly one
 // quarantine row retains its payload.
