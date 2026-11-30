@@ -190,6 +190,145 @@ func TestCompiledTypeOutsideCatalogueTreeInheritsNothing(t *testing.T) {
 	}
 }
 
+// TestCompiledTypeNamedACatalogueTypeInheritsRoot covers the positive half of the
+// scope rule, which is the catalogue's spellings rather than provenance: a type
+// whose own name the catalogue defines belongs to the catalogue's tree even when
+// no catalogue pack is in the set. A project type named `Movie`, with no pack
+// installed, therefore inherits the root's declaration exactly as an installed
+// Movie does.
+//
+// The negative half is the sibling below (a project-only name inherits nothing),
+// and the two together pin the gate: granting on ancestry alone adds the root to
+// the sibling's Widget, and granting only through a catalogue ancestor drops it
+// from this Movie.
+func TestCompiledTypeNamedACatalogueTypeInheritsRoot(t *testing.T) {
+	byName := resolveCompiled(t, []ObjectTypeSchema{
+		{Name: "Movie", Properties: json.RawMessage(`{"runtime":{"type":"integer"}}`)},
+	})
+	movie := byName["Movie"]
+	if !slices.Equal(movie.Ancestors, []string{RootTypeName}) {
+		t.Fatalf("Movie ancestors = %v, want the reserved root as its terminal ancestor", movie.Ancestors)
+	}
+	want := []string{"description", "identifier", "name", "runtime", "same_as", "url"}
+	if got := resolvedPropertyNames(t, movie); !slices.Equal(got, want) {
+		t.Fatalf("Movie resolved properties = %v, want its own runtime plus the root's %v", got, want)
+	}
+	if got, wantRequired := movie.ResolvedRequired, []string{"name"}; !slices.Equal(got, wantRequired) {
+		t.Fatalf("Movie resolved required = %v, want the root's %v", got, wantRequired)
+	}
+}
+
+// TestCompiledTypeNamedACatalogueTypeStoppingBelowRootInheritsNothing is the
+// third cell of the scope rule: a catalogue spelling is not enough on its own.
+// The chain must also end at the reserved root, so a `Movie` under a parent
+// other than the root inherits nothing even though the catalogue defines the
+// name. The same decision applies under a catalogue spelling with no catalogue
+// in the set — the chain stops at the undefined parent and never reaches the
+// root — which is the shape the earlier sentence missed: own name catalogue and
+// no inheritance at once.
+func TestCompiledTypeNamedACatalogueTypeStoppingBelowRootInheritsNothing(t *testing.T) {
+	own := json.RawMessage(`{"runtime":{"type":"integer"}}`)
+	for _, tc := range []struct {
+		label string
+		tp    ObjectTypeSchema
+	}{
+		{"under an undefined parent", resolveCompiled(t, []ObjectTypeSchema{
+			{Name: "Movie", Parent: "Foo", Properties: own},
+		})["Movie"]},
+		{"under an uninstalled catalogue parent", resolveCompiled(t, []ObjectTypeSchema{
+			{Name: "Movie", Parent: "CreativeWork", Properties: own},
+		})["Movie"]},
+	} {
+		label, tp := tc.label, tc.tp
+		if got := tp.Ancestors; len(got) == 0 || got[len(got)-1] == RootTypeName {
+			t.Errorf("%s: Movie ancestors = %v, want a chain that stops below the root", label, got)
+		}
+		if got, want := resolvedPropertyNames(t, tp), []string{"runtime"}; !slices.Equal(got, want) {
+			t.Errorf("%s: Movie resolved properties = %v, want only its own %v", label, got, want)
+		}
+		if len(tp.ResolvedRequired) != 0 {
+			t.Errorf("%s: Movie resolved required = %v, want none", label, tp.ResolvedRequired)
+		}
+	}
+}
+
+// TestCompiledTypeProjectOnlyNameInheritsNothingEitherWay is the negative half of
+// the scope rule: a name the catalogue does not define, whose chain passes through
+// no catalogue type, inherits none of the root's catalogue declarations — whether
+// it is adopted by the root or names the root as its parent. Both resolve exactly
+// as an unparented project type did before #1515.
+func TestCompiledTypeProjectOnlyNameInheritsNothingEitherWay(t *testing.T) {
+	own := json.RawMessage(`{"serial":{"type":"string"}}`)
+	unparented := resolveCompiled(t, []ObjectTypeSchema{{Name: "Widget", Properties: own}})
+	parented := resolveCompiled(t, []ObjectTypeSchema{
+		{Name: "Widget", Parent: RootTypeName, Properties: own},
+	})
+
+	for _, tc := range []struct {
+		label string
+		tp    ObjectTypeSchema
+	}{
+		{"adopted by the root", unparented["Widget"]},
+		{"parenting the root", parented["Widget"]},
+	} {
+		label, tp := tc.label, tc.tp
+		if !slices.Equal(tp.Ancestors, []string{RootTypeName}) {
+			t.Errorf("%s: Widget ancestors = %v, want the reserved root as its terminal ancestor", label, tp.Ancestors)
+		}
+		if got, want := resolvedPropertyNames(t, tp), []string{"serial"}; !slices.Equal(got, want) {
+			t.Errorf("%s: Widget resolved properties = %v, want only its own %v", label, got, want)
+		}
+		if len(tp.ResolvedRequired) != 0 {
+			t.Errorf("%s: Widget resolved required = %v, want none", label, tp.ResolvedRequired)
+		}
+	}
+
+	// The only difference the declared parent makes is the parent it reports.
+	if got := unparented["Widget"].Parent; got != "" {
+		t.Fatalf("unparented Widget parent = %q, want empty", got)
+	}
+	if got := parented["Widget"].Parent; got != RootTypeName {
+		t.Fatalf("parented Widget parent = %q, want %q", got, RootTypeName)
+	}
+}
+
+// TestCompiledTypeUnderCatalogueAnchorInheritsRoot covers the intended chain: a
+// project type under a catalogue type resolves consistently with that ancestor.
+// With the catalogue compiled, Widget's chain runs through CreativeWork and the
+// root's declaration is merged; the same declaration with no catalogue in the set
+// ends at the undefined CreativeWork, which contributes nothing and does not reach
+// the root, so nothing is merged there either.
+func TestCompiledTypeUnderCatalogueAnchorInheritsRoot(t *testing.T) {
+	withCatalogue := resolveCompiled(t, append(compiledCatalogueTypes(t, "Movie"),
+		ObjectTypeSchema{Name: "Widget", Parent: "CreativeWork"}))
+	widget := withCatalogue["Widget"]
+	if want := []string{"CreativeWork", RootTypeName}; !slices.Equal(widget.Ancestors, want) {
+		t.Fatalf("Widget ancestors = %v, want %v", widget.Ancestors, want)
+	}
+	got := resolvedPropertyNames(t, widget)
+	for _, inherited := range []string{"name", "description", "url", "same_as", "identifier"} {
+		if !slices.Contains(got, inherited) {
+			t.Errorf("Widget resolved properties = %v, missing the root's %q through CreativeWork", got, inherited)
+		}
+	}
+	if !slices.Contains(widget.ResolvedRequired, "name") {
+		t.Errorf("Widget resolved required = %v, want the root's %q", widget.ResolvedRequired, "name")
+	}
+
+	alone := resolveCompiled(t, []ObjectTypeSchema{
+		{Name: "Widget", Parent: "CreativeWork", Properties: json.RawMessage(`{"serial":{"type":"string"}}`)},
+	})["Widget"]
+	if !slices.Equal(alone.Ancestors, []string{"CreativeWork"}) {
+		t.Fatalf("Widget ancestors without the catalogue = %v, want the undefined [CreativeWork]", alone.Ancestors)
+	}
+	if propertyNames, want := resolvedPropertyNames(t, alone), []string{"serial"}; !slices.Equal(propertyNames, want) {
+		t.Fatalf("Widget resolved properties without the catalogue = %v, want only its own %v", propertyNames, want)
+	}
+	if len(alone.ResolvedRequired) != 0 {
+		t.Fatalf("Widget resolved required without the catalogue = %v, want none", alone.ResolvedRequired)
+	}
+}
+
 // TestCompiledTypeDescendingThroughCatalogueInheritsRoot covers the anchor rule
 // on the other side: a project type that descends through a catalogue type
 // resolves consistently with that ancestor.
