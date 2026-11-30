@@ -91,6 +91,39 @@ func TestBashTool_RTKProxyRewritesCdWrapper(t *testing.T) {
 	assert.Equal(t, "cd /workspace && rtk grep -rn foo .", provider.lastExecReq.Command)
 }
 
+// TestBashTool_ExitCodeIsJSONNumber pins the result type the model and the
+// e2e assertions see: functiontool marshals the handler's map to JSON and back,
+// so numeric fields arrive as float64, never as int. Asserting an int here is
+// what made TestAgentRunExecutesMaterialisedSkillScript fail on Docker runners
+// only (int(0) != float64(0)); this test keeps that contract observable in the
+// Docker-free unit suite.
+func TestBashTool_ExitCodeIsJSONNumber(t *testing.T) {
+	for _, exitCode := range []int{0, 2} {
+		provider := newTestProvider()
+		provider.execResult = &sandbox.ExecResult{ExitCode: exitCode, Stdout: "ok"}
+
+		tl, err := buildBashTool(WorkspaceToolDeps{
+			Provider:   provider,
+			ProviderID: "test-123",
+			Config:     &sandbox.AgentSandboxConfig{Enabled: true},
+		})
+		require.NoError(t, err)
+
+		runner, ok := tl.(interface {
+			Run(agent.Context, any) (map[string]any, error)
+		})
+		require.True(t, ok, "bash tool should be runnable")
+
+		mock := agent.NewStrictContextMock(t.Context())
+		out, err := runner.Run(bashToolTestContext{StrictContextMock: &mock}, map[string]any{
+			"command": "true",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, float64(exitCode), out["exit_code"],
+			"exit_code must decode as the JSON number the model sees, not an int")
+	}
+}
+
 func TestCompressWithSQZ_Success(t *testing.T) {
 	provider := newTestProvider()
 	provider.execResult = &sandbox.ExecResult{ExitCode: 0, Stdout: "compressed"}
