@@ -139,6 +139,9 @@ func ValidateFilePath(p string) error {
 			return apperror.NewValidationf("file path %q contains a control character", p)
 		}
 	}
+	// modelref:allow — this splits a skill-relative file path into segments to
+	// reject traversal; it is not a routed model name, so modelref.Parse does
+	// not apply here.
 	segments := strings.Split(p, "/")
 	for _, seg := range segments {
 		switch seg {

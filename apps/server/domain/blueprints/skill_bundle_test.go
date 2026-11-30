@@ -267,9 +267,8 @@ func TestLoadBlueprintLayout_SkipsSymlinkedSkillDirectory(t *testing.T) {
 	require.NoError(t, os.MkdirAll(extSkill, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(extSkill, "SKILL.md"),
 		[]byte("---\nname: linked-skill\ndescription: Linked.\n---\nbody\n"), 0o644))
-	if err := os.Symlink(extSkill, filepath.Join(dir, "skills", "linked-skill")); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
+	require.NoError(t, os.Symlink(extSkill, filepath.Join(dir, "skills", "linked-skill")),
+		"the importer's symlink rule cannot be tested without creating one")
 
 	desc, err := loadBlueprintDir(os.DirFS(dir), ".", "fallback")
 	require.NoError(t, err, "a symlinked skill directory must not fail the import")
