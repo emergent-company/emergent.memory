@@ -13,8 +13,8 @@ import (
 // Every writer that moves a run to status `cancelled` records one of these in
 // kb.agent_runs.summary->>'reason' (issue #1266). Without it a stopped run is
 // visible but not diagnosable: the board used to render every `cancelled` row
-// as "cancelled by a person", so a step-budget stop, a lost worker, a
-// supervisor cancel and a superseded dispatch were indistinguishable.
+// as "cancelled by a person", so a step-budget stop, a lost worker and a
+// superseded dispatch were indistinguishable.
 const (
 	// CancelReasonStepBudget is a stop at the run's step budget. It is not a
 	// human decision and must not be offered as "retry" without widening the
@@ -23,9 +23,6 @@ const (
 	// CancelReasonOperator is a stop requested by a person through an operator
 	// surface (the admin/chat cancel route, the board's Cancel action).
 	CancelReasonOperator = "operator"
-	// CancelReasonSupervisor is a stop ordered by a coordinating agent or
-	// supervisor rather than a person.
-	CancelReasonSupervisor = "supervisor"
 	// CancelReasonWorkerLost is a stop because the execution context went away:
 	// an abandoned stream, a worker that never came back for a paused run.
 	CancelReasonWorkerLost = "worker-lost"
@@ -96,6 +93,14 @@ func mergeCancelReason(q *bun.UpdateQuery, reason string) *bun.UpdateQuery {
 	return q.Set(`summary = COALESCE(summary, '{}'::jsonb) || jsonb_build_object('reason', ?::text)`, reason)
 }
 
+// cancelReasonRecorded is the SQL predicate for "this row already records why it
+// was stopped". It is the shared definition behind mergeCancelReasonIfUnset,
+// which writes a fallback reason only when this is false, and
+// preserveCancelledRunSummary, which declines to overwrite a summary once this
+// is true — one predicate so the two cannot disagree about what a recorded
+// reason is.
+const cancelReasonRecorded = `NULLIF(summary->>'reason', '') IS NOT NULL`
+
 // mergeCancelReasonIfUnset records why the run was cancelled only when the row
 // carries no reason yet, so a finalizer cannot overwrite the reason recorded by
 // the writer that requested the cancel.
@@ -104,9 +109,25 @@ func mergeCancelReasonIfUnset(q *bun.UpdateQuery, reason string) *bun.UpdateQuer
 		return q
 	}
 	return q.Set(`summary = CASE
-		WHEN NULLIF(summary->>'reason', '') IS NULL
-		THEN COALESCE(summary, '{}'::jsonb) || jsonb_build_object('reason', ?::text)
-		ELSE summary END`, reason)
+		WHEN `+cancelReasonRecorded+`
+		THEN summary
+		ELSE COALESCE(summary, '{}'::jsonb) || jsonb_build_object('reason', ?::text) END`, reason)
+}
+
+// preserveCancelledRunSummary keeps the summary a durable cancel already wrote
+// when a completion writer loses the race against it. A run parked in
+// "cancelling" finalizes as "cancelled" in the same UPDATE (setTerminalStatus),
+// so writing the completing execution's own summary there would erase the
+// summary.reason the cancel request recorded — the row would say it was stopped
+// without saying why (issue #1266). The guard reads the pre-UPDATE row, like the
+// other CASE expressions in a terminal write, so it needs no read-modify-write.
+//
+// The status arm matters: a summary.reason on a non-cancelling row is not a
+// cancel provenance (a pause reason, for instance), and freezing the summary
+// for it would drop the completing run's own result.
+func preserveCancelledRunSummary(q *bun.UpdateQuery, summary map[string]any) *bun.UpdateQuery {
+	return q.Set(`summary = CASE WHEN status = ? AND `+cancelReasonRecorded+`
+		THEN summary ELSE ? END`, RunStatusCancelling, summary)
 }
 
 // recordCanceller writes the canceller only when one is known, and never

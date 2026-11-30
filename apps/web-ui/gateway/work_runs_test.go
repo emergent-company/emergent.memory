@@ -286,7 +286,6 @@ func TestBoardRunOutcomeNamesCancellationReason(t *testing.T) {
 	}{
 		{"step-budget", "Stopped at its step budget", "warning"},
 		{"operator", "Cancelled by an operator", "warning"},
-		{"supervisor", "Cancelled by a supervisor", "warning"},
 		{"worker-lost", "Cancelled — the worker was lost", "error"},
 		{"superseded", "Superseded by a newer run", "warning"},
 	}

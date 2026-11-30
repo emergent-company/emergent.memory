@@ -3,10 +3,10 @@
 
 -- A cancelled run used to record neither why nor who: the board rendered every
 -- `cancelled` row as "cancelled by a person" and an operator could not tell a
--- supervisor cancel from a step-budget stop, a lost worker or a superseded
--- dispatch (issue #1266). The reason now lives in summary.reason, which every
--- read path already surfaces; this column records the canceller explicitly so
--- "who" is never inferred from an audit log.
+-- step-budget stop from a lost worker or a superseded dispatch (issue #1266).
+-- The reason now lives in summary.reason, which every read path already
+-- surfaces; this column records the canceller explicitly so "who" is never
+-- inferred from an audit log.
 --
 -- NULL is normal and honest: a system path (the stale-run reaper, a superseded
 -- dispatch) has no human principal, and rows created before this migration

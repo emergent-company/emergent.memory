@@ -124,6 +124,65 @@ func TestCancelRunIfPausedRecordsStepBudget(t *testing.T) {
 	require.Equal(t, CancelReasonStepBudget, reason)
 }
 
+// TestCompletionWritersPreserveCancelReason is the issue #1266 regression on the
+// completion path: a durable cancel can land after the executor last looks at
+// the row and before its terminal write. The write finalizes the run as
+// cancelled (setTerminalStatus), and it must not replace the summary.reason the
+// cancel request recorded with the completing execution's own summary — the row
+// would then say it was stopped without saying why, which is the original
+// symptom.
+func TestCompletionWritersPreserveCancelReason(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	tdb := testdb.SetupTestDBOrFail(t, context.Background(), "agents_cancel_provenance_completion")
+	t.Cleanup(tdb.Close)
+	ctx := context.Background()
+
+	_, projectID := insertOrgAndProject(t, tdb.DB, ctx)
+	agentID := insertRuntimeAgent(t, tdb.DB, ctx, projectID, "cancel-provenance-agent")
+	repo := NewRepository(tdb.DB)
+
+	writers := []struct {
+		name     string
+		complete func(runID string) error
+	}{
+		{
+			name: "CompleteRunWithSteps",
+			complete: func(runID string) error {
+				return repo.CompleteRunWithSteps(ctx, runID, map[string]any{"steps": 7, "final_response": "all done"}, 7, 1234)
+			},
+		},
+		{
+			name: "CompleteRun",
+			complete: func(runID string) error {
+				return repo.CompleteRun(ctx, runID, map[string]any{"steps": 7, "final_response": "all done"})
+			},
+		},
+	}
+	for _, w := range writers {
+		t.Run(w.name, func(t *testing.T) {
+			run, err := repo.CreateRunQueued(ctx, agentID, 1)
+			require.NoError(t, err)
+
+			accepted, err := repo.RequestRunCancellation(ctx, run.ID, CancelledBy(CancelReasonOperator, "user-123"))
+			require.NoError(t, err)
+			require.True(t, accepted)
+
+			// The executor finished before it observed the cancel: the
+			// completion write loses the race and finalizes the row as cancelled.
+			require.NoError(t, w.complete(run.ID))
+
+			require.Equal(t, string(RunStatusCancelled), runStatus(t, tdb, run.ID),
+				"a completion that races a durable cancel must not report success")
+			reason, actor := runCancelProvenance(t, tdb, run.ID)
+			require.Equal(t, CancelReasonOperator, reason,
+				"a late completion must not overwrite the reason recorded by the cancel request")
+			require.Equal(t, "user-123", actor)
+		})
+	}
+}
+
 // TestFinalizeCancellingRunsWritesFallbackReason covers the safety net: a row
 // parked in `cancelling` with no recorded reason (a legacy or direct writer) is
 // finalized as an operator cancel rather than a bare `cancelled`.

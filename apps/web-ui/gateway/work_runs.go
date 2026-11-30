@@ -240,8 +240,6 @@ func boardRunOutcome(run WorkItemRun) (string, string) {
 			return "Stopped at its step budget", "warning"
 		case "operator":
 			return "Cancelled by an operator", "warning"
-		case "supervisor":
-			return "Cancelled by a supervisor", "warning"
 		case "worker-lost":
 			return "Cancelled — the worker was lost", "error"
 		case "superseded":

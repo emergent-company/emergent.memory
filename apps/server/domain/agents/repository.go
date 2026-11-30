@@ -472,14 +472,16 @@ func (r *Repository) CreateRun(ctx context.Context, agentID string) (*AgentRun, 
 
 // CompleteRun marks a run as successful. A durable cancel committed while the
 // run was in flight wins: the run finalizes as cancelled instead (issue #1166).
+// A summary the cancel request already annotated with its reason is left in
+// place, so a completion that loses that race cannot erase *why* the run was
+// stopped (issue #1266).
 func (r *Repository) CompleteRun(ctx context.Context, runID string, summary map[string]any) error {
 	now := time.Now()
-	_, err := guardTerminalTransition(durableCancelReasonSet(setTerminalStatus(r.db.NewUpdate().
+	_, err := guardTerminalTransition(durableCancelReasonSet(preserveCancelledRunSummary(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
-		Set("summary = ?", summary).
-		Where("id = ?", runID), RunStatusSuccess))).
+		Where("id = ?", runID), RunStatusSuccess), summary))).
 		Exec(ctx)
 	return err
 }
@@ -3179,16 +3181,17 @@ func (r *Repository) MarkRunWorkspaceShared(ctx context.Context, runID, ownerRun
 // committed by any instance wins atomically: a run parked in "cancelling"
 // finalizes as cancelled, not completed, so a cancel served by one instance can
 // never be reported cancelled while the run on another instance completes
-// (issue #1166).
+// (issue #1166). The completion summary is not written over one that already
+// carries the cancel reason, so the late write cannot erase *why* the run was
+// stopped (issue #1266).
 func (r *Repository) CompleteRunWithSteps(ctx context.Context, runID string, summary map[string]any, stepCount int, durationMs int) error {
 	now := time.Now()
-	res, err := guardTerminalTransition(durableCancelReasonSet(setTerminalStatus(r.db.NewUpdate().
+	res, err := guardTerminalTransition(durableCancelReasonSet(preserveCancelledRunSummary(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
-		Set("summary = ?", summary).
 		Set("step_count = ?", stepCount).
 		Set("duration_ms = ?", durationMs).
-		Where("id = ?", runID), RunStatusSuccess))).
+		Where("id = ?", runID), RunStatusSuccess), summary))).
 		Exec(ctx)
 	if err != nil {
 		return err
