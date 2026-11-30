@@ -80,7 +80,7 @@ func expandTypeNames(state TypeTreeState, names []string) ([]string, error) {
 		}
 		// A name that differs from the reserved root only by letter case is a
 		// project type of its own (or an unknown name), never the root: folding
-		// it onto a live "Thing" row would silently make the allowlist mean
+		// it onto a live root row would silently make the allowlist mean
 		// "every type", which is the widening the root refusal exists to
 		// prevent. It resolves only to a live row whose exact spelling is what
 		// the caller wrote. Exact RootTypeName is not special-cased here: a

@@ -399,7 +399,7 @@ type AgentDefinitionDTO struct {
 	ObjectTypes       []string `json:"objectTypes,omitempty"`
 	RelationshipTypes []string `json:"relationshipTypes,omitempty"`
 	// ObjectTypesNeedsMigration reports that the stored objectTypes still names
-	// the reserved root "Thing". Such a definition runs with an unrestricted
+	// the reserved root. Such a definition runs with an unrestricted
 	// object axis (the root means every type); save refuses it, so the flag lets
 	// a client surface the row for migration without re-parsing the raw list.
 	// Read-only.

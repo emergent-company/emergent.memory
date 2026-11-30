@@ -1849,6 +1849,12 @@ func (r *Repository) EnsureGraphQueryAgent(ctx context.Context, projectID string
 			}
 		}
 
+		// Internal ensure path, with EnsureGraphInsertAgent, EnsureCliAssistantAgent
+		// and EnsureCliAssistantAgentV2: each rewrites only model, tools, prompt,
+		// max-steps and sandbox fields — never Config — so none can introduce an
+		// object-type root, and each leaves a legacy root for the migration rather
+		// than bricking an internal agent. ValidateObjectTypesAllowlist therefore
+		// gates every user-facing definition write, not these four.
 		if updateErr := r.UpdateDefinition(ctx, existing); updateErr != nil {
 			// Non-fatal — return existing as-is rather than failing the query call.
 			return existing, nil
@@ -2031,6 +2037,7 @@ func (r *Repository) EnsureGraphInsertAgent(ctx context.Context, projectID strin
 			}
 		}
 
+		// Same internal-exemption as EnsureGraphQueryAgent: never writes Config.
 		if updateErr := r.UpdateDefinition(ctx, existing); updateErr != nil {
 			return existing, nil
 		}
@@ -2313,6 +2320,7 @@ func (r *Repository) EnsureCliAssistantAgent(ctx context.Context, projectID stri
 			}
 		}
 
+		// Same internal-exemption as EnsureGraphQueryAgent: never writes Config.
 		if updateErr := r.UpdateDefinition(ctx, existing); updateErr != nil {
 			// Non-fatal — return existing as-is rather than failing the ask call.
 			return existing, nil
@@ -2548,6 +2556,7 @@ func (r *Repository) EnsureCliAssistantAgentV2(ctx context.Context, projectID st
 		if sandboxMap != nil {
 			existing.SandboxConfig = sandboxMap
 		}
+		// Same internal-exemption as EnsureGraphQueryAgent: never writes Config.
 		if updateErr := r.UpdateDefinition(ctx, existing); updateErr != nil {
 			return existing, nil
 		}
