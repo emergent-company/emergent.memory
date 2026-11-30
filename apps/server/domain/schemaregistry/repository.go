@@ -502,7 +502,8 @@ func (r *Repository) getTypeVersionRows(ctx context.Context, projectID, registry
 		       description,
 		       namespace,
 		       created_by,
-		       created_at
+		       created_at,
+		       parent_type
 		FROM kb.project_object_schema_registry_versions
 		WHERE project_id = ? AND registry_id = ?
 		ORDER BY schema_version DESC
