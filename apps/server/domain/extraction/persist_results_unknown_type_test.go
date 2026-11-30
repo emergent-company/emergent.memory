@@ -244,10 +244,16 @@ func TestPersistResultsFoldsRejectedCountsIntoStoredDebugInfo(t *testing.T) {
 		"thing writes each entity as the root, so nothing is dropped")
 	require.Equal(t, float64(5), stored.DebugInfo["quarantined"],
 		"thing records one quarantine row per rewritten entity")
-	// entity_count is a per-batch measurement (what one batch proposed), not a
-	// run total, so the rebuild deliberately leaves it alone — see
-	// syncDebugInfoRunTotals. Pinned here so the boundary is visible.
-	require.Equal(t, float64(2), stored.DebugInfo["entity_count"])
+	// entity_count is what each batch proposed (len(output.Entities)) and
+	// TotalItems is the column MarkCompleted writes from that same expression, so
+	// the rebuild keeps them in step: the payload reports the run's 5, not batch
+	// 1's 2. relationship_count is the one proposed count left per-batch — no
+	// persisted column carries a proposed relationship total — and orphan_rate is
+	// a ratio (see syncDebugInfoRunTotals).
+	require.Equal(t, float64(5), stored.DebugInfo["entity_count"],
+		"entity_count is folded from TotalItems so it agrees with total_items in the same record")
+	require.Equal(t, 5, stored.TotalItems,
+		"the persisted column the payload now agrees with (dev #1616 folds it)")
 }
 
 // TestPersistResultsReportsResolvedFallbackWithoutRejections pins the other half

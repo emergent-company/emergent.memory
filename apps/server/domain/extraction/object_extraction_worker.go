@@ -854,10 +854,6 @@ func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtr
 	return totalResult, nil
 }
 
-// accumulateBatchResults folds one extraction batch's counts into the run
-// total. It must add ObjectsMerged: persistResults upserts by (project, type,
-// name), so a later batch can merge what an earlier one created, and the
-// zero-object warning judges "produced" on created+merged (#233).
 // existingEntitiesMax caps how many existing entities are fetched as
 // identity-resolution context. The prompt renders at most
 // agents.ExistingEntityPromptMaxTotal of them, and the persistence index is
@@ -928,10 +924,23 @@ func (w *ObjectExtractionWorker) existingEntitiesForTypes(ctx context.Context, p
 	return out
 }
 
+// accumulateBatchResults folds one extraction batch's results into the run
+// total. Every value MarkCompleted persists must be folded here: the item
+// counts are sums, and the type lists are dedupe-unions. Taking them from the
+// first batch alone under-reports any document the chunker splits into more
+// than one batch (#1614).
+//
+// It must add ObjectsMerged: persistResults upserts by (project, type, name),
+// so a later batch can merge what an earlier one created, and the zero-object
+// warning judges "produced" on created+merged (#233).
 func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 	total.ObjectsCreated += batch.ObjectsCreated
 	total.ObjectsMerged += batch.ObjectsMerged
 	total.RelationshipsCreated += batch.RelationshipsCreated
+	total.TotalItems += batch.TotalItems
+	total.ProcessedItems += batch.ProcessedItems
+	total.SuccessfulItems += batch.SuccessfulItems
+	total.FailedItems += batch.FailedItems
 	total.CreatedObjectIDs = append(total.CreatedObjectIDs, batch.CreatedObjectIDs...)
 	total.DroppedObjects += batch.DroppedObjects
 	total.DroppedRelationships += batch.DroppedRelationships
@@ -939,24 +948,17 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 	// folded rather than left at the first batch's value, because
 	// syncDebugInfoRunTotals rebuilds the payload's `quarantined` key from it.
 	total.Quarantined += batch.Quarantined
-	if len(batch.DroppedObjectTypes) > 0 {
-		seen := map[string]bool{}
-		for _, t := range total.DroppedObjectTypes {
-			seen[t] = true
-		}
-		for _, t := range batch.DroppedObjectTypes {
-			if !seen[t] {
-				seen[t] = true
-				total.DroppedObjectTypes = append(total.DroppedObjectTypes, t)
-			}
-		}
-	}
+	// The type lists are dedupe-unions (dev #1616): a type found in several
+	// overlapping batches is one type, in first-seen order.
+	total.DroppedObjectTypes = unionUnique(total.DroppedObjectTypes, batch.DroppedObjectTypes)
+	total.DiscoveredTypes = unionUnique(total.DiscoveredTypes, batch.DiscoveredTypes)
 	// The run reports the fallback it started under. persistResults resolves the
-	// policy once per batch, so a policy edited mid-run lets later batches resolve
-	// differently; first-wins is deliberate — the run's reported rule is the one
-	// its first batch acted on, and the alternative (last-wins) would describe a
-	// partially-mixed run by whichever value happened to be in force at the end.
-	// Pinned by TestAccumulateBatchResultsFirstResolvedFallbackWins.
+	// policy once per batch (see the note there), so a policy edited mid-run lets
+	// later batches resolve differently; first-wins is deliberate — the run's
+	// reported rule is the one its first batch acted on, and the alternative
+	// (last-wins) would describe a partially-mixed run by whichever value happened
+	// to be in force at the end. Pinned by
+	// TestAccumulateBatchResultsFirstResolvedFallbackWins.
 	if total.ResolvedUnknownTypeFallback == "" {
 		total.ResolvedUnknownTypeFallback = batch.ResolvedUnknownTypeFallback
 	}
@@ -984,32 +986,65 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 // builds a fresh DebugInfo per batch; only the struct survives the fold.
 //
 // It is deliberately not a generic "fold every key" pass. A generic fold has to
-// pick a rule per key, and three keys in this map are not run totals at all:
+// pick a rule per key, and two keys in this map are not run totals:
 //
-//   - entity_count and relationship_count are what a single batch PROPOSED
-//     (len(output.Entities), len(output.Relationships)), not what it persisted —
-//     a relationship whose endpoints did not resolve is counted there and not in
-//     RelationshipsCreated, and the struct carries no accumulated "proposed"
-//     total to rebuild them from;
+//   - relationship_count is what a single batch PROPOSED
+//     (len(output.Relationships)), not what it persisted: a relationship whose
+//     endpoints did not resolve counts there and not in RelationshipsCreated,
+//     and neither the struct nor a persisted column carries a proposed total to
+//     rebuild it from. entity_count is the same kind of quantity but does have
+//     one — TotalItems, which MarkCompleted writes from the same
+//     len(output.Entities) (dev #1616) — so it is rebuilt below; leaving it at
+//     batch 1's value would put it in the same record as a folded total_items
+//     and disagree with it.
 //   - orphan_rate is a ratio of the batch's own two counts, which does not add.
 //
 // The keys rebuilt below are exactly the ones whose debug value is the same
 // variable the struct field is built from: sums (objects_created, objects_merged,
-// dropped_objects, dropped_relationships, quarantined), the deduped type names,
-// and the two 8.6 keys — the counted rejections (sum per proposed type) and the
-// run's resolved fallback (first-wins, see accumulateBatchResults).
+// dropped_objects, dropped_relationships, quarantined), the proposed count that
+// has an accumulated counterpart (entity_count from TotalItems), the deduped
+// type names, and the two 8.6 keys — the counted rejections (sum per proposed
+// type) and the run's resolved fallback (first-wins, see
+// accumulateBatchResults).
 func syncDebugInfoRunTotals(result *ObjectExtractionResults) {
 	if result == nil || result.DebugInfo == nil {
 		return
 	}
 	result.DebugInfo["objects_created"] = result.ObjectsCreated
 	result.DebugInfo["objects_merged"] = result.ObjectsMerged
+	// entity_count is what the batch proposed (len(output.Entities)) and TotalItems
+	// is the column MarkCompleted writes from that same expression, so a payload
+	// that kept batch 1's entity_count would contradict the folded total_items of
+	// its own record. No reader distinguishes the two meanings: the only
+	// `entity_count` field on the wire is ObjectExtractionLog's step column
+	// (dto.go:193), which is not built from debug_info.
+	result.DebugInfo["entity_count"] = result.TotalItems
 	result.DebugInfo["dropped_objects"] = result.DroppedObjects
 	result.DebugInfo["dropped_object_types"] = result.DroppedObjectTypes
 	result.DebugInfo["dropped_relationships"] = result.DroppedRelationships
 	result.DebugInfo["quarantined"] = result.Quarantined
 	result.DebugInfo["unknown_type_fallback"] = result.ResolvedUnknownTypeFallback
 	result.DebugInfo["rejected_object_type_counts"] = result.RejectedObjectTypeCounts
+}
+
+// unionUnique appends src's values that dst does not already hold, preserving
+// first-seen order. The run-total type lists are unions rather than
+// concatenations: a type found in several overlapping batches is one type.
+func unionUnique[T comparable](dst, src []T) []T {
+	if len(src) == 0 {
+		return dst
+	}
+	seen := make(map[T]bool, len(dst)+len(src))
+	for _, v := range dst {
+		seen[v] = true
+	}
+	for _, v := range src {
+		if !seen[v] {
+			seen[v] = true
+			dst = append(dst, v)
+		}
+	}
+	return dst
 }
 
 // autoMergeEnabled reports whether the project has auto-merge enabled: the
@@ -1617,6 +1652,11 @@ func (w *ObjectExtractionWorker) persistResults(
 			}
 		}
 	}
+	// This function runs once per batch, so it resolves the fallback per batch: a
+	// policy edited while a chunked job is in flight can resolve a later batch
+	// differently. The run reports the first batch's answer — first-wins,
+	// documented where accumulateBatchResults folds it — so a reader of this
+	// function is not left guessing which of two values the record carries.
 	filterObjects := strict && schemas != nil && len(schemas.ObjectSchemas) > 0
 	allowedObjects := map[string]bool{}
 	if filterObjects {

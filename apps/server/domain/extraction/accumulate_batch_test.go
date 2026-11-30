@@ -88,13 +88,14 @@ func TestAccumulateBatchResultsFirstResolvedFallbackWins(t *testing.T) {
 
 // TestSyncDebugInfoRunTotals pins the boundary of the payload rebuild: the keys
 // backed by an accumulated field are overwritten from the fields, and the
-// per-batch measurements are left alone because they are not run totals (a
-// proposed count or a ratio, not a sum).
+// measurements with no accumulated counterpart are left alone (a proposed count
+// with no column of its own, or a ratio, not a sum).
 func TestSyncDebugInfoRunTotals(t *testing.T) {
 	result := &ObjectExtractionResults{
 		ObjectsCreated:              2,
 		ObjectsMerged:               1,
 		RelationshipsCreated:        4,
+		TotalItems:                  5,
 		DroppedObjects:              3,
 		DroppedRelationships:        1,
 		DroppedObjectTypes:          []string{"Personnel", "Aircraft"},
@@ -119,6 +120,7 @@ func TestSyncDebugInfoRunTotals(t *testing.T) {
 
 	want := map[string]any{
 		"objects_created":             2,
+		"entity_count":                5,
 		"objects_merged":              1,
 		"dropped_objects":             3,
 		"dropped_object_types":        []string{"Personnel", "Aircraft"},
@@ -132,7 +134,7 @@ func TestSyncDebugInfoRunTotals(t *testing.T) {
 			t.Fatalf("debug_info[%q] = %v, want %v", key, got, wantValue)
 		}
 	}
-	for key, wantValue := range map[string]any{"entity_count": 99, "relationship_count": 98, "orphan_rate": 0.5} {
+	for key, wantValue := range map[string]any{"relationship_count": 98, "orphan_rate": 0.5} {
 		if got := result.DebugInfo[key]; got != wantValue {
 			t.Fatalf("debug_info[%q] = %v, want the per-batch value %v left untouched", key, got, wantValue)
 		}
@@ -146,4 +148,66 @@ func TestSyncDebugInfoRunTotals(t *testing.T) {
 		t.Fatalf("sync must not invent a payload: %v", bare.DebugInfo)
 	}
 	syncDebugInfoRunTotals(nil) // must not panic
+}
+
+// TestAccumulateBatchResultsFoldsItemCounts is the regression for #1614: a
+// multi-batch run persisted only the first batch's item counts, so the job row
+// reported one chunk's items for the whole document.
+func TestAccumulateBatchResultsFoldsItemCounts(t *testing.T) {
+	total := &ObjectExtractionResults{
+		TotalItems:      4,
+		ProcessedItems:  4,
+		SuccessfulItems: 3,
+		FailedItems:     1,
+	}
+	accumulateBatchResults(total, &ObjectExtractionResults{
+		TotalItems:      6,
+		ProcessedItems:  6,
+		SuccessfulItems: 5,
+		FailedItems:     1,
+	})
+	accumulateBatchResults(total, &ObjectExtractionResults{
+		TotalItems:      2,
+		ProcessedItems:  2,
+		SuccessfulItems: 0,
+		FailedItems:     2,
+	})
+
+	if total.TotalItems != 12 || total.ProcessedItems != 12 {
+		t.Fatalf("item counts not summed across batches: %+v", total)
+	}
+	if total.SuccessfulItems != 8 || total.FailedItems != 4 {
+		t.Fatalf("successful/failed items not summed across batches: %+v", total)
+	}
+}
+
+// TestAccumulateBatchResultsUnionsDiscoveredTypes is the other half of #1614:
+// the document's extraction-history row rendered only the types found in the
+// first batch, because DiscoveredTypes was never folded.
+func TestAccumulateBatchResultsUnionsDiscoveredTypes(t *testing.T) {
+	total := &ObjectExtractionResults{DiscoveredTypes: JSONArray{"Person", "Place"}}
+	accumulateBatchResults(total, &ObjectExtractionResults{
+		DiscoveredTypes: JSONArray{"Place", "Organization"},
+	})
+	accumulateBatchResults(total, &ObjectExtractionResults{
+		DiscoveredTypes: JSONArray{"Person", "Event"},
+	})
+
+	want := JSONArray{"Person", "Place", "Organization", "Event"}
+	if !reflect.DeepEqual(total.DiscoveredTypes, want) {
+		t.Fatalf("DiscoveredTypes = %v, want %v (dedupe-union across batches)",
+			total.DiscoveredTypes, want)
+	}
+}
+
+// TestUnionUniqueKeepsFirstSeenOrderAndNil pins the helper's identity so a
+// single-batch run does not reorder or nil out what persistResults produced.
+func TestUnionUniqueKeepsFirstSeenOrderAndNil(t *testing.T) {
+	if got := unionUnique([]string(nil), nil); got != nil {
+		t.Fatalf("empty union = %v, want nil", got)
+	}
+	got := unionUnique([]string{"b"}, []string{"a", "b", "c", "a"})
+	if want := []string{"b", "a", "c"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("union = %v, want %v", got, want)
+	}
 }

@@ -110,6 +110,30 @@
 
 ### Fixed
 
+- A project that installed a pack declaring the reserved root before the root
+  stopped being declared keeps neither half of that state any more: the startup
+  reconciliation (and `emergent-type-tree -apply`) now rewrites the stored pack so
+  it no longer declares `Thing`, through the ordinary pack update, and deletes the
+  registry row the install materialised from it — `source = 'template'`,
+  `projected = false`, no parent, owned by that pack. The pass is shape-scoped,
+  not catalogue-scoped: `source = 'template'` is what every pack install writes,
+  and no pack name is checked, so any pack that declared the reserved root is
+  converged the same way — including one a user authored rather than the shipped
+  catalogue. The schema generation is bumped so the compiled caches and the type
+  resolver invalidate, and every id the run changed is reported in the boot log
+  and by the command. The root is implicit in every project, so that row is not a
+  type: leaving it in place kept it in the schema-registry list, discovery's
+  existing-type list and the MCP type lists even though the compiled view already
+  hid it. A row that did not come from an install — a `custom` root row, or a
+  project type spelled in another case — is left alone, and a second run changes
+  nothing.
+
+  The deletion is hard and unversioned: the row's `registry_versions` history is
+  removed with it (`ON DELETE CASCADE`), and any edit a project made to that row
+  through the API — the one non-synthetic content it can hold — is discarded with
+  it rather than archived, because a row for the reserved root is a defect rather
+  than a type (the root resolves without a row).
+
 - Discovery's `max_total_types` no longer decays with the shipped catalogue.
   The gate compared the whole accepted set against the budget, so catalogue
   batches ate the headroom: at the default 200 and a 192-type catalogue only
