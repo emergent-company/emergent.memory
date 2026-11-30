@@ -9,6 +9,7 @@ package schemaregistry_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"go.uber.org/fx"
 
 	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
+	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/internal/testutil"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -439,4 +441,48 @@ func TestCreateTypeRefusesAPaddedName(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "Gadget", entry.TypeName)
+}
+
+// TestCreateTypeRefusesReservedRootAtTheRepository is #1555's second layer. The
+// handler refuses a root create before the repository is reached, so the
+// repository has to refuse on its own: an internal path, a test or a future MCP
+// write calling it directly must not store the root row that tree_delete.go
+// refuses to remove and that the compiled types would present as installed. The
+// exemption #1528 keeps — a project that already holds a pre-#1515 root row still
+// re-installs — belongs to the pack install, not to a create: a create names it
+// and would materialise it again.
+func TestCreateTypeRefusesReservedRootAtTheRepository(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Write Reserved Root")
+	repo := newRegistryRepository(t, db)
+
+	for _, name := range []string{"Thing", "thing", "THING"} {
+		_, err := repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+			TypeName:   name,
+			JSONSchema: emptyTypeSchema(),
+		})
+		require.Error(t, err, "create %q must be refused", name)
+		appErr, ok := errors.AsType[*apperror.Error](err)
+		require.True(t, ok, "expected *apperror.Error, got %T: %v", err, err)
+		require.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
+		require.Contains(t, appErr.Message, "reserved root")
+		require.Contains(t, appErr.Message, "implicit")
+		require.Contains(t, appErr.Message, "declares nothing")
+	}
+	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Thing"),
+		"no refused create may write a root row")
+
+	// A normal create whose parent is the root is the supported shape: the root
+	// resolves as a parent without a row of its own (design D3).
+	entry, err := repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+		TypeName:   "Movie",
+		Parent:     stringPtr(schemas.RootTypeName),
+		JSONSchema: emptyTypeSchema(),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, entry.ParentType)
+	require.Equal(t, schemas.RootTypeName, *entry.ParentType)
+	require.Equal(t, schemas.RootTypeName, parentOfType(t, ctx, db, projectID, "Movie"))
+	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Thing"),
+		"the accepted child must not project a root row")
 }

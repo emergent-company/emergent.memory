@@ -176,8 +176,12 @@ func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID 
 		// Validated before any trimming: a padded name is a different name to the
 		// registry's folded uniqueness, and the caller's stored definition is
 		// keyed by the spelling it passed, so silently trimming it here would
-		// write a row under a key the caller's own pack does not carry.
-		if err := schemas.ValidateTypeName(writes[i].Name); err != nil {
+		// write a row under a key the caller's own pack does not carry. The
+		// create-time rule also refuses the reserved root (#1555): this is a
+		// create path, and the pack-definition guard that normally covers it is a
+		// caller's, not this function's — a direct caller must not write a root
+		// row either.
+		if err := schemas.ValidateCreateTypeName(writes[i].Name); err != nil {
 			return nil, nil, apperror.NewBadRequest(err.Error())
 		}
 		if strings.TrimSpace(writes[i].Parent) == "" && writes[i].Name != schemas.RootTypeName {
