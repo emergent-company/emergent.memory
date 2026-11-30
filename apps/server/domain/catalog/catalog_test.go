@@ -238,7 +238,10 @@ func TestListFiltersAndFacets(t *testing.T) {
 
 	all := List(cat, ListFilter{})
 	require.Equal(t, len(cat.Types), all.Total)
-	require.Len(t, all.Types, len(cat.Types))
+	// The default page is capped at defaultListLimit and the catalogue has grown
+	// past it, so one page is the cap rather than every type: compare against the
+	// smaller of the two instead of assuming the whole catalogue fits in a page.
+	require.Len(t, all.Types, min(len(cat.Types), defaultListLimit))
 	require.NotEmpty(t, all.Categories)
 	require.Equal(t, cat.Version, all.Version)
 
@@ -332,7 +335,7 @@ relationshipTypeSchemas:
 func TestLoadManifestAndSplitCount(t *testing.T) {
 	cat, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "1.9.1", cat.Version,
+	require.Equal(t, "1.9.2", cat.Version,
 		"bump data/00-manifest.yaml and this literal together when adding types")
 	require.True(t, hasPair(cat.Relationships, "authored_by", "Movie", "Person"),
 		"ancestry expansion must apply authored_by (CreativeWork) to Movie")
