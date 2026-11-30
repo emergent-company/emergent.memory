@@ -1285,11 +1285,11 @@ func similarExcludingLinked(similar []SimilarObject, linked map[string]bool) []S
 }
 
 // uiObjectStatus applies the object header's status picker. A workflow object
-// with a key goes through the work-item status endpoint so status_changed events
-// and board live-refresh semantics are preserved; an object without a work item
-// (no key) falls back to the generic graph-object update. A preview surface
-// re-renders the drawer body in place; a page surface redirects with PRG
-// feedback and the optional ?from= trail.
+// goes through the work-item status endpoint so status_changed events and board
+// live-refresh semantics are preserved; an object without a work item falls back
+// to the generic graph-object update. A preview surface re-renders the drawer
+// body in place; a page surface redirects with PRG feedback and the optional
+// ?from= trail.
 func (s *Server) uiObjectStatus(c echo.Context) error {
 	ctx := c.Request().Context()
 	id := c.Param("id")
@@ -1307,13 +1307,18 @@ func (s *Server) uiObjectStatus(c echo.Context) error {
 	}
 
 	updatedID := id
-	if obj.Key != "" {
-		_, err = s.memory.SetWorkItemStatus(ctx, firstNonEmpty(obj.CanonicalID, obj.ID), value)
-	} else {
-		var updated *GraphObject
-		updated, err = s.memory.UpdateObject(ctx, id, &UpdateObjectRequest{Status: &value})
-		if updated != nil && updated.ID != "" {
-			updatedID = updated.ID
+	// A no-change selection is not a write. The work-item route always creates
+	// a version (it only suppresses the status_changed event), so posting the
+	// status the object already carries would still add a redundant version.
+	if obj.Status != value {
+		if s.objectStatusUsesWorkItem(ctx, obj) {
+			_, err = s.memory.SetWorkItemStatus(ctx, firstNonEmpty(obj.CanonicalID, obj.ID), value)
+		} else {
+			var updated *GraphObject
+			updated, err = s.memory.UpdateObject(ctx, id, &UpdateObjectRequest{Status: &value})
+			if updated != nil && updated.ID != "" {
+				updatedID = updated.ID
+			}
 		}
 	}
 	if err != nil {
@@ -1321,6 +1326,28 @@ func (s *Server) uiObjectStatus(c echo.Context) error {
 		return s.renderObjectWorkResponse(c, surface, id, err)
 	}
 	return s.renderObjectWorkResponse(c, surface, updatedID, nil)
+}
+
+// objectStatusUsesWorkItem reports whether the object header's status write must
+// go through the work-item status route. A keyed object always does — the board
+// row does the same. A keyless object does too when its type is board-enabled:
+// a source-synced GitHub issue mirror is a keyless work item, and the generic
+// graph patch treats properties["status"] as authoritative (statusForWrite), so
+// it would discard the requested status and write a redundant version instead.
+//
+// The compiled schema is resolved best-effort. When it cannot be read, only a
+// keyed object is routed to the work-item route, exactly as before.
+func (s *Server) objectStatusUsesWorkItem(ctx context.Context, obj *GraphObject) bool {
+	if obj.Key != "" {
+		return true
+	}
+	compiled, err := s.memory.GetCompiledTypes(ctx)
+	if err != nil {
+		captureError(err)
+		return false
+	}
+	t := findCompiledObjectType(compiled, obj.Type)
+	return t != nil && t.BoardEnabled
 }
 
 // uiObjectAssignee applies the object header's assignee picker. The empty value

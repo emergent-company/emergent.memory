@@ -5413,6 +5413,46 @@ func TestUIObjectStatusAndAssignee(t *testing.T) {
 		}
 	})
 
+	t.Run("keyless board-enabled object writes through the work-item route", func(t *testing.T) {
+		// A source-synced GitHub issue mirror has no key but is still a work
+		// item. The generic graph patch treats properties["status"] as
+		// authoritative and would discard the requested status, so the header
+		// picker must use the one writer that sets the column and the JSONB
+		// copy together (issue #1506).
+		f := &fakeMemory{
+			compiled: compiled,
+			objects:  []GraphObject{{ID: "gh1", CanonicalID: "c-gh1", Type: "Task", Status: "blocked", Properties: map[string]any{"status": "blocked"}}},
+		}
+		_, e := newServer(f)
+
+		rec := post(e, "/objects/gh1/status", "status=done")
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/objects/gh1?updated=1" {
+			t.Fatalf("status redirect = %d %q, want 303 /objects/gh1?updated=1", rec.Code, rec.Header().Get("Location"))
+		}
+		if f.lastWorkItemID != "c-gh1" || f.lastStatusTo != "done" {
+			t.Errorf("SetWorkItemStatus got id=%q status=%q, want c-gh1/done", f.lastWorkItemID, f.lastStatusTo)
+		}
+		if f.lastUpdateReq != nil {
+			t.Errorf("generic UpdateObject called for a board-enabled work item: %+v", f.lastUpdateReq)
+		}
+	})
+
+	t.Run("selecting the current status writes no version", func(t *testing.T) {
+		f := &fakeMemory{
+			compiled: compiled,
+			objects:  []GraphObject{{ID: "gh1", CanonicalID: "c-gh1", Type: "Task", Status: "blocked"}},
+		}
+		_, e := newServer(f)
+
+		rec := post(e, "/objects/gh1/status", "status=blocked")
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303", rec.Code)
+		}
+		if f.lastStatusTo != "" || f.lastUpdateReq != nil {
+			t.Errorf("a no-change selection wrote: SetWorkItemStatus=%q UpdateObject=%+v", f.lastStatusTo, f.lastUpdateReq)
+		}
+	})
+
 	t.Run("failure redirects with an err flash", func(t *testing.T) {
 		f := &fakeMemory{
 			compiled:      compiled,
