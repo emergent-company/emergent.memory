@@ -220,7 +220,8 @@ func TestAgentRunExecutesMaterialisedSkillScript(t *testing.T) {
 		"workdir":    dir,
 		"timeout_ms": float64(30000),
 	})
-	assert.Equal(t, 0, out["exit_code"], "stdout=%v stderr=%v", out["stdout"], out["stderr"])
+	// out is decoded from JSON, so numeric fields are float64, not int.
+	assert.Equal(t, float64(0), out["exit_code"], "stdout=%v stderr=%v", out["stdout"], out["stderr"])
 	assert.Contains(t, out["stdout"], "audit-ok: three checks passed",
 		"the tool result must carry the script's output, not just the command string")
 
