@@ -414,6 +414,27 @@ func (r *Repository) AutoDiscoveryEnabled(ctx context.Context, projectID uuid.UU
 	return enabled, nil
 }
 
+// PipelineMode returns the project's stored knowledge-pipeline mode
+// (off | suggest | auto). The sync worker reads it through this domain because
+// mode off is the project switching the pipeline off, and that must suppress
+// the discovery a source sync would otherwise enqueue (#1584).
+func (r *Repository) PipelineMode(ctx context.Context, projectID uuid.UUID) (string, error) {
+	var mode string
+	err := r.db.NewSelect().
+		Table("kb.projects").
+		Column("pipeline_mode").
+		Where("id = ?", projectID).
+		Scan(ctx, &mode)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", apperror.ErrNotFound.WithMessage("project not found")
+		}
+		r.log.Error("failed to read pipeline_mode", logger.Error(err))
+		return "", apperror.ErrInternal.WithInternal(err)
+	}
+	return mode, nil
+}
+
 // CreateTypeCandidate creates a new type candidate
 func (r *Repository) CreateTypeCandidate(ctx context.Context, candidate *DiscoveryTypeCandidate) error {
 	_, err := r.db.NewInsert().Model(candidate).Exec(ctx)
