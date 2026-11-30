@@ -205,10 +205,10 @@ func runRunsGet(cmd *cobra.Command, args []string) error {
 	// the stop, who in cancelled_by (issue #1266). Surface both so a stopped run
 	// is diagnosable from the CLI, not just from a database query.
 	if reason, ok := run.Summary["reason"].(string); ok && reason != "" {
-		fmt.Fprintf(cmd.OutOrStdout(), "  Reason:    %s\n", reason)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Reason:    %s\n", reason)
 	}
 	if run.CancelledBy != nil && *run.CancelledBy != "" {
-		fmt.Fprintf(cmd.OutOrStdout(), "  Canceller: %s\n", *run.CancelledBy)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Canceller: %s\n", *run.CancelledBy)
 	}
 
 	// Try to get full details if we have a project ID.
