@@ -278,6 +278,20 @@ type workColumn struct {
 	Count  int
 }
 
+// workColumnStatusList publishes a matrix's status order to the column-resize
+// client (#1484) as the comma-separated value of data-work-columns. Statuses
+// are schema keys (letters, digits, underscores), so a comma separator is
+// unambiguous without HTML-escaped JSON.
+func workColumnStatusList(cols []workColumn) string {
+	names := make([]string, 0, len(cols))
+	for _, c := range cols {
+		if c.Status != "" {
+			names = append(names, c.Status)
+		}
+	}
+	return strings.Join(names, ",")
+}
+
 type workGroup struct {
 	Key   string // active | attention | idle
 	Label string
