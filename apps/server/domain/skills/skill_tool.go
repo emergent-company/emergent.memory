@@ -60,6 +60,11 @@ type SkillToolDeps struct {
 	AgentDescription string
 	Skills           []string // declared skill names from agent definition; ["*"] means all
 	AutoLoadSkills   bool     // also expose skills named "{agentSlug}." (see SelectForAgent)
+	// Layout is where this run's skills were materialised, or nil when they were
+	// not (no workspace, a write failure, or a skill with no files). It only
+	// adds a directory to the catalog and the tool result; nothing depends on
+	// it being set.
+	Layout *SkillLayout
 }
 
 // BuildSkillTool creates the `skill` ADK tool for an agent run.
@@ -104,10 +109,10 @@ func BuildSkillTool(ctx context.Context, deps SkillToolDeps) (tool.Tool, error) 
 	// Bundle reads are an optional capability: without it the tool serves the
 	// body exactly as it did before bundles existed.
 	files, _ := deps.Repo.(skillFileRepo)
-	loader := &skillLoader{byName: byName, deps: deps, files: files}
+	loader := &skillLoader{byName: byName, deps: deps, files: files, layout: deps.Layout}
 
 	// Build the available_skills XML block for the tool description
-	desc := buildSkillListXML(advertised, len(all))
+	desc := buildSkillListXML(advertised, len(all), deps.Layout)
 
 	inputSchema := &jsonschema.Schema{
 		Type: "object",
@@ -144,6 +149,7 @@ type skillLoader struct {
 	byName map[string]*Skill
 	deps   SkillToolDeps
 	files  skillFileRepo // nil when the repo has no bundle-file capability
+	layout *SkillLayout  // nil when nothing was materialised into a workspace
 }
 
 // load implements one `skill` call: the body plus its file list, or one file by
@@ -175,11 +181,14 @@ func (l *skillLoader) load(ctx context.Context, args map[string]any) map[string]
 
 	filePath, _ := args["path"].(string)
 	if filePath != "" {
-		return readSkillFile(ctx, s, filePath, l.files)
+		return readSkillFile(ctx, s, filePath, l.files, l.layout)
 	}
 
 	content := fmt.Sprintf("<skill_content name=%q>\n%s\n</skill_content>", s.Name, s.Content)
 	result := map[string]any{"content": content}
+	if dir := l.layout.PathFor(s.Name); dir != "" {
+		result["files_path"] = dir
+	}
 	if l.files != nil {
 		if metas, err := l.files.ListFiles(ctx, s.ID); err == nil && len(metas) > 0 {
 			result["files"] = fileMetadataList(metas)
@@ -191,7 +200,7 @@ func (l *skillLoader) load(ctx context.Context, args map[string]any) map[string]
 // readSkillFile serves one stored file as text. A path the skill does not store
 // is answered with the paths it does store, so the model can correct itself
 // without another catalog read.
-func readSkillFile(ctx context.Context, s *Skill, filePath string, files skillFileRepo) map[string]any {
+func readSkillFile(ctx context.Context, s *Skill, filePath string, files skillFileRepo, layout *SkillLayout) map[string]any {
 	if files == nil {
 		return map[string]any{
 			"error": fmt.Sprintf("skill %q: supporting files are not available in this run", s.Name),
@@ -218,6 +227,9 @@ func readSkillFile(ctx context.Context, s *Skill, filePath string, files skillFi
 		"path":  read.Path,
 		"size":  read.Size,
 		"mode":  read.Mode,
+	}
+	if dir := layout.PathFor(s.Name); dir != "" {
+		out["files_path"] = dir
 	}
 	if read.Binary {
 		out["binary"] = true
@@ -308,7 +320,10 @@ func filterByDeclaredSkills(deps SkillToolDeps, all []*Skill) []*Skill {
 
 // buildSkillListXML constructs the <available_skills> XML block that is injected
 // into the skill tool's description so the LLM knows what skills are available.
-func buildSkillListXML(skills []*Skill, total int) string {
+// A skill whose files were materialised into the workspace names its directory;
+// a body-only skill, or a run with no workspace, produces exactly the entry it
+// produced before bundles existed.
+func buildSkillListXML(skills []*Skill, total int, layout *SkillLayout) string {
 	var b strings.Builder
 
 	b.WriteString("Load a named skill to get detailed workflow instructions.\n\n")
@@ -322,6 +337,10 @@ func buildSkillListXML(skills []*Skill, total int) string {
 		fmt.Fprintf(&b, "  <skill>\n")
 		fmt.Fprintf(&b, "    <name>%s</name>\n", s.Name)
 		fmt.Fprintf(&b, "    <description>%s</description>\n", s.Description)
+		if dir := layout.PathFor(s.Name); dir != "" {
+			fmt.Fprintf(&b, "    <files>supporting files are on disk at %s: %s</files>\n",
+				dir, layout.FileList(s.Name, 20))
+		}
 		fmt.Fprintf(&b, "  </skill>\n")
 	}
 	b.WriteString("</available_skills>\n\n")

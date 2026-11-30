@@ -178,3 +178,44 @@ func keysOf(m map[string]any) []string {
 	}
 	return out
 }
+
+// TestBuildSkillListXML_NamesMaterialisedPath pins the agent-skill-catalog
+// requirement that the `skill` tool's own catalog names the directory, and that a
+// nil layout leaves the entry exactly as it was before bundles existed.
+func TestBuildSkillListXML_NamesMaterialisedPath(t *testing.T) {
+	sk := &Skill{Name: "deploy-checklist", Description: "Deploy steps."}
+	layout := &SkillLayout{
+		Root: "/home/a/.memory/skills",
+		Skills: []MaterializedSkill{{
+			Name:  "deploy-checklist",
+			Path:  "/home/a/.memory/skills/deploy-checklist",
+			Files: []MaterializedFile{{Path: "scripts/greet.sh", Size: 5, Mode: FileModeExec}},
+		}},
+	}
+
+	withLayout := buildSkillListXML([]*Skill{sk}, 1, layout)
+	assert.Contains(t, withLayout, "/home/a/.memory/skills/deploy-checklist")
+	assert.Contains(t, withLayout, "scripts/greet.sh")
+
+	withoutLayout := buildSkillListXML([]*Skill{sk}, 1, nil)
+	assert.NotContains(t, withoutLayout, "/home/a/.memory/skills")
+	assert.Contains(t, withoutLayout, "<name>deploy-checklist</name>")
+}
+
+// TestSkillTool_ResultNamesMaterialisedPath pins that a materialised skill's tool
+// result tells the model where the files are on disk.
+func TestSkillTool_ResultNamesMaterialisedPath(t *testing.T) {
+	sk, repo := ingestSkill()
+	loader := loaderFor(repo, []*Skill{sk})
+	loader.layout = &SkillLayout{
+		Root: "/home/a/.memory/skills",
+		Skills: []MaterializedSkill{{
+			Name:  sk.Name,
+			Path:  "/home/a/.memory/skills/ingest",
+			Files: []MaterializedFile{{Path: "references/api.md", Size: 6, Mode: FileModeData}},
+		}},
+	}
+
+	out := loader.load(context.Background(), map[string]any{"name": "ingest"})
+	assert.Equal(t, "/home/a/.memory/skills/ingest", out["files_path"])
+}
