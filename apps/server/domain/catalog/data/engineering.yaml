@@ -282,7 +282,6 @@ objectTypeSchemas:
   labels:
   - failure mode
   - risk
-  - risk factor
   - technical risk
   - degradation mode
   ui:

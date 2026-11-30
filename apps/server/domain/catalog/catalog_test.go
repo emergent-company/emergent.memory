@@ -335,7 +335,7 @@ relationshipTypeSchemas:
 func TestLoadManifestAndSplitCount(t *testing.T) {
 	cat, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "1.9.3", cat.Version,
+	require.Equal(t, "1.10.0", cat.Version,
 		"bump data/00-manifest.yaml and this literal together when adding types")
 	require.True(t, hasPair(cat.Relationships, "authored_by", "Movie", "Person"),
 		"ancestry expansion must apply authored_by (CreativeWork) to Movie")
