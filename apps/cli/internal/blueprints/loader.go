@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -19,7 +20,9 @@ import (
 // settings.
 //
 // Skills follow the agentskills.io open standard: each skill is a subdirectory
-// containing a SKILL.md file with YAML frontmatter and Markdown content.
+// containing a SKILL.md file with YAML frontmatter and Markdown content. The
+// directory's other files (scripts/, references/, assets/, …) are carried with
+// the skill and installed as its bundle.
 //
 // Files with unknown extensions are silently skipped.
 // Files that fail to parse or fail validation are recorded in the returned
@@ -226,8 +229,9 @@ func loadAgents(dir string, envVars map[string]string) ([]AgentFile, []Blueprint
 
 // loadSkills reads all skill subdirectories inside dir. Each subdirectory must
 // contain a SKILL.md file with YAML frontmatter (name, description) followed by
-// Markdown content. This follows the agentskills.io open standard where a skill
-// is a directory containing SKILL.md (plus optional scripts/, references/, assets/).
+// Markdown content; its other files are the skill's bundle. This follows the
+// agentskills.io open standard where a skill is a directory containing SKILL.md
+// plus optional scripts/, references/, assets/.
 func loadSkills(dir string, envVars map[string]string) ([]SkillFile, []BlueprintsResult) {
 	entries, ok := readDir(dir)
 	if !ok {
@@ -285,10 +289,117 @@ func loadSkills(dir string, envVars map[string]string) ([]SkillFile, []Blueprint
 			continue
 		}
 
+		files, err := loadSkillBundleFiles(skillDir)
+		if err != nil {
+			results = append(results, BlueprintsResult{
+				ResourceType: "skill",
+				Name:         skill.Name,
+				SourceFile:   skillMD,
+				Action:       BlueprintsActionError,
+				Error:        fmt.Errorf("skill bundle: %w", err),
+			})
+			continue
+		}
+		skill.Files = files
+
 		skills = append(skills, *skill)
 	}
 
 	return skills, results
+}
+
+// Bundle storage ceilings mirror the server's skills domain, which applies them
+// to every stored bundle. Checking them here too makes a blueprint the server
+// would reject fail during the offline preflight instead of mid-install.
+const (
+	maxSkillBundleFileBytes = 16 << 20 // 16 MiB per file
+	maxSkillBundleBytes     = 64 << 20 // 64 MiB per skill directory
+	maxSkillBundleFiles     = 1000     // files per skill directory
+)
+
+// loadSkillBundleFiles walks skillDir and returns its supporting files: every
+// regular file except the SKILL.md at the directory root. Paths are relative to
+// skillDir with forward slashes, and the result is sorted so an install is
+// deterministic.
+//
+// A symbolic link or other non-regular entry is an error rather than something
+// silently ignored: the store cannot reproduce it, so either following it or
+// dropping it would make the installed skill differ from the source tree — the
+// silent omission this walk exists to remove.
+func loadSkillBundleFiles(skillDir string) ([]SkillBundleFile, error) {
+	// Non-nil on purpose: the loader always describes the bundle, so an empty
+	// directory means "authoritative empty" (clear the stored bundle) rather
+	// than "bundle not described".
+	files := make([]SkillBundleFile, 0)
+	totalBytes := 0
+
+	err := filepath.WalkDir(skillDir, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, relErr := filepath.Rel(skillDir, p)
+		if relErr != nil {
+			return relErr
+		}
+		if rel == "." {
+			return nil // the skill directory itself
+		}
+		rel = filepath.ToSlash(rel)
+
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%q is a symbolic link", rel)
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%q is not a regular file", rel)
+		}
+		if rel == "SKILL.md" {
+			return nil // the body, stored as the skill content
+		}
+
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return fmt.Errorf("cannot stat %q: %w", rel, infoErr)
+		}
+		data, readErr := os.ReadFile(p)
+		if readErr != nil {
+			return fmt.Errorf("cannot read %q: %w", rel, readErr)
+		}
+		if len(data) > maxSkillBundleFileBytes {
+			return fmt.Errorf("%q is %d bytes; the per-file limit is %d", rel, len(data), maxSkillBundleFileBytes)
+		}
+		totalBytes += len(data)
+		if totalBytes > maxSkillBundleBytes {
+			return fmt.Errorf("supporting files total %d bytes; the per-skill limit is %d", totalBytes, maxSkillBundleBytes)
+		}
+		if len(files)+1 > maxSkillBundleFiles {
+			return fmt.Errorf("more than %d supporting files", maxSkillBundleFiles)
+		}
+
+		files = append(files, SkillBundleFile{
+			Path:    rel,
+			Content: data,
+			Mode:    skillBundleFileMode(info.Mode()),
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	return files, nil
+}
+
+// skillBundleFileMode normalises a source file mode to the only two values the
+// server stores: 0755 when any execute bit is set, 0644 otherwise.
+func skillBundleFileMode(m os.FileMode) int {
+	if m&0o111 != 0 {
+		return 0o755
+	}
+	return 0o644
 }
 
 // parseSkillMD splits a SKILL.md file into YAML frontmatter and Markdown body.
