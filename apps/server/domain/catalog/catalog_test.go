@@ -236,7 +236,9 @@ func TestCosineSimilarity(t *testing.T) {
 func TestListFiltersAndFacets(t *testing.T) {
 	cat := loadCat(t)
 
-	all := List(cat, ListFilter{})
+	// The catalogue now exceeds the default page size (200), so the "all" page
+	// asks for the maximum; Total is still asserted against the loaded set below.
+	all := List(cat, ListFilter{Limit: maxListLimit})
 	require.Equal(t, len(cat.Types), all.Total)
 	require.Len(t, all.Types, len(cat.Types))
 	require.NotEmpty(t, all.Categories)
@@ -332,7 +334,7 @@ relationshipTypeSchemas:
 func TestLoadManifestAndSplitCount(t *testing.T) {
 	cat, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "1.9.0", cat.Version,
+	require.Equal(t, "1.9.1", cat.Version,
 		"bump data/00-manifest.yaml and this literal together when adding types")
 	require.True(t, hasPair(cat.Relationships, "authored_by", "Movie", "Person"),
 		"ancestry expansion must apply authored_by (CreativeWork) to Movie")

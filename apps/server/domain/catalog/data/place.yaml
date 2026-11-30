@@ -741,3 +741,510 @@ objectTypeSchemas:
         type: string
   required:
   - name
+- name: Museum
+  label: Museum
+  description: A museum or institution that collects, preserves and displays objects of artistic, historical or scientific interest.
+  category: place
+  parent: CivicStructure
+  labels:
+  - museum
+  - art museum
+  ui:
+    icon: tabler--building
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: The museum's name.
+    museum_type:
+      type: string
+      title: Museum type
+      description: Kind of museum.
+      enum:
+      - art
+      - history
+      - science
+      - natural_history
+      - children
+      - other
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: Park
+  label: Park
+  description: A park, public garden or other open space set aside for recreation and enjoyment.
+  category: place
+  parent: CivicStructure
+  labels:
+  - park
+  - public park
+  ui:
+    icon: tabler--map
+    color: '#15803D'
+  properties:
+    name:
+      type: string
+      description: The park's name.
+    park_type:
+      type: string
+      title: Park type
+      description: Kind of park.
+      enum:
+      - urban
+      - state
+      - national
+      - theme
+      - other
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Approximate area in square kilometres.
+      minimum: 0
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: Zoo
+  label: Zoo
+  description: A zoo or zoological park where wild animals are kept for public display and conservation.
+  category: place
+  parent: CivicStructure
+  labels:
+  - zoo
+  - zoological park
+  ui:
+    icon: tabler--camera
+    color: '#16A34A'
+  properties:
+    name:
+      type: string
+      description: The zoo's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: Aquarium
+  label: Aquarium
+  description: An aquarium or public facility where aquatic animals and plants are displayed.
+  category: place
+  parent: CivicStructure
+  labels:
+  - aquarium
+  - public aquarium
+  ui:
+    icon: tabler--map-2
+    color: '#0369A1'
+  properties:
+    name:
+      type: string
+      description: The aquarium's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: StadiumOrArena
+  label: Stadium or Arena
+  description: A stadium or arena that hosts sports events, concerts and other large public gatherings.
+  category: place
+  parent: CivicStructure
+  labels:
+  - stadium
+  - arena
+  ui:
+    icon: tabler--users
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: The stadium or arena's name.
+    capacity:
+      type: integer
+      description: Seated or total capacity.
+      minimum: 0
+    address:
+      type: string
+      description: Street address or human-readable location.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: EventVenue
+  label: Event Venue
+  description: A venue such as a conference centre or hall hired out for events.
+  category: place
+  parent: CivicStructure
+  labels:
+  - event venue
+  - convention center
+  ui:
+    icon: tabler--calendar-event
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: The venue's name.
+    capacity:
+      type: integer
+      description: Maximum number of attendees.
+      minimum: 0
+    address:
+      type: string
+      description: Street address or human-readable location.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: MusicVenue
+  label: Music Venue
+  description: A music venue such as a concert hall or club where live music is performed.
+  category: place
+  parent: CivicStructure
+  labels:
+  - music venue
+  - concert venue
+  ui:
+    icon: tabler--music
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The venue's name.
+    capacity:
+      type: integer
+      description: Maximum number of attendees.
+      minimum: 0
+    address:
+      type: string
+      description: Street address or human-readable location.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: PerformingArtsTheater
+  label: Performing Arts Theater
+  description: A theater or performing arts centre presenting plays, opera, dance or other stage productions.
+  category: place
+  parent: CivicStructure
+  labels:
+  - theater
+  - theatre
+  ui:
+    icon: tabler--microphone
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: The theater's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: TrainStation
+  label: Train Station
+  description: A railway station where trains stop to pick up and set down passengers.
+  category: place
+  parent: CivicStructure
+  labels:
+  - train station
+  - railway station
+  ui:
+    icon: tabler--map-pin
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: The station's name.
+    station_code:
+      type: string
+      title: Station code
+      description: Short station or platform code.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: BusStation
+  label: Bus Station
+  description: A bus station or terminal where intercity and regional bus services depart and arrive.
+  category: place
+  parent: CivicStructure
+  labels:
+  - bus station
+  - bus terminal
+  ui:
+    icon: tabler--map-pin
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: The station's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: BusStop
+  label: Bus Stop
+  description: A bus stop or shelter where passengers board and alight from local bus services.
+  category: place
+  parent: CivicStructure
+  labels:
+  - bus stop
+  - bus shelter
+  ui:
+    icon: tabler--map-pin
+    color: '#3B82F6'
+  properties:
+    name:
+      type: string
+      description: The stop's name.
+    stop_code:
+      type: string
+      title: Stop code
+      description: Short stop identifier.
+    address:
+      type: string
+      description: Street address or human-readable location.
+  required:
+  - name
+- name: SubwayStation
+  label: Subway Station
+  description: A subway or metro station serving an underground urban rail network.
+  category: place
+  parent: CivicStructure
+  labels:
+  - subway station
+  - metro station
+  ui:
+    icon: tabler--map-pin
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: The station's name.
+    line:
+      type: string
+      title: Line
+      description: Transit line or route served.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: ParkingFacility
+  label: Parking Facility
+  description: A parking facility such as a car park, parking garage or parking lot.
+  category: place
+  parent: CivicStructure
+  labels:
+  - parking lot
+  - parking garage
+  ui:
+    icon: tabler--car
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The facility's name.
+    capacity:
+      type: integer
+      description: Number of parking spaces.
+      minimum: 0
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: Playground
+  label: Playground
+  description: A playground or play area equipped for children's recreation.
+  category: place
+  parent: CivicStructure
+  labels:
+  - playground
+  - play area
+  ui:
+    icon: tabler--users
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The playground's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: PlaceOfWorship
+  label: Place of Worship
+  description: A place of worship such as a church, temple, mosque or synagogue.
+  category: place
+  parent: CivicStructure
+  labels:
+  - place of worship
+  - religious building
+  ui:
+    icon: tabler--building-bank
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: The place of worship's name.
+    religion:
+      type: string
+      description: Religion or denomination associated with the site.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: Beach
+  label: Beach
+  description: A beach or stretch of shoreline used for recreation.
+  category: place
+  parent: CivicStructure
+  labels:
+  - beach
+  - seaside
+  ui:
+    icon: tabler--map
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      description: The beach's name.
+    beach_type:
+      type: string
+      title: Beach type
+      description: Kind of beach surface.
+      enum:
+      - sandy
+      - pebble
+      - rocky
+      - other
+    length_km:
+      type: number
+      title: Length (km)
+      description: Approximate length of shoreline in kilometres.
+      minimum: 0
+  required:
+  - name
+- name: Waterfall
+  label: Waterfall
+  description: A waterfall or cascade where a river or stream drops over a steep section.
+  category: place
+  parent: BodyOfWater
+  labels:
+  - waterfall
+  - falls
+  ui:
+    icon: tabler--map
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The waterfall's name.
+    height_m:
+      type: number
+      title: Height (m)
+      description: Approximate drop height in metres.
+      minimum: 0
+    watercourse:
+      type: string
+      description: River or stream the waterfall belongs to.
+  required:
+  - name
+- name: Bridge
+  label: Bridge
+  description: A bridge or viaduct that carries a road, railway or path over water or another obstacle.
+  category: place
+  parent: CivicStructure
+  labels:
+  - bridge
+  - overpass
+  ui:
+    icon: tabler--map-2
+    color: '#78716C'
+  properties:
+    name:
+      type: string
+      description: The bridge's name.
+    bridge_type:
+      type: string
+      title: Bridge type
+      description: Kind of bridge.
+      enum:
+      - road
+      - railway
+      - pedestrian
+      - other
+    length_m:
+      type: number
+      title: Length (m)
+      description: Approximate span length in metres.
+      minimum: 0
+  required:
+  - name
