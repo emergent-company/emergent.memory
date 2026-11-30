@@ -851,6 +851,14 @@ type ExecuteRequest struct {
 	// project context onto an agent that does not want it (issue #1694).
 	ProjectInfo string
 
+	// SkillLayout is set by the executor itself, once, after the workspace is
+	// provisioned and before the first model call: it records where each matched
+	// skill's files were written (see skills.Materialize). It is nil when the run
+	// has no workspace, matched no skill with files, or materialisation failed —
+	// in every one of those cases the catalog names no path and file reads go
+	// through the store. Callers never set it.
+	SkillLayout *skills.SkillLayout
+
 	// UserID is the authenticated user who initiated this run (empty for system/background runs).
 	// Passed to ask_user tool so notifications target the correct user.
 	UserID string
@@ -1806,6 +1814,10 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		}, nil
 	}
 
+	// Materialise the run's matched skills into the workspace before the first
+	// model call. Non-fatal by design: a failure degrades to store-backed reads.
+	ae.materializeSkills(ctx, run, &req, wsResult)
+
 	// Build and run the pipeline
 	result, err := ae.runPipeline(ctx, run, req, maxSteps, 0, startTime, wsResult, nil)
 	if err != nil {
@@ -2057,6 +2069,10 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 	if run.InterruptedAt != nil {
 		initialSteps = int(run.StepCount)
 	}
+
+	// Retain materialised skill files across the resume: the workspace may be the
+	// one the paused run was using, and its skill directories are still there.
+	ae.materializeSkills(ctx, run, &req, wsResult)
 
 	result, err := ae.runPipeline(ctx, run, req, maxSteps, initialSteps, startTime, wsResult, nil)
 	if err != nil {
@@ -2578,6 +2594,10 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 			req.UserMessage = ""
 		}
 	}
+
+	// Materialise the resumed run's matched skills into its workspace (which may
+	// be a borrowed one) before the pipeline continues. Non-fatal, as in Execute.
+	ae.materializeSkills(ctx, newRun, &req, wsResult)
 
 	// Build and run the pipeline with accumulated step count
 	result, err := ae.runPipeline(ctx, newRun, req, maxSteps, priorRun.StepCount, startTime, wsResult, nil)
@@ -5988,6 +6008,7 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 		AgentDescription: agentDesc,
 		Skills:           skillNames,
 		AutoLoadSkills:   req.AgentDefinition.AutoLoadSkills,
+		Layout:           req.SkillLayout,
 	}
 
 	return skills.BuildSkillTool(ctx, deps)
@@ -6614,6 +6635,9 @@ func (ae *AgentExecutor) buildSkillsSystemPrompt(req ExecuteRequest) string {
 	b.WriteString("<available_skills>\n")
 	for _, s := range matched {
 		fmt.Fprintf(&b, "  - %s: %s\n", s.Name, s.Description)
+		if dir := req.SkillLayout.PathFor(s.Name); dir != "" {
+			fmt.Fprintf(&b, "    supporting files are on disk at %s: %s\n", dir, req.SkillLayout.FileList(s.Name, 20))
+		}
 	}
 	b.WriteString("</available_skills>\n\n")
 	b.WriteString("Only proceed without loading a skill if genuinely none are relevant to the task.")
