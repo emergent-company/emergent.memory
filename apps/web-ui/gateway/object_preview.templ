@@ -141,6 +141,10 @@ templ objectPreviewDrawer() {
 //
 // opts.Err surfaces a failed status/assignee control POST: the preview is
 // re-rendered in place with a visible error instead of silently doing nothing.
+// opts.Work, when the object has a work item, renders the same durable block /
+// run-outcome panel as the detail page (objectWorkBlockPanel), so a blocked item
+// explains itself and offers its safe actions in the drawer too; its forms swap
+// this body in place instead of navigating away.
 //
 // Empty values still render (de-emphasised with a muted em dash) so the shape of
 // every field is visible; each row carries data-empty="true" so a future
@@ -193,6 +197,7 @@ templ objectPreviewContent(obj *GraphObject, typeUIByType map[string]typeUI, rel
 			})
 		}
 		@objectWorkControls(obj, opts.Status, opts.Assignees, opts.Surface)
+		@objectWorkBlockPanel(obj, opts.Work, opts.Surface)
 		@objectPreviewSection("Properties") {
 			<dl class="divide-base-content/10 flex flex-col divide-y">
 				for _, f := range builtins {

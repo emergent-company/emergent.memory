@@ -838,13 +838,19 @@ func (s *Server) uiWorkUnblock(c echo.Context) error {
 }
 
 // uiWorkClearBlock removes a stale block without retrying the work item. It is
-// the state-repair action shown on an object detail page.
+// the state-repair action shown on an object detail page and in the shared
+// preview drawer; the drawer surface re-renders its own body instead of
+// navigating.
 func (s *Server) uiWorkClearBlock(c echo.Context) error {
 	returnTo := safeLocalPath(c.FormValue("return_to"))
 	if returnTo == "" {
 		returnTo = workBoardReturnPath(c.Request().Form["type"])
 	}
-	if _, err := s.memory.ClearWorkItemBlock(c.Request().Context(), c.Param("canonicalId")); err != nil {
+	_, err := s.memory.ClearWorkItemBlock(c.Request().Context(), c.Param("canonicalId"))
+	if surface := objectWorkSurfaceFromForm(c); surface.Preview {
+		return s.renderWorkBlockPreview(c, surface, err)
+	}
+	if err != nil {
 		return redirectWithError(c, returnTo, err)
 	}
 	return c.Redirect(http.StatusSeeOther, returnTo)
