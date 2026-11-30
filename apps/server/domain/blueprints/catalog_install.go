@@ -112,6 +112,22 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 		catalogTypes[t.Name] = true
 	}
 
+	// The reserved root is refused as a requested name wherever it appears, not
+	// only when it is the only one (design D3): naming it installs nothing, so a
+	// request that names it beside a real type used to install the other type
+	// and silently drop the root from the response.
+	//
+	// This reads the caller's names, never the union the install derives below.
+	// An additive install unions in what the catalog pack already holds, and a
+	// project installed in the #1433–#1515 window still holds a root row (and a
+	// root declaration in its stored pack) that the catalogue wrote; the row
+	// backfill is task 2.14. Exempting the derived set is what keeps such a
+	// project re-installable, while a client that echoes its installed set back
+	// as a replace request names the root itself and is refused like any caller.
+	if named := catalogRequestedReservedRoot(requested); len(named) > 0 {
+		return nil, apperror.NewBadRequest(catalogReservedRootMessage(named))
+	}
+
 	compiled, err := s.schemasSvc.GetCompiledTypes(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -155,9 +171,13 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 
 	manifest := catalogPack(proj, opts)
 	if len(manifest.ObjectTypes) == 0 {
-		// The projection resolved to the reserved root alone. The root is
-		// implicit in every project (design D3): there is no row to install, so
-		// a request that names only it declares nothing.
+		// The projection collapsed to the reserved root alone. That can no longer
+		// be a root the caller named — that refusal runs above, before the union
+		// — so this is the derived root: a project whose catalog pack holds
+		// nothing but the stale pre-#1515 root row, asked for a name the catalog
+		// does not know. There is no row to install and no type to declare, so
+		// the request would only rewrite the pack to empty. The root stays
+		// implicit (design D3); a caller that named it got the refusal above.
 		return nil, apperror.NewBadRequest(fmt.Sprintf(
 			"the catalog projection names only the reserved root %q, which is implicit and has no row to install; name at least one type below it",
 			catalog.RootTypeName))
@@ -222,6 +242,13 @@ func catalogPack(p catalog.Projection, opts CatalogPackOptions) PackManifest {
 // withoutReservedRoot returns the projection's types minus the reserved root,
 // which is implicit in every project and never a pack declaration (design D3).
 // The caller's slice is not mutated.
+//
+// It is still load-bearing now that a request may not name the root: an
+// additive install projects the union of the request and what the catalog pack
+// already holds, and a project installed in the #1433–#1515 window holds a root
+// declaration in its stored pack, so the root can enter the projection from the
+// derived side. Dropping it there is what re-declares no root row for such a
+// project; task 2.14 removes the stored declaration.
 func withoutReservedRoot(types []catalog.Type) []catalog.Type {
 	out := make([]catalog.Type, 0, len(types))
 	for _, t := range types {
@@ -321,6 +348,54 @@ func catalogExtendUnknown(extend, requested []string) []string {
 		}
 	}
 	return out
+}
+
+// catalogRequestedReservedRoot returns the caller-supplied spellings that name
+// the reserved root, deduplicated by folded spelling and in request order. A
+// case variant of the root is the root: every reader resolves the name that way
+// (schemas.ResolveTypeName on a parent edge, the pack-definition guard, the
+// write path's create default), so a request spelling it `THING` is the same
+// request and gets the same refusal.
+//
+// It is deliberately a function over the request alone. The install derives a
+// larger set from the projection and from what the project already holds, and
+// that set may legitimately contain the root: a project installed between #1433
+// and #1515 still carries the root row and the stored pack declaration that
+// window wrote (task 2.14 removes both). Only a name the caller supplied is a
+// reason to refuse.
+func catalogRequestedReservedRoot(requested []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(requested))
+	for _, name := range requested {
+		trimmed := strings.TrimSpace(name)
+		if !strings.EqualFold(trimmed, catalog.RootTypeName) {
+			continue
+		}
+		folded := strings.ToLower(trimmed)
+		if seen[folded] {
+			continue
+		}
+		seen[folded] = true
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+// catalogReservedRootMessage is the one explanation for every request that
+// names the reserved root, whether it names it alone or beside other types.
+// Both shapes get byte-identical text on purpose: the refusal is about the
+// caller's names, not about how many of them the projection would have kept, so
+// a client that sends {"Thing","Movie"} learns the same rule and the same
+// consequence as one that sends {"Thing"} — the whole request installs nothing,
+// which is what stops the silent drop #1515 left behind.
+func catalogReservedRootMessage(named []string) string {
+	quoted := make([]string, 0, len(named))
+	for _, name := range named {
+		quoted = append(quoted, fmt.Sprintf("%q", name))
+	}
+	return fmt.Sprintf(
+		"requested types name the reserved root %s: the root is implicit and declares nothing — it resolves as a parent and as a terminal ancestor without a registry row, so it cannot be installed, alone or beside other types. The request is refused as a whole, so nothing is installed and no other requested name is silently dropped; remove it from \"types\" and retry",
+		strings.Join(quoted, ", "))
 }
 
 // catalogConflictMessage names every refused type and its owning pack, and the

@@ -134,8 +134,16 @@
   root, but the pack it assigns now declares only the types below it, so no
   registry row is written for the root — it stays implicit and out of the
   compiled types, the extraction allowlist, discovery's existing-type list and
-  the Schema page (design D3). A request naming only the root declares nothing
-  and is refused with a message saying so.
+  the Schema page (design D3). A request that names the root is refused wherever
+  it appears in the list — alone or beside another type — with one message
+  saying why the root cannot be installed and that the whole request installs
+  nothing, so a name the caller supplied is never silently dropped from the
+  response (`{"Thing","Movie"}` used to answer `200` with `Movie` installed and
+  no report of the ignored `Thing`). The exemption is the set the install
+  derives from what the project already holds, so a project still carrying a
+  root row written before this change can re-install; a request that names the
+  root itself, including a client echoing its installed set back as a `replace`,
+  is refused like any other caller.
 
 - Retiring a type a schema pack contributes now stops it being offered, and a
   pack re-install no longer resurrects it. Retirement keeps the definition
