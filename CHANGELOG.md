@@ -121,9 +121,11 @@
   `[price name]` to `[price]`. The compile now merges the shipped catalogue's
   root declaration as the farthest ancestor of a type whose chain belongs to the
   catalogue's tree, so a nearer or own declaration still wins and the root stays
-  out of the compiled types. A project's own top-level type is still adopted by
-  the root by name and inherits none of the catalogue's root declarations, as
-  before.
+  out of the compiled types. The scope is the catalogue's names, not a type's
+  provenance: a type whose own name is a catalogue type's spelling, or whose
+  chain passes through one, inherits the root's declaration even in a project
+  pack, while a name the catalogue does not define inherits none of it — whether
+  it is adopted by the root or declares the root as its parent, as before.
 
 - Installing catalogue types no longer materialises the reserved root `Thing` as
   an installed type. The install's ancestor closure still resolves through the

@@ -20,8 +20,10 @@ package schemas
 // the root back into the compiled set: the shipped catalogue's root declaration
 // is merged as the farthest ancestor, at the position the ancestry the response
 // reports already gives it. It is merged only for a type whose compiled
-// ancestry belongs to the catalogue's tree, so a project's own type adopted by
-// the root keeps the pre-#1515 resolution and an unrelated tree gains nothing.
+// ancestry belongs to the catalogue's tree, which is decided by the catalogue's
+// names rather than a type's provenance: a project type named after a catalogue
+// type, or descending through one, carries the declaration, while a project-only
+// name keeps the pre-#1515 resolution and an unrelated tree gains nothing.
 
 import (
 	"encoding/json"
@@ -115,9 +117,11 @@ func resolveCompiledType(resolver *TypeTreeResolver, root catalogueRootDefinitio
 // chain that ends at a parent the set does not define inherits nothing (a
 // terminal unknown ancestor contributes no properties), so merging the root
 // there would describe a parent the type does not have. The second is what keeps
-// an unrelated tree untouched — a project's own top-level type is adopted by the
-// root by name, but the root's catalogue declarations were never its to inherit,
-// and the pre-#1515 compiled set never gave them to it.
+// an unrelated tree untouched — a project-only name is adopted by the root by
+// name, but the root's catalogue declarations were never its to inherit, and the
+// pre-#1515 compiled set never gave them to it. A catalogue name is the other
+// side of the same test, and it grants wherever it appears: as the type itself or
+// as any ancestor below the root.
 func inheritsCatalogueRoot(name string, ancestors []string, spelling map[string]string) bool {
 	if len(ancestors) == 0 || !strings.EqualFold(ancestors[len(ancestors)-1], RootTypeName) {
 		return false
