@@ -19,6 +19,12 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	global.PATCH("/:id", h.UpdateGlobalSkill)
 	global.DELETE("/:id", h.DeleteGlobalSkill)
 
+	// Bundle files. Read is the same authority as the skill itself; a global
+	// bundle write is a global skill mutation, so it is superadmin_full-gated.
+	global.GET("/:id/files", h.ListGlobalSkillFiles)
+	global.GET("/:id/files/*", h.DownloadGlobalSkillFile)
+	global.PUT("/:id/files", h.PutGlobalSkillFiles)
+
 	// Org-scoped skill endpoints
 	orgs := e.Group("/api/orgs/:orgId/skills")
 	orgs.Use(authMiddleware.RequireAuth())
@@ -26,6 +32,11 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	orgs.POST("", h.CreateOrgSkill)
 	orgs.PATCH("/:id", h.UpdateOrgSkill)
 	orgs.DELETE("/:id", h.DeleteOrgSkill)
+
+	// Bundle files, gated by the same org + skill ownership as the skill routes.
+	orgs.GET("/:id/files", h.ListOrgSkillFiles)
+	orgs.GET("/:id/files/*", h.DownloadOrgSkillFile)
+	orgs.PUT("/:id/files", h.PutOrgSkillFiles)
 
 	// Project-scoped skill endpoints
 	projects := e.Group("/api/projects/:projectId/skills")
@@ -36,6 +47,12 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	projects.PATCH("/:id", h.UpdateProjectSkill)
 	projects.DELETE("/:id", h.DeleteProjectSkill)
 	projects.POST("/:id/restore", h.RestoreProjectSkill)
+
+	// Bundle files, gated by the same project + skill ownership as the skill
+	// routes.
+	projects.GET("/:id/files", h.ListProjectSkillFiles)
+	projects.GET("/:id/files/*", h.DownloadProjectSkillFile)
+	projects.PUT("/:id/files", h.PutProjectSkillFiles)
 
 	// Skill-capture proposal inbox. Kept under the skills group so project
 	// membership + token scope are enforced by the same middleware.

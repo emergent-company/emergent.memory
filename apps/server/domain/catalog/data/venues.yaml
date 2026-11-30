@@ -1,0 +1,1238 @@
+name: schemaorg
+objectTypeSchemas:
+- name: FoodEstablishment
+  label: Food Establishment
+  description: A business that prepares or serves food or drink for customers.
+  category: food
+  parent: LocalBusiness
+  labels:
+  - food establishment
+  - food business
+  ui:
+    icon: tabler--chef-hat
+    color: '#16A34A'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: Bakery
+  label: Bakery
+  description: A bakery that bakes and sells bread, cakes and pastries.
+  category: food
+  parent: FoodEstablishment
+  labels:
+  - bakery
+  - pastry shop
+  - bakehouse
+  ui:
+    icon: tabler--chef-hat
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    specialty:
+      type: string
+      description: Signature baked goods, e.g. sourdough or patisserie.
+  required:
+  - name
+- name: BarOrPub
+  label: Bar or Pub
+  description: A bar or pub that serves alcoholic drinks for consumption on the premises.
+  category: food
+  parent: FoodEstablishment
+  labels:
+  - pub
+  - bar
+  - tavern
+  ui:
+    icon: tabler--tools-kitchen-2
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    outdoor_seating:
+      type: boolean
+      title: Outdoor seating
+      description: Whether the venue has outdoor seating.
+  required:
+  - name
+- name: Brewery
+  label: Brewery
+  description: A brewery that produces and sells beer.
+  category: food
+  parent: FoodEstablishment
+  labels:
+  - brewery
+  - brewhouse
+  - craft brewery
+  ui:
+    icon: tabler--tools-kitchen-2
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    beer_styles:
+      type: array
+      title: Beer styles
+      description: Beer styles the brewery produces.
+      items:
+        type: string
+  required:
+  - name
+- name: CafeOrCoffeeShop
+  label: Cafe or Coffee Shop
+  description: A cafe or coffee shop that serves coffee, light meals and snacks.
+  category: food
+  parent: FoodEstablishment
+  labels:
+  - cafe
+  - coffee shop
+  - coffeehouse
+  ui:
+    icon: tabler--chef-hat
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    cuisine:
+      type: array
+      description: Food and drink styles served.
+      items:
+        type: string
+    wifi:
+      type: boolean
+      title: Wi-Fi
+      description: Whether the venue offers wireless internet.
+  required:
+  - name
+- name: Distillery
+  label: Distillery
+  description: A distillery that produces and sells spirits.
+  category: food
+  parent: FoodEstablishment
+  labels:
+  - distillery
+  - spirits producer
+  ui:
+    icon: tabler--tools-kitchen-2
+    color: '#A16207'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    spirits_produced:
+      type: array
+      title: Spirits produced
+      description: Spirit types the distillery produces.
+      items:
+        type: string
+  required:
+  - name
+- name: FastFoodRestaurant
+  label: Fast Food Restaurant
+  description: A fast food restaurant that serves quickly prepared food for takeaway or quick consumption.
+  category: food
+  parent: FoodEstablishment
+  labels:
+  - fast food
+  - fast food restaurant
+  - takeaway
+  ui:
+    icon: tabler--chef-hat
+    color: '#15803D'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    cuisine:
+      type: array
+      description: Food styles served.
+      items:
+        type: string
+    delivery:
+      type: boolean
+      description: Whether the restaurant delivers.
+  required:
+  - name
+- name: IceCreamShop
+  label: Ice Cream Shop
+  description: An ice cream shop that sells ice cream, gelato and frozen desserts.
+  category: food
+  parent: FoodEstablishment
+  labels:
+  - ice cream
+  - ice cream shop
+  - gelato
+  ui:
+    icon: tabler--chef-hat
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    flavors:
+      type: array
+      title: Flavours
+      description: Flavours the shop offers.
+      items:
+        type: string
+  required:
+  - name
+- name: Winery
+  label: Winery
+  description: A winery that produces wine and often offers tastings.
+  category: food
+  parent: FoodEstablishment
+  labels:
+  - winery
+  - vineyard
+  - wine producer
+  ui:
+    icon: tabler--tools-kitchen-2
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    grape_varieties:
+      type: array
+      title: Grape varieties
+      description: Grape varieties the winery works with.
+      items:
+        type: string
+    tasting_room:
+      type: boolean
+      title: Tasting room
+      description: Whether the winery operates a tasting room.
+  required:
+  - name
+- name: Store
+  label: Store
+  description: A retail store that sells goods to the public.
+  category: commerce
+  parent: LocalBusiness
+  labels:
+  - store
+  - shop
+  - retail store
+  ui:
+    icon: tabler--building-store
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: BookStore
+  label: Book Store
+  description: A book store that sells books and related print or digital media.
+  category: commerce
+  parent: Store
+  labels:
+  - bookstore
+  - book shop
+  - bookseller
+  ui:
+    icon: tabler--book
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    specialty:
+      type: string
+      description: Kind of books the store specialises in, e.g. rare or second-hand.
+  required:
+  - name
+- name: BikeStore
+  label: Bike Store
+  description: A bike store that sells and services bicycles.
+  category: commerce
+  parent: Store
+  labels:
+  - bike shop
+  - bicycle shop
+  - bike store
+  ui:
+    icon: tabler--tools
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services_bikes:
+      type: boolean
+      title: Services bikes
+      description: Whether the store also repairs and services bicycles.
+  required:
+  - name
+- name: ClothingStore
+  label: Clothing Store
+  description: A clothing store that sells apparel, footwear or fashion accessories.
+  category: commerce
+  parent: Store
+  labels:
+  - clothing store
+  - clothes shop
+  - apparel store
+  ui:
+    icon: tabler--tag
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    specialty:
+      type: string
+      description: Fashion category the store focuses on, e.g. menswear or bridal.
+  required:
+  - name
+- name: ConvenienceStore
+  label: Convenience Store
+  description: A convenience store that sells everyday goods, often with long opening hours.
+  category: commerce
+  parent: Store
+  labels:
+  - convenience store
+  - corner shop
+  - convenience shop
+  ui:
+    icon: tabler--building-store
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    open_24_hours:
+      type: boolean
+      title: Open 24 hours
+      description: Whether the store stays open around the clock.
+  required:
+  - name
+- name: DepartmentStore
+  label: Department Store
+  description: A department store that sells a wide range of goods in separate sections.
+  category: commerce
+  parent: Store
+  labels:
+  - department store
+  - department shop
+  ui:
+    icon: tabler--shopping-cart
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    departments:
+      type: array
+      title: Departments
+      description: Departments the store operates.
+      items:
+        type: string
+  required:
+  - name
+- name: ElectronicsStore
+  label: Electronics Store
+  description: An electronics store that sells consumer electronic devices and accessories.
+  category: commerce
+  parent: Store
+  labels:
+  - electronics store
+  - electronics shop
+  - consumer electronics store
+  ui:
+    icon: tabler--device-mobile
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    product_category:
+      type: array
+      title: Product categories
+      description: Product categories the store carries.
+      items:
+        type: string
+  required:
+  - name
+- name: Florist
+  label: Florist
+  description: A florist that sells flowers, plants and floral arrangements.
+  category: commerce
+  parent: Store
+  labels:
+  - florist
+  - flower shop
+  ui:
+    icon: tabler--tag
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    specialty:
+      type: string
+      description: Kind of flowers or arrangements the shop focuses on.
+  required:
+  - name
+- name: FurnitureStore
+  label: Furniture Store
+  description: A furniture store that sells furniture and home furnishings.
+  category: commerce
+  parent: Store
+  labels:
+  - furniture store
+  - furniture shop
+  ui:
+    icon: tabler--building-store
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    specialty:
+      type: string
+      description: Furniture style the store focuses on, e.g. mid-century or office.
+  required:
+  - name
+- name: GroceryStore
+  label: Grocery Store
+  description: A grocery store or supermarket that sells food and household goods.
+  category: commerce
+  parent: Store
+  labels:
+  - grocery store
+  - supermarket
+  - grocer
+  ui:
+    icon: tabler--shopping-cart
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    product_category:
+      type: array
+      title: Product categories
+      description: Product categories the store carries.
+      items:
+        type: string
+    delivery:
+      type: boolean
+      description: Whether the store delivers.
+  required:
+  - name
+- name: HardwareStore
+  label: Hardware Store
+  description: A hardware store that sells tools, building materials and home repair supplies.
+  category: commerce
+  parent: Store
+  labels:
+  - hardware store
+  - diy store
+  ui:
+    icon: tabler--tools
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    product_category:
+      type: array
+      title: Product categories
+      description: Product categories the store carries.
+      items:
+        type: string
+  required:
+  - name
+- name: JewelryStore
+  label: Jewelry Store
+  description: A jewelry store that sells and repairs jewellery and watches.
+  category: commerce
+  parent: Store
+  labels:
+  - jewelry store
+  - jewellery store
+  - jeweller
+  ui:
+    icon: tabler--star-half
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    specialty:
+      type: string
+      description: Kind of jewellery the store focuses on, e.g. bridal or watches.
+    repairs:
+      type: boolean
+      description: Whether the store repairs jewellery and watches.
+  required:
+  - name
+- name: LiquorStore
+  label: Liquor Store
+  description: A liquor store that sells alcoholic drinks for consumption off the premises.
+  category: commerce
+  parent: Store
+  labels:
+  - liquor store
+  - off licence
+  - wine shop
+  ui:
+    icon: tabler--tag
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    product_category:
+      type: array
+      title: Product categories
+      description: Drink categories the store carries.
+      items:
+        type: string
+  required:
+  - name
+- name: PetStore
+  label: Pet Store
+  description: A pet store that sells animals, pet food and pet supplies.
+  category: commerce
+  parent: Store
+  labels:
+  - pet store
+  - pet shop
+  ui:
+    icon: tabler--building-store
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    animal_types:
+      type: array
+      title: Animal types
+      description: Kinds of animals the store supplies.
+      items:
+        type: string
+  required:
+  - name
+- name: ShoeStore
+  label: Shoe Store
+  description: A shoe store that sells footwear.
+  category: commerce
+  parent: Store
+  labels:
+  - shoe store
+  - shoe shop
+  ui:
+    icon: tabler--tag
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    product_category:
+      type: array
+      title: Product categories
+      description: Footwear categories the store carries.
+      items:
+        type: string
+  required:
+  - name
+- name: ToyStore
+  label: Toy Store
+  description: A toy store that sells toys, games and children's playthings.
+  category: commerce
+  parent: Store
+  labels:
+  - toy store
+  - toy shop
+  ui:
+    icon: tabler--device-gamepad
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    age_range:
+      type: string
+      title: Age range
+      description: Age range the store's toys are intended for.
+  required:
+  - name
+- name: EntertainmentBusiness
+  label: Entertainment Business
+  description: A business that provides entertainment, such as a club, gallery or theme park.
+  category: commerce
+  parent: LocalBusiness
+  labels:
+  - entertainment business
+  - entertainment venue
+  ui:
+    icon: tabler--movie
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: Business name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Business website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+  required:
+  - name
+- name: ArtGallery
+  label: Art Gallery
+  description: An art gallery that exhibits and sells works of art.
+  category: commerce
+  parent: EntertainmentBusiness
+  labels:
+  - art gallery
+  - gallery
+  ui:
+    icon: tabler--palette
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Gallery name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Gallery website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    exhibition_types:
+      type: array
+      title: Exhibition types
+      description: Kinds of exhibitions the gallery shows.
+      items:
+        type: string
+  required:
+  - name
+- name: Casino
+  label: Casino
+  description: A casino that offers gambling and gaming entertainment.
+  category: commerce
+  parent: EntertainmentBusiness
+  labels:
+  - casino
+  - gambling house
+  ui:
+    icon: tabler--device-gamepad
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: Casino name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Casino website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    games_offered:
+      type: array
+      title: Games offered
+      description: Casino games the venue offers.
+      items:
+        type: string
+  required:
+  - name
+- name: ComedyClub
+  label: Comedy Club
+  description: A comedy club that hosts stand-up comedy and live comic performances.
+  category: commerce
+  parent: EntertainmentBusiness
+  labels:
+  - comedy club
+  - stand-up comedy
+  ui:
+    icon: tabler--microphone
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Venue name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Venue website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    show_types:
+      type: array
+      title: Show types
+      description: Kinds of comedy shows the club stages.
+      items:
+        type: string
+  required:
+  - name
+- name: NightClub
+  label: Night Club
+  description: A night club that offers late-night music, dancing and drinks.
+  category: commerce
+  parent: EntertainmentBusiness
+  labels:
+  - nightclub
+  - night club
+  - discotheque
+  ui:
+    icon: tabler--music
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: Venue name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Venue website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    music_genres:
+      type: array
+      title: Music genres
+      description: Music genres the club plays.
+      items:
+        type: string
+    dress_code:
+      type: string
+      title: Dress code
+      description: Dress code the venue enforces.
+  required:
+  - name
+- name: AmusementPark
+  label: Amusement Park
+  description: An amusement park with rides, games and other attractions.
+  category: commerce
+  parent: EntertainmentBusiness
+  labels:
+  - amusement park
+  - theme park
+  ui:
+    icon: tabler--device-gamepad
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Park name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Park website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    attractions:
+      type: array
+      title: Attractions
+      description: Rides and attractions the park operates.
+      items:
+        type: string
+    ticket_price:
+      type: string
+      title: Ticket price
+      description: Human-readable admission price.
+  required:
+  - name

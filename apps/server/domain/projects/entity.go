@@ -50,7 +50,9 @@ type Project struct {
 	// AutoDiscoveryEnabled starts a schema-discovery job after a source sync
 	// creates documents (added in migration 00260). It defaults to true so a
 	// project keeps the behaviour it had before the flag existed; when false,
-	// discovery only runs through the explicit start/retry endpoints.
+	// discovery only runs through the explicit start/retry endpoints. A project
+	// whose PipelineMode is off also suppresses the automatic enqueue (#1584),
+	// independent of this switch.
 	AutoDiscoveryEnabled bool `bun:"auto_discovery_enabled,notnull,default:true" json:"auto_discovery_enabled"`
 
 	// AutoExtractSourceSyncs runs object extraction after a data-source sync

@@ -637,6 +637,13 @@ func (s *Service) AutoDiscoveryEnabled(ctx context.Context, projectID uuid.UUID)
 	return s.repo.AutoDiscoveryEnabled(ctx, projectID)
 }
 
+// PipelineMode reports the project's stored knowledge-pipeline mode. It
+// implements sources.DiscoveryStarter's second gate: mode off means the project
+// turned the pipeline off, so a sync must not enqueue discovery (#1584).
+func (s *Service) PipelineMode(ctx context.Context, projectID uuid.UUID) (string, error) {
+	return s.repo.PipelineMode(ctx, projectID)
+}
+
 // GetJobStatus retrieves the status of a discovery job
 func (s *Service) GetJobStatus(ctx context.Context, jobID uuid.UUID) (*JobStatusResponse, error) {
 	job, err := s.requireJobAccess(ctx, jobID)

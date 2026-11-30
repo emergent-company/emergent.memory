@@ -193,6 +193,16 @@ func (p *MemorySchemaProvider) WithEmbeddingService(svc EmbeddingService) *Memor
 // active assignments declare, unfiltered by customizations.disabledTypes: a
 // disabled ancestor still contributes its properties to a child while never
 // being offered itself (design D10).
+//
+// The project's type registry `enabled` flag is the other half of that rule and
+// applies to the offered set the same way a per-assignment disabledTypes does
+// (#1586): a live registry row with enabled = false removes its declared name
+// from what extraction is offered, folded case like the registry's uniqueness
+// index. The definition universe still holds the name, so a disabled ancestor
+// keeps contributing its properties to its children — exactly the rule
+// disabledTypes keeps. A declared name with no live registry row is still
+// offered: the registry is a per-project overlay on the pack's declarations, not
+// a precondition for them.
 func (p *MemorySchemaProvider) GetProjectSchemas(
 	ctx context.Context,
 	projectID string,
@@ -214,6 +224,17 @@ func (p *MemorySchemaProvider) GetProjectSchemas(
 	}
 
 	declared, offered, relationshipSchemas := mergeSchemaAssignments(assignments)
+
+	// A type authored in the project's own registry has no pack to declare it, so
+	// the assignment merge above never sees it. Union those rows into both views
+	// before the retirement filter and the tree resolution, so a custom type is
+	// offered to extraction and its parent edge is walked by the same resolver
+	// the pack declarations use (#1588).
+	authored, err := p.projectAuthoredTypes(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	mergeProjectAuthoredTypes(authored, declared, offered)
 
 	// A retired type is still declared by the pack that contributes it:
 	// retirement archives the registry row and leaves the pack's JSON alone. The
@@ -238,6 +259,20 @@ func (p *MemorySchemaProvider) GetProjectSchemas(
 			delete(offered, typeName)
 		}
 	}
+
+	// A type's registry `enabled` flag is the toggle an operator flips on the
+	// type itself, and the Schema page hides a disabled row (the list defaults
+	// to enabled_only). Before #1586 it stopped there: the offered set came from
+	// the packs alone, so a disabled type disappeared from the list while
+	// extraction kept emitting it. The offered set honours the flag here, so
+	// "off" means the same thing on both surfaces. Like a per-assignment
+	// disabledTypes entry this filters the offer, not the definition universe: a
+	// disabled ancestor still contributes its properties to its children.
+	disabled, err := p.disabledRegistryTypeNames(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("read disabled type names: %w", err)
+	}
+	dropDisabledOfferedTypeNames(offered, disabled)
 
 	objectSchemas := resolveOfferedSchemas(p.log, projectID, declared, offered)
 
@@ -334,6 +369,115 @@ func mergeSchemaAssignments(assignments []ProjectMemorySchema) (
 	}
 
 	return declared, offered, relationshipSchemas
+}
+
+// projectAuthoredType is one live type the project authored in its own registry
+// rather than receiving from a pack: source 'custom' and no schema_id. The HTTP
+// registry create path writes exactly this shape (schemaregistry.Repository.
+// CreateType), so its json_schema is a JSON Schema object and its parent edge is
+// the parent_type column the tree resolver walks.
+type projectAuthoredType struct {
+	TypeName   string          `bun:"type_name"`
+	ParentType *string         `bun:"parent_type"`
+	JSONSchema json.RawMessage `bun:"json_schema"`
+}
+
+// projectAuthoredTypes reads the project's live project-authored types.
+//
+// A row is live when it is unretired (superseded_at IS NULL) and enabled, and it
+// is a declaration only when it is not a projection: a projected row exists so a
+// descendant's ancestor chain resolves and is never offered (design D5, task
+// 6.2). A pack-contributed row (schema_id set) is not read here — the assigned
+// pack declares it and mergeSchemaAssignments already has it.
+func (p *MemorySchemaProvider) projectAuthoredTypes(ctx context.Context, projectID string) ([]projectAuthoredType, error) {
+	var rows []projectAuthoredType
+	_, err := p.db.NewRaw(`
+		SELECT type_name, parent_type, json_schema
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ?
+		  AND source = 'custom'
+		  AND schema_id IS NULL
+		  AND superseded_at IS NULL
+		  AND enabled = true
+		  AND projected = false
+		ORDER BY type_name ASC
+	`, projectID).Exec(ctx, &rows)
+	if err != nil {
+		return nil, fmt.Errorf("query project-authored types: %w", err)
+	}
+	return rows, nil
+}
+
+// mergeProjectAuthoredTypes unions the project-authored rows into the declared
+// universe and the offered set.
+//
+// A name an assigned pack already declares is left to the pack: the compiled
+// read gives the pack's definition for that name (a registry row never shadows a
+// pack declaration), and the extraction allowlist must name the same definition
+// the compiled view does (design D10). Matching is case-insensitive because the
+// registry's uniqueness folds case, the same rule the compiled read uses when it
+// decides whether a projected copy is shadowed.
+func mergeProjectAuthoredTypes(
+	rows []projectAuthoredType,
+	declared map[string]agents.ObjectSchema,
+	offered map[string]struct{},
+) {
+	claimed := make(map[string]bool, len(declared))
+	for typeName := range declared {
+		claimed[strings.ToLower(typeName)] = true
+	}
+	for _, row := range rows {
+		typeName := strings.TrimSpace(row.TypeName)
+		if typeName == "" {
+			continue
+		}
+		folded := strings.ToLower(typeName)
+		if claimed[folded] {
+			continue
+		}
+		declared[typeName] = projectAuthoredObjectSchema(typeName, row.ParentType, row.JSONSchema)
+		offered[typeName] = struct{}{}
+		claimed[folded] = true
+	}
+}
+
+// projectAuthoredObjectSchema converts one project-authored registry row to the
+// definition extraction carries. The registry stores the type's JSON Schema
+// object (properties and required at the top level) and its parent edge in the
+// parent_type column, so the conversion is the same one parseObjectTypeSchemas
+// makes for a pack declaration, plus the column edge.
+func projectAuthoredObjectSchema(typeName string, parentType *string, raw json.RawMessage) agents.ObjectSchema {
+	schema := agents.ObjectSchema{Name: typeName}
+	if parentType != nil {
+		schema.Parent = strings.TrimSpace(*parentType)
+	}
+	if len(raw) == 0 {
+		return schema
+	}
+	// A definition the tree cannot read is not a tree question: the write-time
+	// validator treats such a type as declaring no properties, and so does this
+	// read rather than failing extraction for the project.
+	var def struct {
+		Description string                    `json:"description"`
+		Properties  map[string]map[string]any `json:"properties"`
+		Required    []string                  `json:"required"`
+	}
+	if err := json.Unmarshal(raw, &def); err != nil {
+		return schema
+	}
+	schema.Description = def.Description
+	schema.Required = def.Required
+	if len(def.Properties) > 0 {
+		schema.Properties = make(map[string]agents.PropertyDef, len(def.Properties))
+		for propName, propMap := range def.Properties {
+			propDef := agents.PropertyDefFromMap(propMap)
+			if dv, ok := propMap["default"]; ok {
+				propDef.Default = dv
+			}
+			schema.Properties[propName] = propDef
+		}
+	}
+	return schema
 }
 
 // resolveOfferedSchemas turns the declared universe into the schemas extraction
@@ -581,6 +725,54 @@ func (p *MemorySchemaProvider) GetInstalledSchemaSummaries(
 		summaries = append(summaries, summary)
 	}
 	return summaries, nil
+}
+
+// disabledRegistryTypeNames returns the declared type names whose live
+// kb.project_object_schema_registry row is disabled, keyed by folded
+// (lower-case) spelling. It is the read behind the registry `enabled` flag
+// gating the extraction offered set (#1586).
+//
+// Only live rows count (superseded_at IS NULL): retirement archives the row and
+// also stamps enabled = false, and a retired name is already handled by the
+// retirement filter — reading the archived row here as well would keep hiding a
+// name the project has since declared live again.
+//
+// Matching folds case because the registry's uniqueness index does
+// (uq_object_schema_registry_project_type_lower, lower(type_name)): a row written
+// as `Widget` disables a pack declaration spelled `widget`, which is the same
+// type as far as every write and list read is concerned.
+func (p *MemorySchemaProvider) disabledRegistryTypeNames(ctx context.Context, projectID string) (map[string]struct{}, error) {
+	var rows []struct {
+		TypeName string `bun:"type_name"`
+	}
+	_, err := p.db.NewRaw(`
+		SELECT DISTINCT type_name
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND enabled = false AND superseded_at IS NULL
+	`, projectID).Exec(ctx, &rows)
+	if err != nil {
+		return nil, fmt.Errorf("query disabled registry type names: %w", err)
+	}
+	disabled := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		disabled[strings.ToLower(r.TypeName)] = struct{}{}
+	}
+	return disabled, nil
+}
+
+// dropDisabledOfferedTypeNames removes the offered type names present in
+// disabled, both keyed by folded spelling on the disabled side. It is the offered-set half of the registry
+// `enabled` rule; the definition universe is deliberately left alone (see
+// GetProjectSchemas).
+func dropDisabledOfferedTypeNames(offered, disabled map[string]struct{}) {
+	if len(disabled) == 0 {
+		return
+	}
+	for typeName := range offered {
+		if _, off := disabled[strings.ToLower(typeName)]; off {
+			delete(offered, typeName)
+		}
+	}
 }
 
 // registryTypeNames returns the object type names registered for a schema pack in

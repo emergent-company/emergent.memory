@@ -168,6 +168,11 @@ type TypeTreeState struct {
 	Live map[string]string
 	// parents maps a folded type name to the parent stored on its row, trimmed.
 	parents map[string]string
+	// projected marks the live rows that exist only so a descendant's ancestor
+	// chain resolves (design D5). A projected row is not a declaration, so an
+	// explicit write of that name takes the row over instead of treating it as
+	// one (task 4.8).
+	projected map[string]bool
 }
 
 // ParentOf returns the parent stored on the live row for name, and whether the
@@ -181,6 +186,13 @@ func (s TypeTreeState) ParentOf(name string) (parent string, live bool) {
 	return s.parents[strings.ToLower(spelling)], true
 }
 
+// IsProjected reports whether the live row for name is a projection rather than a
+// declaration, folding case the way Live does. A name the project does not hold is
+// not projected: the caller's "not held" branch already covers it.
+func (s TypeTreeState) IsProjected(name string) bool {
+	return s.projected[strings.ToLower(strings.TrimSpace(name))]
+}
+
 // LoadTypeTreeState reads the project's live rows inside the caller's
 // transaction, so the tree the validator sees is the tree a write is about to
 // replace. Retired rows are excluded: they are not live types (D-rules on
@@ -191,9 +203,10 @@ func LoadTypeTreeState(ctx context.Context, q bun.IDB, projectID string) (TypeTr
 		Folded     string          `bun:"folded"`
 		ParentType *string         `bun:"parent_type"`
 		JSONSchema json.RawMessage `bun:"json_schema"`
+		Projected  bool            `bun:"projected"`
 	}
 	if err := q.NewRaw(`
-		SELECT type_name, lower(type_name) AS folded, parent_type, json_schema
+		SELECT type_name, lower(type_name) AS folded, parent_type, json_schema, projected
 		FROM kb.project_object_schema_registry
 		WHERE project_id = ? AND superseded_at IS NULL
 		ORDER BY created_at, id
@@ -202,9 +215,10 @@ func LoadTypeTreeState(ctx context.Context, q bun.IDB, projectID string) (TypeTr
 	}
 
 	state := TypeTreeState{
-		Nodes:   make([]TypeNode, 0, len(rows)),
-		Live:    make(map[string]string, len(rows)),
-		parents: make(map[string]string, len(rows)),
+		Nodes:     make([]TypeNode, 0, len(rows)),
+		Live:      make(map[string]string, len(rows)),
+		parents:   make(map[string]string, len(rows)),
+		projected: make(map[string]bool, len(rows)),
 	}
 	for _, row := range rows {
 		node := TypeNodeFromDefinition(row.TypeName, row.JSONSchema)
@@ -219,6 +233,7 @@ func LoadTypeTreeState(ctx context.Context, q bun.IDB, projectID string) (TypeTr
 		state.Nodes = append(state.Nodes, node)
 		state.Live[row.Folded] = row.TypeName
 		state.parents[row.Folded] = node.Parent
+		state.projected[row.Folded] = row.Projected
 	}
 	return state, nil
 }
@@ -234,9 +249,10 @@ func loadTypeTreeShape(ctx context.Context, q bun.IDB, projectID string) (TypeTr
 		TypeName   string  `bun:"type_name"`
 		Folded     string  `bun:"folded"`
 		ParentType *string `bun:"parent_type"`
+		Projected  bool    `bun:"projected"`
 	}
 	if err := q.NewRaw(`
-		SELECT type_name, lower(type_name) AS folded, parent_type
+		SELECT type_name, lower(type_name) AS folded, parent_type, projected
 		FROM kb.project_object_schema_registry
 		WHERE project_id = ? AND superseded_at IS NULL
 		ORDER BY created_at, id
@@ -245,9 +261,10 @@ func loadTypeTreeShape(ctx context.Context, q bun.IDB, projectID string) (TypeTr
 	}
 
 	state := TypeTreeState{
-		Nodes:   make([]TypeNode, 0, len(rows)),
-		Live:    make(map[string]string, len(rows)),
-		parents: make(map[string]string, len(rows)),
+		Nodes:     make([]TypeNode, 0, len(rows)),
+		Live:      make(map[string]string, len(rows)),
+		parents:   make(map[string]string, len(rows)),
+		projected: make(map[string]bool, len(rows)),
 	}
 	for _, row := range rows {
 		node := TypeNode{Name: row.TypeName}
@@ -257,6 +274,7 @@ func loadTypeTreeShape(ctx context.Context, q bun.IDB, projectID string) (TypeTr
 		state.Nodes = append(state.Nodes, node)
 		state.Live[row.Folded] = row.TypeName
 		state.parents[row.Folded] = node.Parent
+		state.projected[row.Folded] = row.Projected
 	}
 	return state, nil
 }

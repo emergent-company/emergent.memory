@@ -150,8 +150,11 @@ func TestAssignPackSameFamilyNewVersionReplaces(t *testing.T) {
 
 // TestAssignPackCrossPackMergeMovesOwnership pins the precedence rule shared by
 // every read path (issue #295): the newest install defines the type. A
-// merge-confirmed install from another pack therefore becomes the owner, and a
-// later non-confirmed install of the older pack no longer clobbers it.
+// merge-confirmed install from another pack owns the type and merges additively;
+// a later non-confirmed install of the older pack makes its declaration the
+// newest one again, so the registry follows it too — naming the pack whose
+// definition the reads resolve (#1589) while leaving the merged definition in
+// place.
 func TestAssignPackCrossPackMergeMovesOwnership(t *testing.T) {
 	ctx, repo, db, projectID := setupTypeRegistryTest(t)
 
@@ -169,15 +172,6 @@ func TestAssignPackCrossPackMergeMovesOwnership(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// No merge confirmation: skipped, and the existing owner keeps the type.
-	skipped, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID, &schemas.AssignPackRequest{SchemaID: b.ID})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"Person"}, skipped.SkippedTypes)
-	require.Len(t, skipped.Conflicts, 1)
-
-	owner, _ := registryRowAndOwner(t, ctx, db, projectID, "Person")
-	assert.Equal(t, "aa-core", owner)
-
 	// Merge confirmed: additive merge, and the newest install owns the type.
 	merged, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID, &schemas.AssignPackRequest{SchemaID: b.ID, Merge: true})
 	require.NoError(t, err)
@@ -189,15 +183,42 @@ func TestAssignPackCrossPackMergeMovesOwnership(t *testing.T) {
 	props := propsOf(t, got)
 	assert.Contains(t, props, "name")
 	assert.Contains(t, props, "legal_name")
+
+	// Re-installing the older pack without a merge skips the definition write,
+	// but its declaration is the newest one the read paths resolve, so the
+	// registry must name it instead of keeping bb-companies (#1589).
+	skipped, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID, &schemas.AssignPackRequest{SchemaID: a.ID})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Person"}, skipped.SkippedTypes)
+	require.Len(t, skipped.ShadowedTypes, 1)
+	assert.True(t, skipped.ShadowedTypes[0].RegistryOwnerMoved)
+
+	owner, got = registryRowAndOwner(t, ctx, db, projectID, "Person")
+	assert.Equal(t, "aa-core", owner, "the registry must name the pack whose declaration the reads resolve")
+	props = propsOf(t, got)
+	assert.Contains(t, props, "name")
+	assert.Contains(t, props, "legal_name", "a skip must not rewrite the merged definition")
+
+	compiled, err := repo.GetCompiledTypesByProject(ctx, projectID)
+	require.NoError(t, err)
+	var effective *schemas.ObjectTypeSchema
+	for i := range compiled.ObjectTypes {
+		if compiled.ObjectTypes[i].Name == "Person" && !compiled.ObjectTypes[i].Shadowed {
+			effective = &compiled.ObjectTypes[i]
+		}
+	}
+	require.NotNil(t, effective)
+	assert.Equal(t, "aa-core", effective.SchemaName, "the compiled view and the registry must name the same pack")
 }
 
-// TestAssignPackCrossPackSkipReportsShadowing is the #338 part-2 regression.
-// A non-merge install of a pack that declares a type owned by another pack
-// skips the registry write, but assigning the pack still makes it the newest
-// assignment, so the last-wins read paths resolve the type from the incoming
-// declaration. The result must report that divergence explicitly instead of
-// leaving the registry owner and the compiled types naming different packs.
-func TestAssignPackCrossPackSkipReportsShadowing(t *testing.T) {
+// TestAssignPackCrossPackSkipMovesRegistryOwnership is the #1589 regression. A
+// non-merge install of a pack that declares a type owned by another pack in the
+// same scope skips the definition write, but assigning the pack still makes it
+// the newest assignment, so the last-wins read paths resolve the type from the
+// incoming declaration. The registry must therefore name the incoming pack, not
+// the one whose definition it superseded: the install re-points schema_id and
+// records the handover in the type's version history.
+func TestAssignPackCrossPackSkipMovesRegistryOwnership(t *testing.T) {
 	ctx, repo, db, projectID := setupTypeRegistryTest(t)
 
 	a, err := repo.CreatePack(ctx, projectID, &schemas.CreatePackRequest{
@@ -214,10 +235,13 @@ func TestAssignPackCrossPackSkipReportsShadowing(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// The dry run predicts the same divergence without touching the database.
+	// The dry run predicts the handover without touching the database.
 	preview, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID, &schemas.AssignPackRequest{SchemaID: b.ID, DryRun: true})
 	require.NoError(t, err)
 	require.Len(t, preview.ShadowedTypes, 1)
+	assert.True(t, preview.ShadowedTypes[0].RegistryOwnerMoved)
+	owner, _ := registryRowAndOwner(t, ctx, db, projectID, "Person")
+	assert.Equal(t, "aa-core", owner, "a dry run must not move the registry row")
 
 	skipped, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID, &schemas.AssignPackRequest{SchemaID: b.ID})
 	require.NoError(t, err)
@@ -230,30 +254,48 @@ func TestAssignPackCrossPackSkipReportsShadowing(t *testing.T) {
 	assert.Equal(t, a.ID, shadowed.RegistryOwnerSchemaID)
 	assert.Equal(t, "bb-companies", shadowed.ShadowingPack)
 	assert.Equal(t, b.ID, shadowed.ShadowingSchemaID)
+	assert.True(t, shadowed.RegistryOwnerMoved)
 
-	// The registry still names the old owner...
-	owner, _ := registryRowAndOwner(t, ctx, db, projectID, "Person")
-	assert.Equal(t, "aa-core", owner, "a skip must not re-point the registry row")
+	// The registry now names the pack whose declaration the read paths resolve...
+	owner, got := registryRowAndOwner(t, ctx, db, projectID, "Person")
+	assert.Equal(t, "bb-companies", owner, "the registry must name the owner of the definition in force")
 
-	// ...while the read paths resolve Person from the newer pack. This is the
-	// divergence the result now reports.
+	// ...the definition write is still skipped (no merge was requested)...
+	props := propsOf(t, got)
+	assert.Contains(t, props, "name", "the skipped definition stays as the previous owner wrote it")
+	assert.NotContains(t, props, "legal_name", "a skip must not write the incoming definition")
+
+	// ...and the handover is recorded in the type's version history: the earlier
+	// version still names the pack that wrote the definition in force before it.
+	type versionRow struct {
+		SchemaVersion int     `bun:"schema_version"`
+		SchemaID      *string `bun:"schema_id"`
+	}
+	var versions []versionRow
+	require.NoError(t, db.NewRaw(`
+		SELECT v.schema_version, v.schema_id
+		FROM kb.project_object_schema_registry_versions v
+		JOIN kb.project_object_schema_registry r ON r.id = v.registry_id
+		WHERE r.project_id = ? AND lower(r.type_name) = 'person'
+		ORDER BY v.schema_version
+	`, projectID).Scan(ctx, &versions))
+	require.GreaterOrEqual(t, len(versions), 2, "the handover must add a version row")
+	require.NotNil(t, versions[0].SchemaID)
+	assert.Equal(t, a.ID, *versions[0].SchemaID, "the previous version keeps the previous owner")
+	require.NotNil(t, versions[len(versions)-1].SchemaID)
+	assert.Equal(t, b.ID, *versions[len(versions)-1].SchemaID, "the newest version names the new owner")
+
+	// The compiled read resolves Person from the same pack the registry names.
 	compiled, err := repo.GetCompiledTypesByProject(ctx, projectID)
 	require.NoError(t, err)
-	var effective, superseded *schemas.ObjectTypeSchema
+	var effective *schemas.ObjectTypeSchema
 	for i := range compiled.ObjectTypes {
-		if compiled.ObjectTypes[i].Name != "Person" {
-			continue
-		}
-		if compiled.ObjectTypes[i].Shadowed {
-			superseded = &compiled.ObjectTypes[i]
-		} else {
+		if compiled.ObjectTypes[i].Name == "Person" && !compiled.ObjectTypes[i].Shadowed {
 			effective = &compiled.ObjectTypes[i]
 		}
 	}
-	require.NotNil(t, effective, "the newer pack must define Person in the compiled view")
-	require.NotNil(t, superseded, "the older pack's Person must be marked shadowed")
-	assert.Equal(t, "bb-companies", effective.SchemaName)
-	assert.Equal(t, "aa-core", superseded.SchemaName)
+	require.NotNil(t, effective)
+	assert.Equal(t, "bb-companies", effective.SchemaName, "the compiled view and the registry must name the same pack")
 }
 
 // TestAssignPackUpgradePreservesProjectTypeCustomisation pins the config-column
@@ -396,8 +438,12 @@ func TestAssignPackMergeTypesMergesOnlyNamedTypes(t *testing.T) {
 	assert.Equal(t, "ot-other", personOwner)
 
 	eventOwner, event := registryRowAndOwner(t, ctx, db, projectID, "Event")
-	assert.NotContains(t, propsOf(t, event), "starts_at", "an unnamed collision still skips")
-	assert.Equal(t, "ot-base", eventOwner, "an unaccepted collision keeps its owner")
+	assert.NotContains(t, propsOf(t, event), "starts_at", "an unnamed collision still skips the definition write")
+	assert.Equal(t, "ot-other", eventOwner,
+		"the registry follows the newest declaration in the same scope, so the skipped Event is owned by ot-other (#1589)")
+	require.Len(t, res.ShadowedTypes, 1)
+	assert.Equal(t, "Event", res.ShadowedTypes[0].TypeName)
+	assert.True(t, res.ShadowedTypes[0].RegistryOwnerMoved)
 }
 
 // TestAssignPackCrossScopeSameNameForkRequiresMerge is the #338 regression: a
@@ -435,6 +481,8 @@ func TestAssignPackCrossScopeSameNameForkRequiresMerge(t *testing.T) {
 	assert.Equal(t, "Person", skipped.ShadowedTypes[0].TypeName)
 	assert.Equal(t, builtinID, skipped.ShadowedTypes[0].RegistryOwnerSchemaID)
 	assert.Equal(t, fork.ID, skipped.ShadowedTypes[0].ShadowingSchemaID)
+	assert.False(t, skipped.ShadowedTypes[0].RegistryOwnerMoved,
+		"a cross-scope fork is not the registry's to re-point without a merge (#338)")
 
 	// The builtin still owns the type in the registry.
 	var ownerSchemaID string

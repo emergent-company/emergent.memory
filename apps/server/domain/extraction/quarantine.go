@@ -12,6 +12,13 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
 
+// QuarantineReasonUnknownType is the reason recorded on a row whose payload was
+// rejected because its type is outside the effective schema. The `thing`
+// fallback records the same reason on the row it links to the root-typed object
+// it wrote, and the `_unclassified` marker on that object carries it too, so one
+// vocabulary names the rejection on both surfaces.
+const QuarantineReasonUnknownType = "unknown_type"
+
 // QuarantineItem is one dropped extraction result: an object or relationship
 // whose type is not in the installed schema (strict typing). It is recorded so
 // a reviewer can see what a run leaked instead of losing it silently.
@@ -20,6 +27,12 @@ type QuarantineItem struct {
 	TypeName string         `json:"type_name"` // the (unknown) type
 	Payload  map[string]any `json:"payload"`   // the raw entity/relationship
 	Reason   string         `json:"reason"`    // "unknown_type"
+	// ObjectID is the graph object the payload was persisted as, set only by the
+	// `thing` fallback: the row keeps the proposed type for review while pointing
+	// at the root-typed object that now carries the content. Nil for a payload
+	// that was not written (quarantine, drop, a refused fallback write, or a
+	// fallback write the graph writer failed).
+	ObjectID *string `json:"object_id,omitempty"`
 }
 
 // QuarantineEntry is a stored quarantine row returned to the admin surface.
@@ -33,8 +46,11 @@ type QuarantineEntry struct {
 	Payload    map[string]any `json:"payload"`
 	Reason     string         `json:"reason"`
 	Status     string         `json:"status"`
-	CreatedAt  time.Time      `json:"created_at"`
-	ResolvedAt *time.Time     `json:"resolved_at,omitempty"`
+	// ObjectID is the graph object a retained payload was persisted as (the
+	// `thing` fallback). Null for a payload that was not written.
+	ObjectID   *string    `json:"object_id,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
 }
 
 // ListQuarantine returns open quarantine rows for a project, newest first, up
@@ -100,7 +116,7 @@ func (s *ObjectExtractionJobsService) QuarantineDropped(
 	}
 	for i := range items {
 		if items[i].Reason == "" {
-			items[i].Reason = "unknown_type"
+			items[i].Reason = QuarantineReasonUnknownType
 		}
 	}
 
@@ -123,9 +139,9 @@ func (s *ObjectExtractionJobsService) QuarantineDropped(
 		}
 		_, err = tx.NewRaw(`
 			INSERT INTO kb.extraction_quarantine
-				(project_id, document_id, job_id, kind, type_name, payload, reason)
-			VALUES (?, ?, ?, ?, ?, ?::jsonb, ?)`,
-			projectID, documentID, jobID, item.Kind, item.TypeName, string(payload), item.Reason,
+				(project_id, document_id, job_id, kind, type_name, payload, reason, object_id)
+			VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
+			projectID, documentID, jobID, item.Kind, item.TypeName, string(payload), item.Reason, item.ObjectID,
 		).Exec(ctx)
 		if err != nil {
 			return written, fmt.Errorf("insert quarantine row: %w", err)
