@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/emergent-company/emergent.memory/domain/mcp"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
 
@@ -192,6 +193,14 @@ func (h *MCPToolHandler) ExecuteCreateAgentDefinition(ctx context.Context, proje
 		}
 	}
 
+	// The free-form config is a documented tool property, so it is a definition
+	// write path in its own right. Refuse the reserved root here, exactly as the
+	// REST create path does, and return a structured error result rather than
+	// persisting it.
+	if err := ValidateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
+		return errResult(apperror.PublicMessage(err))
+	}
+
 	if err := h.repo.CreateDefinition(ctx, def); err != nil {
 		return errResult("failed to create agent definition: " + err.Error())
 	}
@@ -221,6 +230,16 @@ func (h *MCPToolHandler) ExecuteUpdateAgentDefinition(ctx context.Context, proje
 		if mc.Name != "" {
 			hasModel = true
 			normalizedModel = mc.Name
+		}
+	}
+
+	// Validate a root object-type allowlist supplied through the free-form config
+	// before the repository read, so the tool answers with a structured error
+	// result and never reaches the write. The effective-list check after the
+	// updates below also covers a legacy stored root when config is omitted.
+	if c, ok := args["config"].(map[string]any); ok {
+		if err := ValidateObjectTypesAllowlist(ObjectTypesFromConfig(c)); err != nil {
+			return errResult(apperror.PublicMessage(err))
 		}
 	}
 
@@ -278,6 +297,13 @@ func (h *MCPToolHandler) ExecuteUpdateAgentDefinition(ctx context.Context, proje
 	}
 	if c, ok := args["config"].(map[string]any); ok {
 		def.Config = c
+	}
+
+	// Validate the effective list, so a legacy stored root cannot be carried
+	// through an unrelated update either (the client must clear objectTypes in
+	// the same call, matching the REST update path).
+	if err := ValidateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
+		return errResult(apperror.PublicMessage(err))
 	}
 
 	if err := h.repo.UpdateDefinition(ctx, def); err != nil {

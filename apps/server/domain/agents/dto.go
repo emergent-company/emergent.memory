@@ -398,6 +398,12 @@ type AgentDefinitionDTO struct {
 	// and "relationshipTypes" (#1695).
 	ObjectTypes       []string `json:"objectTypes,omitempty"`
 	RelationshipTypes []string `json:"relationshipTypes,omitempty"`
+	// ObjectTypesNeedsMigration reports that the stored objectTypes still names
+	// the reserved root "Thing". Such a definition runs with an unrestricted
+	// object axis (the root means every type); save refuses it, so the flag lets
+	// a client surface the row for migration without re-parsing the raw list.
+	// Read-only.
+	ObjectTypesNeedsMigration bool `json:"objectTypesNeedsMigration,omitempty"`
 	// BranchScope declares which unmerged graph branches this agent may read
 	// (#265). Absent means main only, which is the default; stored in Config under
 	// key "branchScope".
@@ -571,42 +577,44 @@ type AgentRunStepDTO struct {
 // that hold the tool catalog should call ToolGroupsWithCatalog and assign the
 // result to ToolGroups.
 func (d *AgentDefinition) ToDTO() *AgentDefinitionDTO {
+	objectTypes := d.ObjectTypes()
 	return &AgentDefinitionDTO{
-		ID:                 d.ID,
-		ProductID:          d.ProductID,
-		ProjectID:          d.ProjectID,
-		Name:               d.Name,
-		Description:        d.Description,
-		SystemPrompt:       d.SystemPrompt,
-		Model:              FoldAgentModelRef(d.Model),
-		Tools:              d.Tools,
-		BannedTools:        d.BannedTools,
-		Skills:             d.Skills,
-		AutoLoadSkills:     d.AutoLoadSkills,
-		SkillCapture:       d.SkillCapture,
-		IsDefault:          d.IsDefault,
-		Enabled:            d.Enabled,
-		MaxSteps:           d.MaxSteps,
-		DefaultTimeout:     d.DefaultTimeout,
-		Visibility:         d.Visibility,
-		DispatchMode:       d.DispatchMode,
-		DefaultQueue:       d.DefaultQueue,
-		WorkConfig:         d.WorkConfig,
-		ACPConfig:          d.ACPConfig,
-		Config:             d.Config,
-		SourceBlueprintID:  d.SourceBlueprintID,
-		IncludeProjectInfo: d.IncludeProjectInfo(),
-		ObjectTypes:        d.ObjectTypes(),
-		RelationshipTypes:  d.RelationshipTypes(),
-		BranchScope:        d.branchScopeConfigOrNil(),
-		SandboxConfig:      sandbox.RedactSandboxConfigMap(d.SandboxConfig),
-		ToolPolicies:       d.ToolPolicies,
-		DefaultToolPolicy:  d.DefaultToolPolicy,
-		UIConfig:           d.UIConfig,
-		CreatedAt:          d.CreatedAt,
-		UpdatedAt:          d.UpdatedAt,
-		ToolGroups:         d.ToolGroupsWithCatalog(nil),
-		Profiles:           d.Profiles(),
+		ID:                        d.ID,
+		ProductID:                 d.ProductID,
+		ProjectID:                 d.ProjectID,
+		Name:                      d.Name,
+		Description:               d.Description,
+		SystemPrompt:              d.SystemPrompt,
+		Model:                     FoldAgentModelRef(d.Model),
+		Tools:                     d.Tools,
+		BannedTools:               d.BannedTools,
+		Skills:                    d.Skills,
+		AutoLoadSkills:            d.AutoLoadSkills,
+		SkillCapture:              d.SkillCapture,
+		IsDefault:                 d.IsDefault,
+		Enabled:                   d.Enabled,
+		MaxSteps:                  d.MaxSteps,
+		DefaultTimeout:            d.DefaultTimeout,
+		Visibility:                d.Visibility,
+		DispatchMode:              d.DispatchMode,
+		DefaultQueue:              d.DefaultQueue,
+		WorkConfig:                d.WorkConfig,
+		ACPConfig:                 d.ACPConfig,
+		Config:                    d.Config,
+		SourceBlueprintID:         d.SourceBlueprintID,
+		IncludeProjectInfo:        d.IncludeProjectInfo(),
+		ObjectTypes:               objectTypes,
+		RelationshipTypes:         d.RelationshipTypes(),
+		ObjectTypesNeedsMigration: hasReservedRootObjectType(objectTypes),
+		BranchScope:               d.branchScopeConfigOrNil(),
+		SandboxConfig:             sandbox.RedactSandboxConfigMap(d.SandboxConfig),
+		ToolPolicies:              d.ToolPolicies,
+		DefaultToolPolicy:         d.DefaultToolPolicy,
+		UIConfig:                  d.UIConfig,
+		CreatedAt:                 d.CreatedAt,
+		UpdatedAt:                 d.UpdatedAt,
+		ToolGroups:                d.ToolGroupsWithCatalog(nil),
+		Profiles:                  d.Profiles(),
 	}
 }
 

@@ -45,7 +45,7 @@ func (ae *AgentExecutor) SetTypeTreeReader(r TypeTreeReader) {
 // A stored definition that still names the reserved root is treated as
 // UNRESTRICTED on the object axis — that is what the root literally means —
 // rather than silently narrowed to a single type. Saving such a definition is
-// refused (validateObjectTypesAllowlist), so the stored value is a legacy row:
+// refused (ValidateObjectTypesAllowlist), so the stored value is a legacy row:
 // the run warns so the definition is discoverable for migration, and the
 // definition read path has always returned the raw objectTypes, while the next
 // save refuses it until it is cleared.
@@ -96,10 +96,12 @@ func (ae *AgentExecutor) expandObjectTypes(ctx context.Context, projectID string
 }
 
 // hasReservedRootObjectType reports whether an object-type allowlist names the
-// reserved root. The comparison is exact-spelling on purpose: a project may hold
-// a live type whose spelling differs from the root only in case (design D3/D8),
-// and such a row is a type of its own — folding case here would silently turn
-// that allowed type into "unrestricted".
+// reserved root. The comparison is exact-spelling (modulo surrounding space) on
+// purpose: a project may hold a live type whose spelling differs from the root
+// only in case (design D3/D8, task 2.10), and such a row is a type of its own.
+// Folding case here would silently turn that allowed project type into
+// "unrestricted" — and the expansion side applies the matching rule, so a
+// case-variant of the root is never resolved to the root.
 func hasReservedRootObjectType(types []string) bool {
 	for _, t := range types {
 		if strings.TrimSpace(t) == schemas.RootTypeName {
@@ -109,11 +111,20 @@ func hasReservedRootObjectType(types []string) bool {
 	return false
 }
 
-// validateObjectTypesAllowlist refuses the reserved root as an object-type
+// ValidateObjectTypesAllowlist refuses the reserved root as an object-type
 // allowlist entry at definition save. The root expands to every type, i.e.
 // "unrestricted", which an empty allowlist already expresses; storing it would
 // add a second spelling of the default and make every run expand the whole tree.
-func validateObjectTypesAllowlist(types []string) error {
+//
+// It is the one shared check every definition write path calls (REST create and
+// update, the MCP tools, and blueprint apply), so the invariant cannot hold on
+// one path and not another.
+//
+// Matching is exact-spelling (modulo surrounding space). A case variant such as
+// "thing" is NOT the root: it may name a live project type adopted by the root,
+// and expansion resolves it to that live spelling or treats it as an unknown
+// name. Only the exact reserved spelling is refused.
+func ValidateObjectTypesAllowlist(types []string) error {
 	for _, t := range types {
 		if strings.TrimSpace(t) == schemas.RootTypeName {
 			return apperror.NewBadRequest(fmt.Sprintf(

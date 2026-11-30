@@ -222,3 +222,41 @@ func LoadTypeTreeState(ctx context.Context, q bun.IDB, projectID string) (TypeTr
 	}
 	return state, nil
 }
+
+// loadTypeTreeShape reads the project's live rows as names and parents only.
+// It backs scope expansion, which needs the shape of the tree and never a type's
+// json_schema: LoadTypeTreeState parses every live type's definition to build
+// properties, which is wasted work once per agent run. The read is the same
+// live-row predicate (superseded rows excluded, same order) so the two views
+// cannot disagree about which types exist.
+func loadTypeTreeShape(ctx context.Context, q bun.IDB, projectID string) (TypeTreeState, error) {
+	var rows []struct {
+		TypeName   string  `bun:"type_name"`
+		Folded     string  `bun:"folded"`
+		ParentType *string `bun:"parent_type"`
+	}
+	if err := q.NewRaw(`
+		SELECT type_name, lower(type_name) AS folded, parent_type
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND superseded_at IS NULL
+		ORDER BY created_at, id
+	`, projectID).Scan(ctx, &rows); err != nil {
+		return TypeTreeState{}, fmt.Errorf("read live object-type rows: %w", err)
+	}
+
+	state := TypeTreeState{
+		Nodes:   make([]TypeNode, 0, len(rows)),
+		Live:    make(map[string]string, len(rows)),
+		parents: make(map[string]string, len(rows)),
+	}
+	for _, row := range rows {
+		node := TypeNode{Name: row.TypeName}
+		if row.ParentType != nil {
+			node.Parent = strings.TrimSpace(*row.ParentType)
+		}
+		state.Nodes = append(state.Nodes, node)
+		state.Live[row.Folded] = row.TypeName
+		state.parents[row.Folded] = node.Parent
+	}
+	return state, nil
+}

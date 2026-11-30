@@ -208,9 +208,15 @@ func TestResolveTypeScopeLegacyRootIsUnrestricted(t *testing.T) {
 		t.Fatalf("tree reader calls = %d, want 0 (the root needs no expansion)", reader.calls)
 	}
 
-	// The stored value is what the definition API returns, so an operator can see
-	// the definition that needs migrating.
-	require.Equal(t, []string{"Thing", "Person"}, def.ToDTO().ObjectTypes)
+	// The definition read path carries the fact, not just the raw list: the DTO
+	// echoes the stored value and flags it for migration, so a client can warn an
+	// operator without re-deriving what the root means.
+	dto := def.ToDTO()
+	require.Equal(t, []string{"Thing", "Person"}, dto.ObjectTypes)
+	require.True(t, dto.ObjectTypesNeedsMigration, "a stored exact root must be flagged for migration")
+	require.False(t, (&AgentDefinition{Config: map[string]any{
+		objectTypesConfigKey: []string{"CreativeWork"},
+	}}).ToDTO().ObjectTypesNeedsMigration, "an ordinary allowlist must not be flagged")
 
 	// A root-only allowlist plus no relationship restriction is indistinguishable
 	// from the empty allowlist: both are unrestricted.
@@ -219,6 +225,42 @@ func TestResolveTypeScopeLegacyRootIsUnrestricted(t *testing.T) {
 	}}
 	if got := ae.resolveTypeScope(t.Context(), "proj-42", rootOnly); got != nil {
 		t.Fatalf("root-only scope = %#v, want nil (unrestricted)", got)
+	}
+}
+
+// TestResolveTypeScopeCaseVariantOfRootIsNotTheRoot pins the case rule at the
+// executor seam: a name that differs from the reserved root only by letter case
+// is not the root, so it is expanded (resolving to a live project type of that
+// exact spelling, or staying unknown/denied) instead of being treated as
+// legacy-unrestricted. The exact root, even space-padded, is still the legacy
+// root.
+func TestResolveTypeScopeCaseVariantOfRootIsNotTheRoot(t *testing.T) {
+	reader := &fakeTypeTreeReader{expanded: []string{"thing"}}
+	ae := &AgentExecutor{typeTree: reader}
+	def := &AgentDefinition{ID: "case-agent", Config: map[string]any{
+		objectTypesConfigKey: []string{"thing"},
+	}}
+
+	scope := ae.resolveTypeScope(t.Context(), "proj-42", def)
+	require.NotNil(t, scope)
+	require.Equal(t, 1, reader.calls, "a case variant must be expanded, not treated as the root")
+	if !scope.AllowsObject("thing") {
+		t.Fatal("a case variant must keep its own spelling")
+	}
+	if scope.AllowsObject("Thing") || scope.AllowsObject("Movie") {
+		t.Fatal("a case variant must never widen to the reserved root's tree")
+	}
+
+	spacedReader := &fakeTypeTreeReader{}
+	spacedExec := &AgentExecutor{typeTree: spacedReader}
+	spaced := &AgentDefinition{ID: "legacy-spaced", Config: map[string]any{
+		objectTypesConfigKey: []string{" Thing "},
+	}}
+	if got := spacedExec.resolveTypeScope(t.Context(), "proj-42", spaced); got != nil {
+		t.Fatalf("a space-padded exact root must be unrestricted, got %#v", got)
+	}
+	if spacedReader.calls != 0 {
+		t.Fatalf("the exact root needs no expansion, reader calls = %d", spacedReader.calls)
 	}
 }
 
@@ -244,14 +286,14 @@ func TestResolveTypeScopeRelationshipRootIsNotSpecial(t *testing.T) {
 // an empty allowlist already does that. Other names, including a relationship
 // allowlist entry, are untouched.
 func TestValidateObjectTypesAllowlist(t *testing.T) {
-	if err := validateObjectTypesAllowlist(nil); err != nil {
+	if err := ValidateObjectTypesAllowlist(nil); err != nil {
 		t.Fatalf("empty allowlist refused: %v", err)
 	}
-	if err := validateObjectTypesAllowlist([]string{"Person", "CreativeWork"}); err != nil {
+	if err := ValidateObjectTypesAllowlist([]string{"Person", "CreativeWork"}); err != nil {
 		t.Fatalf("non-root allowlist refused: %v", err)
 	}
 
-	err := validateObjectTypesAllowlist([]string{"Person", "Thing"})
+	err := ValidateObjectTypesAllowlist([]string{"Person", "Thing"})
 	require.Error(t, err)
 	var appErr *apperror.Error
 	require.ErrorAs(t, err, &appErr)
@@ -261,6 +303,59 @@ func TestValidateObjectTypesAllowlist(t *testing.T) {
 			t.Errorf("refusal %q must contain %q", appErr.Message, want)
 		}
 	}
+
+	// The refusal is exact-spelling (modulo surrounding space): a case variant is
+	// a project type adopted by the root or an unknown name, not the root, so it
+	// must save and fail closed at derivation instead of being mistaken for
+	// "all types". " Thing " trims to the exact root and is refused.
+	if err := ValidateObjectTypesAllowlist([]string{" Thing "}); err == nil {
+		t.Fatal("a space-padded exact root must still be refused")
+	}
+	for _, name := range []string{"thing", "THING"} {
+		if err := ValidateObjectTypesAllowlist([]string{name}); err != nil {
+			t.Fatalf("case variant %q must not be refused as the root: %v", name, err)
+		}
+	}
+}
+
+// TestMCPCreateAgentDefinition_ReservedRootObjectTypeRejected drives the MCP
+// create tool, the second definition write path. The free-form config is a
+// documented public tool property, so a root supplied through it must be
+// refused with a structured error result, not persisted. The handler's repo is
+// nil, so reaching the result (rather than a nil dereference) proves validation
+// fires before any repository call.
+func TestMCPCreateAgentDefinition_ReservedRootObjectTypeRejected(t *testing.T) {
+	h := &MCPToolHandler{repo: nil}
+	for _, config := range []map[string]any{
+		{"objectTypes": []any{"Thing"}},
+		{"objectTypes": []string{"Thing"}},
+	} {
+		res, err := h.ExecuteCreateAgentDefinition(context.Background(), "proj-test-id", map[string]any{
+			"name":   "a",
+			"config": config,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Len(t, res.Content, 1)
+		require.Contains(t, res.Content[0].Text, "reserved root")
+	}
+}
+
+// TestMCPUpdateAgentDefinition_ReservedRootObjectTypeRejected drives the MCP
+// update tool's config guard: a client-supplied root is refused before the
+// repository read, so the tool answers with a structured error result (repo is
+// nil). The effective-list check after the update covers a legacy stored root,
+// which the DB test exercises.
+func TestMCPUpdateAgentDefinition_ReservedRootObjectTypeRejected(t *testing.T) {
+	h := &MCPToolHandler{repo: nil}
+	res, err := h.ExecuteUpdateAgentDefinition(context.Background(), "proj-test-id", map[string]any{
+		"definition_id": "def-1",
+		"config":        map[string]any{"objectTypes": []any{"Thing"}},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Len(t, res.Content, 1)
+	require.Contains(t, res.Content[0].Text, "reserved root")
 }
 
 // TestCreateDefinition_ReservedRootObjectTypeReturns400 drives the real create

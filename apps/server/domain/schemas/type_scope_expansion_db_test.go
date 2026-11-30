@@ -9,7 +9,8 @@ import (
 )
 
 // registryObjectSchema is the minimal registry-shaped definition a seeded tree
-// row needs: the expansion read only takes the name and parent column.
+// row needs: the expansion read (loadTypeTreeShape) takes only the name and
+// parent columns, never json_schema.
 const registryObjectSchema = `{"type":"object","properties":{}}`
 
 // seedExpansionTree writes the tree the expansion tests resolve:
@@ -83,6 +84,36 @@ func TestExpandObjectTypeScopeIsReDerivedPerCall(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"CreativeWork", "Movie", "Novel", "Short"}, after,
 		"a child added after the first derivation must be allowed by the next one")
+}
+
+// TestExpandObjectTypeScopeDoesNotFoldCaseVariantOfRoot pins the case rule
+// against the live registry: a name differing from the reserved root only by
+// letter case is never resolved to the root. With the root materialized it stays
+// verbatim (unknown, denied); with a live project type spelled exactly that way
+// it resolves to that type and its descendants only.
+func TestExpandObjectTypeScopeDoesNotFoldCaseVariantOfRoot(t *testing.T) {
+	t.Run("materialized root only", func(t *testing.T) {
+		ctx, repo, db, projectID := setupTypeRegistryTest(t)
+		seedExpansionTree(t, ctx, db, projectID) // materializes "Thing"
+		for _, name := range []string{"thing", "THING"} {
+			got, err := repo.ExpandObjectTypeScope(ctx, projectID, []string{name})
+			require.NoError(t, err)
+			require.Equal(t, []string{name}, got,
+				"a case variant must stay verbatim, never resolve to the root's tree")
+		}
+	})
+
+	t.Run("live project type", func(t *testing.T) {
+		ctx, repo, db, projectID := setupTypeRegistryTest(t)
+		seedRegistryRow(t, ctx, db, projectID, "thing", "custom", registryObjectSchema, "")
+		seedRegistryRow(t, ctx, db, projectID, "thingChild", "custom", registryObjectSchema, "thing")
+		seedRegistryRow(t, ctx, db, projectID, "Other", "custom", registryObjectSchema, "")
+
+		got, err := repo.ExpandObjectTypeScope(ctx, projectID, []string{"thing"})
+		require.NoError(t, err)
+		require.Equal(t, []string{"thing", "thingChild"}, got,
+			"a case variant must resolve to the project type with that exact spelling and its descendants only")
+	})
 }
 
 // TestExpandObjectTypeScopeRetiredRowsAreNotDescendants pins that expansion reads

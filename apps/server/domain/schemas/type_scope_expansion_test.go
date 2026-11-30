@@ -67,6 +67,51 @@ func TestExpandTypeNames(t *testing.T) {
 	}
 }
 
+// TestExpandTypeNamesCaseVariantOfRootIsNotTheRoot pins the case rule: a name
+// that differs from the reserved root only by letter case is never resolved to
+// the root. It resolves to a live project type whose exact spelling the caller
+// wrote (and that type's descendants), or it is kept verbatim as an unknown
+// name. Folding it onto a live "Thing" row would silently make the allowlist
+// mean "every type" — the widening the root refusal exists to prevent.
+func TestExpandTypeNamesCaseVariantOfRootIsNotTheRoot(t *testing.T) {
+	// The project holds a type adopted by the root, spelled "thing" (task 2.10).
+	liveLower := TypeTreeState{
+		Nodes: []TypeNode{
+			{Name: "thing"},
+			{Name: "thingChild", Parent: "thing"},
+			{Name: "Other"},
+		},
+		Live: map[string]string{"thing": "thing", "thingchild": "thingChild", "other": "Other"},
+	}
+	got, err := expandTypeNames(liveLower, []string{"thing"})
+	if err != nil {
+		t.Fatalf("expandTypeNames: %v", err)
+	}
+	if want := []string{"thing", "thingChild"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("a live project type spelled %q must expand to %v, got %v", "thing", want, got)
+	}
+
+	// The project holds the materialized root "Thing" and no "thing" row. The
+	// value must stay verbatim (unknown), never become the root's tree.
+	rootOnly := TypeTreeState{
+		Nodes: []TypeNode{
+			{Name: "Thing"},
+			{Name: "CreativeWork", Parent: "Thing"},
+			{Name: "Movie", Parent: "CreativeWork"},
+		},
+		Live: map[string]string{"thing": "Thing", "creativework": "CreativeWork", "movie": "Movie"},
+	}
+	for _, name := range []string{"thing", "THING"} {
+		got, err := expandTypeNames(rootOnly, []string{name})
+		if err != nil {
+			t.Fatalf("expandTypeNames(%q): %v", name, err)
+		}
+		if want := []string{name}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("case variant %q under a materialized root = %v, want %v (verbatim, denied)", name, got, want)
+		}
+	}
+}
+
 // TestExpandTypeNamesRefusesBrokenTree pins the error half: a tree the resolver
 // refuses is reported, because the caller must degrade to the declared names
 // rather than silently answer from a tree it could not resolve.

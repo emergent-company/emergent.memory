@@ -24,10 +24,15 @@ import (
 //     behaviour rather than silently becoming "all types";
 //   - names are matched against the project's live rows case-insensitively and
 //     emitted with the live spelling, which is the spelling the tree resolver
-//     and the registry use;
+//     and the registry use — EXCEPT that a name differing from the reserved root
+//     only by letter case is never resolved to the root (see expandTypeNames);
 //   - an empty allowlist stays empty (unrestricted on that axis);
 //   - the tree is read on every call, so a type added after a run started is
 //     allowed by the next run.
+//
+// The general rule: expansion may resolve a name to a live type of the same
+// spelling modulo case, and must never resolve a name to the reserved root unless
+// the name is exactly RootTypeName — and exact RootTypeName is refused at save.
 //
 // A tree the resolver refuses (a cycle, a duplicate name, a root with a parent)
 // is returned as an error; the caller MUST treat that as "no expansion" — the
@@ -40,7 +45,7 @@ func (r *Repository) ExpandObjectTypeScope(ctx context.Context, projectID string
 	if r == nil || r.db == nil {
 		return names, nil
 	}
-	state, err := LoadTypeTreeState(ctx, r.db, projectID)
+	state, err := loadTypeTreeShape(ctx, r.db, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("expand object type scope: %w", err)
 	}
@@ -71,6 +76,25 @@ func expandTypeNames(state TypeTreeState, names []string) ([]string, error) {
 	for _, raw := range names {
 		name := strings.TrimSpace(raw)
 		if name == "" {
+			continue
+		}
+		// A name that differs from the reserved root only by letter case is a
+		// project type of its own (or an unknown name), never the root: folding
+		// it onto a live "Thing" row would silently make the allowlist mean
+		// "every type", which is the widening the root refusal exists to
+		// prevent. It resolves only to a live row whose exact spelling is what
+		// the caller wrote. Exact RootTypeName is not special-cased here: a
+		// stored exact root is treated as unrestricted before expansion, and
+		// save refuses it (see agents.ValidateObjectTypesAllowlist).
+		if strings.EqualFold(name, RootTypeName) && name != RootTypeName {
+			if spelling, live := state.Live[strings.ToLower(name)]; live && spelling == name {
+				add(spelling)
+				for _, descendant := range resolver.Descendants(spelling) {
+					add(descendant)
+				}
+			} else {
+				add(name)
+			}
 			continue
 		}
 		spelling, live := state.Live[strings.ToLower(name)]

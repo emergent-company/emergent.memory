@@ -992,6 +992,14 @@ func (d *AgentDefinition) SetObjectTypes(types []string) {
 	setStringListConfig(d, objectTypesConfigKey, types)
 }
 
+// ObjectTypesFromConfig returns the object-type allowlist stored under the
+// "objectTypes" config key of a raw config map. It is the raw-config equivalent
+// of AgentDefinition.ObjectTypes, for write paths that receive a config map
+// before a definition exists (the MCP tools and blueprint apply).
+func ObjectTypesFromConfig(config map[string]any) []string {
+	return stringListFromConfig(&AgentDefinition{Config: config}, objectTypesConfigKey)
+}
+
 // RelationshipTypes returns the relationship-type allowlist from the
 // definition's Config blob, or nil when absent/empty (all relationship types
 // allowed). Nil-safe; tolerates []any from JSONB.

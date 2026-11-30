@@ -32,11 +32,18 @@ func TestTypeScopeToolLayerNeverReadsTheTypeTree(t *testing.T) {
 		".Descendants(",
 		"ExpandObjectTypeScope(",
 		"LoadTypeTreeState(",
+		"LoadTypeTreeShape(",
 	}
+	scanned := 0
+	sawService := false
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
+		}
+		scanned++
+		if name == "service.go" {
+			sawService = true
 		}
 		src, err := os.ReadFile(name)
 		require.NoError(t, err)
@@ -47,6 +54,10 @@ func TestTypeScopeToolLayerNeverReadsTheTypeTree(t *testing.T) {
 			}
 		}
 	}
+	// A scan that found nothing would pass vacuously, so pin that it read the
+	// package and a known tool-layer file in it.
+	require.Greater(t, scanned, 0, "the guard must scan at least one non-test source file")
+	require.True(t, sawService, "the guard must scan service.go; a moved/renamed tree would otherwise pass vacuously")
 }
 
 // queryEntitiesScoped executes entity-query under the given type scope and

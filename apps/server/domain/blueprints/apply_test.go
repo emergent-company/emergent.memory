@@ -3,6 +3,7 @@ package blueprints
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"sort"
 	"testing"
 
@@ -578,6 +579,89 @@ func (f *fakeAgentRepo) DeleteAgentsBySourceBlueprint(ctx context.Context, proje
 		}
 	}
 	return n, nil
+}
+
+// TestApplyAgents_ReservedRootObjectTypeIsRefusedBeforeAnyWrite pins the
+// blueprint write path: a manifest config naming the reserved root is refused
+// before any agent is materialized (applyAgents is not transactional), and the
+// refusal names the agent. The offender is the second manifest, so a per-agent
+// check inside the write loop would already have written the first.
+func TestApplyAgents_ReservedRootObjectTypeIsRefusedBeforeAnyWrite(t *testing.T) {
+	fake := newFakeAgentRepo()
+	svc := &Service{agentRepo: fake, log: testLogger()}
+
+	manifests := []AgentManifest{
+		{Name: "first", Config: map[string]any{"objectTypes": []any{"CreativeWork"}}},
+		{Name: "bad-agent", Config: map[string]any{"objectTypes": []any{"Thing"}}},
+	}
+
+	_, err := svc.applyAgents(context.Background(), "proj-1", "bp-1", "bp", manifests)
+	require.Error(t, err)
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
+	assert.Contains(t, appErr.Message, `"bad-agent"`)
+	assert.Contains(t, appErr.Message, "reserved root")
+	assert.Empty(t, fake.defsByName, "the whole apply must be refused before any agent is written")
+}
+
+// TestBuildAgentDefinition_ReservedRootObjectTypeRejected pins the create-path
+// builder directly, so a future caller cannot persist a root through it.
+func TestBuildAgentDefinition_ReservedRootObjectTypeRejected(t *testing.T) {
+	_, err := buildAgentDefinition(&AgentManifest{
+		Name:   "bad-agent",
+		Config: map[string]any{"objectTypes": []any{"Thing"}},
+	}, "proj-1")
+	require.Error(t, err)
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
+	assert.Contains(t, appErr.Message, `"bad-agent"`)
+	assert.Contains(t, appErr.Message, "reserved root")
+}
+
+// TestApplyAgentManifestToExisting_ReservedRootObjectTypeRejected pins the update
+// path: a manifest-supplied root is refused, and so is a preserved legacy root
+// when the manifest omits config (the effective list is what is written).
+func TestApplyAgentManifestToExisting_ReservedRootObjectTypeRejected(t *testing.T) {
+	t.Run("supplied config", func(t *testing.T) {
+		existing := &agents.AgentDefinition{Name: "bad-agent", Config: map[string]any{}}
+		existing.ID = uuid.NewString()
+		err := applyAgentManifestToExisting(existing, &AgentManifest{
+			Name:   "bad-agent",
+			Config: map[string]any{"objectTypes": []any{"Thing"}},
+		})
+		require.Error(t, err)
+		var appErr *apperror.Error
+		require.ErrorAs(t, err, &appErr)
+		assert.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
+		assert.Contains(t, appErr.Message, "reserved root")
+	})
+
+	t.Run("preserved legacy config", func(t *testing.T) {
+		legacy := &agents.AgentDefinition{Name: "legacy-agent", Config: map[string]any{
+			"objectTypes": []any{"Thing"},
+		}}
+		legacy.ID = uuid.NewString()
+		err := applyAgentManifestToExisting(legacy, &AgentManifest{Name: "legacy-agent"})
+		require.Error(t, err)
+		var appErr *apperror.Error
+		require.ErrorAs(t, err, &appErr)
+		assert.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
+		assert.Contains(t, appErr.Message, "reserved root")
+	})
+}
+
+// TestBuildAgentDefinition_CaseVariantOfRootIsNotRefused pins the case rule on
+// the blueprint path too: "thing" may name a project type adopted by the root,
+// so it is not refused as the reserved root.
+func TestBuildAgentDefinition_CaseVariantOfRootIsNotRefused(t *testing.T) {
+	def, err := buildAgentDefinition(&AgentManifest{
+		Name:   "case-agent",
+		Config: map[string]any{"objectTypes": []any{"thing"}},
+	}, "proj-1")
+	require.NoError(t, err)
+	require.NotNil(t, def)
 }
 
 // TestApplyAgents_CreatesRuntimeAgentWithWorkConfig verifies a manifest that

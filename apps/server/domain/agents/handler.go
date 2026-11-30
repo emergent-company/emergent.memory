@@ -1954,7 +1954,7 @@ func (h *Handler) CreateDefinition(c echo.Context) error {
 	// The reserved root expands to every type, i.e. "unrestricted", which an empty
 	// allowlist already expresses. Refuse it at save (design D11); validating the
 	// effective list also catches a root smuggled in through the raw config map.
-	if err := validateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
+	if err := ValidateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
 		return err
 	}
 	// Branch reads are a typed setting as well: validate it here so a bad origin
@@ -2111,7 +2111,7 @@ func (h *Handler) UpdateDefinition(c echo.Context) error {
 	// allowlist already expresses. Refuse it at save (design D11). A legacy
 	// definition that still stores it must clear objectTypes in this same request
 	// (sending an empty list deletes the key) — the refinement is the migration.
-	if err := validateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
+	if err := ValidateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
 		return err
 	}
 	// Branch reads are a typed setting as well: validate it here so a bad origin
@@ -3210,6 +3210,15 @@ func (h *Handler) UpdateSandboxConfig(c echo.Context) error {
 	}
 	if def == nil {
 		return apperror.NewNotFound("AgentDefinition", id)
+	}
+
+	// This endpoint writes the definition even though it does not touch
+	// objectTypes, so it enforces the same save-time rule as UpdateDefinition: a
+	// legacy allowlist naming the reserved root must be migrated (cleared) before
+	// the definition can be updated again. Otherwise it would be the one write
+	// path that can carry a root forward.
+	if err := ValidateObjectTypesAllowlist(def.ObjectTypes()); err != nil {
+		return err
 	}
 
 	// Secrets are redacted on read (see GetSandboxConfig). Apply write-path secret
