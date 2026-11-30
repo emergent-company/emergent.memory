@@ -1,10 +1,10 @@
 # docs-astro — the Memory docs site (Astro/Starlight)
 
 The published documentation: Astro 7 + Starlight, themed against the product web
-UI, served at `docs.memory.emergent-company.ai` (dev:
-`docs.dev.memory.emergent-company.ai`) by the app ingress. It is the **only**
-docs system — the MkDocs Material site that published to GitHub Pages is
-retired, and there is no second tree to keep in step.
+UI, served at `docs.memory.emergent-company.ai` by the app ingress (the dev
+environment serves the same tree at the `dev` host of that zone). It is the
+**only** docs system — the MkDocs Material site that published to GitHub Pages
+is retired, and there is no second tree to keep in step.
 
 ```
 docs-astro/
@@ -609,8 +609,9 @@ which is how figures 09–13 were captured without paying for a second deploymen
 They pin that install's `baseUrl`, so they are a convenience for a run that is
 still up, not a reproducible entry point — the reproducible one is
 `installer.plan.json` against a fresh install. `shots/zitadel.plan.json` is the
-different one: a throwaway dev account in the `passwordChangeRequired` state at
-`https://zitadel.dev.memory.emergent-company.ai`, deleted afterwards.
+different one: a throwaway dev account in the `passwordChangeRequired` state,
+deleted afterwards — its `baseUrl` is a placeholder, so point it at the install
+under test.
 
 Figures never carry the operator's address: the admin email is a literal
 `admin@example.com` in the plan, and the temporary password is masked by the
