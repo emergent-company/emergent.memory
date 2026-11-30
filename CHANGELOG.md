@@ -110,6 +110,21 @@
 
 ### Fixed
 
+- A catalogue type's compiled definition inherits the reserved root's
+  declarations again. #1515 stopped the catalogue install declaring the root,
+  which is right — it is implicit and has no row — but the compiled view resolves
+  a type's effective properties from the pack's declarations alone, so every
+  catalogue type resolved as if the root declared nothing while its ancestry
+  still named it: across the shipped 172 types, 171 lost `identifier` and
+  `same_as`, 62 lost `description`, 35 lost `url` and 11 lost `name`, including
+  the required half — an `Offer`'s effective required set went from
+  `[price name]` to `[price]`. The compile now merges the shipped catalogue's
+  root declaration as the farthest ancestor of a type whose chain belongs to the
+  catalogue's tree, so a nearer or own declaration still wins and the root stays
+  out of the compiled types. A project's own top-level type is still adopted by
+  the root by name and inherits none of the catalogue's root declarations, as
+  before.
+
 - Installing catalogue types no longer materialises the reserved root `Thing` as
   an installed type. The install's ancestor closure still resolves through the
   root, but the pack it assigns now declares only the types below it, so no
