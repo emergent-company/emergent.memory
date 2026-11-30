@@ -1,7 +1,7 @@
 package graph_test
 
-// Task 6.4 (openspec/changes/object-type-hierarchy) is two halves, and only one
-// of them was missing.
+// Task 6.4 of the object-type-hierarchy change is two halves, and only one of
+// them was missing.
 //
 // The type-write half is refusal: a child that redeclares an inherited property
 // with an incompatible type or format is refused when the *type* is written
