@@ -291,11 +291,12 @@ func TestInstallCatalogReplaceReportsAGenuinelyDroppedAncestor(t *testing.T) {
 	requireOwnedRows(t, ctx, db, projectID, "schemaorg-catalog", res.Types)
 }
 
-// TestInstallCatalogDoesNotReportAnAncestorAnotherPackOwns covers the skipped
-// refusal: when another pack already owns a name in the closure the registry
-// skips it, so no row is written for it and it is reported under neither field.
-// Here the project holds CreativeWork from another pack and installs Movie.
-func TestInstallCatalogDoesNotReportAnAncestorAnotherPackOwns(t *testing.T) {
+// TestInstallCatalogReportsAnOwnedAncestorAsRefused covers the skipped refusal:
+// when another pack already owns a name in the closure the registry skips it, so
+// no row is written for it and it is reported under Refused, never under Types or
+// ProjectedTypes. Here the project holds CreativeWork from another pack and
+// installs Movie.
+func TestInstallCatalogReportsAnOwnedAncestorAsRefused(t *testing.T) {
 	db := connectTestDB(t)
 	svc, schemasSvc, _ := newMigrationService(t, db)
 	ctx := context.Background()
@@ -313,6 +314,8 @@ func TestInstallCatalogDoesNotReportAnAncestorAnotherPackOwns(t *testing.T) {
 		"CreativeWork is owned by another pack and skipped by the registry, so it is not an installed type")
 	require.Empty(t, res.ProjectedTypes,
 		"the skipped ancestor has no row from this install, so it was not materialised")
+	require.Equal(t, []string{"CreativeWork"}, res.Refused,
+		"the skipped ancestor is reported so the caller can see why it is absent from Types")
 
 	requireOwnedRows(t, ctx, db, projectID, "schemaorg-catalog", res.Types)
 
@@ -327,12 +330,15 @@ func TestInstallCatalogDoesNotReportAnAncestorAnotherPackOwns(t *testing.T) {
 	require.Equal(t, "other-pack", owner)
 }
 
-// TestInstallCatalogDoesNotReportARetiredType covers the retired refusal: a
+// TestInstallCatalogReportsARetiredRequestedType covers the retired refusal: a
 // declaration the project retired is left retired by the registry (no live row
 // is written), so the install must not report it as installed even though the
-// caller requested it and the pack still declares it. CreativeWork was held from
-// the earlier install, so it is reported as a type, not as projected.
-func TestInstallCatalogDoesNotReportARetiredType(t *testing.T) {
+// caller requested it and the pack still declares it. The rest of the request
+// still installs, and the retired name is reported under Refused instead of
+// being silently subtracted from Types — the reporting gap task 4.9 left on the
+// retired path. CreativeWork was held from the earlier install, so it is
+// reported as a type, not as projected; Person is newly requested.
+func TestInstallCatalogReportsARetiredRequestedType(t *testing.T) {
 	db := connectTestDB(t)
 	svc, _, schemasRepo := newMigrationService(t, db)
 	ctx := context.Background()
@@ -346,11 +352,16 @@ func TestInstallCatalogDoesNotReportARetiredType(t *testing.T) {
 	_, err = schemaregistry.NewRepository(db, catalogue).RetireType(ctx, projectID, "Movie")
 	require.NoError(t, err)
 
-	res, err := svc.InstallCatalog(ctx, projectID, uuid.NewString(), []string{"Movie"}, CatalogPackOptions{}, false, nil)
+	res, err := svc.InstallCatalog(ctx, projectID, uuid.NewString(), []string{"Movie", "Person"}, CatalogPackOptions{}, false, nil)
 	require.NoError(t, err)
 
-	require.Equal(t, []string{"CreativeWork"}, res.Types,
-		"the refused (retired) Movie is not reported; the type the install already held still is")
+	require.ElementsMatch(t, []string{"CreativeWork", "Person"}, res.Types,
+		"the legitimate requested type still installs; the refused (retired) Movie is not reported as installed")
+	require.NotContains(t, res.Types, "Movie")
+	require.Contains(t, res.Refused, "Movie",
+		"the retired requested name is reported so the caller can see why it is absent from Types")
+	require.NotContains(t, res.Unknown, "Movie",
+		"a catalogue type the project retired is not an unknown catalogue name")
 	require.Empty(t, res.ProjectedTypes,
 		"CreativeWork was already held, so this reconcile materialised nothing")
 
@@ -369,6 +380,6 @@ func TestInstallCatalogDoesNotReportARetiredType(t *testing.T) {
 	pack, err := schemasRepo.GetProjectPackByNameVersion(ctx, projectID, "schemaorg-catalog", "1.0.0")
 	require.NoError(t, err)
 	require.ElementsMatch(t,
-		[]string{"CreativeWork", "Movie"},
+		[]string{"CreativeWork", "Movie", "Person"},
 		packTypeNames(t, pack.ObjectTypeSchemas))
 }
