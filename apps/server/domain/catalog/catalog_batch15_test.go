@@ -174,7 +174,11 @@ func TestBatch15TypesAndFacets(t *testing.T) {
 	}
 
 	// The health facet was 43 before this batch and every one of the 32 new types
-	// is health, so it is 75: a growth of exactly 32.
+	// is health, so it is at least 75: a growth of exactly 32. A floor, not an
+	// equality, for the same reason batch 11's own pin is a floor -- "no other
+	// health type was added" is a cross-batch statement, and the next health
+	// batch invalidates it by design. Each of the 32 types pins its own category
+	// below, so the floor loses no coverage.
 	res := List(cat, ListFilter{Limit: maxListLimit})
 	var health int
 	for _, c := range res.Categories {
@@ -182,7 +186,7 @@ func TestBatch15TypesAndFacets(t *testing.T) {
 			health = c.Count
 		}
 	}
-	require.Equal(t, 75, health, "health category facet count: 43 before this batch, +32")
+	require.GreaterOrEqual(t, health, 75, "health category facet count: 43 before this batch, +32")
 }
 
 // TestBatch15ProjectionChains pins the hops batch 15 adds, so a projection of a
