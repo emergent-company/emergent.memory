@@ -1609,6 +1609,14 @@ func (w *ObjectExtractionWorker) persistResults(
 	droppedObjectTypes := []string{}
 	seenDroppedObjectTypes := map[string]bool{}
 	var quarantined []QuarantineItem
+	// quarantineFailedFallback retains a `thing` payload whose graph write failed.
+	// `thing` promises an unknown type is never lost; a writer error is one of the
+	// ways that write can end, so it fails closed to quarantine with no object to
+	// point at, exactly as a write the root definition refuses does.
+	quarantineFailedFallback := func(entity agents.InternalEntity) {
+		droppedObjects++
+		quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
+	}
 	// rootSchema is the catalogue's root definition, resolved once per run and
 	// used only to validate a `thing` fallback write. It is never added to
 	// `schemas.ObjectSchemas`, so the type list the extractor is asked to
@@ -1740,6 +1748,9 @@ func (w *ObjectExtractionWorker) persistResults(
 					slog.String("name", entity.Name),
 					slog.String("type", entity.Type),
 					logger.Error(err))
+				if unclassified {
+					quarantineFailedFallback(entity)
+				}
 				continue
 			}
 			persistedObjectID = graphObj.ID
@@ -1763,6 +1774,9 @@ func (w *ObjectExtractionWorker) persistResults(
 				w.log.Warn("failed to create graph object (no name)",
 					slog.String("type", entity.Type),
 					logger.Error(err))
+				if unclassified {
+					quarantineFailedFallback(entity)
+				}
 				continue
 			}
 			persistedObjectID = graphObj.ID
