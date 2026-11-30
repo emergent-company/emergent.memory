@@ -1188,6 +1188,190 @@
     }
   });
 
+  /* ---------- work board column resize (#1484) ---------- */
+  /* The desktop matrix sizes its status columns with grid-template-columns, so
+     a column cannot be dragged while the template is the server's
+     minmax(17.5rem, 1fr). Each column header carries a focusable separator
+     (data-work-col-resize); this code rewrites EVERY row grid's template in a
+     matrix to explicit pixel widths, clamps them to the 280px floor the
+     feedback asked for, and persists them per project. Widths are keyed by
+     status, so a matrix rendered for another type keeps the same columns.
+     Delegated on document for the same reason as the drag handlers above: a
+     live htmx morph of #work-board must not need rebinding, and the persisted
+     widths are re-applied after every swap (a morph restores the server
+     template). */
+  var BOARD_COL_MIN = 280;
+  var BOARD_COL_MAX = 720;
+  var BOARD_COL_STEP = 24;
+  var BOARD_COL_STORAGE_KEY = "memory.workboard.columnwidths.v1";
+
+  // Per-project key: localStorage is shared by every scope on the origin, and
+  // two projects can use different status sets.
+  function boardColumnStorageKey() {
+    var scope = window.MemoryScope && window.MemoryScope.base ? window.MemoryScope.base : "global";
+    return BOARD_COL_STORAGE_KEY + ":" + scope;
+  }
+
+  function boardColumnWidthsStored() {
+    try {
+      var parsed = JSON.parse(localStorage.getItem(boardColumnStorageKey()) || "null");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function persistBoardColumnWidths(map) {
+    try { localStorage.setItem(boardColumnStorageKey(), JSON.stringify(map)); } catch (e) {}
+  }
+
+  function clampBoardColumnWidth(w) {
+    if (!isFinite(w)) return BOARD_COL_MIN;
+    return Math.max(BOARD_COL_MIN, Math.min(Math.round(w), BOARD_COL_MAX));
+  }
+
+  function boardMatrixStatuses(matrix) {
+    var raw = matrix && matrix.getAttribute ? matrix.getAttribute("data-work-columns") : "";
+    return raw ? raw.split(",").filter(function (s) { return s !== ""; }) : [];
+  }
+
+  // boardMatrixWidths resolves one explicit width per status: the persisted
+  // width when there is one, otherwise an equal share of the matrix's visible
+  // width (the 1fr default made explicit), never below the 280px floor.
+  function boardMatrixWidths(matrix, stored) {
+    var statuses = boardMatrixStatuses(matrix);
+    var widths = {};
+    if (!statuses.length) return widths;
+    var labelWidth = 12 * 16; // 12rem label column, kept in step with work.templ
+    var share = Math.floor((matrix.clientWidth - labelWidth) / statuses.length);
+    var fill = clampBoardColumnWidth(share);
+    for (var i = 0; i < statuses.length; i++) {
+      var saved = parseInt(stored[statuses[i]], 10);
+      widths[statuses[i]] = saved > 0 ? clampBoardColumnWidth(saved) : fill;
+    }
+    return widths;
+  }
+
+  function applyBoardMatrixWidths(matrix, widths) {
+    var statuses = boardMatrixStatuses(matrix);
+    var parts = [];
+    for (var i = 0; i < statuses.length; i++) parts.push(widths[statuses[i]] + "px");
+    if (!parts.length) return;
+    var template = "12rem " + parts.join(" ");
+    matrix.querySelectorAll("[data-work-board-grid]").forEach(function (grid) {
+      grid.style.gridTemplateColumns = template;
+    });
+    matrix.querySelectorAll("[data-work-col-resize]").forEach(function (grip) {
+      var w = widths[grip.getAttribute("data-work-col-resize")];
+      if (!w) return;
+      grip.setAttribute("aria-valuenow", String(w));
+      grip.setAttribute("aria-valuemax", String(BOARD_COL_MAX));
+    });
+  }
+
+  // applyBoardColumnWidths re-applies the persisted widths to every matrix in
+  // root. Called on load and after each htmx swap of the board.
+  function applyBoardColumnWidths(root) {
+    var scope = root && root.querySelectorAll ? root : document;
+    var stored = boardColumnWidthsStored();
+    scope.querySelectorAll("[data-work-matrix]").forEach(function (matrix) {
+      applyBoardMatrixWidths(matrix, boardMatrixWidths(matrix, stored));
+    });
+  }
+
+  // boardColumnDrag holds the in-flight drag: the status, its start width, and
+  // the live widths map every row grid is rebuilt from on pointermove (writing
+  // localStorage per move would be pointless I/O; the drop persists once).
+  var boardColumnDrag = null;
+
+  function boardColumnGrip(target) {
+    return target && target.closest ? target.closest("[data-work-col-resize]") : null;
+  }
+
+  document.addEventListener("pointerdown", function (ev) {
+    if (ev.button !== 0) return;
+    var grip = boardColumnGrip(ev.target);
+    if (!grip) return;
+    var matrix = grip.closest("[data-work-matrix]");
+    var status = grip.getAttribute("data-work-col-resize");
+    if (!matrix || !status) return;
+    var widths = boardMatrixWidths(matrix, boardColumnWidthsStored());
+    if (!widths[status]) return;
+    ev.preventDefault();
+    boardColumnDrag = {
+      grip: grip,
+      matrix: matrix,
+      status: status,
+      startX: ev.clientX,
+      startWidth: widths[status],
+      widths: widths
+    };
+    document.documentElement.classList.add("memory-board--resizing");
+    // Pointer capture keeps the move/up events flowing when the cursor leaves
+    // the 7px grip; a browser that refuses it still gets document-level moves.
+    try { grip.setPointerCapture(ev.pointerId); } catch (e) {}
+  });
+
+  document.addEventListener("pointermove", function (ev) {
+    var drag = boardColumnDrag;
+    if (!drag) return;
+    var next = clampBoardColumnWidth(drag.startWidth + (ev.clientX - drag.startX));
+    if (next === drag.widths[drag.status]) return;
+    drag.widths[drag.status] = next;
+    ev.preventDefault();
+    applyBoardMatrixWidths(drag.matrix, drag.widths);
+  });
+
+  function endBoardColumnDrag(ev) {
+    var drag = boardColumnDrag;
+    if (!drag) return;
+    boardColumnDrag = null;
+    document.documentElement.classList.remove("memory-board--resizing");
+    try { drag.grip.releasePointerCapture(ev.pointerId); } catch (e) {}
+    if (drag.widths[drag.status] !== drag.startWidth) {
+      var stored = boardColumnWidthsStored();
+      stored[drag.status] = drag.widths[drag.status];
+      persistBoardColumnWidths(stored);
+    }
+    // A live frame may have morphed the board mid-drag and restored the server
+    // template; repaint the persisted widths over whatever DOM is current.
+    applyBoardColumnWidths(document);
+  }
+
+  document.addEventListener("pointerup", endBoardColumnDrag);
+  document.addEventListener("pointercancel", endBoardColumnDrag);
+
+  // The grip is a separator (role="separator", tabindex="0"), so the same
+  // resize has a keyboard path: ArrowLeft/ArrowRight move it by 24px.
+  document.addEventListener("keydown", function (ev) {
+    var grip = boardColumnGrip(ev.target);
+    if (!grip || !ev.target.matches || !ev.target.matches("[data-work-col-resize]")) return;
+    var step = ev.key === "ArrowLeft" ? -BOARD_COL_STEP : ev.key === "ArrowRight" ? BOARD_COL_STEP : 0;
+    if (!step) return;
+    var matrix = grip.closest("[data-work-matrix]");
+    var status = grip.getAttribute("data-work-col-resize");
+    if (!matrix || !status) return;
+    ev.preventDefault();
+    var stored = boardColumnWidthsStored();
+    var widths = boardMatrixWidths(matrix, stored);
+    widths[status] = clampBoardColumnWidth(widths[status] + step);
+    stored[status] = widths[status];
+    persistBoardColumnWidths(stored);
+    applyBoardMatrixWidths(matrix, widths);
+  });
+
+  function initBoardColumnResize() {
+    applyBoardColumnWidths(document);
+  }
+  // app.js is loaded before the board exists in some shells (a deferred script
+  // still runs after DOMContentLoaded); both paths are covered.
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initBoardColumnResize);
+  } else {
+    initBoardColumnResize();
+  }
+  document.addEventListener("htmx:after:swap", function () { applyBoardColumnWidths(document); });
+
   /* Board card click/keyboard opens the shared object preview drawer (the same
      component chat uses) with the board action slot. The preview is a read-only
      summary plus the status-gated work-item actions. Falls back to the object
