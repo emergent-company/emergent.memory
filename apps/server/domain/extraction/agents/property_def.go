@@ -6,11 +6,23 @@ import (
 )
 
 // UnmarshalJSON decodes a property definition from its JSON object form. JSON
-// Schema also allows a non-object `items` — a tuple array of schemas, or the
-// boolean `false` — which carries no element type this codebase interprets, so
-// it decodes to an empty definition instead of failing the decode of the whole
-// type (which would drop every property in a typed path such as
-// parseObjectSchemasToAgentMap).
+// Schema also allows a non-object `items` — a bare scalar such as
+// `"items": "string"`, a tuple array of schemas, the boolean `false`, or null —
+// which carries no element type this codebase interprets, so it is dropped
+// instead of failing the decode of the whole type (which would drop every
+// property in a typed path such as parseObjectSchemasToAgentMap).
+//
+// Dropping it is also what PropertyDefFromMap does, and the two must agree: the
+// schema parity gate compares the compiled read (which decodes through this
+// method) with the extraction read (which builds through PropertyDefFromMap). A
+// legacy `"items": "string"` declaration left one side with
+// `{"items":{"type":""}}` — an element schema meaning "any type" — and the other
+// with no items key, so every project carrying one failed the gate (#1655).
+//
+// The filter runs over the parent object rather than inside Items'
+// UnmarshalJSON: encoding/json allocates a *PropertyDef before its pointee's
+// unmarshaller runs, so a non-object value always arrives here as a non-nil
+// pointer to the zero definition.
 func (p *PropertyDef) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -21,6 +33,17 @@ func (p *PropertyDef) UnmarshalJSON(data []byte) error {
 	var decoded propertyDef
 	if err := json.Unmarshal(trimmed, &decoded); err != nil {
 		return err
+	}
+	// Read the raw `items` value so a non-object form can be dropped; the
+	// typed decode above cannot tell it apart from an empty object.
+	var rawItems struct {
+		Items json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(trimmed, &rawItems); err != nil {
+		return err
+	}
+	if items := bytes.TrimSpace(rawItems.Items); len(items) > 0 && items[0] != '{' {
+		decoded.Items = nil
 	}
 	*p = PropertyDef(decoded)
 	return nil
