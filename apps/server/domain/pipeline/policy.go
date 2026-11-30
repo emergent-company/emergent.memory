@@ -53,6 +53,21 @@ var ValidModes = []string{ModeOff, ModeSuggest, ModeAuto}
 // display order.
 var ValidUnknownTypeFallbacks = []string{UnknownTypeQuarantine, UnknownTypeThing, UnknownTypeDrop}
 
+// retiredExtractKeys are extract-section keys that shipped in the policy and
+// were later removed. A stored policy that carries one still parses (see
+// ExtractPolicy.UnmarshalJSON) because every policy written through
+// ParseComplete while the key existed carries it. The write path refuses it
+// instead of dropping it silently: silently accepting a knob that does nothing
+// is the failure mode that got the key removed.
+//
+// extract.hold_extraction_until_apply shipped with the policy in #1095 but no
+// code ever read it, while the automatic post-sync extraction it claimed to
+// gate is decided by projects.auto_extract_source_syncs. It was removed in
+// #1585 rather than implemented: holding extraction until a discovered schema is
+// applied also needs a re-trigger after the apply, and nothing on the sync path
+// provides one.
+var retiredExtractKeys = []string{"hold_extraction_until_apply"}
+
 // Policy is the resolved knowledge-pipeline configuration for one project.
 type Policy struct {
 	Mode string `json:"mode"`
@@ -98,17 +113,50 @@ type ApplyPolicy struct {
 }
 
 // ExtractPolicy governs extraction and schema-change backfill.
+//
+// extract.hold_extraction_until_apply was removed (#1585): it was required on
+// every write and read by nothing. A stored policy that still carries it parses
+// through UnmarshalJSON, which drops it; a write that names it is refused by
+// ParseComplete.
 type ExtractPolicy struct {
-	ReExtractOnSchemaChange  string `json:"re_extract_on_schema_change"` // off | incremental | full
-	BackfillLimitPerRun      int    `json:"backfill_limit_per_run"`
-	HoldExtractionUntilApply bool   `json:"hold_extraction_until_apply"`
-	StrictTypes              bool   `json:"strict_types"`
+	ReExtractOnSchemaChange string `json:"re_extract_on_schema_change"` // off | incremental | full
+	BackfillLimitPerRun     int    `json:"backfill_limit_per_run"`
+	StrictTypes             bool   `json:"strict_types"`
 	// UnknownTypeFallback decides what happens to an extracted object whose
 	// type is outside the effective schema: quarantine | thing | drop. Empty
 	// means "unset", which resolves from the legacy
 	// Apply.QuarantineUnknownTypes flag — see ResolveUnknownTypeFallback. It is
 	// omitempty so a policy stored before the field existed keeps its wire form.
 	UnknownTypeFallback string `json:"unknown_type_fallback,omitempty"`
+}
+
+// UnmarshalJSON decodes an extract section, dropping any retired key
+// (retiredExtractKeys) so a stored policy written while the key existed still
+// parses. Every other unknown nested key is still refused, matching Parse's
+// DisallowUnknownFields over the rest of the document: the tolerance is scoped
+// to the exact keys that were removed, not to the section as a whole.
+func (e *ExtractPolicy) UnmarshalJSON(b []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return err
+	}
+	for _, k := range retiredExtractKeys {
+		delete(fields, k)
+	}
+	clean, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	// plain is a distinct type, so decoding it does not re-enter this method.
+	type plain ExtractPolicy
+	var p plain
+	dec := json.NewDecoder(bytes.NewReader(clean))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return err
+	}
+	*e = ExtractPolicy(p)
+	return nil
 }
 
 // ResolveUnknownTypeFallback returns the unknown-type fallback actually in
@@ -377,7 +425,9 @@ func (p Policy) Marshal() json.RawMessage {
 }
 
 // Parse decodes raw into a Policy. An empty raw yields a zero Policy. Unknown
-// keys are rejected so a typo cannot silently zero a knob.
+// keys are rejected so a typo cannot silently zero a knob — except for the
+// retired extract keys (retiredExtractKeys), which a stored policy still
+// carries and ExtractPolicy.UnmarshalJSON drops.
 func Parse(raw json.RawMessage) (Policy, error) {
 	if len(raw) == 0 {
 		return Policy{}, nil
@@ -420,6 +470,10 @@ var parseSectionKeys = []string{"mode", "discovery", "apply", "extract", "merge"
 // rather than as a default a sparse write could zero. That is what lets a client
 // round-trip a policy that predates an optional field (e.g.
 // extract.unknown_type_fallback) without naming it.
+//
+// A retired key (retiredExtractKeys) is refused here, unlike on the read path:
+// accepting it on a write would tell the client it had configured a knob that
+// does nothing, which is the failure the removal fixes (#1585).
 func ParseComplete(raw json.RawMessage) (Policy, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
@@ -440,6 +494,15 @@ func ParseComplete(raw json.RawMessage) (Policy, error) {
 		}
 		if !found {
 			return Policy{}, fmt.Errorf("unknown policy key %q", k)
+		}
+	}
+	var extract map[string]json.RawMessage
+	if err := json.Unmarshal(obj["extract"], &extract); err != nil {
+		return Policy{}, fmt.Errorf("policy.extract must be an object: %w", err)
+	}
+	for _, k := range retiredExtractKeys {
+		if _, ok := extract[k]; ok {
+			return Policy{}, fmt.Errorf("policy.extract.%s was removed and has no effect; delete it", k)
 		}
 	}
 	// Every nested field must be present too: a present-but-empty section is the
