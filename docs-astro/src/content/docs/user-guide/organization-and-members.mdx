@@ -31,8 +31,9 @@ particular knowledge graph.
 <Tabs>
 <TabItem label="Admin UI">
 
-Open the organization switcher in the sidebar and choose **New organization**.
-The creator becomes the organization's first admin.
+Open the organization switcher in the sidebar and choose **New org**. The page it
+opens is titled **New organization**, and the creator becomes the organization's
+first admin.
 
 </TabItem>
 <TabItem label="API">
@@ -50,10 +51,13 @@ Content-Type: application/json
 {
   "id": "org_abc123",
   "name": "Acme Research",
-  "role": "org_admin",
-  "createdAt": "2026-03-08T10:00:00Z"
+  "createdAt": "2026-03-08T10:00:00Z",
+  "updatedAt": "2026-03-08T10:00:00Z"
 }
 ```
+
+The response is the organization record. It carries no role: the creator is made
+`org_admin` in the database, not echoed back.
 
 </TabItem>
 </Tabs>
@@ -70,8 +74,8 @@ stays pending and can be revoked or re-sent.
 <Tabs>
 <TabItem label="Admin UI">
 
-Go to **Organization Settings → Members**, choose **Invite a member**, then pick
-the role:
+Go to **Organizations → {your org} → Members**, choose **Invite member**, then
+pick the role:
 
 - **Member** — read and use the organization's projects they are given
 - **Org admin** — manage the organization, its projects, and its people
@@ -93,22 +97,32 @@ Content-Type: application/json
 }
 ```
 
-Use `"role": "org_admin"` to invite an admin. Add `"projectId": "proj_xyz789"`
-together with `"role": "project_user"` (or `project_admin` / `project_viewer`)
-to invite straight into a project as well as the organization.
+Use `"role": "org_admin"` to invite an admin. A project-scoped invitation instead
+names the project and carries a *project* role: add `"projectId": "proj_xyz789"`
+and set `"role"` to `project_admin`, `project_user`, or `project_viewer` — the
+person joins both the project and the organization when they accept.
+
+The organization invite roles are `org_member` and `org_admin`; there is no
+`member` invite role (`member` is the *membership* value used by
+`POST /api/orgs/{orgId}/members`, and posting it to `/api/invites` returns
+`400 Bad Request`).
 
 </TabItem>
 </Tabs>
 
 ### Manage pending invitations
 
-Org admins can see every outstanding invitation for the organization:
+Org admins can see every outstanding organization-scoped invitation for the
+organization:
 
 ```http
 GET    /api/orgs/{orgId}/invites
 POST   /api/invites/{inviteId}/resend
 DELETE /api/invites/{inviteId}
 ```
+
+That list deliberately excludes project invitations. Those live with their
+project, at `GET /api/projects/{projectId}/invites`.
 
 `DELETE` revokes the invitation; the link stops working immediately. Re-sending
 emails the same invitation again — useful when the first mail was filtered.
@@ -150,7 +164,7 @@ adding them is immediate, with no pending step.
 <Tabs>
 <TabItem label="Admin UI">
 
-**Organization Settings → Members → Add a member**. Enter the exact email on
+**Organizations → {your org} → Members → Add member**. Enter the exact email on
 their account (the field matches registered users as you type) and choose
 **Member** or **Org admin**.
 
@@ -193,8 +207,8 @@ Project roles:
 <Tabs>
 <TabItem label="Admin UI">
 
-**Organization Settings → Members** shows each person's role with a control to
-change it. Project roles live under **Project Settings → Members**.
+**Organizations → {your org} → Members** shows each person's role with a control
+to change it. Project roles live under **Project Settings → Members**.
 
 </TabItem>
 <TabItem label="API">
@@ -207,9 +221,13 @@ PATCH  /api/projects/{projectId}/members/{userId}   { "role": "project_admin" }
 DELETE /api/projects/{projectId}/members/{userId}
 ```
 
-Removing an organization member removes their organization access but leaves the
-projects themselves untouched; removing a *project* member leaves the project's
-content intact and only revokes that person's access to it.
+Removing an organization member also deletes their project memberships in that
+organization and revokes any project-scoped tokens issued to them, though the
+projects and their content are untouched. The removal is refused with
+`409 project-without-admin` when the person is the only `project_admin` of a
+project in the organization — assign another project admin first. Removing a
+*project* member leaves the project's content intact and only revokes that
+person's access to it.
 
 </TabItem>
 </Tabs>
