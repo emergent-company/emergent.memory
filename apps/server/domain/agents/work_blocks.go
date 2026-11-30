@@ -361,7 +361,7 @@ func (r *Repository) EscalateStepLimitExhausted(ctx context.Context, projectID, 
 		return nil
 	}
 	desc := fmt.Sprintf(
-		"class=%s: automatic resume budget exhausted after %d step-limit stops. The item is still blocked; unblock or retry it to continue.",
+		"class=%s: automatic resume budget exhausted after %d step-limit stops. The item is still blocked; unblock or retry it to continue, and raise max_steps on the owning agent definition if the work does not fit its budget.",
 		FailureClassStepLimit, exhaustions,
 	)
 	sourceType := "work_object"

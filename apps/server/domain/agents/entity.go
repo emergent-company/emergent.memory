@@ -85,6 +85,11 @@ const (
 	// DefaultMaxStepsPerRun is the default step limit when no max_steps is configured
 	// on the agent definition or trigger request.
 	DefaultMaxStepsPerRun = 30
+	// DefaultReviewMaxStepsPerRun is the floor for an object-driven review lane
+	// whose definition sets no max_steps. A review must read the whole changed
+	// set before it can record a verdict, so the 30-step agent default is too
+	// small even for a modest pull request (#1078).
+	DefaultReviewMaxStepsPerRun = 60
 )
 
 // AgentProcessingStatus defines the status of agent processing for a graph object

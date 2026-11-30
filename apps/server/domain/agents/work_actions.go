@@ -366,7 +366,7 @@ func (s *WorkActionService) Unblock(ctx context.Context, projectID, canonicalID,
 		if def != nil {
 			trigger = def.MatchWorkTrigger(head.Type, head.Status)
 		}
-		inv := workRunInvocation(ctx, s.workInvocation, head.ProjectID, head, trigger)
+		inv := workRunInvocation(ctx, s.workInvocation, head.ProjectID, head, trigger, def)
 		opts := CreateRunQueuedOptions{
 			SubjectObjectID:   &head.CanonicalID,
 			SubjectObjectType: &head.Type,
@@ -863,7 +863,7 @@ func (s *WorkActionService) enqueueWorkRun(ctx context.Context, head *graph.Work
 	if agentDef != nil {
 		trigger = agentDef.MatchWorkTrigger(head.Type, head.Status)
 	}
-	inv := workRunInvocation(ctx, s.workInvocation, head.ProjectID, head, trigger)
+	inv := workRunInvocation(ctx, s.workInvocation, head.ProjectID, head, trigger, agentDef)
 	opts := CreateRunQueuedOptions{
 		SubjectObjectID:   &head.CanonicalID,
 		SubjectObjectType: &head.Type,

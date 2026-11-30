@@ -32,19 +32,76 @@ type SourceTriggerRow struct {
 	AgentName string
 }
 
-func workRunInvocation(ctx context.Context, resolver WorkInvocationResolver, projectID string, h *graph.WorkObjectHead, trigger *AgentWorkTrigger) *AgentInvocation {
+func workRunInvocation(ctx context.Context, resolver WorkInvocationResolver, projectID string, h *graph.WorkObjectHead, trigger *AgentWorkTrigger, def *AgentDefinition) *AgentInvocation {
+	var inv *AgentInvocation
 	if h != nil && h.Properties != nil {
 		if triggerID, _ := h.Properties["source_trigger_id"].(string); triggerID != "" && resolver != nil {
 			sourceID, _ := h.Properties["source_id"].(string)
-			if inv, err := resolver.ResolveSourceTriggerInvocation(ctx, projectID, sourceID, triggerID); err == nil && inv != nil {
-				return NormalizeInvocation(inv)
+			if resolved, err := resolver.ResolveSourceTriggerInvocation(ctx, projectID, sourceID, triggerID); err == nil && resolved != nil {
+				inv = NormalizeInvocation(resolved)
 			}
 		}
 	}
-	if trigger != nil && trigger.Invocation != nil {
-		return NormalizeInvocation(trigger.Invocation)
+	if inv == nil && trigger != nil && trigger.Invocation != nil {
+		inv = NormalizeInvocation(trigger.Invocation)
 	}
-	return nil
+	return withReviewStepBudget(inv, h, def)
+}
+
+// ReviewLaneObjectType is the work-item type of a GitHub review lane. A lane is
+// dispatched per reviewer agent and its run must read the whole pull request
+// diff before it can record a verdict.
+const ReviewLaneObjectType = "GitHubReviewLane"
+
+// reviewStepBudget sizes an object-driven review lane's step run (#1078).
+//
+// The definition's budget is the base (the agent default when it sets none) and
+// every changed file adds one step, because reading a changed set takes steps
+// roughly proportional to its size: the production review of a 56-file pull
+// request needed 32 steps against the 30-step agent default, and every lane
+// that stopped one or two steps short recorded a false changes-requested
+// verdict. The hard per-run cap still applies, so the derived budget can never
+// exceed MaxTotalStepsPerRun.
+func reviewStepBudget(def *AgentDefinition, changedFiles int) int {
+	budget := DefaultReviewMaxStepsPerRun
+	if def != nil && def.MaxSteps != nil && *def.MaxSteps > 0 {
+		budget = *def.MaxSteps
+	}
+	if changedFiles > 0 {
+		budget += changedFiles
+	}
+	if budget > MaxTotalStepsPerRun {
+		budget = MaxTotalStepsPerRun
+	}
+	return budget
+}
+
+// withReviewStepBudget applies the sized review budget to a lane run's
+// invocation snapshot. The snapshot is what the executor reads (the run row is
+// object-driven and carries no max_steps of its own), so this is the dispatch
+// point that decides the budget. A budget the caller set higher is kept: this
+// only ever raises the lane's limit.
+func withReviewStepBudget(inv *AgentInvocation, h *graph.WorkObjectHead, def *AgentDefinition) *AgentInvocation {
+	if h == nil || h.Type != ReviewLaneObjectType {
+		return inv
+	}
+	budget := reviewStepBudget(def, intProperty(h.Properties["changed_files"]))
+	if budget <= 0 {
+		return inv
+	}
+	if inv != nil {
+		// The caller may hand us a snapshot it does not own (for example a
+		// previous run's invocation), so never mutate the shared value.
+		cp := *inv
+		inv = &cp
+	} else {
+		inv = &AgentInvocation{}
+	}
+	if inv.MaxSteps == nil || *inv.MaxSteps < budget {
+		value := budget
+		inv.MaxSteps = &value
+	}
+	return inv
 }
 
 // workRunTrusted mirrors the source-event trust boundary for work items whose

@@ -36,6 +36,10 @@ type WebhookPullRequest struct {
 	User    WebhookUser    `json:"user"`
 	Base    WebhookRef     `json:"base"`
 	Head    WebhookRef     `json:"head"`
+	// ChangedFiles is the pull request's changed-file count from the delivery
+	// payload. It sizes a review lane's step budget (#1078); the live
+	// PullRequestState read at dispatch is preferred when it is available.
+	ChangedFiles int `json:"changed_files"`
 }
 
 // WebhookIssue is the issue subset the producer reads. The pull_request marker

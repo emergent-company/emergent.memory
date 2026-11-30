@@ -164,6 +164,17 @@ single-reviewer default.
 The loop is capped by the coding agent's `revisionLimit` (default 3), after which
 the item is blocked for a human.
 
+### Review step budget
+
+A review lane's step budget is sized from the change it must read, not from the
+generic agent default. Dispatch takes the owning definition's `maxSteps` (or a
+review floor of 60 when it sets none) and adds one step per changed file, capped
+by the hard 500-step per-run maximum. A definition that sets `maxSteps`
+explicitly is still the base, so the derived budget only ever raises the lane's
+limit. A lane that does stop at its budget says so in the run's error message and
+names the lever: raise `maxSteps` on the review agent definition (or on its
+trigger invocation) to fit the work.
+
 ## Invocation environment allowlist
 
 Only non-secret keys are accepted: `CI`, `LANG`, `LC_ALL`, `TERM`, `TZ`, and

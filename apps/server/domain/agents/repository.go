@@ -2870,11 +2870,17 @@ func (r *Repository) PauseRun(ctx context.Context, runID string, stepCount int) 
 // budget. It is written to error_message, so a row finalized by a later writer
 // still says why it stopped instead of reading as a bare `cancelled` (issue
 // #1482).
+//
+// It names the lever as well as the condition (#1078): the pause is almost
+// always a budget that does not fit the work, and an operator reading "step
+// limit reached" alone has no way to know that max_steps on the agent
+// definition is what to raise. A review lane's budget is derived at dispatch
+// from the changed-file count; this message covers the runs that still stop.
 func stepLimitPauseReason(stepCount, maxSteps int) string {
 	if stepCount >= MaxTotalStepsPerRun || maxSteps >= MaxTotalStepsPerRun {
-		return fmt.Sprintf("step limit reached (%d/%d); run not resumable (total step cap)", stepCount, maxSteps)
+		return fmt.Sprintf("step limit reached (%d/%d); run not resumable (total step cap) — max_steps on the agent definition cannot exceed the %d-step cap, split the work", stepCount, maxSteps, MaxTotalStepsPerRun)
 	}
-	return fmt.Sprintf("step limit reached (%d/%d); run paused and resumable", stepCount, maxSteps)
+	return fmt.Sprintf("step limit reached (%d/%d); run paused and resumable — raise max_steps on the agent definition (or its trigger invocation) to fit the work", stepCount, maxSteps)
 }
 
 // PauseRunAtStepLimit pauses a run at its step budget and names the reason on

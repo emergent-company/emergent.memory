@@ -391,6 +391,9 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 		"state": p.PullRequest.State, "labels": reviewSubjectLabels(labels), "status": "open",
 		"author": authorLogin, "author_type": authorType,
 	}
+	if changed := pullRequestChangedFiles(p, state); changed > 0 {
+		props["changed_files"] = changed
+	}
 	resp, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
 		Type: "GitHubPullRequest", Name: &title, Properties: props,
 	}, nil, ref)
@@ -472,6 +475,9 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 			"status": status, "lane": reviewer.Name, "agent": reviewer.Name,
 			"source_id": src.ID.String(),
 		}
+		if changed := pullRequestChangedFiles(p, state); changed > 0 {
+			props["changed_files"] = changed
+		}
 		if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
 			Type: "GitHubReviewLane", Name: &laneName, Status: &status,
 			Assignee: &assignee, Properties: props,
@@ -480,6 +486,20 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 		}
 	}
 	return nil
+}
+
+// pullRequestChangedFiles returns the changed-file count that sizes a review
+// lane's step budget (#1078). The live pull request read is preferred because a
+// delivery payload omits changed_files on some actions; the payload is the
+// fallback so a lane still gets a sized budget when GitHub omits it.
+func pullRequestChangedFiles(p *githubapp.WebhookPayload, state *githubapp.PullRequestState) int {
+	if state != nil && state.ChangedFiles > 0 {
+		return state.ChangedFiles
+	}
+	if p != nil {
+		return p.PullRequest.ChangedFiles
+	}
+	return 0
 }
 
 func (d *SourceEventDispatcher) processPullRequestSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, subject string, state *githubapp.PullRequestState, ev *SourceEvent) error {
