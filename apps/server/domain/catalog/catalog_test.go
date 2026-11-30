@@ -238,10 +238,11 @@ func TestListFiltersAndFacets(t *testing.T) {
 
 	all := List(cat, ListFilter{})
 	require.Equal(t, len(cat.Types), all.Total)
-	// The default page is capped at defaultListLimit and the catalogue has grown
-	// past it, so one page is the cap rather than every type: compare against the
-	// smaller of the two instead of assuming the whole catalogue fits in a page.
-	require.Len(t, all.Types, min(len(cat.Types), defaultListLimit))
+	// No limit is the browse surface asking for the whole catalogue: the
+	// vocabulary has grown past any page-sized default, so a capped page here
+	// would silently drop the tail (see #1553).
+	require.Len(t, all.Types, len(cat.Types))
+	require.Equal(t, all.Total, all.Limit)
 	require.NotEmpty(t, all.Categories)
 	require.Equal(t, cat.Version, all.Version)
 
@@ -262,6 +263,23 @@ func TestListFiltersAndFacets(t *testing.T) {
 	require.Equal(t, len(cat.Types), page.Total)
 	require.Len(t, page.Types, 2)
 	require.Equal(t, all.Types[1].Name, page.Types[0].Name)
+
+	// An explicit limit still pages, and the cap bounds it rather than letting
+	// an oversized page bypass the maximum.
+	capped := List(cat, ListFilter{Limit: maxListLimit + 1})
+	require.Equal(t, maxListLimit, capped.Limit)
+	require.Len(t, capped.Types, min(len(cat.Types), maxListLimit))
+}
+
+// TestListWithoutLimitReturnsWholeCatalogue pins the browse contract #1553
+// settled on: the catalogue is reference data, so omitting the limit returns
+// every match instead of a page that drops types once the vocabulary grows.
+func TestListWithoutLimitReturnsWholeCatalogue(t *testing.T) {
+	cat := loadCat(t)
+	all := List(cat, ListFilter{})
+	require.Equal(t, len(cat.Types), all.Total)
+	require.Len(t, all.Types, len(cat.Types))
+	require.Equal(t, all.Total, all.Limit)
 }
 
 func hasSummary(list []Summary, name string) bool {

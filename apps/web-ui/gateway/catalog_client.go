@@ -111,7 +111,10 @@ type CatalogInstallResult struct {
 	Problems       []string `json:"problems"`
 }
 
-// ListCatalog browses the built-in catalog.
+// ListCatalog browses the built-in catalog. It deliberately sends no limit:
+// the catalogue is reference data and the endpoint returns every type when the
+// request is unpaged, so the browse page cannot silently lose the tail once the
+// vocabulary outgrows a page-sized default (see #1553).
 func (m *MemoryClient) ListCatalog(ctx context.Context, q, category, parent string) (*CatalogList, error) {
 	vals := url.Values{}
 	if q != "" {
