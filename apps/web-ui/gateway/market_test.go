@@ -68,7 +68,7 @@ func TestMarketIssuerLabelRealHosts(t *testing.T) {
 		issuer string
 		want   string
 	}{
-		{"https://market.dev.memory.emergent-company.ai", "Marketplace (dev)"},
+		{"https://market.dev.example", "Marketplace (dev)"},
 		{"https://dev.market.example", "Marketplace (dev)"},
 		{"https://market.memory.emergent-company.ai", "Marketplace (prod)"},
 		{"https://prod.market.example", "Marketplace (prod)"},

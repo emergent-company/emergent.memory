@@ -15,7 +15,13 @@
 # before any toolchain step, and the workflow deliberately has no setup.
 #
 # Coverage of the scan (case-insensitive, whitespace-flexible):
-#   - tailnet names / public DNS of our own hosts (.ts.net, dev.emergent-company.ai)
+#   - tailnet names / public DNS of our own hosts: .ts.net, and dev hosts in our
+#     own zone -- `<svc>.dev.memory.<apex>` as deployed today, plus the legacy
+#     zero-label `<svc>.dev.<apex>` shape. The dev alternative is bounded by
+#     labels on both sides on purpose: `[a-z0-9.-]*` would also match
+#     `notemergent-company.ai`, and a bare `dev\.` would match any word ending in
+#     it. The published prod docs host `docs.memory.<apex>` must stay clean, so
+#     the `dev` label is required.
 #   - rig, dev, prod and Mac build host names (`memory-hetzner` = prod,
 #     `memory-dev` = dev) and their addresses, plus the `mcj` machine, runner
 #     and build-target names as a family. The word-boundary form catches the
@@ -175,7 +181,7 @@ base_file=$BASELINE
 # verbatim; the backticks in the OpenSpec alternatives are regex literals, not
 # command substitution.
 # shellcheck disable=SC2016
-PATTERN='\.ts\.net\b|emergent-dev|10\.10\.10\.|100\.69\.175\.118|100\.91\.139\.28|emergent\.memory\.infra|emergent-infra|b4ng-link|\.dev\.emergent-company\.ai|memory-home|memory-hetzner|\bmemory-dev\b|\bmemory-prod\b|\bmcj\b|/Users/mcj|\bmcj@|Mac\.banglab|\bbanglab\b|100\.118\.32\.29|100\.119\.120\.71|100\.121\.213\.124|100\.84\.125\.23|100\.67\.61\.62|95\.216\.38\.217|195\.201\.196\.144|46\.4\.253\.156|emergent\.memory\.mac|emergent\.memory\.website|emergent\.memory-archive|emergent-company/emergent(\.git)?([^.[:alnum:]_\\-]|$)|emergent-company\.github\.io/emergent([^.[:alnum:]_\\-]|$)|/root/(emergent|blueprints|workspace-memory|doc-processing|files-memory)|/opt/emergent-dev|\.paseo/|legalplant|infra([[:space:]]*:[[:space:]]*|[[:space:]]+)?(issue[[:space:]]+|tracking[[:space:]]+issue[[:space:]]+)?[[:space:]]*#[0-9]+|\bopenspec/|`openspec`|openspec.*`[a-z][a-z0-9]*(-[a-z0-9]+)+`|`[a-z][a-z0-9]*(-[a-z0-9]+)+`.*openspec'
+PATTERN='\.ts\.net\b|emergent-dev|10\.10\.10\.|100\.69\.175\.118|100\.91\.139\.28|emergent\.memory\.infra|emergent-infra|b4ng-link|\.dev\.([a-z0-9-]+\.)*emergent-company\.ai|memory-home|memory-hetzner|\bmemory-dev\b|\bmemory-prod\b|\bmcj\b|/Users/mcj|\bmcj@|Mac\.banglab|\bbanglab\b|100\.118\.32\.29|100\.119\.120\.71|100\.121\.213\.124|100\.84\.125\.23|100\.67\.61\.62|95\.216\.38\.217|195\.201\.196\.144|46\.4\.253\.156|emergent\.memory\.mac|emergent\.memory\.website|emergent\.memory-archive|emergent-company/emergent(\.git)?([^.[:alnum:]_\\-]|$)|emergent-company\.github\.io/emergent([^.[:alnum:]_\\-]|$)|/root/(emergent|blueprints|workspace-memory|doc-processing|files-memory)|/opt/emergent-dev|\.paseo/|legalplant|infra([[:space:]]*:[[:space:]]*|[[:space:]]+)?(issue[[:space:]]+|tracking[[:space:]]+issue[[:space:]]+)?[[:space:]]*#[0-9]+|\bopenspec/|`openspec`|openspec.*`[a-z][a-z0-9]*(-[a-z0-9]+)+`|`[a-z][a-z0-9]*(-[a-z0-9]+)+`.*openspec'
 
 # canon_path <path> -- the path with its directory resolved to the physical
 # spelling, with the basename joined back so the file itself need not exist (the
