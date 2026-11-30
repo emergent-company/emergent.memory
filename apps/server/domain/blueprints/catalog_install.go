@@ -27,8 +27,8 @@ type CatalogInstallResult struct {
 	// the ancestor closure: in additive mode the caller's request unioned with
 	// the types this catalog pack already provided; with replace the request is
 	// authoritative, so the requested set. Excluded either way: the ancestors the
-	// projection added, every name the registry refused to write (a type another
-	// pack owns, or a declaration the project retired), and the reserved root.
+	// projection added, every name the registry refused to write (reported under
+	// Refused), and the reserved root.
 	// The root is implicit in every project and the install writes no row for it
 	// (design D3), so reporting it here would present a reserved name as an
 	// installed type.
@@ -60,8 +60,22 @@ type CatalogInstallResult struct {
 	// call the same idea projected_types, and theirs is empty for a catalogue
 	// install because the pack declares the ancestors.
 	ProjectedTypes []string `json:"projectedTypes,omitempty"`
-	Unknown        []string `json:"unknown,omitempty"`
-	Problems       []string `json:"problems,omitempty"`
+	// Refused are the names the registry's plan refused to write, so they have
+	// no row from this install and appear under neither Types nor
+	// ProjectedTypes. A requested name lands here when the project has retired
+	// that declaration: the install still succeeds for the rest of the request
+	// and reports the retired name instead of silently subtracting it from
+	// Types. A projected ancestor lands here when another pack already provides
+	// it (the registry skips it, and ShadowedTypes details that skip). Each name
+	// is reported once, in the order the registry's plan surfaced it, so it is
+	// deterministic but not catalogue declaration order. The reserved root is
+	// never here: the pack does not declare it (design D3), so the registry never
+	// refuses it — a request naming only the root is refused as a request before
+	// the projection runs (task 4.9). Unknown is the different case of a name the
+	// catalogue does not declare at all; a retired catalogue type is not unknown.
+	Refused  []string `json:"refused,omitempty"`
+	Unknown  []string `json:"unknown,omitempty"`
+	Problems []string `json:"problems,omitempty"`
 }
 
 // CatalogTypeConflict names a requested catalog type whose name another pack
@@ -200,7 +214,8 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 	// declares the ancestors (#1433), so reporting it would drop the ancestors
 	// the caller can see in the pack. What the registry refused to write — a
 	// name another pack owns, or a declaration the project retired — has no row
-	// from this install and is reported under neither list.
+	// from this install: it is reported under Refused, never Types or
+	// ProjectedTypes.
 	var merged []string
 	if assign != nil {
 		merged = assign.MergedTypes
@@ -569,7 +584,10 @@ func catalogRefusedTypes(assign *schemas.AssignPackResult) []string {
 
 // describeCatalogInstall builds the install report from the projection.
 // installed is what the catalog pack held before this install, and refused names
-// the types the registry refused to write (see catalogRefusedTypes).
+// the types the registry refused to write (see catalogRefusedTypes). Every refused
+// name is reported under Refused and subtracted from Types and ProjectedTypes, so
+// a caller can see why a name it sent has no row instead of finding it silently
+// dropped.
 //
 // ProjectedTypes is the ancestors this install newly wrote a row for: the
 // projection's added ancestors that are below the reserved root (which has no
@@ -604,7 +622,11 @@ func describeCatalogInstall(packID string, created bool, p catalog.Projection, i
 	}
 	refusedSet := make(map[string]bool, len(refused))
 	for _, name := range refused {
+		if name == "" || refusedSet[name] {
+			continue
+		}
 		refusedSet[name] = true
+		res.Refused = append(res.Refused, name)
 	}
 	held := make(map[string]bool, len(installed))
 	for _, name := range installed {

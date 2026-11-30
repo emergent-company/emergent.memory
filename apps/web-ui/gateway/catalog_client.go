@@ -107,11 +107,20 @@ type CatalogInstallResult struct {
 	Deferred       []string `json:"deferred"`
 	Removed        []string `json:"removed"`
 	Merged         []string `json:"merged"`
-	Unknown        []string `json:"unknown"`
-	Problems       []string `json:"problems"`
+	// Refused are the names the project's registry refused to write, so they
+	// have no row from this install: a declaration the project retired, or a
+	// name another pack already provides. A requested name here was not
+	// installed even though the rest of the request was; Unknown is a name the
+	// catalogue does not declare at all.
+	Refused  []string `json:"refused"`
+	Unknown  []string `json:"unknown"`
+	Problems []string `json:"problems"`
 }
 
-// ListCatalog browses the built-in catalog.
+// ListCatalog browses the built-in catalog. It deliberately sends no limit:
+// the catalogue is reference data and the endpoint returns every type when the
+// request is unpaged, so the browse page cannot silently lose the tail once the
+// vocabulary outgrows a page-sized default (see #1553).
 func (m *MemoryClient) ListCatalog(ctx context.Context, q, category, parent string) (*CatalogList, error) {
 	vals := url.Values{}
 	if q != "" {

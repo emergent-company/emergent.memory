@@ -33,11 +33,21 @@ func TestListBuiltinObjectTypesCatalogOnly(t *testing.T) {
 	}
 	// Platform-internal packs define object types too, but they are not a
 	// common-entity taxonomy and must never be offered as alignment targets.
+	// Message is the one name in this set the catalogue also defines (batch 10's
+	// schema.org Message, a CreativeWork), so it is asserted separately below:
+	// the offered entry must be the catalogue's definition, not the internal
+	// session-message pack's flat one.
 	for _, notWant := range []string{
-		"Note", "NoteCluster", "Task", "Session", "Message", "Dream",
+		"Note", "NoteCluster", "Task", "Session", "Dream",
 	} {
 		require.NotContains(t, byName, notWant, "builtin taxonomy must NOT include %s", notWant)
 	}
+
+	message, ok := byName["Message"]
+	require.True(t, ok, "the catalogue's Message must be offered as an alignment target")
+	require.Equal(t, "CreativeWork", message.Parent,
+		"Message must be the catalogue's CreativeWork, not the session-message pack's type")
+	require.Equal(t, "creative", message.Category)
 
 	person := byName["Person"]
 	require.Contains(t, person.Labels, "person")

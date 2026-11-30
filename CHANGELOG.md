@@ -102,13 +102,23 @@
   and left unchanged, rather than either stopping the server.
   `emergent-type-tree` reports a project's tree without writing, and reconciles
   it on demand with `-apply`.
-- Discovery's `max_total_types` default is raised from 40 to 200, so a project
-  converging onto a large part of the 71-type shipped catalogue is no longer
-  declined by the auto-apply gate. The startup reconciliation lifts a project
-  that stores exactly the old default 40; any other stored value is a deliberate
-  setting and is left alone.
+- Discovery's `max_total_types` default is raised from 40 to 200. The budget
+  counts only object types beyond the shipped catalogue (see Fixed), so a project
+  converging onto a large part of it is no longer declined by the auto-apply
+  gate. The startup reconciliation lifts a project that stores exactly the old
+  default 40; any other stored value is a deliberate setting and is left alone.
 
 ### Fixed
+
+- Discovery's `max_total_types` no longer decays with the shipped catalogue.
+  The gate compared the whole accepted set against the budget, so catalogue
+  batches ate the headroom: at the default 200 and a 192-type catalogue only
+  eight types were left, and once the catalogue passed 200 a run accepting a
+  full catalogue would be declined with no value admitted by the validate cap
+  (also 200). Catalogue types are baseline vocabulary and now do not count; the
+  budget bounds the object types a project adds beyond the catalogue, so a
+  full-catalogue accept is admitted whatever the catalogue's size and the
+  default no longer has to track it. #1546
 
 - A catalogue type's compiled definition inherits the reserved root's
   declarations again. #1515 stopped the catalogue install declaring the root,

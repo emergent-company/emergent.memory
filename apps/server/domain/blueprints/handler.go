@@ -478,9 +478,9 @@ func (h *Handler) InstallCatalog(c echo.Context) error {
 // @Param        q query string false "Lexical filter over name, label, description, aliases, category, parent"
 // @Param        category query string false "Exact category filter (e.g. media)"
 // @Param        parent query string false "Exact parent-type filter (e.g. CreativeWork)"
-// @Param        limit query int false "Page size (default 200, max 1000)"
+// @Param        limit query int false "Page size; omit for the whole catalogue (max 1000)"
 // @Param        offset query int false "Page offset"
-// @Success      200 {object} catalog.ListResult "Catalog page and facets"
+// @Success      200 {object} catalog.ListResult "Catalog types and facets"
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/blueprints/catalog [get]
 // @Security     bearerAuth

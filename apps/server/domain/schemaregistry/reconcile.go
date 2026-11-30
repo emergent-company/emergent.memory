@@ -30,13 +30,14 @@ package schemaregistry
 // cannot interleave. That function is the only place the key may be spelled; a
 // second inline copy is how a lock stops being the same lock (#1345).
 //
-// The one-time policy lift also lives here (task 2.7): the shipped catalogue far
-// exceeds the old 40-type default and discovery's `max_total_types` default rises
-// to the validate cap, so a project that stored the old default 40 is lifted to
-// 200. Any other stored value is a deliberate setting and is left alone. A stored
-// 40 cannot be told apart from the old default — the row does not record whether
-// it was written or inherited — so it is lifted; a project that wants 40 sets
-// another cap.
+// The one-time policy lift also lives here (task 2.7): 40 was discovery's
+// `max_total_types` default before the hierarchy landed and 200 replaced it, so a
+// project that stored the old default 40 is lifted to 200. Any other stored value
+// is a deliberate setting and is left alone. A stored 40 cannot be told apart from
+// the old default — the row does not record whether it was written or inherited —
+// so it is lifted; a project that wants 40 sets another cap. The budget itself
+// counts only types beyond the shipped catalogue, so the lift no longer carries
+// the argument that the catalogue outgrows the number (#1546).
 
 import (
 	"context"
@@ -61,9 +62,9 @@ const (
 	// hierarchy landed. A stored value of exactly this is the old default rather
 	// than a deliberate choice, so the reconciliation lifts it.
 	legacyMaxTotalTypes = 40
-	// raisedMaxTotalTypes is the current validate cap, and the lifted value: the
-	// shipped catalogue alone is far past 40 types, so a 40-type ceiling would
-	// decline the auto-apply path for a project converging onto a large part of it.
+	// raisedMaxTotalTypes is the default that replaced 40, and the value the lift
+	// writes. It is not sized against the shipped catalogue: the budget counts
+	// only types beyond the catalogue, so catalogue growth cannot outgrow it.
 	raisedMaxTotalTypes = 200
 )
 
@@ -135,7 +136,7 @@ type TreeReconcileResult struct {
 	// stop every project's server from starting.
 	RootMergeError string
 	// PolicyLifted reports that a stored discovery.max_total_types of 40 became
-	// 200.
+	// the current default, 200.
 	PolicyLifted bool
 	// PolicyLiftError is set when a stored policy could not be parsed. The tree
 	// is still reconciled and proved; the policy is left as it was and reported.

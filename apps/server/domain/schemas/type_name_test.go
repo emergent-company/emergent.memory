@@ -112,3 +112,43 @@ func TestRefuseInvalidTypeDeclarationsRefusesPaddedNames(t *testing.T) {
 		}
 	})
 }
+
+// TestValidateCreateTypeNameRefusesReservedRoot is #1555: the create-time rule is
+// the shared spelling rule plus a refusal of the reserved root. The root is
+// implicit and declares nothing (design D3), so a create naming it would write a
+// root row the compiled types, the extraction allowlist and the Schema page would
+// present as an installed type — the state #1510/#1515 removed from the catalogue
+// path and #1528 refused on the pack path. Keep ValidateTypeName permissive:
+// reading and updating a row spelled like the root is not a create.
+func TestValidateCreateTypeNameRefusesReservedRoot(t *testing.T) {
+	for _, name := range []string{"Person", "person", "Movie", "ThingType", "Things"} {
+		if err := ValidateCreateTypeName(name); err != nil {
+			t.Errorf("ValidateCreateTypeName(%q) = %v, want nil", name, err)
+		}
+	}
+	if err := ValidateTypeName("Thing"); err != nil {
+		t.Fatalf("ValidateTypeName(%q) = %v; the root refusal belongs to the create rule, not the spelling rule", "Thing", err)
+	}
+	for _, name := range []string{"Thing", "thing", "THING"} {
+		err := ValidateCreateTypeName(name)
+		if err == nil {
+			t.Errorf("ValidateCreateTypeName(%q) = nil, want the reserved-root refusal", name)
+			continue
+		}
+		for _, want := range []string{"reserved root", "implicit", "declares nothing", name} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("ValidateCreateTypeName(%q) refusal %q does not mention %q", name, err, want)
+			}
+		}
+	}
+
+	// A padded spelling of the root is refused by the shared rule first, so the
+	// caller never reaches the root check with a name the registry cannot store.
+	for _, name := range []string{" Thing", "Thing "} {
+		if err := ValidateCreateTypeName(name); err == nil {
+			t.Errorf("ValidateCreateTypeName(%q) = nil, want the padding refusal", name)
+		} else if !strings.Contains(err.Error(), "whitespace") {
+			t.Errorf("ValidateCreateTypeName(%q) refusal %q does not name the padding rule", name, err)
+		}
+	}
+}

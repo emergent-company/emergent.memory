@@ -238,7 +238,11 @@ func TestListFiltersAndFacets(t *testing.T) {
 
 	all := List(cat, ListFilter{})
 	require.Equal(t, len(cat.Types), all.Total)
+	// No limit is the browse surface asking for the whole catalogue: the
+	// vocabulary has grown past any page-sized default, so a capped page here
+	// would silently drop the tail (see #1553).
 	require.Len(t, all.Types, len(cat.Types))
+	require.Equal(t, all.Total, all.Limit)
 	require.NotEmpty(t, all.Categories)
 	require.Equal(t, cat.Version, all.Version)
 
@@ -259,6 +263,23 @@ func TestListFiltersAndFacets(t *testing.T) {
 	require.Equal(t, len(cat.Types), page.Total)
 	require.Len(t, page.Types, 2)
 	require.Equal(t, all.Types[1].Name, page.Types[0].Name)
+
+	// An explicit limit still pages, and the cap bounds it rather than letting
+	// an oversized page bypass the maximum.
+	capped := List(cat, ListFilter{Limit: maxListLimit + 1})
+	require.Equal(t, maxListLimit, capped.Limit)
+	require.Len(t, capped.Types, min(len(cat.Types), maxListLimit))
+}
+
+// TestListWithoutLimitReturnsWholeCatalogue pins the browse contract #1553
+// settled on: the catalogue is reference data, so omitting the limit returns
+// every match instead of a page that drops types once the vocabulary grows.
+func TestListWithoutLimitReturnsWholeCatalogue(t *testing.T) {
+	cat := loadCat(t)
+	all := List(cat, ListFilter{})
+	require.Equal(t, len(cat.Types), all.Total)
+	require.Len(t, all.Types, len(cat.Types))
+	require.Equal(t, all.Total, all.Limit)
 }
 
 func hasSummary(list []Summary, name string) bool {
@@ -332,7 +353,7 @@ relationshipTypeSchemas:
 func TestLoadManifestAndSplitCount(t *testing.T) {
 	cat, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "1.9.1", cat.Version,
+	require.Equal(t, "1.10.1", cat.Version,
 		"bump data/00-manifest.yaml and this literal together when adding types")
 	require.True(t, hasPair(cat.Relationships, "authored_by", "Movie", "Person"),
 		"ancestry expansion must apply authored_by (CreativeWork) to Movie")
@@ -674,7 +695,10 @@ func TestPlaylistTrackOrdering(t *testing.T) {
 // TestSeriesMembershipStaysBounded measures the CreativeWork -> CreativeWorkSeries
 // cross-product instead of assuming it: the generic series edge is the widest
 // declaration added for the batch-4 gaps, and the total must stay well inside
-// maxAncestryPairs.
+// maxAncestryPairs. The bound moved from 500 to 750 when batch 10 added 18
+// CreativeWork descendants (+126 pairs, 445 -> 571): each new subtype contributes
+// one pair per CreativeWorkSeries descendant, so the guard still catches a
+// runaway cross-product without refusing an ordinary CreativeWork batch.
 func TestSeriesMembershipStaysBounded(t *testing.T) {
 	cat := loadCat(t)
 	series := 0
@@ -685,7 +709,7 @@ func TestSeriesMembershipStaysBounded(t *testing.T) {
 	}
 	require.NotZero(t, series)
 	t.Logf("part_of_series expanded pairs: %d; catalog total: %d", series, len(cat.Relationships))
-	require.Less(t, series, 500, "part_of_series expanded to %d pairs; the CreativeWork cross-product is wider than expected", series)
+	require.Less(t, series, 750, "part_of_series expanded to %d pairs; the CreativeWork cross-product is wider than expected", series)
 	require.Less(t, len(cat.Relationships), maxAncestryPairs)
 }
 

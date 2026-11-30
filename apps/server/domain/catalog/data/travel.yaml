@@ -73,3 +73,446 @@ objectTypeSchemas:
       description: Place the trip goes to.
   required:
   - name
+# Batch-12 reservations and trips. schema.org puts every reservation under
+# Intangible and every trip under Trip; Trip itself stays root-anchored at Thing
+# (batch 4's documented deviation), so the trip subtypes reach Thing through it.
+- name: Reservation
+  label: Reservation
+  description: A booking for travel, dining or an event held for a named customer.
+  category: travel
+  parent: Intangible
+  labels:
+  - reservation
+  - booking
+  ui:
+    icon: tabler--receipt
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: What the reservation is for.
+    reservation_id:
+      type: string
+      title: Reservation ID
+      description: Confirmation or booking reference.
+    reservation_status:
+      type: string
+      title: Status
+      description: Current state of the reservation.
+      enum:
+      - pending
+      - confirmed
+      - hold
+      - cancelled
+      - replaced
+  required:
+  - name
+- name: ReservationPackage
+  label: Reservation Package
+  description: A group of related reservations held together, such as a flight and a hotel for one trip.
+  category: travel
+  parent: Reservation
+  labels:
+  - reservation package
+  - group booking
+  ui:
+    icon: tabler--package
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Name of the package.
+    description:
+      type: string
+      description: What the package includes.
+    total_price:
+      type: number
+      title: Total price
+      description: Combined price of the reservations.
+      minimum: 0
+  required:
+  - name
+- name: FlightReservation
+  label: Flight Reservation
+  description: A reservation for a seat on a scheduled flight.
+  category: travel
+  parent: Reservation
+  labels:
+  - flight reservation
+  - flight booking
+  ui:
+    icon: tabler--plane
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: What the reservation is for.
+    reservation_id:
+      type: string
+      title: Reservation ID
+      description: Confirmation or booking reference.
+    flight_number:
+      type: string
+      title: Flight number
+      description: Carrier flight number.
+  required:
+  - name
+- name: LodgingReservation
+  label: Lodging Reservation
+  description: A reservation for a stay at a hotel, motel, inn or other lodging.
+  category: travel
+  parent: Reservation
+  labels:
+  - lodging reservation
+  - hotel booking
+  ui:
+    icon: tabler--bed
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: What the reservation is for.
+    checkin_date:
+      type: date
+      title: Check-in
+      description: Date the stay starts (YYYY-MM-DD).
+    checkout_date:
+      type: date
+      title: Check-out
+      description: Date the stay ends (YYYY-MM-DD).
+  required:
+  - name
+- name: RentalCarReservation
+  label: Rental Car Reservation
+  description: A reservation for a rental car to be collected and returned at agreed places and times.
+  category: travel
+  parent: Reservation
+  labels:
+  - rental car reservation
+  - car rental reservation
+  ui:
+    icon: tabler--car
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: What the reservation is for.
+    pickup_location:
+      type: string
+      title: Pick-up location
+      description: Where the car is collected.
+    dropoff_location:
+      type: string
+      title: Drop-off location
+      description: Where the car is returned.
+  required:
+  - name
+- name: TaxiReservation
+  label: Taxi Reservation
+  description: A reservation for a taxi to collect a passenger at a place and time.
+  category: travel
+  parent: Reservation
+  labels:
+  - taxi reservation
+  - taxi booking
+  ui:
+    icon: tabler--car
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: What the reservation is for.
+    pickup_location:
+      type: string
+      title: Pick-up location
+      description: Where the taxi collects the passenger.
+    pickup_time:
+      type: date
+      title: Pick-up time
+      description: When the taxi is booked (YYYY-MM-DD).
+  required:
+  - name
+- name: TrainReservation
+  label: Train Reservation
+  description: A reservation for a seat on a scheduled train.
+  category: travel
+  parent: Reservation
+  labels:
+  - train reservation
+  - train booking
+  ui:
+    icon: tabler--calendar-event
+    color: '#0369A1'
+  properties:
+    name:
+      type: string
+      description: What the reservation is for.
+    reservation_id:
+      type: string
+      title: Reservation ID
+      description: Confirmation or booking reference.
+    train_number:
+      type: string
+      title: Train number
+      description: Service or train number.
+  required:
+  - name
+- name: BusReservation
+  label: Bus Reservation
+  description: A reservation for a seat on a scheduled bus service.
+  category: travel
+  parent: Reservation
+  labels:
+  - bus reservation
+  - bus booking
+  ui:
+    icon: tabler--calendar-event
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: What the reservation is for.
+    reservation_id:
+      type: string
+      title: Reservation ID
+      description: Confirmation or booking reference.
+    departure_stop:
+      type: string
+      title: Departure stop
+      description: Stop or station the service leaves from.
+  required:
+  - name
+- name: BoatReservation
+  label: Boat Reservation
+  description: A reservation for a seat or cabin on a scheduled boat or ferry service.
+  category: travel
+  parent: Reservation
+  labels:
+  - boat reservation
+  - ferry reservation
+  ui:
+    icon: tabler--calendar-event
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      description: What the reservation is for.
+    reservation_id:
+      type: string
+      title: Reservation ID
+      description: Confirmation or booking reference.
+    departure_terminal:
+      type: string
+      title: Departure terminal
+      description: Terminal or quay the service leaves from.
+  required:
+  - name
+- name: EventReservation
+  label: Event Reservation
+  description: A reservation for places at an event such as a concert, a match or a lecture.
+  category: travel
+  parent: Reservation
+  labels:
+  - event reservation
+  - event booking
+  ui:
+    icon: tabler--calendar-event
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: What the reservation is for.
+    reservation_id:
+      type: string
+      title: Reservation ID
+      description: Confirmation or booking reference.
+    quantity:
+      type: integer
+      title: Places
+      description: Number of places or tickets reserved.
+      minimum: 1
+  required:
+  - name
+- name: FoodEstablishmentReservation
+  label: Food Establishment Reservation
+  description: A reservation to dine at a restaurant or other food establishment.
+  category: travel
+  parent: Reservation
+  labels:
+  - table reservation
+  - restaurant reservation
+  ui:
+    icon: tabler--chef-hat
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: What the reservation is for.
+    start_time:
+      type: date
+      title: Start time
+      description: When the table is booked (YYYY-MM-DD or a time).
+    party_size:
+      type: integer
+      title: Party size
+      description: Number of diners.
+      minimum: 1
+  required:
+  - name
+- name: TouristTrip
+  label: Tourist Trip
+  description: A trip organised around visiting places of interest for tourists.
+  category: travel
+  parent: Trip
+  labels:
+  - tourist trip
+  - guided trip
+  ui:
+    icon: tabler--map-2
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The trip's name.
+    description:
+      type: string
+      description: What the trip involves.
+    tourist_type:
+      type: string
+      title: Tourist type
+      description: Audience the trip is aimed at, such as families or backpackers.
+  required:
+  - name
+- name: BoatTrip
+  label: Boat Trip
+  description: A trip on a commercial ferry or boat line between two terminals.
+  category: travel
+  parent: Trip
+  labels:
+  - boat trip
+  - ferry trip
+  ui:
+    icon: tabler--world-www
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The trip's name.
+    departure_terminal:
+      type: string
+      title: Departure terminal
+      description: Terminal the trip leaves from.
+    arrival_terminal:
+      type: string
+      title: Arrival terminal
+      description: Terminal the trip arrives at.
+  required:
+  - name
+- name: BusTrip
+  label: Bus Trip
+  description: A trip on a commercial bus or coach line between two stops.
+  category: travel
+  parent: Trip
+  labels:
+  - bus trip
+  - coach trip
+  ui:
+    icon: tabler--map-2
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: The trip's name.
+    bus_name:
+      type: string
+      title: Bus name
+      description: Name of the bus or coach service.
+    bus_number:
+      type: string
+      title: Bus number
+      description: Service number of the bus.
+  required:
+  - name
+- name: TrainTrip
+  label: Train Trip
+  description: A trip on a commercial train line between two stations.
+  category: travel
+  parent: Trip
+  labels:
+  - train trip
+  - rail trip
+  ui:
+    icon: tabler--map
+    color: '#0369A1'
+  properties:
+    name:
+      type: string
+      description: The trip's name.
+    train_number:
+      type: string
+      title: Train number
+      description: Service or train number.
+    departure_station:
+      type: string
+      title: Departure station
+      description: Station the trip leaves from.
+  required:
+  - name
+- name: TaxiService
+  label: Taxi Service
+  description: A service that provides a vehicle for hire with a driver for local travel, usually charging by distance.
+  category: transport
+  parent: Service
+  labels:
+  - taxi service
+  - cab service
+  ui:
+    icon: tabler--car
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: The service's name.
+    service_type:
+      type: string
+      title: Service type
+      description: Kind of taxi service, such as rank, dispatch or ride-hail.
+    price:
+      type: number
+      title: Price
+      description: Typical fare or base price.
+      minimum: 0
+  required:
+  - name
+- name: ParcelDelivery
+  label: Parcel Delivery
+  description: The delivery of a parcel by a postal or commercial service, tracked from shipment to arrival.
+  category: transport
+  parent: Intangible
+  labels:
+  - parcel delivery
+  - shipment
+  ui:
+    icon: tabler--box
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: What the delivery is for.
+    tracking_number:
+      type: string
+      title: Tracking number
+      description: Carrier tracking or consignment number.
+    delivery_status:
+      type: string
+      title: Status
+      description: Current state of the delivery.
+      enum:
+      - pending
+      - in_transit
+      - out_for_delivery
+      - delivered
+      - failed
+      - returned
+  required:
+  - name

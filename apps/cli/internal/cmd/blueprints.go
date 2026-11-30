@@ -1107,8 +1107,14 @@ type catalogInstallResult struct {
 	Deferred       []string `json:"deferred"`
 	Removed        []string `json:"removed"`
 	Merged         []string `json:"merged"`
-	Unknown        []string `json:"unknown"`
-	Problems       []string `json:"problems"`
+	// Refused are the names the project's registry refused to write, so they
+	// have no row from this install: a declaration the project retired, or a
+	// name another pack already provides. A requested name here was not
+	// installed even though the rest of the request was; Unknown is a name the
+	// catalogue does not declare at all.
+	Refused  []string `json:"refused"`
+	Unknown  []string `json:"unknown"`
+	Problems []string `json:"problems"`
 }
 
 func runBlueprintsCatalogInstall(cmd *cobra.Command, args []string) error {
@@ -1173,6 +1179,9 @@ func runBlueprintsCatalogInstall(cmd *cobra.Command, args []string) error {
 	}
 	if len(res.Deferred) > 0 {
 		_, _ = fmt.Fprintf(out, "Deferred (%d, install the missing endpoint to activate): %s\n", len(res.Deferred), strings.Join(res.Deferred, ", "))
+	}
+	if len(res.Refused) > 0 {
+		_, _ = fmt.Fprintf(out, "Refused (%d, not installed — retired by the project or owned by another pack): %s\n", len(res.Refused), strings.Join(res.Refused, ", "))
 	}
 	if len(res.Unknown) > 0 {
 		_, _ = fmt.Fprintf(out, "Unknown types (not in catalog): %s\n", strings.Join(res.Unknown, ", "))

@@ -244,3 +244,35 @@ func TestHandler_GetCatalogType_UnknownAndMissingName(t *testing.T) {
 		assert.NotEqual(t, apperror.ErrBadRequest.Code, apperror.ErrNotFound.Code)
 	})
 }
+
+// TestHandler_ListCatalog_NoLimitReturnsWholeCatalogue pins the contract the
+// browser surface relies on: a request with no limit gets the whole catalogue.
+// The vocabulary has grown past the page-sized default that used to truncate it
+// (#1553), so this asserts every shipped type comes back on one unfiltered page
+// rather than a capped prefix of it.
+func TestHandler_ListCatalog_NoLimitReturnsWholeCatalogue(t *testing.T) {
+	h := newCatalogHandler(t)
+	types := loadedTypes(t)
+
+	c, rec := newCatalogCtx(t, "/api/blueprints/catalog")
+	require.NoError(t, h.ListCatalog(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var res catalog.ListResult
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+
+	require.Equal(t, len(types), res.Total)
+	require.Len(t, res.Types, len(types), "the unfiltered browse page must carry the whole catalogue")
+	require.Equal(t, res.Total, res.Limit)
+	require.ElementsMatch(t, summaryNamesOfTypes(types), summaryNames(res.Types))
+}
+
+// summaryNamesOfTypes lists the names of the shipped types, so the whole-page
+// assertion above compares names and not just a count.
+func summaryNamesOfTypes(types []catalog.Type) []string {
+	out := make([]string, 0, len(types))
+	for _, ty := range types {
+		out = append(out, ty.Name)
+	}
+	return out
+}

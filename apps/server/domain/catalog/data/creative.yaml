@@ -796,3 +796,451 @@ objectTypeSchemas:
       description: Author of the underlying book.
   required:
   - name
+- name: DigitalDocument
+  label: Digital Document
+  description: An electronic file or document, such as a PDF, office file or note.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - electronic document
+  - digital file
+  ui:
+    icon: tabler--file-text
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The document's name or filename.
+    file_format:
+      type: string
+      title: File format
+      description: Format of the file, e.g. PDF or DOCX.
+    url:
+      type: url
+      description: Where the document can be opened.
+  required:
+  - name
+- name: Collection
+  label: Collection
+  description: A collection of items, such as creative works or products.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - collection of items
+  - compilation
+  ui:
+    icon: lucide--layers
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The collection's name.
+    description:
+      type: string
+      description: What the collection gathers.
+    collection_size:
+      type: integer
+      title: Items
+      description: Number of items in the collection.
+      minimum: 0
+  required:
+  - name
+- name: Message
+  label: Message
+  description: A single message from a sender to one or more organizations or people.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - email message
+  - chat message
+  ui:
+    icon: lucide--mail
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      title: Subject
+      description: Short subject or name of the message.
+    text:
+      type: string
+      description: The message body.
+    sender_name:
+      type: string
+      title: Sender
+      description: Name of the person or organization that sent the message.
+  required:
+  - name
+- name: Conversation
+  label: Conversation
+  description: One or more messages between organizations or people on a particular topic.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - chat
+  - dialogue
+  ui:
+    icon: tabler--message-star
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      title: Topic
+      description: Subject or title of the conversation.
+    message_count:
+      type: integer
+      title: Messages
+      description: Number of messages in the conversation.
+      minimum: 0
+  required:
+  - name
+- name: Quotation
+  label: Quotation
+  description: A quotation attributable to a real-world author, extracted from a work or an event.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - quote
+  - citation
+  ui:
+    icon: tabler--article
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      title: Short form
+      description: Short form of the quotation, if it has one.
+    text:
+      type: string
+      description: The quoted text.
+    author_name:
+      type: string
+      title: Author
+      description: Person or character the quotation is attributed to.
+  required:
+  - name
+- name: Manuscript
+  label: Manuscript
+  description: A book, document or piece of music written by hand rather than typed or printed.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - handwritten draft
+  - unpublished manuscript
+  ui:
+    icon: lucide--pen
+    color: '#78716C'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the manuscript.
+    date_created:
+      type: date
+      title: Created
+      description: Approximate date of writing (YYYY-MM-DD).
+    page_count:
+      type: integer
+      title: Pages
+      description: Number of pages.
+      minimum: 0
+  required:
+  - name
+- name: Thesis
+  label: Thesis
+  description: A thesis or dissertation submitted in support of an academic degree or professional qualification.
+  category: knowledge
+  parent: CreativeWork
+  labels:
+  - dissertation
+  - doctoral thesis
+  ui:
+    icon: tabler--school
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the thesis or dissertation.
+    degree:
+      type: string
+      description: Degree sought, e.g. PhD or MSc.
+    institution_name:
+      type: string
+      title: Institution
+      description: Institution the thesis was submitted to.
+  required:
+  - name
+- name: Statement
+  label: Statement
+  description: A statement about something, for example a fun or interesting fact.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - fact
+  ui:
+    icon: lucide--info
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      title: Short form
+      description: Short form of the statement.
+    text:
+      type: string
+      description: The text of the statement.
+  required:
+  - name
+- name: Photograph
+  label: Photograph
+  description: 'A photograph: an image captured by a camera.'
+  category: creative
+  parent: CreativeWork
+  labels:
+  - photographic print
+  ui:
+    icon: tabler--photo
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title or caption of the photograph.
+    date_taken:
+      type: date
+      title: Taken
+      description: Date the photograph was taken (YYYY-MM-DD).
+    photographer_name:
+      type: string
+      title: Photographer
+      description: Name of the photographer.
+  required:
+  - name
+- name: Map
+  label: Map
+  description: 'A map: a diagrammatic representation of an area or of a set of data.'
+  category: creative
+  parent: CreativeWork
+  labels:
+  - atlas
+  - cartographic map
+  ui:
+    icon: tabler--map
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the map.
+    map_type:
+      type: string
+      title: Map type
+      description: Kind of map, e.g. political, topographic or thematic.
+    url:
+      type: url
+      description: Where the map can be viewed.
+  required:
+  - name
+- name: Play
+  label: Play
+  description: 'A play: literature in dialogue, usually intended for theatrical performance rather than just reading.'
+  category: creative
+  parent: CreativeWork
+  labels:
+  - drama
+  - theatrical play
+  ui:
+    icon: tabler--article
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the play.
+    author_name:
+      type: string
+      title: Playwright
+      description: Name of the playwright.
+    date_created:
+      type: date
+      title: Written
+      description: Approximate date the play was written (YYYY-MM-DD).
+  required:
+  - name
+- name: MusicComposition
+  label: Music Composition
+  description: 'A musical composition: an original piece of music, with or without lyrics.'
+  category: creative
+  parent: CreativeWork
+  labels:
+  - musical composition
+  - music score
+  ui:
+    icon: tabler--music
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the composition.
+    composer_name:
+      type: string
+      title: Composer
+      description: Name of the composer.
+    musical_key:
+      type: string
+      title: Key
+      description: Key the composition is written in.
+  required:
+  - name
+- name: DefinedTermSet
+  label: Defined Term Set
+  description: A set of defined terms, such as a glossary, dictionary or classification scheme.
+  category: knowledge
+  parent: CreativeWork
+  labels:
+  - glossary
+  - vocabulary
+  ui:
+    icon: tabler--category
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Name of the term set, e.g. a glossary title.
+    about:
+      type: string
+      description: What the term set classifies or describes.
+    term_count:
+      type: integer
+      title: Terms
+      description: Number of terms defined.
+      minimum: 0
+  required:
+  - name
+- name: LearningResource
+  label: Learning Resource
+  description: A creative work with an explicit orientation towards learning, education or skill acquisition.
+  category: knowledge
+  parent: CreativeWork
+  labels:
+  - course material
+  - training material
+  ui:
+    icon: lucide--book-open
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the learning resource.
+    learning_resource_type:
+      type: string
+      title: Resource type
+      description: Kind of resource, e.g. lecture, exercise or assessment.
+    educational_level:
+      type: string
+      title: Level
+      description: Level the resource targets, e.g. beginner or undergraduate.
+  required:
+  - name
+- name: Claim
+  label: Claim
+  description: A specific, factually oriented claim that could be the subject of a fact check.
+  category: knowledge
+  parent: CreativeWork
+  labels:
+  - factual claim
+  - allegation
+  ui:
+    icon: lucide--check-circle
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      title: Short form
+      description: Short form of the claim.
+    text:
+      type: string
+      description: The text of the claim.
+    claim_interpreter:
+      type: string
+      title: Interpreter
+      description: Person or organization that interprets the claim.
+  required:
+  - name
+- name: Recommendation
+  label: Recommendation
+  description: A review that recommends something as the best option or best course of action.
+  category: creative
+  parent: Review
+  labels:
+  - recommended option
+  - advice
+  ui:
+    icon: lucide--star
+    color: '#EAB308'
+  properties:
+    name:
+      type: string
+      title: Short form
+      description: Short form of the recommendation.
+    review_body:
+      type: string
+      title: Recommendation
+      description: The recommendation text.
+    category:
+      type: string
+      description: Category the recommendation falls into.
+  required:
+  - name
+- name: Poster
+  label: Poster
+  description: A large printed placard or announcement posted to advertise or publicize something.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - placard
+  - wall poster
+  ui:
+    icon: lucide--image
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title or headline on the poster.
+    date_published:
+      type: date
+      title: Posted
+      description: Date the poster was printed or posted (YYYY-MM-DD).
+    url:
+      type: url
+      description: Where the poster can be seen.
+  required:
+  - name
+- name: Sculpture
+  label: Sculpture
+  description: A piece of sculpture.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - statue
+  - carving
+  ui:
+    icon: tabler--palette
+    color: '#A16207'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the sculpture.
+    medium:
+      type: string
+      description: Material, e.g. bronze, marble or wood.
+    artist_name:
+      type: string
+      title: Artist
+      description: Name of the sculptor.
+  required:
+  - name

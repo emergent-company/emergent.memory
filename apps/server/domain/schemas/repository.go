@@ -82,6 +82,15 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 		r.compilePack(pp.MemorySchema, response, seenObjIdx, seenRelIdx)
 	}
 
+	// A type the project's registry holds only because a descendant needed its
+	// ancestor chain has no pack to declare it, so the pack walk above never
+	// reaches it. Add those rows before the retirement filter and the tree
+	// resolution: the filter must be able to hide one, and a descendant's
+	// Ancestors must walk through it (task 4.7, design D3/D5).
+	if err := r.addProjectedAncestors(ctx, projectID, response, seenObjIdx); err != nil {
+		return nil, err
+	}
+
 	// A retired type is still declared by the pack that contributes it, because
 	// retirement archives the registry row and leaves the pack's JSON alone. The
 	// pack declaration must not re-offer what an operator retired (#1327), so the
@@ -95,6 +104,84 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 	r.applyTypeTree(ctx, projectID, response)
 
 	return response, nil
+}
+
+// addProjectedAncestors appends the project's live projected registry rows to the
+// compiled view, so an ancestor materialised only to make a descendant's chain
+// resolvable has a compiled entry of its own and is distinguishable from a type
+// the project requested or authored (design D3, D5; task 4.7).
+//
+// A projected row is written when a write introduces a type whose parent resolves
+// only in the shipped catalogue: the whole chain below the reserved root is
+// materialised with source 'catalog', the catalogue definition and the planned
+// parent. The catalogue path therefore has no projected row to read — #1515
+// stopped the catalogue install declaring the root and the ancestors it does
+// declare are pack declarations with projected = false — so this read matters on
+// the paths that do write one: the discovery apply and a registry create/update.
+//
+// A name a pack declares is left to the pack: a declared type is never projected,
+// and the pack's definition wins over the catalogue's copy of the same name
+// (design D5). That is why a declared name is skipped rather than appended and
+// shadowed — shadowing would drop the pack's entry from the resolver and let the
+// projected copy answer for it.
+//
+// Only live rows are read (superseded_at IS NULL): a retired row is not a live
+// type, so a projection retirement stamps cannot reappear here. The name is
+// matched case-insensitively against the declared set because the registry's
+// uniqueness folds case, even though pack shadowing itself is exact-spelling.
+func (r *Repository) addProjectedAncestors(ctx context.Context, projectID string, response *CompiledTypesResponse, seenObjIdx map[string]int) error {
+	var rows []struct {
+		TypeName   string          `bun:"type_name"`
+		ParentType *string         `bun:"parent_type"`
+		JSONSchema json.RawMessage `bun:"json_schema"`
+	}
+	if err := r.db.NewRaw(`
+		SELECT type_name, parent_type, json_schema
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND projected = true AND superseded_at IS NULL
+		ORDER BY type_name
+	`, projectID).Scan(ctx, &rows); err != nil {
+		r.log.Error("failed to read projected ancestors", logger.Error(err))
+		return apperror.NewDatabase("read projected ancestors", err)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+
+	declared := make(map[string]bool, len(seenObjIdx))
+	for name := range seenObjIdx {
+		declared[strings.ToLower(name)] = true
+	}
+
+	for _, row := range rows {
+		if declared[strings.ToLower(row.TypeName)] {
+			continue
+		}
+		// The row's json_schema is the catalogue definition, so its properties and
+		// required list are whatever a catalogue declaration carries. The parent
+		// comes from the column, not a "parent" key: the column is the edge the
+		// resolver walks (see LoadTypeTreeState).
+		entry := ObjectTypeSchema{Name: row.TypeName, Projected: true}
+		if len(row.JSONSchema) > 0 {
+			var def struct {
+				Description string          `json:"description"`
+				Properties  json.RawMessage `json:"properties"`
+				Required    []string        `json:"required"`
+			}
+			if err := json.Unmarshal(row.JSONSchema, &def); err == nil {
+				entry.Description = def.Description
+				entry.Properties = def.Properties
+				entry.Required = def.Required
+			}
+		}
+		if row.ParentType != nil {
+			entry.Parent = strings.TrimSpace(*row.ParentType)
+		}
+		declared[strings.ToLower(row.TypeName)] = true
+		seenObjIdx[row.TypeName] = len(response.ObjectTypes)
+		response.ObjectTypes = append(response.ObjectTypes, entry)
+	}
+	return nil
 }
 
 // dropRetiredObjectTypes removes the compiled object types whose declared name a

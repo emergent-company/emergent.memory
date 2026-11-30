@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/pipeline"
 	"github.com/emergent-company/emergent.memory/internal/testdb"
 )
@@ -45,6 +46,15 @@ func newTreeHarness(t *testing.T, suffix string) *treeHarness {
 	h.repo = NewRepository(h.db, quietLogger())
 	h.reader = &fakePolicyReader{pol: pipeline.DefaultPolicy(pipeline.ModeAuto)}
 	h.svc = &Service{repo: h.repo, log: quietLogger(), policyReader: h.reader}
+
+	// The auto-apply gate budgets max_total_types against the accepted types the
+	// shipped catalogue does not declare, and a service with no catalogue falls
+	// back to counting every accepted type (the pre-#1548 behaviour). Production
+	// wires the catalogue in wireTaxonomy, so wire it here too: a test must run the
+	// gate that runs in production, not its fallback.
+	cat, err := catalog.Load()
+	require.NoError(t, err)
+	h.svc.catalog = cat
 	return h
 }
 

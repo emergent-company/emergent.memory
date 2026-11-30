@@ -23,8 +23,10 @@ type CategoryCount struct {
 	Count int    `json:"count"`
 }
 
-// ListFilter narrows a browse listing. Zero values mean "no filter", with the
-// usual default/cap applied to Limit.
+// ListFilter narrows a browse listing. Zero values mean "no filter". A zero
+// Limit means "the whole matching set": the catalogue is reference data rather
+// than user content, so the browse surface must never silently drop its tail.
+// An explicit Limit pages and is capped at maxListLimit.
 type ListFilter struct {
 	Query    string
 	Category string
@@ -44,27 +46,21 @@ type ListResult struct {
 	Types      []Summary       `json:"types"`
 }
 
-const (
-	defaultListLimit = 200
-	maxListLimit     = 1000
-)
+// maxListLimit caps an explicit page size. The default is not a page at all: an
+// omitted Limit returns every match, so the cap cannot truncate a browse page
+// that never asked to be paged.
+const maxListLimit = 1000
 
 // List filters the catalog for browsing. Category facets are computed over the
 // whole catalog so the UI can offer every category even while a filter is
-// active; Types is the filtered, paginated set in catalog order.
+// active; Types is the filtered set in catalog order, whole when Limit is zero
+// and paged when the caller asks for a page.
 func List(cat *Catalog, f ListFilter) ListResult {
 	var res ListResult
 	if cat == nil {
 		return res
 	}
 	res.Version = cat.Version
-	res.Limit = f.Limit
-	if res.Limit <= 0 {
-		res.Limit = defaultListLimit
-	}
-	if res.Limit > maxListLimit {
-		res.Limit = maxListLimit
-	}
 	if f.Offset < 0 {
 		f.Offset = 0
 	}
@@ -101,10 +97,19 @@ func List(cat *Catalog, f ListFilter) ListResult {
 	}
 	res.Total = len(matched)
 
+	limit := f.Limit
+	if limit <= 0 {
+		limit = len(matched)
+	}
+	if limit > maxListLimit {
+		limit = maxListLimit
+	}
+	res.Limit = limit
+
 	if f.Offset >= len(matched) {
 		return res
 	}
-	end := f.Offset + res.Limit
+	end := f.Offset + limit
 	if end > len(matched) {
 		end = len(matched)
 	}
