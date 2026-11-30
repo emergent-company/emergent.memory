@@ -1495,6 +1495,11 @@ type typeAction struct {
 	// registry row carries. The install writes no row for it, so the history row
 	// keeps the type retired (#1327).
 	archivedTypeName string
+	// overProjected is set on an "install" whose name the project already holds as
+	// a structural projection (design D5): the row exists, so the writer updates it
+	// with the pack's declaration and clears the flag instead of inserting a
+	// second row (task 4.8).
+	overProjected bool
 }
 
 // nullableUUID renders an empty user ID as SQL NULL so inserts into a uuid
@@ -1654,10 +1659,11 @@ func (r *Repository) planTypeActions(
 			SchemaName     *string         `bun:"schema_name"`
 			OwnerProjectID *string         `bun:"owner_project_id"`
 			ParentType     *string         `bun:"parent_type"`
+			Projected      bool            `bun:"projected"`
 		}
 		scanErr := q.NewRaw(`
 			SELECT por.json_schema, por.schema_id, gs.name AS schema_name,
-			       gs.project_id AS owner_project_id, por.parent_type
+			       gs.project_id AS owner_project_id, por.parent_type, por.projected
 			FROM kb.project_object_schema_registry por
 			LEFT JOIN kb.graph_schemas gs ON gs.id = por.schema_id
 			WHERE por.project_id = ? AND lower(por.type_name) = lower(?)
@@ -1668,11 +1674,18 @@ func (r *Repository) planTypeActions(
 
 		typeExists := scanErr == nil
 
-		if !typeExists {
+		// A projected row is not a declaration (design D5): it exists only so a
+		// descendant's ancestor chain resolves, so a pack that names the type is a
+		// request for it, not a shadow of another pack's ownership. The install
+		// writes the pack's definition over the projection and clears the flag
+		// (task 4.8); the merge/ownership rules below are about a declaration
+		// somebody authored, which this row is not.
+		if !typeExists || existingRow.Projected {
 			actions = append(actions, typeAction{
 				name:           typeName,
 				incomingSchema: incomingSchema,
 				action:         "install",
+				overProjected:  existingRow.Projected,
 			})
 			continue
 		}
@@ -2242,6 +2255,52 @@ func (r *Repository) assignPackWithTypesTx(
 
 		switch a.action {
 		case "install":
+			if a.overProjected {
+				// The live row exists only as a structural projection (design D5),
+				// so this install names the type: write the pack's declaration over
+				// it and clear the flag (task 4.8). The source becomes the pack's
+				// like an inserted install row; the definition columns are the ones
+				// the INSERT below sets. schema_version is left alone, matching the
+				// replace writer, which also replaces a definition in place.
+				//
+				// The parent is written too, and deliberately differs from the other
+				// adoption writers. An install is authoritative over the tree its
+				// pack declares — the same rule the "replace" action below follows
+				// when a re-install carries a different parent — so the adopted row's
+				// edge follows the declaration. The discovery apply and the batch
+				// writer (create-schema) keep the stored edge instead: neither is an
+				// install of a declared tree (discovery's pack is derived, and the
+				// project's tree is not the pack's to rewrite per D14; the batch
+				// caller named a type, not a new parent for it). Pinned by
+				// TestPackInstallReparentsTheAdoptedProjection.
+				//
+				// `AND projected` is the same guard the create/adopt and discovery
+				// writers carry: a concurrent write that already adopted the row must
+				// not have its definition overwritten. Every writer takes the
+				// per-project tree lock, so it cannot race in practice; the guard
+				// keeps that from becoming an assumption, and a rewrite of zero rows
+				// is a stale plan and fails loudly rather than silently skipping.
+				res, err := tx.NewRaw(`
+					UPDATE kb.project_object_schema_registry
+					SET source = 'template', schema_id = ?, json_schema = ?, ui_config = ?,
+					    extraction_config = ?, enabled = true, created_by = ?, parent_type = ?,
+					    projected = false, updated_at = ?
+					WHERE project_id = ? AND lower(type_name) = lower(?) AND superseded_at IS NULL
+					  AND projected = true
+				`, schemaID, string(a.incomingSchema), uiConfigJSON, extractionConfigJSON,
+					nullableUUID(userID), nullableParent(actionParent(a)), now, projectID, a.name).Exec(ctx)
+				if err != nil {
+					return err
+				}
+				adopted, err := res.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if adopted != 1 {
+					return fmt.Errorf("adopt projected type %q: rewrote %d rows, want the one planned projection", a.name, adopted)
+				}
+				continue
+			}
 			_, err := tx.NewRaw(`
 				INSERT INTO kb.project_object_schema_registry
 				(project_id, type_name, source, schema_id, json_schema, ui_config, extraction_config, enabled, created_by, parent_type)

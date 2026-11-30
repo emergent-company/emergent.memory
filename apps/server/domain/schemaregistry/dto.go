@@ -37,7 +37,8 @@ type SchemaRegistryEntryDTO struct {
 	ParentType *string `json:"parentType,omitempty"`
 	// Projected marks a row that exists only to make a descendant's ancestor
 	// chain resolvable (an ancestor projected from the catalogue rather than
-	// requested or installed). Projected rows are not offered to extraction.
+	// requested or installed). A projected row has no pack declaration, so
+	// extraction is not offered it.
 	Projected             bool                   `json:"projected"`
 	OutgoingRelationships []RelationshipTypeInfo `json:"outgoing_relationships,omitempty"`
 	IncomingRelationships []RelationshipTypeInfo `json:"incoming_relationships,omitempty"`

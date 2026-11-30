@@ -49,7 +49,8 @@ type ProjectObjectSchemaRegistry struct {
 	ParentType *string `bun:"parent_type" json:"parentType,omitempty"`
 	// Projected marks a row that exists only so a descendant's ancestor chain is
 	// resolvable (an ancestor projected from the catalogue rather than requested
-	// or installed). Projected rows are not offered to extraction.
+	// or installed). A projected row has no pack declaration, so extraction is
+	// not offered it.
 	Projected bool `bun:"projected,notnull,default:false" json:"projected"`
 	// SupersededBy is the live row that replaced this one when a duplicate
 	// spelling or name collision was resolved in its favour. A type retired
