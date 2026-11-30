@@ -116,6 +116,36 @@ type UpdateSkillRequest struct {
 	Metadata    map[string]any `json:"metadata,omitempty"`
 }
 
+// PutSkillFilesRequest replaces a skill's whole supporting-file bundle. It is
+// the complete new file set: a file absent from it is deleted, and an empty
+// (non-nil) Files array clears the bundle.
+type PutSkillFilesRequest struct {
+	Files []PutSkillFile `json:"files"`
+}
+
+// PutSkillFile is one file in a bundle replacement. Content is base64 because a
+// bundle may hold bytes that are not valid UTF-8. Mode is 0644 (the default
+// when omitted) or 0755.
+type PutSkillFile struct {
+	Path          string `json:"path"`
+	ContentBase64 string `json:"content_base64"`
+	Mode          int    `json:"mode,omitempty"`
+}
+
+// SkillFileMeta is one stored file's metadata, as returned by a bundle
+// listing.
+type SkillFileMeta struct {
+	Path   string `json:"path"`
+	Size   int    `json:"size"`
+	Mode   int    `json:"mode"`
+	SHA256 string `json:"sha256"`
+}
+
+// ListSkillFilesResponse is the response of a skill bundle file listing.
+type ListSkillFilesResponse struct {
+	Files []SkillFileMeta `json:"files"`
+}
+
 // --- Internal helpers ---
 
 func (c *Client) prepareRequest(ctx context.Context, method, reqURL string, body io.Reader) (*http.Request, error) {
@@ -302,6 +332,34 @@ func (c *Client) Update(ctx context.Context, id string, req *UpdateSkillRequest)
 // Delete deletes a skill by ID.
 func (c *Client) Delete(ctx context.Context, id string) error {
 	return c.doDelete(ctx, c.skillsPath()+"/"+url.PathEscape(id))
+}
+
+// ListFiles returns the metadata of a global skill's stored bundle files.
+func (c *Client) ListFiles(ctx context.Context, id string) ([]SkillFileMeta, error) {
+	var result ListSkillFilesResponse
+	if err := c.getJSON(ctx, c.skillsPath()+"/"+url.PathEscape(id)+"/files", &result); err != nil {
+		return nil, err
+	}
+	return result.Files, nil
+}
+
+// PutFiles replaces a global skill's whole bundle. The request is authoritative:
+// files absent from it are deleted.
+func (c *Client) PutFiles(ctx context.Context, id string, req *PutSkillFilesRequest) (*Skill, error) {
+	var result Skill
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+	httpReq, err := c.prepareRequest(ctx, http.MethodPut, c.skillsPath()+"/"+url.PathEscape(id)+"/files", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if err := c.doJSON(httpReq, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 // --- Org-scoped skill methods ---

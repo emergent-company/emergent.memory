@@ -487,9 +487,10 @@ type SeedResult struct {
 // SkillFile — skills/<name>.md
 // ──────────────────────────────────────────────
 
-// SkillFile is the top-level structure parsed from a file in the skills/
-// directory. Each file must begin with a YAML frontmatter block delimited by
-// "---", followed by the skill content (Markdown).
+// SkillFile is the top-level structure parsed from a skill directory in the
+// skills/ directory. Each directory must contain a SKILL.md whose content
+// begins with a YAML frontmatter block delimited by "---", followed by the
+// skill content (Markdown).
 type SkillFile struct {
 	Name        string         `yaml:"name"`
 	Description string         `yaml:"description"`
@@ -500,8 +501,26 @@ type SkillFile struct {
 	// Content holds the Markdown body after the closing frontmatter delimiter.
 	Content string `yaml:"-"`
 
+	// Files are the skill directory's sibling files (scripts/, references/,
+	// assets/, …), excluding SKILL.md itself, which becomes Content. The slice
+	// is authoritative: installing replaces the stored bundle so a file the
+	// directory no longer carries is deleted. An empty (non-nil) slice means
+	// the directory has no supporting files.
+	Files []SkillBundleFile `yaml:"-"`
+
 	// SourceFile is the path from which this skill was loaded (not serialised).
 	SourceFile string `yaml:"-"`
+}
+
+// SkillBundleFile is one supporting file of a blueprint skill directory, stored
+// with the skill so a file the skill body references is actually present in the
+// agent sandbox. Path is relative to the skill directory and uses forward
+// slashes.
+type SkillBundleFile struct {
+	Path    string
+	Content []byte
+	// Mode is the stored permission: 0644 (data) or 0755 (executable).
+	Mode int
 }
 
 // ──────────────────────────────────────────────
