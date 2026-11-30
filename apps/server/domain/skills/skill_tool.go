@@ -39,6 +39,15 @@ type skillUsageRecorder interface {
 	RecordSkillUse(ctx context.Context, skillID uuid.UUID, projectID string)
 }
 
+// skillFileRepo is the optional bundle-file capability of SkillRepo.
+// *Repository implements it; a fake without it still serves the skill body,
+// which is what a body-only deployment (or a test) needs.
+type skillFileRepo interface {
+	ListFiles(ctx context.Context, skillID uuid.UUID) ([]SkillFileMeta, error)
+	FilesBySkillIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID][]SkillFileMeta, error)
+	GetFile(ctx context.Context, skillID uuid.UUID, path string) (*SkillFile, error)
+}
+
 // SkillToolDeps holds the dependencies needed by BuildSkillTool.
 type SkillToolDeps struct {
 	Repo             SkillRepo
@@ -92,6 +101,11 @@ func BuildSkillTool(ctx context.Context, deps SkillToolDeps) (tool.Tool, error) 
 		byName[s.Name] = s
 	}
 
+	// Bundle reads are an optional capability: without it the tool serves the
+	// body exactly as it did before bundles existed.
+	files, _ := deps.Repo.(skillFileRepo)
+	loader := &skillLoader{byName: byName, deps: deps, files: files}
+
 	// Build the available_skills XML block for the tool description
 	desc := buildSkillListXML(advertised, len(all))
 
@@ -101,6 +115,11 @@ func BuildSkillTool(ctx context.Context, deps SkillToolDeps) (tool.Tool, error) 
 			"name": {
 				Type:        "string",
 				Description: "The exact name of the skill to load (e.g. 'my-skill')",
+			},
+			"path": {
+				Type: "string",
+				Description: "Optional: read one supporting file of the skill instead of its body. " +
+					"Use a path listed by a previous skill result (e.g. 'references/api.md').",
 			},
 		},
 		Required: []string{"name"},
@@ -113,33 +132,114 @@ func BuildSkillTool(ctx context.Context, deps SkillToolDeps) (tool.Tool, error) 
 			InputSchema: inputSchema,
 		},
 		func(ctx agent.Context, args map[string]any) (map[string]any, error) {
-			name, _ := args["name"].(string)
-			if name == "" {
-				return map[string]any{"error": "name is required"}, nil
-			}
-
-			s, ok := byName[name]
-			if !ok {
-				available := make([]string, 0, len(byName))
-				for n := range byName {
-					available = append(available, n)
-				}
-				return map[string]any{
-					"error":           fmt.Sprintf("skill %q not found", name),
-					"available_names": available,
-				}, nil
-			}
-
-			// Runtime telemetry is best-effort and optional: the SkillRepo
-			// interface used by tests does not have to record usage.
-			if recorder, ok := deps.Repo.(skillUsageRecorder); ok {
-				recorder.RecordSkillUse(ctx, s.ID, deps.ProjectID)
-			}
-
-			content := fmt.Sprintf("<skill_content name=%q>\n%s\n</skill_content>", s.Name, s.Content)
-			return map[string]any{"content": content}, nil
+			return loader.load(ctx, args), nil
 		},
 	)
+}
+
+// skillLoader holds the resolved skill set a run's `skill` tool serves. It is
+// separated from the functiontool closure so the call logic is exercised
+// directly in tests without constructing an ADK invocation context.
+type skillLoader struct {
+	byName map[string]*Skill
+	deps   SkillToolDeps
+	files  skillFileRepo // nil when the repo has no bundle-file capability
+}
+
+// load implements one `skill` call: the body plus its file list, or one file by
+// path. An unknown name lists the names it does have; an unknown path lists the
+// paths the skill does store.
+func (l *skillLoader) load(ctx context.Context, args map[string]any) map[string]any {
+	name, _ := args["name"].(string)
+	if name == "" {
+		return map[string]any{"error": "name is required"}
+	}
+
+	s, ok := l.byName[name]
+	if !ok {
+		available := make([]string, 0, len(l.byName))
+		for n := range l.byName {
+			available = append(available, n)
+		}
+		return map[string]any{
+			"error":           fmt.Sprintf("skill %q not found", name),
+			"available_names": available,
+		}
+	}
+
+	// Runtime telemetry is best-effort and optional: the SkillRepo interface
+	// used by tests does not have to record usage.
+	if recorder, ok := l.deps.Repo.(skillUsageRecorder); ok {
+		recorder.RecordSkillUse(ctx, s.ID, l.deps.ProjectID)
+	}
+
+	filePath, _ := args["path"].(string)
+	if filePath != "" {
+		return readSkillFile(ctx, s, filePath, l.files)
+	}
+
+	content := fmt.Sprintf("<skill_content name=%q>\n%s\n</skill_content>", s.Name, s.Content)
+	result := map[string]any{"content": content}
+	if l.files != nil {
+		if metas, err := l.files.ListFiles(ctx, s.ID); err == nil && len(metas) > 0 {
+			result["files"] = fileMetadataList(metas)
+		}
+	}
+	return result
+}
+
+// readSkillFile serves one stored file as text. A path the skill does not store
+// is answered with the paths it does store, so the model can correct itself
+// without another catalog read.
+func readSkillFile(ctx context.Context, s *Skill, filePath string, files skillFileRepo) map[string]any {
+	if files == nil {
+		return map[string]any{
+			"error": fmt.Sprintf("skill %q: supporting files are not available in this run", s.Name),
+		}
+	}
+
+	f, err := files.GetFile(ctx, s.ID, filePath)
+	if err != nil {
+		available := make([]string, 0)
+		if metas, lerr := files.ListFiles(ctx, s.ID); lerr == nil {
+			for _, m := range metas {
+				available = append(available, m.Path)
+			}
+		}
+		return map[string]any{
+			"error":           fmt.Sprintf("skill %q has no file %q", s.Name, filePath),
+			"available_paths": available,
+		}
+	}
+
+	read := ReadTextFile(f)
+	out := map[string]any{
+		"skill": s.Name,
+		"path":  read.Path,
+		"size":  read.Size,
+		"mode":  read.Mode,
+	}
+	if read.Binary {
+		out["binary"] = true
+		out["message"] = read.Message
+		return out
+	}
+	out["content"] = read.Content
+	if read.Truncated {
+		out["truncated"] = true
+		out["message"] = read.Message
+	}
+	return out
+}
+
+// fileMetadataList renders file metadata for a tool result: paths, sizes and
+// modes, never bytes.
+func fileMetadataList(metas []SkillFileMeta) []map[string]any {
+	out := make([]map[string]any, len(metas))
+	for i, m := range metas {
+		out[i] = map[string]any{"path": m.Path, "size": m.Size, "mode": m.Mode}
+	}
+	return out
 }
 
 // selectRelevantSkills performs semantic retrieval when the skill set is large.
