@@ -153,7 +153,6 @@ objectTypeSchemas:
   labels:
   - procedure
   - treatment
-  - surgery
   ui:
     icon: tabler--first-aid-kit
     color: '#BE123C'
@@ -440,5 +439,670 @@ objectTypeSchemas:
       description: Organs and structures that make up the system.
       items:
         type: string
+  required:
+  - name
+# Clinical vocabulary (batch 11): the signs, causes, risk and indication entities a
+# clinical record names, the procedure and therapy branches under MedicalProcedure,
+# and the concrete tests under MedicalTest. schema.org gives MedicalSign and
+# MedicalTest two parents each (MedicalSign is both a MedicalSignOrSymptom and a
+# MedicalEntity; BloodTest is both a MedicalTest and a MedicalProcedure); the
+# catalogue flattens each to the branch whose record edges fit, per the one-parent
+# rule.
+- name: MedicalSignOrSymptom
+  label: Sign or Symptom
+  description: A feature associated with a medical condition, whether a sign observed by a clinician or a symptom reported by the patient.
+  category: health
+  parent: MedicalCondition
+  labels:
+  - sign or symptom
+  - clinical finding
+  ui:
+    icon: tabler--stethoscope
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      description: The sign or symptom's name.
+    description:
+      type: string
+      description: What the feature looks like or feels like.
+    possible_treatment:
+      type: string
+      title: Possible treatment
+      description: Drug, drug class or therapy that may address it.
+  required:
+  - name
+- name: MedicalSign
+  label: Medical Sign
+  description: An objective physical manifestation of a medical condition that a clinician can discover by examination or diagnostic testing.
+  category: health
+  parent: MedicalSignOrSymptom
+  labels:
+  - objective sign
+  ui:
+    icon: tabler--stethoscope
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The sign's name.
+    description:
+      type: string
+      description: What a clinician observes.
+    identifying_exam:
+      type: string
+      title: Identifying exam
+      description: Physical examination that elicits the sign.
+    identifying_test:
+      type: string
+      title: Identifying test
+      description: Medical test that detects the sign.
+  required:
+  - name
+- name: MedicalSymptom
+  label: Medical Symptom
+  description: A subjective complaint sensed and reported by the patient, such as pain, nausea or fatigue.
+  category: health
+  parent: MedicalSignOrSymptom
+  labels:
+  - symptom
+  ui:
+    icon: tabler--user-heart
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      description: The symptom's name.
+    description:
+      type: string
+      description: How the patient describes the complaint.
+    body_site:
+      type: string
+      title: Body site
+      description: Body site where the symptom is felt.
+  required:
+  - name
+- name: MedicalCause
+  label: Medical Cause
+  description: The causative agent most directly responsible for the pathophysiologic process that produces a condition, sign or symptom.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - causative agent
+  - disease cause
+  ui:
+    icon: tabler--stethoscope
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The cause's name.
+    description:
+      type: string
+      description: How the agent produces the condition.
+    cause_of:
+      type: string
+      title: Cause of
+      description: Condition, sign or symptom the agent causes.
+  required:
+  - name
+- name: MedicalRiskFactor
+  label: Medical Risk Factor
+  description: Anything that increases a person's likelihood of developing a disease, condition or complication.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - risk factor
+  - clinical risk factor
+  ui:
+    icon: lucide--alert-triangle
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The risk factor's name.
+    description:
+      type: string
+      description: What the factor is and how it raises risk.
+    increases_risk_of:
+      type: string
+      title: Increases risk of
+      description: Condition or complication whose risk it raises.
+  required:
+  - name
+- name: MedicalRiskEstimator
+  label: Risk Estimator
+  description: A rule set or interactive tool for estimating the risk of developing a condition or complication.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - risk calculator
+  ui:
+    icon: lucide--cog
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The estimator's name.
+    description:
+      type: string
+      description: What the estimator computes and for whom.
+    estimates_risk_of:
+      type: string
+      title: Estimates risk of
+      description: Condition or complication whose risk it estimates.
+  required:
+  - name
+- name: MedicalRiskScore
+  label: Risk Score
+  description: A simple system that adds up risk factors to yield a score associated with prognosis, such as the TIMI risk score.
+  category: health
+  parent: MedicalRiskEstimator
+  labels:
+  - clinical risk score
+  ui:
+    icon: lucide--hash
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The score's name.
+    description:
+      type: string
+      description: What the score predicts.
+    algorithm:
+      type: string
+      description: How the score is computed from its risk factors.
+  required:
+  - name
+- name: MedicalContraindication
+  label: Contraindication
+  description: A condition or factor that is a reason to withhold a medical therapy, either absolutely or relative to its expected benefit.
+  category: health
+  parent: MedicalEntity
+  ui:
+    icon: lucide--x
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: The contraindication's name.
+    description:
+      type: string
+      description: Why the therapy should be withheld.
+    contraindicated_therapy:
+      type: string
+      title: Contraindicated therapy
+      description: Therapy the contraindication applies to.
+  required:
+  - name
+- name: MedicalIndication
+  label: Indication
+  description: A condition or factor that indicates the use of a medical therapy, including signs, symptoms and risk factors.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - clinical indication
+  ui:
+    icon: tabler--list-check
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The indication's name.
+    description:
+      type: string
+      description: What the indication is and why it calls for therapy.
+    indicated_therapy:
+      type: string
+      title: Indicated therapy
+      description: Therapy the indication supports.
+  required:
+  - name
+- name: TreatmentIndication
+  label: Treatment Indication
+  description: An indication for treating an underlying condition or symptom.
+  category: health
+  parent: MedicalIndication
+  labels:
+  - therapeutic indication
+  ui:
+    icon: tabler--pill
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The indication's name.
+    description:
+      type: string
+      description: The condition and the therapy used to treat it.
+    treated_condition:
+      type: string
+      title: Treated condition
+      description: Condition or symptom the therapy treats.
+  required:
+  - name
+- name: PreventionIndication
+  label: Prevention Indication
+  description: An indication for preventing an underlying condition or symptom.
+  category: health
+  parent: MedicalIndication
+  labels:
+  - preventive indication
+  ui:
+    icon: tabler--shield
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The indication's name.
+    description:
+      type: string
+      description: The condition and the therapy used to prevent it.
+    prevented_condition:
+      type: string
+      title: Prevented condition
+      description: Condition or symptom the therapy prevents.
+  required:
+  - name
+- name: ApprovedIndication
+  label: Approved Indication
+  description: An indication formally specified or approved by the regulatory body that governs use of the therapy.
+  category: health
+  parent: MedicalIndication
+  labels:
+  - approved use
+  ui:
+    icon: lucide--check-circle
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The approved indication's name.
+    description:
+      type: string
+      description: The approved use and the evidence behind it.
+    approving_body:
+      type: string
+      title: Approving body
+      description: Regulatory body that approved the indication.
+  required:
+  - name
+- name: MedicalGuideline
+  label: Medical Guideline
+  description: A recommendation from a professional society or consensus statement on how to diagnose or treat a condition.
+  category: health
+  parent: MedicalEntity
+  labels:
+  - clinical guideline
+  - guideline
+  ui:
+    icon: tabler--file-text
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The guideline's title.
+    description:
+      type: string
+      description: The recommendation and the population it applies to.
+    guideline_date:
+      type: date
+      title: Guideline date
+      description: Date the recommendation was issued (YYYY-MM-DD).
+    evidence_level:
+      type: string
+      title: Evidence level
+      description: Strength or level of the supporting evidence, as the issuing body grades it.
+    guideline_subject:
+      type: string
+      title: Guideline subject
+      description: Condition or entity the recommendation is about.
+  required:
+  - name
+- name: DiagnosticProcedure
+  label: Diagnostic Procedure
+  description: A medical procedure intended primarily for diagnosis rather than therapy.
+  category: health
+  parent: MedicalProcedure
+  labels:
+  - diagnostic workup
+  ui:
+    icon: lucide--search
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The procedure's name.
+    description:
+      type: string
+      description: What the procedure investigates.
+    body_site:
+      type: string
+      title: Body site
+      description: Body site examined.
+  required:
+  - name
+- name: TherapeuticProcedure
+  label: Therapeutic Procedure
+  description: A medical procedure intended primarily for therapeutic purposes to improve a health condition.
+  category: health
+  parent: MedicalProcedure
+  labels:
+  - therapeutic intervention
+  ui:
+    icon: tabler--first-aid-kit
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The procedure's name.
+    description:
+      type: string
+      description: The condition it aims to improve.
+    adverse_outcome:
+      type: string
+      title: Adverse outcome
+      description: Undesirable effect the procedure can cause.
+    drug:
+      type: string
+      description: Drug administered as part of the procedure.
+  required:
+  - name
+- name: SurgicalProcedure
+  label: Surgical Procedure
+  description: A medical procedure that involves an incision with instruments, performed for diagnostic or therapeutic purposes.
+  category: health
+  parent: MedicalProcedure
+  labels:
+  - surgery
+  ui:
+    icon: tabler--first-aid-kit
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: The procedure's name.
+    description:
+      type: string
+      description: What the operation does and why.
+    body_site:
+      type: string
+      title: Body site
+      description: Body site operated on.
+    approach:
+      type: string
+      description: Surgical approach, e.g. open, laparoscopic or robotic.
+  required:
+  - name
+- name: PalliativeProcedure
+  label: Palliative Procedure
+  description: A medical procedure intended primarily to relieve the symptoms of an underlying health condition.
+  category: health
+  parent: MedicalProcedure
+  labels:
+  - palliative care
+  ui:
+    icon: tabler--user-heart
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      description: The procedure's name.
+    description:
+      type: string
+      description: The symptoms it relieves.
+    relieved_symptom:
+      type: string
+      title: Relieved symptom
+      description: Symptom the procedure relieves.
+  required:
+  - name
+- name: MedicalTherapy
+  label: Medical Therapy
+  description: A medical intervention designed to prevent, treat or cure a disease, including pharmacotherapy, behavioral therapy and supportive care.
+  category: health
+  parent: TherapeuticProcedure
+  labels:
+  - therapy
+  ui:
+    icon: tabler--pill
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: The therapy's name.
+    description:
+      type: string
+      description: The intervention and the condition it addresses.
+    contraindication:
+      type: string
+      description: Contraindication that argues against the therapy.
+  required:
+  - name
+- name: PhysicalTherapy
+  label: Physical Therapy
+  description: A process of progressive physical care and rehabilitation aimed at improving a health condition.
+  category: health
+  parent: MedicalTherapy
+  labels:
+  - physiotherapy
+  - rehabilitation therapy
+  ui:
+    icon: tabler--user-heart
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The therapy's name.
+    description:
+      type: string
+      description: The exercises and care the therapy consists of.
+    target_condition:
+      type: string
+      title: Target condition
+      description: Condition the therapy aims to improve.
+  required:
+  - name
+- name: OccupationalTherapy
+  label: Occupational Therapy
+  description: Treatment that uses purposeful activity to help people overcome or cope with physical, emotional or social problems.
+  category: health
+  parent: MedicalTherapy
+  labels:
+  - occupational rehabilitation
+  ui:
+    icon: tabler--user
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The therapy's name.
+    description:
+      type: string
+      description: The activities and goals the therapy works toward.
+    target_condition:
+      type: string
+      title: Target condition
+      description: Condition or limitation the therapy addresses.
+  required:
+  - name
+- name: RadiationTherapy
+  label: Radiation Therapy
+  description: A process of care that uses radiation to improve a health condition.
+  category: health
+  parent: MedicalTherapy
+  labels:
+  - radiotherapy
+  - radiation oncology
+  ui:
+    icon: lucide--zap
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      description: The therapy's name.
+    description:
+      type: string
+      description: The radiation and the condition it targets.
+    radiation_type:
+      type: string
+      title: Radiation type
+      description: Kind of radiation used, e.g. external beam, proton or brachytherapy.
+    body_site:
+      type: string
+      title: Body site
+      description: Body site irradiated.
+  required:
+  - name
+- name: PsychologicalTreatment
+  label: Psychological Treatment
+  description: A process of care that relies on counseling, dialogue and communication to improve a mental health condition without drugs.
+  category: health
+  parent: TherapeuticProcedure
+  labels:
+  - psychotherapy
+  - counseling
+  ui:
+    icon: lucide--message-circle
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      description: The treatment's name.
+    description:
+      type: string
+      description: How the treatment is delivered and what it addresses.
+    modality:
+      type: string
+      description: Therapeutic modality, e.g. cognitive behavioral, psychodynamic or group.
+  required:
+  - name
+- name: BloodTest
+  label: Blood Test
+  description: A medical test performed on a sample of a patient's blood.
+  category: health
+  parent: MedicalTest
+  labels:
+  - blood work
+  ui:
+    icon: lucide--heart
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The test's name.
+    description:
+      type: string
+      description: What the test measures in the blood sample.
+    normal_range:
+      type: string
+      title: Normal range
+      description: Expected reference range, including units.
+  required:
+  - name
+- name: ImagingTest
+  label: Imaging Test
+  description: A medical imaging modality, such as radiography, ultrasound or magnetic resonance imaging, used for diagnosis.
+  category: health
+  parent: MedicalTest
+  labels:
+  - medical imaging
+  - diagnostic imaging
+  ui:
+    icon: tabler--camera
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The imaging test's name.
+    description:
+      type: string
+      description: What the modality shows.
+    imaging_technique:
+      type: string
+      title: Imaging technique
+      description: Modality used, e.g. X-ray, CT, MRI or ultrasound.
+    body_site:
+      type: string
+      title: Body site
+      description: Body site imaged.
+  required:
+  - name
+- name: PathologyTest
+  label: Pathology Test
+  description: A laboratory test in which a pathologist examines a tissue sample.
+  category: health
+  parent: MedicalTest
+  labels:
+  - histopathology
+  - tissue pathology
+  ui:
+    icon: tabler--file-text
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: The test's name.
+    description:
+      type: string
+      description: What the examination of the sample looks for.
+    tissue_sample:
+      type: string
+      title: Tissue sample
+      description: Tissue or specimen examined, e.g. biopsy, resection or smear.
+  required:
+  - name
+- name: MedicalTestPanel
+  label: Medical Test Panel
+  description: A collection of medical tests that are commonly ordered together.
+  category: health
+  parent: MedicalTest
+  labels:
+  - test panel
+  - lab panel
+  ui:
+    icon: tabler--list-check
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The panel's name.
+    description:
+      type: string
+      description: What the panel is used to screen or monitor.
+    sub_tests:
+      type: array
+      title: Sub-tests
+      description: Tests that make up the panel.
+      items:
+        type: string
+  required:
+  - name
+- name: VitalSign
+  label: Vital Sign
+  description: A measure of a basic physiological function, such as body temperature, pulse or blood pressure, used to assess health.
+  category: health
+  parent: MedicalSign
+  labels:
+  - vitals
+  ui:
+    icon: lucide--heart
+    color: '#E11D48'
+  properties:
+    name:
+      type: string
+      description: The vital sign's name.
+    description:
+      type: string
+      description: What the measure indicates about the patient.
+    measurement_unit:
+      type: string
+      title: Measurement unit
+      description: Unit the value is reported in, e.g. °C, mmHg or beats per minute.
+    normal_range:
+      type: string
+      title: Normal range
+      description: Expected range for a healthy adult, including units.
   required:
   - name
