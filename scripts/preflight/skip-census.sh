@@ -110,7 +110,16 @@ cd "$root"
 # BASELINE_NO_REF moves *down* to 330 rather than up: the new site is
 # ref-bearing and the live tree had no headroom in either direction. This is the
 # count, not headroom.
-BASELINE_SKIPS=338
+# Raised 2026-11-30 (338→339): #215 adds one Docker-backed E2E test to
+# apps/server/domain/sandbox/skill_materialize_e2e_test.go (a skill bundle is
+# materialised into a real workspace, its script runs, a metacharacter path
+# stays literal, and a replaced bundle drops the file it no longer has). It
+# takes the same `if testing.Short() { t.Skip(...) }` gate as all nine tests in
+# docker_e2e_test.go — the prevailing idiom in that package — and
+# skipWithoutDocker stays a helper, so no helper is introduced. The message
+# names (#215), so BASELINE_NO_REF does not move. This is the count, not
+# headroom.
+BASELINE_SKIPS=339
 BASELINE_NO_REF=330
 
 mapfile -t files < <(git ls-files '*_test.go')
