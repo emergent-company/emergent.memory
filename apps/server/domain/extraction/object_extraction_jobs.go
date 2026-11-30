@@ -517,10 +517,34 @@ type ObjectExtractionResults struct {
 	// kb.extraction_quarantine (when apply.quarantine_unknown_types is on);
 	// zero when quarantine is off or nothing was dropped.
 	Quarantined int
+	// ProposedRelationships counts the relationships the model proposed, before
+	// type filtering, dropping or persistence failures. RelationshipsCreated
+	// cannot stand in for it: it counts rows actually written, so a filtered or
+	// failed relationship is invisible there. The run's
+	// debug_info.relationship_count is rebuilt from this fold (#1622).
+	ProposedRelationships int
+	// OrphanEntities counts the proposed entities that appear in no proposed
+	// relationship in their own batch. OrphanRate is a ratio of this count over
+	// TotalItems, so the run's value is that ratio over the folded totals, not
+	// the sum (nor the mean) of the batches' rates (#1622).
+	OrphanEntities int
 	// OutcomeWarning is set when the run's outcome needs naming: types skipped
 	// by skipExtraction and/or a run that wrote no objects. It rides the same
 	// debug_info/notification path as VarianceWarning (#233).
 	OutcomeWarning *RunOutcomeWarning
+}
+
+// OrphanRate is the share of the run's proposed entities that appear in no
+// proposed relationship. It is recomputed over the folded totals rather than
+// summed across batches: a rate over one batch's own two counts does not add,
+// and averaging batch rates would weight a one-entity batch like a large one
+// (#1622). A run that proposed nothing reports 0, matching
+// agents.CalculateOrphanRate.
+func (r *ObjectExtractionResults) OrphanRate() float64 {
+	if r == nil || r.TotalItems == 0 {
+		return 0
+	}
+	return float64(r.OrphanEntities) / float64(r.TotalItems)
 }
 
 // MarkFailed marks a job as failed with an error message

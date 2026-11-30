@@ -822,6 +822,9 @@ func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtr
 	if totalResult == nil {
 		totalResult = &ObjectExtractionResults{}
 	}
+	// The payload MarkCompleted persists is the run's: fold the proposed counts
+	// that have no persisted column before anything reads or writes it (#1622).
+	syncDebugInfoProposedTotals(totalResult)
 
 	// Auto-merge the staging branch into main when the project opts in.
 	// Best-effort: failures are logged and the branch is left for manual review.
@@ -944,8 +947,36 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 	total.CreatedObjectIDs = append(total.CreatedObjectIDs, batch.CreatedObjectIDs...)
 	total.DroppedObjects += batch.DroppedObjects
 	total.DroppedRelationships += batch.DroppedRelationships
+	// Proposed counts add: each batch is its own pipeline run over its own text,
+	// so the same real-world edge proposed in two batches is two proposals and
+	// its temp_ids are batch-local (#1622).
+	total.ProposedRelationships += batch.ProposedRelationships
+	total.OrphanEntities += batch.OrphanEntities
 	total.DroppedObjectTypes = unionUnique(total.DroppedObjectTypes, batch.DroppedObjectTypes)
 	total.DiscoveredTypes = unionUnique(total.DiscoveredTypes, batch.DiscoveredTypes)
+}
+
+// syncDebugInfoProposedTotals rewrites the two payload keys that describe what
+// the run proposed, from the totals accumulateBatchResults folds (#1622).
+//
+// persistResults builds DebugInfo for the batch it just persisted and
+// MarkCompleted writes that map verbatim, so on a chunked document the payload
+// would otherwise carry batch 1's proposed counts next to run-total neighbours
+// (total_items, objects_created, ...). Neither key has a persisted column to be
+// rebuilt from: relationship_count has no proposed-relationship counterpart
+// (RelationshipsCreated counts rows written, not proposals), and orphan_rate is
+// a ratio of the batch's own two counts, which neither adds nor averages. The
+// fold carries ProposedRelationships and OrphanEntities for exactly this.
+//
+// A single-batch run's payload is already built from the same locals as its
+// fields, so rewriting is a no-op there; like its neighbours, the rewrite skips
+// a result that never had a payload.
+func syncDebugInfoProposedTotals(result *ObjectExtractionResults) {
+	if result == nil || result.DebugInfo == nil {
+		return
+	}
+	result.DebugInfo["relationship_count"] = result.ProposedRelationships
+	result.DebugInfo["orphan_rate"] = result.OrphanRate()
 }
 
 // unionUnique appends src's values that dst does not already hold, preserving
@@ -1892,20 +1923,25 @@ func (w *ObjectExtractionWorker) persistResults(
 	}
 
 	successfulItems := objectsCreated + objectsMerged
+	// Counted from the same per-batch inputs CalculateOrphanRate uses, so the
+	// payload's ratio and the fold's numerator describe the same proposals.
+	orphanEntities := len(agents.GetOrphanTempIDs(output.Entities, output.Relationships))
 	return &ObjectExtractionResults{
-		ObjectsCreated:       objectsCreated,
-		ObjectsMerged:        objectsMerged,
-		RelationshipsCreated: relationshipsCreated,
-		TotalItems:           len(output.Entities),
-		ProcessedItems:       len(output.Entities),
-		SuccessfulItems:      successfulItems,
-		FailedItems:          len(output.Entities) - successfulItems,
-		DiscoveredTypes:      discoveredTypes,
-		CreatedObjectIDs:     createdObjectIDs,
-		DroppedObjects:       droppedObjects,
-		DroppedObjectTypes:   droppedObjectTypes,
-		DroppedRelationships: droppedRelationships,
-		Quarantined:          quarantinedCount,
+		ObjectsCreated:        objectsCreated,
+		ObjectsMerged:         objectsMerged,
+		RelationshipsCreated:  relationshipsCreated,
+		ProposedRelationships: len(output.Relationships),
+		OrphanEntities:        orphanEntities,
+		TotalItems:            len(output.Entities),
+		ProcessedItems:        len(output.Entities),
+		SuccessfulItems:       successfulItems,
+		FailedItems:           len(output.Entities) - successfulItems,
+		DiscoveredTypes:       discoveredTypes,
+		CreatedObjectIDs:      createdObjectIDs,
+		DroppedObjects:        droppedObjects,
+		DroppedObjectTypes:    droppedObjectTypes,
+		DroppedRelationships:  droppedRelationships,
+		Quarantined:           quarantinedCount,
 		DebugInfo: JSON{
 			"entity_count":          len(output.Entities),
 			"objects_created":       objectsCreated,
