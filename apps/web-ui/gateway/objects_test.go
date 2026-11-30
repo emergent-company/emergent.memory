@@ -3131,6 +3131,34 @@ func TestUIObjectStatusDropdownWiring(t *testing.T) {
 	})
 }
 
+func TestUIObjectCreateFormOffersInheritedProperties(t *testing.T) {
+	// A catalogue type declares no `name`; the create write validates the
+	// effective set, which inherits the reserved root's required `name`. A
+	// declarations-only form therefore cannot satisfy the write — the page has
+	// to offer the inherited property.
+	compiled := &CompiledSchemaTypes{ObjectTypes: []CompiledType{{
+		Name:               "Article",
+		Properties:         json.RawMessage(`{"headline":{"type":"string"}}`),
+		ResolvedProperties: json.RawMessage(`{"headline":{"type":"string"},"name":{"type":"string"}}`),
+	}}}
+	f := &fakeMemory{compiled: compiled}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/objects/new", s.uiObjectNew)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/objects/new?type=Article", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, field := range []string{`name="prop_name"`, `name="prop_headline"`} {
+		if !strings.Contains(body, field) {
+			t.Errorf("create form missing %s for a type that inherits it in:\n%s", field, body)
+		}
+	}
+}
+
 func TestUIObjectCreate(t *testing.T) {
 	compiled := &CompiledSchemaTypes{ObjectTypes: []CompiledType{{Name: "person", BoardEnabled: true, Properties: json.RawMessage(`{"first_name":{"type":"string"},"active":{"type":"boolean"},"tags":{"type":"array"},"meta":{"type":"object"},"checks":{"type":"array"},"authors":{"type":"array","items":{"type":"string"}},"scores":{"type":"array","items":{"type":"integer"}}}`)}}}
 	newServer := func(f *fakeMemory) *Server { return &Server{cfg: Config{DefaultAgent: "memory"}, memory: f} }
@@ -3235,6 +3263,67 @@ func TestUIObjectCreate(t *testing.T) {
 			if !reflect.DeepEqual(got.Properties[k], v) {
 				t.Errorf("property %q = %#v, want %#v", k, got.Properties[k], v)
 			}
+		}
+	})
+
+	t.Run("first-class name is mirrored into properties.name", func(t *testing.T) {
+		// A catalogue type declares no `name` of its own: the effective set
+		// inherits it from the reserved root, which declares it required, so the
+		// create write refuses a request whose only name is the first-class
+		// field. The form submits just that field (the user sees no reason to
+		// fill a second Name input), so the handler mirrors it.
+		inheriting := &CompiledSchemaTypes{ObjectTypes: []CompiledType{{
+			Name:               "article",
+			Properties:         json.RawMessage(`{"headline":{"type":"string"}}`),
+			ResolvedProperties: json.RawMessage(`{"headline":{"type":"string"},"name":{"type":"string"}}`),
+		}}}
+		f := &fakeMemory{compiled: inheriting, createObjectResult: &GraphObject{ID: "o-mirror"}}
+		e := echo.New()
+		e.POST("/objects", newServer(f).uiObjectCreate)
+
+		form := url.Values{}
+		form.Set("type", "article")
+		form.Set("name", "Why the sea is salty")
+		form.Set("prop_headline", "Why the sea is salty")
+		rec := post(e, form)
+
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303 (body: %s)", rec.Code, rec.Body.String())
+		}
+		got := f.lastCreateObjectReq
+		if got == nil {
+			t.Fatal("CreateObject not called")
+		}
+		if got.Properties["name"] != "Why the sea is salty" {
+			t.Errorf("properties[name] = %#v, want the first-class name", got.Properties["name"])
+		}
+	})
+
+	t.Run("an explicit prop_name wins over the mirror", func(t *testing.T) {
+		inheriting := &CompiledSchemaTypes{ObjectTypes: []CompiledType{{
+			Name:               "article",
+			Properties:         json.RawMessage(`{"headline":{"type":"string"}}`),
+			ResolvedProperties: json.RawMessage(`{"headline":{"type":"string"},"name":{"type":"string"}}`),
+		}}}
+		f := &fakeMemory{compiled: inheriting, createObjectResult: &GraphObject{ID: "o-nomirror"}}
+		e := echo.New()
+		e.POST("/objects", newServer(f).uiObjectCreate)
+
+		form := url.Values{}
+		form.Set("type", "article")
+		form.Set("name", "the title column")
+		form.Set("prop_name", "the property value")
+		post(e, form)
+
+		got := f.lastCreateObjectReq
+		if got == nil {
+			t.Fatal("CreateObject not called")
+		}
+		if got.Name == nil || *got.Name != "the title column" {
+			t.Errorf("first-class name = %v, want the title column", got.Name)
+		}
+		if got.Properties["name"] != "the property value" {
+			t.Errorf("properties[name] = %#v, want the submitted property value", got.Properties["name"])
 		}
 	})
 

@@ -174,9 +174,12 @@ func (e *ExtractPolicy) UnmarshalJSON(b []byte) error {
 // returned: Validate refuses it on write, and an extraction run must fail
 // closed to the documented pre-existing behaviour instead of inventing one.
 //
-// The mode presets in this file set Apply.QuarantineUnknownTypes to true, so a
-// freshly resolved preset answers UnknownTypeQuarantine; the unset-unset case is
-// reachable only from a hand-written or legacy stored policy.
+// The mode presets are not all the same answer any more: suggest and off set
+// Apply.QuarantineUnknownTypes to true and leave the new key unset, so they
+// resolve to UnknownTypeQuarantine through this rule; auto sets the key
+// explicitly to UnknownTypeThing (task 8.7) and is therefore unaffected by the
+// legacy flag. The unset-unset case is reachable only from a hand-written or
+// legacy stored policy.
 func (e ExtractPolicy) ResolveUnknownTypeFallback(apply ApplyPolicy) string {
 	switch e.UnknownTypeFallback {
 	case UnknownTypeQuarantine, UnknownTypeThing, UnknownTypeDrop:
@@ -304,6 +307,16 @@ func suggest() Policy {
 func auto() Policy {
 	p := suggest()
 	p.Mode = ModeAuto
+	// Auto mode is the preset that runs unattended, so its unknown-type preset is
+	// `thing`: an object whose type the model invented is kept under the reserved
+	// root with an `_unclassified` marker (design D12) instead of waiting in the
+	// quarantine for a reviewer who is not in the loop. `drop` would silently
+	// lose it. Suggest keeps quarantine — a person is there to review the leak.
+	// The value is set explicitly rather than left to the legacy
+	// apply.quarantine_unknown_types flag (which suggest sets true) so the auto
+	// preset states its own policy and a later flag change cannot silently
+	// re-point it.
+	p.Extract.UnknownTypeFallback = UnknownTypeThing
 	p.Extract.ReExtractOnSchemaChange = ReExtractIncremental
 	// Auto mode converges by default: residual conflicts are reconciled via the
 	// wired LLM reconciler (with a deterministic newest-wins fallback), so

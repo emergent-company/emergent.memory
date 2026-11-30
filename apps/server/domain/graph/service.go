@@ -6819,11 +6819,21 @@ func (s *Service) applyNewestDescription(ctx context.Context, merged, srcProps, 
 	}
 }
 
-// reconcilePropertyDefs returns the declared property schema for one object
-// type, or nil when the project has no schema provider or the type is unknown.
-// The reconcile path uses it to validate the reconciler's answers before
-// applying them; a nil result means "accept values as supplied".
-func (s *Service) reconcilePropertyDefs(ctx context.Context, projectID uuid.UUID, typeName string) map[string]agents.PropertyDef {
+// effectivePropertyDefs returns the property schema the service's provider
+// serves for one object type, or nil when the project has no schema provider or
+// the type is unknown. The reconcile path uses it to validate the reconciler's
+// answers before applying them; a nil result means "accept values as supplied".
+//
+// The name is deliberate. Production wires the provider with an
+// EffectiveTypeResolver (graph/module.go applyEffectiveTypes), which replaces
+// each type's own properties and required list with the merge over every
+// ancestor, so this map is the effective set and an inherited bound, enum or
+// required entry is enforced here exactly as it is on the write path. A provider
+// built without a resolver serves declarations instead; that is a declared-only
+// caller's choice (e.g. a unit test asserting a declaration), not something this
+// function can recover from the resolved map — read the raw pack declaration if
+// a declared answer is genuinely wanted.
+func (s *Service) effectivePropertyDefs(ctx context.Context, projectID uuid.UUID, typeName string) map[string]agents.PropertyDef {
 	if s.schemaProvider == nil {
 		return nil
 	}
@@ -6841,7 +6851,7 @@ func (s *Service) reconcilePropertyDefs(ctx context.Context, projectID uuid.UUID
 // reconcileResidual asks the wired ConflictReconciler to COMBINE the residual
 // conflicting keys of one object and returns the reconciled values keyed by
 // bare property name, plus the model name used (for the audit marker). Every
-// returned value is validated against the type's declared property schema, and
+// returned value is validated against the type's effective property schema, and
 // the reconciler must answer every conflicting key; any failure returns an
 // error, which the caller maps to the deterministic newest-wins fallback.
 func (s *Service) reconcileResidual(ctx context.Context, projectID uuid.UUID, typeName string, srcProps, tgtProps map[string]any, residual []string) (map[string]any, string, error) {
@@ -6851,7 +6861,7 @@ func (s *Service) reconcileResidual(ctx context.Context, projectID uuid.UUID, ty
 		conflicts[key] = ConflictValue{Source: srcProps[key], Target: tgtProps[key]}
 	}
 
-	defs := s.reconcilePropertyDefs(ctx, projectID, typeName)
+	defs := s.effectivePropertyDefs(ctx, projectID, typeName)
 	resolved, model, err := s.conflictReconciler.Reconcile(ctx, ConflictReconcileRequest{
 		ProjectID:    projectID,
 		TypeName:     typeName,

@@ -32,7 +32,7 @@ func TestPersistResultsWritesAnOfferedProjectAuthoredType(t *testing.T) {
 		Type:   "Contract",
 	}}}
 
-	result, err := w.persistResults(context.Background(), job, output, nil, 0, nil, schemas)
+	result, err := w.persistResults(context.Background(), job, output, nil, 0, nil, schemas, defaultExtractionPolicy())
 	require.NoError(t, err)
 
 	require.Equal(t, 0, result.DroppedObjects,

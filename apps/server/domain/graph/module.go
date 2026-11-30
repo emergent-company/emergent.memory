@@ -58,23 +58,66 @@ func provideEmbeddingService(svc *embeddings.Service) EmbeddingService {
 	return svc
 }
 
-// ProvideSchemaProvider creates a schema provider (exported for tests).
+// EffectiveObjectType is one declared object type as the type tree resolves it:
+// the ancestor chain and the property and required sets merged child-first over
+// every ancestor (design D9). Properties is the merged property object, in the
+// same JSON shape a pack declares.
+type EffectiveObjectType struct {
+	Ancestors  []string
+	Properties json.RawMessage
+	Required   []string
+}
+
+// EffectiveTypeResolver resolves a project's declared object types into their
+// effective schemas: parent chain, and properties and required merged over every
+// ancestor.
+//
+// It is an interface for the same reason InverseTypeProvider is: the walk lives
+// in domain/schemas, which imports this package (its service holds a
+// *graph.Service), so this package cannot call it directly. domain/schemas
+// implements this interface and schemas.Module installs it in the fx graph, so
+// the object write path resolves through the one resolver the compiled and
+// extraction reads use (design D10) instead of re-deriving the walk.
+//
+// declared maps a type name to its own pack definition — properties, required
+// and parent — so the resolver merges exactly the bytes the write path would
+// otherwise validate against alone.
+type EffectiveTypeResolver interface {
+	ResolveEffectiveTypes(declared map[string]json.RawMessage) (map[string]EffectiveObjectType, error)
+}
+
+// ProvideSchemaProvider creates a schema provider that validates against each
+// type's own declaration (exported for tests). Production wires
+// ProvideSchemaProviderWithResolver through schemas.Module.
 func ProvideSchemaProvider(db bun.IDB, log *slog.Logger) SchemaProvider {
+	return ProvideSchemaProviderWithResolver(db, log, nil)
+}
+
+// ProvideSchemaProviderWithResolver creates a schema provider that validates
+// against each type's effective property set. A nil resolver keeps the declared
+// set, which is what a caller that only reads declarations needs; the server
+// always supplies one.
+func ProvideSchemaProviderWithResolver(db bun.IDB, log *slog.Logger, resolver EffectiveTypeResolver) SchemaProvider {
 	return &schemaProviderAdapter{
 		db:          db,
 		log:         log,
+		resolver:    resolver,
 		schemaCache: make(map[string]*cachedSchemas),
 	}
 }
 
-func provideSchemaProvider(db bun.IDB, log *slog.Logger) SchemaProvider {
-	return ProvideSchemaProvider(db, log)
+func provideSchemaProvider(db bun.IDB, log *slog.Logger, resolver EffectiveTypeResolver) SchemaProvider {
+	return ProvideSchemaProviderWithResolver(db, log, resolver)
 }
 
 // schemaProviderAdapter adapts schema queries without importing extraction package.
 type schemaProviderAdapter struct {
 	db  bun.IDB
 	log *slog.Logger
+
+	// resolver merges each declared type over its ancestors. Nil means
+	// declarations only (tests that assert the merge itself pass nil).
+	resolver EffectiveTypeResolver
 
 	cacheMu     sync.RWMutex
 	schemaCache map[string]*cachedSchemas
@@ -179,6 +222,7 @@ func (p *schemaProviderAdapter) GetProjectSchemas(ctx context.Context, projectID
 		})
 	}
 
+	declared := declaredObjectTypes(packs)
 	schemas := projectSchemasFromPacks(packs)
 
 	// A retired type is still declared by the pack that contributes it, because
@@ -200,6 +244,8 @@ func (p *schemaProviderAdapter) GetProjectSchemas(ctx context.Context, projectID
 			}
 		}
 	}
+
+	p.applyEffectiveTypes(projectID, declared, schemas)
 
 	p.schemaCache[projectID] = &cachedSchemas{
 		schemas: schemas,
@@ -224,29 +270,47 @@ type projectSchemaPack struct {
 	RelationshipTypeSchemas json.RawMessage
 }
 
-// projectSchemasFromPacks merges packs (in precedence order) into the schema maps
-// edge and object validation read. It is split out of GetProjectSchemas so the
-// merge can be tested without a database.
-func projectSchemasFromPacks(packs []projectSchemaPack) *ExtractionSchemas {
-	objectSchemas := make(map[string]agents.ObjectSchema)
-	relationshipSchemas := make(map[string]agents.RelationshipSchema)
+// declaredObjectType is one pack's declaration of one object type, with the
+// pack version that declared it.
+type declaredObjectType struct {
+	version string
+	raw     json.RawMessage
+}
 
+// declaredObjectTypes merges packs (in precedence order) into one declaration per
+// object type name, the last pack to declare a name winning. It is the single
+// merge both the flat read (projectSchemasFromPacks) and the effective read
+// (applyEffectiveTypes) start from, so the two cannot disagree about which bytes
+// define a name.
+//
+// A declaration that is not a JSON object is dropped here, the skip
+// projectSchemasFromPacks has always applied: a stored pack's malformed entry is
+// not a definition.
+func declaredObjectTypes(packs []projectSchemaPack) map[string]declaredObjectType {
+	declared := make(map[string]declaredObjectType)
 	for _, pack := range packs {
 		// parseObjectTypeSchemasToMap handles both storage formats:
 		//   - Array format: [{name, label, description, properties, ...}, ...]
 		//   - Map format:   {TypeName: {label, description, properties, ...}, ...}
 		// epf-engine v3 and blueprint seeds use the map format; user-uploaded
 		// YAML files typically use the array format.
-		objTypeMap := parseObjectTypeSchemasToMap(pack.ObjectTypeSchemas)
-		for typeName, raw := range objTypeMap {
+		for typeName, raw := range parseObjectTypeSchemasToMap(pack.ObjectTypeSchemas) {
 			var schemaMap map[string]any
 			if err := json.Unmarshal(raw, &schemaMap); err != nil {
 				continue
 			}
-
-			objectSchemas[typeName] = objectSchemaFromMap(typeName, pack.Version, schemaMap)
+			declared[typeName] = declaredObjectType{version: pack.Version, raw: raw}
 		}
+	}
+	return declared
+}
 
+// projectSchemasFromPacks merges packs (in precedence order) into the schema maps
+// edge and object validation read. It is split out of GetProjectSchemas so the
+// merge can be tested without a database.
+func projectSchemasFromPacks(packs []projectSchemaPack) *ExtractionSchemas {
+	relationshipSchemas := make(map[string]agents.RelationshipSchema)
+	for _, pack := range packs {
 		// Relationship schemas are keyed by (name, source, target), not by name
 		// alone, so a same-named type from two packs keeps both definitions
 		// (#322). A later pack still wins for the name-wide default and for an
@@ -256,10 +320,98 @@ func projectSchemasFromPacks(packs []projectSchemaPack) *ExtractionSchemas {
 		}
 	}
 
+	declared := declaredObjectTypes(packs)
+	objectSchemas := make(map[string]agents.ObjectSchema, len(declared))
+	for typeName, def := range declared {
+		var schemaMap map[string]any
+		if err := json.Unmarshal(def.raw, &schemaMap); err != nil {
+			continue
+		}
+		objectSchemas[typeName] = objectSchemaFromMap(typeName, def.version, schemaMap)
+	}
+
 	return &ExtractionSchemas{
 		ObjectSchemas:       objectSchemas,
 		RelationshipSchemas: relationshipSchemas,
 	}
+}
+
+// applyEffectiveTypes replaces each object type's own declarations with its
+// effective set: the properties and required list merged child-first over every
+// ancestor, plus the resolved chain (design D9). An object write validates against
+// this set, so an inherited declaration is enforced and coerced exactly like a
+// local one, and a child declaring nothing of its own still inherits its
+// parent's bounds, enums and required entries.
+//
+// It runs after retirement filtering so the resolution universe is the live set,
+// matching the extraction provider (schema_provider.go's resolveOfferedSchemas):
+// a retired name is not a type the project has, so it contributes no properties.
+//
+// A resolution failure degrades to the declared properties and logs, the same
+// choice the extraction provider makes. A legacy pack whose tree the write gates
+// would refuse must not make every object write in the project fail.
+func (p *schemaProviderAdapter) applyEffectiveTypes(projectID string, declared map[string]declaredObjectType, schemas *ExtractionSchemas) {
+	if p.resolver == nil || len(schemas.ObjectSchemas) == 0 {
+		return
+	}
+
+	live := make(map[string]json.RawMessage, len(schemas.ObjectSchemas))
+	for typeName, def := range declared {
+		if _, ok := schemas.ObjectSchemas[typeName]; ok {
+			live[typeName] = def.raw
+		}
+	}
+
+	resolved, err := p.resolver.ResolveEffectiveTypes(live)
+	if err != nil {
+		p.log.Warn("failed to resolve project type tree; validating declared properties only",
+			slog.String("project_id", projectID),
+			slog.String("error", err.Error()))
+		return
+	}
+
+	for typeName, eff := range resolved {
+		objSchema, ok := schemas.ObjectSchemas[typeName]
+		if !ok {
+			continue
+		}
+		props, ok := objectPropertyDefs(eff.Properties)
+		if !ok {
+			p.log.Warn("failed to decode resolved object type properties; validating declared properties only",
+				slog.String("project_id", projectID),
+				slog.String("type", typeName))
+			continue
+		}
+		objSchema.Properties = props
+		objSchema.Required = eff.Required
+		objSchema.Ancestors = eff.Ancestors
+		schemas.ObjectSchemas[typeName] = objSchema
+	}
+}
+
+// objectPropertyDefs decodes the resolver's merged property declarations into
+// the definitions the write path validates and coerces with, using the same
+// parser a pack declaration takes. The second return value is false when the
+// object is not decodable at all, which is a code fault rather than a project's
+// data; the caller keeps that type's declared properties instead of dropping to
+// an empty set, which would silently stop validating it.
+func objectPropertyDefs(raw json.RawMessage) (map[string]agents.PropertyDef, bool) {
+	if len(raw) == 0 {
+		return nil, true
+	}
+	var props map[string]any
+	if err := json.Unmarshal(raw, &props); err != nil {
+		return nil, false
+	}
+	out := make(map[string]agents.PropertyDef, len(props))
+	for propName, propRaw := range props {
+		propMap, ok := propRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		out[propName] = agents.PropertyDefFromMap(propMap)
+	}
+	return out, true
 }
 
 func (p *schemaProviderAdapter) incrementCacheHit() {
@@ -547,6 +699,13 @@ func objectSchemaFromMap(typeName, version string, schemaMap map[string]any) age
 
 	if desc, ok := schemaMap["description"].(string); ok {
 		schema.Description = desc
+	}
+
+	// The parent is the edge the type tree is resolved over. It is a pack
+	// declaration (D10: the pack JSON stays the definition payload), and
+	// applyEffectiveTypes resolves the tree from these bytes.
+	if parent, ok := schemaMap["parent"].(string); ok {
+		schema.Parent = strings.TrimSpace(parent)
 	}
 
 	if props, ok := schemaMap["properties"].(map[string]any); ok {
