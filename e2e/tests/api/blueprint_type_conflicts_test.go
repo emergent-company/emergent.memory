@@ -91,8 +91,8 @@ func baseConflictManifest() map[string]any {
 			"name":    "base-pack",
 			"version": "1.0.0",
 			"objectTypes": []map[string]any{{
-				"name":  "Thing",
-				"label": "Thing",
+				"name":  "Widget",
+				"label": "Widget",
 				"properties": map[string]any{
 					"title":  map[string]any{"type": "string"},
 					"status": map[string]any{"type": "string", "enum": []string{"open", "closed"}},
@@ -102,15 +102,15 @@ func baseConflictManifest() map[string]any {
 	}
 }
 
-// conflictManifest returns a pack whose Thing collides with base-pack.
+// conflictManifest returns a pack whose Widget collides with base-pack.
 func conflictManifest(packName string) map[string]any {
 	return map[string]any{
 		"packs": []map[string]any{{
 			"name":    packName,
 			"version": "1.0.0",
 			"objectTypes": []map[string]any{{
-				"name":  "Thing",
-				"label": "Thing",
+				"name":  "Widget",
+				"label": "Widget",
 				"properties": map[string]any{
 					"title":       map[string]any{"type": "string", "description": "incoming title"},
 					"description": map[string]any{"type": "string"},
@@ -129,7 +129,7 @@ func multiConflictManifest(packName string) map[string]any {
 			"version": "1.0.0",
 			"objectTypes": []map[string]any{
 				{
-					"name": "Thing",
+					"name": "Widget",
 					"properties": map[string]any{
 						"title":       map[string]any{"type": "string", "description": "incoming"},
 						"description": map[string]any{"type": "string"},
@@ -147,7 +147,7 @@ func multiConflictManifest(packName string) map[string]any {
 	}
 }
 
-// multiBaseManifest defines Thing and Gadget so multiConflictManifest collides on both.
+// multiBaseManifest defines Widget and Gadget so multiConflictManifest collides on both.
 func multiBaseManifest() map[string]any {
 	return map[string]any{
 		"packs": []map[string]any{{
@@ -155,7 +155,7 @@ func multiBaseManifest() map[string]any {
 			"version": "1.0.0",
 			"objectTypes": []map[string]any{
 				{
-					"name": "Thing",
+					"name": "Widget",
 					"properties": map[string]any{
 						"title": map[string]any{"type": "string"},
 					},
@@ -283,7 +283,7 @@ func TestBlueprintTypeConflicts_ApplyPreviewReportsCollision(t *testing.T) {
 		t.Fatalf("expected 1 conflict, got %+v", preview.Conflicts)
 	}
 	c := preview.Conflicts[0]
-	if c.TypeName != "Thing" || c.IncomingPackName != "conflict-pack" {
+	if c.TypeName != "Widget" || c.IncomingPackName != "conflict-pack" {
 		t.Fatalf("unexpected conflict identity: %+v", c)
 	}
 	if c.ExistingSchemaName != "base-pack" || c.ExistingSchemaVersion != "1.0.0" {
@@ -328,8 +328,8 @@ func TestBlueprintTypeConflicts_MultipleTypesReported(t *testing.T) {
 	for _, c := range preview.Conflicts {
 		names[c.TypeName] = true
 	}
-	if !names["Thing"] || !names["Gadget"] {
-		t.Fatalf("expected Thing and Gadget conflicts, got %+v", preview.Conflicts)
+	if !names["Widget"] || !names["Gadget"] {
+		t.Fatalf("expected Widget and Gadget conflicts, got %+v", preview.Conflicts)
 	}
 }
 
@@ -360,7 +360,7 @@ func TestBlueprintTypeConflicts_ApplyWithoutMergeBlockedAndReadOnly(t *testing.T
 		"content":     "test content",
 	}}
 	manifest["seed"] = map[string]any{"objects": []map[string]any{{
-		"type": "Thing", "key": "conflict-seed", "properties": map[string]any{"title": "seed"},
+		"type": "Widget", "key": "conflict-seed", "properties": map[string]any{"title": "seed"},
 	}}}
 	conflictBP := createPrivateBlueprint(t, rl, projectID, uniqueName("conflict"), "1.0.0", manifest)
 
@@ -396,7 +396,7 @@ func TestBlueprintTypeConflicts_ApplyWithoutMergeBlockedAndReadOnly(t *testing.T
 	assertPackNotCreated(t, rl, projectID, "conflict-pack")
 	assertAgentNotCreated(t, rl, projectID, agentName)
 	assertSkillNotCreated(t, rl, projectID, skillName)
-	assertNoThingObjects(t, rl, projectID)
+	assertNoWidgetObjects(t, rl, projectID)
 }
 
 func TestBlueprintTypeConflicts_ApplyWithMerge(t *testing.T) {
@@ -421,9 +421,9 @@ func TestBlueprintTypeConflicts_ApplyWithMerge(t *testing.T) {
 		t.Fatalf("expected property conflict detail in apply result, got %+v", result.TypeConflicts[0])
 	}
 
-	thing := findCompiledType(t, compiledTypes(t, rl, projectID), "Thing")
+	thing := findCompiledType(t, compiledTypes(t, rl, projectID), "Widget")
 	if !hasProperty(thing.Properties, "description") || !hasProperty(thing.Properties, "owner") {
-		t.Fatalf("expected merged Thing properties description/owner, got %v", thing.Properties)
+		t.Fatalf("expected merged Widget properties description/owner, got %v", thing.Properties)
 	}
 
 	// Existing title definition wins in the computed merge (the conflict pack is
@@ -471,7 +471,7 @@ func TestBlueprintTypeConflicts_SamePackVersionUpdateIsNotConflict(t *testing.T)
 	}
 	mustStatus(t, applyBlueprint(t, rl, projectID, v2BP, nil), http.StatusOK)
 
-	resolved := findCompiledType(t, compiledTypes(t, rl, projectID), "Thing")
+	resolved := findCompiledType(t, compiledTypes(t, rl, projectID), "Widget")
 	if !hasProperty(resolved.Properties, "extra") {
 		t.Fatalf("expected same-pack v2 extra property, got %v", resolved.Properties)
 	}
@@ -498,7 +498,7 @@ func TestBlueprintTypeConflicts_DirectSchemaMergePreview(t *testing.T) {
 	if !result.RequiresMerge || len(result.Conflicts) != 1 {
 		t.Fatalf("expected one direct merge-preview conflict, got %+v", result)
 	}
-	if result.Conflicts[0].TypeName != "Thing" || result.Conflicts[0].ExistingSchemaName != "base-pack" {
+	if result.Conflicts[0].TypeName != "Widget" || result.Conflicts[0].ExistingSchemaName != "base-pack" {
 		t.Fatalf("unexpected direct merge-preview conflict: %+v", result.Conflicts[0])
 	}
 }
@@ -512,7 +512,7 @@ func TestBlueprintTypeConflicts_NoConflictBlueprintInstallsDirectly(t *testing.T
 	bp := createPrivateBlueprint(t, rl, projectID, uniqueName("standalone"), "1.0.0", conflictManifest("standalone-pack"))
 	mustStatus(t, applyBlueprint(t, rl, projectID, bp, nil), http.StatusOK)
 
-	thing := findCompiledType(t, compiledTypes(t, rl, projectID), "Thing")
+	thing := findCompiledType(t, compiledTypes(t, rl, projectID), "Widget")
 	if !hasProperty(thing.Properties, "description") || !hasProperty(thing.Properties, "owner") {
 		t.Fatalf("expected installed properties, got %v", thing.Properties)
 	}
@@ -574,9 +574,9 @@ func assertSkillNotCreated(t *testing.T, rl *framework.RunLog, projectID, skillN
 	}
 }
 
-func assertNoThingObjects(t *testing.T, rl *framework.RunLog, projectID string) {
+func assertNoWidgetObjects(t *testing.T, rl *framework.RunLog, projectID string) {
 	t.Helper()
-	resp := doAPILogged(t, rl, "GET", "/api/graph/objects/search?type=Thing", e2eTestToken(), projectID, nil)
+	resp := doAPILogged(t, rl, "GET", "/api/graph/objects/search?type=Widget", e2eTestToken(), projectID, nil)
 	body := mustStatus(t, resp, http.StatusOK)
 	var result struct {
 		Items []any `json:"items"`

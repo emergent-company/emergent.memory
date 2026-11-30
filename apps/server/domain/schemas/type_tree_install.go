@@ -301,6 +301,14 @@ func planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 	if err != nil {
 		return nil, apperror.NewDatabase("read the project's object types", err)
 	}
+	// Refuse a declaration of the reserved root before planning it (#1528): the
+	// root is implicit and declares nothing (design D3), so installing the
+	// declaration would write a root registry row. A project that already holds
+	// a root row keeps it — a re-install naming the root reconciles that row
+	// instead of materialising a new one.
+	if err := refuseReservedRootInstall(declarations, state); err != nil {
+		return nil, err
+	}
 	cat, err := catalog.Load()
 	if err != nil {
 		// The shipped catalogue is embedded and validated at build time; a load

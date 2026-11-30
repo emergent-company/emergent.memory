@@ -888,3 +888,92 @@ func TestAssignPackWithTypesMergesTheDefinitionItReadUnderTheLock(t *testing.T) 
 		t.Errorf("Widget definition %s does not carry the incoming code property", stored.Schema)
 	}
 }
+
+// TestAssignPackWithTypesRefusesAReservedRootDeclaration is #1528: a stored pack
+// may predate the write-time pack guard, so the install refuses a declaration of
+// the reserved root before it plans a row for it. The root is implicit and
+// declares nothing (design D3); installing it would write a root registry row
+// the compiled types, the extraction allowlist and the Schema page would present
+// as an installed type. Declaring it alone and beside another type are both
+// refused, and nothing at all is written.
+func TestAssignPackWithTypesRefusesAReservedRootDeclaration(t *testing.T) {
+	ctx, repo, db, projectID := setupTypeRegistryTest(t)
+
+	cases := []struct {
+		name         string
+		declarations string
+	}{
+		{
+			name:         "the root alone",
+			declarations: `[{"name":"Thing","properties":{}}]`,
+		},
+		{
+			name: "the root beside another type",
+			declarations: `[
+				{"name":"Thing","properties":{}},
+				{"name":"Movie","parent":"CreativeWork","properties":{"title":{"type":"string"}}}
+			]`,
+		},
+	}
+	for _, tc := range cases {
+		pack := insertInstallPack(t, ctx, db, "reserved-root-"+strings.ReplaceAll(tc.name, " ", "-"), "1.0.0", tc.declarations)
+		_, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID, &schemas.AssignPackRequest{SchemaID: pack.ID})
+		if err == nil {
+			t.Fatalf("%s: install accepted a pack declaring the reserved root", tc.name)
+		}
+		for _, want := range []string{"reserved root", "implicit", "declares nothing"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: refusal %q does not contain %q", tc.name, err, want)
+			}
+		}
+		if n := countAssignments(t, ctx, db, projectID, pack.ID); n != 0 {
+			t.Errorf("%s: refused install wrote %d assignment rows, want 0", tc.name, n)
+		}
+	}
+
+	if rows := treeRows(t, ctx, db, projectID); len(rows) != 0 {
+		t.Errorf("refused installs wrote registry rows: %v", rowNames(rows))
+	}
+}
+
+// TestAssignPackWithTypesReconcilesAPreExistingRootRow is #1528's exemption. A
+// project installed through the catalogue before #1515 carries a root row; a
+// re-install of a pack that names the root must reconcile that row (and install
+// the rest of its types) instead of being refused, or the project is stranded on
+// a pack it cannot re-install.
+func TestAssignPackWithTypesReconcilesAPreExistingRootRow(t *testing.T) {
+	ctx, repo, db, projectID := setupTypeRegistryTest(t)
+
+	const rootSchema = `{"type":"object","properties":{}}`
+	if _, err := db.NewRaw(`
+		INSERT INTO kb.project_object_schema_registry
+			(project_id, type_name, source, schema_version, json_schema, parent_type, enabled)
+		VALUES (?, 'Thing', 'custom', 1, ?, NULL, true)
+	`, projectID, rootSchema).Exec(ctx); err != nil {
+		t.Fatalf("seed the pre-#1515 root row: %v", err)
+	}
+
+	pack := insertInstallPack(t, ctx, db, "stale-root-reconcile", "1.0.0", `[
+		{"name":"Thing","properties":{}},
+		{"name":"Movie","parent":"CreativeWork","properties":{"title":{"type":"string"}}}
+	]`)
+	if _, err := repo.AssignPackWithTypes(ctx, projectID, testutil.AdminUser.ID, &schemas.AssignPackRequest{SchemaID: pack.ID}); err != nil {
+		t.Fatalf("re-install on a project that already holds the root row: %v", err)
+	}
+
+	var rootRows int
+	if err := db.NewRaw(`
+		SELECT COUNT(*) FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND lower(type_name) = lower(?) AND superseded_at IS NULL
+	`, projectID, schemas.RootTypeName).Scan(ctx, &rootRows); err != nil {
+		t.Fatalf("count root rows: %v", err)
+	}
+	if rootRows != 1 {
+		t.Errorf("live root rows = %d, want the project's single pre-existing row", rootRows)
+	}
+
+	rows := treeRows(t, ctx, db, projectID)
+	if got := parentOfRow(t, rows, "Movie"); got != "CreativeWork" {
+		t.Errorf("Movie parent = %q, want CreativeWork", got)
+	}
+}
