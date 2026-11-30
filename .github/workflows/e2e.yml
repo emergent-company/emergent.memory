@@ -708,6 +708,20 @@ jobs:
   # "wired but unobserved" state this job exists to end. A new JOB in an existing
   # workflow dispatches fine on a branch, because GitHub takes the workflow file
   # from the ref being dispatched.
+  #
+  # Runtime: the suite selects it from MEMORY_SANDBOX_RUNTIME (product #1633,
+  # which also runs TestSkillMaterializationE2E under runc *and* runsc). This job
+  # asks for the production runtime, runsc, so the heavier lifecycle/warm-pool/
+  # MCP suite is exercised on what production ships rather than on runc alone.
+  #
+  # That is a HOST requirement, and the `memory` pool is not homogeneous: it
+  # spans two Linux hosts and only one of them advertises `runsc` — two of the
+  # seven slots. Every runner exposes exactly `self-hosted, Linux, X64, memory`
+  # with no host label, so a run lands on the runsc half or not by lottery;
+  # adding the label is a fleet-owned change. The `Require the runsc runtime`
+  # step below therefore turns landing on the wrong half into one line that names
+  # the gap, instead of a materialisation subtest failing with a message that
+  # reads like a code bug.
   # ───────────────────────────────────────────────────────────────────────────
   sandbox:
     name: Sandbox Docker E2E
@@ -728,6 +742,21 @@ jobs:
           # uploads that blow the 10 GB repo budget (see runner-cache-hygiene.yml).
           cache: false
 
+      - name: Require the runsc runtime
+        # The suite needs runsc on this host (see the job comment above): product
+        # #1633 made TestSkillMaterializationE2E run a runsc subtest that FAILS in
+        # CI when the daemon does not advertise it, so there is no configuration
+        # of this job that passes on a runc-only host without faking coverage.
+        # Name that here, at the first step that can tell, rather than letting it
+        # surface as a filesystem assertion inside a materialisation subtest.
+        run: |
+          runtimes=$(docker info --format '{{json .Runtimes}}')
+          echo "$runtimes"
+          if ! printf '%s' "$runtimes" | grep -q '"runsc"'; then
+            echo "::error title=This runner has no gVisor::the 'memory' pool spans two hosts and only one advertises runsc, yet every runner exposes the same labels, so a job cannot ask for the runsc half. This job needs one of those slots; a runner label (or gVisor on the other host) is a fleet-owned change, see the job comment in .github/workflows/e2e.yml."
+            exit 1
+          fi
+
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -747,6 +776,10 @@ jobs:
           # Module mode, like every other job that builds this binary: the
           # workspace's MVS union is not what ships.
           GOWORK: "off"
+          # The production runtime. On a daemon that does not advertise runsc the
+          # provider fails instead of falling back, which is the behaviour #1633
+          # asked for; the step above reports that case before this one runs.
+          MEMORY_SANDBOX_RUNTIME: gvisor
         run: |
           set -o pipefail
           # skipWithoutDocker turns a missing daemon into a skip, and a skip is
@@ -756,12 +789,15 @@ jobs:
             -run 'TestDockerE2E|TestSkillMaterializationE2E' \
             -count=1 -v -timeout 15m | tee "${RUNNER_TEMP}/sandbox-e2e.log"
           # `go test` exits 0 for a skipped test, so a green step proves nothing
-          # on its own. These two greps are what make a skip red: the skill
-          # materialization test must have run and passed, and the Docker E2E
-          # family must have run at least one passing case.
+          # on its own. These greps are what make a skip red: each runtime's
+          # materialisation subtest must have run and passed, the log must say
+          # the workspace really was created on runsc, and the Docker E2E family
+          # must have run at least one passing case.
           # (TestDockerE2E_GitHubAppClonePushVerify skips without GITHUB_APP_* env;
           # TestSkillMaterializationE2E must never skip.)
-          grep -q -- '--- PASS: TestSkillMaterializationE2E' "${RUNNER_TEMP}/sandbox-e2e.log"
+          grep -q -- '--- PASS: TestSkillMaterializationE2E/standard' "${RUNNER_TEMP}/sandbox-e2e.log"
+          grep -q -- '--- PASS: TestSkillMaterializationE2E/gvisor' "${RUNNER_TEMP}/sandbox-e2e.log"
+          grep -q -- 'runtime "runsc"' "${RUNNER_TEMP}/sandbox-e2e.log"
           grep -q -- '--- PASS: TestDockerE2E_' "${RUNNER_TEMP}/sandbox-e2e.log"
 
       - name: Reap stranded workspace containers
@@ -771,12 +807,17 @@ jobs:
         # everything it creates, and the test's own t.Cleanup destroys its
         # container and volume on the normal path.
         #
-        # The filter is label-only, so it also matches containers created by a
-        # DIFFERENT job on this shared Docker host — including a live one. The
-        # age gate is therefore the same 6 h the `teardown` job uses for compose
-        # projects: a container is only removed once it cannot belong to work in
-        # flight. On the first run of this job the unaged version removed two
-        # containers it had not created.
+        # The filter is label-only and NOT scoped to this run: it matches every
+        # labelled container on the Docker daemon, including one created by a
+        # different job just now, and — because the daemon outlives the runner —
+        # a developer's own workspace on this shared host. The 6 h age gate
+        # (the same one `teardown` uses for compose projects) is the only thing
+        # standing between this step and live work: a container is removed only
+        # once it predates anything in flight. The price of that gate is that a
+        # container leaked by *this* job is younger than 6 h and therefore
+        # survives its own run — it is left in place deliberately, to be caught
+        # by a later run or by the host-side reaper. On the first run of this
+        # job the unaged version removed two containers it had not created.
         run: |
           set -uo pipefail
           now=$(date +%s)
