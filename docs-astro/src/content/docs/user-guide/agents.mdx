@@ -209,7 +209,8 @@ Skills are reusable Markdown workflow instructions stored in the database. An ag
 
 1. At run start, the executor retrieves the skills available to the agent (global + project-scoped, with project skills winning on name collision).
 2. If the total skill count is ≤ 50, all skill names and descriptions are listed in the tool description. If > 50, the executor embeds the agent's trigger message and surfaces the top-10 semantically relevant skills.
-3. The agent calls `skill({name: "..."})` to load a skill's full Markdown content.
+3. The agent calls `skill({name: "..."})` to load a skill's full Markdown content, and `skill({name: "...", path: "references/api.md"})` to read one supporting file. A text read returns at most 64 KiB and a binary file is reported by path and size instead of being inlined.
+4. In a sandbox, the skill's files are written to `$HOME/.memory/skills/<name>/` before the run starts, so a body that says "run `scripts/ingest.py`" has the script where it says it is.
 
 ### Opt in via the agent definition
 
@@ -256,19 +257,48 @@ memory skills create \
   --project <project-id>
 ```
 
-**Import from a SKILL.md file** (YAML frontmatter format)
+**Import a skill**
+
+A skill is a directory: `SKILL.md` plus optional `scripts/`, `references/` and
+`assets/` files that the body loads only when it needs them.
 
 ```bash
+# One directory: SKILL.md plus every file beside it
+memory skills import --from-dir ./skills/deploy-checklist
+
+# Every skill directory under a parent
+memory skills import --from-dir ./skills --all
+
+# Well-known locations (.agents/skills/, ~/.claude/skills/, ~/.config/opencode/skills/, …)
+memory skills import --discover --all
+
+# The built-in catalog
+memory skills import --builtin --all
+
+# A single SKILL.md: the body only, no sibling files
 memory skills import ./path/to/SKILL.md
-memory skills import ./path/to/SKILL.md --project <project-id>
 ```
 
-The file must have `name` and `description` in YAML frontmatter:
+A single `SKILL.md` file is imported as **body only** — the directory it sits in
+is not read, so its `scripts/` and `references/` are not stored. Use `--from-dir`,
+`--discover` or `--builtin` when the skill has files.
+
+Any of these accepts `--project <project-id>` for a project-scoped skill, or
+`--org <org-id>` for an organization-scoped one.
+
+**The frontmatter**
+
+`SKILL.md` follows the [agentskills.io](https://agentskills.io) format. `name`
+and `description` are required; `license`, `compatibility` and `allowed-tools`
+are optional and are stored, so `memory skills export` can write them back.
 
 ```markdown
 ---
 name: deploy-checklist
 description: Step-by-step deployment checklist for production releases
+license: Apache-2.0
+compatibility: Requires bash and git
+allowed-tools: Read Bash(git:*)
 ---
 # Deploy Checklist
 
@@ -276,6 +306,26 @@ description: Step-by-step deployment checklist for production releases
 2. Tag the release
 ...
 ```
+
+- `name` matches `^[a-z0-9]+(-[a-z0-9]+)*$` and is at most 64 characters;
+  uppercase, dots, underscores and a leading or trailing hyphen are rejected.
+- `description` is at most 1024 characters.
+- `allowed-tools` accepts the space-separated string above or a YAML sequence,
+  one tool per line.
+- A directory import requires `name` to equal the directory name:
+  `deploy-checklist/SKILL.md` must say `name: deploy-checklist`. A mismatch
+  fails the import instead of storing a skill under a name its own path
+  contradicts.
+
+Unknown frontmatter keys are accepted rather than failing the import.
+
+**Limits**
+
+One file is at most 1 MiB, and a whole skill at most 5 MiB across 200 files. An
+operator raises these with `SKILL_MAX_FILE_SIZE_BYTES`,
+`SKILL_MAX_BUNDLE_SIZE_BYTES` and `SKILL_MAX_BUNDLE_FILES`, up to the storage
+ceilings of 16 MiB per file, 64 MiB per skill and 1000 files. A bundle over a
+limit is rejected as a whole; nothing is stored partially.
 
 **Get, update, delete**
 
@@ -292,19 +342,46 @@ memory skills delete <id> --confirm   # skip confirmation prompt
 | Scope | Created via | Visible to |
 |---|---|---|
 | Global | `POST /api/skills` (no project) | All agents in all projects |
+| Organization-scoped | `POST /api/orgs/:orgId/skills` | Agents in the organization's projects |
 | Project-scoped | `POST /api/projects/:id/skills` | Agents in that project only |
 
 When a project-scoped skill has the same name as a global skill, the project-scoped version takes precedence for agents in that project.
 
-### Seed from existing SKILL.md files
+### Export and validate
 
-If you have existing `.agents/skills/*/SKILL.md` files following the OpenCode format, import them all at once:
+`memory skills export` writes a stored skill back to disk as an agentskills.io
+directory: `SKILL.md` carrying its name, description and stored optional fields,
+plus every stored file at its relative path with its stored mode (0644 or 0755).
 
 ```bash
-for f in .agents/skills/*/SKILL.md; do
-  memory skills import "$f"
-done
+memory skills export deploy-checklist --dir ./skills
 ```
+
+That creates `./skills/deploy-checklist/SKILL.md` and its files, so the
+frontmatter name and the directory name match — which is what a later
+`memory skills import --from-dir ./skills` requires. An existing non-empty
+`<dir>/<name>` is left untouched unless you pass `--force`, and a forced export
+is a full replacement: a file the skill no longer stores does not linger.
+
+The download is verified against the checksums the server recorded before
+anything is written, so a truncated transfer fails the export rather than
+writing other bytes.
+
+`memory skills validate` runs the bundle checks locally, without contacting the
+server — frontmatter (`name`, `description` and the description cap), `name`
+equal to the directory name, contained relative paths, no symbolic links, the
+two stored modes, and the default caps above. It prints every problem it finds,
+not just the first.
+
+```bash
+memory skills validate ./skills/deploy-checklist
+memory skills validate ./skills
+memory skills validate ./skills --json
+```
+
+A directory that contains `SKILL.md` is validated as one skill; otherwise each
+of its immediate subdirectories that contains one is. The exit status is
+non-zero when an error was found; warnings alone do not fail.
 
 ### Automatic skill capture (opt-in)
 
@@ -528,6 +605,9 @@ memory skills create --name <n> --description <d> --content-file <path> [--proje
 memory skills update <id> [--description <d>] [--content-file <path>]
 memory skills delete <id> [--confirm]
 memory skills import <path/to/SKILL.md> [--project <id>]
+memory skills import --from-dir <dir> [--all] [--project <id>]
+memory skills export <name> --dir <parent> [--force] [--project <id>]
+memory skills validate <dir> [dir...] [--json]
 ```
 
 ---
