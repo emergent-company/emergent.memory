@@ -394,9 +394,9 @@ func catalogRequestedReservedRoot(requested []string) []string {
 // names the reserved root, whether it names it alone or beside other types.
 // Both shapes get byte-identical text on purpose: the refusal is about the
 // caller's names, not about how many of them the projection would have kept, so
-// a client that sends {"Thing","Movie"} learns the same rule and the same
-// consequence as one that sends {"Thing"} — the whole request installs nothing,
-// which is what stops the silent drop #1515 left behind.
+// a client that sends the root beside another type learns the same rule and the
+// same consequence as one that sends the root alone — the whole request installs
+// nothing, which is what stops the silent drop #1515 left behind.
 func catalogReservedRootMessage(named []string) string {
 	quoted := make([]string, 0, len(named))
 	for _, name := range named {
