@@ -185,7 +185,8 @@ func TestBatch9IconsRenderable(t *testing.T) {
 // ancestry expansion. No relationship is declared by the batch: every pair
 // below is a consequence of the new types sitting under Place and CivicStructure.
 // The batch adds 18 Place-descendant types, which grows the Place cross-product
-// by 2,826 deduplicated pairs (7,541 -> 10,367), well inside maxAncestryPairs.
+// by 2,826 deduplicated pairs (measured 7,541 -> 10,367 against origin/dev
+// b843d1ad3), well inside maxAncestryPairs.
 func TestBatch9RelationshipExpansion(t *testing.T) {
 	cat := loadCat(t)
 	for _, pair := range []struct{ name, source, target string }{
