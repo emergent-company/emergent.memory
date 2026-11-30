@@ -9,7 +9,7 @@ import (
 type SchemaRegistryEntryDTO struct {
 	ID            string  `json:"id"`
 	Type          string  `json:"type"`
-	Source        string  `json:"source"` // 'template', 'custom', 'discovered'
+	Source        string  `json:"source"` // 'template', 'custom', 'discovered', 'catalog' (a projected ancestor)
 	SchemaID      *string `json:"schema_id,omitempty"`
 	SchemaName    *string `json:"schema_name,omitempty"`
 	SchemaVersion int     `json:"schema_version"`
@@ -116,7 +116,7 @@ type ObjectTypeHistoryResponse struct {
 // ListTypesQuery contains query parameters for listing types
 type ListTypesQuery struct {
 	EnabledOnly bool   `query:"enabled_only"`
-	Source      string `query:"source"` // 'template', 'custom', 'discovered', 'all'
+	Source      string `query:"source"` // 'template', 'custom', 'discovered', 'catalog', 'all'
 	Search      string `query:"search"`
 	Namespace   string `query:"namespace"` // filter by namespace; "all" returns everything; default returns only namespace=NULL
 }

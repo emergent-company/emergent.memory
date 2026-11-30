@@ -102,6 +102,7 @@ func (h *Handler) RetryDiscovery(c echo.Context) error {
 // GetJobStatus handles GET /discovery-jobs/:jobId
 // @Summary      Get discovery job status
 // @Description  Retrieves the current status, progress, and results of a discovery job
+// @Description  Each discovered type reports "parent": the canonical supertype the run resolved it under when it aligned onto a shipped catalog type (Movie -> CreativeWork). The model never supplies it, and a discovered name the catalog does not know carries no parent, which reads as a child of the reserved root Thing.
 // @Tags         discovery-jobs
 // @Accept       json
 // @Produce      json
@@ -193,6 +194,7 @@ func (h *Handler) CancelJob(c echo.Context) error {
 // FinalizeDiscovery handles POST /discovery-jobs/:jobId/finalize
 // @Summary      Finalize discovery job
 // @Description  Creates or extends a schema from discovered types and relationships
+// @Description  A selected type may carry "parent", the canonical supertype the job discovered it under, so the finalised pack keeps the catalog's tree edge. Omitted, the type is installed as a child of the reserved root Thing.
 // @Tags         discovery-jobs
 // @Accept       json
 // @Produce      json
