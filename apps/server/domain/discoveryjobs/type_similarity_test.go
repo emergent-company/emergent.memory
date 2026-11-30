@@ -2,6 +2,7 @@ package discoveryjobs
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -173,8 +174,11 @@ func TestMergeSemanticallySimilarTypesAdoptsTaxonomySchema(t *testing.T) {
 
 // TestMergeSemanticallySimilarTypesInstalledTypeKeepsOwnSchema pins that a
 // project type that is already installed under a taxonomy name is authoritative:
-// a match onto it must not replace its description/properties/required with the
-// taxonomy schema.
+// the classifier match is a rename, so it must not replace the proposal's
+// description/properties/required with the taxonomy schema. What happens to a
+// property the project's declaration does not carry is reconcile's decision, not
+// the classifier's: the follow-through assertions below show `founded` refused at
+// the pack and reported as an extension of Organization (task 5.4).
 func TestMergeSemanticallySimilarTypesInstalledTypeKeepsOwnSchema(t *testing.T) {
 	svc := &Service{
 		typeSimilarity: &fakeTypeSimilarity{mapping: map[string]string{"Studio": "Organization"}},
@@ -186,6 +190,13 @@ func TestMergeSemanticallySimilarTypesInstalledTypeKeepsOwnSchema(t *testing.T) 
 		}},
 		log: quietLogger(),
 	}
+	registeredRows := []RegisteredType{{
+		Name:       "Organization",
+		Definition: json.RawMessage(`{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}`),
+	}}
+	// The classifier is handed names only — its prompt has never carried a parent
+	// hint — so the merge call takes the names and reconcile takes the rows.
+	registeredNames := registeredTypeNames(registeredRows)
 
 	out := svc.mergeSemanticallySimilarTypes(context.Background(),
 		[]DiscoveredType{{
@@ -193,7 +204,7 @@ func TestMergeSemanticallySimilarTypesInstalledTypeKeepsOwnSchema(t *testing.T) 
 			Description: "the project's own description",
 			Properties:  map[string]any{"founded": map[string]any{"type": "number"}},
 		}},
-		[]string{"Organization"}, nil)
+		registeredNames, nil)
 
 	got := out[0]
 	if got.TypeName != "Organization" {
@@ -206,10 +217,30 @@ func TestMergeSemanticallySimilarTypesInstalledTypeKeepsOwnSchema(t *testing.T) 
 		t.Fatalf("installed type must not inherit taxonomy properties: %v", got.Properties)
 	}
 	if _, ok := got.Properties["founded"]; !ok {
-		t.Fatalf("installed type must keep its own properties: %v", got.Properties)
+		t.Fatalf("the classifier keeps the proposal's payload for reconcile to judge: %v", got.Properties)
 	}
 	if len(got.RequiredProperties) != 0 {
 		t.Fatalf("installed type must not inherit taxonomy required, got %v", got.RequiredProperties)
+	}
+
+	reconciled := svc.reconcileDiscoveredSchema(registeredRows, nil, out, nil)
+	organization := reconciled.ObjectTypeSchemas["Organization"].(map[string]any)
+	properties := organization["properties"].(map[string]any)
+	if _, ok := properties["founded"]; ok {
+		t.Fatalf("the pack must carry the registered definition, not the proposal's: %v", properties)
+	}
+	if _, ok := properties["name"]; !ok {
+		t.Fatalf("the pack must carry the registered definition's name: %v", properties)
+	}
+	if len(reconciled.Extensions) != 1 {
+		t.Fatalf("a redefinition must be reported once, got %d", len(reconciled.Extensions))
+	}
+	extension := reconciled.Extensions[0]
+	if extension.ExtendsType != "Organization" || extension.ProposedName != "Studio" {
+		t.Fatalf("extension = %+v, want Studio extending Organization", extension)
+	}
+	if len(extension.AddedProperties) != 1 || extension.AddedProperties[0] != "founded" {
+		t.Fatalf("extension added properties = %v, want [founded]", extension.AddedProperties)
 	}
 }
 
@@ -401,7 +432,7 @@ func TestMergeSemanticallySimilarTypesKeepsANearNameBelowThreshold(t *testing.T)
 		t.Fatalf("a sub-threshold match must keep the discovered name, got %+v", typeNames(merged))
 	}
 
-	reconciled := svc.reconcileDiscoveredSchema(registered, nil, merged, nil)
+	reconciled := svc.reconcileDiscoveredSchema(registeredTypesFromNames(registered), nil, merged, nil)
 	if got := typeNames(reconciled.Types); len(got) != 1 || got[0] != "Company" {
 		t.Fatalf("the near-name must stay its own type, got %v", got)
 	}
@@ -415,5 +446,54 @@ func TestMergeSemanticallySimilarTypesKeepsANearNameBelowThreshold(t *testing.T)
 	}
 	if _, ok := definition["properties"].(map[string]any)["name"]; !ok {
 		t.Fatalf("Company kept its own property: %v", definition["properties"])
+	}
+}
+
+// capturingTypeSimilarity records the comparison set the classifier is handed, so
+// a test can assert on what the production path actually offers the model.
+type capturingTypeSimilarity struct{ existing []ExistingType }
+
+func (c *capturingTypeSimilarity) Resolve(_ context.Context, _ []DiscoveredType, existing []ExistingType) (map[string]string, error) {
+	c.existing = existing
+	return map[string]string{}, nil
+}
+
+// TestSemanticClassifierPromptCarriesNoParentHint pins the input the semantic
+// classifier is given: names only, exactly as before definitions were threaded
+// through the reconcile. A registered type WITH a parent must reach the classifier
+// with no parent, and the rendered classification prompt must be byte-identical to
+// the one a parent-less entry produces — otherwise threading `[]RegisteredType`
+// through this path would silently change model input (and so what merges) for
+// discovery runs and for manual finalize.
+func TestSemanticClassifierPromptCarriesNoParentHint(t *testing.T) {
+	capture := &capturingTypeSimilarity{}
+	svc := &Service{typeSimilarity: capture, log: quietLogger()}
+	rows := []RegisteredType{{Name: "Movie", Parent: "CreativeWork"}}
+
+	svc.mergeSemanticallySimilarTypes(context.Background(),
+		[]DiscoveredType{{TypeName: "Film", Description: "a film"}}, registeredTypeNames(rows), nil)
+
+	if len(capture.existing) != 1 || capture.existing[0].Name != "Movie" {
+		t.Fatalf("classifier candidates = %+v, want just Movie", capture.existing)
+	}
+	if capture.existing[0].Parent != "" {
+		t.Fatalf("classifier candidate carries a parent hint it never had: %+v", capture.existing[0])
+	}
+
+	discovered := []DiscoveredType{{TypeName: "Film", Description: "a film"}}
+	got := buildTypeClassificationPrompt(discovered, capture.existing)
+	want := buildTypeClassificationPrompt(discovered, []ExistingType{{Name: "Movie"}})
+	if got != want {
+		t.Fatalf("classification prompt differs from the parent-less rendering:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+	if strings.Contains(got, "[parent:") {
+		t.Fatalf("classification prompt must not render a parent hint:\n%s", got)
+	}
+
+	// And the entry builder the classifier uses leaves the parent empty even when
+	// handed a row that has one through registeredTypesFromNames.
+	existing := buildExistingTypes(registeredTypesFromNames([]string{"Movie"}), nil)
+	if existing[0].Parent != "" {
+		t.Fatalf("buildExistingTypes over names produced a parent: %+v", existing[0])
 	}
 }

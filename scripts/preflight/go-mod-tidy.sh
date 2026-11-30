@@ -44,6 +44,9 @@ cd "$root"
 modules=(
   apps/server
   apps/server/pkg/sdk
+  # A nested module, so `go mod tidy` from apps/server never sees it: without a
+  # line here its go.mod can drift with no guard at all.
+  apps/server/pkg/skillbundle
   apps/web-ui/gateway
   apps/connector.linux
   apps/cli

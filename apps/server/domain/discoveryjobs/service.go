@@ -798,7 +798,7 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		// carry the project the way the other finalize LLM calls do.
 		resolveCtx := auth.ContextWithProjectID(ctx, projectID.String())
 		req.IncludedTypes, req.IncludedRelationships = s.resolveIncludedTypes(
-			resolveCtx, registered, current, req.IncludedTypes, req.IncludedRelationships)
+			resolveCtx, registeredTypeNames(registered), current, req.IncludedTypes, req.IncludedRelationships)
 	}
 
 	// Validate includedTypes against discovered candidates. Resolution runs
@@ -1448,8 +1448,9 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 
 	// Semantic merge: map discovered types onto existing project types by
 	// embedding similarity, so discovery converges without a hardcoded synonym
-	// table. Best-effort and nil-safe.
-	refinedTypes = s.mergeSemanticallySimilarTypes(ctx, refinedTypes, registeredTypes, currentSchema)
+	// table. Best-effort and nil-safe. It is handed names, not rows: the
+	// classifier compares names, and its prompt has never carried a parent hint.
+	refinedTypes = s.mergeSemanticallySimilarTypes(ctx, refinedTypes, registeredTypeNames(registeredTypes), currentSchema)
 
 	// Step 4: Discover relationships (if enabled and we have types)
 	var relationships []DiscoveredRelationship
@@ -1542,6 +1543,10 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 		s.handleJobError(ctx, jobID, err)
 		return
 	}
+	// A proposal refused as a redefinition is reported as a candidate extension of
+	// the registered type it resolved to. The pack still carries the registered
+	// definition, so installing it is a refresh rather than a widening (task 5.4).
+	s.recordCandidateExtensions(ctx, jobID, reconciled.Extensions)
 	s.log.Info("reconciled discovered schema",
 		slog.String("job_id", jobID.String()),
 		slog.String("pack_id", schemaID.String()),
@@ -1589,7 +1594,7 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 
 	// Auto-apply (pipeline_mode=auto): gate and install the reconciled pack, or
 	// record why it was declined. Best-effort; never fails the completed job.
-	s.maybeAutoApply(ctx, projectID, jobID, schemaID, refinedTypes, registeredTypes)
+	s.maybeAutoApply(ctx, projectID, jobID, schemaID, refinedTypes, registeredTypeNames(registeredTypes))
 
 	// Auto-ingest (pipeline_mode=auto): extract any never-extracted documents so
 	// a new document whose types all already exist still reaches the graph even
@@ -2895,16 +2900,21 @@ type reconciledDiscoveredSchema struct {
 	ObjectTypeSchemas       JSONMap
 	RelationshipTypeSchemas JSONMap
 	UIConfigs               JSONMap
+	// Extensions are the proposals this run refused as a redefinition of a
+	// registered type. They are reported, never written into the pack (spec
+	// "A redefinition is reported, not written").
+	Extensions []TypeExtension
 }
 
 // projectSchemaState reads what discovery must converge onto: the project's
-// registered type names and its current pending discovered pack. One helper so
-// the pre-relationship read (which the semantic merge needs) and the pre-write
-// re-read (which closes the pack upsert's read-modify-write race) cannot drift.
-func (s *Service) projectSchemaState(ctx context.Context, projectID uuid.UUID) ([]string, *DiscoveredSchemaSnapshot, error) {
-	registered, err := s.repo.RegisteredTypeNames(ctx, projectID)
+// registered types (with their declared definitions), and its current pending
+// discovered pack. One helper so the pre-relationship read (which the semantic
+// merge needs) and the pre-write re-read (which closes the pack upsert's
+// read-modify-write race) cannot drift.
+func (s *Service) projectSchemaState(ctx context.Context, projectID uuid.UUID) ([]RegisteredType, *DiscoveredSchemaSnapshot, error) {
+	registered, err := s.repo.RegisteredTypes(ctx, projectID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read registered type names: %w", err)
+		return nil, nil, fmt.Errorf("read registered types: %w", err)
 	}
 	current, err := s.repo.CurrentDiscoveredSchema(ctx, projectID)
 	if err != nil {
@@ -2913,21 +2923,104 @@ func (s *Service) projectSchemaState(ctx context.Context, projectID uuid.UUID) (
 	return registered, current, nil
 }
 
+// registeredTypeNames returns the names of registered types in the read's own
+// order. Callers that only key on names (the spelling resolver, the catalogue
+// parent pass, the auto-apply gate) use this rather than a second query, so
+// nothing can order or filter the same rows differently.
+func registeredTypeNames(registered []RegisteredType) []string {
+	names := make([]string, 0, len(registered))
+	for _, t := range registered {
+		names = append(names, t.Name)
+	}
+	return names
+}
+
+// TypeExtension records a proposal that would have redefined a registered type:
+// the registered type it resolved to, the name the run proposed, and the parts
+// of the proposal the registered declaration does not carry. The pack keeps the
+// registered definition; the differing part is reported as a candidate extension
+// instead of being written into the type (spec "A redefinition is reported, not
+// written", design D4).
+type TypeExtension struct {
+	// ProposedName is the name the run proposed, before the spelling resolver or
+	// the semantic classifier converged it onto ExtendsType.
+	ProposedName string
+	// ExtendsType is the registered type the proposal would have redefined.
+	ExtendsType string
+	// ProposedProperties holds the proposal's property definitions that the
+	// registered type does not declare under the same type, keyed by name. It is
+	// what the candidate row stores as its inferred schema.
+	ProposedProperties map[string]any
+	// AddedProperties lists, sorted, the proposed property names the registered
+	// type does not declare.
+	AddedProperties []string
+	// ChangedProperties lists, sorted, the shared property names whose definition
+	// differs from the registered type's in any facet — `type`, `enum`, `format`,
+	// a numeric or length bound, `pattern`, `items`, `additionalProperties`,
+	// `oneOf`/`anyOf`/`$ref`/`const`, or an annotation such as `description`.
+	ChangedProperties []string
+	// ChangedDefinition lists, sorted, the type-level schema keys the proposal
+	// declares with a value the registered declaration does not carry (`type`,
+	// `additionalProperties`, `oneOf`, …). `parent`, `properties` and `required`
+	// are excluded: the edge is not discovery's, and the other two are compared on
+	// their own.
+	ChangedDefinition []string
+	// MissingRequired lists, sorted, the required entries the proposal declares
+	// that the registered type's own `required` list does not.
+	MissingRequired []string
+	// Confidence is the proposing type's own confidence, carried so the
+	// extension row reads as a candidate rather than a fabricated one.
+	Confidence float32
+}
+
+// Conflict renders the reason the proposal was refused, for the candidate row's
+// extraction context.
+func (e TypeExtension) Conflict() string {
+	var parts []string
+	if len(e.AddedProperties) > 0 {
+		parts = append(parts, "adds properties "+strings.Join(e.AddedProperties, ", "))
+	}
+	if len(e.ChangedProperties) > 0 {
+		parts = append(parts, "changes properties "+strings.Join(e.ChangedProperties, ", "))
+	}
+	if len(e.ChangedDefinition) > 0 {
+		parts = append(parts, "changes the definition of "+strings.Join(e.ChangedDefinition, ", "))
+	}
+	if len(e.MissingRequired) > 0 {
+		parts = append(parts, "requires "+strings.Join(e.MissingRequired, ", "))
+	}
+	if len(parts) == 0 {
+		return "differs from the registered definition"
+	}
+	return "differs from the registered definition: " + strings.Join(parts, "; ")
+}
+
 // reconcileDiscoveredSchema collapses newly discovered types onto the names the
 // project already uses (registered types first, then the current discovered
 // pack) and merges every duplicate into one type. Existing pack entries are
 // carried forward, so a run converges instead of dropping types another run
 // found; only near-duplicate keys are normalized, and no graph object rows are
 // touched.
+//
+// A name a registered type owns is judged against that type's declared
+// definition (design D4). A proposal the declaration already covers is a reuse:
+// the pack carries the registered definition, so applying it is a refresh rather
+// than a widening. A proposal that adds a property, changes a shared property's
+// definition (any facet, including `enum` or a bound), or requires an entry the
+// declaration lacks is a redefinition: the pack still carries the registered
+// definition and the differing part is returned as a
+// TypeExtension for the caller to record (spec "A redefinition is reported, not
+// written"). There is no ownership carve-out: this holds for a type discovery
+// itself installed earlier, which is the silent widening this replaces.
 func (s *Service) reconcileDiscoveredSchema(
-	registered []string,
+	registered []RegisteredType,
 	current *DiscoveredSchemaSnapshot,
 	types []DiscoveredType,
 	relationships []DiscoveredRelationship,
 ) reconciledDiscoveredSchema {
 	resolver := typehygiene.NewResolver()
-	for _, name := range registered {
-		resolver.Add(name)
+	for _, reg := range registered {
+		resolver.Add(reg.Name)
 	}
 	var currentObjects, currentRelationships, currentUI JSONMap
 	if current != nil {
@@ -2941,14 +3034,18 @@ func (s *Service) reconcileDiscoveredSchema(
 
 	canonicalTypes := make([]DiscoveredType, 0, len(types))
 	for _, t := range types {
+		proposed := t.TypeName
 		t.TypeName = resolver.ResolveOrAdd(t.TypeName)
+		if t.ProposedName == "" {
+			t.ProposedName = proposed
+		}
 		canonicalTypes = append(canonicalTypes, t)
 	}
 	mergedTypes := mergeDiscoveredTypes(canonicalTypes)
 	// Install an aligned type under the catalog's own parent, so the tree the
 	// registry stores is the catalog's tree rather than a flat set of roots. The
 	// model never chooses a parent; a type the project already owns keeps its edge.
-	mergedTypes = s.applyCatalogParents(mergedTypes, registered)
+	mergedTypes = s.applyCatalogParents(mergedTypes, registeredTypeNames(registered))
 
 	canonicalRelationships := make([]DiscoveredRelationship, 0, len(relationships))
 	for _, rel := range relationships {
@@ -2958,13 +3055,49 @@ func (s *Service) reconcileDiscoveredSchema(
 	}
 	canonicalRelationships = dedupeDiscoveredRelationships(canonicalRelationships)
 
+	registeredDefs := registeredDefinitions(registered)
 	objectSchemas := rekeyObjectSchemas(currentObjects, resolver)
-	for name, schema := range s.typesToObjectSchemas(mergedTypes) {
+	var extensions []TypeExtension
+	generated := s.typesToObjectSchemas(mergedTypes)
+	for _, name := range sortedMapKeys(generated) {
+		schema := generated[name]
+		def, isRegistered := registeredDefs[strings.ToLower(name)]
+		if isRegistered {
+			// A registered name never takes the proposal's definition, whether the
+			// proposal is compatible (a reuse: carry the declared definition) or a
+			// redefinition (refuse the difference, carry the declared definition and
+			// report the extension below).
+			objectSchemas[name] = declaredDefinition(def)
+			proposal := mergedTypeFor(mergedTypes, name)
+			if extension, different := extensionFor(name, schema, def, proposal); different {
+				extensions = append(extensions, extension)
+				if s.log != nil {
+					s.log.Info("discovery proposal refused as a redefinition; recorded as a candidate extension",
+						slog.String("proposed", extension.ProposedName),
+						slog.String("registered", extension.ExtendsType),
+						slog.String("conflict", extension.Conflict()))
+				}
+			}
+			continue
+		}
 		if existing, ok := objectSchemas[name]; ok {
 			objectSchemas[name] = mergeObjectSchemaValues(existing, schema)
 			continue
 		}
 		objectSchemas[name] = schema
+	}
+	// The pack is carried forward across runs (one row, upserted in place), so an
+	// entry for a registered name can predate this run. It is normalized too: the
+	// row's declaration is the only definition discovery may put in the pack for
+	// that name, so a union an earlier run wrote is replaced rather than reaching
+	// apply. No extension is recorded here — the proposal that produced it was
+	// reported by the run that made it.
+	for _, name := range sortedMapKeys(objectSchemas) {
+		def, ok := registeredDefs[strings.ToLower(name)]
+		if !ok {
+			continue
+		}
+		objectSchemas[name] = declaredDefinition(def)
 	}
 	uiConfigs := rekeyFlatMap(currentUI, resolver)
 	for name, config := range s.typesToUIConfigs(mergedTypes) {
@@ -2987,6 +3120,272 @@ func (s *Service) reconcileDiscoveredSchema(
 		ObjectTypeSchemas:       objectSchemas,
 		RelationshipTypeSchemas: relationshipSchemas,
 		UIConfigs:               uiConfigs,
+		Extensions:              extensions,
+	}
+}
+
+// registeredDefinitions decodes each registered type's declared definition into
+// a pack-shaped map, keyed by folded name. A row whose definition cannot be read
+// is absent, so the caller falls back to carrying the proposal rather than
+// refusing a type on an unreadable declaration. An empty object is a declaration
+// that declares nothing — a real, if bare, definition — and is compared as such.
+func registeredDefinitions(registered []RegisteredType) map[string]JSONMap {
+	out := make(map[string]JSONMap, len(registered))
+	for _, reg := range registered {
+		if len(reg.Definition) == 0 {
+			continue
+		}
+		def := JSONMap{}
+		if err := json.Unmarshal(reg.Definition, &def); err != nil {
+			continue
+		}
+		if def == nil {
+			def = JSONMap{}
+		}
+		out[strings.ToLower(strings.TrimSpace(reg.Name))] = def
+	}
+	return out
+}
+
+// declaredDefinition copies a registered type's declared definition for the pack.
+// It is deliberately verbatim: discoveryOwnedTypes classifies a row by exact jsonb
+// equality between the pack declaration and the registry row's json_schema, so an
+// entry that injected or dropped a key (a "parent" the row does not carry, say)
+// would read as a project edit: the apply files it under curated_types and never
+// rewrites it, instead of refreshing it. (preserved_types is the different class of
+// a row the pack does not own — schema_id NULL or foreign — not this one.)
+func declaredDefinition(def JSONMap) map[string]any {
+	out := make(map[string]any, len(def))
+	for key, value := range def {
+		out[key] = value
+	}
+	return out
+}
+
+// mergedTypeFor returns the merged type a canonical name resolves to, so an
+// extension record can name the run's own proposal spelling and carry its
+// confidence.
+func mergedTypeFor(types []DiscoveredType, canonicalName string) DiscoveredType {
+	for _, t := range types {
+		if strings.EqualFold(t.TypeName, canonicalName) {
+			return t
+		}
+	}
+	return DiscoveredType{TypeName: canonicalName}
+}
+
+// proposedNameOf returns the name the run proposed before it was converged onto
+// canonicalName, falling back to the canonical spelling when the run proposed it
+// under that name already.
+func proposedNameOf(proposal DiscoveredType) string {
+	if proposal.ProposedName != "" {
+		return proposal.ProposedName
+	}
+	return proposal.TypeName
+}
+
+// extensionFor compares a proposal's pack-shaped definition against a registered
+// type's declared definition. It reports different=true and an extension when the
+// proposal would redefine the type. The rule is exactly this list:
+//
+//   - a proposed property the declaration does not declare;
+//   - a shared property whose whole definition differs. Every facet is compared —
+//     `type`, `enum`, `format`, a numeric or length bound, `pattern`, `items`,
+//     `additionalProperties`, `oneOf`/`anyOf`/`$ref`/`const`, and an annotation
+//     such as `description` or `title`. There is deliberately no "semantic facets
+//     only" carve-out: a closed list of facets that count is a list that silently
+//     misses the next keyword, and this record is what a reviewer reads before
+//     deciding whether the extension is wanted;
+//   - a proposed `required` entry the declaration's own `required` list lacks;
+//   - a type-level schema key the proposal declares with a value the declaration
+//     does not carry, excluding `parent` (the edge is not discovery's),
+//     `properties` and `required` (compared above). The top-level `type` is the one
+//     exception: a declaration that omits it is read as the `"object"` schema the
+//     pack builder always emits, so a compatible reuse of a row stored without a
+//     top-level `type` is not recorded as a redefinition on every run.
+//
+// A proposal that OMITS a declared property or a declared type-level key is a
+// subset, not a redefinition: nothing is added or changed, so nothing is
+// recorded. A narrowed `required` list is therefore not an extension either.
+func extensionFor(canonicalName string, proposed any, declared JSONMap, proposal DiscoveredType) (TypeExtension, bool) {
+	proposedDefinition := asPropertyMap(proposed)
+	proposedProps := asPropertyMap(proposedDefinition["properties"])
+	declaredProps := asPropertyMap(declared["properties"])
+	declaredRequired := stringListSet(declared["required"])
+
+	extension := TypeExtension{
+		ProposedName:       proposedNameOf(proposal),
+		ExtendsType:        canonicalName,
+		ProposedProperties: make(map[string]any),
+		Confidence:         proposal.Confidence,
+	}
+	for _, name := range sortedMapKeys(proposedProps) {
+		proposedProp := proposedProps[name]
+		declaredProp, ok := declaredProps[name]
+		if !ok {
+			extension.AddedProperties = append(extension.AddedProperties, name)
+			extension.ProposedProperties[name] = proposedProp
+			continue
+		}
+		if !jsonValueEqual(proposedProp, declaredProp) {
+			extension.ChangedProperties = append(extension.ChangedProperties, name)
+			extension.ProposedProperties[name] = proposedProp
+		}
+	}
+	for _, name := range stringList(proposedDefinition["required"]) {
+		if !declaredRequired[name] {
+			extension.MissingRequired = append(extension.MissingRequired, name)
+		}
+	}
+	extension.ChangedDefinition = changedTypeLevelKeys(proposedDefinition, declared)
+	if len(extension.AddedProperties) == 0 && len(extension.ChangedProperties) == 0 &&
+		len(extension.ChangedDefinition) == 0 && len(extension.MissingRequired) == 0 {
+		return TypeExtension{}, false
+	}
+	return extension, true
+}
+
+// changedTypeLevelKeys returns, sorted, the keys the proposal declares at the type
+// level with a value the declaration does not carry. `parent` is excluded because
+// discovery does not own that edge (applyCatalogParents does), and `properties`
+// and `required` because extensionFor compares them on their own. A key the
+// proposal omits is not a change: it is a subset.
+//
+// The proposal side is the pack builder's shape (typesToObjectSchemas emits only
+// `type`, `required`, `properties` and an optional `parent`), while the declared
+// side is the registry row's stored json_schema and may carry any type-level key.
+// In a live run this branch therefore only reaches the declaration's own `type`:
+// the pipeline proposes `"object"`, so a row declared with a different top-level
+// type (or, before typeLevelKeysAgree, with none at all) is the only thing it can
+// report. A type-level `title`/`description` the row carries is never compared
+// because the proposal does not carry one; that is the stored-declaration shape
+// this branch is written for, not the pipeline's. The direct unit test
+// TestExtensionForComparesTypeLevelKeys exercises that fuller shape.
+func changedTypeLevelKeys(proposed, declared map[string]any) []string {
+	var changed []string
+	for _, key := range sortedMapKeys(proposed) {
+		switch key {
+		case "parent", "properties", "required":
+			continue
+		}
+		declaredValue, declaredHas := declared[key]
+		if typeLevelKeysAgree(key, proposed[key], declaredValue, declaredHas) {
+			continue
+		}
+		changed = append(changed, key)
+	}
+	return changed
+}
+
+// typeLevelKeysAgree reports whether a proposed type-level key matches the
+// declaration's. A declaration that omits the top-level `type` is read as
+// `"object"`: that is what the pack builder always emits, and JSON Schema's
+// implicit root type for a `properties`-bearing schema is `object`, so a
+// `source='custom'` row written by an older path without a `type` is not a
+// redefinition on every compatible reuse. Every other type-level key keeps the
+// strict rule — a value the declaration does not carry is a change.
+func typeLevelKeysAgree(key string, proposed, declared any, declaredHas bool) bool {
+	if declaredHas {
+		return jsonValueEqual(proposed, declared)
+	}
+	if key != "type" {
+		return false
+	}
+	proposedType, ok := proposed.(string)
+	return ok && proposedType == "object"
+}
+
+// asPropertyMap reads a `properties` value whatever map spelling decoded JSON
+// into. JSONMap and map[string]any are distinct types, so both are accepted.
+func asPropertyMap(value any) map[string]any {
+	switch m := value.(type) {
+	case map[string]any:
+		return m
+	case JSONMap:
+		return map[string]any(m)
+	}
+	return nil
+}
+
+// jsonValueEqual compares two decoded JSON values by their canonical encoding, so
+// a scalar and the equivalent []any spelling agree, and two maps that decoded in
+// a different key order agree. `encoding/json` sorts map keys, so the encoding is
+// canonical for the shapes a schema stores.
+func jsonValueEqual(a, b any) bool {
+	aJSON, aErr := json.Marshal(a)
+	bJSON, bErr := json.Marshal(b)
+	if aErr != nil || bErr != nil {
+		return false
+	}
+	return string(aJSON) == string(bJSON)
+}
+
+// stringList reads a required-style list whatever slice spelling decoded JSON
+// into.
+func stringList(value any) []string {
+	switch list := value.(type) {
+	case []string:
+		return list
+	case []any:
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// stringListSet returns a set of a required-style list's entries.
+func stringListSet(value any) map[string]bool {
+	list := stringList(value)
+	out := make(map[string]bool, len(list))
+	for _, item := range list {
+		out[item] = true
+	}
+	return out
+}
+
+// recordCandidateExtensions stores one candidate row per proposal this run
+// refused as a redefinition. The row's TypeName is the registered type the
+// proposal resolved to, its InferredSchema is the part of the proposal that type
+// does not declare, and its status is CandidateStatusExtension, so a reviewer can
+// tell a refused extension from a proposal for a new type. Best-effort: a failed
+// insert is logged and never fails the run, exactly as the extraction candidates
+// are.
+func (s *Service) recordCandidateExtensions(ctx context.Context, jobID uuid.UUID, extensions []TypeExtension) {
+	if len(extensions) == 0 {
+		return
+	}
+	now := time.Now()
+	for _, extension := range extensions {
+		inferred := make(JSONMap, len(extension.ProposedProperties))
+		for name, schema := range extension.ProposedProperties {
+			inferred[name] = schema
+		}
+		candidate := &DiscoveryTypeCandidate{
+			ID:                 uuid.New(),
+			JobID:              jobID,
+			TypeName:           extension.ExtendsType,
+			Confidence:         extension.Confidence,
+			InferredSchema:     inferred,
+			RequiredProperties: toJSONStringArray(extension.MissingRequired),
+			ExampleInstances:   JSONArray{},
+			ExtractionContext: strPtr(fmt.Sprintf(
+				"Candidate extension of %s: proposal %q %s",
+				extension.ExtendsType, extension.ProposedName, extension.Conflict())),
+			Status:    CandidateStatusExtension,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := s.repo.CreateTypeCandidate(ctx, candidate); err != nil {
+			s.log.Error("failed to store candidate extension",
+				slog.String("job_id", jobID.String()),
+				slog.String("type_name", extension.ExtendsType),
+				logger.Error(err))
+		}
 	}
 }
 
@@ -3057,9 +3456,23 @@ func mergeDiscoveredTypes(types []DiscoveredType) []DiscoveredType {
 		if len(examples) > 5 {
 			examples = examples[:5]
 		}
+		// The proposal name is the run's own spelling, recorded by the classifier
+		// or the reconcile resolver before it converged this type onto one name.
+		// The highest-confidence member supplies it, falling back to the first
+		// member that carries one.
+		proposedName := best.ProposedName
+		if proposedName == "" {
+			for _, member := range group {
+				if member.ProposedName != "" {
+					proposedName = member.ProposedName
+					break
+				}
+			}
+		}
 
 		merged = append(merged, DiscoveredType{
 			TypeName:           best.TypeName,
+			ProposedName:       proposedName,
 			Description:        best.Description,
 			Confidence:         best.Confidence,
 			Parent:             best.Parent,

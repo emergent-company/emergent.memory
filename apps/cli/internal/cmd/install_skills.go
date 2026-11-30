@@ -9,19 +9,21 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle"
 	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 )
 
 // SkillFrontmatter holds the parsed YAML frontmatter from a SKILL.md file.
 type SkillFrontmatter struct {
-	Name         string             `yaml:"name"`
-	Description  string             `yaml:"description"`
-	Version      string             `yaml:"version"` // flat form: version: "1.0"
-	License      string             `yaml:"license"`
-	AllowedTools []string           `yaml:"allowed-tools"`
-	Experimental bool               `yaml:"experimental"`
-	Metadata     SkillMetadataBlock `yaml:"metadata"`
+	Name          string                 `yaml:"name"`
+	Description   string                 `yaml:"description"`
+	Version       string                 `yaml:"version"` // flat form: version: "1.0"
+	License       string                 `yaml:"license"`
+	Compatibility string                 `yaml:"compatibility"`
+	AllowedTools  skillbundle.StringList `yaml:"allowed-tools"`
+	Experimental  bool                   `yaml:"experimental"`
+	Metadata      SkillMetadataBlock     `yaml:"metadata"`
 }
 
 // SkillMetadataBlock holds the nested metadata sub-block (metadata.version, metadata.author, …).
@@ -198,6 +200,17 @@ type FoundSkill struct {
 	// Metadata is the skill's frontmatter metadata block (author, version, …),
 	// passed through verbatim into the stored skill's provenance metadata.
 	Metadata map[string]any
+	// Compatibility is the agentskills.io optional compatibility field.
+	Compatibility string
+	// AllowedTools is the agentskills.io optional allowed-tools field, accepted
+	// in either the sequence or the space-separated string form.
+	AllowedTools skillbundle.StringList
+	// Dir is the skill directory whose bundle is read on import, relative to FS.
+	// It is empty for a skill imported from a single SKILL.md: that path stores
+	// the body only.
+	Dir string
+	// FS is the filesystem Dir is resolved in; nil means the OS filesystem.
+	FS fs.FS
 }
 
 // discoverSkillsInDir scans a directory for SKILL.md files (either directly or
@@ -256,14 +269,17 @@ func loadFoundSkill(skillDir, skillMDPath string) (FoundSkill, error) {
 	}
 	content := skillContentFromBytes(data)
 	return FoundSkill{
-		Path:         skillMDPath,
-		Name:         fm.Name,
-		Description:  fm.Description,
-		Version:      fm.EffectiveVersion(),
-		License:      fm.License,
-		Content:      content,
-		Experimental: fm.Experimental,
-		Metadata:     fm.metadataMap(),
+		Path:          skillMDPath,
+		Name:          fm.Name,
+		Description:   fm.Description,
+		Version:       fm.EffectiveVersion(),
+		License:       fm.License,
+		Compatibility: fm.Compatibility,
+		AllowedTools:  fm.AllowedTools,
+		Content:       content,
+		Experimental:  fm.Experimental,
+		Metadata:      fm.metadataMap(),
+		Dir:           skillDir,
 	}, nil
 }
 

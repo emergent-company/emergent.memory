@@ -156,7 +156,9 @@ my-blueprint/
   agents/
     deal-desk.yaml
   skills/
-    deal-review/SKILL.md
+    deal-review/SKILL.md         # agentskills.io: frontmatter + Markdown body
+    deal-review/references/faq.md
+    deal-review/scripts/verify.sh  # 0755 is stored executable
   seed/
     objects/Company.jsonl
     relationships/works_at.jsonl
@@ -173,7 +175,7 @@ with `memory blueprints dump <dir> [--types Person,Company]`.
 | Packs | Created if absent (by name+version); **always assigned** to the project |
 | Built-in packs | Shared global row; definitions refreshed on every re-apply |
 | Agents | Create-or-update by name |
-| Skills | Create-or-update by name, global scope |
+| Skills | Create-or-update by name, global scope; the whole directory is one bundle (`name` must equal the directory name), and a re-apply replaces it |
 | Seed objects | Upserted by `key`; objects with **no** `key` are skipped (registry apply path only) |
 | Seed relationships | Deduplicated by the server (`Upsert` on type+endpoints) |
 

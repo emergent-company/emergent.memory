@@ -21,8 +21,9 @@ concurrency:
 env:
   # Every Go step in this workflow resolves through apps/server/go.mod alone,
   # never the repo-root go.work. Both images that ship this binary
-  # (apps/server/Dockerfile and deploy/self-hosted/Dockerfile.server) copy only
-  # apps/server + pkg/sdk, so they build in module mode; workspace MVS instead
+  # (apps/server/Dockerfile and deploy/self-hosted/Dockerfile.server) copy
+  # apps/server plus the module files of every replace target (pkg/sdk,
+  # pkg/skillbundle), so they build in module mode; workspace MVS instead
   # picks the highest version any *other* module requires, which is how the
   # gateway shipped a grpc pin this CI never exercised. A go.mod-only problem
   # here would be invisible until image-build time.
