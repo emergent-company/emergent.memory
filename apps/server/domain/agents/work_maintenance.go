@@ -608,7 +608,18 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 			return
 		}
 	}
-	if skipUnassignedIssue(h.Type, h.Assignee) {
+	if skipUnassignedIssue(ctx, rc.workInvocation, h.ProjectID, h.Type, h.Assignee, h) {
+		return
+	}
+	// A source-dispatched item whose mirrored assignee and board lane are both
+	// gone cannot be routed: an empty assignee matches every listener of the
+	// type. Skip it (the board's stalled overlay surfaces it) instead of
+	// starting duplicate runs (issue #1438).
+	if unrouteableSourceDispatch(ctx, rc.workInvocation, h.ProjectID, h) {
+		rc.log.Info("skipping reconciled work object: source-dispatched item has no lane",
+			slog.String("canonical_id", h.CanonicalID),
+			slog.String("object_type", h.Type),
+		)
 		return
 	}
 	// An issue another lane claimed stays with that lane: the reconciler scans
@@ -621,7 +632,10 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 		)
 		return
 	}
-	agents, err := rc.repo.FindReactionAgentsForType(ctx, h.ProjectID, h.Type, h.Assignee)
+	// Route by the board-owned lane: an item whose mirrored assignee was lost
+	// still carries dispatched_by, so it dispatches to exactly one agent
+	// instead of every listener of the type (issue #1438).
+	agents, err := rc.repo.FindReactionAgentsForType(ctx, h.ProjectID, h.Type, workObjectDispatchAssignee(ctx, rc.workInvocation, h.ProjectID, h))
 	if err != nil {
 		rc.log.Warn("failed to resolve listening agents", slog.String("canonical_id", h.CanonicalID), slog.String("error", err.Error()))
 		return

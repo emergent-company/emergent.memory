@@ -815,7 +815,19 @@ type issueClaimResult struct {
 	ours       bool
 	foreign    bool
 	labels     []string
+	// degraded is the claim write's error when GitHub refused or dropped it.
+	// The claim is a write to the mirror; a degraded claim still lets the
+	// board item (and the run) exist, carrying this reason in its properties
+	// so the item is visibly degraded rather than silently healthy
+	// (issue #1438).
+	degraded string
 }
+
+// issueClaimRetryDelay bounds the single re-read/re-add retry of a claim-label
+// write. The observed production failure is label-propagation lag, so a short
+// wait is enough to distinguish "GitHub has not reflected it yet" from "GitHub
+// dropped it".
+const issueClaimRetryDelay = 250 * time.Millisecond
 
 func sourceAssigneeLogin(src *Source) string {
 	if src == nil || src.Config == nil {
@@ -926,11 +938,55 @@ func issueClaimConflict(issue *githubapp.IssueState, responsible, sourceID strin
 	return ours, false
 }
 
+// boardIssueDispatchMarker returns the durable dispatch claim a source trigger
+// wrote to the board item: the source that owns it and the lane it was sent to.
+// ok is false when the item carries no dispatch marker, so an observation-only
+// mirror is never mistaken for a claim.
+func boardIssueDispatchMarker(obj *graph.GraphObject) (sourceID, lane string, ok bool) {
+	if obj == nil || obj.Properties == nil {
+		return "", "", false
+	}
+	triggerID, _ := obj.Properties["source_trigger_id"].(string)
+	lane, _ = obj.Properties[agents.SourceDispatchedByProperty].(string)
+	if strings.TrimSpace(triggerID) == "" && strings.TrimSpace(lane) == "" {
+		return "", "", false
+	}
+	sourceID, _ = obj.Properties["source_id"].(string)
+	return strings.TrimSpace(sourceID), strings.TrimSpace(lane), true
+}
+
+// boardIssueClaimConflict classifies a board item's durable dispatch marker
+// against this delivery. It is the cross-process one-owner guard that survives
+// a degraded claim-label write: an item dispatched for another source, or (with
+// no source recorded) to another lane, is foreign; one dispatched for this
+// source is ours and must not start a second run (issue #1438).
+func boardIssueClaimConflict(obj *graph.GraphObject, sourceID uuid.UUID, agentName string) (ours, foreign bool) {
+	owner, lane, ok := boardIssueDispatchMarker(obj)
+	if !ok {
+		return false, false
+	}
+	if owner != "" {
+		if sourceID == uuid.Nil || strings.EqualFold(owner, sourceID.String()) {
+			return true, false
+		}
+		return false, true
+	}
+	if lane != "" {
+		if strings.EqualFold(lane, agentName) {
+			return true, false
+		}
+		return false, true
+	}
+	// A trigger marker with neither owner nor lane attributes the item to
+	// nobody: do not start a second run on a claim we cannot prove is ours.
+	return false, true
+}
+
 // claimIssue reads the live GitHub claim state and, when write is true, performs
 // the claim. write is false for a delivery that cannot start work (anything but
 // opened/reopened): such a delivery may observe a claim to mirror labels and
 // refuse a peer's, but must never add labels, assign, or post a receipt.
-func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourceEvent, src *Source, repoName, agentName string, write bool) (issueClaimResult, error) {
+func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourceEvent, src *Source, repoName, agentName string, write bool, existing *graph.GraphObject) (issueClaimResult, error) {
 	login := sourceAssigneeLogin(src)
 	if login == "" {
 		return issueClaimResult{}, nil
@@ -949,6 +1005,20 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 	if foreign {
 		result.foreign = true
 		return result, nil
+	}
+	// A degraded claim rolls the mirror back so the issue stays honest, but that
+	// rollback also removes the only cross-process one-owner guard. The board
+	// marker is written by this dispatch and survives the rollback, so honour
+	// it: an item already dispatched for another source (or, with no source
+	// recorded, to another lane) is a peer's claim even though GitHub shows
+	// none, and one already dispatched for this source is ours — it must not
+	// post a second receipt or start a second run (issue #1438).
+	if boardOurs, boardForeign := boardIssueClaimConflict(existing, src.ID, agentName); boardForeign {
+		result.ours = ours
+		result.foreign = true
+		return result, nil
+	} else if boardOurs {
+		ours = true
 	}
 	result.ours = ours
 	if !write {
@@ -982,23 +1052,37 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 		}
 	}
 	if len(missing) > 0 {
-		added, err := client.AddIssueLabels(ctx, repoName, v.Payload.Issue.Number, missing)
-		if err == nil {
-			for _, label := range missing {
-				if !hasIssueLabel(added, label) {
-					err = fmt.Errorf("label %q was not applied", label)
-					break
+		if err := applyClaimLabels(ctx, client, repoName, v.Payload.Issue.Number, missing); err != nil {
+			// A claim-label write is a write to the mirror and the mirror may never
+			// cancel the dispatch (issue #1438). Retry once after a short wait: the
+			// observed failure is label-propagation lag, and the add response is the
+			// only thing that disagreed. When the retry also fails, roll the mirror
+			// back so it stays honest, but degrade instead of aborting: the board
+			// item is still created and the run still starts, carrying the reason.
+			select {
+			case <-ctx.Done():
+				return result, fmt.Errorf("sources: wait before retrying issue claim labels: %w", ctx.Err())
+			case <-time.After(issueClaimRetryDelay):
+			}
+			retryErr := retryClaimLabels(ctx, client, repoName, v.Payload.Issue.Number, missing)
+			if retryErr != nil {
+				for _, label := range missing {
+					_ = client.RemoveIssueLabel(ctx, repoName, v.Payload.Issue.Number, label)
 				}
+				if needAssignee {
+					_ = client.RemoveIssueAssignees(ctx, repoName, v.Payload.Issue.Number, []string{login})
+				}
+				// The board renders this property, so it names only the claim
+				// labels we tried to write. The GitHub error can echo an upstream
+				// response body, so it stays in the server log.
+				result.degraded = fmt.Sprintf("sources: add issue claim labels: %s", strings.Join(missing, ", "))
+				if d.log != nil {
+					d.log.Warn("issue claim degraded; dispatching anyway",
+						"repo", repoName, "issue", v.Payload.Issue.Number,
+						"labels", strings.Join(missing, ", "), "error", retryErr)
+				}
+				return result, nil
 			}
-		}
-		if err != nil {
-			for _, label := range missing {
-				_ = client.RemoveIssueLabel(ctx, repoName, v.Payload.Issue.Number, label)
-			}
-			if needAssignee {
-				_ = client.RemoveIssueAssignees(ctx, repoName, v.Payload.Issue.Number, []string{login})
-			}
-			return result, fmt.Errorf("sources: add issue claim labels: %w", err)
 		}
 		result.labels = mergeIssueLabels(result.labels, missing...)
 	}
@@ -1012,6 +1096,50 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 		}
 	}
 	return result, nil
+}
+
+// applyClaimLabels adds the missing claim labels and verifies the add response.
+// GitHub silently ignores an unknown label, and an add response can lag the
+// write, so a label the caller asked for and did not get back is the signal to
+// retry.
+func applyClaimLabels(ctx context.Context, client *githubapp.Client, repoName string, number int, missing []string) error {
+	added, err := client.AddIssueLabels(ctx, repoName, number, missing)
+	if err != nil {
+		return err
+	}
+	for _, label := range missing {
+		if !hasIssueLabel(added, label) {
+			return fmt.Errorf("label %q was not applied", label)
+		}
+	}
+	return nil
+}
+
+// retryClaimLabels re-ensures every claim label and re-adds them once, then
+// falls back to a re-read: a write that landed but is not reflected in the add
+// response yet is a success, not a failure (issue #1438).
+func retryClaimLabels(ctx context.Context, client *githubapp.Client, repoName string, number int, missing []string) error {
+	for _, label := range missing {
+		color, description := issueClaimLabelStyle(label)
+		if err := client.EnsureIssueLabel(ctx, repoName, label, color, description); err != nil {
+			return fmt.Errorf("sources: ensure issue claim label %q: %w", label, err)
+		}
+	}
+	addErr := applyClaimLabels(ctx, client, repoName, number, missing)
+	if addErr == nil {
+		return nil
+	}
+	issue, err := client.GetIssue(ctx, repoName, number)
+	if err != nil {
+		return addErr
+	}
+	applied := issueLabelNames(issue)
+	for _, label := range missing {
+		if !hasIssueLabel(applied, label) {
+			return fmt.Errorf("%w (re-read: label %q still absent)", addErr, label)
+		}
+	}
+	return nil
 }
 
 // issueSubjectLockKey is the per-subject identity sibling issue deliveries
@@ -1125,7 +1253,7 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		(existing != nil && (status == "ready" || status == "in_progress")))
 	claim := issueClaimResult{}
 	if checkClaim {
-		claim, err = d.claimIssue(ctx, v, src, repoName, agentName, writeClaim)
+		claim, err = d.claimIssue(ctx, v, src, repoName, agentName, writeClaim, existing)
 		if err != nil {
 			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 			return err
@@ -1179,11 +1307,43 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	if claim.foreign {
 		props["claim_conflict"] = true
 	}
-	if trigger != nil && !closed && assignee != "" {
+	if claim.degraded != "" {
+		props["claim_degraded"] = claim.degraded
+	}
+	// Only a delivery that actually starts work may write the dispatch markers:
+	// `checkClaim` is deliberately true for a non-start delivery (an edit or a
+	// label change on an existing ready item) so it can mirror labels and refuse
+	// a peer's claim, but such a delivery must never make the item look
+	// source-dispatched. Stamping it would let the reconciler skip the
+	// unassigned-backfill guard for an item no trigger started and enqueue a run
+	// — the bulk-backfill storm this path exists to prevent (issue #1438).
+	if wantStart && trigger != nil && !closed && !claim.foreign {
 		// Only the server-owned trigger id is stored. The invocation (including
 		// the credential request) is re-resolved from kb.source_triggers by the
-		// board, so a writable graph property can never mint a write token.
+		// board, so a writable graph property can never mint a write token. The
+		// board treats the property as a pointer only: a source dispatch is
+		// eligible exactly when the pointed-at kb.source_triggers row exists
+		// (agents.WorkInvocationResolver.ResolveSourceTriggerRow), so a writer
+		// who sets the property without a row gets nothing (issue #1438).
+		//
+		// The id is written independently of the mirrored GitHub assignee: an
+		// item a source trigger minted is ours by construction, and a failed or
+		// lagging claim-label/assignee write must not erase the only marker that
+		// says so (issue #1438).
 		props["source_trigger_id"] = trigger.ID.String()
+		if agentName != "" {
+			props[agents.SourceDispatchedByProperty] = agentName
+		}
+	} else if !closed && !claim.foreign {
+		// The upsert replaces the property bag, so a delivery that must not
+		// start work would otherwise erase the markers an earlier start wrote.
+		// A later edit or label change on the claimed item must leave the durable
+		// claim marker intact: the sources re-claim guard and the board's
+		// dispatch proof both read it, and erasing it would turn a source item
+		// whose mirrored assignee was lost into an unassigned backfill
+		// (issue #1438). Nothing is minted here — an item that was never stamped
+		// stays unstamped.
+		preserveIssueDispatchMarkers(existing, props)
 	}
 	var assigneePtr *string
 	if assignee != "" {
@@ -1200,11 +1360,72 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	if (closed || claim.foreign) && resp != nil {
 		d.cancelSubjectRuns(ctx, resp.CanonicalID.String())
 	}
-	state := SourceEventDispatched
-	if trigger == nil || closed || claim.foreign {
-		state = SourceEventSkipped
+	started := wantStart && !claim.foreign
+	if started {
+		// Post-condition: "dispatched" must mean a board item a run can actually
+		// pick up. An item a source trigger started with no assignee or no
+		// trigger id is skipped by the reconciler forever while every delivery
+		// reports success (issue #1438). Assert the write we just made is
+		// dispatchable and record a failure instead of a healthy-looking
+		// `dispatched`.
+		if err := d.assertIssueDispatchable(ctx, src, ref, resp, assignee, props); err != nil {
+			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
+			return err
+		}
+	}
+	state := SourceEventSkipped
+	if started {
+		state = SourceEventDispatched
 	}
 	d.markEvent(ctx, src.ProjectID, ev.ID, state, nil, nil)
+	return nil
+}
+
+// preserveIssueDispatchMarkers carries the durable dispatch markers an earlier
+// start delivery wrote onto a non-start upsert. It only copies properties the
+// existing item already carries: a backfilled item has none, so a
+// labelled/edited delivery can never stamp one (issue #1438).
+func preserveIssueDispatchMarkers(existing *graph.GraphObject, props map[string]any) {
+	if existing == nil || existing.Properties == nil {
+		return
+	}
+	for _, key := range []string{"source_trigger_id", agents.SourceDispatchedByProperty} {
+		if value, ok := existing.Properties[key]; ok {
+			props[key] = value
+		}
+	}
+}
+
+// assertIssueDispatchable checks the board item a start delivery just wrote. The
+// persisted HEAD is authoritative when the store can read it back; otherwise the
+// upsert response and the request are the only evidence there is. A store that
+// echoes neither (a test double) cannot prove a loss, so it does not fail.
+func (d *SourceEventDispatcher) assertIssueDispatchable(ctx context.Context, src *Source, ref graph.ExternalRefIdentity, resp *graph.GraphObjectResponse, assignee string, props map[string]any) error {
+	reasons := make([]string, 0, 3)
+	if resp == nil || resp.CanonicalID == uuid.Nil {
+		reasons = append(reasons, "board item was not written")
+	}
+	if id, _ := props["source_trigger_id"].(string); strings.TrimSpace(id) == "" {
+		reasons = append(reasons, "source_trigger_id is missing")
+	}
+	if strings.TrimSpace(assignee) == "" {
+		reasons = append(reasons, "assignee is missing")
+	}
+	if head, err := d.workObjects.FindHeadObjectByExternalRef(ctx, src.ProjectID.String(), "GitHubIssue", ref); err == nil && head != nil {
+		if head.Assignee == nil || strings.TrimSpace(*head.Assignee) == "" {
+			reasons = append(reasons, "persisted assignee is missing")
+		}
+		if id, _ := head.Properties["source_trigger_id"].(string); strings.TrimSpace(id) == "" {
+			reasons = append(reasons, "persisted source_trigger_id is missing")
+		}
+	} else if resp != nil {
+		if resp.Assignee != nil && strings.TrimSpace(*resp.Assignee) == "" {
+			reasons = append(reasons, "upsert reported an empty assignee")
+		}
+	}
+	if len(reasons) > 0 {
+		return fmt.Errorf("sources: issue dispatch left an item that cannot dispatch: %s", strings.Join(reasons, "; "))
+	}
 	return nil
 }
 

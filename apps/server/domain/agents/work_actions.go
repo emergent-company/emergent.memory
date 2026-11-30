@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -690,10 +691,41 @@ func (s *WorkActionService) AddComment(ctx context.Context, projectID, canonical
 	return &WorkActionResult{Head: head}, nil
 }
 
+// workItemStallThreshold is how long a ready item may sit with no live run and
+// no pending job before its shape is abnormal (issue #1438). Ready + nothing
+// running + nothing queued is always a defect, never a healthy queue.
+const workItemStallThreshold = 10 * time.Minute
+
+// workItemStalled reports whether a ready work item has sat with no live run and
+// no pending job past the threshold. It is derived board state: nothing is
+// re-persisted on the item.
+func workItemStalled(it *graph.WorkItem, now time.Time) bool {
+	if it == nil || it.Blocked || it.IsWorking || it.LatestRunQueued {
+		return false
+	}
+	if it.Status != "ready" || it.UpdatedAt.IsZero() {
+		return false
+	}
+	return now.Sub(it.UpdatedAt) >= workItemStallThreshold
+}
+
+// workItemStallReason is the last diagnostic the board already has: the latest
+// run's status and failure class, or the absence of any run at all.
+func workItemStallReason(it *graph.WorkItem) string {
+	reason := "ready with no live run and no pending job"
+	if it.RunCount == 0 || it.LatestRunStatus == "" {
+		return reason + "; no run has been enqueued"
+	}
+	reason += "; last run " + it.LatestRunStatus
+	if it.LatestRunFailureClass != "" {
+		reason += " (failure_class: " + it.LatestRunFailureClass + ")"
+	}
+	return reason
+}
+
 // ListWorkItems returns the board projection of work items (objects joined to
-// their latest run), with the derived unroutable flag overlaid from the
-// project's listener footprint. status empty = all statuses; typeName empty =
-// all board-enabled types.
+// their latest run), with the derived unroutable and stalled flags overlaid.
+// status empty = all statuses; typeName empty = all board-enabled types.
 func (s *WorkActionService) ListWorkItems(ctx context.Context, projectID, status, typeName string, limit int) ([]*graph.WorkItem, error) {
 	if s.workObjects == nil {
 		return nil, fmt.Errorf("work object store not wired")
@@ -707,7 +739,7 @@ func (s *WorkActionService) ListWorkItems(ctx context.Context, projectID, status
 
 // ListWorkItemsWorkingOn returns the items an agent definition is executing
 // right now, in the same projection as ListWorkItems (latest run, block and the
-// derived unroutable flag). It backs the agent dashboard's "Working on now" box.
+// derived attention flags). It backs the agent dashboard's "Working on now" box.
 func (s *WorkActionService) ListWorkItemsWorkingOn(ctx context.Context, projectID, agentDefinitionID string, limit int) ([]*graph.WorkItem, error) {
 	if s.workObjects == nil {
 		return nil, fmt.Errorf("work object store not wired")
@@ -719,15 +751,22 @@ func (s *WorkActionService) ListWorkItemsWorkingOn(ctx context.Context, projectI
 	return s.overlayUnroutable(ctx, projectID, items)
 }
 
-// overlayUnroutable sets the derived unroutable flag from the project's listener
-// footprint — the one part of the projection the graph store cannot know.
+// overlayUnroutable sets the derived attention flags the graph store cannot
+// know: unroutable, from the project's listener footprint, and stalled — a ready
+// item with no live run and no pending job for longer than the threshold, whose
+// last diagnostic rides along (issue #1438).
 func (s *WorkActionService) overlayUnroutable(ctx context.Context, projectID string, items []*graph.WorkItem) ([]*graph.WorkItem, error) {
 	idx, err := s.repo.buildWorkListenerIndex(ctx, projectID)
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now()
 	for _, it := range items {
 		it.Unroutable = !idx.isRoutable(it.Type, it.Assignee)
+		it.Stalled = workItemStalled(it, now)
+		if it.Stalled {
+			it.StalledReason = workItemStallReason(it)
+		}
 	}
 	return items, nil
 }
@@ -767,6 +806,9 @@ func (s *WorkActionService) GetWorkItemDetail(ctx context.Context, projectID, ca
 		return nil, err
 	}
 	item.Unroutable = !idx.isRoutable(item.Type, item.Assignee)
+	if item.Stalled = workItemStalled(item, time.Now()); item.Stalled {
+		item.StalledReason = workItemStallReason(item)
+	}
 
 	detail := &WorkItemDetail{Item: item}
 	if feedback, err := s.repo.ListWorkFeedback(ctx, projectID, canonicalID); err != nil {
