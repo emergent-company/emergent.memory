@@ -133,6 +133,43 @@ func ValidateWorkObjectStatus(cfg *agents.ObjectTypeWorkConfig, status string) e
 	return workStatusNotAllowed(status)
 }
 
+// patchStatus resolves the status a patch persists, and reports whether either
+// copy of the status — the column or its properties["status"] mirror — actually
+// changes.
+//
+// Two inputs can name the status: a properties["status"] entry written by this
+// patch, and the explicit top-level status field. A properties["status"] the
+// patch writes is authoritative (#2241). A properties["status"] that merely
+// *survives* the property merge is not: it mirrors the previous version, and
+// treating it as this write's status silently discards an explicit status and
+// stores a version whose status never moves. That is #1506 — a source-synced
+// GitHub issue is keyless and carries a properties["status"] mirror, so the
+// object page's status picker answered 200 while the stored status stayed put.
+// An explicit status therefore wins over the stored mirror, and the mirror is
+// rewritten to match it so the column and the JSONB copy cannot diverge. A patch
+// that names neither keeps the current status untouched.
+//
+// mergedProps is the patch's property delta merged onto the HEAD; it is updated
+// in place when the mirror must follow an explicit status.
+func patchStatus(current *GraphObject, explicit *string, patchProps, mergedProps map[string]any) (status *string, changed bool) {
+	status = current.Status
+	switch {
+	case patchProps["status"] != nil:
+		// The patch writes the mirror: it wins, exactly as on create/upsert.
+		status = statusForWrite(mergedProps, status)
+	case explicit != nil:
+		status = explicit
+		// A mirror the object already carries must follow the column. A patch
+		// that deletes the mirror (a nil entry) decides for itself; do not
+		// resurrect it.
+		if _, deleted := patchProps["status"]; !deleted && current.Properties["status"] != nil {
+			mergedProps["status"] = *explicit
+		}
+	}
+	return status, !statusesEqual(status, current.Status) ||
+		!statusesEqual(propertyStatus(mergedProps), propertyStatus(current.Properties))
+}
+
 // writesStatus reports whether a write entry point attempts to set work status,
 // either through the built-in status field or by smuggling it through
 // properties["status"]. Both must be rejected so the two copies can never
