@@ -85,19 +85,19 @@ func TestBuildFindPathPatterns(t *testing.T) {
 func TestBuildFindListCommand(t *testing.T) {
 	t.Run("single pattern has no OR", func(t *testing.T) {
 		cmd := buildFindListCommand("/workspace", "apps/*.go", 0)
-		assert.Contains(t, cmd, `find "/workspace" \( -path "/workspace/apps/*.go" \) -printf`)
+		assert.Contains(t, cmd, `find '/workspace' \( -path '/workspace/apps/*.go' \) -printf`)
 		assert.NotContains(t, cmd, "-o ")
 		assert.NotContains(t, cmd, "head")
 	})
 
 	t.Run("double star ORs both forms", func(t *testing.T) {
 		cmd := buildFindListCommand("/workspace", "**/*.go", 0)
-		assert.Contains(t, cmd, `-path "/workspace/*/*.go" -o -path "/workspace/*.go"`)
+		assert.Contains(t, cmd, `-path '/workspace/*/*.go' -o -path '/workspace/*.go'`)
 	})
 
 	t.Run("limit appends head", func(t *testing.T) {
 		cmd := buildFindListCommand("/home/user", "**/*.go", 1000)
-		assert.Contains(t, cmd, `find "/home/user" \( -path "/home/user/*/*.go" -o -path "/home/user/*.go" \)`)
+		assert.Contains(t, cmd, `find '/home/user' \( -path '/home/user/*/*.go' -o -path '/home/user/*.go' \)`)
 		assert.True(t, strings.HasSuffix(cmd, "| head -1000"))
 	})
 }
