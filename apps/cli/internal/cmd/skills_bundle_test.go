@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -16,8 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emergent-company/emergent.memory/apps/cli/internal/client"
 	sdkskills "github.com/emergent-company/emergent.memory/apps/server/pkg/sdk/skills"
 	"github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -529,4 +532,85 @@ func TestValidateIssuesAreCounted(t *testing.T) {
 	})
 	assert.Equal(t, 1, errs)
 	assert.Equal(t, 1, warnings)
+}
+
+// ---------------------------------------------------------------------------
+// Positional `memory skills import <path>`: a directory is the whole bundle,
+// a file is body-only and says what it left behind.
+// ---------------------------------------------------------------------------
+
+// runImportSkillPath drives importSkillPath with the same non-interactive client
+// importFoundSkills tests use, and returns stdout/stderr.
+func runImportSkillPath(t *testing.T, c *client.Client, path string) (string, string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	require.NoError(t, importSkillPath(cmd, c, "", "", path))
+	return out.String(), errOut.String()
+}
+
+// A directory argument must take the whole-bundle path: the same walker
+// `--from-dir` uses, so the three sibling files are stored.
+func TestImportSkillPath_DirectoryStoresSiblingFiles(t *testing.T) {
+	srv, store := newBundleTestServer(t)
+	c := newImportTestClient(t, srv.URL)
+
+	dir := writeSkillFixture(t, t.TempDir(), "deploy-checklist")
+	out, errOut := runImportSkillPath(t, c, dir)
+
+	assert.Contains(t, out, "Imported 'deploy-checklist' (3 file(s))", "stderr: %s", errOut)
+	assert.Empty(t, errOut, "a whole-bundle import drops nothing, so it has nothing to warn about")
+
+	imported := store.byName("deploy-checklist")
+	require.NotNil(t, imported)
+	store.mu.Lock()
+	stored := store.files[imported.ID]
+	store.mu.Unlock()
+	require.Len(t, stored, 3)
+	assert.Contains(t, stored, "scripts/run.sh")
+	assert.Contains(t, stored, "references/api.md")
+	assert.Contains(t, stored, "assets/templates/report.html")
+}
+
+// A file argument imports the body and names the siblings it did not read —
+// once the command has the whole-bundle path, silence here would be the exact
+// silent-loss failure mode the bundle support exists to remove.
+func TestImportSkillPath_FileWarnsAboutUnimportedSiblings(t *testing.T) {
+	srv, store := newBundleTestServer(t)
+	c := newImportTestClient(t, srv.URL)
+
+	dir := writeSkillFixture(t, t.TempDir(), "deploy-checklist")
+	out, errOut := runImportSkillPath(t, c, filepath.Join(dir, "SKILL.md"))
+
+	assert.Contains(t, out, "Skill imported!")
+	assert.Contains(t, errOut, "has sibling entries that are NOT imported")
+	assert.Contains(t, errOut, "scripts/")
+	assert.Contains(t, errOut, "references/")
+	assert.Contains(t, errOut, "assets/")
+	assert.Contains(t, errOut, "memory skills import --from-dir "+dir,
+		"the warning must name the command that imports the whole bundle")
+
+	imported := store.byName("deploy-checklist")
+	require.NotNil(t, imported)
+	assert.Contains(t, imported.Content, "# Deploy checklist")
+	store.mu.Lock()
+	stored := store.files[imported.ID]
+	store.mu.Unlock()
+	assert.Empty(t, stored, "a single-file import stores the body only")
+}
+
+// A lone SKILL.md has no siblings to lose, so the warning would be noise.
+func TestImportSkillPath_LoneFileDoesNotWarn(t *testing.T) {
+	srv, _ := newBundleTestServer(t)
+	c := newImportTestClient(t, srv.URL)
+
+	dir := t.TempDir()
+	writeFixtureFile(t, filepath.Join(dir, "SKILL.md"),
+		"---\nname: lone-skill\ndescription: d\n---\n# lone\n", 0o644)
+
+	out, errOut := runImportSkillPath(t, c, filepath.Join(dir, "SKILL.md"))
+	assert.Contains(t, out, "Skill imported!")
+	assert.Empty(t, errOut)
 }

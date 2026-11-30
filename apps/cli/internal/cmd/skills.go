@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/emergent-company/emergent.memory/apps/cli/internal/client"
@@ -473,8 +475,12 @@ var skillImportCmd = &cobra.Command{
 	Short: "Import skills from a SKILL.md file or directory",
 	Long: `Import one or more skills and register them on the server so agents can use them.
 
-Import a single SKILL.md file:
+Import a single SKILL.md file (body only — sibling files are not read, and the
+command warns when the directory holds any):
   memory skills import path/to/SKILL.md
+
+Import a whole skill directory (SKILL.md plus its scripts/, references/ and assets/):
+  memory skills import path/to/deploy-checklist
 
 Import all skills found in a directory (scans one level deep for SKILL.md files):
   memory skills import --from-dir .agents/skills/
@@ -541,68 +547,131 @@ Import built-in skills including experimental ones:
 			return importFoundSkills(cmd, c, projectID, orgID, all, skillImportAllFlag)
 		}
 
-		// --- single file import ---
+		// --- single path import: a directory takes the whole-bundle path ---
 		if len(args) == 0 {
 			return fmt.Errorf("provide a SKILL.md path, --from-dir, --discover, or --builtin")
 		}
-
-		data, err := os.ReadFile(args[0])
-		if err != nil {
-			return fmt.Errorf("failed to read file %s: %w", args[0], err)
-		}
-
-		fm, content, err := parseSkillFile(data)
-		if err != nil {
-			return fmt.Errorf("failed to parse skill file: %w", err)
-		}
-
-		// The same frontmatter rules the server and `memory skills validate`
-		// apply, from the shared bundle package — not a second copy of them.
-		if err := skillbundle.ValidateFrontmatter(skillbundle.Frontmatter{
-			Name:        fm.Name,
-			Description: fm.Description,
-		}); err != nil {
-			return fmt.Errorf("invalid SKILL.md: %w", err)
-		}
-		if strings.TrimSpace(content) == "" {
-			return fmt.Errorf("skill content (after frontmatter) is empty")
-		}
-
-		req := &sdkskills.CreateSkillRequest{
-			Name:        fm.Name,
-			Description: fm.Description,
-			Content:     content,
-			Metadata: buildSkillImportMetadata(fm.EffectiveVersion(), fm.License,
-				fm.Compatibility, []string(fm.AllowedTools), fm.Metadata),
-		}
-
-		var skill *sdkskills.Skill
-		if orgID != "" {
-			skill, err = c.SDK.Skills.CreateOrgSkill(context.Background(), orgID, req)
-		} else {
-			skill, err = c.SDK.Skills.Create(context.Background(), projectID, req)
-		}
-		if err != nil {
-			// A 409 conflict means a skill with this name already exists in the
-			// target scope — treat the re-run as idempotent (no duplicate).
-			if sdkerrors.IsConflict(err) {
-				fmt.Fprintf(cmd.OutOrStdout(), "Skill %q already exists on the server — nothing to import.\n", fm.Name)
-				return nil
-			}
-			return fmt.Errorf("failed to import skill: %w", err)
-		}
-
-		out := cmd.OutOrStdout()
-
-		if skillJSONFlag || output == "json" {
-			return json.NewEncoder(out).Encode(skill)
-		}
-
-		fmt.Fprintf(out, "Skill imported!\n")
-		fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
-		fmt.Fprintf(out, "  Name: %s\n", skill.Name)
-		return nil
+		return importSkillPath(cmd, c, projectID, orgID, args[0])
 	},
+}
+
+// importSkillPath is the positional form of `skills import`. A directory is a
+// whole-bundle import — the same walker `--from-dir` uses — so the skill keeps
+// its scripts/, references/ and assets/. A file is stored as its own body only;
+// when the directory holding it also holds entries that would be dropped, the
+// import names them rather than losing them silently.
+func importSkillPath(cmd *cobra.Command, c *client.Client, projectID, orgID, path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("failed to read %s: %w", path, err)
+	}
+	if info.IsDir() {
+		skills, err := discoverSkillsInDir(path)
+		if err != nil {
+			return fmt.Errorf("scanning directory: %w", err)
+		}
+		if len(skills) == 0 {
+			return fmt.Errorf("no SKILL.md file found in %s", path)
+		}
+		return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("failed to read file %s: %w", path, err)
+	}
+
+	warnUnimportedSiblings(cmd, path)
+
+	fm, content, err := parseSkillFile(data)
+	if err != nil {
+		return fmt.Errorf("failed to parse skill file: %w", err)
+	}
+
+	// The same frontmatter rules the server and `memory skills validate`
+	// apply, from the shared bundle package — not a second copy of them.
+	if err := skillbundle.ValidateFrontmatter(skillbundle.Frontmatter{
+		Name:        fm.Name,
+		Description: fm.Description,
+	}); err != nil {
+		return fmt.Errorf("invalid SKILL.md: %w", err)
+	}
+	if strings.TrimSpace(content) == "" {
+		return fmt.Errorf("skill content (after frontmatter) is empty")
+	}
+
+	req := &sdkskills.CreateSkillRequest{
+		Name:        fm.Name,
+		Description: fm.Description,
+		Content:     content,
+		Metadata: buildSkillImportMetadata(fm.EffectiveVersion(), fm.License,
+			fm.Compatibility, []string(fm.AllowedTools), fm.Metadata),
+	}
+
+	var skill *sdkskills.Skill
+	if orgID != "" {
+		skill, err = c.SDK.Skills.CreateOrgSkill(context.Background(), orgID, req)
+	} else {
+		skill, err = c.SDK.Skills.Create(context.Background(), projectID, req)
+	}
+	if err != nil {
+		// A 409 conflict means a skill with this name already exists in the
+		// target scope — treat the re-run as idempotent (no duplicate).
+		if sdkerrors.IsConflict(err) {
+			fmt.Fprintf(cmd.OutOrStdout(), "Skill %q already exists on the server — nothing to import.\n", fm.Name)
+			return nil
+		}
+		return fmt.Errorf("failed to import skill: %w", err)
+	}
+
+	out := cmd.OutOrStdout()
+
+	if skillJSONFlag || output == "json" {
+		return json.NewEncoder(out).Encode(skill)
+	}
+
+	fmt.Fprintf(out, "Skill imported!\n")
+	fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
+	fmt.Fprintf(out, "  Name: %s\n", skill.Name)
+	return nil
+}
+
+// warnUnimportedSiblings tells the user what a single-file import leaves behind.
+// A SKILL.md beside scripts/, references/ or assets/ is exactly the shape whose
+// supporting files are dropped by a body-only import, so the entries are named
+// and the whole-bundle command is offered — silence here is the loss the bundle
+// support was added to prevent.
+func warnUnimportedSiblings(cmd *cobra.Command, skillPath string) {
+	dir := filepath.Dir(skillPath)
+	base := filepath.Base(skillPath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		// The read below reports the same problem with more context.
+		return
+	}
+	siblings := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.Name() == base {
+			continue
+		}
+		name := e.Name()
+		if e.IsDir() {
+			name += "/"
+		}
+		siblings = append(siblings, name)
+	}
+	if len(siblings) == 0 {
+		return
+	}
+	sort.Strings(siblings)
+	fmt.Fprintf(cmd.ErrOrStderr(),
+		"Warning: %s has sibling entries that are NOT imported: %s\n",
+		skillPath, strings.Join(siblings, ", "))
+	fmt.Fprintf(cmd.ErrOrStderr(), "  A single-file import stores that file's body only.\n")
+	if base == "SKILL.md" {
+		fmt.Fprintf(cmd.ErrOrStderr(),
+			"  To import the whole skill directory, run: memory skills import --from-dir %s\n", dir)
+	}
 }
 
 // importFoundSkills imports a list of FoundSkills to the server.

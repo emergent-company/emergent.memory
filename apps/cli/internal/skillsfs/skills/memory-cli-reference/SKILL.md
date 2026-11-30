@@ -6694,8 +6694,12 @@ Import skills from a SKILL.md file or directory
 
 Import one or more skills and register them on the server so agents can use them.
 
-Import a single SKILL.md file:
+Import a single SKILL.md file (body only — sibling files are not read, and the
+command warns when the directory holds any):
   memory skills import path/to/SKILL.md
+
+Import a whole skill directory (SKILL.md plus its scripts/, references/ and assets/):
+  memory skills import path/to/deploy-checklist
 
 Import all skills found in a directory (scans one level deep for SKILL.md files):
   memory skills import --from-dir .agents/skills/

@@ -263,10 +263,14 @@ A skill is a directory: `SKILL.md` plus optional `scripts/`, `references/` and
 `assets/` files that the body loads only when it needs them.
 
 ```bash
-# One directory: SKILL.md plus every file beside it
-memory skills import --from-dir ./skills/deploy-checklist
+# One skill directory (positional): SKILL.md plus every file beside it
+memory skills import ./skills/deploy-checklist
 
-# Every skill directory under a parent
+# A parent holding skill directories: every skill under it
+memory skills import ./skills --all
+
+# The same, explicitly
+memory skills import --from-dir ./skills/deploy-checklist
 memory skills import --from-dir ./skills --all
 
 # Well-known locations (.agents/skills/, ~/.claude/skills/, ~/.config/opencode/skills/, …)
@@ -279,9 +283,14 @@ memory skills import --builtin --all
 memory skills import ./path/to/SKILL.md
 ```
 
-A single `SKILL.md` file is imported as **body only** — the directory it sits in
-is not read, so its `scripts/` and `references/` are not stored. Use `--from-dir`,
-`--discover` or `--builtin` when the skill has files.
+Pointing `import` at a directory takes the whole-bundle path, exactly as
+`--from-dir` does: the `SKILL.md` body and every file beside it are stored.
+
+A single `SKILL.md` **file** is imported as **body only** — the directory it sits
+in is not read, so its `scripts/`, `references/` and `assets/` are not stored.
+When that directory holds any of them, the command names them and prints the
+`--from-dir` command that imports the whole bundle, so a body-only import is
+never a silent loss.
 
 Any of these accepts `--project <project-id>` for a project-scoped skill, or
 `--org <org-id>` for an organization-scoped one.
@@ -604,7 +613,7 @@ memory skills get <id>
 memory skills create --name <n> --description <d> --content-file <path> [--project <id>]
 memory skills update <id> [--description <d>] [--content-file <path>]
 memory skills delete <id> [--confirm]
-memory skills import <path/to/SKILL.md> [--project <id>]
+memory skills import <path/to/SKILL.md | dir> [--project <id>]
 memory skills import --from-dir <dir> [--all] [--project <id>]
 memory skills export <name> --dir <parent> [--force] [--project <id>]
 memory skills validate <dir> [dir...] [--json]
