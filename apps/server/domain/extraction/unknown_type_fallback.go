@@ -90,6 +90,26 @@ func unclassifiedMarker(entity agents.InternalEntity, job *ObjectExtractionJob) 
 	}
 }
 
+// unclassifiedObjectKey scopes a `thing`-fallback object's dedup key to the
+// proposed type. Two proposals that share a name but not a type — {"name":
+// "Acme", "type": "Vendor"} and {"name": "Acme", "type": "Customer"} — are
+// different entities, and a name-only key would make the second write upsert
+// onto the first root object, replacing its `_unclassified` marker so the first
+// proposal is lost (#1594). A repeated mention of the same (name, proposed type)
+// still resolves to one key and collapses as before.
+//
+// An empty name stays empty: the caller then takes the no-key path, which
+// creates a fresh object anyway and has nothing to collide with. An empty
+// proposed type keeps the bare name — there is no proposal to disambiguate.
+func unclassifiedObjectKey(name, proposedType string) string {
+	name = strings.TrimSpace(name)
+	proposedType = strings.TrimSpace(proposedType)
+	if name == "" || proposedType == "" {
+		return name
+	}
+	return fmt.Sprintf("%s [%s]", name, proposedType)
+}
+
 // unknownTypeQuarantineItem builds the quarantine row for an entity whose type
 // is outside the effective schema. objectID is set only by the `thing` fallback,
 // where the payload was persisted as a root-typed object and the row points at
