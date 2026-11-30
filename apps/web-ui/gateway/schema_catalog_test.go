@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -329,5 +330,38 @@ func TestCatalogLinks(t *testing.T) {
 	}
 	if got := catalogCategoryHref("media", "film"); !strings.Contains(got, "category=media") || !strings.Contains(got, "q=film") {
 		t.Errorf("catalogCategoryHref = %q", got)
+	}
+}
+
+// TestRenderSchemaCatalogPageBeyondTheOldPageCap pins that the browse page
+// renders every type it was given. #1553 truncated the catalogue upstream at a
+// page-sized default, so this exercises a vocabulary past that cap and fails if
+// a limit reappears in the grouping or rendering path.
+func TestRenderSchemaCatalogPageBeyondTheOldPageCap(t *testing.T) {
+	const n = 205
+	list := &CatalogList{
+		Version:    "1.0.0",
+		Total:      n,
+		Limit:      n,
+		Categories: []CatalogCategoryCount{{Key: "test", Count: n}},
+	}
+	for i := 0; i < n; i++ {
+		list.Types = append(list.Types, CatalogSummary{
+			Name:     fmt.Sprintf("Type%03d", i),
+			Label:    fmt.Sprintf("Type %03d", i),
+			Category: "test",
+		})
+	}
+	html := renderHTML(t, SchemaCatalogPage(&SchemaCatalogView{
+		Catalog: list,
+		States:  map[string]catalogInstallState{},
+		Groups:  groupCatalogTypes(list),
+	}, nil))
+
+	if got := strings.Count(html, `data-catalog-type=`); got != n {
+		t.Fatalf("rendered %d catalog cards, want all %d", got, n)
+	}
+	if !strings.Contains(html, `data-catalog-type="Type204"`) {
+		t.Fatal("the last type in the catalogue is missing from the browse page")
 	}
 }
