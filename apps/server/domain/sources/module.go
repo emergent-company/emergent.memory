@@ -94,6 +94,13 @@ func (a *discoveryStarterAdapter) AutoDiscoveryEnabled(ctx context.Context, proj
 	return a.svc.AutoDiscoveryEnabled(ctx, projectID)
 }
 
+// PipelineMode reports the project's knowledge-pipeline mode, read through the
+// discovery domain so a project on mode off never has discovery enqueued after
+// a source sync (#1584).
+func (a *discoveryStarterAdapter) PipelineMode(ctx context.Context, projectID uuid.UUID) (string, error) {
+	return a.svc.PipelineMode(ctx, projectID)
+}
+
 // NewDiscoveryStarter provides DiscoveryStarter backed by the discovery module.
 func NewDiscoveryStarter(svc *discoveryjobs.Service) DiscoveryStarter {
 	return &discoveryStarterAdapter{svc: svc}

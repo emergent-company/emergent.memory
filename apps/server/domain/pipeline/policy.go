@@ -202,10 +202,17 @@ func DefaultPolicy(mode string) Policy {
 	return p
 }
 
+// off returns the preset for mode off. The mode label is itself the switch:
+// every automated stage gates on it — the source sync worker does not enqueue
+// discovery under off (domain/sources.delegateDiscovery), and auto-apply,
+// auto-ingest and branch auto-merge already require auto. The knob values are
+// therefore suggest()'s baseline: they keep the stored policy complete and
+// valid, and no reader may treat them as turning a stage on while the mode is
+// off. Before #1584 the preset was identical to suggest in every field and no
+// code read the mode, so off behaved exactly like suggest.
 func off() Policy {
 	p := suggest()
 	p.Mode = ModeOff
-	p.Discovery.MinConfidence = 0.75
 	return p
 }
 
