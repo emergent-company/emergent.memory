@@ -98,9 +98,10 @@ type ObjectTypeVersionDTO struct {
 	CreatedAt        time.Time       `bun:"created_at" json:"created_at"`
 	// ParentType is the parent edge in force when this version was written, not
 	// the live edge: the version trigger copies parent_type whenever it changes,
-	// so a re-parent is explainable through the history. It is null for a
-	// direct child of the reserved root and for snapshots written before the
-	// hierarchy column existed.
+	// so a re-parent is explainable through the history. It is null only for
+	// snapshots written before the hierarchy column existed; a direct child of
+	// the reserved root reports the stored root name (catalog.RootTypeName),
+	// never null.
 	ParentType *string `bun:"parent_type" json:"parentType,omitempty"`
 	Active     bool    `bun:"-" json:"active"`
 }
