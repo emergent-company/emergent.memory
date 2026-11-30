@@ -298,8 +298,8 @@ func TestReconcileDiscoveredSchemaJudgesARegisteredNameHoweverItGotThere(t *test
 // TestReconcileDiscoveredSchemaCarriesRegisteredDefinitionVerbatim pins that the
 // pack entry for a registered type is the row's declared definition, unchanged.
 // discoveryOwnedTypes compares the pack declaration with the row's json_schema by
-// exact jsonb equality, so a rewritten entry would read as a project edit and turn
-// a refresh into a preserved type (task 5.4).
+// exact jsonb equality, so a rewritten entry would read as a project edit and file
+// the refresh as curated, never rewritten (task 5.4).
 func TestReconcileDiscoveredSchemaCarriesRegisteredDefinitionVerbatim(t *testing.T) {
 	svc := &Service{log: quietLogger()}
 	raw := `{"type":"object","properties":{"name":{"type":"string"}},"parent":"Organization"}`
