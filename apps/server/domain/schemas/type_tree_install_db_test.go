@@ -376,10 +376,12 @@ func TestAssignPackWithTypesRefusesAShadowWithADifferentParent(t *testing.T) {
 	}
 }
 
-// TestAssignPackWithTypesAllowsAShadowWithTheSameParent is task 3.4's other half:
-// the documented precedence stays — the registry keeps the owner, the newest
-// assignment resolves the read paths, and the shadow is reported.
-func TestAssignPackWithTypesAllowsAShadowWithTheSameParent(t *testing.T) {
+// TestAssignPackWithTypesMovesTheRegistryOwnerOfASameParentShadow is task 3.4's
+// other half plus #1589: a same-parent shadow is allowed (only a disagreeing
+// parent is refused), and the registry owner moves to the pack whose declaration
+// the read paths now resolve. The stored definition stays the previous owner's —
+// a skip writes no definition, and only a merge does that.
+func TestAssignPackWithTypesMovesTheRegistryOwnerOfASameParentShadow(t *testing.T) {
 	ctx, repo, db, projectID := setupTypeRegistryTest(t)
 
 	owner := insertInstallPack(t, ctx, db, "owner-pack", "1.0.0", `[
@@ -398,7 +400,10 @@ func TestAssignPackWithTypesAllowsAShadowWithTheSameParent(t *testing.T) {
 		t.Fatalf("same-parent shadow was refused: %v", err)
 	}
 	if len(res.ShadowedTypes) != 1 || res.ShadowedTypes[0].TypeName != "Person" {
-		t.Errorf("shadowed types = %+v, want Person reported", res.ShadowedTypes)
+		t.Fatalf("shadowed types = %+v, want Person reported", res.ShadowedTypes)
+	}
+	if !res.ShadowedTypes[0].RegistryOwnerMoved {
+		t.Errorf("shadowed type = %+v, want the registry owner moved to the newest declaration", res.ShadowedTypes[0])
 	}
 
 	rows := treeRows(t, ctx, db, projectID)
@@ -407,6 +412,26 @@ func TestAssignPackWithTypesAllowsAShadowWithTheSameParent(t *testing.T) {
 	}
 	if n := countAssignments(t, ctx, db, projectID, shadower.ID); n != 1 {
 		t.Errorf("assignment rows for the shadowing pack = %d, want 1", n)
+	}
+
+	// The registry row names the pack whose declaration the read paths resolve ...
+	var row struct {
+		SchemaID   string `bun:"schema_id"`
+		JSONSchema string `bun:"json_schema"`
+	}
+	if err := db.NewRaw(`
+		SELECT schema_id, json_schema::text AS json_schema
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND lower(type_name) = 'person' AND superseded_at IS NULL
+	`, projectID).Scan(ctx, &row); err != nil {
+		t.Fatalf("read Person row: %v", err)
+	}
+	if row.SchemaID != shadower.ID {
+		t.Errorf("Person registry owner = %q, want the newest pack %q", row.SchemaID, shadower.ID)
+	}
+	// ... and the definition write was still skipped: only a merge adds "age".
+	if strings.Contains(row.JSONSchema, `"age"`) {
+		t.Errorf("skipped Person definition = %s, want the previous owner's definition kept", row.JSONSchema)
 	}
 }
 

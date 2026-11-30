@@ -1488,6 +1488,15 @@ type typeAction struct {
 	// owner. A skip is only allowed when it matches the declared parent, and the
 	// comparison runs after the tree plan has resolved that parent (task 3.4).
 	ownedParent string
+	// repointFromSchemaID is set on a cross-pack "skip" whose registry row is
+	// owned by a pack in the same registry scope: the incoming declaration wins
+	// the last-wins read paths, so the writer re-points the row's schema_id at the
+	// incoming pack (bumping schema_version so the previous owner stays in the
+	// type's version history) instead of leaving the registry naming a pack that
+	// no longer provides the definition (#1589). Empty means the row keeps its
+	// owner: a project-authored row, or a cross-scope fork that only a merge may
+	// take over (#338).
+	repointFromSchemaID string
 	// ownedSchemaIDs scopes a "restore" action to registry rows owned by one of
 	// these schema IDs, so types installed by unrelated packs are left alone.
 	ownedSchemaIDs []string
@@ -1733,12 +1742,20 @@ func (r *Repository) planTypeActions(
 				mergedSchema:   merged,
 			})
 		} else {
-			// The registry row keeps its owner and its parent, while the newest
-			// assignment makes the read paths resolve the type from the incoming
-			// declaration. That is only the documented shadow when the two
-			// declarations agree on the parent; the refusal for a disagreeing one
-			// runs after the tree plan, where the declared parent is resolved
-			// (task 3.4).
+			// The newest assignment makes the read paths resolve the type from
+			// this pack's declaration. That is only the documented shadow when
+			// the two declarations agree on the parent; the refusal for a
+			// disagreeing one runs after the tree plan, where the declared
+			// parent is resolved (task 3.4).
+			//
+			// The registry must then name the pack whose declaration is in force
+			// (#1589). When the row belongs to a pack in the same registry scope,
+			// the writer re-points schema_id at this pack and bumps the type's
+			// version, which records the previous owner in the type's history.
+			// The stored definition itself is untouched: a skip writes no
+			// definition, and a project-authored row has no pack owner to move
+			// to. A cross-scope same-name fork keeps its owner deliberately — the
+			// registry row is not captured without an explicit merge (#338).
 			var owned string
 			if existingRow.ParentType != nil {
 				owned = *existingRow.ParentType
@@ -1754,14 +1771,19 @@ func (r *Repository) planTypeActions(
 			if existingRow.SchemaID != nil {
 				shadowed.RegistryOwnerSchemaID = *existingRow.SchemaID
 			}
-			actions = append(actions, typeAction{
+			action := typeAction{
 				name:           typeName,
 				incomingSchema: incomingSchema,
 				action:         "skip",
 				conflict:       &conflict,
 				shadowed:       shadowed,
 				ownedParent:    owned,
-			})
+			}
+			if existingRow.SchemaID != nil && *existingRow.SchemaID != pack.ID && sameScope {
+				action.repointFromSchemaID = *existingRow.SchemaID
+				shadowed.RegistryOwnerMoved = true
+			}
+			actions = append(actions, action)
 		}
 	}
 
@@ -1858,7 +1880,10 @@ func recordActionSummary(result *AssignPackResult, actions []typeAction) {
 // installed pack is idempotent and refreshes the types it owns (an upgrade);
 // types owned by another pack are skipped unless req.Merge (every type) or
 // req.MergeTypes (the named ones) asks for them, in which case they are
-// additively merged and the incoming pack becomes the owner.
+// additively merged and the incoming pack becomes the owner. A skip that leaves
+// the read paths resolving the incoming declaration also moves the registry
+// row's owner to this pack when the row belongs to a pack in the same scope, so
+// the registry names the owner of the definition in force (#1589).
 func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID string, req *AssignPackRequest) (*AssignPackResult, error) {
 	// Get the full schema
 	var pack GraphMemorySchema
@@ -2403,6 +2428,38 @@ func (r *Repository) assignPackWithTypesTx(
 			}
 
 		case "skip":
+			if a.repointFromSchemaID != "" {
+				// The incoming declaration wins the read paths, so the registry
+				// row must name this pack instead of the one whose definition the
+				// newest assignment superseded (#1589). Bumping schema_version
+				// makes the version trigger record the handover: the previous
+				// version keeps the old schema_id, the new one carries this pack's.
+				// The definition columns are untouched — a skip writes no
+				// definition — and the expected owner in the predicate makes a
+				// stale plan fail loudly instead of moving a row another writer has
+				// since re-owned.
+				res, err := tx.NewRaw(`
+					UPDATE kb.project_object_schema_registry
+					SET schema_id = ?, schema_version = schema_version + 1, updated_at = ?
+					WHERE project_id = ? AND lower(type_name) = lower(?) AND superseded_at IS NULL
+					  AND schema_id = ?
+				`, schemaID, now, projectID, a.name, a.repointFromSchemaID).Exec(ctx)
+				if err != nil {
+					return err
+				}
+				moved, err := res.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if moved != 1 {
+					return fmt.Errorf("re-point shadowed type %q: rewrote %d rows, want the one planned registry row", a.name, moved)
+				}
+				r.log.Info("type already registered, registry ownership moved to the newest declaration",
+					slog.String("typeName", a.name),
+					slog.String("projectId", projectID),
+					slog.String("previousOwnerSchemaId", a.repointFromSchemaID))
+				continue
+			}
 			r.log.Info("type already registered, skipping",
 				slog.String("typeName", a.name),
 				slog.String("projectId", projectID))
