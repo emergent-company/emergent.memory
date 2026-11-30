@@ -576,6 +576,7 @@ objectTypeSchemas:
   parent: MedicalEntity
   labels:
   - risk calculator
+  - risk estimator
   ui:
     icon: lucide--cog
     color: '#BE185D'
@@ -599,6 +600,7 @@ objectTypeSchemas:
   parent: MedicalRiskEstimator
   labels:
   - clinical risk score
+  - risk score
   ui:
     icon: lucide--hash
     color: '#BE123C'
@@ -619,6 +621,8 @@ objectTypeSchemas:
   description: A condition or factor that is a reason to withhold a medical therapy, either absolutely or relative to its expected benefit.
   category: health
   parent: MedicalEntity
+  labels:
+  - contraindication
   ui:
     icon: lucide--x
     color: '#B91C1C'
@@ -642,6 +646,7 @@ objectTypeSchemas:
   parent: MedicalEntity
   labels:
   - clinical indication
+  - indication
   ui:
     icon: tabler--list-check
     color: '#DB2777'

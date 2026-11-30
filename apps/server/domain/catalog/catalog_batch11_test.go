@@ -67,32 +67,33 @@ var batch11Parents = map[string]string{
 // by exactly one type: the two words that already had an owner are migrated below,
 // not duplicated.
 var batch11Aliases = map[string][]string{
-	"MedicalSignOrSymptom":   {"sign or symptom", "clinical finding"},
-	"MedicalSign":            {"objective sign"},
-	"MedicalSymptom":         {"symptom"},
-	"MedicalCause":           {"causative agent", "disease cause"},
-	"MedicalRiskFactor":      {"risk factor", "clinical risk factor"},
-	"MedicalRiskEstimator":   {"risk calculator"},
-	"MedicalRiskScore":       {"clinical risk score"},
-	"MedicalIndication":      {"clinical indication"},
-	"TreatmentIndication":    {"therapeutic indication"},
-	"PreventionIndication":   {"preventive indication"},
-	"ApprovedIndication":     {"approved use"},
-	"MedicalGuideline":       {"clinical guideline", "guideline"},
-	"DiagnosticProcedure":    {"diagnostic workup"},
-	"TherapeuticProcedure":   {"therapeutic intervention"},
-	"SurgicalProcedure":      {"surgery"},
-	"PalliativeProcedure":    {"palliative care"},
-	"MedicalTherapy":         {"therapy"},
-	"PhysicalTherapy":        {"physiotherapy", "rehabilitation therapy"},
-	"OccupationalTherapy":    {"occupational rehabilitation"},
-	"RadiationTherapy":       {"radiotherapy", "radiation oncology"},
-	"PsychologicalTreatment": {"psychotherapy", "counseling"},
-	"BloodTest":              {"blood work"},
-	"ImagingTest":            {"medical imaging", "diagnostic imaging"},
-	"PathologyTest":          {"histopathology", "tissue pathology"},
-	"MedicalTestPanel":       {"test panel", "lab panel"},
-	"VitalSign":              {"vitals"},
+	"MedicalSignOrSymptom":    {"sign or symptom", "clinical finding"},
+	"MedicalSign":             {"objective sign"},
+	"MedicalSymptom":          {"symptom"},
+	"MedicalCause":            {"causative agent", "disease cause"},
+	"MedicalRiskFactor":       {"risk factor", "clinical risk factor"},
+	"MedicalRiskEstimator":    {"risk calculator", "risk estimator"},
+	"MedicalRiskScore":        {"clinical risk score", "risk score"},
+	"MedicalContraindication": {"contraindication"},
+	"MedicalIndication":       {"clinical indication", "indication"},
+	"TreatmentIndication":     {"therapeutic indication"},
+	"PreventionIndication":    {"preventive indication"},
+	"ApprovedIndication":      {"approved use"},
+	"MedicalGuideline":        {"clinical guideline", "guideline"},
+	"DiagnosticProcedure":     {"diagnostic workup"},
+	"TherapeuticProcedure":    {"therapeutic intervention"},
+	"SurgicalProcedure":       {"surgery"},
+	"PalliativeProcedure":     {"palliative care"},
+	"MedicalTherapy":          {"therapy"},
+	"PhysicalTherapy":         {"physiotherapy", "rehabilitation therapy"},
+	"OccupationalTherapy":     {"occupational rehabilitation"},
+	"RadiationTherapy":        {"radiotherapy", "radiation oncology"},
+	"PsychologicalTreatment":  {"psychotherapy", "counseling"},
+	"BloodTest":               {"blood work"},
+	"ImagingTest":             {"medical imaging", "diagnostic imaging"},
+	"PathologyTest":           {"histopathology", "tissue pathology"},
+	"MedicalTestPanel":        {"test panel", "lab panel"},
+	"VitalSign":               {"vitals"},
 }
 
 func TestBatch11TypesAndFacets(t *testing.T) {
@@ -240,6 +241,34 @@ func TestBatch11AliasOwnership(t *testing.T) {
 			require.Equal(t, name, got[0].Name,
 				"alias %q resolved to %s, want %s", alias, got[0].Name, name)
 		}
+	}
+}
+
+// batch11RenamedLabelWords are the five words batch 11 took out of the label
+// field when it renamed each label to mirror its type name. A label is also a
+// resolution key, so each word has to survive as an explicit alias on the type
+// that owns it: an exact alias outranks the partial match a future type whose
+// label merely contains the word would otherwise win.
+var batch11RenamedLabelWords = map[string]string{
+	"sign or symptom":  "MedicalSignOrSymptom",
+	"risk estimator":   "MedicalRiskEstimator",
+	"risk score":       "MedicalRiskScore",
+	"contraindication": "MedicalContraindication",
+	"indication":       "MedicalIndication",
+}
+
+func TestBatch11RenamedLabelsKeepExactAlias(t *testing.T) {
+	cat := loadCat(t)
+	for word, name := range batch11RenamedLabelWords {
+		d, ok := Detail(cat, name)
+		require.True(t, ok, "detail of %s", name)
+		require.Contains(t, d.Type.Labels, word,
+			"%s must own %q as an explicit alias, not only as a partial match", name, word)
+
+		got := ResolveTypes(cat, word, 3)
+		require.NotEmpty(t, got, "no match for %q", word)
+		require.Equal(t, name, got[0].Name,
+			"renamed label word %q resolved to %s, want %s", word, got[0].Name, name)
 	}
 }
 
