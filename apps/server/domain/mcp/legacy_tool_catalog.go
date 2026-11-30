@@ -442,7 +442,7 @@ func staticSchemaWriteToolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        "schema-create",
-			Description: "Create a new memory schema owned by the current project. Packs are project-scoped, not global: the new pack is written to this project's schema catalog and its object types are registered in this project's type registry. Requires object type schemas at minimum. Global built-in packs are readable but immutable.",
+			Description: "Create a new memory schema owned by the current project. Packs are project-scoped, not global: the new pack is written to this project's schema catalog and its object types are registered in this project's type registry. Requires object type schemas at minimum. A type the project already holds only as a structural projection (an ancestor materialised so another type's declared parent resolves) is adopted: the projection row is replaced with this definition, keeps its stored parent, and is reported as written. Global built-in packs are readable but immutable.",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertySchema{

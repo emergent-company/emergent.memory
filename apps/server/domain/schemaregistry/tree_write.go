@@ -135,6 +135,44 @@ func (wt *writeTree) stored(name string) (schemas.TypeNode, bool) {
 	return schemas.TypeNode{}, false
 }
 
+// loadProjectedTypeNames returns the project's live rows that exist only as a
+// structural projection, keyed by folded name. The batch writer asks this before
+// refusing a name: a projected row carries no authored definition, so a write
+// that names it adopts the row instead of colliding with it.
+func loadProjectedTypeNames(ctx context.Context, q bun.IDB, projectID string) (map[string]bool, error) {
+	var rows []struct {
+		TypeName string `bun:"type_name"`
+	}
+	if err := q.NewRaw(`
+		SELECT type_name
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND projected AND superseded_at IS NULL
+	`, projectID).Scan(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("read the project's projected object types: %w", err)
+	}
+	projected := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		projected[strings.ToLower(row.TypeName)] = true
+	}
+	return projected, nil
+}
+
+// PreparedTypeBatch is the outcome of PrepareTypeBatch: the rows to persist, the
+// catalogue ancestors the batch projected, and the requested spellings whose live
+// row is a structural projection the caller replaces.
+type PreparedTypeBatch struct {
+	// Writes are the batch's types, in the caller's order, with every parent
+	// normalised to the spelling the registry holds.
+	Writes []schemas.TypeNode
+	// Projected are the catalogue ancestors materialised for the writes'
+	// parents.
+	Projected []string
+	// Adopted are the requested spellings whose live row is a structural
+	// projection. The caller updates each row with the write's definition and
+	// clears the projected marker instead of inserting a duplicate.
+	Adopted []string
+}
+
 // PrepareTypeBatch validates a set of object types a caller is about to insert
 // as one batch, and returns the nodes to persist with their parents normalised.
 // The catalogue chain above every parent is projected through the same
@@ -149,19 +187,29 @@ func (wt *writeTree) stored(name string) (schemas.TypeNode, bool) {
 // the same live tree, in the caller's transaction and under the same per-project
 // advisory lock, closes that bypass.
 //
-// The returned slice is in the order the caller passed, with one entry per name:
-// ValidateTypeTree collapses a name written twice under the same parent (D10).
-// A write that names no parent is parented to the reserved root, as a registry
-// create is (D7). A name the project already holds live is refused here rather
-// than left to the unique index, so the caller gets a validation error instead
-// of a 500 and the batch writes nothing.
+// The returned writes are in the order the caller passed, with one entry per
+// name: ValidateTypeTree collapses a name written twice under the same parent
+// (D10). A write that names no parent is parented to the reserved root, as a
+// registry create is (D7). A name the project already holds live is refused here
+// rather than left to the unique index, so the caller gets a validation error
+// instead of a 500 and the batch writes nothing.
+//
+// The one held name the batch does not refuse is a structural projection: a row
+// that exists only to make a descendant's ancestor chain resolvable
+// (project_object_schema_registry.projected). Such a row carries no authored
+// definition to preserve, so the batch adopts it — the requested definition
+// replaces the catalogue copy, the projected marker is cleared by the caller, and
+// the edge the row already stores is kept (D14: only a registry write re-parents
+// a type). The adopted spellings are returned separately so the caller updates
+// those rows instead of inserting duplicates; a non-projected live name is still
+// refused.
 //
 // q must be a transaction: the advisory lock is transaction-scoped and the reads
 // must see the tree the inserts are about to change. The caller owns that
-// transaction and the insert of the returned rows.
-func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID string, writes []schemas.TypeNode) ([]schemas.TypeNode, []string, error) {
+// transaction and the insert (or adoption update) of the returned rows.
+func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID string, writes []schemas.TypeNode) (*PreparedTypeBatch, error) {
 	if len(writes) == 0 {
-		return nil, nil, nil
+		return &PreparedTypeBatch{}, nil
 	}
 
 	// Validate the spellings and apply the create default before reading the
@@ -171,7 +219,7 @@ func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID 
 	writes = append([]schemas.TypeNode(nil), writes...)
 	for i := range writes {
 		if writes[i].Name == "" {
-			return nil, nil, apperror.NewValidation("a type write has an empty name")
+			return nil, apperror.NewValidation("a type write has an empty name")
 		}
 		// Validated before any trimming: a padded name is a different name to the
 		// registry's folded uniqueness, and the caller's stored definition is
@@ -182,7 +230,7 @@ func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID 
 		// caller's, not this function's — a direct caller must not write a root
 		// row either.
 		if err := schemas.ValidateCreateTypeName(writes[i].Name); err != nil {
-			return nil, nil, apperror.NewBadRequest(err.Error())
+			return nil, apperror.NewBadRequest(err.Error())
 		}
 		if strings.TrimSpace(writes[i].Parent) == "" && writes[i].Name != schemas.RootTypeName {
 			writes[i].Parent = schemas.RootTypeName
@@ -190,16 +238,36 @@ func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID 
 	}
 
 	if err := takeTreeLock(ctx, q, projectID); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	wt, err := r.loadWriteTree(ctx, q, projectID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	for _, w := range writes {
-		if _, exists := wt.live[strings.ToLower(w.Name)]; exists {
-			return nil, nil, apperror.NewValidationf("type %q is already registered in this project", w.Name)
+	projected, err := loadProjectedTypeNames(ctx, q, projectID)
+	if err != nil {
+		return nil, err
+	}
+	var adopted []string
+	for i := range writes {
+		folded := strings.ToLower(writes[i].Name)
+		spelling, exists := wt.live[folded]
+		if !exists {
+			continue
 		}
+		if !projected[folded] {
+			return nil, apperror.NewValidationf("type %q is already registered in this project", writes[i].Name)
+		}
+		// Adoption keeps the edge the projection stored (D14): the caller named
+		// the type, not a new parent for it, so the tree does not move. A
+		// projected row the reconciliation has not given an edge keeps the
+		// create default applied above.
+		if stored, ok := wt.stored(spelling); ok {
+			if storedParent := strings.TrimSpace(stored.Parent); storedParent != "" {
+				writes[i].Parent = storedParent
+			}
+		}
+		adopted = append(adopted, writes[i].Name)
 	}
 
 	// Validate and project through the one implementation every write path shares
@@ -209,10 +277,14 @@ func (r *Repository) PrepareTypeBatch(ctx context.Context, q bun.IDB, projectID 
 	// type it declares is never projected as its own ancestor.
 	plan, err := schemas.PlanTypeTree(wt.nodes, r.catalogueNodes, writes)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := schemas.WriteProjectedAncestors(ctx, q, projectID, r.catalogue.view(), plan.Ancestors); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return plan.Writes, plan.ProjectedNames(), nil
+	return &PreparedTypeBatch{
+		Writes:    plan.Writes,
+		Projected: plan.ProjectedNames(),
+		Adopted:   adopted,
+	}, nil
 }
