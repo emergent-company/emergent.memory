@@ -236,6 +236,20 @@ func (p *MemorySchemaProvider) GetProjectSchemas(
 	}
 	mergeProjectAuthoredTypes(authored, declared, offered)
 
+	// A projected registry row is not a declaration either, but it is a real
+	// definition with a real parent edge: a child whose only ancestor is a
+	// projection must inherit that ancestor's properties, exactly as the
+	// compiled read resolves it (schemas.Repository.addProjectedAncestors).
+	// Union those rows into the definition universe only — never the offered
+	// set — before the retirement filter and the tree resolution, so a retired
+	// projection is dropped the same way and a child's Ancestors walk through
+	// it (task 6.2, design D5).
+	projected, err := p.projectedAncestorTypes(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	mergeProjectedAncestorTypes(projected, declared)
+
 	// A retired type is still declared by the pack that contributes it:
 	// retirement archives the registry row and leaves the pack's JSON alone. The
 	// extraction and validation reads below take those declarations at face
@@ -371,11 +385,13 @@ func mergeSchemaAssignments(assignments []ProjectMemorySchema) (
 	return declared, offered, relationshipSchemas
 }
 
-// projectAuthoredType is one live type the project authored in its own registry
-// rather than receiving from a pack: source 'custom' and no schema_id. The HTTP
-// registry create path writes exactly this shape (schemaregistry.Repository.
-// CreateType), so its json_schema is a JSON Schema object and its parent edge is
-// the parent_type column the tree resolver walks.
+// projectAuthoredType is one live registry definition the project holds without
+// a pack declaration in the assignment set: a project-authored row (source
+// 'custom', no schema_id, projected false) or a projected ancestor row
+// (projected true). The HTTP registry create path writes the first shape
+// (schemaregistry.Repository.CreateType) and the tree writers project the
+// second, so both carry a JSON Schema object in json_schema and their parent
+// edge in the parent_type column the tree resolver walks.
 type projectAuthoredType struct {
 	TypeName   string          `bun:"type_name"`
 	ParentType *string         `bun:"parent_type"`
@@ -406,6 +422,69 @@ func (p *MemorySchemaProvider) projectAuthoredTypes(ctx context.Context, project
 		return nil, fmt.Errorf("query project-authored types: %w", err)
 	}
 	return rows, nil
+}
+
+// projectedAncestorTypes reads the project's live projected registry rows.
+//
+// A projected row exists only so a descendant's ancestor chain resolves (design
+// D5, task 6.2): it is never offered, but its definition and parent edge are
+// real and a declared child inherits them. This is the same set
+// schemas.Repository.addProjectedAncestors reads for the compiled view, and the
+// predicates are deliberately identical (projected = true, superseded_at IS
+// NULL, no source filter, no enabled filter) so the two read paths resolve the
+// tree over the same universe. In particular `enabled` is NOT filtered: the
+// definition universe keeps a disabled name and only the offer is withheld
+// (#1586), and the compiled read does the same.
+func (p *MemorySchemaProvider) projectedAncestorTypes(ctx context.Context, projectID string) ([]projectAuthoredType, error) {
+	var rows []projectAuthoredType
+	_, err := p.db.NewRaw(`
+		SELECT type_name, parent_type, json_schema
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ?
+		  AND projected = true
+		  AND superseded_at IS NULL
+		ORDER BY type_name ASC
+	`, projectID).Exec(ctx, &rows)
+	if err != nil {
+		return nil, fmt.Errorf("query projected ancestor types: %w", err)
+	}
+	return rows, nil
+}
+
+// mergeProjectedAncestorTypes unions the live projected rows into the declared
+// universe only — never the offered set.
+//
+// A projected name is not a declaration: it exists so a descendant's chain
+// resolves, and extraction must not offer it (design D5, task 6.2). Its
+// definition and parent edge do enter the resolver's universe, which is what
+// lets a child of a projected-only ancestor inherit that ancestor's properties
+// instead of resolving to a bare name. The compiled read makes the same split
+// in schemas.Repository.addProjectedAncestors, so the two read paths agree.
+//
+// A name the project already declares — a pack declaration or a project-authored
+// row — is left to that declaration: the compiled read skips a projected row for
+// a declared name so the pack's definition answers for it (design D5/D10).
+// Matching is case-insensitive because the registry's uniqueness folds case.
+func mergeProjectedAncestorTypes(
+	rows []projectAuthoredType,
+	declared map[string]agents.ObjectSchema,
+) {
+	claimed := make(map[string]bool, len(declared))
+	for typeName := range declared {
+		claimed[strings.ToLower(typeName)] = true
+	}
+	for _, row := range rows {
+		typeName := strings.TrimSpace(row.TypeName)
+		if typeName == "" {
+			continue
+		}
+		folded := strings.ToLower(typeName)
+		if claimed[folded] {
+			continue
+		}
+		declared[typeName] = projectAuthoredObjectSchema(typeName, row.ParentType, row.JSONSchema)
+		claimed[folded] = true
+	}
 }
 
 // mergeProjectAuthoredTypes unions the project-authored rows into the declared
