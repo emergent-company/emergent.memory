@@ -124,10 +124,10 @@
   out of the compiled types. The scope is a conjunction, not a type's
   provenance: a type inherits the root's declaration when its ancestor chain ends
   at the reserved root and either its own name is a catalogue type's spelling or
-  a non-root ancestor in that chain is one; it inherits none when the chain stops
-  at a parent the set does not define, or when no catalogue spelling appears in
-  it below the root — whether the type is adopted by the root or declares the
-  root as its parent, as before.
+  a non-root ancestor in that chain is one; it inherits none when its chain ends
+  anywhere other than the reserved root, or when neither its own name nor an
+  ancestor below the root is a catalogue spelling — whether the type is adopted
+  by the root or declares the root as its parent, as before.
 
 - Installing catalogue types no longer materialises the reserved root `Thing` as
   an installed type. The install's ancestor closure still resolves through the

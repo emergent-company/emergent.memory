@@ -22,10 +22,10 @@ package schemas
 // reports already gives it. It is merged only for a type whose compiled
 // ancestry belongs to the catalogue's tree, and that is a conjunction: the chain
 // ends at the reserved root, and either the type's own name is a catalogue
-// spelling or an ancestor below the root is. Otherwise — the chain stops at a
-// parent the set does not define, or no catalogue spelling appears below the
-// root — the type keeps the pre-#1515 resolution and an unrelated tree gains
-// nothing.
+// spelling or an ancestor below the root is. Otherwise — the chain ends anywhere
+// other than the reserved root, or neither the type's own name nor an ancestor
+// below the root is a catalogue spelling — the type keeps the pre-#1515
+// resolution and an unrelated tree gains nothing.
 
 import (
 	"encoding/json"
@@ -116,14 +116,15 @@ func resolveCompiledType(resolver *TypeTreeResolver, root catalogueRootDefinitio
 // catalogue defines or descends through one.
 //
 // The first condition keeps the merge consistent with what the response says: a
-// chain that ends at a parent the set does not define inherits nothing (a
-// terminal unknown ancestor contributes no properties), so merging the root
-// there would describe a parent the type does not have. The second is what keeps
-// an unrelated tree untouched — a project-only name with no catalogue ancestor is
-// adopted by the root by name, but the root's catalogue declarations were never
-// its to inherit, and the pre-#1515 compiled set never gave them to it. A
-// catalogue name is the other side of the same test, and it grants only with the
-// chain's end: as the type itself, or as any ancestor below the root.
+// chain that ends anywhere other than the reserved root inherits nothing (a
+// terminal ancestor the set does not define contributes no properties), so
+// merging the root there would describe a parent the type does not have. The
+// second is what keeps an unrelated tree untouched — a project-only name with no
+// catalogue ancestor is adopted by the root by name, but the root's catalogue
+// declarations were never its to inherit, and the pre-#1515 compiled set never
+// gave them to it. A catalogue name is the other side of the same test, and it
+// grants only with the chain's end: as the type itself, or as any ancestor below
+// the root.
 func inheritsCatalogueRoot(name string, ancestors []string, spelling map[string]string) bool {
 	if len(ancestors) == 0 || !strings.EqualFold(ancestors[len(ancestors)-1], RootTypeName) {
 		return false
