@@ -295,9 +295,9 @@ type ObjectTypeSchema struct {
 	// itself. It is the type's own declaration, not the resolved union.
 	Required []string `json:"required,omitempty"`
 	// Projected marks a type that exists only to make a descendant's ancestor
-	// chain resolvable (design D3, D5). The compiled-types path marks it; a
-	// pack-declared type is never projected. Populated from the registry once
-	// migration 00329 lands; always false in the dark phase.
+	// chain resolvable (design D3, D5). The compiled-types read sets it from the
+	// project's live projected registry rows (migration 00330); a pack-declared
+	// type is never projected, and a requested type stays unmarked.
 	Projected bool `json:"projected,omitempty"`
 	// Ancestors is the resolved ancestor chain, nearest-first, ending at the
 	// reserved root (or at a parent the project does not define). It is
