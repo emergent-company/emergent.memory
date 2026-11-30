@@ -67,6 +67,12 @@ func TestClassifyRunOutcome(t *testing.T) {
 			want:   FailureClassTimeout,
 		},
 		{
+			name:   "provider spending-cap 429 is budget, not provider_error",
+			status: RunStatusError,
+			errMsg: `openai-compatible: endpoint returned 429 (url=https://llm.cloud.b4ng.link/v1 model=deepseek-v4-flash) {"error":{"message":"Budget has been exceeded! Current cost: 20.00317061, Max budget: 20.0","type":"budget_exceeded","code":"429"}}`,
+			want:   FailureClassBudget,
+		},
+		{
 			name:   "budget message is budget",
 			status: RunStatusError,
 			errMsg: "project 123 has exceeded its spending limit",

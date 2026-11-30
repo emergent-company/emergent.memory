@@ -29,6 +29,11 @@ func TestClassifyRunFailure(t *testing.T) {
 		{"capability typed", NewCapabilityError("wrong specialist"), nil, FailureClassCapability},
 		{"retryable 503", errString("503 UNAVAILABLE"), nil, FailureClassRetryable},
 		{"deterministic", errString("invalid tool args"), nil, FailureClassDeterministic},
+		// The gateway's spending-cap 429 (#1532): neither the typed gate error
+		// nor the quota spellings match it, and treating it as deterministic
+		// poisons the item with a block that outlives the cap.
+		{"provider budget 429", errString(`openai-compatible: endpoint returned 429 (url=https://llm.cloud.b4ng.link/v1 model=deepseek-v4-flash) {"error":{"message":"Budget has been exceeded! Current cost: 20.00317061, Max budget: 20.0","type":"budget_exceeded","code":"429"}}`), nil, FailureClassBudget},
+		{"provider budget code", errString("provider refused: budget_exceeded"), nil, FailureClassBudget},
 		{"timeout", nil, &ExecuteResult{Status: RunStatusError, Summary: map[string]any{"reason": "timeout"}}, FailureClassTimeout},
 		{"error deterministic", nil, &ExecuteResult{Status: RunStatusError, Summary: map[string]any{"error": "boom"}}, FailureClassDeterministic},
 	}

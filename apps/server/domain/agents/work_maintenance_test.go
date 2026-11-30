@@ -193,6 +193,24 @@ func TestIsStepLimitBlock(t *testing.T) {
 	}
 }
 
+// TestIsBudgetBlockRecognisesProviderSpendingRefusal pins #1532: the block the
+// poison path wrote for a provider spending-cap 429 carries failure_class
+// "deterministic". The reason is the only proof it was a cap, not the item, so
+// isBudgetBlock must treat it as a recoverable budget park and let the
+// reconciler clear it instead of leaving every later dispatch suppressed.
+func TestIsBudgetBlockRecognisesProviderSpendingRefusal(t *testing.T) {
+	providerReason := `openai-compatible: endpoint returned 429 (url=https://llm.cloud.b4ng.link/v1 model=deepseek-v4-flash) {"error":{"message":"Budget has been exceeded! Current cost: 20.00317061, Max budget: 20.0","type":"budget_exceeded","code":"429"}}`
+	deterministic := string(FailureClassDeterministic)
+	require.True(t, isBudgetBlock(&WorkBlock{Reason: providerReason, FailureClass: &deterministic}),
+		"a deterministic block for a provider budget refusal must be auto-recoverable")
+	require.True(t, isBudgetBlock(&WorkBlock{Reason: "dispatch refused: budget_exceeded", FailureClass: strptr(string(FailureClassBudget))}))
+	require.False(t, isBudgetBlock(&WorkBlock{Reason: "invalid tool args", FailureClass: &deterministic}),
+		"a genuinely poisoned item must stay blocked")
+	require.False(t, isBudgetBlock(&WorkBlock{Reason: "Agent run exhausted its step limit", FailureClass: strptr(string(FailureClassStepLimit))}),
+		"a step-limit park is not a budget park")
+	require.False(t, isBudgetBlock(nil))
+}
+
 // An exhausted step-limit park is terminal exactly when the reconciler has
 // marked it: that marker is what stops the per-minute count query and the
 // duplicate escalation.

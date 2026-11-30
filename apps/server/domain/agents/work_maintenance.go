@@ -699,10 +699,21 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 	}
 }
 
-// isBudgetBlock reports whether a durable block was recorded by the spending
-// gate (as opposed to a poison item or a human cancel).
+// isBudgetBlock reports whether a durable block is a spending-cap park, as
+// opposed to a poison item or a human cancel: either the spending gate wrote it
+// with the budget class, or its recorded reason is a provider spending-cap
+// refusal. The second arm is what heals blocks written before the classifier
+// knew the provider's signature (#1532): those carry failure_class
+// "deterministic", so the reason is the only surviving proof that the item was
+// not at fault and must become dispatchable again once the cap is raised.
 func isBudgetBlock(block *WorkBlock) bool {
-	return block != nil && block.FailureClass != nil && *block.FailureClass == string(FailureClassBudget)
+	if block == nil {
+		return false
+	}
+	if block.FailureClass != nil && *block.FailureClass == string(FailureClassBudget) {
+		return true
+	}
+	return isProviderBudgetMessage(block.Reason)
 }
 
 // stepLimitAutoResumeLimit bounds automatic resumption of a run that stopped at
