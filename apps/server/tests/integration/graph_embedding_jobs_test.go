@@ -34,12 +34,11 @@ func (s *GraphEmbeddingJobsTestSuite) SetupSuite() {
 	s.log = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	// Create isolated test database with NestJS migrations
-	testDB, err := testutil.SetupTestDB(s.ctx, "graph_embedding_jobs")
-	s.Require().NoError(err, "Failed to setup test database")
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.ctx, "graph_embedding_jobs")
 	s.testDB = testDB
 
 	// Set up org/project fixtures required for FK constraints
-	err = testutil.SetupTestFixtures(s.ctx, testDB.DB)
+	err := testutil.SetupTestFixtures(s.ctx, testDB.DB)
 	s.Require().NoError(err)
 	orgID := uuid.NewString()
 	s.projectID = uuid.NewString()

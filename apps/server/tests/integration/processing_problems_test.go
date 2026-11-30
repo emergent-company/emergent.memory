@@ -34,8 +34,7 @@ func (s *ProcessingProblemsTestSuite) SetupSuite() {
 	s.ctx = context.Background()
 	s.log = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	testDB, err := testutil.SetupTestDB(s.ctx, "processing_problems")
-	s.Require().NoError(err, "Failed to setup test database")
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.ctx, "processing_problems")
 	s.testDB = testDB
 
 	// nil model-state reader: this suite exercises the report's assembly and

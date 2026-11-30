@@ -110,8 +110,7 @@ func (s *RememberExperimentsTestSuite) SetupSuite() {
 	s.ctx = context.Background()
 	// Load .env / .env.local so POSTGRES_PORT and LLM keys are visible before SetupTestDB.
 	testutil.LoadEnvFiles()
-	testDB, err := testutil.SetupTestDB(s.ctx, "experiments")
-	s.Require().NoError(err, "setup test db")
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.ctx, "experiments")
 	s.testDB = testDB
 	s.authToken = "e2e-test-user"
 }

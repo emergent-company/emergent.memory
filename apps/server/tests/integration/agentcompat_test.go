@@ -85,8 +85,7 @@ func (s *AgentCompatTestSuite) SetupSuite() {
 		return
 	}
 
-	testDB, err := testutil.SetupTestDB(s.ctx, "agentcompat")
-	s.Require().NoError(err, "setup test db")
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.ctx, "agentcompat")
 	s.testDB = testDB
 	s.authToken = "e2e-test-user"
 }
