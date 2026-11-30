@@ -110,6 +110,14 @@
 
 ### Fixed
 
+- Installing catalogue types no longer materialises the reserved root `Thing` as
+  an installed type. The install's ancestor closure still resolves through the
+  root, but the pack it assigns now declares only the types below it, so no
+  registry row is written for the root — it stays implicit and out of the
+  compiled types, the extraction allowlist, discovery's existing-type list and
+  the Schema page (design D3). A request naming only the root declares nothing
+  and is refused with a message saying so.
+
 - Retiring a type a schema pack contributes now stops it being offered, and a
   pack re-install no longer resurrects it. Retirement keeps the definition
   history but the pack keeps declaring the type in
