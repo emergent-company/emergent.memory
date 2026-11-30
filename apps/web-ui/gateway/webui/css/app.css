@@ -1817,6 +1817,47 @@ html[data-standalone] body {
   opacity: 0.5;
 }
 
+/* Kanban column resize (#1484). The grip is a focusable separator pinned to a
+   header cell's trailing edge (the cell is `relative`). It owns the horizontal
+   drag, so `touch-action: none` keeps a touch drag from scrolling the board and
+   the 7px hit area straddles the grid's 1px gap. The visible line stays out of
+   the way until hover/focus/drag. The 280px floor lives in app.js
+   (BOARD_COL_MIN) and is echoed by aria-valuemin on the element. */
+.memory-board__col-resize {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: -3px;
+  z-index: 5;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.memory-board__col-resize::after {
+  content: "";
+  position: absolute;
+  inset-block: 15%;
+  inset-inline-start: 3px;
+  width: 1px;
+  border-radius: 1px;
+  background-color: var(--color-primary);
+  opacity: 0;
+}
+.memory-board__col-resize:hover::after,
+.memory-board__col-resize:focus-visible::after,
+html.memory-board--resizing .memory-board__col-resize::after {
+  opacity: 0.7;
+}
+.memory-board__col-resize:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+/* While a column is being dragged, the whole page keeps the resize cursor and
+   stops selecting text/cards under the pointer. */
+html.memory-board--resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
 /* prefers-reduced-motion: kill the flourish */
 @media (prefers-reduced-motion: reduce) {
   .memory-rise { animation: none; }

@@ -464,6 +464,61 @@ func TestWorkBoardLaneCarriesTheDropAffordanceHook(t *testing.T) {
 	}
 }
 
+// TestWorkBoardColumnsAreResizable pins the resize contract between the
+// template, the client and the stylesheet (#1484): the matrix publishes its
+// status order, every row grid is addressable, and each column header carries a
+// focusable separator whose floor is 280px — the minimum width the feedback
+// asked for. The stylesheet hook matters too: an unstyled separator has no hit
+// area, so the feature would be invisible with the markup present.
+func TestWorkBoardColumnsAreResizable(t *testing.T) {
+	body := renderWorkBoardPage(t, workBoardPageMemory())
+
+	// The no-JS default must already floor a column at the same 280px the
+	// client clamps to (17.5rem at the root font size).
+	if want := "minmax(17.5rem, 1fr)"; !strings.Contains(body, want) {
+		t.Errorf("matrix grid no longer floors columns at 280px (%s):\n%s", want, body)
+	}
+
+	matrix := openingTagBefore(t, body, "data-work-matrix")
+	if want := `data-work-columns="ready,in_progress,done"`; !strings.Contains(matrix, want) {
+		t.Errorf("matrix wrapper does not publish its status order (%s): %s", want, matrix)
+	}
+
+	// The header grid and every rendered row grid are rewritten together, so
+	// both must carry the hook app.js selects on.
+	if got := strings.Count(body, "data-work-board-grid"); got < 2 {
+		t.Errorf("expected a header grid plus at least one row grid carrying data-work-board-grid, got %d:\n%s", got, body)
+	}
+
+	// One grip per matrix column: the matrix has exactly the 3 statuses above.
+	if got, want := strings.Count(body, "data-work-col-resize="), 3; got != want {
+		t.Errorf("rendered %d column resize grips, want %d (one per matrix column):\n%s", got, want, body)
+	}
+
+	grip := openingTagBefore(t, body, "data-work-col-resize=")
+	for _, want := range []string{
+		"memory-board__col-resize",
+		`role="separator"`,
+		`aria-orientation="vertical"`,
+		`aria-valuemin="280"`,
+		`tabindex="0"`,
+	} {
+		if !strings.Contains(grip, want) {
+			t.Errorf("column resize grip is missing %q: %s", want, grip)
+		}
+	}
+
+	css, err := os.ReadFile("webui/css/app.css")
+	if err != nil {
+		t.Fatalf("read app.css: %v", err)
+	}
+	for _, selector := range []string{".memory-board__col-resize", "html.memory-board--resizing"} {
+		if block := cssRuleBlock(t, string(css), selector); !strings.Contains(block, "col-resize") {
+			t.Errorf("%s must present a col-resize cursor (the grip's hit area is invisible otherwise); got:\n%s", selector, block)
+		}
+	}
+}
+
 // workBoardPageMemory is a one-type board holding one item, so the page renders a
 // real matrix rather than the no-board-types empty state.
 func workBoardPageMemory() *fakeMemory {

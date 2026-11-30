@@ -147,17 +147,24 @@ templ workTypeBlock(m workMatrix, data workData) {
 }
 
 // workMatrixView is the desktop status × execution matrix for one type.
+//
+// Column widths are resizable (#1484): data-work-columns publishes the status
+// order and every row grid carries data-work-board-grid, so app.js can rewrite
+// the template to explicit pixel widths (280px floor) and persist them. The
+// server-rendered template is the no-JS default and its 17.5rem minimum is the
+// same 280px floor the client clamps to.
 templ workMatrixView(m workMatrix, data workData) {
 	{{ cols := m.Columns }}
 	{{ template := "grid gap-px" }}
-	<div class="hidden overflow-x-auto overflow-y-visible overscroll-x-contain rounded-box border border-base-content/10 md:block">
-		<div class={ template } style={ "grid-template-columns: 12rem repeat(" + strconv.Itoa(len(cols)) + ", minmax(14rem, 1fr))" }>
+	<div class="hidden overflow-x-auto overflow-y-visible overscroll-x-contain rounded-box border border-base-content/10 md:block" data-work-matrix data-work-columns={ workColumnStatusList(cols) }>
+		<div class={ template } data-work-board-grid style={ "grid-template-columns: 12rem repeat(" + strconv.Itoa(len(cols)) + ", minmax(17.5rem, 1fr))" }>
 			<div class="sticky left-0 z-10 bg-base-200 px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-muted">Execution</div>
 			for _, col := range cols {
-				<div class="flex items-center gap-1.5 bg-base-200 px-3 py-2">
+				<div class="relative flex items-center gap-1.5 bg-base-200 px-3 py-2">
 					<span class={ "size-2 shrink-0 rounded-full " + workStatusDotClass(col.Status) } aria-hidden="true"></span>
 					<span class="text-[10px] font-semibold tracking-wide text-muted">{ col.Label }</span>
 					<span class="font-mono text-[10px] text-muted-faint">{ strconv.Itoa(col.Count) }</span>
+					@workColumnResizeGrip(col)
 				</div>
 			}
 		</div>
@@ -169,7 +176,7 @@ templ workMatrixView(m workMatrix, data workData) {
 				</summary>
 				for _, row := range g.Rows {
 					if row.Count > 0 || row.Key == "working" || row.Key == "blocked" || row.Key == "review" {
-						<div class={ template } style={ "grid-template-columns: 12rem repeat(" + strconv.Itoa(len(cols)) + ", minmax(14rem, 1fr))" }>
+						<div class={ template } data-work-board-grid style={ "grid-template-columns: 12rem repeat(" + strconv.Itoa(len(cols)) + ", minmax(17.5rem, 1fr))" }>
 							<div class="sticky left-0 z-10 flex items-center gap-1.5 bg-base-100 px-3 py-2">
 								<span class="text-[11px] font-medium text-muted">{ row.Label }</span>
 								<span class="font-mono text-[10px] text-muted-faint">{ strconv.Itoa(row.Count) }</span>
@@ -187,6 +194,22 @@ templ workMatrixView(m workMatrix, data workData) {
 			</details>
 		}
 	</div>
+}
+
+// workColumnResizeGrip is the focusable splitter on a matrix column's trailing
+// edge. app.js owns the drag/keyboard arithmetic; this element only publishes
+// which status it resizes (data-work-col-resize) so a live morph of the board
+// reuses it with no rebinding. aria-valuemin is the 280px floor from #1484.
+templ workColumnResizeGrip(col workColumn) {
+	<div
+		class="memory-board__col-resize"
+		data-work-col-resize={ col.Status }
+		role="separator"
+		aria-orientation="vertical"
+		aria-label={ "Resize " + col.Label + " column" }
+		aria-valuemin="280"
+		tabindex="0"
+	></div>
 }
 
 // workSimpleLanes is the narrow-screen fallback: status lanes only, with the
