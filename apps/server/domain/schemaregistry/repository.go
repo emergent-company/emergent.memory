@@ -676,22 +676,24 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 			return err
 		}
 
-		// Check if type already exists for this project. This is a friendlier
-		// early error; the case-insensitive unique index is the guarantee, and
-		// isDuplicateTypeName below maps its violation to the same message.
-		exists, err := tx.NewSelect().
-			Model((*ProjectObjectSchemaRegistry)(nil)).
-			Where("project_id = ?", projectID).
-			Where("lower(type_name) = lower(?)", req.TypeName).
-			// Retired rows are history, not live types, so they do not make a
-			// name unavailable: re-creating a retired spelling is allowed (#1259).
-			Where("superseded_at IS NULL").
-			Exists(ctx)
+		wt, err := r.loadWriteTree(ctx, tx, projectID)
 		if err != nil {
-			return fmt.Errorf("failed to check type existence: %w", err)
+			return err
 		}
-		if exists {
-			return fmt.Errorf("type already exists: %s", req.TypeName)
+
+		// A create names a type the project does not hold — except when the row it
+		// holds is a structural projection. A projected row is not a declaration
+		// (design D5): it exists only so a descendant's ancestor chain resolves, so
+		// an explicit create of that name takes the row over and writes the
+		// requested definition with projected cleared (task 4.8). Any other live
+		// row is refused, as before; the case-insensitive unique index is the
+		// guarantee underneath and isDuplicateTypeName maps its violation below.
+		adoptProjected := false
+		if wt.holds(req.TypeName) {
+			adoptProjected = wt.isProjected(req.TypeName)
+			if !adoptProjected {
+				return fmt.Errorf("type already exists: %s", req.TypeName)
+			}
 		}
 
 		properties, required := decodeTypeDefinition(req.JSONSchema)
@@ -708,15 +710,11 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 			node.Parent = schemas.RootTypeName
 		}
 
-		wt, err := r.loadWriteTree(ctx, tx, projectID)
-		if err != nil {
-			return err
-		}
 		// Validate the tree this create leaves behind and project the catalogue
 		// chain its parent needs, through the one implementation every write path
 		// shares (schemas.PlanTypeTree, design D10). The plan's write carries the
 		// resolved parent, so the row stores the spelling the resolver walks.
-		plan, err := schemas.PlanTypeTree(wt.nodes, r.catalogueNodes, []schemas.TypeNode{node})
+		plan, err := schemas.PlanTypeTree(wt.state.Nodes, r.catalogueNodes, []schemas.TypeNode{node})
 		if err != nil {
 			return err
 		}
@@ -736,6 +734,49 @@ func (r *Repository) CreateType(ctx context.Context, projectID, userID string, r
 		}
 
 		now := time.Now()
+		if adoptProjected {
+			// Write the request over the projection. The row keeps its stored
+			// spelling: a case-variant create folds onto the existing row (the
+			// uniqueness it mirrors), and renaming would leave every descendant's
+			// stored edge naming a spelling no live row holds. schema_version is
+			// left alone — a projection is written at the version it carries, and
+			// the definition change is recorded at that version by the snapshot
+			// trigger, whose condition ignores `projected` and `updated_at`.
+			adopt := tx.NewUpdate().
+				Model((*ProjectObjectSchemaRegistry)(nil)).
+				Set("source = ?", "custom").
+				Set("schema_id = ?", nil).
+				Set("json_schema = ?", string(req.JSONSchema)).
+				Set("ui_config = ?", jsonValue(req.UIConfig)).
+				Set("extraction_config = ?", jsonValue(req.ExtractionConfig)).
+				Set("enabled = ?", enabled).
+				Set("description = ?", req.Description).
+				Set("namespace = ?", req.Namespace).
+				Set("created_by = ?", userID).
+				Set("parent_type = ?", nullableParent(parent)).
+				Set("projected = ?", false).
+				Set("updated_at = ?", now).
+				Where("project_id = ?", projectID).
+				Where("lower(type_name) = lower(?)", req.TypeName).
+				Where("superseded_at IS NULL").
+				Where("projected = ?", true)
+			if _, err := adopt.Exec(ctx); err != nil {
+				return fmt.Errorf("failed to create type: %w", err)
+			}
+
+			entry = &ProjectObjectSchemaRegistry{}
+			if err := tx.NewSelect().
+				Model(entry).
+				Where("project_id = ?", projectID).
+				Where("lower(type_name) = lower(?)", req.TypeName).
+				Where("superseded_at IS NULL").
+				Scan(ctx); err != nil {
+				return fmt.Errorf("failed to fetch adopted type: %w", err)
+			}
+			entry.ProjectedAncestors = projected
+			return nil
+		}
+
 		entry = &ProjectObjectSchemaRegistry{
 			ID:                 uuid.New().String(),
 			ProjectID:          projectID,
@@ -803,6 +844,16 @@ func nullableParent(parent string) *string {
 		return nil
 	}
 	return &parent
+}
+
+// jsonValue passes a JSON column's document to a write, or SQL NULL when the
+// request carried none, so an absent ui_config/extraction_config is an absence
+// rather than the empty string a jsonb column refuses.
+func jsonValue(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	return string(raw)
 }
 
 // singleWrite enforces the one-write contract the create/update paths call
@@ -881,7 +932,7 @@ func (r *Repository) UpdateType(ctx context.Context, projectID, typeName string,
 			node := schemas.TypeNode{Name: typeName, Parent: declared, Properties: properties, Required: required}
 			// Validate and plan through the one implementation every write path
 			// shares (PlanTypeTree, design D10).
-			plan, err = schemas.PlanTypeTree(wt.nodes, r.catalogueNodes, []schemas.TypeNode{node})
+			plan, err = schemas.PlanTypeTree(wt.state.Nodes, r.catalogueNodes, []schemas.TypeNode{node})
 			if err != nil {
 				return err
 			}
@@ -968,6 +1019,15 @@ func (r *Repository) UpdateType(ctx context.Context, projectID, typeName string,
 
 		if !hasUpdates {
 			return fmt.Errorf("no update fields provided")
+		}
+		// A write that names a type the project holds only as a structural
+		// projection takes the row over: the update is an explicit request, so the
+		// flag is cleared and the row stops being hidden from the reads that mark
+		// it (design D5, task 4.8). The flag is not in the snapshot trigger's
+		// condition, so clearing alone, with no definition change, records no
+		// version row.
+		if wt.isProjected(typeName) {
+			q = q.Set("projected = false")
 		}
 		if bumpVersion {
 			q = q.Set("schema_version = schema_version + 1")

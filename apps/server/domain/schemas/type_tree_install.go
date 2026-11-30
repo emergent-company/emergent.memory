@@ -53,6 +53,10 @@ type installTreePlan struct {
 	// a caller that materialises rows itself can tell an install from an update
 	// without a second read of the registry.
 	live map[string]string
+	// projectedRows marks the live names that are projections rather than
+	// declarations (design D5), so a caller that writes its own rows can take one
+	// over instead of treating it as a type the project already holds (task 4.8).
+	projectedRows map[string]bool
 	// writes are the normalised nodes the plan proved, which a caller that writes
 	// its own rows iterates instead of re-deriving them from the declarations.
 	writes []TypeNode
@@ -128,6 +132,15 @@ func (p *installTreePlan) isLive(name string) bool {
 	return ok
 }
 
+// isProjected reports whether the row the project holds for name is a structural
+// projection rather than a declaration, folding case like isLive.
+func (p *installTreePlan) isProjected(name string) bool {
+	if p == nil || p.projectedRows == nil {
+		return false
+	}
+	return p.projectedRows[strings.ToLower(strings.TrimSpace(name))]
+}
+
 // LockTypeTree serializes one project's type-tree writes for the life of q's
 // transaction. The key is hashtext(project_id) — deliberately the same one the
 // registry's create, update, batch and retire paths take, and the one the
@@ -166,12 +179,19 @@ type PackType struct {
 	// the declaration it validated rather than a re-serialised tree node.
 	Definition json.RawMessage
 	// Installed reports that the project already holds this name (folded). A
-	// caller that only installs writes no row: an install never retypes or
-	// re-parents a registered type, so the stored edge stands. A caller that
-	// refreshes the stored definition (the discovery apply) overwrites
-	// json_schema, ui_config and schema_id and still keeps parent_type and
-	// projected.
+	// caller that only installs writes no row — an install never retypes or
+	// re-parents a registered type, so the stored edge stands — unless Projected
+	// is also set, in which case there is no declaration to preserve and the
+	// caller writes the pack's definition over the projection (task 4.8). A caller
+	// that refreshes the stored definition (the discovery apply) overwrites
+	// json_schema, ui_config and schema_id and still keeps parent_type.
 	Installed bool
+	// Projected reports that the held row is a structural projection rather than
+	// a declaration (design D5): the project holds the name, but only because a
+	// descendant's ancestor chain needed it. A caller that explicitly declares
+	// the type writes the declaration over that row and clears the flag (task
+	// 4.8); Projected is false for a name the project does not hold.
+	Projected bool
 }
 
 // PackTypePlan is what a caller materialising a pack's types itself must know
@@ -268,6 +288,7 @@ func PreparePackTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 			Parent:     node.Parent,
 			Definition: declarations[node.Name],
 			Installed:  plan.isLive(node.Name),
+			Projected:  plan.isProjected(node.Name),
 		})
 	}
 	return out, nil
@@ -375,11 +396,12 @@ func planInstallTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 	}
 
 	install := &installTreePlan{
-		catalogue: view,
-		parents:   make(map[string]string, len(plan.Writes)),
-		projected: plan.Ancestors,
-		live:      state.Live,
-		writes:    plan.Writes,
+		catalogue:     view,
+		parents:       make(map[string]string, len(plan.Writes)),
+		projected:     plan.Ancestors,
+		live:          state.Live,
+		projectedRows: state.projected,
+		writes:        plan.Writes,
 	}
 	for _, node := range plan.Writes {
 		install.parents[strings.ToLower(node.Name)] = node.Parent
