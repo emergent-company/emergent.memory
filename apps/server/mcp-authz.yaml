@@ -79,7 +79,7 @@
     {
       "file": "apps/server/domain/mcp/schema_tools.go",
       "func": "executeCreateSchema",
-      "why": "write INSERT kb.graph_schemas + registries, project-scoped (WHERE project_id = caller) and RLS-guarded via SetRLSContext; membership enforced by the transport (authorizeProjectClaim). Not delegated to schemas.CreatePack because the MCP tool's input contract (type_name keying, relationship types without canonical sourceType/targetType) is rejected by CreatePack validation; tracked in #1041"
+      "why": "write INSERT kb.graph_schemas + registries and UPDATE a projected registry row in place when the pack declares a type the project holds only as a structural projection (#1575), project-scoped (WHERE project_id = caller) and RLS-guarded via SetRLSContext; membership enforced by the transport (authorizeProjectClaim). Not delegated to schemas.CreatePack because the MCP tool's input contract (type_name keying, relationship types without canonical sourceType/targetType) is rejected by CreatePack validation; tracked in #1041"
     },
     {
       "file": "apps/server/domain/mcp/schema_tools.go",

@@ -35,7 +35,7 @@ func TestPrepareTypeBatchRefusesReservedRoot(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := repo.PrepareTypeBatch(context.Background(), nil, projectID, tc.writes)
+			_, err := repo.PrepareTypeBatch(context.Background(), nil, projectID, tc.writes)
 			require.Error(t, err, "a batch declaring the reserved root must be refused")
 
 			appErr, ok := errors.AsType[*apperror.Error](err)
