@@ -20,6 +20,15 @@ on:
   # No `pull_request` trigger: feature PRs go to `dev` for a fast lane. Runs on
   # the `dev -> main` promotion/hotfix PR via promotion.yml and on pushes to main.
   workflow_call:
+    inputs:
+      # Declared here too, so the `${{ inputs.TEST_RUN }}` below is a defined
+      # input on a reusable-workflow call rather than an empty reference. Callers
+      # (promotion.yml) pass nothing, so the default keeps the full suite.
+      TEST_RUN:
+        description: "Optional -run filter (e.g. TestCLIInstalled_Version)"
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       TEST_RUN:
@@ -437,11 +446,25 @@ jobs:
           # This job builds a `memory` binary above; a test that needs it and
           # finds none must fail, not skip (tests/api/skills_bundle_test.go).
           MEMORY_E2E_REQUIRE_CLI: "1"
+          # Same dispatch input the CLI-install job uses, so one API test can be
+          # dispatched on a branch without waiting for the whole suite. Empty on
+          # every other event: the full suite is what promotion runs.
+          TEST_RUN: ${{ inputs.TEST_RUN }}
         # A clean run is ~13m on the self-hosted runner, so a 15m budget failed
         # PRs on elapsed time alone when the runner was slow (issue #1971). Keep
         # this in step with the `test:e2e` Taskfile target, and leave the job's
         # 30m timeout as the outer bound.
-        run: go test -v ./tests/api/... -timeout 25m
+        run: |
+          set -euo pipefail
+          # Flags before the package pattern: `go test` stops parsing its own
+          # flags at the first package argument, and -run is a test-binary flag
+          # that a later argument would hand to the pattern list instead.
+          args=(-v -timeout 25m)
+          if [ -n "${TEST_RUN}" ]; then
+            echo "Dispatching with -run ${TEST_RUN}"
+            args+=(-run "${TEST_RUN}")
+          fi
+          go test "${args[@]}" ./tests/api/...
 
       - name: Show server logs on failure
         if: failure()
