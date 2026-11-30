@@ -155,3 +155,43 @@ func hasRelDef(defs []RelationshipTypeDef, name, source, target string) bool {
 	}
 	return false
 }
+
+// TestCatalogPackDoesNotDeclareTheReservedRoot pins design D3 on the pack the
+// install assigns: the projection carries the reserved root because every
+// ancestor chain resolves through it, but the pack must not declare it — a
+// declaration is a registry row, and the root has none.
+func TestCatalogPackDoesNotDeclareTheReservedRoot(t *testing.T) {
+	cat, err := catalog.Load()
+	require.NoError(t, err)
+	proj := catalog.Project(cat, []string{"Movie"})
+
+	hasRoot := false
+	for _, tp := range proj.Types {
+		if tp.Name == catalog.RootTypeName {
+			hasRoot = true
+		}
+	}
+	require.True(t, hasRoot, "the projection still resolves through the reserved root")
+
+	pack := catalogPack(proj, CatalogPackOptions{Name: "schemaorg-catalog", Version: "1.0.0"})
+	require.False(t, hasObjDef(pack.ObjectTypes, catalog.RootTypeName),
+		"the pack must not declare the reserved root: an install would write a synthetic root row")
+	require.True(t, hasObjDef(pack.ObjectTypes, "Movie"))
+	require.True(t, hasObjDef(pack.ObjectTypes, "CreativeWork"),
+		"the ancestor closure below the root is declared, so its parent edge resolves")
+
+	res := describeCatalogInstall("pack-1", true, proj, nil)
+	require.NotContains(t, res.Types, catalog.RootTypeName)
+	require.Contains(t, res.Types, "Movie")
+	require.Contains(t, res.Types, "CreativeWork")
+}
+
+// TestWithoutReservedRootKeepsTheCallersSlice pins that filtering the root out
+// of the pack cannot mutate the projection a caller still reports from.
+func TestWithoutReservedRootKeepsTheCallersSlice(t *testing.T) {
+	in := []catalog.Type{{Name: catalog.RootTypeName}, {Name: "Movie"}}
+	out := withoutReservedRoot(in)
+	require.Len(t, out, 1)
+	require.Equal(t, "Movie", out[0].Name)
+	require.Len(t, in, 2, "the input slice is the projection's and must not be altered")
+}

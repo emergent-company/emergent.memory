@@ -21,8 +21,12 @@ type CatalogPackOptions struct {
 
 // CatalogInstallResult reports what a catalog install/reconcile did.
 type CatalogInstallResult struct {
-	PackID        string   `json:"packId"`
-	Created       bool     `json:"created"`
+	PackID  string `json:"packId"`
+	Created bool   `json:"created"`
+	// Types is the pack's declared object types. The projection's reserved root
+	// is omitted: it is implicit in every project and the install writes no row
+	// for it (design D3), so reporting it here would present a reserved name as
+	// an installed type.
 	Types         []string `json:"types"`
 	Relationships []string `json:"relationships"`
 	Deferred      []string `json:"deferred"`
@@ -129,7 +133,16 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 		return nil, apperror.NewBadRequest("no catalog types requested or installed; name at least one type")
 	}
 
-	pack, created, err := s.resolvePack(ctx, projectID, OriginUser, catalogPack(proj, opts))
+	manifest := catalogPack(proj, opts)
+	if len(manifest.ObjectTypes) == 0 {
+		// The projection resolved to the reserved root alone. The root is
+		// implicit in every project (design D3): there is no row to install, so
+		// a request that names only it declares nothing.
+		return nil, apperror.NewBadRequest(fmt.Sprintf(
+			"the catalog projection names only the reserved root %q, which is implicit and has no row to install; name at least one type below it",
+			catalog.RootTypeName))
+	}
+	pack, created, err := s.resolvePack(ctx, projectID, OriginUser, manifest)
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +165,14 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 
 // catalogPack converts a projection into the schema pack the apply path
 // consumes. Deferred relationships are excluded by construction.
+//
+// The pack never declares the reserved root. The root is implicit in every
+// project (design D3): it resolves as a parent and as a terminal ancestor
+// whether or not a row exists, so declaring it would materialise a synthetic
+// registry row that the compiled view, the extraction allowlist, discovery's
+// existing-type list and the Schema page would present as an installed type.
+// The projection still carries the root — every ancestor chain resolves through
+// it — but the pack declares the types below it.
 func catalogPack(p catalog.Projection, opts CatalogPackOptions) PackManifest {
 	name := opts.Name
 	if name == "" {
@@ -166,9 +187,23 @@ func catalogPack(p catalog.Projection, opts CatalogPackOptions) PackManifest {
 		Version:           version,
 		Description:       opts.Description,
 		Author:            opts.Author,
-		ObjectTypes:       catalogObjectTypeDefs(p.Types),
+		ObjectTypes:       catalogObjectTypeDefs(withoutReservedRoot(p.Types)),
 		RelationshipTypes: catalogRelationshipDefs(p.Relationships),
 	}
+}
+
+// withoutReservedRoot returns the projection's types minus the reserved root,
+// which is implicit in every project and never a pack declaration (design D3).
+// The caller's slice is not mutated.
+func withoutReservedRoot(types []catalog.Type) []catalog.Type {
+	out := make([]catalog.Type, 0, len(types))
+	for _, t := range types {
+		if t.Name == catalog.RootTypeName {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // catalogObjectTypeDefs converts catalog types to the pack definition shape.
@@ -345,6 +380,12 @@ func describeCatalogInstall(packID string, created bool, p catalog.Projection, r
 		Problems: p.Problems,
 	}
 	for _, t := range p.Types {
+		if t.Name == catalog.RootTypeName {
+			// The reserved root is implicit: the projection carries it because
+			// every ancestor chain resolves through it, but the pack does not
+			// declare it and the install writes no row for it (design D3).
+			continue
+		}
 		res.Types = append(res.Types, t.Name)
 	}
 	for _, r := range p.Relationships {
