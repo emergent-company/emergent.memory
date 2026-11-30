@@ -2735,6 +2735,17 @@ Table "kb"."settings" {
   "updated_at" timestamptz [not null, default: `now()`]
 }
 
+Table "kb"."skill_files" {
+  "skill_id" uuid [pk]
+  "path" text [pk, note: 'Path relative to the skill directory (e.g. scripts/run.sh); never SKILL.md.']
+  "content" bytea [not null]
+  "size" integer [not null]
+  "mode" integer [not null, default: 420, note: 'Normalised POSIX mode: 420 (0644) or 493 (0755).']
+  "sha256" text [not null, note: 'Lowercase hex SHA-256 of content, computed server-side.']
+  "created_at" timestamptz [not null, default: `now()`]
+}
+// kb.skill_files: Supporting files of a skill bundle; the SKILL.md body stays in kb.skills.content.
+
 Table "kb"."skill_proposals" {
   "id" uuid [pk, default: `gen_random_uuid()`]
   "project_id" uuid [not null]
@@ -3408,6 +3419,7 @@ Ref: "kb"."schema_studio_messages"."session_id" > "kb"."schema_studio_sessions".
 Ref: "kb"."schema_studio_sessions"."project_id" > "kb"."projects"."id"
 Ref: "kb"."schema_studio_sessions"."pack_id" > "kb"."graph_schemas"."id"
 Ref: "kb"."sessions"."project_id" > "kb"."projects"."id"
+Ref: "kb"."skill_files"."skill_id" > "kb"."skills"."id"
 Ref: "kb"."skill_proposals"."base_skill_id" > "kb"."skills"."id"
 Ref: "kb"."skill_proposals"."project_id" > "kb"."projects"."id"
 Ref: "kb"."skill_proposals"."review_id" > "kb"."skill_reviews"."id"

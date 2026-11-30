@@ -283,14 +283,17 @@ func compileTypeNodes(types []ObjectTypeSchema) []TypeNode {
 // install declaring the root, so without it every catalogue type would resolve
 // as if the root declared nothing while Ancestors still named it.
 func applyTypeInheritance(resolver *TypeTreeResolver, types []ObjectTypeSchema) error {
-	root, rootOK := compiledTypeRoot(resolver)
+	resolved, err := resolveTypeSet(resolver, types)
+	if err != nil {
+		return err
+	}
 	for i := range types {
 		if types[i].Shadowed {
 			continue
 		}
-		eff, err := resolveCompiledType(resolver, root, rootOK, types[i].Name)
-		if err != nil {
-			return err
+		eff, ok := resolved[types[i].Name]
+		if !ok {
+			continue
 		}
 		types[i].Ancestors = eff.Ancestors
 		types[i].ResolvedRequired = eff.Required
@@ -305,6 +308,46 @@ func applyTypeInheritance(resolver *TypeTreeResolver, types []ObjectTypeSchema) 
 		types[i].ResolvedProperties = raw
 	}
 	return nil
+}
+
+// ResolveTypeSet is the exported form of the resolution the compiled read
+// applies: for each non-shadowed declaration it returns the ancestors and the
+// effective property and required sets, merged child-first over every ancestor.
+//
+// It exists so a second read of the same declared set — the extraction schema
+// provider — resolves through this resolver instead of re-deriving the walk
+// (design D10). applyTypeInheritance is defined in terms of the same loop, so
+// the two cannot answer differently: the only difference is the shape they
+// hand the answer back in.
+//
+// A set that declares the reserved root keeps its own root declaration; a set
+// that does not inherits the shipped catalogue root's declaration for a type
+// whose ancestry belongs to the catalogue's tree, exactly as the compiled read
+// does.
+func ResolveTypeSet(types []ObjectTypeSchema) (map[string]EffectiveSchema, error) {
+	resolver, err := NewTypeTreeResolver(compileTypeNodes(types))
+	if err != nil {
+		return nil, err
+	}
+	return resolveTypeSet(resolver, types)
+}
+
+// resolveTypeSet is the one walk both read paths take: applyTypeInheritance
+// fills the compiled fields from it and ResolveTypeSet returns it as-is.
+func resolveTypeSet(resolver *TypeTreeResolver, types []ObjectTypeSchema) (map[string]EffectiveSchema, error) {
+	root, rootOK := compiledTypeRoot(resolver)
+	resolved := make(map[string]EffectiveSchema, len(types))
+	for i := range types {
+		if types[i].Shadowed {
+			continue
+		}
+		eff, err := resolveCompiledType(resolver, root, rootOK, types[i].Name)
+		if err != nil {
+			return nil, err
+		}
+		resolved[types[i].Name] = eff
+	}
+	return resolved, nil
 }
 
 // TypeParityDiff is one type whose resolved property set differs from its own

@@ -516,7 +516,8 @@ func (s *Server) uiBackupCreate(c echo.Context) error {
 	if _, err := s.memory.CreateBackup(ctx, includeDeleted, includeChat, retentionDays); err != nil {
 		return redirectWithError(c, "/backups/new", backupActionError(err))
 	}
-	return c.Redirect(http.StatusSeeOther, "/backups?created=1")
+	redirectAfterMutation(c, "/backups?created=1")
+	return nil
 }
 
 // uiBackupDownload handles a download click (GET /backups/:id/download): it
@@ -558,7 +559,8 @@ func (s *Server) uiBackupDelete(c echo.Context) error {
 	if err := s.memory.DeleteBackup(ctx, orgID, id); err != nil {
 		return redirectWithError(c, "/backups", backupActionError(err))
 	}
-	return c.Redirect(http.StatusSeeOther, "/backups?deleted=1")
+	redirectAfterMutation(c, "/backups?deleted=1")
+	return nil
 }
 
 // uiBackupScheduleSave handles the schedule form (PRG → POST

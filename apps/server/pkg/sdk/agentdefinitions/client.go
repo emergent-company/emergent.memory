@@ -51,26 +51,30 @@ func (c *Client) SetContext(orgID, projectID string) {
 
 // AgentDefinition represents a full agent definition.
 type AgentDefinition struct {
-	ID             string          `json:"id"`
-	ProductID      *string         `json:"productId,omitempty"`
-	ProjectID      string          `json:"projectId"`
-	Name           string          `json:"name"`
-	Description    *string         `json:"description,omitempty"`
-	SystemPrompt   *string         `json:"systemPrompt,omitempty"`
-	Model          *ModelConfig    `json:"model,omitempty"`
-	Tools          []string        `json:"tools"`
-	Skills         []string        `json:"skills,omitempty"`
-	AutoLoadSkills bool            `json:"autoLoadSkills"`
-	IsDefault      bool            `json:"isDefault"`
-	MaxSteps       *int            `json:"maxSteps,omitempty"`
-	DefaultTimeout *int            `json:"defaultTimeout,omitempty"`
-	Visibility     string          `json:"visibility"`
-	DispatchMode   string          `json:"dispatchMode,omitempty"`
-	ACPConfig      *ACPConfig      `json:"acpConfig,omitempty"`
-	Config         map[string]any  `json:"config,omitempty"`
-	UIConfig       json.RawMessage `json:"uiConfig,omitempty"`
-	CreatedAt      time.Time       `json:"createdAt"`
-	UpdatedAt      time.Time       `json:"updatedAt"`
+	ID             string         `json:"id"`
+	ProductID      *string        `json:"productId,omitempty"`
+	ProjectID      string         `json:"projectId"`
+	Name           string         `json:"name"`
+	Description    *string        `json:"description,omitempty"`
+	SystemPrompt   *string        `json:"systemPrompt,omitempty"`
+	Model          *ModelConfig   `json:"model,omitempty"`
+	Tools          []string       `json:"tools"`
+	Skills         []string       `json:"skills,omitempty"`
+	AutoLoadSkills bool           `json:"autoLoadSkills"`
+	IsDefault      bool           `json:"isDefault"`
+	MaxSteps       *int           `json:"maxSteps,omitempty"`
+	DefaultTimeout *int           `json:"defaultTimeout,omitempty"`
+	Visibility     string         `json:"visibility"`
+	DispatchMode   string         `json:"dispatchMode,omitempty"`
+	ACPConfig      *ACPConfig     `json:"acpConfig,omitempty"`
+	Config         map[string]any `json:"config,omitempty"`
+	// ObjectTypesNeedsMigration reports that the stored Config["objectTypes"]
+	// still names the reserved root. Memory computes it on read (exact
+	// spelling, case-sensitive); omitempty matches the server's wire.
+	ObjectTypesNeedsMigration bool            `json:"objectTypesNeedsMigration,omitempty"`
+	UIConfig                  json.RawMessage `json:"uiConfig,omitempty"`
+	CreatedAt                 time.Time       `json:"createdAt"`
+	UpdatedAt                 time.Time       `json:"updatedAt"`
 }
 
 // AgentDefinitionSummary is a lightweight representation for list responses.
