@@ -1,12 +1,12 @@
 package extraction
 
-// Task 4.8's extraction half, pinned honestly: the offered set is built from the
-// active assignments' pack declarations (see GetProjectSchemas). This read never
-// consults kb.project_object_schema_registry and has no `projected` predicate, so
-// clearing the flag on a registry row does not, on its own, make extraction offer
-// the type — the pack declaration an install assigns is what does. The two binding
-// halves are recorded in the PR: extraction-side exclusion is task 6.2, and a
-// project-authored type (schema_id NULL) has no pack to offer it (follow-up 8).
+// The offered set is the assigned packs' pack declarations plus the project's own
+// authored registry rows (GetProjectSchemas, #1588). This file pins the pack half:
+// a projected registry row alone is not offered — it exists only so a descendant's
+// ancestor chain resolves (design D5, task 6.2) — and the same name is offered
+// once the pack that declares it is assigned. The project-authored half lives in
+// schema_provider_authored_db_test.go: a source-custom, schema_id-NULL row has no
+// pack to declare it, so it is offered from the registry directly.
 
 import (
 	"context"
@@ -88,12 +88,11 @@ func TestExtractionOfferComesFromThePackDeclarationNotTheProjectedFlag(t *testin
 		"the assigned pack's declaration is what offers the type")
 }
 
-// TestProjectAuthoredTypeIsNotOfferedToExtraction pins today's behaviour for the
+// TestProjectAuthoredTypeIsOfferedBesideItsProjectedSibling pins the split for the
 // state a registry create leaves behind: a live row with no pack (schema_id NULL,
-// source custom, projected false) is not offered. Clearing `projected` therefore
-// does not by itself make a project-authored type extractable — follow-up 8 owns
-// that half.
-func TestProjectAuthoredTypeIsNotOfferedToExtraction(t *testing.T) {
+// source custom, projected false) is offered even when the project's only other
+// registry row is a projection, which is not (#1588).
+func TestProjectAuthoredTypeIsOfferedBesideItsProjectedSibling(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "integration test requires database")
 	}
@@ -142,11 +141,31 @@ func TestProjectAuthoredTypeIsNotOfferedToExtraction(t *testing.T) {
 	`, uuid.NewString(), projectID, packID).Exec(ctx)
 	require.NoError(t, err)
 
+	// A projected row beside it, to prove the split is the `projected` flag and
+	// not "any registry row".
+	_, err = db.NewRaw(`
+		INSERT INTO kb.project_object_schema_registry
+			(project_id, type_name, source, schema_version, json_schema, parent_type, projected, enabled)
+		VALUES (?::uuid, 'CreativeWork', 'catalog', 1,
+		        '{"type":"object","properties":{"headline":{"type":"string"}}}'::jsonb,
+		        'Thing', true, true)
+	`, projectID).Exec(ctx)
+	require.NoError(t, err)
+
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	provider := NewMemorySchemaProvider(db, log)
 	schemas, err := provider.GetProjectSchemas(ctx, projectID)
 	require.NoError(t, err)
-	require.Contains(t, schemas.ObjectSchemas, "Movie")
-	require.NotContains(t, schemas.ObjectSchemas, "Lighthouse",
-		"a project-authored type has no pack declaration, so extraction is not offered it")
+	require.Contains(t, schemas.ObjectSchemas, "Movie", "the assigned pack's declaration is offered")
+
+	lighthouse, ok := schemas.ObjectSchemas["Lighthouse"]
+	require.True(t, ok, "a project-authored type is offered to extraction")
+	if _, ok := lighthouse.Properties["height"]; !ok {
+		t.Fatalf("Lighthouse properties = %v, want the registry row's height", lighthouse.Properties)
+	}
+	if lighthouse.Parent != "Thing" {
+		t.Errorf("Lighthouse parent = %q, want the registry row's parent Thing", lighthouse.Parent)
+	}
+	require.NotContains(t, schemas.ObjectSchemas, "CreativeWork",
+		"a projected row is not a declaration and must not be offered")
 }
