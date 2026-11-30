@@ -37,9 +37,13 @@ COPY deploy/self-hosted/scripts/retry.sh /usr/local/bin/retry
 WORKDIR /build/server
 
 # Copy go.mod/go.sum first for dependency caching
-# Also copy pkg/sdk go.mod/go.sum needed by the replace directive in apps/server/go.mod
+# Also copy the go.mod/go.sum of every module apps/server/go.mod replaces —
+# pkg/sdk and pkg/skillbundle — because `go mod download` resolves the module
+# graph before any source is copied, and a replace target whose go.mod is
+# absent fails the graph load (`reading pkg/skillbundle/go.mod: no such file`).
 COPY apps/server/go.mod apps/server/go.sum ./
 COPY apps/server/pkg/sdk/go.mod apps/server/pkg/sdk/go.sum ./pkg/sdk/
+COPY apps/server/pkg/skillbundle/go.mod apps/server/pkg/skillbundle/go.sum ./pkg/skillbundle/
 # Download into the SAME module cache every later module-consuming step mounts.
 # A plain layer is shadowed by `--mount=type=cache,target=/go/pkg/mod`, so on a
 # cold builder the graph was fetched here and then fetched again by the tidy
@@ -170,8 +174,12 @@ WORKDIR /build/cli
 # Separate stage, so the retry helper is copied again (a COPY is stage-scoped).
 COPY deploy/self-hosted/scripts/retry.sh /usr/local/bin/retry
 
-# Copy SDK first (needed for go.mod replace directive)
+# Copy SDK and the shared bundle module first: both are replace targets in
+# apps/cli/go.mod, so their go.mod files must exist before `go mod download`
+# resolves the graph. The whole tree is copied here (the CLI compiles both), and
+# the SKILL.md bundle rules live in pkg/skillbundle.
 COPY apps/server/pkg/sdk/ /apps/server/pkg/sdk/
+COPY apps/server/pkg/skillbundle/ /apps/server/pkg/skillbundle/
 
 # Copy go.mod/go.sum for dependency caching
 COPY apps/cli/go.mod apps/cli/go.sum ./

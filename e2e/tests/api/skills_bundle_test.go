@@ -32,9 +32,17 @@ const (
 // skipWithoutCLI skips a test that drives the `memory` binary when it is not on
 // PATH. Kept in a helper (rather than a bare t.Skip in a test body) so the skip
 // census counts one configured capability, not a test-level opt-out.
+//
+// The api CI job builds the CLI from the checkout and sets
+// MEMORY_E2E_REQUIRE_CLI=1: there, a missing binary is a broken job rather than
+// an absent capability, so it fails instead of skipping — a skipping test is not
+// evidence that the CLI path works.
 func skipWithoutCLI(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("memory"); err != nil {
+		if os.Getenv("MEMORY_E2E_REQUIRE_CLI") != "" {
+			t.Fatalf("MEMORY_E2E_REQUIRE_CLI is set but no `memory` binary is on PATH: %v", err)
+		}
 		t.Skip("memory CLI not on PATH; the bundle e2e drives `memory skills import`")
 	}
 }

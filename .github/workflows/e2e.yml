@@ -342,6 +342,22 @@ jobs:
           # uploads that blow the 10 GB repo budget (see runner-cache-hygiene.yml).
           cache: false
 
+      # Some api tests drive the real `memory` binary (the skill-bundle round
+      # trip in tests/api/skills_bundle_test.go). Build it from this checkout so
+      # the tests exercise the PR's CLI rather than a release binary, and put it
+      # on PATH for the step below. The job sets MEMORY_E2E_REQUIRE_CLI=1, which
+      # turns a missing binary into a failure instead of a skip — a skipping
+      # test is not evidence that the CLI path works.
+      - name: Build the memory CLI from this checkout
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/memory-cli-bin"
+          (cd apps/cli && GOWORK=off CGO_ENABLED=0 go build \
+            -o "${RUNNER_TEMP}/memory-cli-bin/memory" ./cmd)
+          echo "${RUNNER_TEMP}/memory-cli-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/memory-cli-bin/memory" version
+
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -418,6 +434,9 @@ jobs:
           # are ephemeral, so they cannot be hard-coded).
           MEMORY_TEST_TOKEN: e2e-test-user
           MEMORY_AUTH_MODE: standalone
+          # This job builds a `memory` binary above; a test that needs it and
+          # finds none must fail, not skip (tests/api/skills_bundle_test.go).
+          MEMORY_E2E_REQUIRE_CLI: "1"
         # A clean run is ~13m on the self-hosted runner, so a 15m budget failed
         # PRs on elapsed time alone when the runner was slow (issue #1971). Keep
         # this in step with the `test:e2e` Taskfile target, and leave the job's
