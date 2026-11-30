@@ -345,7 +345,8 @@ func (s *Server) applyAgentSettingsSection(c echo.Context, section string, apply
 	if _, err := s.memory.UpdateAgentDefinition(ctx, id, def); err != nil {
 		return redirectWithError(c, agentSettingsSectionPath(id, section), err)
 	}
-	return c.Redirect(http.StatusSeeOther, agentSettingsSectionPath(id, section)+"?updated=1")
+	redirectAfterMutation(c, agentSettingsSectionPath(id, section)+"?updated=1")
+	return nil
 }
 
 // uiAgentUpdateGeneral handles POST /agents/:id/settings/general (and the
@@ -1951,7 +1952,8 @@ func (s *Server) uiAgentSandboxUpdate(c echo.Context) error {
 	if _, err := s.memory.SetAgentSandboxConfig(ctx, id, cfg); err != nil {
 		return redirectWithError(c, redirect, err)
 	}
-	return c.Redirect(http.StatusSeeOther, redirect+"?updated=1")
+	redirectAfterMutation(c, redirect+"?updated=1")
+	return nil
 }
 
 // mergeSandboxForm applies the fields the sandbox form carries onto the stored

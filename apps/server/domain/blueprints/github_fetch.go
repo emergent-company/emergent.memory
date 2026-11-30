@@ -24,6 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/emergent-company/emergent.memory/domain/schemas"
+	"github.com/emergent-company/emergent.memory/domain/skills"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
@@ -949,7 +950,11 @@ func loadAgentDir(fsys fs.FS, dir string) ([]AgentManifest, error) {
 	return agents, nil
 }
 
-// loadSkillDir parses each <name>/SKILL.md subdirectory under dir.
+// loadSkillDir walks each <name>/ subdirectory under dir with the shared skill
+// bundle walker, so a blueprint skill and a CLI-imported skill are parsed by
+// exactly the same rules: `name` must equal the directory name, symlinks and
+// non-regular entries are rejected, modes are normalised, and the caps apply.
+// A malformed skill fails the import instead of being skipped.
 func loadSkillDir(fsys fs.FS, dir string) ([]SkillManifest, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
@@ -958,26 +963,58 @@ func loadSkillDir(fsys fs.FS, dir string) ([]SkillManifest, error) {
 		}
 		return nil, apperror.NewBadRequest("failed to read skills directory")
 	}
-	var skills []SkillManifest
+	var out []SkillManifest
 	for _, e := range entries {
+		name := e.Name()
+		// A symlinked skill directory is skipped, not followed: the walker
+		// refuses symlinks inside a bundle, and following one here would make
+		// the imported content depend on where the repository was checked out.
+		if e.Type()&fs.ModeSymlink != 0 {
+			slog.Default().Warn("skipping symlinked skill directory",
+				slog.String("skills_dir", dir), slog.String("entry", name))
+			continue
+		}
 		if !e.IsDir() {
 			continue
 		}
-		skillPath := path.Join(dir, e.Name(), "SKILL.md")
-		data, err := fs.ReadFile(fsys, skillPath)
+		// A subdirectory without SKILL.md is not a skill (README directories,
+		// scratch folders). Skip it with a warning rather than failing the whole
+		// blueprint import; a directory that DOES have SKILL.md is validated
+		// strictly by the walker.
+		if _, statErr := fs.Stat(fsys, path.Join(dir, name, skills.SkillDirFile)); statErr != nil {
+			slog.Default().Warn("skipping directory without SKILL.md",
+				slog.String("skills_dir", dir), slog.String("entry", name))
+			continue
+		}
+		bundle, warnings, err := skills.WalkSkillDir(fsys, path.Join(dir, name))
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
+			return nil, apperror.NewValidationf("invalid skill %s: %v", name, err)
+		}
+		for _, w := range warnings {
+			slog.Default().Warn("skill bundle warning", slog.String("skill", e.Name()), slog.String("warning", w))
+		}
+		files := make([]SkillFileManifest, 0, len(bundle.Files))
+		for _, f := range bundle.Files {
+			files = append(files, SkillFileManifest{Path: f.Path, Content: f.Content, Mode: f.Mode})
+		}
+		sm := SkillManifest{
+			Name:          bundle.Frontmatter.Name,
+			Description:   bundle.Frontmatter.Description,
+			Content:       bundle.Body,
+			License:       bundle.Frontmatter.License,
+			Compatibility: bundle.Frontmatter.Compatibility,
+			AllowedTools:  bundle.Frontmatter.AllowedTools,
+			Files:         &files,
+		}
+		if len(bundle.Frontmatter.Metadata) > 0 {
+			sm.Metadata = make(map[string]any, len(bundle.Frontmatter.Metadata))
+			for k, v := range bundle.Frontmatter.Metadata {
+				sm.Metadata[k] = v
 			}
-			return nil, apperror.NewBadRequest("failed to read skill " + e.Name())
 		}
-		sk, err := parseSkillMarkdown(data)
-		if err != nil {
-			return nil, apperror.NewBadRequest("invalid skill " + e.Name() + ": " + err.Error())
-		}
-		skills = append(skills, *sk)
+		out = append(out, sm)
 	}
-	return skills, nil
+	return out, nil
 }
 
 // loadSeedObjects parses every *.jsonl file in dir into SeedObjectRecord values.
@@ -1065,35 +1102,6 @@ func decodeManifestFile(p string, data []byte, v any) error {
 		return err
 	}
 	return json.Unmarshal(b, v)
-}
-
-// parseSkillMarkdown splits a SKILL.md file into YAML frontmatter (decoded into
-// a SkillManifest) and the Markdown body (Content).
-func parseSkillMarkdown(data []byte) (*SkillManifest, error) {
-	const delim = "---"
-	trimmed := strings.TrimSpace(string(data))
-	if !strings.HasPrefix(trimmed, delim) {
-		return nil, errors.New("missing YAML frontmatter")
-	}
-	rest := strings.TrimPrefix(trimmed, delim)
-	rest = strings.TrimPrefix(strings.TrimPrefix(rest, "\r"), "\n")
-	closeIdx := strings.Index(rest, "\n"+delim)
-	if closeIdx < 0 {
-		return nil, errors.New("unterminated YAML frontmatter")
-	}
-	front := rest[:closeIdx]
-	body := strings.TrimPrefix(rest[closeIdx+1+len(delim):], "\r")
-	body = strings.TrimPrefix(body, "\n")
-
-	var sk SkillManifest
-	if err := decodeManifestFile("SKILL.md", []byte(front), &sk); err != nil {
-		return nil, err
-	}
-	if sk.Name == "" || sk.Description == "" {
-		return nil, errors.New("skill requires name and description")
-	}
-	sk.Content = body
-	return &sk, nil
 }
 
 // eachJSONLine reads every *.jsonl file in dir and invokes fn for each
