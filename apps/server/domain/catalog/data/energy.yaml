@@ -120,6 +120,9 @@ objectTypeSchemas:
   - energy carrier
   - fuel
   - feedstock
+  # Discovery emits this compound name; without it the "or" token scores against
+  # LoanOrCredit and the type resolves to a finance concept.
+  - fuel or feedstock
   - fuel product
   - fuel grade
   - energy source

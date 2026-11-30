@@ -27,8 +27,12 @@ relationshipTypeSchemas:
   targetType: Material
 - name: uses_carrier
   label: Uses energy carrier
-  description: The energy carrier the system stores, consumes or converts.
-  sourceType: System
+  description: The energy carrier stored, consumed or converted by this system or product.
+  sourceTypes:
+  - System
+  # Product covers StorageSystem (Device -> Product), the type that actually
+  # stores a carrier; anchoring only at System left it unable to say so.
+  - Product
   targetType: EnergyCarrier
 - name: governed_by
   label: Governed by
