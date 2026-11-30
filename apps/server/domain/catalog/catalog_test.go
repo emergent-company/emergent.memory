@@ -335,7 +335,7 @@ relationshipTypeSchemas:
 func TestLoadManifestAndSplitCount(t *testing.T) {
 	cat, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "1.9.2", cat.Version,
+	require.Equal(t, "1.9.3", cat.Version,
 		"bump data/00-manifest.yaml and this literal together when adding types")
 	require.True(t, hasPair(cat.Relationships, "authored_by", "Movie", "Person"),
 		"ancestry expansion must apply authored_by (CreativeWork) to Movie")
@@ -677,7 +677,10 @@ func TestPlaylistTrackOrdering(t *testing.T) {
 // TestSeriesMembershipStaysBounded measures the CreativeWork -> CreativeWorkSeries
 // cross-product instead of assuming it: the generic series edge is the widest
 // declaration added for the batch-4 gaps, and the total must stay well inside
-// maxAncestryPairs.
+// maxAncestryPairs. The bound moved from 500 to 750 when batch 10 added 18
+// CreativeWork descendants (+126 pairs, 445 -> 571): each new subtype contributes
+// one pair per CreativeWorkSeries descendant, so the guard still catches a
+// runaway cross-product without refusing an ordinary CreativeWork batch.
 func TestSeriesMembershipStaysBounded(t *testing.T) {
 	cat := loadCat(t)
 	series := 0
@@ -688,7 +691,7 @@ func TestSeriesMembershipStaysBounded(t *testing.T) {
 	}
 	require.NotZero(t, series)
 	t.Logf("part_of_series expanded pairs: %d; catalog total: %d", series, len(cat.Relationships))
-	require.Less(t, series, 500, "part_of_series expanded to %d pairs; the CreativeWork cross-product is wider than expected", series)
+	require.Less(t, series, 750, "part_of_series expanded to %d pairs; the CreativeWork cross-product is wider than expected", series)
 	require.Less(t, len(cat.Relationships), maxAncestryPairs)
 }
 
