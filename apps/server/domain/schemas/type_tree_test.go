@@ -295,9 +295,11 @@ func TestParseObjectTypeSchemasParentRoundTrip(t *testing.T) {
 
 func TestTypeParityReport(t *testing.T) {
 	t.Run("no ancestors means no difference", func(t *testing.T) {
+		// Project-defined names: a catalogue type also inherits the reserved
+		// root's declarations, which is a difference and is covered below.
 		types := []ObjectTypeSchema{
-			{Name: "Person", Properties: json.RawMessage(`{"name":{"type":"string"}}`)},
-			{Name: "Note", Properties: json.RawMessage(`{"body":{"type":"string"}}`)},
+			{Name: "Widget", Properties: json.RawMessage(`{"serial":{"type":"string"}}`)},
+			{Name: "Gadget", Properties: json.RawMessage(`{"firmware":{"type":"string"}}`)},
 		}
 		report, err := TypeParityReport(types)
 		if err != nil {
@@ -310,8 +312,8 @@ func TestTypeParityReport(t *testing.T) {
 
 	t.Run("difference is exactly the inherited keys", func(t *testing.T) {
 		types := []ObjectTypeSchema{
-			{Name: "CreativeWork", Properties: json.RawMessage(`{"name":{"type":"string"},"about":{"type":"string"}}`)},
-			{Name: "Movie", Parent: "CreativeWork", Properties: json.RawMessage(`{"title":{"type":"string"}}`), Required: []string{"title"}},
+			{Name: "Widget", Properties: json.RawMessage(`{"name":{"type":"string"},"about":{"type":"string"}}`)},
+			{Name: "Gadget", Parent: "Widget", Properties: json.RawMessage(`{"title":{"type":"string"}}`), Required: []string{"title"}},
 		}
 		report, err := TypeParityReport(types)
 		if err != nil {
@@ -320,8 +322,8 @@ func TestTypeParityReport(t *testing.T) {
 		if len(report) != 1 {
 			t.Fatalf("report = %+v, want one entry", report)
 		}
-		if report[0].Name != "Movie" {
-			t.Fatalf("report names %q, want Movie", report[0].Name)
+		if report[0].Name != "Gadget" {
+			t.Fatalf("report names %q, want Gadget", report[0].Name)
 		}
 		if !slices.Equal(report[0].Inherited, []string{"about", "name"}) {
 			t.Fatalf("inherited = %v, want [about name]", report[0].Inherited)
