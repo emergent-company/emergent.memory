@@ -49,7 +49,8 @@ type SkillToolDeps struct {
 	TriggerMessage   string // agent run trigger message (used as query for semantic retrieval)
 	AgentName        string
 	AgentDescription string
-	Skills           []string // declared skill names from agent definition; ["*"] means all; nil/empty means all (legacy)
+	Skills           []string // declared skill names from agent definition; ["*"] means all
+	AutoLoadSkills   bool     // also expose skills named "{agentSlug}." (see SelectForAgent)
 }
 
 // BuildSkillTool creates the `skill` ADK tool for an agent run.
@@ -176,32 +177,33 @@ func selectRelevantSkills(ctx context.Context, deps SkillToolDeps, all []*Skill)
 	return relevant
 }
 
-// filterByDeclaredSkills narrows the skill set to the names declared in deps.Skills.
-// When deps.Skills is empty, nil, or contains only "*", all skills are returned unchanged.
-// Skills whose declared names are not found are logged as warnings.
+// filterByDeclaredSkills narrows the loaded set to the skills this agent may
+// see. It delegates to SelectForAgent — the one selection rule shared with the
+// <available_skills> prompt block and the workspace materialiser — so the
+// catalog the model reads and the set this tool can load cannot disagree.
+//
+// A declared name that matches no visible skill is logged: it is an authoring
+// mistake worth surfacing, but not a runtime error.
 func filterByDeclaredSkills(deps SkillToolDeps, all []*Skill) []*Skill {
-	if len(deps.Skills) == 0 || (len(deps.Skills) == 1 && deps.Skills[0] == "*") {
-		return all
-	}
-
-	byName := make(map[string]*Skill, len(all))
-	for _, s := range all {
-		byName[s.Name] = s
-	}
-
-	filtered := make([]*Skill, 0, len(deps.Skills))
-	for _, name := range deps.Skills {
-		s, ok := byName[name]
-		if !ok {
-			deps.Logger.Warn("skills: declared skill not found for agent",
-				slog.String("skill_name", name),
-				slog.String("agent_name", deps.AgentName),
-			)
-			continue
+	selected := SelectForAgent(deps.Skills, deps.AutoLoadSkills, deps.AgentName, all)
+	if deps.Logger != nil && len(deps.Skills) > 0 {
+		present := make(map[string]struct{}, len(all))
+		for _, s := range all {
+			present[s.Name] = struct{}{}
 		}
-		filtered = append(filtered, s)
+		for _, name := range deps.Skills {
+			if name == "*" {
+				continue
+			}
+			if _, ok := present[name]; !ok {
+				deps.Logger.Warn("skills: declared skill not found for agent",
+					slog.String("skill_name", name),
+					slog.String("agent_name", deps.AgentName),
+				)
+			}
+		}
 	}
-	return filtered
+	return selected
 }
 
 // buildSkillListXML constructs the <available_skills> XML block that is injected

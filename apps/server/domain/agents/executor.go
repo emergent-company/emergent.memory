@@ -5967,9 +5967,13 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 		}
 	}
 
-	// Use the skills field when present; fall back to wildcard for legacy "skill" in tools.
+	// The declared list narrows the tool's skill set; auto-load merges in the
+	// agent's own "{slug}." skills. Only the legacy case — neither skills nor
+	// auto-load declared — falls back to wildcard, which is what "skill" in the
+	// tools list meant before the skills field existed. Selection itself is
+	// shared with the prompt and the materialiser (skills.SelectForAgent).
 	skillNames := req.AgentDefinition.Skills
-	if len(skillNames) == 0 {
+	if len(skillNames) == 0 && !req.AgentDefinition.AutoLoadSkills {
 		skillNames = []string{"*"}
 	}
 
@@ -5983,6 +5987,7 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 		AgentName:        agentName,
 		AgentDescription: agentDesc,
 		Skills:           skillNames,
+		AutoLoadSkills:   req.AgentDefinition.AutoLoadSkills,
 	}
 
 	return skills.BuildSkillTool(ctx, deps)
@@ -6588,39 +6593,15 @@ func (ae *AgentExecutor) buildSkillsSystemPrompt(req ExecuteRequest) string {
 		return ""
 	}
 
-	// Build the set of matched skills.
-	// Explicit "*" means all; otherwise merge explicit names + auto-prefix matches.
-	declared := req.AgentDefinition.Skills
-	isWildcard := len(declared) == 1 && declared[0] == "*"
-	var matched []*skills.Skill
-	if isWildcard {
-		matched = all
-	} else {
-		seen := make(map[string]struct{})
-		// Explicit names first (they take precedence for deduplication).
-		nameSet := make(map[string]struct{}, len(declared))
-		for _, n := range declared {
-			nameSet[n] = struct{}{}
-		}
-		for _, s := range all {
-			if _, ok := nameSet[s.Name]; ok {
-				matched = append(matched, s)
-				seen[s.Name] = struct{}{}
-			}
-		}
-		// Auto-load: prefix match — any skill named "{agentSlug}.{anything}".
-		// The prefix is slugified so names with spaces/uppercase still match the
-		// learned-skill writer (see skills.AgentSkillPrefix).
-		if hasAutoLoad && req.AgentDefinition.Name != "" {
-			prefix := skills.AgentSkillPrefix(req.AgentDefinition.Name)
-			for _, s := range all {
-				if _, already := seen[s.Name]; !already && strings.HasPrefix(s.Name, prefix) {
-					matched = append(matched, s)
-					seen[s.Name] = struct{}{}
-				}
-			}
-		}
-	}
+	// Build the set of matched skills. The declared/auto-load rule lives in
+	// skills.SelectForAgent so the prompt, the skill tool and the workspace
+	// materialiser share one implementation.
+	matched := skills.SelectForAgent(
+		req.AgentDefinition.Skills,
+		req.AgentDefinition.AutoLoadSkills,
+		req.AgentDefinition.Name,
+		all,
+	)
 	if len(matched) == 0 {
 		return ""
 	}
