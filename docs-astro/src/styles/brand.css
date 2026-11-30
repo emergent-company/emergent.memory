@@ -42,6 +42,33 @@
   --mem-steel: oklch(0.64 0.105 240);  /* --color-secondary */
   --mem-mint: oklch(0.76 0.15 162);    /* --color-accent */
   --mem-brass-ink: oklch(0.2 0.04 78); /* --color-primary-content */
+
+  /* --- radii: the design system's three levers ----------------------------
+     Mirrors `radius.{field,box,selector,full}` in
+     design-system/tokens/memory.tokens.json, which the generated
+     design-system/dist/css/brand.tokens.css declares as --brand-radius-*.
+     daisyUI names the same three --radius-* in the app. Every `border-radius`
+     in this file goes through one of these, so a radius is never a bare rem and
+     an element cannot land off the scale. A computed-style audit over every
+     page and both themes expects only these four values (plus 50% avatars), so
+     a new bare rem fails review by being visible. */
+  --mem-radius-field: 0.25rem;    /* inputs, small controls, chips, badges */
+  --mem-radius-box: 0.5rem;       /* cards, panels, code frames, asides */
+  --mem-radius-selector: 1rem;    /* nav pills, segmented controls */
+  --mem-radius-full: 9999px;
+}
+
+/* Vendor radii that arrive as literals rather than through a Starlight
+   variable, mapped onto the same tokens so the controls they style match the
+   ones this file draws:
+   - Pagefind ships the search dialog with 8px corners (`--pagefind-ui-*`),
+     which would sit a pixel off the 7.5px box token at the 15px root;
+   - Starlight's search results panel sizes its corners off
+     `--sl-search-corners` in its own scale, so it is set directly. */
+:root {
+  --pagefind-ui-border-radius: var(--mem-radius-field);
+  --pagefind-ui-image-border-radius: var(--mem-radius-box);
+  --sl-search-corners: var(--mem-radius-field);
 }
 
 /* ---------- dark: the app's own theme ------------------------------------ */
@@ -247,9 +274,9 @@ header.header {
   color: var(--sl-color-white);
 }
 
-/* Search control: a field, not a pill — --radius-field (0.25rem). */
+/* Search control: a field, not a pill — --mem-radius-field. */
 site-search button[data-open-modal] {
-  border-radius: 0.25rem;
+  border-radius: var(--mem-radius-field);
   border-color: var(--mem-line-strong);
   background-color: var(--sl-color-bg);
   color: var(--sl-color-gray-3);
@@ -274,7 +301,7 @@ site-search button[data-open-modal]:hover {
   height: 2rem;
   padding: 0;
   border: 0;
-  border-radius: 0.25rem; /* --radius-field */
+  border-radius: var(--mem-radius-field);
   background: none;
   color: var(--sl-color-gray-3);
   cursor: pointer;
@@ -412,7 +439,7 @@ site-search button[data-open-modal]:hover {
 }
 
 .sidebar-content a {
-  border-radius: 1rem; /* --radius-selector */
+  border-radius: var(--mem-radius-selector); /* --radius-selector */
   padding-inline: 0.65rem;
 }
 
@@ -539,13 +566,13 @@ h1#_top {
   border: 1px solid var(--mem-chip-border);
   color: var(--mem-chip-fg);
   padding: 0.12em 0.4em;
-  border-radius: 0.25rem;
+  border-radius: var(--mem-radius-field);
 }
 
 /* ---------- prose: fenced blocks ----------------------------------------- */
 .sl-markdown-content pre:not(:where(.not-content *)) {
   border: 1px solid var(--mem-line);
-  border-radius: 0.5rem;
+  border-radius: var(--mem-radius-box);
 }
 
 /* Expressive Code frame: --radius-box, base-200 body, hairline edge. */
@@ -576,7 +603,7 @@ h1#_top {
 /* ---------- prose: blockquote — brass accent bar -------------------------- */
 .sl-markdown-content blockquote:not(:where(.not-content *)) {
   border-inline-start: 3px solid oklch(0.74 0.135 78 / 0.55);
-  border-radius: 0 0.5rem 0.5rem 0;
+  border-radius: 0 var(--mem-radius-box) var(--mem-radius-box) 0;
   background-color: var(--mem-fill);
   color: var(--sl-color-gray-2);
   padding: 0.5em 1em;
@@ -633,7 +660,7 @@ h1#_top {
   margin-inline: auto;
   padding: 0;
   border: 0;
-  border-radius: 0.5rem;
+  border-radius: var(--mem-radius-box);
   background: none;
   cursor: zoom-in;
   overflow: hidden;
@@ -643,7 +670,7 @@ h1#_top {
   display: block;
   width: 100%;
   height: auto;
-  border-radius: 0.5rem;
+  border-radius: var(--mem-radius-box);
   transition: border-color 0.15s ease;
 }
 
@@ -684,7 +711,7 @@ h1#_top {
   max-height: 94vh;
   padding: 0;
   border: 1px solid var(--mem-line-heavy);
-  border-radius: 0.75rem;
+  border-radius: var(--mem-radius-box);
   background-color: var(--mem-surface);
   overflow: hidden;
   cursor: zoom-out;
@@ -711,7 +738,7 @@ h1#_top {
   right: 0.5rem;
   padding: 0.25rem 0.6rem;
   border: 1px solid var(--mem-line-heavy);
-  border-radius: 0.375rem;
+  border-radius: var(--mem-radius-field);
   background-color: oklch(0 0 0 / 0.55);
   color: oklch(0.98 0 0);
   font-size: var(--sl-text-xs);
@@ -730,7 +757,7 @@ h1#_top {
   --sl-card-border: transparent;
   --sl-card-bg: transparent;
   border: 1px solid var(--mem-line-strong);
-  border-radius: 0.5rem;
+  border-radius: var(--mem-radius-box);
   background-color: var(--mem-surface);
   gap: 0.75rem;
   padding: 1.25rem 1.375rem;
@@ -819,10 +846,10 @@ h1#_top {
 }
 
 /* ---------- components: buttons -----------------------------------------
-   The app's controls are fields, not pills: --radius-field (0.25rem), brass
-   fill with `primary-content` ink. */
+   The app's controls are fields, not pills: --mem-radius-field, brass fill
+   with `primary-content` ink. */
 .sl-link-button {
-  border-radius: 0.25rem;
+  border-radius: var(--mem-radius-field);
   padding: 0.5rem 0.875rem;
   font-size: 0.875rem;
   font-weight: 500;
@@ -870,7 +897,7 @@ h1#_top {
    themes share the shape; each supplies its own fg/edge/tint. */
 .starlight-aside {
   border-inline-start-width: 3px;
-  border-radius: 0.5rem;
+  border-radius: var(--mem-radius-box);
   padding: 0.875rem 1rem;
 }
 
@@ -917,7 +944,7 @@ h1#_top {
 
 /* ---------- components: badges ----------------------------------------- */
 .sl-badge {
-  border-radius: 0.25rem;
+  border-radius: var(--mem-radius-field);
   font-size: 0.75rem;
   font-weight: 600;
 }
@@ -970,4 +997,13 @@ body:has(.api-page) {
   font-size: 1.0625rem;
   line-height: 1.65;
   max-width: 34rem;
+}
+
+/* Starlight's hero spaces its actions `1rem 2rem` — a 2rem column gap puts a
+   button-and-a-half of dead air between three short labels, so the row reads as
+   three unrelated links instead of one set of choices. 0.75rem is one control's
+   own padding-inline step and matches the card grid's gap; the row gap stays
+   1rem for the wrapped layout below ~620px, where the buttons stack. */
+.hero .actions {
+  column-gap: 0.75rem;
 }

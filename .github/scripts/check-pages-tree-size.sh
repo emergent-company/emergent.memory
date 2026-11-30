@@ -53,12 +53,11 @@ mib=$(( total / 1024 / 1024 ))
 echo "pages tree: ${total} bytes (${mib} MiB) across ${count} file(s); guard ${limit_mib} MiB"
 if [ "$total" -gt "$limit_bytes" ]; then
   echo "error: gh-pages tree is ${mib} MiB (${total} bytes), over the ${limit_mib} MiB aggregate guard; GitHub stops publishing Pages sites over 1 GB" >&2
-  # The branch still carries the versioned docs trees the retired MkDocs site
-  # published (one per release) alongside the Sparkle appcast. Point at the
-  # retention step rather than leaving the operator to guess which publisher to
-  # prune (#976 -- the tree was 24 unbounded versioned docs trees plus the
-  # appcast).
-  echo "hint: the retired docs site's versioned trees are still on this branch; .github/scripts/prune-doc-versions.sh (run by publish-appcast.sh) prunes them. Removing files here by hand is not needed -- prune the publisher that grew." >&2
+  # Name the publisher to prune rather than leaving the operator to guess: the
+  # Sparkle appcast owns its archives (prune-appcast-orphans.sh) and the raw-file
+  # sync owns the spec/llms/redirect files at the root. Nothing else publishes
+  # here now that the versioned docs trees are gone.
+  echo "hint: prune the publisher that grew — publish-appcast.sh runs .github/scripts/prune-appcast-orphans.sh for the appcast, and the raw files come from deploy/gh-pages/ in the repo. Removing files on the branch by hand is not needed." >&2
   exit 1
 fi
 echo "pages tree size ok — within the ${limit_mib} MiB aggregate guard"

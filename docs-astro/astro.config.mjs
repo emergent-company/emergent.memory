@@ -93,6 +93,7 @@ export default defineConfig({
           label: 'User Guide',
           items: [
             { label: 'Overview', slug: 'user-guide' },
+            { label: 'Organization & Members', slug: 'user-guide/organization-and-members' },
             { label: 'Knowledge Graph', slug: 'user-guide/knowledge-graph' },
             { label: 'Documents', slug: 'user-guide/documents' },
             { label: 'Chat', slug: 'user-guide/chat' },
