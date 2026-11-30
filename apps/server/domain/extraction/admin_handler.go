@@ -219,6 +219,39 @@ func (h *AdminHandler) DismissQuarantine(c echo.Context) error {
 	return c.JSON(http.StatusOK, SuccessResponse(map[string]any{"dismissed": n}))
 }
 
+// AcceptQuarantineRequest is the body for
+// POST /api/admin/extraction-jobs/projects/:projectId/quarantine/accept.
+type AcceptQuarantineRequest struct {
+	IDs []string `json:"ids"`
+}
+
+// AcceptQuarantine handles
+// POST /api/admin/extraction-jobs/projects/:projectId/quarantine/accept. It
+// writes each named open row's stored payload as a graph object of the row's
+// proposed type and marks the row accepted (#1587). Rows fail independently, so
+// one payload whose type is still not installed does not stop the others; the
+// response reports every row's outcome.
+func (h *AdminHandler) AcceptQuarantine(c echo.Context) error {
+	projectID := c.Param("projectId")
+	var req AcceptQuarantineRequest
+	if err := c.Bind(&req); err != nil || len(req.IDs) == 0 {
+		return apperror.NewBadRequest("ids is required")
+	}
+	// Attribution: the accept is a user action, so the graph version row must
+	// name the reviewer rather than a synthetic system actor.
+	var actorID *uuid.UUID
+	if user := auth.GetUser(c); user != nil && user.ID != "" {
+		if id, err := uuid.Parse(user.ID); err == nil {
+			actorID = &id
+		}
+	}
+	result, err := h.jobsService.AcceptQuarantine(c.Request().Context(), projectID, req.IDs, actorID)
+	if err != nil {
+		return apperror.NewInternal("failed to accept quarantine", err)
+	}
+	return c.JSON(http.StatusOK, SuccessResponse(result))
+}
+
 // ListJobs handles GET /api/admin/extraction-jobs/projects/:projectId
 // Lists extraction jobs for a project with pagination
 func (h *AdminHandler) ListJobs(c echo.Context) error {

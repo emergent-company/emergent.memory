@@ -543,10 +543,24 @@ func provideDocumentParsingJobsService(db bun.IDB, log *slog.Logger, cfg *Extrac
 // document auto-extract paths (issue #1555). The scheduler's stale-job task
 // supplies the "stuck" threshold the retry guard shares with the sweep, so a
 // live run is never requeued out from under its worker.
-func provideObjectExtractionJobsService(db bun.IDB, log *slog.Logger, cfg *ExtractionConfig, modelCfg *modelconfig.Service, staleTask *scheduler.StaleJobCleanupTask) *ObjectExtractionJobsService {
+func provideObjectExtractionJobsService(
+	db bun.IDB,
+	log *slog.Logger,
+	cfg *ExtractionConfig,
+	modelCfg *modelconfig.Service,
+	staleTask *scheduler.StaleJobCleanupTask,
+	graphSvc *graph.Service,
+	schemaProvider *MemorySchemaProvider,
+) *ObjectExtractionJobsService {
 	return NewObjectExtractionJobsService(db, log, cfg.ObjectExtraction).
 		WithGenerativeModelResolver(modelCfg).
-		WithStaleMinutesResolver(staleTask.GetStaleMinutes)
+		WithStaleMinutesResolver(staleTask.GetStaleMinutes).
+		// The quarantine accept action (#1587) writes through the graph service
+		// so the payload is validated against the type's effective schema and a
+		// version row is recorded, and reads the same effective schema the
+		// extraction allowlist used to decide whether the proposed type is now
+		// installed.
+		WithQuarantineAccept(graphSvc, schemaProvider)
 }
 
 // provideMemorySchemaProvider creates template pack schema provider with fx
