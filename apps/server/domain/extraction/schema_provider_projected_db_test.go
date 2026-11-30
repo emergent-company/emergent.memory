@@ -200,16 +200,14 @@ func TestProjectedAncestorContributesToAChildsEffectiveSchema(t *testing.T) {
 	`, projectID).Exec(ctx)
 	require.NoError(t, err)
 
-	ext := parityExtraction(t, ctx, db, log, projectID)
-	comp := parityCompiled(t, ctx, db, log, projectID)
+	report := parityReport(t, ctx, db, log, projectID)
 
 	// The projected ancestor is not offered by either read (it is not a
 	// declaration), and the child is offered by both with the same tree.
-	parityAssertSameOfferedSet(t, ext, comp)
-	parityAssertSameTree(t, ext, comp)
-	parityAssertAbsent(t, ext, comp, "CreativeWork")
+	parityAssertClean(t, report)
+	parityAssertAbsent(t, report, "CreativeWork")
 
-	movie, ok := ext.properties["Movie"]
+	movie, ok := report.Extraction.Properties["Movie"]
 	require.True(t, ok, "the pack's Movie must be offered")
 	if _, ok := movie["duration"]; !ok {
 		t.Errorf("Movie properties = %v, want its own duration", paritySortedKeys(movie))
@@ -217,12 +215,12 @@ func TestProjectedAncestorContributesToAChildsEffectiveSchema(t *testing.T) {
 	if _, ok := movie["headline"]; !ok {
 		t.Errorf("Movie properties = %v, want the projected ancestor's inherited headline", paritySortedKeys(movie))
 	}
-	require.Equal(t, []string{"CreativeWork", "Thing"}, ext.ancestors["Movie"],
+	require.Equal(t, []string{"CreativeWork", "Thing"}, report.Extraction.Ancestors["Movie"],
 		"Movie's ancestors must walk through the projected-only ancestor to the reserved root")
 
-	// The compiled read serves Movie too; parityAssertSameTree compared the two
+	// The compiled read serves Movie too; parityAssertClean compared the two
 	// effective sets, so naming the inherited key here documents the fix.
-	if _, ok := comp.properties["Movie"]["headline"]; !ok {
-		t.Errorf("compiled Movie properties = %v, want the projected ancestor's headline", paritySortedKeys(comp.properties["Movie"]))
+	if _, ok := report.Compiled.Properties["Movie"]["headline"]; !ok {
+		t.Errorf("compiled Movie properties = %v, want the projected ancestor's headline", paritySortedKeys(report.Compiled.Properties["Movie"]))
 	}
 }

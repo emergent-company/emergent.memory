@@ -14,6 +14,25 @@
 //	type-tree -project <uuid> -apply                 # reconcile, then assert
 //	type-tree -all-projects -apply                   # reconcile every live project
 //	type-tree -project <uuid> -apply -cut <type>     # cut one parent edge, then reconcile
+//	type-tree -project <uuid> -parity                # check extraction/compiled schema parity
+//	type-tree -all-projects -parity                  # check parity for every live project
+//
+// -parity is read-only and reports something different from the tree check: for
+// each project it reads the extraction view
+// (MemorySchemaProvider.GetProjectSchemas) and what every other reader is shown
+// (schemas.Repository.GetCompiledTypesByProject), compares them, and reports any
+// offered-set difference plus the own-vs-resolved report over the compiled set.
+// It writes nothing, refuses to run with -apply or -cut, exits 1 when a project
+// differs and 2 when a project could not be read (an unread project is not a
+// clean one). It is the same comparison the startup sweep logs and the 6.1 DB
+// test asserts.
+//
+// The comparison runs on the axis the two reads share. A per-assignment
+// enabledTypes/disabledTypes entry and a registry row with enabled = false
+// withhold a name from what extraction is offered, but the compiled read does not
+// model either, so the extraction side is read with those filters off: a type the
+// project turned off is not a divergence. It is not hidden either — it stays in
+// both views and its parent, ancestors and effective properties are compared.
 //
 // Re-running -apply is idempotent: a reconciled project changes nothing, and the
 // one-time discovery.max_total_types lift only moves a stored value of 40. An
@@ -36,8 +55,9 @@
 // weakening the assertion every tenant relies on. A cut is a write, so -cut
 // requires -apply and one project; it is never applied to every project at once.
 //
-// Exit codes: 0 clean or applied; 1 error, or a tree violation (the offenders are
-// named); 2 refusal; 3 usage.
+// Exit codes: 0 clean or applied; 1 error, a tree violation or a schema parity
+// difference (the offenders are named); 2 refusal, or a check that could not
+// verify every project it was asked about; 3 usage.
 package main
 
 import (
@@ -47,6 +67,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -55,6 +76,7 @@ import (
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 
+	"github.com/emergent-company/emergent.memory/domain/extraction"
 	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
 	"github.com/emergent-company/emergent.memory/internal/dbtarget"
 )
@@ -81,12 +103,14 @@ func run(args []string, getenv func(string) string) int {
 		allProjects bool
 		apply       bool
 		cutType     string
+		parity      bool
 		allowLocal  bool
 	)
 	fs.StringVar(&projectID, "project", "", "project ID to reconcile or check (one project)")
 	fs.BoolVar(&allProjects, "all-projects", false, "reconcile or check every live project")
 	fs.BoolVar(&apply, "apply", false, "reconcile the tree; without it the command only reports violations")
 	fs.StringVar(&cutType, "cut", "", "cut this type's parent edge and reparent it to the reserved root (requires -apply and -project)")
+	fs.BoolVar(&parity, "parity", false, "check extraction/compiled schema parity (read-only; refuses -apply and -cut; exits 1 on a difference, 2 when a project cannot be read)")
 	fs.BoolVar(&allowLocal, "allow-localhost", false, "permit a loopback database (a mutating run refuses one by default)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -129,6 +153,13 @@ func run(args []string, getenv func(string) string) int {
 			return exitUsage
 		}
 	}
+	if parity && (apply || cutType != "") {
+		// The parity check is a read. Combining it with a write would either
+		// hide the write behind an exit code chosen by the read, or write a tree
+		// the parity result was not computed against.
+		fmt.Fprintln(os.Stderr, "Error: -parity is read-only; it cannot be combined with -apply or -cut")
+		return exitUsage
+	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(os.Stderr, "Error: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
 		return exitUsage
@@ -137,12 +168,12 @@ func run(args []string, getenv func(string) string) int {
 	target, err := dbtarget.Resolve(getenv, applicationName)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		return exitError
+		return readErrorCode(parity)
 	}
 	dbURL, err := target.ConnectionURL(getenv("DATABASE_URL"))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		return exitError
+		return readErrorCode(parity)
 	}
 	if warning := target.ConflictWarning(); warning != "" {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
@@ -155,26 +186,37 @@ func run(args []string, getenv func(string) string) int {
 	sqlDB, err := sql.Open("pgx", dbURL)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error connecting to database: %v\n", err)
-		return exitError
+		return readErrorCode(parity)
 	}
 	if err := sqlDB.Ping(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error pinging database: %v\n", err)
-		return exitError
+		return readErrorCode(parity)
 	}
 	db := bun.NewDB(sqlDB, pgdialect.New())
 	defer db.Close()
 
-	reconciler, err := schemaregistry.NewShippedTreeReconciler(db)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		return exitError
+	// A parity run only reads, so it never needs the reconciler. Build it after
+	// the parity branch for the other modes, which preserves their original
+	// order of the reconciler and project-resolution failures exactly.
+	var reconciler *schemaregistry.TreeReconciler
+	if !parity {
+		var reconcilerErr error
+		reconciler, reconcilerErr = schemaregistry.NewShippedTreeReconciler(db)
+		if reconcilerErr != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", reconcilerErr)
+			return exitError
+		}
 	}
 
 	ctx := context.Background()
 	projectIDs, err := resolveProjects(ctx, db, projectID, allProjects)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		return exitError
+		return readErrorCode(parity)
+	}
+
+	if parity {
+		return checkParity(ctx, db, projectIDs, projectID, allProjects)
 	}
 
 	if !apply {
@@ -237,6 +279,77 @@ func check(ctx context.Context, reconciler *schemaregistry.TreeReconciler, proje
 	}
 	fmt.Printf("object-type trees are valid in %s\n", scope(projectID, allProjects))
 	return exitOK
+}
+
+// checkParity reports schema parity without writing. It exits 1 when a project's
+// two views disagree or the compiled set drops an own property, and 2 when any
+// project could not be read: an unread project is not a clean one, and
+// unverified is the stronger claim, so 2 wins when both occur. Both conditions
+// are still reported, so one unreadable project does not hide a divergence.
+//
+// The finding lines go to stdout, because that is the report this mode exists to
+// print and a caller piping the command wants them alone. Diagnostics (a read
+// that failed) and a non-clean summary go to stderr with the rest of the
+// binary's errors, so they cannot be mistaken for a finding.
+func checkParity(ctx context.Context, db *bun.DB, projectIDs []string, projectID string, allProjects bool) int {
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	differing := 0
+	unverified := 0
+	for _, id := range projectIDs {
+		report, err := extraction.CheckProjectSchemaParity(ctx, db, log, id)
+		if err != nil && report.Verified() {
+			// CheckProjectSchemaParity returns read failures joined, and also
+			// records them per side. Keep this guard so an error can never be
+			// read as a clean result.
+			report.ExtractionErr = err
+		}
+		if !report.Verified() {
+			unverified++
+			fmt.Fprintf(os.Stderr, "project %s\n", id)
+			if report.ExtractionErr != nil {
+				fmt.Fprintf(os.Stderr, "  [unverified] extraction view could not be read: %v\n", report.ExtractionErr)
+			}
+			if report.CompiledErr != nil {
+				fmt.Fprintf(os.Stderr, "  [unverified] compiled view could not be read: %v\n", report.CompiledErr)
+			}
+			continue
+		}
+		if !report.Differs() {
+			continue
+		}
+		differing++
+		fmt.Printf("project %s\n", id)
+		for _, diff := range report.OfferedDiff {
+			fmt.Printf("  [%s] %s\n", diff.Kind, diff.String())
+		}
+		for _, diff := range report.MissingTypeDiffs() {
+			fmt.Printf("  [%s] %s: resolved set dropped own properties %s\n",
+				extraction.OfferedDiffKindMissing, diff.Name, strings.Join(diff.Missing, ", "))
+		}
+	}
+
+	if unverified > 0 {
+		fmt.Fprintf(os.Stderr, "schema parity could not be verified in %s: %d project(s) unreadable, %d differing\n",
+			scope(projectID, allProjects), unverified, differing)
+		return exitRefused
+	}
+	if differing > 0 {
+		fmt.Fprintf(os.Stderr, "schema parity diverges in %d project(s)\n", differing)
+		return exitError
+	}
+	fmt.Printf("schema parity holds in %s\n", scope(projectID, allProjects))
+	return exitOK
+}
+
+// readErrorCode maps a failed read to the exit code the mode claims. A parity
+// run cannot verify what it could not read, so it refuses (2) instead of
+// reporting a generic error (1); every other mode keeps its documented code.
+func readErrorCode(parity bool) int {
+	if parity {
+		return exitRefused
+	}
+	return exitError
 }
 
 // printCut reports the edge that was cut, or that there was nothing to cut, plus
@@ -332,6 +445,8 @@ func printUsage() {
   type-tree -project <uuid> -apply                 reconcile, then assert
   type-tree -all-projects -apply                   reconcile every live project
   type-tree -project <uuid> -apply -cut <type>     cut one parent edge, then reconcile
+  type-tree -project <uuid> -parity                check extraction/compiled schema parity
+  type-tree -all-projects -parity                  check parity for every live project
 
 Flags:
   -project <uuid>    project to act on
@@ -339,5 +454,7 @@ Flags:
   -apply             reconcile (writes); without it the command only reports
   -cut <type>        reparent one type to the reserved root (needs -apply and
                      -project); use it to break a cycle -apply cannot repair
+  -parity            check extraction/compiled schema parity, read-only; exits 1
+                     on a difference and 2 when a project could not be read
   -allow-localhost   permit a loopback database for -apply`)
 }
