@@ -85,15 +85,33 @@ func TestReconcileDiscoveredSchemaReusesCompatibleDefinition(t *testing.T) {
 		"the registered required list is carried, not unioned with the proposal's")
 }
 
-// TestReconcileDiscoveredSchemaExtensionCoversEachDifference pins the three
-// shapes a redefinition can take, and that a difference confined to description
-// is not one.
+// organizationFacetsRegistered is organizationRegistered plus the facets a
+// redefinition can differ in without touching a property's top-level `type`: an
+// enum, a format, a numeric bound, a shared key defined by `$ref` (no `type` at
+// all), and a type-level `additionalProperties`.
+func organizationFacetsRegistered() []RegisteredType {
+	return []RegisteredType{{
+		Name: "Organization",
+		Definition: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["name"],"properties":{` +
+			`"name":{"type":"string"},` +
+			`"email":{"type":"string","format":"email"},` +
+			`"status":{"type":"string","enum":["active","inactive"]},` +
+			`"founded":{"type":"number","minimum":1800},` +
+			`"owner":{"$ref":"#/definitions/Agent"}}}`),
+	}}
+}
+
+// TestReconcileDiscoveredSchemaExtensionCoversEachDifference pins every shape a
+// redefinition can take under the rule extensionFor documents, and the two shapes
+// that are deliberately NOT a redefinition: a proposal that only omits part of the
+// declaration (a subset), and a compatible reuse.
 func TestReconcileDiscoveredSchemaExtensionCoversEachDifference(t *testing.T) {
 	cases := []struct {
 		name             string
+		registered       []RegisteredType
 		proposed         DiscoveredType
 		wantAdded        []string
-		wantMismatched   []string
+		wantChanged      []string
 		wantMissingReq   []string
 		wantExtensionSet bool
 	}{
@@ -112,7 +130,56 @@ func TestReconcileDiscoveredSchemaExtensionCoversEachDifference(t *testing.T) {
 				TypeName:   "Organization",
 				Properties: map[string]any{"name": map[string]any{"type": "number"}},
 			},
-			wantMismatched:   []string{"name"},
+			wantChanged:      []string{"name"},
+			wantExtensionSet: true,
+		},
+		{
+			name:       "shared property with a narrower enum",
+			registered: organizationFacetsRegistered(),
+			proposed: DiscoveredType{
+				TypeName:   "Organization",
+				Properties: map[string]any{"status": map[string]any{"type": "string", "enum": []any{"active"}}},
+			},
+			wantChanged:      []string{"status"},
+			wantExtensionSet: true,
+		},
+		{
+			name:       "shared property with a different format",
+			registered: organizationFacetsRegistered(),
+			proposed: DiscoveredType{
+				TypeName:   "Organization",
+				Properties: map[string]any{"email": map[string]any{"type": "string", "format": "uri"}},
+			},
+			wantChanged:      []string{"email"},
+			wantExtensionSet: true,
+		},
+		{
+			name:       "shared property with a different bound",
+			registered: organizationFacetsRegistered(),
+			proposed: DiscoveredType{
+				TypeName:   "Organization",
+				Properties: map[string]any{"founded": map[string]any{"type": "number", "minimum": 1900.0}},
+			},
+			wantChanged:      []string{"founded"},
+			wantExtensionSet: true,
+		},
+		{
+			name:       "shared property with no comparable type",
+			registered: organizationFacetsRegistered(),
+			proposed: DiscoveredType{
+				TypeName:   "Organization",
+				Properties: map[string]any{"owner": map[string]any{"$ref": "#/definitions/Person"}},
+			},
+			wantChanged:      []string{"owner"},
+			wantExtensionSet: true,
+		},
+		{
+			name: "annotation-only difference on a shared property",
+			proposed: DiscoveredType{
+				TypeName:   "Organization",
+				Properties: map[string]any{"name": map[string]any{"type": "string", "description": "display name"}},
+			},
+			wantChanged:      []string{"name"},
 			wantExtensionSet: true,
 		},
 		{
@@ -126,11 +193,19 @@ func TestReconcileDiscoveredSchemaExtensionCoversEachDifference(t *testing.T) {
 			wantExtensionSet: true,
 		},
 		{
-			name: "description-only difference",
+			name: "proposal omits a declared property (a subset, not a redefinition)",
 			proposed: DiscoveredType{
-				TypeName:    "Organization",
-				Description: "a different gloss",
-				Properties:  map[string]any{"name": map[string]any{"type": "string", "description": "display name"}},
+				TypeName:   "Organization",
+				Properties: map[string]any{"name": map[string]any{"type": "string"}},
+			},
+			wantExtensionSet: false,
+		},
+		{
+			name: "proposal narrows required (a subset, not a redefinition)",
+			proposed: DiscoveredType{
+				TypeName:           "Organization",
+				Properties:         map[string]any{"name": map[string]any{"type": "string"}, "email": map[string]any{"type": "string"}},
+				RequiredProperties: nil,
 			},
 			wantExtensionSet: false,
 		},
@@ -139,7 +214,11 @@ func TestReconcileDiscoveredSchemaExtensionCoversEachDifference(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &Service{log: quietLogger()}
-			got := svc.reconcileDiscoveredSchema(organizationRegistered(), nil, []DiscoveredType{tc.proposed}, nil)
+			registered := tc.registered
+			if registered == nil {
+				registered = organizationRegistered()
+			}
+			got := svc.reconcileDiscoveredSchema(registered, nil, []DiscoveredType{tc.proposed}, nil)
 
 			if !tc.wantExtensionSet {
 				require.Empty(t, got.Extensions)
@@ -149,18 +228,52 @@ func TestReconcileDiscoveredSchemaExtensionCoversEachDifference(t *testing.T) {
 			extension := got.Extensions[0]
 			require.Equal(t, "Organization", extension.ExtendsType)
 			require.Equal(t, tc.wantAdded, extension.AddedProperties)
-			require.Equal(t, tc.wantMismatched, extension.TypeMismatches)
+			require.Equal(t, tc.wantChanged, extension.ChangedProperties)
 			require.Equal(t, tc.wantMissingReq, extension.MissingRequired)
 		})
 	}
 }
 
-// TestReconcileDiscoveredSchemaExtensionNoOwnershipCarveOut pins design D4's
-// "no ownership carve-out": a type discovery itself installed (it is registered
-// now) is judged against its own registered definition, not exempted. The
-// previous behaviour — refreshMaterialisedType rewriting the definition from the
-// union in the pack — is exactly the silent widening this replaces.
-func TestReconcileDiscoveredSchemaExtensionNoOwnershipCarveOut(t *testing.T) {
+// TestExtensionForComparesTypeLevelKeys pins the branch the pack path cannot
+// exercise today (typesToObjectSchemas emits only type/required/properties/
+// parent): a type-level key the proposal declares differently is a redefinition,
+// while `parent` is not — discovery does not own the edge, and a proposal that
+// gains a catalogue parent must not be reported as a redefinition of the type.
+func TestExtensionForComparesTypeLevelKeys(t *testing.T) {
+	declared := JSONMap{
+		"type":       "object",
+		"properties": map[string]any{"name": map[string]any{"type": "string"}},
+	}
+	proposed := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"parent":               "CreativeWork",
+		"properties":           map[string]any{"name": map[string]any{"type": "string"}},
+	}
+
+	extension, different := extensionFor("Organization", proposed, declared, DiscoveredType{TypeName: "Organization"})
+	require.True(t, different)
+	require.Equal(t, []string{"additionalProperties"}, extension.ChangedDefinition,
+		"a type-level key is compared; parent is not")
+
+	compatible := map[string]any{
+		"type":       "object",
+		"parent":     "CreativeWork",
+		"properties": map[string]any{"name": map[string]any{"type": "string"}},
+	}
+	_, different = extensionFor("Organization", compatible, declared, DiscoveredType{TypeName: "Organization"})
+	require.False(t, different, "the parent edge alone is not a redefinition")
+}
+
+// TestReconcileDiscoveredSchemaJudgesARegisteredNameHoweverItGotThere pins that
+// reconcile has no ownership carve-out: it never asks where a row came from, only
+// whether its name is registered, so a name discovery itself installed is judged
+// against the same declaration. The provenance half — that such a row is
+// discovery-owned and that a compatible pack entry still refreshes it rather than
+// being preserved or curated — is the DB-backed
+// TestReconcileKeepsRegisteredDefinitionAndApplyIsANoOp, which installs through
+// the apply and so exercises schema_id.
+func TestReconcileDiscoveredSchemaJudgesARegisteredNameHoweverItGotThere(t *testing.T) {
 	svc := &Service{log: quietLogger()}
 	registered := []RegisteredType{{
 		Name: "Gadget",
@@ -209,4 +322,44 @@ func TestReconcileDiscoveredSchemaCarriesRegisteredDefinitionVerbatim(t *testing
 	require.NoError(t, json.Unmarshal([]byte(raw), &want))
 	require.Equal(t, want, company,
 		"the pack carries the registered declaration key for key, so apply is a no-op refresh")
+}
+
+// TestReconcileDiscoveredSchemaRepairsACarriedForwardUnion is the test for the
+// carried-forward pass. The pending pack is ONE row upserted across runs, so a
+// union an earlier (pre-fix) run wrote for a registered name survives every later
+// run unless reconcile replaces it. This test passes both a definition-bearing
+// registered row and a prior pack that already carries the widened entry, and
+// asserts the entry comes back as the declaration, with no extension recorded for
+// the repair itself (the run that produced the union reported it).
+//
+// Mutation-checked: deleting the pass in reconcileDiscoveredSchema fails this
+// test, and only this test.
+func TestReconcileDiscoveredSchemaRepairsACarriedForwardUnion(t *testing.T) {
+	svc := &Service{log: quietLogger()}
+	declaration := `{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"email":{"type":"string"}}}`
+	registered := []RegisteredType{{Name: "Person", Definition: json.RawMessage(declaration)}}
+	// What the pre-fix union wrote: the declaration plus the proposal's property,
+	// with `required` unioned too.
+	current := &DiscoveredSchemaSnapshot{
+		ObjectTypeSchemas: JSONMap{
+			"Person": map[string]any{
+				"type":     "object",
+				"required": []any{"name", "email", "nickname"},
+				"properties": map[string]any{
+					"name":     map[string]any{"type": "string"},
+					"email":    map[string]any{"type": "string"},
+					"nickname": map[string]any{"type": "string"},
+				},
+			},
+		},
+	}
+
+	got := svc.reconcileDiscoveredSchema(registered, current, nil, nil)
+
+	var want map[string]any
+	require.NoError(t, json.Unmarshal([]byte(declaration), &want))
+	require.Equal(t, want, got.ObjectTypeSchemas["Person"],
+		"the carried-forward union must be replaced by the registered declaration")
+	require.Empty(t, got.Extensions,
+		"repairing a carried-forward entry is not this run's proposal, so it records nothing")
 }

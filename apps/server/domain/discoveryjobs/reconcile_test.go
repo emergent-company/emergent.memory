@@ -181,7 +181,7 @@ func TestReconcileComposesClassifierAndNormaliser(t *testing.T) {
 		{TypeName: "Films", Properties: map[string]any{"title": map[string]any{"type": "string"}}},
 	}
 
-	merged := svc.mergeSemanticallySimilarTypes(context.Background(), types, registered, nil)
+	merged := svc.mergeSemanticallySimilarTypes(context.Background(), types, registeredTypeNames(registered), nil)
 	reconciled := svc.reconcileDiscoveredSchema(registered, nil, merged, nil)
 
 	require.Equal(t, []string{"Film", "Organization"}, typeNames(reconciled.Types),

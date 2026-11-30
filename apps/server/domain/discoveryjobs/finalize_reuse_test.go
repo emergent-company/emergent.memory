@@ -24,7 +24,7 @@ func (s stubTypeSimilarity) Resolve(context.Context, []DiscoveredType, []Existin
 func TestFinalizeReusesProjectTypeForPluralSpelling(t *testing.T) {
 	svc := &Service{log: quietLogger()}
 
-	types, rels := svc.resolveIncludedTypes(context.Background(), []RegisteredType{{Name: "Company"}}, nil, []IncludedType{
+	types, rels := svc.resolveIncludedTypes(context.Background(), []string{"Company"}, nil, []IncludedType{
 		{
 			TypeName:    "Companies",
 			Description: "An employer.",
@@ -50,7 +50,7 @@ func TestFinalizeReusesProjectTypeForPluralSpelling(t *testing.T) {
 func TestFinalizeMergesRequestEntriesThatCollapse(t *testing.T) {
 	svc := &Service{log: quietLogger()}
 
-	types, _ := svc.resolveIncludedTypes(context.Background(), []RegisteredType{{Name: "Company"}}, nil, []IncludedType{
+	types, _ := svc.resolveIncludedTypes(context.Background(), []string{"Company"}, nil, []IncludedType{
 		{TypeName: "Companies", Properties: map[string]any{"name": map[string]any{"type": "string"}}},
 		{TypeName: "Company", Description: "An employer.", Properties: map[string]any{"registrationNumber": map[string]any{"type": "string"}}},
 	}, nil)
@@ -73,7 +73,7 @@ func TestFinalizeRunsTheSemanticClassifierBranch(t *testing.T) {
 	svc := &Service{log: quietLogger()}
 	svc.SetTypeSimilarity(stubTypeSimilarity{"Firm": "Company"})
 
-	types, _ := svc.resolveIncludedTypes(context.Background(), []RegisteredType{{Name: "Company"}}, nil, []IncludedType{
+	types, _ := svc.resolveIncludedTypes(context.Background(), []string{"Company"}, nil, []IncludedType{
 		{TypeName: "Firm", Description: "A business."},
 	}, nil)
 
@@ -111,7 +111,7 @@ func TestFinalizeAppliesCatalogParentAfterReuse(t *testing.T) {
 func TestFinalizeReuseResolvesRelationshipEndpoints(t *testing.T) {
 	svc := &Service{log: quietLogger()}
 
-	types, rels := svc.resolveIncludedTypes(context.Background(), []RegisteredType{{Name: "Company"}, {Name: "Person"}}, nil, []IncludedType{
+	types, rels := svc.resolveIncludedTypes(context.Background(), []string{"Company", "Person"}, nil, []IncludedType{
 		{TypeName: "Companies"},
 	}, []IncludedRelationship{
 		{SourceType: "Companies", TargetType: "People", RelationType: "employs"},
@@ -128,7 +128,7 @@ func TestFinalizeReuseResolvesRelationshipEndpoints(t *testing.T) {
 func TestFinalizeReuseKeepsGenuinelyNewType(t *testing.T) {
 	svc := &Service{log: quietLogger()}
 
-	types, _ := svc.resolveIncludedTypes(context.Background(), []RegisteredType{{Name: "Company"}}, nil, []IncludedType{
+	types, _ := svc.resolveIncludedTypes(context.Background(), []string{"Company"}, nil, []IncludedType{
 		{TypeName: "Gadget", Properties: map[string]any{"serial": map[string]any{"type": "string"}}},
 	}, nil)
 

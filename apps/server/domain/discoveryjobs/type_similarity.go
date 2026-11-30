@@ -126,12 +126,18 @@ func (s *Service) taxonomyCategory(name string) (string, bool) {
 // match itself is a candidate for reuse, not a merge of definitions: whether the
 // proposal's definition is compatible with the registered type's declaration is
 // decided by reconcileDiscoveredSchema against that declaration (task 5.4).
-func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []DiscoveredType, registered []RegisteredType, current *DiscoveredSchemaSnapshot) []DiscoveredType {
+//
+// It takes the registered type NAMES, not their rows: the classifier prompt has
+// never carried a parent hint, and handing it definitions for a comparison it
+// does not make would silently change model input (and therefore what merges)
+// for the discovery run and for manual finalize. The parent edge is discovered
+// by the reconcile and the catalogue pass, not by this classifier.
+func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []DiscoveredType, registered []string, current *DiscoveredSchemaSnapshot) []DiscoveredType {
 	if s.typeSimilarity == nil || len(types) == 0 {
 		return types
 	}
 
-	existing := buildExistingTypes(registered, current)
+	existing := buildExistingTypes(registeredTypesFromNames(registered), current)
 	installed := make(map[string]bool, len(existing))
 	for _, e := range existing {
 		installed[e.Name] = true
@@ -148,7 +154,7 @@ func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []Dis
 		taxonomyByName[tx.Name] = tx
 	}
 
-	resolver := typehygiene.NewResolver(registeredTypeNames(registered)...)
+	resolver := typehygiene.NewResolver(registered...)
 	var toResolve, keep []DiscoveredType
 	for _, t := range types {
 		if _, ok := resolver.Resolve(t.TypeName); ok {
@@ -329,6 +335,19 @@ func promptParent(parent string) string {
 		return ""
 	}
 	return parent
+}
+
+// registeredTypesFromNames adapts a bare name list to the entry shape, for the
+// semantic merge, which compares names and never the tree. The parent is left
+// empty on purpose: that path has no parent edge to offer, and the classifier
+// prompt it renders must stay byte-identical to what it rendered before
+// definitions were threaded through the reconcile (task 5.4).
+func registeredTypesFromNames(names []string) []RegisteredType {
+	out := make([]RegisteredType, 0, len(names))
+	for _, name := range names {
+		out = append(out, RegisteredType{Name: name})
+	}
+	return out
 }
 
 // classifierTypeSimilarity judges type equivalence with a generative model: one

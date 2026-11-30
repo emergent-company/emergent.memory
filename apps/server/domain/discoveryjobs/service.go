@@ -798,7 +798,7 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		// carry the project the way the other finalize LLM calls do.
 		resolveCtx := auth.ContextWithProjectID(ctx, projectID.String())
 		req.IncludedTypes, req.IncludedRelationships = s.resolveIncludedTypes(
-			resolveCtx, registered, current, req.IncludedTypes, req.IncludedRelationships)
+			resolveCtx, registeredTypeNames(registered), current, req.IncludedTypes, req.IncludedRelationships)
 	}
 
 	// Validate includedTypes against discovered candidates. Resolution runs
@@ -1448,8 +1448,9 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 
 	// Semantic merge: map discovered types onto existing project types by
 	// embedding similarity, so discovery converges without a hardcoded synonym
-	// table. Best-effort and nil-safe.
-	refinedTypes = s.mergeSemanticallySimilarTypes(ctx, refinedTypes, registeredTypes, currentSchema)
+	// table. Best-effort and nil-safe. It is handed names, not rows: the
+	// classifier compares names, and its prompt has never carried a parent hint.
+	refinedTypes = s.mergeSemanticallySimilarTypes(ctx, refinedTypes, registeredTypeNames(registeredTypes), currentSchema)
 
 	// Step 4: Discover relationships (if enabled and we have types)
 	var relationships []DiscoveredRelationship
@@ -2953,11 +2954,19 @@ type TypeExtension struct {
 	// AddedProperties lists, sorted, the proposed property names the registered
 	// type does not declare.
 	AddedProperties []string
-	// TypeMismatches lists, sorted, the shared property names the proposal
-	// declares with a different `type` than the registered type.
-	TypeMismatches []string
-	// MissingRequired lists, sorted, the required entries the registered type
-	// does not declare.
+	// ChangedProperties lists, sorted, the shared property names whose definition
+	// differs from the registered type's in any facet — `type`, `enum`, `format`,
+	// a numeric or length bound, `pattern`, `items`, `additionalProperties`,
+	// `oneOf`/`anyOf`/`$ref`/`const`, or an annotation such as `description`.
+	ChangedProperties []string
+	// ChangedDefinition lists, sorted, the type-level schema keys the proposal
+	// declares with a value the registered declaration does not carry (`type`,
+	// `additionalProperties`, `oneOf`, …). `parent`, `properties` and `required`
+	// are excluded: the edge is not discovery's, and the other two are compared on
+	// their own.
+	ChangedDefinition []string
+	// MissingRequired lists, sorted, the required entries the proposal declares
+	// that the registered type's own `required` list does not.
 	MissingRequired []string
 	// Confidence is the proposing type's own confidence, carried so the
 	// extension row reads as a candidate rather than a fabricated one.
@@ -2971,8 +2980,11 @@ func (e TypeExtension) Conflict() string {
 	if len(e.AddedProperties) > 0 {
 		parts = append(parts, "adds properties "+strings.Join(e.AddedProperties, ", "))
 	}
-	if len(e.TypeMismatches) > 0 {
-		parts = append(parts, "retypes properties "+strings.Join(e.TypeMismatches, ", "))
+	if len(e.ChangedProperties) > 0 {
+		parts = append(parts, "changes properties "+strings.Join(e.ChangedProperties, ", "))
+	}
+	if len(e.ChangedDefinition) > 0 {
+		parts = append(parts, "changes the definition of "+strings.Join(e.ChangedDefinition, ", "))
 	}
 	if len(e.MissingRequired) > 0 {
 		parts = append(parts, "requires "+strings.Join(e.MissingRequired, ", "))
@@ -2993,9 +3005,10 @@ func (e TypeExtension) Conflict() string {
 // A name a registered type owns is judged against that type's declared
 // definition (design D4). A proposal the declaration already covers is a reuse:
 // the pack carries the registered definition, so applying it is a refresh rather
-// than a widening. A proposal that adds a property, retypes a shared one, or
-// requires one the declaration lacks is a redefinition: the pack still carries
-// the registered definition and the differing part is returned as a
+// than a widening. A proposal that adds a property, changes a shared property's
+// definition (any facet, including `enum` or a bound), or requires an entry the
+// declaration lacks is a redefinition: the pack still carries the registered
+// definition and the differing part is returned as a
 // TypeExtension for the caller to record (spec "A redefinition is reported, not
 // written"). There is no ownership carve-out: this holds for a type discovery
 // itself installed earlier, which is the silent widening this replaces.
@@ -3172,13 +3185,24 @@ func proposedNameOf(proposal DiscoveredType) string {
 
 // extensionFor compares a proposal's pack-shaped definition against a registered
 // type's declared definition. It reports different=true and an extension when the
-// proposal would redefine the type: a property the declaration does not carry, a
-// shared property declared with a different `type`, or a required entry the
-// declaration lacks.
+// proposal would redefine the type. The rule is exactly this list:
 //
-// Only the declared `type` facet of a property and membership in `required` are
-// compared. A difference confined to description, title, format or UI metadata is
-// a reuse, not a redefinition.
+//   - a proposed property the declaration does not declare;
+//   - a shared property whose whole definition differs. Every facet is compared —
+//     `type`, `enum`, `format`, a numeric or length bound, `pattern`, `items`,
+//     `additionalProperties`, `oneOf`/`anyOf`/`$ref`/`const`, and an annotation
+//     such as `description` or `title`. There is deliberately no "semantic facets
+//     only" carve-out: a closed list of facets that count is a list that silently
+//     misses the next keyword, and this record is what a reviewer reads before
+//     deciding whether the extension is wanted;
+//   - a proposed `required` entry the declaration's own `required` list lacks;
+//   - a type-level schema key the proposal declares with a value the declaration
+//     does not carry, excluding `parent` (the edge is not discovery's),
+//     `properties` and `required` (compared above).
+//
+// A proposal that OMITS a declared property or a declared type-level key is a
+// subset, not a redefinition: nothing is added or changed, so nothing is
+// recorded. A narrowed `required` list is therefore not an extension either.
 func extensionFor(canonicalName string, proposed any, declared JSONMap, proposal DiscoveredType) (TypeExtension, bool) {
 	proposedDefinition := asPropertyMap(proposed)
 	proposedProps := asPropertyMap(proposedDefinition["properties"])
@@ -3199,10 +3223,8 @@ func extensionFor(canonicalName string, proposed any, declared JSONMap, proposal
 			extension.ProposedProperties[name] = proposedProp
 			continue
 		}
-		proposedType, proposedOK := propertyType(proposedProp)
-		declaredType, declaredOK := propertyType(declaredProp)
-		if proposedOK && declaredOK && !jsonValueEqual(proposedType, declaredType) {
-			extension.TypeMismatches = append(extension.TypeMismatches, name)
+		if !jsonValueEqual(proposedProp, declaredProp) {
+			extension.ChangedProperties = append(extension.ChangedProperties, name)
 			extension.ProposedProperties[name] = proposedProp
 		}
 	}
@@ -3211,10 +3233,32 @@ func extensionFor(canonicalName string, proposed any, declared JSONMap, proposal
 			extension.MissingRequired = append(extension.MissingRequired, name)
 		}
 	}
-	if len(extension.AddedProperties) == 0 && len(extension.TypeMismatches) == 0 && len(extension.MissingRequired) == 0 {
+	extension.ChangedDefinition = changedTypeLevelKeys(proposedDefinition, declared)
+	if len(extension.AddedProperties) == 0 && len(extension.ChangedProperties) == 0 &&
+		len(extension.ChangedDefinition) == 0 && len(extension.MissingRequired) == 0 {
 		return TypeExtension{}, false
 	}
 	return extension, true
+}
+
+// changedTypeLevelKeys returns, sorted, the keys the proposal declares at the type
+// level with a value the declaration does not carry. `parent` is excluded because
+// discovery does not own that edge (applyCatalogParents does), and `properties`
+// and `required` because extensionFor compares them on their own. A key the
+// proposal omits is not a change: it is a subset.
+func changedTypeLevelKeys(proposed, declared map[string]any) []string {
+	var changed []string
+	for _, key := range sortedMapKeys(proposed) {
+		switch key {
+		case "parent", "properties", "required":
+			continue
+		}
+		if declaredValue, ok := declared[key]; ok && jsonValueEqual(proposed[key], declaredValue) {
+			continue
+		}
+		changed = append(changed, key)
+	}
+	return changed
 }
 
 // asPropertyMap reads a `properties` value whatever map spelling decoded JSON
@@ -3229,18 +3273,10 @@ func asPropertyMap(value any) map[string]any {
 	return nil
 }
 
-// propertyType returns a property definition's declared `type` value.
-func propertyType(value any) (any, bool) {
-	m := asPropertyMap(value)
-	if m == nil {
-		return nil, false
-	}
-	t, ok := m["type"]
-	return t, ok
-}
-
 // jsonValueEqual compares two decoded JSON values by their canonical encoding, so
-// a scalar and the equivalent []any spelling agree.
+// a scalar and the equivalent []any spelling agree, and two maps that decoded in
+// a different key order agree. `encoding/json` sorts map keys, so the encoding is
+// canonical for the shapes a schema stores.
 func jsonValueEqual(a, b any) bool {
 	aJSON, aErr := json.Marshal(a)
 	bJSON, bErr := json.Marshal(b)
