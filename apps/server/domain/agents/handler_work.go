@@ -98,6 +98,11 @@ type WorkItemDTO struct {
 	BlockFailureClass   string `json:"blockFailureClass,omitempty"`
 	BlockedAt           string `json:"blockedAt,omitempty"`
 	Unroutable          bool   `json:"unroutable"`
+	// Stalled marks a ready item with no live run and no pending job for longer
+	// than the stall threshold; StalledReason carries the last diagnostic
+	// (issue #1438).
+	Stalled       bool   `json:"stalled"`
+	StalledReason string `json:"stalledReason,omitempty"`
 	// Properties is the HEAD's property bag, so a card can render the same
 	// excerpt the objects page renders without a second fetch.
 	Properties map[string]any `json:"properties,omitempty"`
@@ -133,6 +138,8 @@ func toWorkItemDTO(it *graph.WorkItem, includeProperties bool) *WorkItemDTO {
 		BlockReason:           it.BlockReason,
 		BlockFailureClass:     it.BlockFailureClass,
 		Unroutable:            it.Unroutable,
+		Stalled:               it.Stalled,
+		StalledReason:         it.StalledReason,
 		NextRunAt:             formatTimePtr(it.NextRunAt),
 		BlockedAt:             formatTimePtr(it.BlockedAt),
 	}

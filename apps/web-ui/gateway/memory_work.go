@@ -44,6 +44,12 @@ type WorkItem struct {
 	BlockedAt             string `json:"blockedAt,omitempty"`
 
 	Unroutable bool `json:"unroutable"`
+	// Stalled is the server's verdict for an item nobody is working on: ready,
+	// no live run, no pending job, past the stall threshold. StalledReason is
+	// the last diagnostic (latest run status/failure class). Never re-derived
+	// here (issue #1438).
+	Stalled       bool   `json:"stalled"`
+	StalledReason string `json:"stalledReason,omitempty"`
 
 	// LatestRunQueued is true while the latest run waits for a worker: the run
 	// is queued and its dispatch job is still pending. A card cannot tell that
