@@ -8,8 +8,8 @@ import icon from 'astro-icon';
 // Served at the root of its own hostname (docs.memory.emergent-company.ai), so
 // `base` is `/` and every internal link is root-relative. `DOCS_SITE` only
 // moves the *canonical* origin — what `site` feeds (canonical tags, sitemap,
-// Open Graph) — so the dev deployment can name itself
-// (https://docs.dev.memory.emergent-company.ai) without the link graph moving.
+// Open Graph) — so the dev deployment can name itself without the link graph
+// moving.
 const site = process.env.DOCS_SITE || 'https://docs.memory.emergent-company.ai';
 
 export default defineConfig({

@@ -11,7 +11,7 @@
 // Usage:
 //
 //	go run ./cmd/pipeline-eval/ \
-//	  --host https://api.dev.memory.emergent-company.ai \
+//	  --host https://api.example.com \
 //	  --api-key emt_xxx... \
 //	  --project-id <uuid> \
 //	  --corpus-dir apps/server/testdata/synth-corpus

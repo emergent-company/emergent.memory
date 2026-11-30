@@ -143,9 +143,9 @@ func (s *Server) sidebarExternalLinks() []layout.SidebarItem {
 }
 
 // marketIssuerLabel derives the secondary-entry label from the issuer host.
-// The dev market is market.dev.memory.emergent-company.ai, so a bare "dev."
-// prefix is not enough: any host with a `.dev.` segment (or a leading `dev.`)
-// is the dev environment.
+// The dev market host carries the environment in a `.dev.` label, so a bare
+// "dev." prefix is not enough: any host with a `.dev.` segment (or a leading
+// `dev.`) is the dev environment.
 func marketIssuerLabel(issuer string) string {
 	host := marketIssuerHost(issuer)
 	if host == "dev" || strings.HasPrefix(host, "dev.") || strings.Contains(host, ".dev.") {

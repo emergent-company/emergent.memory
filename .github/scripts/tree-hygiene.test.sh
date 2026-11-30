@@ -98,6 +98,12 @@ pos tracking-issue 'see infra tracking issue #321'
 pos memory-hetzner 'prod runs on memory-hetzner'
 pos uppercase-host 'prod runs on MEMORY-HETZNER'
 pos tailnet        'dig rig.example.ts.net'
+# The deployed dev hosts are `<svc>.dev.memory.<apex>`, while the pattern only
+# matched the legacy zero-label `.dev.<apex>` shape -- so every real dev host was
+# clean and the rule was enforced for a hostname family we do not use (#1527).
+# Both shapes are pinned here: the zero-label form still has to match.
+pos dev-host       'api.dev.memory.emergent-company.ai'
+pos dev-host-legacy 'api.dev.emergent-company.ai'
 pos users-mcj      'path /Users/mcj/Library/Caches'
 pos mcj-family     'runner mcj-mini is busy'
 pos mcj-bare       'runner mcj is busy'
@@ -131,7 +137,8 @@ case "$out" in
   *) no "the failure is announced for the job log" ;;
 esac
 for name in prose upper colon colon-tight double-space tab-issue tight go-comment \
-  issue-word tracking-issue memory-hetzner uppercase-host tailnet users-mcj \
+  issue-word tracking-issue memory-hetzner uppercase-host tailnet dev-host \
+  dev-host-legacy users-mcj \
   mcj-family mcj-bare paseo infra-repo fleet-repo rig-root tailnet-ip tenant mac-site \
   old-repo-slug old-pages-url old-repo-eol old-repo-git old-repo-ssh \
   openspec-path openspec-span openspec-slug openspec-slug-first; do
@@ -157,6 +164,12 @@ write "$tree" plain-infra.md 'the infra team owns this service'
 write "$tree" mcjones-word.md 'the mcjones machine is not ours'
 write "$tree" ssrf-range.md 'the guard rejects 100.64.0.0/10'
 write "$tree" docker-ip.md 'bind 10.0.0.5 on the bridge'
+# The dev-host alternative is bounded by labels: the published prod docs host has
+# no `dev` label, a `dev` label on another domain is not ours, and a domain whose
+# name merely ENDS in ours must not match (#1527).
+write "$tree" prod-docs-host.md 'docs at docs.memory.emergent-company.ai'
+write "$tree" dev-other-domain.md 'the dev site is docs.dev.example.com'
+write "$tree" not-our-domain.md 'the host is docs.dev.notemergent-company.ai'
 # The old-slug alternatives are bounded, so the CURRENT names must stay clean:
 # the module path is in every Go import, and the current Pages URL is linked from
 # the docs. An unbounded `emergent-company/emergent` would flag the whole tree.
