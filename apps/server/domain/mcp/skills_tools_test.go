@@ -250,7 +250,9 @@ func TestExecuteGetSkill_NameResolution(t *testing.T) {
 	memberID := seedMember(t, db, orgID)
 
 	t.Run("resolves project-scoped skill by name", func(t *testing.T) {
-		res, err := svc.executeGetSkill(ctx, projectID, map[string]any{"skill_id": name})
+		// The read is authorized in the caller's function (mcp-authz pairing), so
+		// the call carries the authenticated member a real MCP invocation has.
+		res, err := svc.executeGetSkill(memberCtx(memberID), projectID, map[string]any{"skill_id": name})
 		text := toolResultText(t, res, err)
 		var dto map[string]any
 		require.NoError(t, json.Unmarshal([]byte(text), &dto))

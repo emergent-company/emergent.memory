@@ -198,6 +198,11 @@ func (s *Service) executeGetSkill(ctx context.Context, projectID string, args ma
 	if err != nil {
 		return nil, fmt.Errorf("get_skill: %w", err)
 	}
+	// Same-function authorizer: the read below is by UUID and could otherwise
+	// cross a project boundary.
+	if err := s.skillsRepo.AuthorizeSkillAccess(ctx, sk); err != nil {
+		return nil, fmt.Errorf("get_skill: %w", err)
+	}
 
 	// The DTO carries the bundle's file metadata (paths, sizes, modes, hashes)
 	// so the caller can ask skill-file-get for one of them. Bytes stay out of
@@ -226,6 +231,10 @@ func (s *Service) executeGetSkillFile(ctx context.Context, projectID string, arg
 	if err != nil {
 		return nil, fmt.Errorf("skill_file_get: %w", err)
 	}
+	// Same-function authorizer: GetFile is a by-UUID read of any stored file.
+	if err := s.skillsRepo.AuthorizeSkillAccess(ctx, sk); err != nil {
+		return nil, fmt.Errorf("skill_file_get: %w", err)
+	}
 	file, err := s.skillsRepo.GetFile(ctx, sk.ID, filePath)
 	if err != nil {
 		return nil, fmt.Errorf("skill_file_get: %w", err)
@@ -233,10 +242,17 @@ func (s *Service) executeGetSkillFile(ctx context.Context, projectID string, arg
 	return s.wrapResult(skills.ReadTextFile(file))
 }
 
-// lookupSkillRef resolves a skill reference that may be a UUID or a name.
-// UUIDs go through the shared tier check (AuthorizeSkillAccess), so a
-// cross-project/org read is refused (404) rather than leaked. A name searches
+// lookupSkillRef resolves a skill reference that may be a UUID or a name. A
+// UUID goes through the shared tier check (AuthorizeSkillAccess) so a
+// cross-project/org read is refused (404) rather than leaked; a name searches
 // project-scoped skills first, then global ones.
+//
+// The file calls in the callers are gated again, in their own function: the
+// mcp-authz guard pairs a raw skills.Repository call with an Authorize* helper
+// lexically, so a by-UUID ListFiles/GetFile cannot rely on this function's
+// check. For a UUID ref the access check therefore runs twice — once here, so
+// the skill is safe to return, and once at the file read. That is a membership
+// read, not a second data read.
 func (s *Service) lookupSkillRef(ctx context.Context, projectID, ref string) (*skills.Skill, error) {
 	if id, err := uuid.Parse(ref); err == nil {
 		sk, err := s.skillsRepo.FindByID(ctx, id)
