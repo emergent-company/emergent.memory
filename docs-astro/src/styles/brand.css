@@ -48,10 +48,12 @@
      design-system/tokens/memory.tokens.json, which the generated
      design-system/dist/css/brand.tokens.css declares as --brand-radius-*.
      daisyUI names the same three --radius-* in the app. Every `border-radius`
-     in this file goes through one of these, so a radius is never a bare rem and
-     an element cannot land off the scale. A computed-style audit over every
-     page and both themes expects only these four values (plus 50% avatars), so
-     a new bare rem fails review by being visible. */
+     written here goes through one of these, so a radius is never a bare rem and
+     an element cannot land off the scale. A computed-style sample over both
+     themes finds these values plus two known exceptions, both outside this
+     file's control: Expressive Code adds its 1px border to the code frame's
+     radius (8.5px = 7.5 + 1, by design), and the Scalar API explorer is a
+     third-party island with its own scale. */
   --mem-radius-field: 0.25rem;    /* inputs, small controls, chips, badges */
   --mem-radius-box: 0.5rem;       /* cards, panels, code frames, asides */
   --mem-radius-selector: 1rem;    /* nav pills, segmented controls */
