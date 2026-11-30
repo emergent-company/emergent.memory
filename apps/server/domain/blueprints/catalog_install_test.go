@@ -273,6 +273,40 @@ func TestCatalogExtendUnknown(t *testing.T) {
 	require.Nil(t, catalogExtendUnknown(nil, []string{"Person"}))
 }
 
+// TestCatalogRequestedReservedRoot pins the selector behind the refusal: only a
+// name the caller passed is a reason to refuse, a case variant is matched as the
+// root by an install-path rule (see catalogRequestedReservedRoot), and a
+// spelling repeated in another case is named once.
+func TestCatalogRequestedReservedRoot(t *testing.T) {
+	require.Equal(t, []string{catalog.RootTypeName}, catalogRequestedReservedRoot([]string{catalog.RootTypeName}))
+	require.Equal(t, []string{catalog.RootTypeName}, catalogRequestedReservedRoot([]string{"Movie", catalog.RootTypeName}))
+	require.Equal(t, []string{catalog.RootTypeName}, catalogRequestedReservedRoot([]string{" Thing ", "THING", "thing"}),
+		"spellings of one name are reported once, in request order, trimmed")
+	require.Equal(t, []string{"THING"}, catalogRequestedReservedRoot([]string{"THING", "Movie", "thing"}),
+		"two spellings of the one refused name are named once, so the message carries the name and not every casing")
+	require.Nil(t, catalogRequestedReservedRoot([]string{"Movie", "Person"}),
+		"a request that never names the root is not the refusal's business")
+	require.Nil(t, catalogRequestedReservedRoot(nil))
+}
+
+// TestCatalogReservedRootMessageIsOneExplanation pins the shape of the text the
+// two failing request shapes in task 4.9 share: it names the root, says why it
+// cannot be installed, and states the consequence (nothing is installed, nothing
+// is silently dropped). The byte-for-byte equality of {"Thing"} and
+// {"Thing","Movie"} is asserted end-to-end in
+// TestInstallCatalogRefusesTheReservedRootWhereverItAppears.
+func TestCatalogReservedRootMessageIsOneExplanation(t *testing.T) {
+	alone := catalogReservedRootMessage([]string{catalog.RootTypeName})
+	require.Contains(t, alone, `"Thing"`)
+	require.Contains(t, alone, "implicit and declares nothing")
+	require.Contains(t, alone, "refused as a whole")
+	require.Contains(t, alone, "no other requested name is silently dropped")
+
+	both := catalogReservedRootMessage([]string{"Thing", "THING"})
+	require.Contains(t, both, `"Thing", "THING"`,
+		"every offending spelling is named, so the caller can find them all")
+}
+
 func TestCatalogConflictMessageNamesTheOwnerAndTheEscapeHatch(t *testing.T) {
 	msg := catalogConflictMessage([]CatalogTypeConflict{
 		{Name: "Organization", OwnerPack: "personal-memory"},
