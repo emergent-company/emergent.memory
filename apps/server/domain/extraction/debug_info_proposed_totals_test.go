@@ -140,9 +140,9 @@ func TestMarkCompletedStoresRunProposedTotalsFromEveryBatch(t *testing.T) {
 		},
 	}
 
-	first, err := h.worker.persistResults(h.ctx, job, batch1, nil, 0, nil, h.schemas)
+	first, err := h.worker.persistResults(h.ctx, job, batch1, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
-	second, err := h.worker.persistResults(h.ctx, job, batch2, nil, 0, nil, h.schemas)
+	second, err := h.worker.persistResults(h.ctx, job, batch2, nil, 0, nil, h.schemas, h.policy)
 	require.NoError(t, err)
 
 	accumulateBatchResults(first, second)
