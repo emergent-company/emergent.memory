@@ -756,12 +756,43 @@ func (r *Repository) getMemorySchema(ctx context.Context, db bun.IDB, packID uui
 	return pack, nil
 }
 
+// ReviewPackRow reads the pending pack the review page renders: its name, the
+// run that produced it (so its extension candidates can be read) and its
+// declarations. A pack is readable for a project when it owns it or when it is a
+// shared builtin (project_id NULL); another project's pack reads as not found,
+// exactly as if it did not exist for this project.
+func (r *Repository) ReviewPackRow(ctx context.Context, projectID, packID uuid.UUID) (*MemorySchema, error) {
+	pack := &MemorySchema{}
+	err := r.db.NewSelect().
+		Table("kb.graph_schemas").
+		Column("id", "name", "pending_review", "discovery_job_id", "object_type_schemas").
+		Where("id = ?", packID).
+		Where("(project_id = ? OR project_id IS NULL)", projectID).
+		Scan(ctx, pack)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, apperror.NewNotFound("schema pack", packID.String())
+		}
+		r.log.Error("failed to read the schema pack for review", logger.Error(err))
+		return nil, apperror.NewInternal("read the schema pack for review", err)
+	}
+	return pack, nil
+}
+
 // MemorySchema represents a memory schema (subset of fields)
 type MemorySchema struct {
-	ID                      uuid.UUID `bun:"id"`
-	ObjectTypeSchemas       JSONMap   `bun:"object_type_schemas,type:jsonb"`
-	RelationshipTypeSchemas JSONMap   `bun:"relationship_type_schemas,type:jsonb"`
-	UIConfigs               JSONMap   `bun:"ui_configs,type:jsonb"`
+	ID uuid.UUID `bun:"id"`
+	// Name is the pack's display name. The discovery apply path reads packs by
+	// id alone, so it leaves this zero; the review page names the pack it is
+	// reviewing, so its read selects it.
+	Name string `bun:"name"`
+	// DiscoveryJobID is the run whose candidates produced this pack, which is how
+	// the review page finds the extension candidates to report beside it. NULL
+	// for a pack written by anything other than a discovery run.
+	DiscoveryJobID          *uuid.UUID `bun:"discovery_job_id"`
+	ObjectTypeSchemas       JSONMap    `bun:"object_type_schemas,type:jsonb"`
+	RelationshipTypeSchemas JSONMap    `bun:"relationship_type_schemas,type:jsonb"`
+	UIConfigs               JSONMap    `bun:"ui_configs,type:jsonb"`
 	// PendingReview distinguishes the working draft (true) from a pack the
 	// project has applied (false). An applied pack is a record of what was
 	// installed and is never rewritten in place (see requireDraftPack).

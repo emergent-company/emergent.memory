@@ -293,6 +293,10 @@ type MemoryBackend interface {
 	StartDocumentDiscovery(ctx context.Context, documentID string) (*DiscoveryStartResult, error)
 	RetryDiscoveryJob(ctx context.Context, jobID string) (*DiscoveryStartResult, error)
 	CancelDiscoveryJob(ctx context.Context, jobID string) error
+	// GetPackReview reads what installing a pending pack would do (parents,
+	// ancestor chains, projected ancestors, reuse and any refusal), so the review
+	// page renders the install's own answer.
+	GetPackReview(ctx context.Context, packID string) (*packReview, error)
 	ListAllSchemas(ctx context.Context) ([]SchemaInfo, error)
 	GetSchema(ctx context.Context, packID string) (*BlueprintSchema, error)
 	CreateSchemaPack(ctx context.Context, req *SchemaPackWriteRequest) (*BlueprintSchema, error)

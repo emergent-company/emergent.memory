@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -134,4 +135,67 @@ func (m *MemoryClient) RetryDiscoveryJob(ctx context.Context, jobID string) (*Di
 // message rather than retrying.
 func (m *MemoryClient) CancelDiscoveryJob(ctx context.Context, jobID string) error {
 	return m.doH(ctx, http.MethodDelete, "/api/discovery-jobs/"+jobID, nil, sessionHeaders(ctx), nil)
+}
+
+// --- pending pack review (GET /api/discovery-jobs/packs/:packId/review) ---
+
+// packReview mirrors memory's PackReview: what an install of a pending pack
+// would do, proved by the server against the project's live type tree. It is a
+// read — nothing here installs anything.
+//
+// The split of an extension into added and changed properties is computed on the
+// server, where the registered definition is; the gateway only renders it.
+type packReview struct {
+	PackID        string `json:"packId"`
+	PackName      string `json:"packName"`
+	PendingReview bool   `json:"pendingReview"`
+	// Installable is the server's own gate: a pack with a blocked type or a
+	// whole-set refusal is not installable, and the page disables the button
+	// with the server's reason rather than deciding for itself.
+	Installable bool                  `json:"installable"`
+	Types       []packReviewType      `json:"types"`
+	Blocked     []packReviewBlocked   `json:"blocked"`
+	Refusal     string                `json:"refusal,omitempty"`
+	Retired     []string              `json:"retired,omitempty"`
+	Projected   []string              `json:"projected,omitempty"`
+	Extensions  []packReviewExtension `json:"extensions"`
+}
+
+type packReviewType struct {
+	Name               string   `json:"name"`
+	Parent             string   `json:"parent,omitempty"`
+	Ancestors          []string `json:"ancestors"`
+	ProjectedAncestors []string `json:"projectedAncestors"`
+	Reused             bool     `json:"reused"`
+	Action             string   `json:"action"`
+}
+
+type packReviewBlocked struct {
+	TypeName string `json:"typeName"`
+	Reason   string `json:"reason"`
+}
+
+type packReviewExtension struct {
+	TypeName       string   `json:"typeName"`
+	Added          []string `json:"added"`
+	Changed        []string `json:"changed"`
+	Required       []string `json:"required"`
+	Confidence     float32  `json:"confidence"`
+	DefinitionOnly bool     `json:"definitionOnly"`
+	// Reasons are the run's own sentences about the proposals behind this entry
+	// (each candidate row's extraction context), so the page names the proposal
+	// the run refused in the run's words.
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+// GetPackReview asks memory what installing a pending pack would do. A pack that
+// is not pending review is answered as a bad request; the page only asks for a
+// pack it already knows is pending.
+func (m *MemoryClient) GetPackReview(ctx context.Context, packID string) (*packReview, error) {
+	var out packReview
+	path := "/api/discovery-jobs/packs/" + url.PathEscape(packID) + "/review"
+	if err := m.doH(ctx, http.MethodGet, path, nil, sessionHeaders(ctx), &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

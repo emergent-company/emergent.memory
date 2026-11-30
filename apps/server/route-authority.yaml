@@ -644,6 +644,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(discovery:write)
     - method: GET
+      path: /api/discovery-jobs/packs/:packId/review
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(discovery:read)
+    - method: GET
       path: /api/discovery-jobs/projects/:projectId
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(discovery:read)
