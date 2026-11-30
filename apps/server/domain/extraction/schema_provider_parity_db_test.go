@@ -5,6 +5,13 @@ package extraction
 // effective property set for every offered type, with the same deterministic
 // precedence when two packs declare the same name.
 //
+// These tests drive the production comparison — CheckProjectSchemaParity, the
+// function emergent-type-tree -parity and the startup sweep call — rather than a
+// parallel one kept for the tests. That is the point of task 6.6: if the rule
+// lived in two places, this file could pass against a comparison the CLI never
+// runs. The fixtures and the assertions below are the previous gate's; the
+// projection and the comparison moved into schema_parity.go unchanged.
+//
 // The gate is split by fixture class because the two classes assert different
 // things:
 //
@@ -31,18 +38,15 @@ package extraction
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"slices"
-	"sort"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
 	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/internal/testdb"
 	"github.com/uptrace/bun"
@@ -57,23 +61,6 @@ type parityFixturePack struct {
 	Active         bool
 	RemovedAt      *time.Time
 	InstalledAt    time.Time
-}
-
-// parityViews is one read path projected onto a comparable shape. Property
-// declarations are canonicalised through agents.PropertyDef — the model the
-// extraction read carries — so the comparison is over everything extraction can
-// represent. A JSON-Schema key agents.PropertyDef does not model (title,
-// pattern, ...) is dropped on both sides symmetrically; comparing it is out of
-// scope for this gate (the compiled view keeps the raw declaration, the
-// extraction view never sees it).
-type parityViews struct {
-	parent     map[string]string
-	ancestors  map[string][]string
-	properties map[string]map[string]string // type → property name → canonical definition
-	required   map[string][]string          // type → effective required (set)
-	// declaredBy attributes a name to the packs declaring it, in install order.
-	// A definition difference on a multi-pack name is reported with this.
-	declaredBy map[string][]string
 }
 
 // TestSchemaProviderParityNoCollision is the no-collision half of the 6.1 gate.
@@ -114,33 +101,31 @@ func TestSchemaProviderParityNoCollision(t *testing.T) {
 		InstalledAt: retired,
 	})
 
-	ext := parityExtraction(t, ctx, db, log, projectID)
-	comp := parityCompiled(t, ctx, db, log, projectID)
+	report := parityReport(t, ctx, db, log, projectID)
 
-	parityAssertSameOfferedSet(t, ext, comp)
-	parityAssertSameTree(t, ext, comp)
-	parityAssertAbsent(t, ext, comp, "Ghost", "Retired")
+	parityAssertClean(t, report)
+	parityAssertAbsent(t, report, "Ghost", "Retired")
 
 	// The point of the fixture: inheritance is real, not vacuous. Movie must
 	// carry its own duration, its ancestor's headline, and the reserved root's
 	// declarations, on both sides.
 	for _, key := range []string{"duration", "headline", "url", "identifier", "name"} {
-		if _, ok := ext.properties["Movie"][key]; !ok {
-			t.Fatalf("extraction Movie effective properties missing %q: %v", key, paritySortedKeys(ext.properties["Movie"]))
+		if _, ok := report.Extraction.Properties["Movie"][key]; !ok {
+			t.Fatalf("extraction Movie effective properties missing %q: %v", key, paritySortedKeys(report.Extraction.Properties["Movie"]))
 		}
 	}
-	if got := ext.parent["Movie"]; got != "CreativeWork" {
+	if got := report.Extraction.Parent["Movie"]; got != "CreativeWork" {
 		t.Fatalf("extraction Movie parent = %q, want CreativeWork", got)
 	}
-	if want := []string{"CreativeWork", "Thing"}; !slices.Equal(ext.ancestors["Movie"], want) {
-		t.Fatalf("extraction Movie ancestors = %v, want %v", ext.ancestors["Movie"], want)
+	if want := []string{"CreativeWork", "Thing"}; !slices.Equal(report.Extraction.Ancestors["Movie"], want) {
+		t.Fatalf("extraction Movie ancestors = %v, want %v", report.Extraction.Ancestors["Movie"], want)
 	}
 
 	// Use the task-1.6 helper the change names: the compiled set's own
 	// declarations resolve to exactly the inherited keys, and no own key is
 	// dropped. Every inherited key must then be present in what extraction
 	// offers — that is the inherited-key delta the provider used to lose.
-	parityAssertParityReportCoversExtraction(t, ctx, db, log, projectID, ext)
+	parityAssertTypeParityCoversExtraction(t, report)
 }
 
 // TestSchemaProviderParityCollision is the collision half. Two packs declare
@@ -178,16 +163,14 @@ func TestSchemaProviderParityCollision(t *testing.T) {
 		InstalledAt: base,
 	})
 
-	ext := parityExtraction(t, ctx, db, log, projectID)
-	comp := parityCompiled(t, ctx, db, log, projectID)
+	report := parityReport(t, ctx, db, log, projectID)
 
-	parityAssertSameOfferedSet(t, ext, comp)
-	parityAssertSameTree(t, ext, comp)
+	parityAssertClean(t, report)
 
 	// Attributable swap: the collided name must be declared by the two packs,
 	// in install order, so a failure above can name them and a reader can tell
 	// the permitted class from a real difference.
-	if packs := ext.declaredBy["Shared"]; !slices.Equal(packs, []string{"alpha", "beta"}) {
+	if packs := report.DeclaredBy["Shared"]; !slices.Equal(packs, []string{"alpha", "beta"}) {
 		t.Fatalf("Shared declared by packs %v, want [alpha beta] (install order)", packs)
 	} else {
 		t.Logf("attributed swap on %q: legacy unordered read chose alpha (physically last); ordered read chooses beta — packs %v", "Shared", packs)
@@ -195,17 +178,17 @@ func TestSchemaProviderParityCollision(t *testing.T) {
 
 	// The winner is the later install (beta), on both sides. This is the
 	// assertion an unordered provider merge fails.
-	if got := ext.properties["Shared"]; !parityHasKey(got, "beta_only") || parityHasKey(got, "alpha_only") {
-		t.Fatalf("extraction Shared resolved from the wrong pack (want beta, packs %v): %v", ext.declaredBy["Shared"], paritySortedKeys(got))
+	if got := report.Extraction.Properties["Shared"]; !parityHasKey(got, "beta_only") || parityHasKey(got, "alpha_only") {
+		t.Fatalf("extraction Shared resolved from the wrong pack (want beta, packs %v): %v", report.DeclaredBy["Shared"], paritySortedKeys(got))
 	}
-	if got := comp.properties["Shared"]; !parityHasKey(got, "beta_only") || parityHasKey(got, "alpha_only") {
+	if got := report.Compiled.Properties["Shared"]; !parityHasKey(got, "beta_only") || parityHasKey(got, "alpha_only") {
 		t.Fatalf("compiled Shared resolved from the wrong pack: %v", paritySortedKeys(got))
 	}
 
-	// Spec scenario "Resolution is order-independent": a second read with no
-	// intervening write answers the same thing.
-	again := parityExtraction(t, ctx, db, log, projectID)
-	parityAssertSameTree(t, again, ext)
+	// Spec scenario "Resolution is order-independent": a second run with no
+	// intervening write answers the same thing, and still finds nothing.
+	again := parityReport(t, ctx, db, log, projectID)
+	parityAssertClean(t, again)
 }
 
 // TestSchemaProviderParityStaleReservedRoot covers the shape a project installed
@@ -238,27 +221,76 @@ func TestSchemaProviderParityStaleReservedRoot(t *testing.T) {
 		InstalledAt: base,
 	})
 
-	ext := parityExtraction(t, ctx, db, log, projectID)
-	comp := parityCompiled(t, ctx, db, log, projectID)
+	report := parityReport(t, ctx, db, log, projectID)
 
 	// The blocker. Before the drop this reported extraction
 	// [CreativeWork Movie Thing thing] against compiled [CreativeWork Movie thing].
-	parityAssertSameOfferedSet(t, ext, comp)
-	parityAssertSameTree(t, ext, comp)
-	parityAssertAbsent(t, ext, comp, "Thing")
+	parityAssertClean(t, report)
+	parityAssertAbsent(t, report, "Thing")
 
 	// A case variant is a different name and a real project type (design
 	// D3/D8), and resolution ran over the declared root before it was dropped:
 	// Movie keeps Thing in its chain and inherits the root's own property.
-	if _, ok := ext.parent["thing"]; !ok {
+	if _, ok := report.Extraction.Parent["thing"]; !ok {
 		t.Fatalf("%q is a case variant of the root, not the root: it must stay offered", "thing")
 	}
-	if want := []string{"CreativeWork", "Thing"}; !slices.Equal(ext.ancestors["Movie"], want) {
-		t.Fatalf("extraction Movie ancestors = %v, want %v", ext.ancestors["Movie"], want)
+	if want := []string{"CreativeWork", "Thing"}; !slices.Equal(report.Extraction.Ancestors["Movie"], want) {
+		t.Fatalf("extraction Movie ancestors = %v, want %v", report.Extraction.Ancestors["Movie"], want)
 	}
-	if _, ok := ext.properties["Movie"]["identifier"]; !ok {
-		t.Fatalf("extraction Movie lost the declared root's property: %v", paritySortedKeys(ext.properties["Movie"]))
+	if _, ok := report.Extraction.Properties["Movie"]["identifier"]; !ok {
+		t.Fatalf("extraction Movie lost the declared root's property: %v", paritySortedKeys(report.Extraction.Properties["Movie"]))
 	}
+}
+
+// TestCheckProjectSchemaParitySeededProjectIsClean exercises the wiring, not
+// just the comparator: a project seeded through the ordinary pack tables is read
+// clean by the exact function the CLI and the startup sweep run, with both reads
+// succeeding and no TypeParityReport Missing entry.
+func TestCheckProjectSchemaParitySeededProjectIsClean(t *testing.T) {
+	ctx, db, log := paritySetup(t, "extraction_schema_parity_clean")
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	orgID := parityOrg(t, ctx, db)
+	projectID := parityProject(t, ctx, db, orgID, "Parity Clean")
+
+	paritySeed(t, ctx, db, projectID, parityFixturePack{
+		Name: "base-pack",
+		ObjectTypes: `{
+			"CreativeWork":{"description":"base","properties":{"headline":{"type":"string"}}},
+			"Movie":{"parent":"CreativeWork","description":"film","properties":{"duration":{"type":"integer"}},"required":["name"]}
+		}`,
+		Active:      true,
+		InstalledAt: base,
+	})
+
+	report, err := CheckProjectSchemaParity(ctx, db, log, projectID)
+	require.NoError(t, err)
+	require.True(t, report.Verified(), "extraction=%v compiled=%v", report.ExtractionErr, report.CompiledErr)
+	require.False(t, report.Differs(), "a seeded, internally consistent project must be clean")
+	require.Empty(t, report.OfferedDiff)
+	require.Empty(t, report.MissingTypeDiffs())
+}
+
+// TestRunSchemaParitySweepCleanProject drives the startup sweep over the one
+// project this throwaway database holds. It exercises the wiring the hook uses —
+// list live projects, run the production check per project, aggregate — rather
+// than only the per-project comparison.
+func TestRunSchemaParitySweepCleanProject(t *testing.T) {
+	ctx, db, log := paritySetup(t, "extraction_schema_parity_sweep")
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	orgID := parityOrg(t, ctx, db)
+	projectID := parityProject(t, ctx, db, orgID, "Parity Sweep")
+
+	paritySeed(t, ctx, db, projectID, parityFixturePack{
+		Name:        "base-pack",
+		ObjectTypes: `{"Movie":{"description":"film","properties":{"duration":{"type":"integer"}}}}`,
+		Active:      true,
+		InstalledAt: base,
+	})
+
+	result := RunSchemaParitySweep(ctx, db, log)
+	require.Equal(t, 1, result.Checked, "the sweep must check the one live project")
+	require.Equal(t, 0, result.Differing)
+	require.Equal(t, 0, result.Unverified)
 }
 
 // TestGetProjectSchemasDisabledTypesFilterOnlyTheOfferedSet pins the half of
@@ -340,108 +372,59 @@ func TestGetProjectSchemasDisabledTypesFilterOnlyTheOfferedSet(t *testing.T) {
 	}
 }
 
-// parityAssertSameOfferedSet fails unless the two paths offer the same names.
-func parityAssertSameOfferedSet(t *testing.T, ext, comp *parityViews) {
+// parityReport runs the production check the CLI and the startup sweep run.
+func parityReport(t *testing.T, ctx context.Context, db bun.IDB, log *slog.Logger, projectID string) ProjectParityReport {
 	t.Helper()
-	extNames := paritySortedKeys(ext.parent)
-	compNames := paritySortedKeys(comp.parent)
-	if !slices.Equal(extNames, compNames) {
-		t.Fatalf("offered set differs:\n  extraction: %v\n  compiled:   %v", extNames, compNames)
-	}
+	report, err := CheckProjectSchemaParity(ctx, db, log, projectID)
+	require.NoError(t, err)
+	require.True(t, report.Verified(), "both reads must succeed: extraction=%v compiled=%v", report.ExtractionErr, report.CompiledErr)
+	return report
 }
 
-// parityAssertSameTree compares parent, ancestors, effective properties and
-// effective required per offered type. Every failure names the type and the
-// field, and adds the declaring packs when the name is multi-pack so a caller
-// can tell a tolerated shadowing difference from a real one.
-func parityAssertSameTree(t *testing.T, ext, comp *parityViews) {
+// parityAssertClean fails unless the report found neither an offered-set
+// difference nor a Missing entry, naming every difference it did find.
+func parityAssertClean(t *testing.T, report ProjectParityReport) {
 	t.Helper()
-	names := paritySortedKeys(ext.parent)
-	for _, name := range names {
-		attribute := ""
-		if packs := ext.declaredBy[name]; len(packs) > 1 {
-			attribute = " (declared by packs " + parityJoin(packs) + ")"
-		}
-		if ext.parent[name] != comp.parent[name] {
-			t.Errorf("type %q%s: parent differs — extraction %q, compiled %q", name, attribute, ext.parent[name], comp.parent[name])
-		}
-		if !slices.Equal(ext.ancestors[name], comp.ancestors[name]) {
-			t.Errorf("type %q%s: ancestors differ — extraction %v, compiled %v", name, attribute, ext.ancestors[name], comp.ancestors[name])
-		}
-		parityAssertSameProperties(t, name, attribute, ext.properties[name], comp.properties[name])
-		if !paritySameSet(ext.required[name], comp.required[name]) {
-			t.Errorf("type %q%s: effective required differs — extraction %v, compiled %v", name, attribute, ext.required[name], comp.required[name])
-		}
+	for _, diff := range report.OfferedDiff {
+		t.Errorf("offered-set divergence: %s", diff.String())
 	}
-}
-
-// parityAssertSameProperties compares the canonical property declarations of
-// one type, naming each property that is missing on one side or declared
-// differently.
-func parityAssertSameProperties(t *testing.T, typeName, attribute string, ext, comp map[string]string) {
-	t.Helper()
-	for _, key := range paritySortedKeys(ext) {
-		other, ok := comp[key]
-		if !ok {
-			t.Errorf("type %q%s: property %q is offered by extraction but absent from the compiled view", typeName, attribute, key)
-			continue
-		}
-		if other != ext[key] {
-			t.Errorf("type %q%s: property %q differs — extraction %s, compiled %s", typeName, attribute, key, ext[key], other)
-		}
-	}
-	for _, key := range paritySortedKeys(comp) {
-		if _, ok := ext[key]; !ok {
-			t.Errorf("type %q%s: property %q is resolved by the compiled view but absent from what extraction offers", typeName, attribute, key)
-		}
+	for _, diff := range report.MissingTypeDiffs() {
+		t.Errorf("type %q lost own properties %v — resolution bug", diff.Name, diff.Missing)
 	}
 }
 
 // parityAssertAbsent fails if any named type is offered by either path.
-func parityAssertAbsent(t *testing.T, ext, comp *parityViews, names ...string) {
+func parityAssertAbsent(t *testing.T, report ProjectParityReport, names ...string) {
 	t.Helper()
 	for _, name := range names {
-		if _, ok := ext.parent[name]; ok {
+		if _, ok := report.Extraction.Parent[name]; ok {
 			t.Errorf("extraction still offers %q; it must be filtered", name)
 		}
-		if _, ok := comp.parent[name]; ok {
+		if _, ok := report.Compiled.Parent[name]; ok {
 			t.Errorf("compiled view still offers %q; it must be filtered", name)
 		}
 	}
 }
 
-// parityAssertParityReportCoversExtraction runs the task-1.6 TypeParityReport
-// over the compiled set and asserts, beyond its own contract (no Missing), that
-// every key it calls inherited is present in the extraction view's effective
-// properties — i.e. the provider inherited exactly what the compiled read did.
-func parityAssertParityReportCoversExtraction(t *testing.T, ctx context.Context, db bun.IDB, log *slog.Logger, projectID string, ext *parityViews) {
+// parityAssertTypeParityCoversExtraction asserts, beyond the own-vs-resolved
+// report's own contract (no Missing), that every key it calls inherited is
+// present in the extraction view's effective properties — i.e. the provider
+// inherited exactly what the compiled read did.
+func parityAssertTypeParityCoversExtraction(t *testing.T, report ProjectParityReport) {
 	t.Helper()
-	repo := schemas.NewRepository(db, log)
-	compiled, err := repo.GetCompiledTypesByProject(ctx, projectID)
-	require.NoError(t, err)
-
-	var offered []schemas.ObjectTypeSchema
-	for _, ct := range compiled.ObjectTypes {
-		if ct.Shadowed || ct.Projected {
-			continue
-		}
-		offered = append(offered, ct)
-	}
-	report, err := schemas.TypeParityReport(offered)
-	require.NoError(t, err)
-	for _, diff := range report {
+	for _, diff := range report.TypeDiffs {
 		if len(diff.Missing) > 0 {
 			t.Fatalf("TypeParityReport: type %q lost own properties %v — resolution bug", diff.Name, diff.Missing)
 		}
 		for _, key := range diff.Inherited {
-			if _, ok := ext.properties[diff.Name][key]; !ok {
+			if _, ok := report.Extraction.Properties[diff.Name][key]; !ok {
 				t.Errorf("type %q: inherited property %q is missing from the extraction view", diff.Name, key)
 			}
 		}
 	}
 }
 
-// --- fixture and projection helpers ---
+// --- fixture helpers ---
 
 func paritySetup(t *testing.T, name string) (context.Context, bun.IDB, *slog.Logger) {
 	t.Helper()
@@ -485,147 +468,7 @@ func paritySeed(t *testing.T, ctx context.Context, db bun.IDB, projectID string,
 	require.NoError(t, err)
 }
 
-// parityExtraction reads the provider and projects it onto parityViews.
-func parityExtraction(t *testing.T, ctx context.Context, db bun.IDB, log *slog.Logger, projectID string) *parityViews {
-	t.Helper()
-	got, err := NewMemorySchemaProvider(db, log).GetProjectSchemas(ctx, projectID)
-	require.NoError(t, err)
-
-	view := &parityViews{
-		parent:     map[string]string{},
-		ancestors:  map[string][]string{},
-		properties: map[string]map[string]string{},
-		required:   map[string][]string{},
-		declaredBy: map[string][]string{},
-	}
-	for name, s := range got.ObjectSchemas {
-		view.parent[name] = s.Parent
-		view.ancestors[name] = s.Ancestors
-		view.required[name] = append([]string(nil), s.Required...)
-		canon := make(map[string]string, len(s.Properties))
-		for key, def := range s.Properties {
-			raw, err := json.Marshal(def)
-			require.NoError(t, err)
-			canon[key] = string(raw)
-		}
-		view.properties[name] = canon
-	}
-	view.declaredBy = parityDeclaredBy(t, ctx, db, projectID)
-	return view
-}
-
-// parityCompiled reads GetCompiledTypesByProject and projects it onto the same
-// shape, excluding the types the provider never offers: shadowed declarations,
-// and projected rows (the ancestry scaffolding 6.2 takes out of the offered set
-// — not offered by definition, so not part of this comparison).
-func parityCompiled(t *testing.T, ctx context.Context, db bun.IDB, log *slog.Logger, projectID string) *parityViews {
-	t.Helper()
-	compiled, err := schemas.NewRepository(db, log).GetCompiledTypesByProject(ctx, projectID)
-	require.NoError(t, err)
-
-	view := &parityViews{
-		parent:     map[string]string{},
-		ancestors:  map[string][]string{},
-		properties: map[string]map[string]string{},
-		required:   map[string][]string{},
-		declaredBy: map[string][]string{},
-	}
-	for _, ct := range compiled.ObjectTypes {
-		if ct.Shadowed || ct.Projected {
-			continue
-		}
-		view.parent[ct.Name] = ct.Parent
-		view.ancestors[ct.Name] = ct.Ancestors
-		view.required[ct.Name] = append([]string(nil), ct.ResolvedRequired...)
-		var raw map[string]json.RawMessage
-		if len(ct.ResolvedProperties) > 0 {
-			require.NoError(t, json.Unmarshal(ct.ResolvedProperties, &raw))
-		}
-		canon := make(map[string]string, len(raw))
-		for key, defRaw := range raw {
-			var def agents.PropertyDef
-			require.NoError(t, json.Unmarshal(defRaw, &def))
-			marshalled, err := json.Marshal(def)
-			require.NoError(t, err)
-			canon[key] = string(marshalled)
-		}
-		view.properties[ct.Name] = canon
-	}
-	view.declaredBy = parityDeclaredBy(t, ctx, db, projectID)
-	return view
-}
-
-// parityDeclaredBy maps each object type name to the names of the live
-// assignments that declare it, in install order. A definition difference on a
-// multi-pack name is attributed with this list.
-func parityDeclaredBy(t *testing.T, ctx context.Context, db bun.IDB, projectID string) map[string][]string {
-	t.Helper()
-	type row struct {
-		Name          string `bun:"name"`
-		ObjectSchemas string `bun:"object_type_schemas"`
-	}
-	var rows []row
-	err := db.NewRaw(`
-		SELECT gs.name AS name, gs.object_type_schemas::text AS object_type_schemas
-		FROM kb.project_schemas ptp
-		JOIN kb.graph_schemas gs ON gs.id = ptp.schema_id
-		WHERE ptp.project_id = ?::uuid AND ptp.active = true AND ptp.removed_at IS NULL
-		ORDER BY ptp.installed_at ASC, ptp.created_at ASC, ptp.id ASC`, projectID).Scan(ctx, &rows)
-	require.NoError(t, err)
-
-	out := map[string][]string{}
-	for _, r := range rows {
-		var types map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(r.ObjectSchemas), &types); err != nil {
-			// A list-shaped pack contributes no named object types this helper
-			// can attribute; declaring it as a parse failure would blur the
-			// fixture, so skip it.
-			continue
-		}
-		for name := range types {
-			out[name] = append(out[name], r.Name)
-		}
-	}
-	return out
-}
-
 func parityHasKey(m map[string]string, key string) bool {
 	_, ok := m[key]
 	return ok
-}
-
-func paritySortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func parityJoin(items []string) string {
-	out := ""
-	for i, item := range items {
-		if i > 0 {
-			out += ", "
-		}
-		out += item
-	}
-	return out
-}
-
-func paritySameSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	set := make(map[string]bool, len(a))
-	for _, s := range a {
-		set[s] = true
-	}
-	for _, s := range b {
-		if !set[s] {
-			return false
-		}
-	}
-	return true
 }

@@ -43,6 +43,13 @@ func TestRunExitCodes(t *testing.T) {
 		{"cut across every project", []string{"-all-projects", "-apply", "-cut", "A"}, noEnv, exitUsage},
 		{"cut without a name", []string{"-project", zeroProject, "-apply", "-cut", "  "}, noEnv, exitUsage},
 		{"cut respects the loopback refusal", []string{"-project", zeroProject, "-apply", "-cut", "A"}, withDSN(loopbackDSN), exitRefused},
+		// The parity check is read-only. Combining it with a write is a usage
+		// error, and a parity run that cannot read the database refuses (2)
+		// rather than reporting a generic error: it cannot verify.
+		{"parity needs a scope", []string{"-parity"}, noEnv, exitUsage},
+		{"parity with apply", []string{"-all-projects", "-parity", "-apply"}, noEnv, exitUsage},
+		{"parity with cut", []string{"-project", zeroProject, "-parity", "-apply", "-cut", "A"}, noEnv, exitUsage},
+		{"parity with an unreachable database is unverified", []string{"-all-projects", "-parity"}, withDSN(unreachableDSN), exitRefused},
 	}
 
 	for _, tc := range cases {

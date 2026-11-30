@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -189,6 +190,54 @@ func RegisterGovernorModeWatcherLifecycle(lc fx.Lifecycle, gov *governor.Governo
 	})
 }
 
+// RegisterSchemaParitySweepLifecycle runs the schema parity sweep once, shortly
+// after startup.
+//
+// The sweep is log-only and deliberately cannot affect serving: OnStart starts
+// it in a goroutine and returns immediately, so it is not bounded by fx's
+// 15-second startup timeout and cannot fail startup. A divergence — the
+// extraction view and the compiled view disagreeing for a project — is a
+// read-path inconsistency to investigate, not a reason to refuse traffic. The
+// assertion that refuses to serve on a broken tree is the startup type-tree
+// reconciliation, which is a different check and stays as it is.
+//
+// The hook lives on the extraction module because that is where the provider
+// and the comparison live, and because this is the "worker startup" the change
+// names: it runs once per server process, before the HTTP server is listening,
+// but off the startup path.
+func RegisterSchemaParitySweepLifecycle(lc fx.Lifecycle, db bun.IDB, log *slog.Logger) {
+	// The sweep outlives OnStart, so its cancel is kept for OnStop: a server
+	// shutting down must stop the sweep instead of letting it query a closed
+	// pool. The mutex is belt-and-braces for the shared field; fx runs a hook's
+	// OnStart to completion before its OnStop.
+	var (
+		mu     sync.Mutex
+		cancel context.CancelFunc
+	)
+	lc.Append(fx.Hook{
+		OnStart: func(ctx context.Context) error {
+			sweepCtx, cancelSweep := context.WithTimeout(context.Background(), schemaParitySweepTimeout)
+			mu.Lock()
+			cancel = cancelSweep
+			mu.Unlock()
+			go func() {
+				defer cancelSweep()
+				RunSchemaParitySweep(sweepCtx, db, log)
+			}()
+			return nil
+		},
+		OnStop: func(ctx context.Context) error {
+			mu.Lock()
+			cancelSweep := cancel
+			mu.Unlock()
+			if cancelSweep != nil {
+				cancelSweep()
+			}
+			return nil
+		},
+	})
+}
+
 // governorWatchInterval is how often the watcher polls the governor's mode.
 const governorWatchInterval = 5 * time.Second
 
@@ -258,6 +307,7 @@ var Module = fx.Module("extraction",
 		RegisterEmbeddingSweepWorkerLifecycle,
 		RegisterBranchSweepWorkerLifecycle,
 		RegisterGovernorModeWatcherLifecycle,
+		RegisterSchemaParitySweepLifecycle,
 		wireConflictReconciler,
 		wireMergeJudge,
 	),
