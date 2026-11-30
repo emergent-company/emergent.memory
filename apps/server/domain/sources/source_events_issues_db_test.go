@@ -492,3 +492,126 @@ func TestEnsureIssuePRLink(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// TestSourceEventDispatcherIssueDisabledAgentDoesNotClaim is the regression test
+// for issue #1478. A new-issue delivery bound to a disabled agent used to claim
+// the live GitHub issue — status label, manager label, claimed-by label,
+// assignee and a receipt promising a PR — and only then discover the executor
+// refuses the run with "agent is disabled". That claim made the issue read as
+// "taken" while nobody owned it, and `claim-issue.sh --scan` skipped it. The
+// delivery must instead touch nothing on GitHub, mirror the board item without
+// the dispatch markers or an assignee, and record the skip with the reason; once
+// the agent is enabled again, a later delivery must still claim and start it.
+func TestSourceEventDispatcherIssueDisabledAgentDoesNotClaim(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	db := testutilDB(t, ctx, "source_issue_disabled_agent")
+	defer db.Close()
+	repo := NewRepository(db.DB, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	agentsRepo := agents.NewRepository(db.DB)
+
+	orgID, projectID, agentID, sourceID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	_, err := db.DB.ExecContext(ctx, `INSERT INTO kb.orgs (id, name) VALUES (?, ?)`, orgID, "disabled-org")
+	require.NoError(t, err)
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.projects (id, organization_id, name) VALUES (?, ?, ?)`, projectID, orgID, "disabled-project")
+	require.NoError(t, err)
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id, enabled)
+		VALUES (?, ?, 'definition', '', ?, false)`, agentID, "coding-agent", projectID)
+	require.NoError(t, err)
+
+	keyHex, err := cryptoutil.GenerateKey()
+	require.NoError(t, err)
+	keyBytes, err := hex.DecodeString(keyHex)
+	require.NoError(t, err)
+	const webhookSecret = "whsec-disabled"
+	sealedKey, err := SealSourceBlob(keyBytes, testRSAKeyPEM(t))
+	require.NoError(t, err)
+	sealedSecret, err := SealSourceBlob(keyBytes, []byte(webhookSecret))
+	require.NoError(t, err)
+	app := &SourceApp{OrgID: orgID, Provider: "github", AppID: 99, Slug: "memory-coder", PrivateKeyEncrypted: sealedKey, WebhookSecretEncrypted: sealedSecret}
+	require.NoError(t, repo.CreateSourceApp(ctx, app))
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.sources (id, project_id, provider, display_name, app_id, external_account_id, config, status)
+		VALUES (?, ?, 'github_app', 'issues', ?, '42', '{"repos":["owner/repo"],"assignee_login":"mkucharz"}'::jsonb, 'active')`, sourceID, projectID, app.ID)
+	require.NoError(t, err)
+	trigger := &SourceTrigger{
+		ProjectID: projectID, SourceID: sourceID, EventType: "issues", AgentID: agentID,
+		Queue: "coding", EventFilter: map[string]any{}, Enabled: true,
+	}
+	require.NoError(t, repo.CreateSourceTrigger(ctx, trigger))
+
+	var mints int
+	var writes []string
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
+			mints++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/issues/737":
+			_, _ = w.Write([]byte(`{"number":737,"title":"fix it","body":"details","state":"open","labels":[],"assignees":[]}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/labels/"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/labels":
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/issues/737"):
+			writes = append(writes, r.URL.Path)
+			w.WriteHeader(http.StatusCreated)
+			if strings.HasSuffix(r.URL.Path, "/labels") {
+				_, _ = w.Write([]byte(`[{"name":"status: in-progress"},{"name":"manager: memory-coding"},{"name":"claimed-by: ` + sourceID.String() + `"}]`))
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+
+	dispatcher := NewSourceEventDispatcher(repo, agentsRepo, &config.Config{
+		LLMProvider:  config.LLMProviderConfig{EncryptionKey: keyHex},
+		GitHubSource: config.GitHubSourceConfig{APIBaseURL: fake.URL},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	dispatcher.minter = githubapp.NewTokenMinter(fake.URL, fake.Client())
+	dispatcher.newClient = func(_, token string) *githubapp.Client {
+		return githubapp.NewClient(fake.URL, token, fake.Client())
+	}
+	store := &fakeIssueWorkStore{}
+	dispatcher.workObjects = store
+
+	body := []byte(`{"action":"opened","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[{"name":"bug"}],"user":{"login":"mkucharz","type":"User"}}}`)
+
+	// Disabled agent: no claim, no assignee, no receipt, no token, no run.
+	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-disabled", signWebhook(webhookSecret, body), body))
+	require.Empty(t, writes, "a disabled agent must not write a claim label, assignee or receipt")
+	require.Zero(t, mints, "a disabled agent must not even mint a token for a claim it cannot use")
+	require.Equal(t, 0, countSourceRuns(t, db, agentID), "a disabled agent must not start a run")
+	require.NotNil(t, store.req, "the issue is still mirrored onto the board")
+	require.Nil(t, store.req.Assignee, "a disabled agent must not assign the board item")
+	require.Equal(t, "ready", *store.req.Status)
+	for _, key := range []string{"source_trigger_id", agents.SourceDispatchedByProperty} {
+		_, stamped := store.req.Properties[key]
+		require.False(t, stamped, "a disabled agent must not stamp %s: the issue stays free", key)
+	}
+	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-disabled")
+	require.NoError(t, err)
+	require.Equal(t, SourceEventSkipped, ev.State)
+	require.NotNil(t, ev.Error)
+	require.Contains(t, *ev.Error, "disabled agent")
+
+	// Re-enabled agent: the same issue must still be claimable and dispatchable.
+	_, err = db.DB.ExecContext(ctx, `UPDATE kb.agents SET enabled = true WHERE id = ?`, agentID)
+	require.NoError(t, err)
+	store.req = nil
+	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-enabled", signWebhook(webhookSecret, body), body))
+	require.NotEmpty(t, writes, "an enabled agent must claim the issue on GitHub")
+	require.NotNil(t, store.req)
+	require.Equal(t, "coding-agent", *store.req.Assignee)
+	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"])
+	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
+	ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-enabled")
+	require.NoError(t, err)
+	require.Equal(t, SourceEventDispatched, ev.State)
+}
