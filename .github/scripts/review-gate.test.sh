@@ -19,7 +19,10 @@
 #   * a Bot is never trusted, even with its id in the allowlist;
 #   * an *unlisted* App (`[bot]` login or `user.type: Bot`) is never a trusted
 #     human either -- it is advisory, so it neither arms nor disarms (#1219);
-#   * a stale marker or an unmarked comment does nothing.
+#   * a stale marker or an unmarked comment does nothing;
+#   * an unreadable or empty head parent count fails closed to `--squash` -- the
+#     method must never drift to a merge commit because a read broke -- and a
+#     non-numeric count arms nothing at all (#1477).
 #
 # `DISPATCH_RELEASE` points at a recording stub, so the release helper is not
 # exercised here (it has its own suite, `dispatch-release-tag.test.sh`).
@@ -66,9 +69,16 @@ fi
 if [[ "${1:-} ${2:-}" == "pr view" && "$*" == *"--json headRefName"* ]]; then
   printf '%s\n' "${GH_STUB_HEAD_REF:-feat/thing}"
 fi
-# Parent count of the head commit: >1 means the tip is a merge commit.
+# Parent count of the head commit: >1 means the tip is a merge commit (#1473).
+# `GH_STUB_PARENTS_EXIT` makes the read fail and `GH_STUB_PARENTS=` makes it
+# answer nothing; both are the unshaped-head path the gate must fail *closed*
+# to `--squash` on, never drift to a merge commit (#1477).
 if [[ "${1:-}" == api && "${2:-}" == repos/*/commits/* ]]; then
-  printf '%s\n' "${GH_STUB_PARENTS:-1}"
+  parents_exit=${GH_STUB_PARENTS_EXIT:-0}
+  if [[ "$parents_exit" != 0 ]]; then
+    exit "$parents_exit"
+  fi
+  printf '%s\n' "${GH_STUB_PARENTS-1}"
 fi
 # The bot-identity lookup review-gate.sh uses when AUTHOR_TYPE is not passed.
 if [[ "${1:-}" == api && "${2:-}" == users/* ]]; then
@@ -113,6 +123,10 @@ run_case() { # <author> <assoc> <id> <body> [ENV=value...]
     bash "$script" >"${tmp}/out" 2>"${tmp}/err" || status=$?
 }
 
+# `armed` answers "armed at all" and is only for the *negative* assertions. A
+# case that expects auto-merge to be enabled states the method it expects with
+# `armed_squash`/`armed_merge`, so a gate that swapped one method for the other
+# fails that case instead of slipping through a method-agnostic match (#1477).
 armed() { grep -qE "^pr merge ${PR} --repo ${REPO} --auto (--squash|--merge)$" "${state}/calls"; }
 armed_squash() { grep -qxF "pr merge ${PR} --repo ${REPO} --auto --squash" "${state}/calls"; }
 armed_merge() { grep -qxF "pr merge ${PR} --repo ${REPO} --auto --merge" "${state}/calls"; }
@@ -132,8 +146,8 @@ comment() { # <sha> <verdict...>
 # 1. A bot MERGE arms, dispatches the guard and starts the release path.
 run_case "$BOT" MEMBER 357094646 "$(comment "$HEAD" MERGE)" \
   BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
-if ((status != 0)) || ! armed || ! guard_dispatched || ! release_started || disarmed; then
-  bad "a bot MERGE arms, dispatches the guard and starts the release path (exit ${status})"
+if ((status != 0)) || ! armed_squash || armed_merge || ! guard_dispatched || ! release_started || disarmed; then
+  bad "a bot MERGE arms --squash, dispatches the guard and starts the release path (exit ${status})"
 else
   ok "a bot MERGE arms, dispatches the guard and starts the release path"
 fi
@@ -239,8 +253,8 @@ fi
 #     `^MERGE$` then failed, and the gate disarmed a bot approval.
 run_case "$BOT" MEMBER 357094646 "$(printf 'Reviewed-SHA: %s\nVerdict: MERGE   \n' "$HEAD")" \
   BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
-if ((status != 0)) || ! armed || disarmed; then
-  bad "a verdict with trailing whitespace still arms (exit ${status})"
+if ((status != 0)) || ! armed_squash || armed_merge || disarmed; then
+  bad "a verdict with trailing whitespace still arms --squash (exit ${status})"
 else
   ok "a verdict with trailing whitespace still arms"
 fi
@@ -285,8 +299,8 @@ fi
 #     payload field is passed directly, so both bot routes are exercised.
 run_case "$BOT" MEMBER 357094646 "$(comment "$HEAD" MERGE)" \
   AUTHOR_TYPE=Bot BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
-if ((status != 0)) || ! armed || ! guard_dispatched || ! release_started || disarmed; then
-  bad "a configured review App still arms when user.type is Bot (exit ${status})"
+if ((status != 0)) || ! armed_squash || armed_merge || ! guard_dispatched || ! release_started || disarmed; then
+  bad "a configured review App still arms --squash when user.type is Bot (exit ${status})"
 else
   ok "a configured review App still arms when user.type is Bot"
 fi
@@ -334,6 +348,43 @@ if ((status != 0)) || ! armed_squash || armed_merge; then
   bad "a single-parent head still arms --squash (exit ${status})"
 else
   ok "a single-parent head still arms --squash"
+fi
+
+# 22. THE FAIL-CLOSED PATH (#1477). Shape read breaks: the commits API exits
+#     non-zero, so the parent count is unknown. The gate must fall back to the
+#     previous behaviour -- `--auto --squash` -- and must never drift to a merge
+#     commit just because the read failed. That was verified by hand in #1476's
+#     review and nothing pinned it until now.
+run_case "$BOT" MEMBER 357094646 "$(comment "$HEAD" MERGE)" \
+  GH_STUB_PARENTS_EXIT=1 BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
+if ((status != 0)) || ! armed_squash || armed_merge || ! guard_dispatched; then
+  bad "an unreadable head shape still arms --squash, never --merge (#1477) (exit ${status})"
+else
+  ok "an unreadable head shape still arms --squash, never --merge (#1477)"
+fi
+
+# 23. ... and the same holds when the read succeeds but answers nothing. An
+#     empty parent count is not "more than one parent"; `-gt` on an empty string
+#     must not be what decides the method.
+run_case "$BOT" MEMBER 357094646 "$(comment "$HEAD" MERGE)" \
+  GH_STUB_PARENTS= BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
+if ((status != 0)) || ! armed_squash || armed_merge; then
+  bad "an empty head shape still arms --squash (#1477) (exit ${status})"
+else
+  ok "an empty head shape still arms --squash (#1477)"
+fi
+
+# 24. A NON-NUMERIC parent count is the one input that does not reach `pr
+#     merge`: `[[ "$parents" -gt 1 ]]` names a variable, `set -u` aborts on the
+#     unbound name, and the script exits non-zero with the method undecided. No
+#     arming, no disarm, no release -- the safe posture, recorded so a refactor
+#     cannot quietly turn the abort into an arm.
+run_case "$BOT" MEMBER 357094646 "$(comment "$HEAD" MERGE)" \
+  GH_STUB_PARENTS=unknown BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
+if ((status == 0)) || armed || disarmed || release_started; then
+  bad "a non-numeric head shape arms nothing and fails the run (#1477) (exit ${status})"
+else
+  ok "a non-numeric head shape arms nothing and fails the run (#1477)"
 fi
 
 if ((fail)); then
