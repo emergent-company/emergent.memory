@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -51,6 +52,7 @@ func newWorkBoardEcho(f MemoryBackend) (*Server, *echo.Echo) {
 	e.POST("/work/items/:canonicalId/comments", s.uiWorkComment)
 	e.POST("/work/items/:canonicalId/retry", s.uiWorkRetry)
 	e.POST("/work/items/:canonicalId/cancel", s.uiWorkCancel)
+	e.POST("/work/items/:canonicalId/clear-block", s.uiWorkClearBlock)
 	e.POST("/work/items/:canonicalId/status", s.uiWorkSetStatus)
 	e.GET("/objects/:id/preview", s.uiObjectPreviewPartial)
 	return s, e
@@ -1220,5 +1222,68 @@ func TestWorkPreviewActionButtonsForOutcomeClass(t *testing.T) {
 	}, sm, nil))
 	if strings.Contains(live, "/work/items/w1/retry") || strings.Contains(live, "/work/items/w1/continue") {
 		t.Errorf("a live run must not expose retry or continue:\n%s", live)
+	}
+}
+
+// TestWorkBlockActionFromDrawerReloadsPreview pins the drawer half of #1486 at
+// the handler: a work-block action posted from the preview surface re-renders
+// the preview body (so the drawer stays open and shows the new state) instead of
+// redirecting to the object page.
+func TestWorkBlockActionFromDrawerReloadsPreview(t *testing.T) {
+	blocked := &WorkItemDetail{Item: &WorkItem{
+		CanonicalID: "o1", Type: "Task", Key: "t1", Status: "blocked",
+		Blocked: true, BlockReason: "stuck",
+	}}
+	f := &fakeMemory{
+		compiled: &CompiledSchemaTypes{ObjectTypes: []CompiledType{
+			{Name: "Task", Label: "Task", BoardEnabled: true, AllowedStatuses: []string{"ready", "blocked", "done"}},
+		}},
+		objects:        []GraphObject{{ID: "o1", CanonicalID: "o1", Type: "Task", Key: "t1", Status: "blocked"}},
+		workItemDetail: blocked,
+	}
+	_, e := newWorkBoardEcho(f)
+
+	for _, tc := range []struct{ name, path, body string }{
+		{"clear block", "/work/items/o1/clear-block", "surface=preview&object_id=o1&rel=r1&actions=board"},
+		{"retry", "/work/items/o1/retry", "surface=preview&object_id=o1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postForm(t, e, tc.path, tc.body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (drawer body); body=%s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			for _, want := range []string{
+				`id="object-preview-heading"`,
+				`data-testid="object-work-block"`,
+				`hx-target="#object-preview-body"`,
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("drawer response missing %q:\n%s", want, body)
+				}
+			}
+			if f.lastWorkItemID != "o1" {
+				t.Errorf("action posted for %q, want o1", f.lastWorkItemID)
+			}
+		})
+	}
+}
+
+// TestWorkBlockActionFromPageKeepsRedirect pins the page half: without the
+// drawer surface the actions still redirect back to the object (or the flash
+// error route), so the detail page's no-JS fallback is unchanged.
+func TestWorkBlockActionFromPageKeepsRedirect(t *testing.T) {
+	f := &fakeMemory{}
+	_, e := newWorkBoardEcho(f)
+
+	rec := postForm(t, e, "/work/items/o1/clear-block", "return_to=/objects/o1")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/objects/o1" {
+		t.Fatalf("page clear-block = %d %q, want 303 /objects/o1", rec.Code, rec.Header().Get("Location"))
+	}
+
+	f.workActionErr = fmt.Errorf("boom")
+	rec = postForm(t, e, "/work/items/o1/retry", "return_to=/objects/o1")
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "err=") {
+		t.Fatalf("page retry failure = %d %q, want a 303 with an err flash", rec.Code, rec.Header().Get("Location"))
 	}
 }

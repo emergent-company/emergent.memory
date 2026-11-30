@@ -27,6 +27,10 @@ type objectPreviewChrome struct {
 	Assignees []boardAssigneeCandidate
 	Surface   objectWorkControlTarget
 	Err       error
+	// Work is the object's work item, when it has one. The preview renders the
+	// same durable block / run-outcome panel as the object detail page, so a
+	// blocked item is explained (and repairable) in the drawer too.
+	Work *WorkItem
 }
 
 // uiObjectPreviewPartial renders the read-only object summary swapped into the
@@ -78,8 +82,10 @@ func (s *Server) renderObjectPreview(c echo.Context, id, relID string, boardSurf
 	// failed read is not captured — a missing work item must never degrade the
 	// object summary, it only leaves the badge static.
 	var workDetail *WorkItemDetail
+	var workItem *WorkItem
 	if detail, werr := s.memory.GetWorkItem(ctx, id); werr == nil && detail != nil {
 		workDetail = detail
+		workItem = detail.Item
 	}
 	if statusControl != nil && workDetail != nil && workDetail.Item != nil {
 		statusControl.Busy = workDetail.Item.IsWorking
@@ -117,8 +123,18 @@ func (s *Server) renderObjectPreview(c echo.Context, id, relID string, boardSurf
 			Assignees: candidates,
 			Surface:   surface,
 			Err:       actionErr,
+			Work:      workItem,
 		}))
 	return nil
+}
+
+// renderWorkBlockPreview re-renders the preview drawer body after a work-block
+// action POST from the drawer surface. The action route only carries the work
+// item's canonical id, so the form names the object the drawer is showing
+// (object_id); the canonical id is the fallback for older markup.
+func (s *Server) renderWorkBlockPreview(c echo.Context, surface objectWorkSurface, actionErr error) error {
+	id := firstNonEmpty(strings.TrimSpace(c.FormValue("object_id")), c.Param("canonicalId"))
+	return s.renderObjectPreview(c, id, surface.Rel, surface.Actions == "board", actionErr)
 }
 
 // uiObjectHistoryPartial renders the lazy-loaded version timeline for the
