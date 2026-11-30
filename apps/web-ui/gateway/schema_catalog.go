@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -160,6 +159,33 @@ func catalogStates(compiled *CompiledSchemaTypes, catalogNames map[string]bool) 
 	return states
 }
 
+// catalogInstallReport is what an install reports on the page the PRG redirect
+// lands on, mirroring the response's three name lists and keeping them
+// separate:
+//
+//   - Types — the catalog pack's types after an additive install: the requested
+//     set unioned with what the pack already held, minus every name the
+//     registry refused and minus the ancestors below.
+//   - Projected — the ancestors the install materialised so a requested type's
+//     declared parent resolves: names the reader did not ask for.
+//   - Refused — names the registry refused to write, so they have no row from
+//     this install: a declaration the project retired, or a name another pack
+//     already provides (the same meaning the CLI prints, see
+//     apps/cli/internal/cmd/blueprints.go).
+//
+// The gateway keeps no server-side state between the POST and the GET, so the
+// report travels as flagged query params — the mechanism ?installed=1 and
+// ?err= already use (ui-rule-prg-contract). A GET without the flag renders
+// nothing, and the flag makes the report URL state: reloading the exact URL the
+// redirect landed on re-shows it, the same bound ?installed=1 has always had.
+// A strictly one-shot report would need a server-side stash or a flash cookie,
+// which the gateway has no mechanism for.
+type catalogInstallReport struct {
+	Types     []string
+	Projected []string
+	Refused   []string
+}
+
 // SchemaCatalogView is the catalog browse page model.
 type SchemaCatalogView struct {
 	Catalog  *CatalogList
@@ -169,6 +195,7 @@ type SchemaCatalogView struct {
 	Groups   []CatalogGroup
 	FlashMsg string
 	FlashErr error
+	Report   *catalogInstallReport
 }
 
 // SchemaCatalogTypeView is the catalog type detail page model.
@@ -177,6 +204,7 @@ type SchemaCatalogTypeView struct {
 	State    catalogInstallState
 	FlashMsg string
 	FlashErr error
+	Report   *catalogInstallReport
 }
 
 // uiSchemaCatalog renders the catalog browser: category facets, a lexical
@@ -208,6 +236,7 @@ func (s *Server) uiSchemaCatalog(c echo.Context) error {
 		States:   catalogStates(compiled, catalogNames),
 		Groups:   groupCatalogTypes(list),
 	}
+	view.Report = catalogInstallReportFromQuery(c)
 	if c.QueryParam("installed") != "" {
 		view.FlashMsg = "Catalog types installed."
 	}
@@ -233,6 +262,7 @@ func (s *Server) uiSchemaCatalogType(c echo.Context) error {
 		Detail: detail,
 		State:  catalogStates(compiled, catalogNames)[detail.Type.Name],
 	}
+	view.Report = catalogInstallReportFromQuery(c)
 	if c.QueryParam("installed") != "" {
 		view.FlashMsg = "Type installed."
 	}
@@ -242,28 +272,126 @@ func (s *Server) uiSchemaCatalogType(c echo.Context) error {
 
 // uiSchemaCatalogInstall installs the selected catalog type(s) and redirects to
 // the type page (single) or the list (multiple). A selection whose name another
-// pack already provides is refused by the server (the project keeps one type per
-// name), so the redirect carries that message; the browser never offers one.
+// pack already provides, or whose declaration the project retired, is refused by
+// the registry; the redirect carries that name under the report's refused list
+// rather than substituting a message for it, so the page says which name the
+// install did not write.
+//
+// The redirect carries the install's own report — the types the pack holds, the
+// ancestors the install materialised and the names it refused — so the page it
+// lands on can show a derived ancestor separately from a requested type (4.11).
+// Both branches carry it; the browser UI posts one type per form, but the
+// handler has always accepted a multi-name POST and the list page renders the
+// same report for it.
 func (s *Server) uiSchemaCatalogInstall(c echo.Context) error {
 	ctx := c.Request().Context()
 	types := catalogFormTypes(c)
 	if len(types) == 0 {
 		return redirectWithError(c, "/schema/catalog", fmt.Errorf("select at least one type"))
 	}
-	if _, err := s.memory.InstallCatalog(ctx, types, false, nil); err != nil {
+	res, err := s.memory.InstallCatalog(ctx, types, false, nil)
+	if err != nil {
 		return redirectWithError(c, "/schema/catalog", err)
 	}
-	target := "/schema/catalog?installed=1"
+	target := "/schema/catalog"
 	if len(types) == 1 {
-		target = "/schema/catalog/" + url.PathEscape(types[0]) + "?installed=1"
+		target = catalogTypeHref(types[0])
 	}
-	return c.Redirect(http.StatusSeeOther, target)
+	vals := catalogInstallReportQuery(res)
+	vals.Set("installed", "1")
+	// redirectAfterMutation, not a bare c.Redirect: the catalog page is
+	// htmx-boosted, and the helper answers an htmx request with HX-Redirect so
+	// the boosted swap navigates instead of swapping the target page's markup
+	// into the page. It also keeps rewriteScopedRedirects' project-base rewrite
+	// working (it walks Location and HX-Redirect alike). redirectWithError above
+	// takes the same path.
+	redirectAfterMutation(c, target+"?"+vals.Encode())
+	return nil
 }
 
-func catalogFormTypes(c echo.Context) []string {
+// catalogInstallReportQuery encodes a result for the PRG redirect. Names are
+// repeated `types`/`projected`/`refused` query params: an object-type name is
+// identifier-shaped, so repeated params carry the lists without a delimiter to
+// escape or a value to mis-split.
+//
+// The encoding is bounded by URL length, and the bound is measured rather than
+// guessed: the shipped catalogue at this head declares 272 unique types across
+// apps/server/domain/catalog/data/*.yaml (20 data files, `objectTypeSchemas`,
+// counted by type name), and one `types=` param per name — names
+// URL-escaped — encodes to 5030 bytes (4.9 KB). So a report naming the entire
+// catalogue fits inside Go's default 1 MB header limit, but it is not a
+// number to scale past: a proxy that enforces the common 8 KB request-line
+// limit would refuse one around 440 types. The UI posts one type per form, so a
+// real report is a fraction of that; the ceiling matters for a mature project's
+// additive Types list. The report is URL state, not a one-shot stash — see
+// catalogInstallReport.
+func catalogInstallReportQuery(res *CatalogInstallResult) url.Values {
+	vals := url.Values{}
+	if res == nil {
+		return vals
+	}
+	for _, name := range res.Types {
+		if name != "" {
+			vals.Add("types", name)
+		}
+	}
+	for _, name := range res.ProjectedTypes {
+		if name != "" {
+			vals.Add("projected", name)
+		}
+	}
+	for _, name := range res.Refused {
+		if name != "" {
+			vals.Add("refused", name)
+		}
+	}
+	return vals
+}
+
+// catalogInstallReportFromQuery decodes the report a flagged PRG GET carries.
+// It returns nil when the request is not a flagged GET or carries none of the
+// three lists, so a plain visit and an old ?installed=1 bookmark render no
+// panel.
+func catalogInstallReportFromQuery(c echo.Context) *catalogInstallReport {
+	if c.QueryParam("installed") == "" {
+		return nil
+	}
+	types := dedupeCatalogNames(c.QueryParams()["types"])
+	projected := dedupeCatalogNames(c.QueryParams()["projected"])
+	refused := dedupeCatalogNames(c.QueryParams()["refused"])
+	if len(types) == 0 && len(projected) == 0 && len(refused) == 0 {
+		return nil
+	}
+	return &catalogInstallReport{Types: types, Projected: projected, Refused: refused}
+}
+
+// dedupeCatalogNames trims, drops empties and de-duplicates in first-seen order.
+func dedupeCatalogNames(in []string) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, v := range c.Request().Form["type"] {
+	for _, v := range in {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+// catalogFormTypes reads the posted type names. It goes through FormParams,
+// which parses the request body: reading c.Request().Form directly left the map
+// nil on this route — no middleware parses forms — so a real install POST always
+// redirected as if nothing had been selected.
+func catalogFormTypes(c echo.Context) []string {
+	params, err := c.FormParams()
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range params["type"] {
 		v = strings.TrimSpace(v)
 		if v == "" || seen[v] {
 			continue
