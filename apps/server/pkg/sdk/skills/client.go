@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,10 +56,43 @@ type Skill struct {
 	Description string         `json:"description"`
 	Content     string         `json:"content"`
 	Metadata    map[string]any `json:"metadata,omitempty"`
-	ProjectID   *string        `json:"projectId,omitempty"`
-	OrgID       *string        `json:"orgId,omitempty"`
-	CreatedAt   time.Time      `json:"createdAt"`
-	UpdatedAt   time.Time      `json:"updatedAt"`
+	// Files is the bundle's file metadata (path, size, mode, sha256), never the
+	// bytes: a list response carries it for every skill, so it cannot carry
+	// every bundle's contents. Omitted for a body-only skill.
+	Files     []SkillFile `json:"files,omitempty"`
+	ProjectID *string     `json:"projectId,omitempty"`
+	OrgID     *string     `json:"orgId,omitempty"`
+	CreatedAt time.Time   `json:"createdAt"`
+	UpdatedAt time.Time   `json:"updatedAt"`
+}
+
+// SkillFile is one stored file of a skill bundle: its metadata, never its bytes.
+// Mode is 420 (0644) or 493 (0755).
+type SkillFile struct {
+	Path   string `json:"path"`
+	Size   int    `json:"size"`
+	Mode   int    `json:"mode"`
+	SHA256 string `json:"sha256"`
+}
+
+// ListSkillFilesResponse is the response from the bundle file-list endpoints.
+type ListSkillFilesResponse struct {
+	Files []SkillFile `json:"files"`
+}
+
+// PutSkillFile is one file in a bundle replacement. Content is base64 because a
+// bundle may hold bytes that are not valid UTF-8. Omit Mode (or pass 0) for
+// 0644; pass 493 for an executable.
+type PutSkillFile struct {
+	Path          string `json:"path"`
+	ContentBase64 string `json:"content_base64"`
+	Mode          int    `json:"mode,omitempty"`
+}
+
+// PutSkillFilesRequest is the request body of a bundle replacement. It is the
+// complete new file set: a file absent from it is deleted.
+type PutSkillFilesRequest struct {
+	Files []PutSkillFile `json:"files"`
 }
 
 // ListSkillsResponse is the response from list endpoints.
@@ -164,6 +198,40 @@ func (c *Client) doDelete(ctx context.Context, reqURL string) error {
 		return err
 	}
 	return c.doJSON(req, nil)
+}
+
+// doPutJSON sends a PUT and decodes the JSON response. A bundle replacement has
+// no other verb: the body is the complete new file set.
+func (c *Client) doPutJSON(ctx context.Context, reqURL string, reqBody any, result any) error {
+	body, err := json.Marshal(reqBody)
+	if err != nil {
+		return fmt.Errorf("marshal request: %w", err)
+	}
+	req, err := c.prepareRequest(ctx, http.MethodPut, reqURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return c.doJSON(req, result)
+}
+
+// getRaw reads a non-JSON response as bytes. The bundle download route answers
+// with the file's own content type, so this is the only read that does not
+// decode JSON.
+func (c *Client) getRaw(ctx context.Context, reqURL string) ([]byte, error) {
+	req, err := c.prepareRequest(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return nil, sdkerrors.ParseErrorResponse(resp)
+	}
+	return io.ReadAll(resp.Body)
 }
 
 func (c *Client) skillsPath() string {
@@ -272,4 +340,87 @@ func (c *Client) UpdateOrgSkill(ctx context.Context, orgID string, id string, re
 // DeleteOrgSkill deletes an org-scoped skill by ID.
 func (c *Client) DeleteOrgSkill(ctx context.Context, orgID string, id string) error {
 	return c.doDelete(ctx, c.orgSkillsPath(orgID)+"/"+url.PathEscape(id))
+}
+
+// --- Bundle file methods ---
+
+// ListFiles returns the metadata of a global skill's stored bundle files.
+// Bytes are never included; use DownloadFile for one file.
+func (c *Client) ListFiles(ctx context.Context, id string) ([]SkillFile, error) {
+	return c.listFiles(ctx, c.skillsPath()+"/"+url.PathEscape(id)+"/files")
+}
+
+// ListOrgSkillFiles returns the metadata of an org-scoped skill's bundle files.
+func (c *Client) ListOrgSkillFiles(ctx context.Context, orgID, id string) ([]SkillFile, error) {
+	return c.listFiles(ctx, c.orgSkillsPath(orgID)+"/"+url.PathEscape(id)+"/files")
+}
+
+// ListProjectSkillFiles returns the metadata of a project-scoped skill's bundle
+// files.
+func (c *Client) ListProjectSkillFiles(ctx context.Context, projectID, id string) ([]SkillFile, error) {
+	return c.listFiles(ctx, c.projectSkillsPath(projectID)+"/"+url.PathEscape(id)+"/files")
+}
+
+func (c *Client) listFiles(ctx context.Context, reqURL string) ([]SkillFile, error) {
+	var result ListSkillFilesResponse
+	if err := c.getJSON(ctx, reqURL, &result); err != nil {
+		return nil, err
+	}
+	return result.Files, nil
+}
+
+// DownloadFile returns the raw bytes of one file of a global skill.
+func (c *Client) DownloadFile(ctx context.Context, id, path string) ([]byte, error) {
+	return c.getRaw(ctx, c.skillsPath()+"/"+url.PathEscape(id)+"/files/"+escapeSkillFilePath(path))
+}
+
+// DownloadOrgSkillFile returns the raw bytes of one file of an org-scoped skill.
+func (c *Client) DownloadOrgSkillFile(ctx context.Context, orgID, id, path string) ([]byte, error) {
+	return c.getRaw(ctx, c.orgSkillsPath(orgID)+"/"+url.PathEscape(id)+"/files/"+escapeSkillFilePath(path))
+}
+
+// DownloadProjectSkillFile returns the raw bytes of one file of a
+// project-scoped skill.
+func (c *Client) DownloadProjectSkillFile(ctx context.Context, projectID, id, path string) ([]byte, error) {
+	return c.getRaw(ctx, c.projectSkillsPath(projectID)+"/"+url.PathEscape(id)+"/files/"+escapeSkillFilePath(path))
+}
+
+// ReplaceFiles replaces the whole file set of a global skill (superadmin only).
+// The request is the complete new set: a stored file absent from it is deleted.
+func (c *Client) ReplaceFiles(ctx context.Context, id string, files []PutSkillFile) (*Skill, error) {
+	return c.replaceFiles(ctx, c.skillsPath()+"/"+url.PathEscape(id)+"/files", files)
+}
+
+// ReplaceOrgSkillFiles replaces the whole file set of an org-scoped skill.
+func (c *Client) ReplaceOrgSkillFiles(ctx context.Context, orgID, id string, files []PutSkillFile) (*Skill, error) {
+	return c.replaceFiles(ctx, c.orgSkillsPath(orgID)+"/"+url.PathEscape(id)+"/files", files)
+}
+
+// ReplaceProjectSkillFiles replaces the whole file set of a project-scoped skill.
+func (c *Client) ReplaceProjectSkillFiles(ctx context.Context, projectID, id string, files []PutSkillFile) (*Skill, error) {
+	return c.replaceFiles(ctx, c.projectSkillsPath(projectID)+"/"+url.PathEscape(id)+"/files", files)
+}
+
+func (c *Client) replaceFiles(ctx context.Context, reqURL string, files []PutSkillFile) (*Skill, error) {
+	if files == nil {
+		files = []PutSkillFile{}
+	}
+	var result Skill
+	if err := c.doPutJSON(ctx, reqURL, &PutSkillFilesRequest{Files: files}, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// escapeSkillFilePath escapes each segment of a skill-relative path and keeps
+// the separators literal, so the server's `*` route parameter receives the path
+// it stored rather than a percent-encoded copy of it.
+func escapeSkillFilePath(p string) string {
+	// modelref:allow — this splits a skill-relative file path into segments to
+	// escape each one; it is not reconstructing provider identity.
+	segments := strings.Split(p, "/")
+	for i, s := range segments {
+		segments[i] = url.PathEscape(s)
+	}
+	return strings.Join(segments, "/")
 }
