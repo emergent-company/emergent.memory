@@ -771,7 +771,8 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		slog.Int("types_count", len(req.IncludedTypes)),
 		slog.Int("relationships_count", len(req.IncludedRelationships)))
 
-	// Validate includedTypes against discovered candidates
+	// Fetch the job (asserting the caller can address it) before validating the
+	// request against its discovered candidates.
 	job, err := s.requireJobAccess(ctx, jobID)
 	if err != nil {
 		return nil, fmt.Errorf("finalize: fetch job: %w", err)
@@ -781,6 +782,28 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 	if IsTerminalStatus(job.Status) && job.Status != StatusCompleted {
 		return nil, errJobNotFinalisable
 	}
+	// Converge the request onto what the project already holds before it is
+	// validated or built. The auto apply path resolves each type through the
+	// semantic classifier, then the spelling/plural/synonym reconciler, then the
+	// catalogue parent; finalize used to run only the last one, so a manual
+	// finalize could install a type the run itself would have reused (#1620).
+	// Relationship endpoints are converged by the same helper, because a pack
+	// whose edge names a type it no longer declares cannot install.
+	if len(req.IncludedTypes) > 0 || len(req.IncludedRelationships) > 0 {
+		registered, current, stateErr := s.projectSchemaState(ctx, projectID)
+		if stateErr != nil {
+			return nil, fmt.Errorf("finalize: %w", stateErr)
+		}
+		// The classifier calls the model, which resolves credentials by project;
+		// carry the project the way the other finalize LLM calls do.
+		resolveCtx := auth.ContextWithProjectID(ctx, projectID.String())
+		req.IncludedTypes, req.IncludedRelationships = s.resolveIncludedTypes(
+			resolveCtx, registered, current, req.IncludedTypes, req.IncludedRelationships)
+	}
+
+	// Validate includedTypes against discovered candidates. Resolution runs
+	// first, so a request that named a spelling variant of a candidate is checked
+	// under the name that will actually be installed.
 	if len(job.DiscoveredTypes) > 0 {
 		candidateNames := make(map[string]bool)
 		for _, raw := range job.DiscoveredTypes {
@@ -801,19 +824,6 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 				slog.Any("unknown_types", unknown),
 				slog.String("job_id", jobID.String()))
 		}
-	}
-
-	// The catalog, not the caller, is the authority for a discovered type's tree
-	// edge. A request that omits `parent` (an MCP tool call assembled by a model,
-	// a third-party client) must not silently install a flat pack: derive the same
-	// edge the discovery run's reconcile applies, so a caller-supplied parent is an
-	// override rather than the only source (#1405).
-	if len(req.IncludedTypes) > 0 {
-		registered, regErr := s.repo.RegisteredTypeNames(ctx, projectID)
-		if regErr != nil {
-			return nil, fmt.Errorf("finalize: read registered type names: %w", regErr)
-		}
-		req.IncludedTypes = s.deriveIncludedParents(req.IncludedTypes, registered)
 	}
 
 	// Build memory schema schemas

@@ -220,6 +220,9 @@ func TestPersistResultsFoldsRejectedCountsIntoStoredDebugInfo(t *testing.T) {
 	second, err := h.worker.persistResults(h.ctx, job, batchTwo, nil, 0, nil, h.schemas)
 	require.NoError(t, err)
 	accumulateBatchResults(total, second)
+	// The run's post-loop rewrites, exactly as processSingleJob calls them after
+	// the batch loop.
+	syncDebugInfoRunPayload(total)
 
 	require.Equal(t, map[string]int{"Personnel": 4, "Aircraft": 1}, total.RejectedObjectTypeCounts,
 		"the in-memory run total counts every entity across both batches")
@@ -244,15 +247,21 @@ func TestPersistResultsFoldsRejectedCountsIntoStoredDebugInfo(t *testing.T) {
 		"thing writes each entity as the root, so nothing is dropped")
 	require.Equal(t, float64(5), stored.DebugInfo["quarantined"],
 		"thing records one quarantine row per rewritten entity")
-	// entity_count is what each batch proposed (len(output.Entities)) and
-	// TotalItems is the column MarkCompleted writes from that same expression, so
-	// the rebuild keeps them in step: the payload reports the run's 5, not batch
-	// 1's 2. relationship_count is still left at batch 1's value — a run total in
-	// intent, but no accumulated counterpart yet — and orphan_rate likewise; both
-	// are the residual defect tracked by #1622, not a per-batch category of key
-	// (see syncDebugInfoRunTotals).
+	// All three proposed keys are run totals now. entity_count is what each batch
+	// proposed (len(output.Entities)) and TotalItems is the column MarkCompleted
+	// writes from that same expression, so the rebuild keeps them in step: the
+	// payload reports the run's 5, not batch 1's 2. relationship_count and
+	// orphan_rate were the same shape and are folded by dev (#1622, fixed by
+	// #1625): ProposedRelationships and OrphanEntities accumulate, and
+	// syncDebugInfoProposedTotals rewrites both keys from them. These two
+	// entities have no relationships, so every entity is an orphan: 0 proposed
+	// relationships and an orphan_rate of 5/5.
 	require.Equal(t, float64(5), stored.DebugInfo["entity_count"],
 		"entity_count is folded from TotalItems so it agrees with total_items in the same record")
+	require.Equal(t, float64(0), stored.DebugInfo["relationship_count"],
+		"relationship_count is the folded ProposedRelationships, not batch 1's")
+	require.Equal(t, float64(1), stored.DebugInfo["orphan_rate"],
+		"orphan_rate is re-derived over the folded totals, not batch 1's rate")
 	require.Equal(t, 5, stored.TotalItems,
 		"the persisted column the payload now agrees with (dev #1616 folds it)")
 }

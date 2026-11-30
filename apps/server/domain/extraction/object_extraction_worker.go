@@ -822,6 +822,9 @@ func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtr
 	if totalResult == nil {
 		totalResult = &ObjectExtractionResults{}
 	}
+	// The payload MarkCompleted persists is the run's, not the last batch's:
+	// one post-loop step, two rewrites over disjoint keys (8.6; #1622/#1625).
+	syncDebugInfoRunPayload(totalResult)
 
 	// Auto-merge the staging branch into main when the project opts in.
 	// Best-effort: failures are logged and the branch is left for manual review.
@@ -948,6 +951,11 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 	// folded rather than left at the first batch's value, because
 	// syncDebugInfoRunTotals rebuilds the payload's `quarantined` key from it.
 	total.Quarantined += batch.Quarantined
+	// Proposed counts add: each batch is its own pipeline run over its own text,
+	// so the same real-world edge proposed in two batches is two proposals and
+	// its temp_ids are batch-local (#1622, folded from #1625).
+	total.ProposedRelationships += batch.ProposedRelationships
+	total.OrphanEntities += batch.OrphanEntities
 	// The type lists are dedupe-unions (dev #1616): a type found in several
 	// overlapping batches is one type, in first-seen order.
 	total.DroppedObjectTypes = unionUnique(total.DroppedObjectTypes, batch.DroppedObjectTypes)
@@ -970,52 +978,45 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 		}
 		total.RejectedObjectTypeCounts[typeName] += count
 	}
-	// MarkCompleted persists total.DebugInfo verbatim, and persistResults built
-	// that map for the batch it just persisted — so a fold that stopped at the
-	// struct fields would store (and the document row would render) batch 1's
-	// numbers for any chunked document. Rebuilding the run-total keys here is the
-	// only place that needs to do it: a single-batch run's payload is already
-	// built from the same locals as its fields, and this function is called for
-	// every batch after the first.
-	syncDebugInfoRunTotals(total)
+	// The payload rebuild is NOT done here: MarkCompleted persists total.DebugInfo
+	// verbatim, and persistResults built that map for the batch it just persisted,
+	// so a fold that stopped at the struct fields would store batch 1's numbers for
+	// any chunked document. The run does it once after the loop, through both
+	// syncDebugInfoRunTotals and syncDebugInfoProposedTotals (they touch disjoint
+	// keys); rebuilding per fold would run the same rewrite N-1 times.
 }
 
 // syncDebugInfoRunTotals rebuilds the run-total keys of result.DebugInfo from the
 // struct fields accumulateBatchResults folds, so the payload MarkCompleted
-// persists is the whole run's and not the first batch's (8.6). persistResults
-// builds a fresh DebugInfo per batch; only the struct survives the fold.
+// persists is the whole run's and not the last batch's (8.6). persistResults
+// builds a fresh DebugInfo per batch; only the struct survives the fold, and this
+// function is one of the two rewrites the run applies once, after the loop.
 //
 // It is deliberately not a generic "fold every key" pass: a generic fold has to
-// pick a rule per key, and a ratio does not add. Two keys are left at batch 1's
-// value — and that is a residual DEFECT, tracked by #1622, not a category of key
-// that is deliberately per batch:
+// pick a rule per key, and a ratio does not add. Two other keys had exactly this
+// shape — a proposed measurement left at batch 1's value for want of an
+// accumulated counterpart: relationship_count (additive in intent, like
+// entity_count) and orphan_rate (a ratio, so re-derived rather than summed). That
+// was #1622, and it is fixed by #1625 (dae98abc1): ObjectExtractionResults now
+// carries ProposedRelationships and OrphanEntities, accumulateBatchResults folds
+// both, and syncDebugInfoProposedTotals rewrites relationship_count and
+// orphan_rate from them — this function's sibling, over disjoint keys, run from
+// the same post-loop point.
 //
-//   - relationship_count is a run total in intent: it is len(output.Relationships)
-//     for a batch, additive exactly like entity_count. What it lacks is an
-//     accumulated counterpart, not a run-total meaning — neither the struct nor
-//     a persisted column carries a proposed relationship total to rebuild it
-//     from. It counts what a batch PROPOSED, not what it persisted (a
-//     relationship whose endpoints did not resolve counts there and not in
-//     RelationshipsCreated). entity_count is the same kind of quantity and DOES
-//     have a counterpart — TotalItems, which MarkCompleted writes from the same
-//     len(output.Entities) (dev #1616) — so it is rebuilt below; leaving it at
-//     batch 1's value would put it in the same record as a folded total_items
-//     and disagree with it.
-//   - orphan_rate is a ratio of the batch's own two counts, so it genuinely does
-//     not add; that is a reason it needs re-deriving rather than summing, not a
-//     reason it belongs in a run-level record per batch.
-//
-// So on a chunked run both keys still report batch 1. #1622 tracks the fix
-// (accumulate the proposed totals and re-derive both keys, or delete the keys if
-// nothing reads them); it is not fixed in this change.
+// What is left here is entity_count: a count of what the batch PROPOSED
+// (len(output.Entities)) whose accumulated counterpart is TotalItems, which
+// MarkCompleted writes from that same expression (dev #1616). So it is rebuilt
+// below from TotalItems; leaving it at batch 1's value would put it in the same
+// record as a folded total_items and disagree with it. The three post-loop keys
+// therefore now agree: entity_count from TotalItems, relationship_count from
+// ProposedRelationships, orphan_rate from OrphanEntities over TotalItems.
 //
 // The keys rebuilt below are exactly the ones whose debug value is the same
 // variable the struct field is built from: sums (objects_created, objects_merged,
-// dropped_objects, dropped_relationships, quarantined), the proposed count that
-// has an accumulated counterpart (entity_count from TotalItems), the deduped
-// type names, and the two 8.6 keys — the counted rejections (sum per proposed
-// type) and the run's resolved fallback (first-wins, see
-// accumulateBatchResults).
+// dropped_objects, dropped_relationships, quarantined), entity_count from
+// TotalItems, the deduped type names, and the two 8.6 keys — the counted
+// rejections (sum per proposed type) and the run's resolved fallback (first-wins,
+// see accumulateBatchResults).
 func syncDebugInfoRunTotals(result *ObjectExtractionResults) {
 	if result == nil || result.DebugInfo == nil {
 		return
@@ -1035,6 +1036,41 @@ func syncDebugInfoRunTotals(result *ObjectExtractionResults) {
 	result.DebugInfo["quarantined"] = result.Quarantined
 	result.DebugInfo["unknown_type_fallback"] = result.ResolvedUnknownTypeFallback
 	result.DebugInfo["rejected_object_type_counts"] = result.RejectedObjectTypeCounts
+}
+
+// syncDebugInfoRunPayload applies the run's post-loop payload rewrites to the
+// folded result. They are one step over disjoint keys: syncDebugInfoRunTotals
+// rebuilds entity_count and its neighbours from the folded fields (8.6), and
+// syncDebugInfoProposedTotals rewrites relationship_count and orphan_rate from
+// the folded ProposedRelationships / OrphanEntities (#1622, fixed by #1625).
+// Naming the pair is what let the tests pin that both run — each rewrite alone
+// leaves a run-total key at the last batch's value.
+func syncDebugInfoRunPayload(result *ObjectExtractionResults) {
+	syncDebugInfoRunTotals(result)
+	syncDebugInfoProposedTotals(result)
+}
+
+// syncDebugInfoProposedTotals rewrites the two payload keys that describe what
+// the run proposed, from the totals accumulateBatchResults folds (#1622).
+//
+// persistResults builds DebugInfo for the batch it just persisted and
+// MarkCompleted writes that map verbatim, so on a chunked document the payload
+// would otherwise carry batch 1's proposed counts next to run-total neighbours
+// (total_items, objects_created, ...). Neither key has a persisted column to be
+// rebuilt from: relationship_count has no proposed-relationship counterpart
+// (RelationshipsCreated counts rows written, not proposals), and orphan_rate is
+// a ratio of the batch's own two counts, which neither adds nor averages. The
+// fold carries ProposedRelationships and OrphanEntities for exactly this.
+//
+// A single-batch run's payload is already built from the same locals as its
+// fields, so rewriting is a no-op there; like its neighbours, the rewrite skips
+// a result that never had a payload.
+func syncDebugInfoProposedTotals(result *ObjectExtractionResults) {
+	if result == nil || result.DebugInfo == nil {
+		return
+	}
+	result.DebugInfo["relationship_count"] = result.ProposedRelationships
+	result.DebugInfo["orphan_rate"] = result.OrphanRate()
 }
 
 // unionUnique appends src's values that dst does not already hold, preserving
@@ -1994,19 +2030,24 @@ func (w *ObjectExtractionWorker) persistResults(
 	}
 
 	successfulItems := objectsCreated + objectsMerged
+	// Counted from the same per-batch inputs CalculateOrphanRate uses, so the
+	// payload's ratio and the fold's numerator describe the same proposals.
+	orphanEntities := len(agents.GetOrphanTempIDs(output.Entities, output.Relationships))
 	return &ObjectExtractionResults{
-		ObjectsCreated:       objectsCreated,
-		ObjectsMerged:        objectsMerged,
-		RelationshipsCreated: relationshipsCreated,
-		TotalItems:           len(output.Entities),
-		ProcessedItems:       len(output.Entities),
-		SuccessfulItems:      successfulItems,
-		FailedItems:          len(output.Entities) - successfulItems,
-		DiscoveredTypes:      discoveredTypes,
-		CreatedObjectIDs:     createdObjectIDs,
-		DroppedObjects:       droppedObjects,
-		DroppedObjectTypes:   droppedObjectTypes,
-		DroppedRelationships: droppedRelationships,
+		ObjectsCreated:        objectsCreated,
+		ObjectsMerged:         objectsMerged,
+		RelationshipsCreated:  relationshipsCreated,
+		ProposedRelationships: len(output.Relationships),
+		OrphanEntities:        orphanEntities,
+		TotalItems:            len(output.Entities),
+		ProcessedItems:        len(output.Entities),
+		SuccessfulItems:       successfulItems,
+		FailedItems:           len(output.Entities) - successfulItems,
+		DiscoveredTypes:       discoveredTypes,
+		CreatedObjectIDs:      createdObjectIDs,
+		DroppedObjects:        droppedObjects,
+		DroppedObjectTypes:    droppedObjectTypes,
+		DroppedRelationships:  droppedRelationships,
 		// The resolved policy is reported even when nothing was rejected: it is
 		// the run result's own record of the rule that was applied, which is what
 		// makes rejected_object_type_counts readable after the fact (8.6).

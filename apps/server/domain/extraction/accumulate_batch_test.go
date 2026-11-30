@@ -24,9 +24,9 @@ func TestAccumulateBatchResultsFoldsDroppedCounts(t *testing.T) {
 
 // TestAccumulateBatchResultsFoldsRejectedTypeCounts pins the 8.6 report across
 // batches: the counts add (two batches proposing Personnel are two rejected
-// entities, unlike DroppedObjectTypes which dedupes names), and the fold also
-// lands in the payload MarkCompleted persists — the seam that made a field-only
-// fold store batch 1's numbers for a chunked document.
+// entities, unlike DroppedObjectTypes which dedupes names), and the run-total
+// rewrite lands in the payload MarkCompleted persists — the seam that made a
+// field-only fold store batch 1's numbers for a chunked document.
 func TestAccumulateBatchResultsFoldsRejectedTypeCounts(t *testing.T) {
 	// total is batch 1 exactly as persistResults builds it: fields and DebugInfo
 	// both reporting the first batch alone.
@@ -43,6 +43,7 @@ func TestAccumulateBatchResultsFoldsRejectedTypeCounts(t *testing.T) {
 		RejectedObjectTypeCounts:    map[string]int{"Personnel": 1, "Aircraft": 1},
 	}
 	accumulateBatchResults(total, batch)
+	syncDebugInfoRunPayload(total) // the run's post-loop rewrites, after the fold
 
 	want := map[string]int{"Personnel": 3, "Aircraft": 1}
 	for typeName, count := range want {
@@ -86,15 +87,18 @@ func TestAccumulateBatchResultsFirstResolvedFallbackWins(t *testing.T) {
 	}
 }
 
-// TestSyncDebugInfoRunTotals pins the boundary of the payload rebuild: the keys
-// backed by an accumulated field are overwritten from the fields, and the
-// measurements with no accumulated counterpart are left alone (a proposed count
-// with no column of its own, or a ratio, not a sum).
+// TestSyncDebugInfoRunTotals pins the boundary of this rewrite: keys backed by an
+// accumulated field are overwritten from the fields, and the two
+// proposed-measurement keys are left to syncDebugInfoProposedTotals — the sibling
+// #1625 added, which the run applies in the same post-loop step (see
+// TestSyncDebugInfoRunPayloadRebuildsEveryProposedKey).
 func TestSyncDebugInfoRunTotals(t *testing.T) {
 	result := &ObjectExtractionResults{
 		ObjectsCreated:              2,
 		ObjectsMerged:               1,
 		RelationshipsCreated:        4,
+		ProposedRelationships:       7,
+		OrphanEntities:              2,
 		TotalItems:                  5,
 		DroppedObjects:              3,
 		DroppedRelationships:        1,
@@ -134,21 +138,57 @@ func TestSyncDebugInfoRunTotals(t *testing.T) {
 			t.Fatalf("debug_info[%q] = %v, want %v", key, got, wantValue)
 		}
 	}
-	for key, wantValue := range map[string]any{"relationship_count": 98, "orphan_rate": 0.5} {
-		if got := result.DebugInfo[key]; got != wantValue {
-			t.Fatalf("debug_info[%q] = %v, want batch 1's value %v left untouched (residual defect, #1622)", key, got, wantValue)
-		}
+	// This function touches only its own keys: the proposed measurements are the
+	// sibling rewrite's job, so they are still batch 1's value at this point.
+	// TestSyncDebugInfoRunPayloadRebuildsEveryProposedKey pins that the run applies
+	// both.
+	if got := result.DebugInfo["relationship_count"]; got != 98 {
+		t.Fatalf("debug_info[relationship_count] = %v, want batch 1's 98 left to syncDebugInfoProposedTotals", got)
+	}
+	if got := result.DebugInfo["orphan_rate"]; got != 0.5 {
+		t.Fatalf("debug_info[orphan_rate] = %v, want batch 1's 0.5 left to syncDebugInfoProposedTotals", got)
 	}
 
 	// A result with no payload must not grow keys it never had. That is the empty
 	// result of a run whose batch loop produced nothing, not the agent-selected
 	// path: that one builds its own non-nil payload and never folds.
 	bare := &ObjectExtractionResults{}
-	syncDebugInfoRunTotals(bare)
+	syncDebugInfoRunPayload(bare)
 	if bare.DebugInfo != nil {
 		t.Fatalf("sync must not invent a payload: %v", bare.DebugInfo)
 	}
-	syncDebugInfoRunTotals(nil) // must not panic
+	syncDebugInfoRunPayload(nil) // must not panic
+}
+
+// TestSyncDebugInfoRunPayloadRebuildsEveryProposedKey pins the step
+// processSingleJob runs once after the batch loop: entity_count is rebuilt here
+// from the folded TotalItems (8.6), and relationship_count / orphan_rate come
+// from the sibling rewrite #1625 added. Dropping either half leaves one proposed
+// key at the last batch's value, so this fails if the pair stops being applied
+// together.
+func TestSyncDebugInfoRunPayloadRebuildsEveryProposedKey(t *testing.T) {
+	result := &ObjectExtractionResults{
+		ProposedRelationships: 7,
+		OrphanEntities:        2,
+		TotalItems:            5,
+		DebugInfo: JSON{
+			"entity_count":       99,  // last batch's proposed entities
+			"relationship_count": 98,  // last batch's proposed relationships
+			"orphan_rate":        0.5, // last batch's rate
+		},
+	}
+	syncDebugInfoRunPayload(result)
+
+	want := map[string]any{
+		"entity_count":       5,   // folded TotalItems
+		"relationship_count": 7,   // folded ProposedRelationships
+		"orphan_rate":        0.4, // folded OrphanEntities over TotalItems
+	}
+	for key, wantValue := range want {
+		if got := result.DebugInfo[key]; got != wantValue {
+			t.Fatalf("debug_info[%q] = %v, want %v (both rewrites must run)", key, got, wantValue)
+		}
+	}
 }
 
 // TestAccumulateBatchResultsFoldsItemCounts is the regression for #1614: a
