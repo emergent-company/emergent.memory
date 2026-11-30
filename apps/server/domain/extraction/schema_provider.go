@@ -225,11 +225,13 @@ type schemaReadOptions struct {
 	// enabled = false.
 	//
 	// The parity gate sets it because enablement is an extraction-offer concern
-	// (design D10) that the compiled read does not model at all:
-	// schemas.Repository.GetCompiledTypesByProject never reads customizations,
-	// and ObjectTypeSchema has no enabled field, so a project that legitimately
+	// (design D10) that the compiled read does not model for a pack-declared type:
+	// schemas.Repository.GetCompiledTypesByProject never reads customizations, and
+	// a pack declaration carries no enabled field, so a project that legitimately
 	// turned a type off would otherwise be reported as an offered-set divergence
-	// on every CLI run and every startup sweep.
+	// on every CLI run and every startup sweep. (The authored-row enabled flag is
+	// the exception: both reads filter it identically, so a switched-off authored
+	// type is offered by neither and needs no exemption.)
 	//
 	// Ignoring the axis is not the same as removing the type from the
 	// comparison: a disabled type is still compared on its parent, ancestors and

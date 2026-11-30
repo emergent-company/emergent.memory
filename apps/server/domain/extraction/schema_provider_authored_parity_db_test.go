@@ -1,21 +1,27 @@
 package extraction
 
 // #1645: a project-authored registry type must be offered by *both* reads. The
-// extraction provider has unioned those rows since #1588, but the compiled-types
-// read only walked pack declarations, so the two reads disagreed about the
-// project's offered set and the schema parity gate reported every project that
-// holds a custom type as a divergence.
+// extraction provider has unioned those rows since #1588; the compiled-types
+// read only walked pack declarations until #1646, so the two reads disagreed
+// about the project's offered set and the schema parity gate reported every
+// project that holds a custom type as a divergence.
 //
 // The compiled read's own assertions live in
 // domain/schemas/authored_compiled_types_db_test.go. This test is the parity
 // half: one project with a pack, an authored type, a pack child whose parent is
 // the authored type, a projected ancestor and the rows neither read may offer,
-// read through both paths and compared field by field.
+// read through the production check the CLI and the startup sweep run
+// (CheckProjectSchemaParity) and compared field by field.
+//
+// It is also the gate's regression test for that difference: this project used
+// to be the gate's own counter-example, and it must now read clean and leave the
+// sweep's divergence metric at zero.
 
 import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,15 +65,25 @@ func TestAuthoredTypesParityBetweenExtractionAndCompiled(t *testing.T) {
 	`, projectID, projectID, projectID, projectID).Exec(ctx)
 	require.NoError(t, err)
 
-	ext := parityExtraction(t, ctx, db, log, projectID)
-	comp := parityCompiled(t, ctx, db, log, projectID)
+	report := parityReport(t, ctx, db, log, projectID)
 
-	require.Contains(t, ext.parent, "Lighthouse", "extraction must offer the authored type")
-	require.Contains(t, comp.parent, "Lighthouse",
+	require.Contains(t, report.Extraction.Parent, "Lighthouse", "extraction must offer the authored type")
+	require.Contains(t, report.Compiled.Parent, "Lighthouse",
 		"the compiled view must offer what extraction offers (#1645)")
 
-	parityAssertSameOfferedSet(t, ext, comp)
-	parityAssertSameTree(t, ext, comp)
-	parityAssertAbsent(t, ext, comp, "CreativeWork", "DisabledCustom", "RetiredCustom")
-	parityAssertParityReportCoversExtraction(t, ctx, db, log, projectID, ext)
+	// Name for name, the two views must agree — including the pack child of an
+	// authored type, its parent edge and its inherited properties.
+	parityAssertClean(t, report)
+	require.False(t, report.Differs(), "offered-set divergence: %v", offeredDiffStrings(report.OfferedDiff))
+	parityAssertAbsent(t, report, "CreativeWork", "DisabledCustom", "RetiredCustom")
+	parityAssertTypeParityCoversExtraction(t, report)
+
+	// Before #1646 the compiled read had no authored-type path, so this project
+	// made the sweep count a divergence on every start. It must be quiet now.
+	result := RunSchemaParitySweep(ctx, db, log)
+	require.Equal(t, 1, result.Checked)
+	require.Equal(t, 0, result.Differing)
+	require.Equal(t, 0, result.Unverified)
+	require.Equal(t, float64(0), testutil.ToFloat64(schemaParityDifferingProjects),
+		"a project whose only extra type is authored must not count as differing")
 }

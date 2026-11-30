@@ -299,11 +299,11 @@ func TestRunSchemaParitySweepCleanProject(t *testing.T) {
 //
 // A per-assignment customizations enabledTypes/disabledTypes entry and a live
 // registry row with enabled = false both withhold a name from what extraction is
-// offered, but the compiled read does not model either: it never reads
-// customizations and ObjectTypeSchema has no enabled field. Comparing the
-// filtered offer against the unfiltered compiled set made the gate report a
-// supported configuration — a first-class UI action — as a divergence on every
-// CLI run and every startup sweep.
+// offered, but the compiled read models neither for a pack-declared type: it
+// never reads customizations and a pack declaration carries no enabled field.
+// Comparing the filtered offer against the unfiltered compiled set made the gate
+// report a supported configuration — a first-class UI action — as a divergence on
+// every CLI run and every startup sweep.
 //
 // The exemption is the axis, not the type: both views must still carry the
 // disabled names, so their parent, ancestors and effective properties are
@@ -379,65 +379,13 @@ func TestCheckProjectSchemaParityIgnoresTheEnableDisableAxis(t *testing.T) {
 	require.Equal(t, float64(0), testutil.ToFloat64(schemaParityDifferingProjects))
 }
 
-// TestCheckProjectSchemaParityReportsAChangedOfferedSet is the fixture task 6.6
-// names: one project's offered set really changes between the two reads, and the
-// production check — not only the pure comparator — has to report it. It exercises
-// the assembly line in CheckProjectSchemaParity that decides a differing pair of
-// views is a difference (schema_parity.go), which the clean fixtures above never
-// reach.
-//
-// The one-sided source is a project-authored registry type: extraction offers it
-// after #1588 (projectAuthoredTypes), and the compiled read has no authored-type
-// path, so the offered sets differ. That is a genuine product difference rather
-// than one of the exempt axes, and the compiled read missing authored types is
-// tracked separately (#1645). The fixture asserts the report names the project
-// and the type; a property difference would carry Field, and the pure comparator
-// test covers that case.
-func TestCheckProjectSchemaParityReportsAChangedOfferedSet(t *testing.T) {
-	ctx, db, log := paritySetup(t, "extraction_schema_parity_divergent")
-	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	orgID := parityOrg(t, ctx, db)
-	projectID := parityProject(t, ctx, db, orgID, "Parity Divergent")
-
-	paritySeed(t, ctx, db, projectID, parityFixturePack{
-		Name:        "base-pack",
-		ObjectTypes: `{"Movie":{"description":"film","properties":{"duration":{"type":"integer"}}}}`,
-		Active:      true,
-		InstalledAt: base,
-	})
-	parityAuthoredType(t, ctx, db, projectID, "Lighthouse", "Thing",
-		`{"type":"object","properties":{"height":{"type":"number"}}}`)
-
-	before := testutil.ToFloat64(schemaParityDiffsTotal.WithLabelValues(OfferedDiffKindSet))
-
-	report, err := CheckProjectSchemaParity(ctx, db, log, projectID)
-	require.NoError(t, err)
-	require.True(t, report.Verified(), "extraction=%v compiled=%v", report.ExtractionErr, report.CompiledErr)
-	require.True(t, report.Differs(), "an offered-set difference must not read as clean")
-	require.Equal(t, projectID, report.ProjectID)
-
-	require.Contains(t, report.Extraction.Parent, "Lighthouse", "extraction offers the project-authored type")
-	require.NotContains(t, report.Compiled.Parent, "Lighthouse", "the compiled view has no authored-type path")
-
-	var found *OfferedDiff
-	for i := range report.OfferedDiff {
-		diff := report.OfferedDiff[i]
-		if diff.Name == "Lighthouse" && diff.Kind == OfferedDiffKindSet && diff.Side == ParitySideExtraction {
-			found = &report.OfferedDiff[i]
-			break
-		}
-	}
-	require.NotNil(t, found, "the report must name the type and the side: %v", offeredDiffStrings(report.OfferedDiff))
-	require.Contains(t, found.String(), "Lighthouse")
-
-	// The sweep reports it and increments the metric the alerting keys on.
-	result := RunSchemaParitySweep(ctx, db, log)
-	require.Equal(t, 1, result.Checked)
-	require.Equal(t, 1, result.Differing)
-	require.Equal(t, 0, result.Unverified)
-	require.Greater(t, testutil.ToFloat64(schemaParityDiffsTotal.WithLabelValues(OfferedDiffKindSet)), before)
-	require.Equal(t, float64(1), testutil.ToFloat64(schemaParityDifferingProjects))
-}
+// The task-6.6 fixture that demonstrated a divergence with real data used to
+// live here: a project-authored registry type was offered by extraction and not
+// by the compiled read. #1646 gave the compiled read that path, so both reads now
+// offer the same set and the fixture asserts agreement instead
+// (schema_provider_authored_parity_db_test.go). The divergent report shape stays
+// covered by TestCompareParityViewsReportsEveryDivergence; no product write can
+// manufacture a one-sided type any more, which is the point of the gate.
 
 // offeredDiffStrings renders differences for a failure message.
 func offeredDiffStrings(diffs []OfferedDiff) []string {
@@ -636,19 +584,6 @@ func parityDisableRegistryType(t *testing.T, ctx context.Context, db bun.IDB, pr
 			(id, project_id, type_name, source, schema_id, schema_version, json_schema, enabled, created_at, updated_at)
 		VALUES (?::uuid, ?::uuid, ?, 'template', ?::uuid, 1, '{"type":"object"}'::jsonb, false, NOW(), NOW())`,
 		uuid.NewString(), projectID, typeName, schemaID).Exec(ctx)
-	require.NoError(t, err)
-}
-
-// parityAuthoredType writes a project-authored registry row: source 'custom',
-// no schema_id, a real parent and JSON Schema. This is the row the registry
-// create path writes (schemaregistry.Repository.CreateType).
-func parityAuthoredType(t *testing.T, ctx context.Context, db bun.IDB, projectID, typeName, parent, jsonSchema string) {
-	t.Helper()
-	_, err := db.NewRaw(`
-		INSERT INTO kb.project_object_schema_registry
-			(id, project_id, type_name, source, schema_id, schema_version, json_schema, parent_type, enabled, projected, created_at, updated_at)
-		VALUES (?::uuid, ?::uuid, ?, 'custom', NULL, 1, ?::jsonb, ?, true, false, NOW(), NOW())`,
-		uuid.NewString(), projectID, typeName, jsonSchema, parent).Exec(ctx)
 	require.NoError(t, err)
 }
 
