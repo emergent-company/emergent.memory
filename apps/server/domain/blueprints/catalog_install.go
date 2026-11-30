@@ -368,17 +368,22 @@ func catalogExtendUnknown(extend, requested []string) []string {
 // catalogRequestedReservedRoot returns the caller-supplied spellings that name
 // the reserved root, deduplicated by folded spelling and in request order.
 //
-// The match folds case, which is deliberately wider than the tree's
-// exact-spelling root rule: a registry row spelled `THING` is not the root (the
-// create path and the reconciler both compare the name exactly), so this is an
-// install-path decision and not a change to how the registry or the reconciler
-// spell the root. On this path a spelling that differs from the root only in
-// case can only be one of two things — the caller meant the root, which must be
-// refused, or the name is not a catalogue type at all, which the projection
-// would report under `unknown` and install nothing for. So one clear refusal
-// loses nothing that would have installed, and it is better than answering a
-// caller who meant the root with "unknown type". The one behaviour this widens
-// is a mixed request: `{"thing","Movie"}` changes from 200 with
+// The match folds case. That is not wider than the registry: every gate that
+// refuses the root in a type declaration folds too — a create
+// (schemas.ValidateCreateTypeName), a pack declaration
+// (reservedRootDeclarationProblems) and a pack install
+// (refuseReservedRootInstall). Two matchers stay exact on purpose, and neither is
+// a type-declaration gate: the reconciler matches a stored row's spelling, so a
+// pre-existing row spelled `THING` is an ordinary type; and an agent's
+// `objectTypes` allowlist refuses only the exact spelling, because a case variant
+// there may name a live project type adopted by the root
+// (agents.ValidateObjectTypesAllowlist). On this path a spelling that differs
+// from the root only in case can only be one of two things — the caller meant the
+// root, which must be refused, or the name is not a catalogue type at all, which
+// the projection would report under `unknown` and install nothing for. So one
+// clear refusal loses nothing that would have installed, and it is better than
+// answering a caller who meant the root with "unknown type". The one behaviour
+// this widens is a mixed request: `{"thing","Movie"}` changes from 200 with
 // `unknown=["thing"]` to 400.
 //
 // It is deliberately a function over the request alone. The install derives a

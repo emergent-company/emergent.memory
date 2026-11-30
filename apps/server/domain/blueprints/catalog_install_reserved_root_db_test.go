@@ -161,16 +161,23 @@ func TestInstallCatalogRefusesTheReservedRootWhereverItAppears(t *testing.T) {
 		"a refused request creates no catalogue pack")
 }
 
-// TestInstallCatalogRefusesACaseVariantOfTheReservedRoot pins the one place the
-// refusal is deliberately wider than the tree's exact-spelling root rule. The
-// reconciler still matches the root by exact spelling, so a stored row spelled
-// `THING` is not the root (the create path folds case and refuses such a name
-// since #1558, but pre-#1558 rows remain). On the install path a case variant
-// can only mean the root (which must be refused) or a name the catalogue does
-// not declare (which the projection would report under `unknown` and install
-// nothing for), so refusing it loses nothing installable — and it is better than
-// answering a caller who meant the root with "unknown type". This is an
-// install-path decision only; how the registry spells the root is unchanged.
+// TestInstallCatalogRefusesACaseVariantOfTheReservedRoot pins the refusal as a
+// folded match, not a spelling match. Every gate that refuses the root in a type
+// declaration folds — a create (schemas.ValidateCreateTypeName, since #1558), a
+// pack declaration (reservedRootDeclarationProblems) and a pack install
+// (refuseReservedRootInstall) — so this path agrees with them rather than being
+// wider. Two matchers stay exact on purpose, and neither is a type-declaration
+// gate: the reconciler matches a stored row's spelling, so a pre-#1558 row spelled
+// `THING` is an ordinary type; and an agent's `objectTypes` allowlist accepts a
+// case variant, because there it may name a live project type adopted by the
+// root.
+//
+// On the install path a case variant can only mean the root (which must be
+// refused) or a name the catalogue does not declare (which the projection would
+// report under `unknown` and install nothing for), so refusing it loses nothing
+// installable — and it is better than answering a caller who meant the root with
+// "unknown type". This is an install-path decision only; how the registry spells
+// the root is unchanged.
 func TestInstallCatalogRefusesACaseVariantOfTheReservedRoot(t *testing.T) {
 	db := connectTestDB(t)
 	svc, _, _ := newMigrationService(t, db)
