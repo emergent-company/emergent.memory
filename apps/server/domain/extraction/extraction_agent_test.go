@@ -121,6 +121,87 @@ func TestBuildAgentExtractionMessage_PinsContractAndBranch(t *testing.T) {
 	}
 }
 
+// objectTypesBlock returns the "## Object types" payload of an extraction
+// message, so a golden assertion covers the schema block and not the job id or
+// the document text beside it.
+func objectTypesBlock(t *testing.T, msg string) string {
+	t.Helper()
+	const open = "## Object types\n"
+	start := strings.Index(msg, open)
+	require.GreaterOrEqual(t, start, 0, "message has no object-types block")
+	rest := msg[start+len(open):]
+	end := strings.Index(rest, "\n\n## Relationship types")
+	require.GreaterOrEqual(t, end, 0, "object-types block is not followed by the relationship block")
+	return rest[:end]
+}
+
+// TestBuildAgentExtractionMessage_RendersAncestors is the golden test for task
+// 6.5: each type carries its ancestor chain, nearest-first, so the model can
+// place a type instead of reading every type as a flat sibling.
+//
+// Two deliberate properties are pinned here rather than left to the JSON
+// encoder:
+//
+//   - Order is nearest-first and unchanged between runs. Ancestors arrive
+//     nearest-first from the resolver; the map serialises with sorted keys, so
+//     the whole block is byte-identical on a second build. The golden string
+//     below asserts the order, and the second build asserts byte equality —
+//     Go's map iteration order would otherwise make this test flap.
+//   - The reserved root is absent. "Car" resolves through ["Vehicle",
+//     "Machine", "Thing"]; the prompt lists the first two. The root is on every
+//     chain, it is never offered as a type to produce, and an object write does
+//     not refuse a Thing (graph validation passes an unknown type through), so
+//     rendering it would invite an object no run asked for. "Note", whose chain
+//     is the root alone, therefore carries no ancestors key at all.
+//
+// The root must stay absent even in a prompt that renders ancestry: if this
+// test is changed to expect "Thing", re-read ObjectSchema.Ancestors first.
+func TestBuildAgentExtractionMessage_RendersAncestors(t *testing.T) {
+	job := extractionTestJob()
+	def := &domainagents.AgentDefinition{ID: "aaaa", Name: "extractor"}
+	schemas := &ExtractionSchemas{
+		ObjectSchemas: map[string]agents.ObjectSchema{
+			"Car": {
+				Name:       "Car",
+				Properties: map[string]agents.PropertyDef{"vin": {Type: "string"}},
+				Parent:     "Vehicle",
+				Ancestors:  []string{"Vehicle", "Machine", "Thing"},
+			},
+			"Vehicle": {
+				Name:       "Vehicle",
+				Properties: map[string]agents.PropertyDef{"wheelCount": {Type: "integer"}},
+				Parent:     "Machine",
+				Ancestors:  []string{"Machine", "Thing"},
+			},
+			"Note": {
+				Name:      "Note",
+				Parent:    "Thing",
+				Ancestors: []string{"Thing"},
+			},
+		},
+		RelationshipSchemas: map[string]agents.RelationshipSchema{"KNOWS": {Name: "KNOWS"}},
+	}
+
+	const want = `{"Car":{"name":"Car","properties":{"vin":{"type":"string"}},"ancestors":["Vehicle","Machine"]},` +
+		`"Note":{"name":"Note"},` +
+		`"Vehicle":{"name":"Vehicle","properties":{"wheelCount":{"type":"integer"}},"ancestors":["Machine"]}}`
+
+	first := objectTypesBlock(t, buildAgentExtractionMessage(job, def, schemas, "a car", ""))
+	require.Equal(t, want, first)
+
+	// The caller's schemas keep the full resolved chain: the prompt trims a
+	// copy, and the same map is the strict-type allowlist and the parity gate's
+	// input.
+	require.Equal(t, []string{"Vehicle", "Machine", "Thing"}, schemas.ObjectSchemas["Car"].Ancestors)
+
+	// A second build is byte-identical — both the chain order and the type key
+	// order are stable.
+	for i := 0; i < 10; i++ {
+		again := objectTypesBlock(t, buildAgentExtractionMessage(job, def, schemas, "a car", ""))
+		require.Equal(t, first, again, "the object-types block must be byte-identical between runs")
+	}
+}
+
 func TestAgentExtractionRunContext_PinsJobBranchAndProvenance(t *testing.T) {
 	job := extractionTestJob()
 	job.SourceType = extractionStringPtr(string(SourceTypeDocument))
