@@ -341,6 +341,18 @@ func compiledTypeSchemaLabel(t CompiledType) string {
 	return t.SchemaName
 }
 
+// packOriginFor returns the schema pack a tree row must name for itself: the
+// hierarchy has no origin heading, so a project-authored type would otherwise
+// not say which pack owns it (or link it) even though the origin-grouped list
+// did. Blueprint-derived types are named by their blueprint badge, and a
+// projected ancestor has no pack of its own, so both report no pack.
+func packOriginFor(t CompiledType, prov *ProvenanceInfo) (label, id string) {
+	if prov != nil || t.Projected || t.SchemaName == "" {
+		return "", ""
+	}
+	return compiledTypeSchemaLabel(t), t.SchemaID
+}
+
 // compiledTypeGroup is one origin group in the Schema page's type list: every
 // compiled type that comes from the same blueprint or schema pack. Grouping
 // lets the list render the origin once as a heading instead of repeating a

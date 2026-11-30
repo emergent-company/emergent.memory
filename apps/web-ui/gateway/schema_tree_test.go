@@ -635,6 +635,86 @@ func TestObjectTypeTreeStatesShadowedDeclarations(t *testing.T) {
 	}
 }
 
+// TestObjectTypeTreeNamesProjectOwnedPack pins the provenance the tree redesign
+// must keep: a project-authored type has no blueprint badge, and the origin
+// heading that used to carry its pack is gone, so its row must still name — and
+// link — the schema pack that owns it, in the summary where a reader sees it
+// without opening the card. A blueprint-derived type keeps its blueprint badge
+// (never a pack badge), and a projected ancestor claims no pack of its own.
+func TestObjectTypeTreeNamesProjectOwnedPack(t *testing.T) {
+	types := []CompiledType{
+		{Name: "Person", Label: "Person", SchemaName: "project-schema-overrides", SchemaVersion: "1.0.0", SchemaID: "pack-overrides", Ancestors: []string{"Node"}},
+		{Name: "Company", Label: "Company", SchemaName: "personal-memory", SchemaVersion: "1.0.0", SchemaID: "pack-memory", Ancestors: []string{"Node"}},
+		{Name: "Dataset", Label: "Dataset", Projected: true, SchemaName: "catalogue", SchemaVersion: "2.0.0", SchemaID: "pack-catalogue", Ancestors: []string{"Node"}},
+	}
+	prov := map[string]*ProvenanceInfo{
+		"object:Company": {BlueprintID: "bp1", BlueprintName: "personal-memory", BlueprintVersion: "1.0.0"},
+	}
+	doc := parseDOM(t, renderHTML(t, SchemaPage(&SchemaListView{
+		Compiled:   &CompiledSchemaTypes{ObjectTypes: types},
+		Provenance: prov,
+	}, nil)))
+
+	personCard := schemaCardFor(t, doc, "Person")
+	if personCard == nil {
+		t.Fatal("project-authored row missing")
+	}
+	summary := elementChild(personCard, "summary")
+	link := findLinkHref(summary, "/schema/packs/pack-overrides")
+	if link == nil {
+		t.Fatal("a project-authored row must name and link the pack that owns it")
+	}
+	if !strings.Contains(nodeText(link), "project-schema-overrides v1.0.0") {
+		t.Errorf("pack badge text = %q, want the pack name and version", nodeText(link))
+	}
+	if body := elementChild(personCard, "div"); findLinkHref(body, "/schema/packs/pack-overrides") != nil {
+		t.Error("pack provenance must render in the summary, visible while the card is collapsed, not only in its body")
+	}
+
+	companyCard := schemaCardFor(t, doc, "Company")
+	if findLinkHref(companyCard, "/blueprints/bp1") == nil {
+		t.Error("a blueprint-derived row keeps its blueprint badge")
+	}
+	if findLinkHref(companyCard, "/schema/packs/pack-memory") != nil {
+		t.Error("a blueprint-derived row must not also claim its pack: the blueprint badge is its origin")
+	}
+
+	if findLinkHref(doc, "/schema/packs/pack-catalogue") != nil {
+		t.Error("a projected ancestor is not installed and has no pack of its own")
+	}
+}
+
+// TestObjectTypeTreeKeepsShadowedNoteWhenRootsAreEmpty pins decision 7's
+// corrected bound. The empty-state branch replaces the section's children, so
+// gating it on the roots alone would swallow the shadowed note. The reachable
+// roots-empty case is a compiled set whose only visible row is the reserved root
+// itself (folded into the header), and the note must survive there; with nothing
+// shadowed the empty card still renders.
+func TestObjectTypeTreeKeepsShadowedNoteWhenRootsAreEmpty(t *testing.T) {
+	html := renderHTML(t, SchemaPage(&SchemaListView{
+		Compiled: &CompiledSchemaTypes{
+			ObjectTypes:       []CompiledType{{Name: "Node", Ancestors: []string{"Node"}}},
+			RelationshipTypes: []CompiledType{{Name: "knows", SourceType: "Person", TargetType: "Person"}},
+		},
+		ShadowedObjectTypes: 1,
+	}, nil))
+	if !strings.Contains(html, "1 shadowed declaration is hidden here") {
+		t.Error("the shadowed note must render even when the tree has no roots")
+	}
+	if strings.Contains(html, "No Object types") {
+		t.Error("an empty card must not replace the header and the shadowed note")
+	}
+
+	clear := renderHTML(t, SchemaPage(&SchemaListView{
+		Compiled: &CompiledSchemaTypes{
+			RelationshipTypes: []CompiledType{{Name: "knows", SourceType: "Person", TargetType: "Person"}},
+		},
+	}, nil))
+	if !strings.Contains(clear, "No Object types") {
+		t.Error("with no roots and nothing shadowed the empty card still renders")
+	}
+}
+
 // TestUISchemaObjectTypeEditOffersProjectedAncestor pins minor 6 through the
 // handler: a projected ancestor is a legal parent (it is in the compiled tree),
 // so the picker offers it and says "ancestor only" rather than letting the user
@@ -674,6 +754,36 @@ func attrOf(n *xhtml.Node, key string) string {
 		}
 	}
 	return ""
+}
+
+// elementChild returns the first element child of n with the given tag name.
+func elementChild(n *xhtml.Node, tag string) *xhtml.Node {
+	if n == nil {
+		return nil
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == xhtml.ElementNode && c.Data == tag {
+			return c
+		}
+	}
+	return nil
+}
+
+// findLinkHref returns the first anchor below n whose href ends with href, or
+// nil when none does.
+func findLinkHref(n *xhtml.Node, href string) *xhtml.Node {
+	if n == nil {
+		return nil
+	}
+	if n.Type == xhtml.ElementNode && n.Data == "a" && attrOf(n, "href") == href {
+		return n
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if found := findLinkHref(c, href); found != nil {
+			return found
+		}
+	}
+	return nil
 }
 
 // nodeText concatenates the text nodes under n.

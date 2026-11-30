@@ -358,15 +358,20 @@ templ compiledTypeCards(title string, types []CompiledType, endpoints bool, link
 // the origin-grouped flat list for object types: the reserved root is the
 // header, a top-level type is a card directly under it, and a type declaring a
 // parent renders inside that parent's children. Relationship types keep the
-// flat list (they have endpoints, not a supertype). Blueprint provenance moves
-// from the group heading to a per-row badge, so the origin still reads without
+// flat list (they have endpoints, not a supertype). Origin moves from the group
+// heading to a per-row badge — the owning blueprint for a derived type, the
+// owning pack for a project-authored one — so the origin still reads without
 // implying a hierarchy.
 templ objectTypeTreeSection(types []CompiledType, provenance map[string]*ProvenanceInfo, shadowed int) {
 	{{ tree := buildObjectTypeTree(types) }}
 	@ui.Section("Object types", ui.SectionProps{
+		// The empty state replaces the children, which would swallow the
+		// shadowed note. A tree with no roots but shadowed rows still has
+		// something to say (the header and the dropped-declaration count), so
+		// the empty branch is gated on both being absent.
 		Margin:     "mb-8",
 		Raw:        true,
-		Empty:      len(tree.Roots) == 0,
+		Empty:      len(tree.Roots) == 0 && shadowed == 0,
 		EmptyIcon:  "lucide--box",
 		EmptyTitle: "No Object types",
 		EmptyDesc:  "None compiled yet.",
@@ -417,9 +422,13 @@ templ objectTypeTreeHeader(tree objectTypeTree) {
 // child, a top-level type, a projected ancestor or an orphan whose declared
 // parent is not in this project.
 templ objectTypeTreeNode(node *objectTypeNode, depth int, provenance map[string]*ProvenanceInfo) {
+	{{ prov := provenance[provenanceKindObject+":"+node.Type.Name]
+	packLabel, packID := packOriginFor(node.Type, prov) }}
 	<li class="flex flex-col gap-2" data-testid="schema-type-tree-node" data-schema-type={ node.Type.Name } data-schema-depth={ strconv.Itoa(depth) }>
 		@objectTypeCard(node.Type, "/schema/object-types/"+url.PathEscape(node.Type.Name), objectTypeCardMeta{
-			Provenance:    provenance[provenanceKindObject+":"+node.Type.Name],
+			Provenance:    prov,
+			PackLabel:     packLabel,
+			PackID:        packID,
 			MissingParent: node.MissingParent,
 			CycleParent:   node.CycleParent,
 		})
@@ -434,11 +443,17 @@ templ objectTypeTreeNode(node *objectTypeNode, depth int, provenance map[string]
 }
 
 // objectTypeCardMeta is the tree's per-row context for the shared object-type
-// card: the owning blueprint (a badge, since the origin grouping is gone) and a
-// declared parent that is not in the compiled set (a visible note). The pack
-// page passes the zero value.
+// card: the owning blueprint (a badge, since the origin grouping is gone), the
+// owning schema pack for a project-authored type (likewise a badge with its
+// /schema/packs link) and a declared parent that is not in the compiled set (a
+// visible note). The pack page passes the zero value.
 type objectTypeCardMeta struct {
-	Provenance    *ProvenanceInfo
+	Provenance *ProvenanceInfo
+	// PackLabel names the schema pack a project-authored type comes from, and
+	// PackID is that pack's page id (empty when the API did not report one, in
+	// which case the badge still names the pack but cannot link it).
+	PackLabel     string
+	PackID        string
 	MissingParent string
 	// CycleParent is set on the member of a parent cycle promoted to the top
 	// level; it names the type it declared as its parent, so the row can explain
@@ -496,6 +511,9 @@ templ objectTypeCard(t CompiledType, href string, meta objectTypeCardMeta) {
 			<div class="flex shrink-0 items-center gap-2">
 				if meta.Provenance != nil {
 					@provenanceBadgeLink(meta.Provenance, ui.BadgeSizeXS)
+				}
+				if meta.PackLabel != "" {
+					@packBadgeLink(meta.PackLabel, meta.PackID, ui.BadgeSizeXS)
 				}
 				if t.Projected {
 					@ui.Badge(ui.BadgeProps{Label: "Ancestor only", Variant: ui.BadgeWarning, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--git-branch"})
@@ -589,6 +607,23 @@ templ provenanceBadgeLink(p *ProvenanceInfo, size ui.BadgeSize) {
 		<a class="inline-flex" href={ templ.URL("/blueprints/" + url.PathEscape(p.BlueprintID)) } title={ "From blueprint " + typeProvenanceLabel(p) }>
 			@components.StatusBadge(typeProvenanceLabel(p), ui.BadgeSecondary, "lucide--library", components.StatusBadgeOpts{Style: ui.BadgeStyleSoft, Size: size})
 		</a>
+	}
+}
+
+// packBadgeLink is the tree row's origin marker for a project-authored type:
+// the schema pack owns it, so the badge names the pack and links its page,
+// keeping what the origin heading said before the tree replaced it. A type
+// reported without a pack id still names its pack, unlinked, rather than going
+// silent about where it came from.
+templ packBadgeLink(label, packID string, size ui.BadgeSize) {
+	if packID != "" {
+		<a class="inline-flex" data-testid="schema-type-pack-link" href={ templ.URL("/schema/packs/" + url.PathEscape(packID)) } title={ "From schema pack " + label }>
+			@components.StatusBadge(label, ui.BadgeWarning, "lucide--package", components.StatusBadgeOpts{Style: ui.BadgeStyleSoft, Size: size})
+		</a>
+	} else {
+		<span class="inline-flex" data-testid="schema-type-pack-badge" title={ "From schema pack " + label }>
+			@components.StatusBadge(label, ui.BadgeWarning, "lucide--package", components.StatusBadgeOpts{Style: ui.BadgeStyleSoft, Size: size})
+		</span>
 	}
 }
 
