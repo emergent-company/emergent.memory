@@ -155,6 +155,16 @@ type IncludedRelationship struct {
 type FinalizeDiscoveryResponse struct {
 	SchemaID uuid.UUID `json:"schema_id"`
 	Message  string    `json:"message"`
+	// BlockedTypes names every generated type a create_rich* finalize refused to
+	// install and the reason it could not be placed. The type is omitted from
+	// the pack (correct: an unplaceable type is not installed as a root child),
+	// but the caller asked for it and used to learn nothing about it: the
+	// refusal was only ever written to a candidate row no reader asks for. A
+	// type that resolved onto one the project already holds is not blocked — it
+	// is installed — so this list is exactly the generated names that are
+	// absent from the pack, and Empty means the pack carries everything the
+	// generation proposed.
+	BlockedTypes []BlockedGeneratedType `json:"blocked_types,omitempty"`
 }
 
 // DiscoveredType represents a type discovered by the LLM

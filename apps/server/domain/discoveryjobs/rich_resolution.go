@@ -31,6 +31,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,10 +52,33 @@ const richFinalizePendingReview = false
 
 // BlockedGeneratedType is one generated type a create_rich* finalize refused to
 // install, with the reason it could not be placed. It is recorded on the job as
-// a blocked candidate row, never written into the pack.
+// a blocked candidate row, never written into the pack, and it is returned to
+// the caller in the finalize response: the caller is the party that asked for
+// the type, and the candidate row alone has no reader (the job's candidate
+// listings filter by status and none of them asks for CandidateStatusBlocked).
 type BlockedGeneratedType struct {
-	TypeName string
-	Reason   string
+	TypeName string `json:"type_name"`
+	Reason   string `json:"reason"`
+}
+
+// blockedTypesMessageSuffix names the refused types in a finalize message, so a
+// caller that only reads Message still learns the pack is smaller than the
+// generation — the message used to report the installed count and stop, leaving
+// a caller that asked for six types and got five with no way to see the sixth.
+// The per-type reason travels in the response's BlockedTypes field.
+func blockedTypesMessageSuffix(blocked []BlockedGeneratedType) string {
+	if len(blocked) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(blocked))
+	for _, entry := range blocked {
+		names = append(names, strconv.Quote(entry.TypeName))
+	}
+	if len(blocked) == 1 {
+		return fmt.Sprintf("; 1 generated type was not installed: %s", names[0])
+	}
+	return fmt.Sprintf("; %d generated types were not installed: %s",
+		len(blocked), strings.Join(names, ", "))
 }
 
 // richPackResolution is the converged pack a create_rich* finalize installs,

@@ -93,8 +93,9 @@ func (h *richFinalizeHarness) generateWith(response string) {
 }
 
 // finalize runs one create_rich* finalize for the mode and returns the created
-// pack id plus the job the refusals are recorded on.
-func (h *richFinalizeHarness) finalize(t *testing.T, mode string, included []IncludedType) (uuid.UUID, uuid.UUID) {
+// pack id, the job the refusals are recorded on, and the response the caller
+// received — the surface a refusal has to reach.
+func (h *richFinalizeHarness) finalize(t *testing.T, mode string, included []IncludedType) (uuid.UUID, uuid.UUID, *FinalizeDiscoveryResponse) {
 	t.Helper()
 	job := &DiscoveryJob{
 		ID:             uuid.New(),
@@ -111,7 +112,7 @@ func (h *richFinalizeHarness) finalize(t *testing.T, mode string, included []Inc
 	})
 	require.NoError(t, err, "finalize(%s) must succeed", mode)
 	require.NotEqual(t, uuid.Nil, resp.SchemaID)
-	return resp.SchemaID, job.ID
+	return resp.SchemaID, job.ID, resp
 }
 
 // packDefinition reads one type out of the pack the finalize created.
@@ -210,7 +211,7 @@ func TestCreateRichPathsReuseTheRegisteredParent(t *testing.T) {
 
 			h.seedRegisteredEdge(t)
 
-			packID, _ := h.finalize(t, mode, nil)
+			packID, _, _ := h.finalize(t, mode, nil)
 
 			person := h.packDefinition(t, packID, "Person")
 			require.Equal(t, "Agent", person["parent"],
@@ -251,7 +252,7 @@ func TestCreateRichPathsRecordAnUnplaceableGeneratedType(t *testing.T) {
 			h := newRichFinalizeHarness(t, "rich_blocked_"+strings.ReplaceAll(mode, "_", ""))
 			h.generateWith(richRootCollisionSchema)
 
-			packID, jobID := h.finalize(t, mode, []IncludedType{{
+			packID, jobID, resp := h.finalize(t, mode, []IncludedType{{
 				TypeName:   "Gadget",
 				Parent:     "NoSuchParent",
 				Properties: map[string]any{"mass": map[string]any{"type": "number"}},
@@ -289,6 +290,23 @@ func TestCreateRichPathsRecordAnUnplaceableGeneratedType(t *testing.T) {
 			require.NotNil(t, gadget.ExtractionContext)
 			require.Contains(t, *gadget.ExtractionContext, "Gadget")
 			require.Contains(t, *gadget.ExtractionContext, "NoSuchParent")
+
+			// The caller asked for these types, so the refusal must reach the
+			// caller's response and not only a candidate row no reader asks for.
+			require.Len(t, resp.BlockedTypes, 2,
+				"the finalize response must name every refused type, not just the installed count")
+			reasons := make(map[string]string, len(resp.BlockedTypes))
+			for _, entry := range resp.BlockedTypes {
+				reasons[entry.TypeName] = entry.Reason
+			}
+			require.Contains(t, reasons, "Thing")
+			require.Contains(t, reasons["Thing"], "reserved root")
+			require.Contains(t, reasons, "Gadget")
+			require.Contains(t, reasons["Gadget"], "NoSuchParent")
+			require.Contains(t, resp.Message, `"Thing"`,
+				"the message must name the refused types for a caller that only reads it")
+			require.Contains(t, resp.Message, `"Gadget"`)
+			require.Contains(t, resp.Message, "2 generated types were not installed")
 		})
 	}
 }
@@ -304,7 +322,7 @@ func TestCreateRichPathsPlaceAResolvableParent(t *testing.T) {
 
 			// Widget's parent is another type in the same generated pack — the
 			// caller supplies the edge explicitly, as an MCP client can.
-			packID, jobID := h.finalize(t, mode, []IncludedType{{
+			packID, jobID, resp := h.finalize(t, mode, []IncludedType{{
 				TypeName:   "Widget",
 				Parent:     "Movie",
 				Properties: map[string]any{"kind": map[string]any{"type": "string"}},
@@ -324,6 +342,8 @@ func TestCreateRichPathsPlaceAResolvableParent(t *testing.T) {
 
 			require.NotContains(t, h.packDefinition(t, packID, "Klarnak"), "parent",
 				"a name with no catalogue edge stays a root child")
+
+			require.Empty(t, resp.BlockedTypes, "a placement that succeeds is not a refusal")
 		})
 	}
 }
@@ -348,7 +368,7 @@ func TestCreateRichPathsNormaliseACatalogueLabelParent(t *testing.T) {
 			h := newRichFinalizeHarness(t, "rich_label_"+strings.ReplaceAll(mode, "_", ""))
 			h.generateWith(richLabelParentSchema)
 
-			packID, jobID := h.finalize(t, mode, []IncludedType{{
+			packID, jobID, resp := h.finalize(t, mode, []IncludedType{{
 				TypeName:           "Fresco",
 				Parent:             "work",
 				Properties:         map[string]any{"title": map[string]any{"type": "string"}},
@@ -362,6 +382,7 @@ func TestCreateRichPathsNormaliseACatalogueLabelParent(t *testing.T) {
 			blocked, err := h.repo.GetCandidatesByJob(h.ctx, jobID, CandidateStatusBlocked)
 			require.NoError(t, err)
 			require.Empty(t, blocked, "a resolvable label is not a refusal")
+			require.Empty(t, resp.BlockedTypes, "the response must not report a refusal either")
 		})
 	}
 }
@@ -391,7 +412,7 @@ func TestCreateRichPathsIgnoreATaxonomyOnlyParent(t *testing.T) {
 			})
 			h.svc.SetTaxonomy(taxonomy, h.svc.relationshipTaxonomy)
 
-			packID, jobID := h.finalize(t, mode, []IncludedType{{
+			packID, jobID, resp := h.finalize(t, mode, []IncludedType{{
 				TypeName:   "Kiosk",
 				Parent:     "Task",
 				Properties: map[string]any{"kind": map[string]any{"type": "string"}},
@@ -412,6 +433,11 @@ func TestCreateRichPathsIgnoreATaxonomyOnlyParent(t *testing.T) {
 			require.NotNil(t, blocked[0].ExtractionContext)
 			require.Contains(t, *blocked[0].ExtractionContext, "Task")
 			require.Contains(t, *blocked[0].ExtractionContext, "resolves in neither")
+
+			require.Len(t, resp.BlockedTypes, 1)
+			require.Equal(t, "Kiosk", resp.BlockedTypes[0].TypeName)
+			require.Contains(t, resp.BlockedTypes[0].Reason, "Task")
+			require.Contains(t, resp.Message, `"Kiosk"`)
 		})
 	}
 }

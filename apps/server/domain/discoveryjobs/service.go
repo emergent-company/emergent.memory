@@ -841,6 +841,12 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 
 	var schemaID uuid.UUID
 	var message string
+	// blockedTypes are the generated types the create_rich* resolution
+	// refused to place. They travel back in the response, not only in a
+	// candidate row: the caller asked for them, and until this field
+	// existed the refusal was unreachable from every API, page and
+	// command.
+	var blockedTypes []BlockedGeneratedType
 
 	if req.Mode == "create" {
 		// Create new memory schema
@@ -1085,6 +1091,7 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		}
 		s.recordCandidateExtensions(ctx, jobID, resolution.Extensions)
 		s.recordBlockedGeneratedTypes(ctx, jobID, resolution.Blocked)
+		blockedTypes = resolution.Blocked
 		generated, uiConfigs = resolution.ObjectTypeSchemas, resolution.UIConfigs
 		relationshipTypeSchemas = resolveGeneratedRelationships(relationshipTypeSchemas, resolution.Renames)
 
@@ -1105,7 +1112,8 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 			return nil, err
 		}
 		schemaID = packID
-		message = fmt.Sprintf("Created enriched schema \"%s\" with %d types", req.PackName, len(generated))
+		message = fmt.Sprintf("Created enriched schema \"%s\" with %d types", req.PackName, len(generated)) +
+			blockedTypesMessageSuffix(blockedTypes)
 		s.log.Info("created enriched memory schema", slog.String("pack_id", packID.String()))
 
 		if installErr := s.repo.InstallSchemaToProject(ctx, projectID, packID); installErr != nil {
@@ -1166,6 +1174,7 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		}
 		s.recordCandidateExtensions(ctx, jobID, resolution.Extensions)
 		s.recordBlockedGeneratedTypes(ctx, jobID, resolution.Blocked)
+		blockedTypes = resolution.Blocked
 		generated.ObjectTypes, uiConfigs = resolution.ObjectTypeSchemas, resolution.UIConfigs
 		generated.RelationshipTypes = resolveGeneratedRelationships(generated.RelationshipTypes, resolution.Renames)
 
@@ -1187,7 +1196,8 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		}
 		schemaID = packID
 		message = fmt.Sprintf("Created combined-enriched schema \"%s\" with %d types, %d rel types",
-			req.PackName, len(generated.ObjectTypes), len(generated.RelationshipTypes))
+			req.PackName, len(generated.ObjectTypes), len(generated.RelationshipTypes)) +
+			blockedTypesMessageSuffix(blockedTypes)
 		s.log.Info("created combined-enriched memory schema", slog.String("pack_id", packID.String()))
 
 		if installErr := s.repo.InstallSchemaToProject(ctx, projectID, packID); installErr != nil {
@@ -1258,6 +1268,7 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		}
 		s.recordCandidateExtensions(ctx, jobID, resolution.Extensions)
 		s.recordBlockedGeneratedTypes(ctx, jobID, resolution.Blocked)
+		blockedTypes = resolution.Blocked
 		generatedObjects, uiConfigs = resolution.ObjectTypeSchemas, resolution.UIConfigs
 		generatedRels = resolveGeneratedRelationships(generatedRels, resolution.Renames)
 
@@ -1279,7 +1290,8 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		}
 		schemaID = packID
 		message = fmt.Sprintf("Created sequential-enriched schema \"%s\" with %d types, %d rel types",
-			req.PackName, len(generatedObjects), len(generatedRels))
+			req.PackName, len(generatedObjects), len(generatedRels)) +
+			blockedTypesMessageSuffix(blockedTypes)
 		s.log.Info("created sequential-enriched memory schema", slog.String("pack_id", packID.String()))
 
 		if installErr := s.repo.InstallSchemaToProject(ctx, projectID, packID); installErr != nil {
@@ -1322,8 +1334,9 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 	}
 
 	return &FinalizeDiscoveryResponse{
-		SchemaID: schemaID,
-		Message:  message,
+		SchemaID:     schemaID,
+		Message:      message,
+		BlockedTypes: blockedTypes,
 	}, nil
 }
 
@@ -4008,10 +4021,35 @@ type mcpDiscoveryFinalizeRequest struct {
 	IncludedRels   []map[string]any
 }
 
+// mcpDiscoveryBlockedType mirrors mcp.DiscoveryBlockedType: one generated type
+// the finalize refused to install, with the reason it could not be placed.
+type mcpDiscoveryBlockedType struct {
+	TypeName string `json:"type_name"`
+	Reason   string `json:"reason"`
+}
+
 // mcpDiscoveryFinalizeResponse mirrors mcp.DiscoveryFinalizeResponse.
 type mcpDiscoveryFinalizeResponse struct {
 	SchemaID string `json:"schema_id"`
 	Message  string `json:"message"`
+	// BlockedTypes is carried through so the agent that called
+	// finalize-discovery — the caller that asked for the types — can report
+	// which generated names were refused and why, instead of only seeing a
+	// smaller installed count.
+	BlockedTypes []mcpDiscoveryBlockedType `json:"blocked_types,omitempty"`
+}
+
+// blockedTypesForMCP converts the domain's refusal report into the shape the
+// MCP adapter's response marshals.
+func blockedTypesForMCP(blocked []BlockedGeneratedType) []mcpDiscoveryBlockedType {
+	if len(blocked) == 0 {
+		return nil
+	}
+	out := make([]mcpDiscoveryBlockedType, 0, len(blocked))
+	for _, entry := range blocked {
+		out = append(out, mcpDiscoveryBlockedType{TypeName: entry.TypeName, Reason: entry.Reason})
+	}
+	return out
 }
 
 // FinalizeDiscoveryFromMCP is the mcp.DiscoveryFinalizer interface implementation.
@@ -4155,8 +4193,9 @@ func (s *Service) FinalizeDiscoveryFromMCP(ctx context.Context, req interface{})
 	}
 
 	return mcpDiscoveryFinalizeResponse{
-		SchemaID: resp.SchemaID.String(),
-		Message:  resp.Message,
+		SchemaID:     resp.SchemaID.String(),
+		Message:      resp.Message,
+		BlockedTypes: blockedTypesForMCP(resp.BlockedTypes),
 	}, nil
 }
 

@@ -74,6 +74,18 @@ type DiscoveryFinalizeRequest struct {
 type DiscoveryFinalizeResponse struct {
 	SchemaID string `json:"schema_id"`
 	Message  string `json:"message"`
+	// BlockedTypes names the generated types a create_rich* finalize refused to
+	// install and why. The agent asked for those types; without this list it
+	// only saw a smaller installed count and could not tell a refusal from a
+	// type that was never generated.
+	BlockedTypes []DiscoveryBlockedType `json:"blocked_types,omitempty"`
+}
+
+// DiscoveryBlockedType is one generated type a finalize refused to install,
+// with the reason it could not be placed in the project's type tree.
+type DiscoveryBlockedType struct {
+	TypeName string `json:"type_name"`
+	Reason   string `json:"reason"`
 }
 
 // DocumentSignalsReader fetches stored classification signals for a document.
@@ -128,7 +140,7 @@ func domainToolDefinitions() []ToolDefinition {
 			Name:          "finalize-discovery",
 			OutputSchema:  objectOutputSchema(),
 			RequiredScope: "schema:write",
-			Description:   "Finalize domain discovery by creating a new schema pack or extending an existing one. Provide document_id to create a new discovery job on the fly (no job_id needed). job_id is only needed when resuming an existing pending discovery job.",
+			Description:   "Finalize domain discovery by creating a new schema pack or extending an existing one. Provide document_id to create a new discovery job on the fly (no job_id needed). job_id is only needed when resuming an existing pending discovery job. The result reports blocked_types: generated types a create_rich* mode could not place in the project type tree and therefore did not install, each with its reason.",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertySchema{
