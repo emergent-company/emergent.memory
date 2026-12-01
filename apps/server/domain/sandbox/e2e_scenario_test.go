@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -409,7 +409,7 @@ func TestE2E_Security_ToolRestriction_BlocksDisallowedTools(t *testing.T) {
 			c := e.NewContext(req, rec)
 			c.SetPath(tt.path)
 
-			handler := middleware(func(c echo.Context) error {
+			handler := middleware(func(c *echo.Context) error {
 				return c.String(http.StatusOK, "ok")
 			})
 
@@ -444,7 +444,7 @@ func TestE2E_Security_ToolRestriction_AllToolsAllowed(t *testing.T) {
 			c := e.NewContext(req, rec)
 			c.SetPath("/api/v1/agent/workspaces/:id/" + tool)
 
-			handler := middleware(func(c echo.Context) error {
+			handler := middleware(func(c *echo.Context) error {
 				return c.String(http.StatusOK, "ok")
 			})
 
@@ -465,7 +465,7 @@ func TestE2E_Security_ToolRestriction_NilConfig_PassesThrough(t *testing.T) {
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/agent/workspaces/:id/bash")
 
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "ok")
 	})
 
@@ -489,7 +489,7 @@ func TestE2E_Security_ToolRestriction_DisabledConfig_PassesThrough(t *testing.T)
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/agent/workspaces/:id/bash")
 
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "ok")
 	})
 

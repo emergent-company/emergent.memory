@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -26,8 +26,7 @@ func runUpdateHandler(t *testing.T, repo orgRepository, id, body string) (*httpt
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("id")
-	c.SetParamValues(id)
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: id}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-1"})
 
 	h := NewHandler(testOrgService(repo))

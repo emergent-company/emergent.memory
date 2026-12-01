@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
@@ -61,8 +61,7 @@ func TestWebhookTrigger_RunIsUntrusted_CannotReachInternal(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/webhooks/agents/:hookId")
-	c.SetParamNames("hookId")
-	c.SetParamValues(hookID)
+	c.SetPathValues(echo.PathValues{{Name: "hookId", Value: hookID}})
 
 	err := h.ReceiveWebhook(c)
 	require.NoError(t, err)

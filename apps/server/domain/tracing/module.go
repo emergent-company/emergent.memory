@@ -7,8 +7,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/labstack/echo/v4"
-	"go.opentelemetry.io/contrib/instrumentation/github.com/labstack/echo/otelecho"
+	echootel "github.com/labstack/echo-otel/v5"
+	"github.com/labstack/echo/v5"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -207,17 +207,17 @@ func RegisterTracingLifecycle(lc fx.Lifecycle, p sdkProviderParam, log *slog.Log
 	})
 }
 
-// RegisterEchoMiddleware adds the otelecho middleware to the Echo instance.
+// RegisterEchoMiddleware adds the OpenTelemetry middleware to the Echo instance.
 // Skips health-check routes to avoid trace noise.
 func RegisterEchoMiddleware(e *echo.Echo, cfg *config.Config) {
 	if !cfg.Otel.Enabled() {
 		return
 	}
-	e.Use(otelecho.Middleware(
-		cfg.Otel.ServiceName,
-		otelecho.WithSkipper(func(c echo.Context) bool {
+	e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+		ServerName: cfg.Otel.ServiceName,
+		Skipper: func(c *echo.Context) bool {
 			p := c.Request().URL.Path
 			return p == "/health" || p == "/healthz" || p == "/ready"
-		}),
-	))
+		},
+	}))
 }

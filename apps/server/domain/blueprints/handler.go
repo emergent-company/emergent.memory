@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -36,7 +36,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints [post]
 // @Security     bearerAuth
-func (h *Handler) CreateBlueprint(c echo.Context) error {
+func (h *Handler) CreateBlueprint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var req CreateBlueprintRequest
@@ -86,7 +86,7 @@ func (h *Handler) CreateBlueprint(c echo.Context) error {
 // @Failure      502 {object} apperror.Error "Fetch failed"
 // @Router       /api/blueprints/import [post]
 // @Security     bearerAuth
-func (h *Handler) ImportBlueprint(c echo.Context) error {
+func (h *Handler) ImportBlueprint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var req ImportGitHubRequest
@@ -129,7 +129,7 @@ func (h *Handler) ImportBlueprint(c echo.Context) error {
 // @Failure      502 {object} apperror.Error "Fetch failed"
 // @Router       /api/blueprints/import/preview [post]
 // @Security     bearerAuth
-func (h *Handler) PreviewImport(c echo.Context) error {
+func (h *Handler) PreviewImport(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var req ImportGitHubRequest
@@ -178,7 +178,7 @@ func (h *Handler) PreviewImport(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints [get]
 // @Security     bearerAuth
-func (h *Handler) ListBlueprints(c echo.Context) error {
+func (h *Handler) ListBlueprints(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	nameFilter := c.QueryParam("name")
@@ -203,7 +203,7 @@ func (h *Handler) ListBlueprints(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetBlueprint(c echo.Context) error {
+func (h *Handler) GetBlueprint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -235,7 +235,7 @@ func (h *Handler) GetBlueprint(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{id} [put]
 // @Security     bearerAuth
-func (h *Handler) UpdateBlueprint(c echo.Context) error {
+func (h *Handler) UpdateBlueprint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -270,7 +270,7 @@ func (h *Handler) UpdateBlueprint(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{id}/publish [post]
 // @Security     bearerAuth
-func (h *Handler) PublishBlueprint(c echo.Context) error {
+func (h *Handler) PublishBlueprint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -312,7 +312,7 @@ func (h *Handler) PublishBlueprint(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{id}/deprecate [post]
 // @Security     bearerAuth
-func (h *Handler) DeprecateBlueprint(c echo.Context) error {
+func (h *Handler) DeprecateBlueprint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -357,7 +357,7 @@ func (h *Handler) DeprecateBlueprint(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{id}/versions [post]
 // @Security     bearerAuth
-func (h *Handler) NewVersion(c echo.Context) error {
+func (h *Handler) NewVersion(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -405,7 +405,7 @@ func (h *Handler) NewVersion(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{id}/apply [post]
 // @Security     bearerAuth
-func (h *Handler) ApplyBlueprint(c echo.Context) error {
+func (h *Handler) ApplyBlueprint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -444,7 +444,7 @@ func (h *Handler) ApplyBlueprint(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/catalog/install [post]
 // @Security     bearerAuth
-func (h *Handler) InstallCatalog(c echo.Context) error {
+func (h *Handler) InstallCatalog(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := user.ProjectID
@@ -484,7 +484,7 @@ func (h *Handler) InstallCatalog(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/blueprints/catalog [get]
 // @Security     bearerAuth
-func (h *Handler) ListCatalog(c echo.Context) error {
+func (h *Handler) ListCatalog(c *echo.Context) error {
 	cat, err := catalog.Load()
 	if err != nil {
 		return err
@@ -520,7 +520,7 @@ func (h *Handler) ListCatalog(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/blueprints/catalog/resolve [get]
 // @Security     bearerAuth
-func (h *Handler) ResolveCatalog(c echo.Context) error {
+func (h *Handler) ResolveCatalog(c *echo.Context) error {
 	q := strings.TrimSpace(c.QueryParam("q"))
 	if q == "" {
 		return apperror.NewBadRequest("q is required")
@@ -561,7 +561,7 @@ func (h *Handler) ResolveCatalog(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Unknown catalog type"
 // @Router       /api/blueprints/catalog/type [get]
 // @Security     bearerAuth
-func (h *Handler) GetCatalogType(c echo.Context) error {
+func (h *Handler) GetCatalogType(c *echo.Context) error {
 	name := strings.TrimSpace(c.QueryParam("name"))
 	if name == "" {
 		return apperror.NewBadRequest("name is required")
@@ -590,7 +590,7 @@ func (h *Handler) GetCatalogType(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{id}/apply/preview [post]
 // @Security     bearerAuth
-func (h *Handler) PreviewApplyBlueprint(c echo.Context) error {
+func (h *Handler) PreviewApplyBlueprint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -624,7 +624,7 @@ func (h *Handler) PreviewApplyBlueprint(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteBlueprint(c echo.Context) error {
+func (h *Handler) DeleteBlueprint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -651,7 +651,7 @@ func (h *Handler) DeleteBlueprint(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/name/{name}/versions [get]
 // @Security     bearerAuth
-func (h *Handler) ListVersionsByName(c echo.Context) error {
+func (h *Handler) ListVersionsByName(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	name := c.Param("name")
@@ -678,7 +678,7 @@ func (h *Handler) ListVersionsByName(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/applied [get]
 // @Security     bearerAuth
-func (h *Handler) ListAppliedBlueprints(c echo.Context) error {
+func (h *Handler) ListAppliedBlueprints(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := user.ProjectID
@@ -708,7 +708,7 @@ func (h *Handler) ListAppliedBlueprints(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{id}/unapply [post]
 // @Security     bearerAuth
-func (h *Handler) UnapplyBlueprint(c echo.Context) error {
+func (h *Handler) UnapplyBlueprint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -759,7 +759,7 @@ type UpsertModelOverridesRequest struct {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/model-overrides [get]
 // @Security     bearerAuth
-func (h *Handler) GetModelOverrides(c echo.Context) error {
+func (h *Handler) GetModelOverrides(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := user.ProjectID
@@ -791,7 +791,7 @@ func (h *Handler) GetModelOverrides(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/model-overrides [put]
 // @Security     bearerAuth
-func (h *Handler) UpsertModelOverrides(c echo.Context) error {
+func (h *Handler) UpsertModelOverrides(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := user.ProjectID
@@ -827,7 +827,7 @@ func (h *Handler) UpsertModelOverrides(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{name}/updates/check [post]
 // @Security     bearerAuth
-func (h *Handler) CheckBlueprintUpdates(c echo.Context) error {
+func (h *Handler) CheckBlueprintUpdates(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	name := c.Param("name")
@@ -859,7 +859,7 @@ func (h *Handler) CheckBlueprintUpdates(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{name}/updates [get]
 // @Security     bearerAuth
-func (h *Handler) GetBlueprintUpdates(c echo.Context) error {
+func (h *Handler) GetBlueprintUpdates(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	name := c.Param("name")
@@ -892,7 +892,7 @@ func (h *Handler) GetBlueprintUpdates(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{name}/updates/apply [post]
 // @Security     bearerAuth
-func (h *Handler) ApplyBlueprintUpdates(c echo.Context) error {
+func (h *Handler) ApplyBlueprintUpdates(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	name := c.Param("name")
@@ -938,7 +938,7 @@ type ApplyBlueprintUpdateRequest struct {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/{name}/updates/preview [post]
 // @Security     bearerAuth
-func (h *Handler) PreviewBlueprintUpdates(c echo.Context) error {
+func (h *Handler) PreviewBlueprintUpdates(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	name := c.Param("name")
@@ -971,7 +971,7 @@ func (h *Handler) PreviewBlueprintUpdates(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/blueprints/github-credentials [put]
 // @Security     bearerAuth
-func (h *Handler) SaveGithubCredentials(c echo.Context) error {
+func (h *Handler) SaveGithubCredentials(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := user.ProjectID

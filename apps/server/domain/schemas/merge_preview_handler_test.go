@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -17,15 +17,14 @@ import (
 // TestPreviewMergeHandlerValidation verifies the handler rejects a missing
 // projectId and an empty packs list before reaching the service layer.
 func TestPreviewMergeHandlerValidation(t *testing.T) {
-	newContext := func(t *testing.T, projectID, body string) echo.Context {
+	newContext := func(t *testing.T, projectID, body string) *echo.Context {
 		t.Helper()
 		e := echo.New()
 		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte(body)))
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		rec := httptest.NewRecorder()
 		c := e.NewContext(req, rec)
-		c.SetParamNames("projectId")
-		c.SetParamValues(projectID)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 		return c
 	}
 

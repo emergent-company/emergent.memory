@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -152,7 +152,7 @@ func (h *Handler) provisionContainer(ctx context.Context, ws *WorkspaceResponse,
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/agent/sandboxes [post]
 // @Security     bearerAuth
-func (h *Handler) CreateWorkspace(c echo.Context) error {
+func (h *Handler) CreateWorkspace(c *echo.Context) error {
 
 	var req CreateWorkspaceRequest
 	if err := c.Bind(&req); err != nil {
@@ -194,7 +194,7 @@ func (h *Handler) CreateWorkspace(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Sandbox not found"
 // @Router       /api/v1/agent/sandboxes/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetWorkspace(c echo.Context) error {
+func (h *Handler) GetWorkspace(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -226,7 +226,7 @@ func (h *Handler) GetWorkspace(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/agent/sandboxes [get]
 // @Security     bearerAuth
-func (h *Handler) ListWorkspaces(c echo.Context) error {
+func (h *Handler) ListWorkspaces(c *echo.Context) error {
 
 	filters := &ListFilters{
 		ContainerType:  ContainerType(c.QueryParam("container_type")),
@@ -254,7 +254,7 @@ func (h *Handler) ListWorkspaces(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Sandbox not found"
 // @Router       /api/v1/agent/sandboxes/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteWorkspace(c echo.Context) error {
+func (h *Handler) DeleteWorkspace(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -284,7 +284,7 @@ func (h *Handler) DeleteWorkspace(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Sandbox not found"
 // @Router       /api/v1/agent/sandboxes/{id}/stop [post]
 // @Security     bearerAuth
-func (h *Handler) StopWorkspace(c echo.Context) error {
+func (h *Handler) StopWorkspace(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -314,7 +314,7 @@ func (h *Handler) StopWorkspace(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Sandbox not found"
 // @Router       /api/v1/agent/sandboxes/{id}/resume [post]
 // @Security     bearerAuth
-func (h *Handler) ResumeWorkspace(c echo.Context) error {
+func (h *Handler) ResumeWorkspace(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -341,7 +341,7 @@ func (h *Handler) ResumeWorkspace(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/providers [get]
 // @Security     bearerAuth
-func (h *Handler) ListProviders(c echo.Context) error {
+func (h *Handler) ListProviders(c *echo.Context) error {
 
 	providers := h.orchestrator.ListProviders()
 	return c.JSON(http.StatusOK, providers)
@@ -361,7 +361,7 @@ func (h *Handler) ListProviders(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Sandbox not found"
 // @Router       /api/v1/agent/sandboxes/{id}/attach [post]
 // @Security     bearerAuth
-func (h *Handler) AttachSession(c echo.Context) error {
+func (h *Handler) AttachSession(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -399,7 +399,7 @@ func (h *Handler) AttachSession(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Sandbox not found"
 // @Router       /api/v1/agent/sandboxes/{id}/detach [post]
 // @Security     bearerAuth
-func (h *Handler) DetachSession(c echo.Context) error {
+func (h *Handler) DetachSession(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -430,7 +430,7 @@ func (h *Handler) DetachSession(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Snapshot creation failed"
 // @Router       /api/v1/agent/sandboxes/{id}/snapshot [post]
 // @Security     bearerAuth
-func (h *Handler) CreateSnapshot(c echo.Context) error {
+func (h *Handler) CreateSnapshot(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -461,7 +461,7 @@ func (h *Handler) CreateSnapshot(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Restore failed"
 // @Router       /api/v1/agent/sandboxes/from-snapshot [post]
 // @Security     bearerAuth
-func (h *Handler) CreateFromSnapshot(c echo.Context) error {
+func (h *Handler) CreateFromSnapshot(c *echo.Context) error {
 
 	var req CreateFromSnapshotRequest
 	if err := c.Bind(&req); err != nil {

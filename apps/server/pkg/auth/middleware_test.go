@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -137,14 +137,13 @@ func TestMiddleware_extractToken_SpecialCharactersInToken(t *testing.T) {
 
 // helpers for middleware unit tests
 
-func makeEchoCtx(projectIDParam string, user *AuthUser) echo.Context {
+func makeEchoCtx(projectIDParam string, user *AuthUser) *echo.Context {
 	e := echo.New()
 	req, _ := http.NewRequest("GET", "http://example.com/test", nil)
 	rec := &fakeResponseWriter{}
 	c := e.NewContext(req, rec)
 	if projectIDParam != "" {
-		c.SetParamNames("projectId")
-		c.SetParamValues(projectIDParam)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectIDParam}})
 	}
 	if user != nil {
 		c.Set(string(UserContextKey), user)
@@ -176,7 +175,7 @@ func TestRequireProjectTokenScope_AccountToken_AllowsAnyProject(t *testing.T) {
 	}
 
 	called := false
-	handler := m.RequireProjectTokenScope()(func(c echo.Context) error {
+	handler := m.RequireProjectTokenScope()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -203,7 +202,7 @@ func TestRequireProjectTokenScope_ProjectToken_BlocksDifferentProject(t *testing
 		Scopes:            []string{"data:read"},
 	}
 
-	handler := m.RequireProjectTokenScope()(func(c echo.Context) error {
+	handler := m.RequireProjectTokenScope()(func(c *echo.Context) error {
 		return nil
 	})
 
@@ -214,8 +213,8 @@ func TestRequireProjectTokenScope_ProjectToken_BlocksDifferentProject(t *testing
 	if err == nil {
 		t.Error("RequireProjectTokenScope() should have returned an error for mismatched project, got nil")
 	}
-	he, ok := err.(*echo.HTTPError)
-	if !ok || he.Code != http.StatusForbidden {
+	he, ok := err.(*apperror.StructuredHTTPError)
+	if !ok || he.HTTPStatus != http.StatusForbidden {
 		t.Errorf("RequireProjectTokenScope() error = %v, want 403 HTTPError", err)
 	}
 }
@@ -231,7 +230,7 @@ func TestRequireProjectTokenScope_ProjectToken_AllowsMatchingProject(t *testing.
 	}
 
 	called := false
-	handler := m.RequireProjectTokenScope()(func(c echo.Context) error {
+	handler := m.RequireProjectTokenScope()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -259,7 +258,7 @@ func TestRequireProjectTokenScope_OAuthSession_PassesThrough(t *testing.T) {
 	}
 
 	called := false
-	handler := m.RequireProjectTokenScope()(func(c echo.Context) error {
+	handler := m.RequireProjectTokenScope()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -278,7 +277,7 @@ func TestRequireProjectTokenScope_OAuthSession_PassesThrough(t *testing.T) {
 func TestRequireProjectMember_NoUser_Unauthorized(t *testing.T) {
 	m := &Middleware{}
 	called := false
-	handler := m.RequireProjectMember()(func(c echo.Context) error {
+	handler := m.RequireProjectMember()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -300,7 +299,7 @@ func TestRequireProjectMember_ProjectBoundToken_PassesThrough(t *testing.T) {
 	m := &Middleware{}
 	user := &AuthUser{ID: "user-1", APITokenID: "token-1", APITokenProjectID: "project-1"}
 	called := false
-	handler := m.RequireProjectMember()(func(c echo.Context) error {
+	handler := m.RequireProjectMember()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -321,7 +320,7 @@ func TestRequireProjectMember_AccountTokenMember_Allows(t *testing.T) {
 	}
 	user := &AuthUser{ID: "user-1", APITokenID: "token-1", APITokenProjectID: ""}
 	called := false
-	handler := m.RequireProjectMember()(func(c echo.Context) error {
+	handler := m.RequireProjectMember()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -342,7 +341,7 @@ func TestRequireProjectMember_AccountTokenNonMember_Forbidden(t *testing.T) {
 	}
 	user := &AuthUser{ID: "user-1", APITokenID: "token-1", APITokenProjectID: ""}
 	called := false
-	handler := m.RequireProjectMember()(func(c echo.Context) error {
+	handler := m.RequireProjectMember()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -364,7 +363,7 @@ func TestRequireProjectMember_OwnerlessAccountToken_PassesThrough(t *testing.T) 
 	m := &Middleware{}
 	user := &AuthUser{ID: "", APITokenID: "token-1", APITokenProjectID: ""}
 	called := false
-	handler := m.RequireProjectMember()(func(c echo.Context) error {
+	handler := m.RequireProjectMember()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -385,7 +384,7 @@ func TestRequireProjectMember_SessionMember_Allows(t *testing.T) {
 	}
 	user := &AuthUser{ID: "user-1"}
 	called := false
-	handler := m.RequireProjectMember()(func(c echo.Context) error {
+	handler := m.RequireProjectMember()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -406,7 +405,7 @@ func TestRequireProjectMember_SessionNonMember_Forbidden(t *testing.T) {
 	}
 	user := &AuthUser{ID: "user-1"}
 	called := false
-	handler := m.RequireProjectMember()(func(c echo.Context) error {
+	handler := m.RequireProjectMember()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -431,7 +430,7 @@ func TestRequireProjectMember_UnknownProject_NotFound(t *testing.T) {
 	}
 	user := &AuthUser{ID: "user-1"}
 	called := false
-	handler := m.RequireProjectMember()(func(c echo.Context) error {
+	handler := m.RequireProjectMember()(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -458,7 +457,7 @@ func TestRequireAPITokenScopes_AccountToken_BlocksMissingScope(t *testing.T) {
 		Scopes:     []string{"data:read"},
 	}
 
-	handler := m.RequireAPITokenScopes("projects:read")(func(c echo.Context) error {
+	handler := m.RequireAPITokenScopes("projects:read")(func(c *echo.Context) error {
 		return nil
 	})
 
@@ -468,8 +467,8 @@ func TestRequireAPITokenScopes_AccountToken_BlocksMissingScope(t *testing.T) {
 	if err == nil {
 		t.Error("RequireAPITokenScopes() should block token missing projects:read, got nil")
 	}
-	he, ok := err.(*echo.HTTPError)
-	if !ok || he.Code != http.StatusForbidden {
+	he, ok := err.(*apperror.StructuredHTTPError)
+	if !ok || he.HTTPStatus != http.StatusForbidden {
 		t.Errorf("RequireAPITokenScopes() error = %v, want 403 HTTPError", err)
 	}
 }
@@ -484,7 +483,7 @@ func TestRequireAPITokenScopes_AccountToken_AllowsWithScope(t *testing.T) {
 	}
 
 	called := false
-	handler := m.RequireAPITokenScopes("projects:read")(func(c echo.Context) error {
+	handler := m.RequireAPITokenScopes("projects:read")(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -511,7 +510,7 @@ func TestRequireAPITokenScopes_ProjectsWrite_ImpliesRead(t *testing.T) {
 	}
 
 	called := false
-	handler := m.RequireAPITokenScopes("projects:read")(func(c echo.Context) error {
+	handler := m.RequireAPITokenScopes("projects:read")(func(c *echo.Context) error {
 		called = true
 		return nil
 	})
@@ -609,15 +608,15 @@ func TestRequireProjectTokenScope_HeaderScopedFallback_BlocksMismatch(t *testing
 		Scopes:            []string{"data:read"},
 	}
 
-	handler := m.RequireProjectTokenScope()(func(c echo.Context) error { return nil })
+	handler := m.RequireProjectTokenScope()(func(c *echo.Context) error { return nil })
 
 	c := makeEchoCtx("", user) // no :projectId path param
 	err := handler(c)
 	if err == nil {
 		t.Fatal("RequireProjectTokenScope() should block a header project mismatching the token project")
 	}
-	he, ok := err.(*echo.HTTPError)
-	if !ok || he.Code != http.StatusForbidden {
+	he, ok := err.(*apperror.StructuredHTTPError)
+	if !ok || he.HTTPStatus != http.StatusForbidden {
 		t.Errorf("RequireProjectTokenScope() error = %v, want 403 HTTPError", err)
 	}
 }
@@ -633,7 +632,7 @@ func TestRequireProjectTokenScope_HeaderScopedFallback_AllowsMatch(t *testing.T)
 	}
 
 	called := false
-	handler := m.RequireProjectTokenScope()(func(c echo.Context) error { called = true; return nil })
+	handler := m.RequireProjectTokenScope()(func(c *echo.Context) error { called = true; return nil })
 
 	c := makeEchoCtx("", user)
 	if err := handler(c); err != nil {
@@ -655,7 +654,7 @@ func TestRequireProjectTokenScope_HeaderScopedFallback_EmptyHeaderPasses(t *test
 	}
 
 	called := false
-	handler := m.RequireProjectTokenScope()(func(c echo.Context) error { called = true; return nil })
+	handler := m.RequireProjectTokenScope()(func(c *echo.Context) error { called = true; return nil })
 
 	c := makeEchoCtx("", user)
 	if err := handler(c); err != nil {
@@ -676,7 +675,7 @@ func TestRequireProjectTokenScope_PathParamWinsOverHeader(t *testing.T) {
 		Scopes:            []string{"data:read"},
 	}
 
-	handler := m.RequireProjectTokenScope()(func(c echo.Context) error { return nil })
+	handler := m.RequireProjectTokenScope()(func(c *echo.Context) error { return nil })
 
 	// Path param mismatches the token even though the header matches; the
 	// path param must win (unchanged path-param semantics).
@@ -685,8 +684,8 @@ func TestRequireProjectTokenScope_PathParamWinsOverHeader(t *testing.T) {
 	if err == nil {
 		t.Fatal("RequireProjectTokenScope() should block a mismatched :projectId path param even when the header matches")
 	}
-	he, ok := err.(*echo.HTTPError)
-	if !ok || he.Code != http.StatusForbidden {
+	he, ok := err.(*apperror.StructuredHTTPError)
+	if !ok || he.HTTPStatus != http.StatusForbidden {
 		t.Errorf("RequireProjectTokenScope() error = %v, want 403 HTTPError", err)
 	}
 }
@@ -698,7 +697,7 @@ func TestRequireProjectMember_HeaderScopedFallback_AllowsMember(t *testing.T) {
 	}
 	user := &AuthUser{ID: "user-1", ProjectID: "project-header"}
 	called := false
-	handler := m.RequireProjectMember()(func(c echo.Context) error { called = true; return nil })
+	handler := m.RequireProjectMember()(func(c *echo.Context) error { called = true; return nil })
 
 	c := makeEchoCtx("", user) // no :projectId path param
 	if err := handler(c); err != nil {
@@ -715,7 +714,7 @@ func TestRequireProjectMember_HeaderScopedFallback_Forbidden(t *testing.T) {
 		orgMemberLookup:  func(_ context.Context, _, _ string) (bool, error) { return false, nil },
 	}
 	user := &AuthUser{ID: "user-1", ProjectID: "project-header"}
-	handler := m.RequireProjectMember()(func(c echo.Context) error { return nil })
+	handler := m.RequireProjectMember()(func(c *echo.Context) error { return nil })
 
 	c := makeEchoCtx("", user)
 	err := handler(c)
@@ -733,7 +732,7 @@ func TestRequireProjectMember_HeaderScopedFallback_NotFound(t *testing.T) {
 		orgMemberLookup:  func(_ context.Context, _, _ string) (bool, error) { return false, nil },
 	}
 	user := &AuthUser{ID: "user-1", ProjectID: "project-unknown"}
-	handler := m.RequireProjectMember()(func(c echo.Context) error { return nil })
+	handler := m.RequireProjectMember()(func(c *echo.Context) error { return nil })
 
 	c := makeEchoCtx("", user)
 	err := handler(c)
@@ -752,7 +751,7 @@ func TestRequireProjectMember_HeaderScopedFallback_EmptyProjectPasses(t *testing
 	}
 	user := &AuthUser{ID: "user-1", ProjectID: ""}
 	called := false
-	handler := m.RequireProjectMember()(func(c echo.Context) error { called = true; return nil })
+	handler := m.RequireProjectMember()(func(c *echo.Context) error { called = true; return nil })
 
 	c := makeEchoCtx("", user)
 	if err := handler(c); err != nil {
@@ -770,7 +769,7 @@ func TestRequireProjectMember_PathParamWinsOverHeader(t *testing.T) {
 		orgMemberLookup:  func(_ context.Context, _, _ string) (bool, error) { return true, nil },
 	}
 	user := &AuthUser{ID: "user-1", ProjectID: "project-header"}
-	handler := m.RequireProjectMember()(func(c echo.Context) error { return nil })
+	handler := m.RequireProjectMember()(func(c *echo.Context) error { return nil })
 
 	c := makeEchoCtx("project-path", user)
 	if err := handler(c); err != nil {
@@ -792,7 +791,7 @@ func TestRequireAPITokenScopes_OAuthSession_BypassesCheck(t *testing.T) {
 	}
 
 	called := false
-	handler := m.RequireAPITokenScopes("projects:read")(func(c echo.Context) error {
+	handler := m.RequireAPITokenScopes("projects:read")(func(c *echo.Context) error {
 		called = true
 		return nil
 	})

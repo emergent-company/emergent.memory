@@ -52,7 +52,7 @@ func TestHandleCreateShareInstanceInvalidEmail(t *testing.T) {
 	c, _ := newJSONContext(t, http.MethodPost,
 		`{"name":"Team A","tools":["entity-search"],"emails":["not-an-email"]}`,
 		adminUser(), []string{"projectId"}, []string{"proj-1"})
-	err := h.HandleCreateShareInstance(*c)
+	err := h.HandleCreateShareInstance(c)
 	assertAppError(t, err, 422)
 	assert.Empty(t, store.byID, "no instance may be created for a rejected invite list")
 	assert.Zero(t, tok.createCalls, "no token may be minted for a rejected invite list")
@@ -69,7 +69,7 @@ func TestHandleCreateShareInstanceEmailUnavailable(t *testing.T) {
 	c, rec := newJSONContext(t, http.MethodPost,
 		`{"name":"Team A","tools":["entity-search"],"emails":["alice@example.com"]}`,
 		adminUser(), []string{"projectId"}, []string{"proj-1"})
-	require.NoError(t, h.HandleCreateShareInstance(*c))
+	require.NoError(t, h.HandleCreateShareInstance(c))
 	require.Equal(t, http.StatusCreated, rec.Code)
 
 	var resp CreateShareInstanceResponse
@@ -89,7 +89,7 @@ func TestHandleRotateShareInstanceInvalidEmail(t *testing.T) {
 	h := newTestHandler(store, tok, &fakeAgentDir{})
 
 	c, _ := newJSONContext(t, http.MethodPost, `{"emails":["nope"]}`, adminUser(), []string{"projectId", "id"}, []string{"proj-1", "i1"})
-	err := h.HandleRotateShareInstance(*c)
+	err := h.HandleRotateShareInstance(c)
 	assertAppError(t, err, 422)
 	assert.Equal(t, "old", store.byID["i1"].TokenID, "token must not rotate on a rejected invite list")
 }
@@ -183,7 +183,7 @@ func TestHandleInviteShareInstanceEmailsExistingKey(t *testing.T) {
 
 	c, rec := newJSONContext(t, http.MethodPost, `{"emails":["alice@example.com"]}`,
 		adminUser(), []string{"projectId", "id"}, []string{"proj-1", "i1"})
-	require.NoError(t, h.HandleInviteShareInstance(*c))
+	require.NoError(t, h.HandleInviteShareInstance(c))
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	var resp InviteShareInstanceResponse
@@ -206,7 +206,7 @@ func TestHandleInviteShareInstanceInvalidEmail(t *testing.T) {
 
 	c, _ := newJSONContext(t, http.MethodPost, `{"emails":["nope"]}`,
 		adminUser(), []string{"projectId", "id"}, []string{"proj-1", "i1"})
-	err := h.HandleInviteShareInstance(*c)
+	err := h.HandleInviteShareInstance(c)
 	assertAppError(t, err, 422)
 	assert.Zero(t, tok.getByIDCalls, "a rejected invite list must not recover the key")
 }
@@ -222,7 +222,7 @@ func TestHandleInviteShareInstanceNoRecipients(t *testing.T) {
 	for _, body := range []string{`{"emails":[]}`, `{}`, `{"emails":["","  "]}`} {
 		c, _ := newJSONContext(t, http.MethodPost, body,
 			adminUser(), []string{"projectId", "id"}, []string{"proj-1", "i1"})
-		err := h.HandleInviteShareInstance(*c)
+		err := h.HandleInviteShareInstance(c)
 		assertAppError(t, err, 400)
 	}
 	assert.Zero(t, tok.getByIDCalls)

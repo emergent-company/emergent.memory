@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -487,7 +487,7 @@ func TestRequireShareLink_IgnoresForgedProjectID(t *testing.T) {
 	c.Set(string(auth.UserContextKey), user)
 
 	var gotBinding *ShareLinkBinding
-	next := func(c echo.Context) error {
+	next := func(c *echo.Context) error {
 		gotBinding = shareBindingFromContext(c.Request().Context())
 		return nil
 	}

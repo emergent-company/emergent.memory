@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/internal/storage"
@@ -177,7 +177,7 @@ func truncateMessage(s string, limit int) string {
 // @Success      200 {object} HealthResponse "Service is healthy or degraded"
 // @Success      503 {object} HealthResponse "Service is unhealthy"
 // @Router       /health [get]
-func (h *Handler) Health(c echo.Context) error {
+func (h *Handler) Health(c *echo.Context) error {
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 5*time.Second)
 	defer cancel()
 
@@ -459,7 +459,7 @@ func (h *Handler) scopeAuthorityInfo() *ScopeAuthorityInfo {
 // @Success      200 {object} map[string]any "scope-authority posture"
 // @Router       /api/health/scope-authority [get]
 // @Security     bearerAuth
-func (h *Handler) ScopeAuthority(c echo.Context) error {
+func (h *Handler) ScopeAuthority(c *echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]any{
 		"scope_authority": h.scopeAuthorityInfo(),
 	})
@@ -472,7 +472,7 @@ func (h *Handler) ScopeAuthority(c echo.Context) error {
 // @Produce      plain
 // @Success      200 {string} string "OK"
 // @Router       /healthz [get]
-func (h *Handler) Healthz(c echo.Context) error {
+func (h *Handler) Healthz(c *echo.Context) error {
 	return c.String(http.StatusOK, "OK")
 }
 
@@ -485,7 +485,7 @@ func (h *Handler) Healthz(c echo.Context) error {
 // @Success      200 {object} map[string]any "Service is ready"
 // @Success      503 {object} map[string]any "Service is not ready"
 // @Router       /ready [get]
-func (h *Handler) Ready(c echo.Context) error {
+func (h *Handler) Ready(c *echo.Context) error {
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 5*time.Second)
 	defer cancel()
 
@@ -512,7 +512,7 @@ func (h *Handler) Ready(c echo.Context) error {
 // @Failure      404 {object} map[string]any "Not found in production"
 // @Router       /debug [get]
 // @Security     bearerAuth
-func (h *Handler) Debug(c echo.Context) error {
+func (h *Handler) Debug(c *echo.Context) error {
 	if h.cfg.Environment == "production" {
 		return apperror.ErrNotFound
 	}
@@ -545,7 +545,7 @@ func (h *Handler) Debug(c echo.Context) error {
 // Diagnose returns detailed DB and server diagnostics
 // @Router /api/diagnostics [get]
 // @Security     bearerAuth
-func (h *Handler) Diagnose(c echo.Context) error {
+func (h *Handler) Diagnose(c *echo.Context) error {
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 10*time.Second)
 	defer cancel()
 

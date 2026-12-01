@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -182,7 +182,7 @@ func TestDeviceWorkItemWriteScopeCarveOut(t *testing.T) {
 		m := &Middleware{}
 		e := echo.New()
 		e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-			return func(c echo.Context) error {
+			return func(c *echo.Context) error {
 				c.Set(string(UserContextKey), user)
 				return next(c)
 			}
@@ -195,7 +195,7 @@ func TestDeviceWorkItemWriteScopeCarveOut(t *testing.T) {
 			"retry", "unblock", "cancel", "comments",
 		} {
 			path := "/:canonicalId/" + action
-			work.POST(path, func(c echo.Context) error {
+			work.POST(path, func(c *echo.Context) error {
 				return c.NoContent(http.StatusNoContent)
 			})
 		}

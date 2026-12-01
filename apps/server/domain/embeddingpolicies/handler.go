@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -32,7 +32,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/graph/embedding-policies [get]
 // @Security     bearerAuth
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	// Get project_id from query param (required for this endpoint)
 	projectID := c.QueryParam("project_id")
 	if projectID == "" {
@@ -70,7 +70,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/graph/embedding-policies/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetByID(c echo.Context) error {
+func (h *Handler) GetByID(c *echo.Context) error {
 	// Get project_id from query param (required for this endpoint)
 	projectID := c.QueryParam("project_id")
 	if projectID == "" {
@@ -106,7 +106,7 @@ func (h *Handler) GetByID(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/graph/embedding-policies [post]
 // @Security     bearerAuth
-func (h *Handler) Create(c echo.Context) error {
+func (h *Handler) Create(c *echo.Context) error {
 
 	var req CreateRequest
 	if err := c.Bind(&req); err != nil {
@@ -152,7 +152,7 @@ func (h *Handler) Create(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/graph/embedding-policies/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) Update(c echo.Context) error {
+func (h *Handler) Update(c *echo.Context) error {
 	// Get project_id from query param (required for this endpoint)
 	projectID := c.QueryParam("project_id")
 	if projectID == "" {
@@ -194,7 +194,7 @@ func (h *Handler) Update(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/graph/embedding-policies/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) Delete(c echo.Context) error {
+func (h *Handler) Delete(c *echo.Context) error {
 	// Get project_id from query param (required for this endpoint)
 	projectID := c.QueryParam("project_id")
 	if projectID == "" {

@@ -10,7 +10,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	_ "golang.org/x/image/webp"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -57,7 +57,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/user/profile [get]
 // @Security     bearerAuth
-func (h *Handler) Get(c echo.Context) error {
+func (h *Handler) Get(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	profile, err := h.svc.GetByID(c.Request().Context(), user.ID)
@@ -81,7 +81,7 @@ func (h *Handler) Get(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/user/profile [put]
 // @Security     bearerAuth
-func (h *Handler) Update(c echo.Context) error {
+func (h *Handler) Update(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var req UpdateProfileRequest
@@ -130,7 +130,7 @@ func (h *Handler) Update(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/user/avatar [put]
 // @Security     bearerAuth
-func (h *Handler) Upload(c echo.Context) error {
+func (h *Handler) Upload(c *echo.Context) error {
 	user := auth.GetUser(c)
 	if user == nil {
 		return apperror.ErrUnauthorized
@@ -203,7 +203,7 @@ func (h *Handler) Upload(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/user/avatar [get]
 // @Security     bearerAuth
-func (h *Handler) GetAvatar(c echo.Context) error {
+func (h *Handler) GetAvatar(c *echo.Context) error {
 	user := auth.GetUser(c)
 	if user == nil {
 		return apperror.ErrUnauthorized
@@ -233,7 +233,7 @@ func (h *Handler) GetAvatar(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/user/avatar [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteAvatar(c echo.Context) error {
+func (h *Handler) DeleteAvatar(c *echo.Context) error {
 	user := auth.GetUser(c)
 	if user == nil {
 		return apperror.ErrUnauthorized

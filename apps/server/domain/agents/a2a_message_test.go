@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -19,7 +19,7 @@ import (
 
 // newA2AMessageContext builds an Echo context with an optional body and optional
 // authenticated project user.
-func newA2AMessageContext(method, path, body string, authed bool) (echo.Context, *httptest.ResponseRecorder) {
+func newA2AMessageContext(method, path, body string, authed bool) (*echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -410,8 +410,7 @@ func TestA2ASendMessage_SurfaceAction_NoContext_Returns400(t *testing.T) {
 func TestA2AGetTask_NoAuth_Returns401(t *testing.T) {
 	h := newTestA2AHandler()
 	c, _ := newA2AMessageContext(http.MethodGet, "/tasks/t1", "", false)
-	c.SetParamNames("id")
-	c.SetParamValues("t1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "t1"}})
 
 	err := h.GetTask(c)
 	require.Error(t, err)
@@ -423,8 +422,7 @@ func TestA2AGetTask_NoAuth_Returns401(t *testing.T) {
 func TestA2AGetTask_MissingID_Returns404(t *testing.T) {
 	h := newTestA2AHandler()
 	c, rec := newA2AMessageContext(http.MethodGet, "/tasks/", "", true)
-	c.SetParamNames("id")
-	c.SetParamValues("")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: ""}})
 
 	require.NoError(t, h.GetTask(c))
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -434,8 +432,7 @@ func TestA2AGetTask_MissingID_Returns404(t *testing.T) {
 func TestA2AGetTask_ValidID_ReachesRepo_Panics(t *testing.T) {
 	h := newTestA2AHandler()
 	c, _ := newA2AMessageContext(http.MethodGet, "/tasks/t1", "", true)
-	c.SetParamNames("id")
-	c.SetParamValues("t1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "t1"}})
 
 	assertPanics(t, func() { _ = h.GetTask(c) })
 }
@@ -462,8 +459,7 @@ func TestA2AListTasks_UnknownStatus_Returns400(t *testing.T) {
 func TestA2ACancelTask_NoAuth_Returns401(t *testing.T) {
 	h := newTestA2AHandler()
 	c, _ := newA2AMessageContext(http.MethodPost, "/tasks/t1:cancel", "", false)
-	c.SetParamNames("id")
-	c.SetParamValues("t1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "t1"}})
 
 	err := h.CancelTask(c)
 	require.Error(t, err)
@@ -475,8 +471,7 @@ func TestA2ACancelTask_NoAuth_Returns401(t *testing.T) {
 func TestA2ACancelTask_MissingID_Returns404(t *testing.T) {
 	h := newTestA2AHandler()
 	c, rec := newA2AMessageContext(http.MethodPost, "/tasks/:cancel", "", true)
-	c.SetParamNames("id")
-	c.SetParamValues("")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: ""}})
 
 	require.NoError(t, h.CancelTask(c))
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -486,8 +481,7 @@ func TestA2ACancelTask_MissingID_Returns404(t *testing.T) {
 func TestA2ASubscribeTask_NoAuth_Returns401(t *testing.T) {
 	h := newTestA2AHandler()
 	c, _ := newA2AMessageContext(http.MethodPost, "/tasks/t1:subscribe", "", false)
-	c.SetParamNames("id")
-	c.SetParamValues("t1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "t1"}})
 
 	err := h.SubscribeTask(c)
 	require.Error(t, err)
@@ -499,8 +493,7 @@ func TestA2ASubscribeTask_NoAuth_Returns401(t *testing.T) {
 func TestA2ASubscribeTask_MissingID_Returns404(t *testing.T) {
 	h := newTestA2AHandler()
 	c, rec := newA2AMessageContext(http.MethodPost, "/tasks/:subscribe", "", true)
-	c.SetParamNames("id")
-	c.SetParamValues("")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: ""}})
 
 	require.NoError(t, h.SubscribeTask(c))
 	assert.Equal(t, http.StatusNotFound, rec.Code)
@@ -666,8 +659,7 @@ func TestA2AGetTask_InternalErrorDoesNotLeak(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "u", ProjectID: "proj-test-id"})
-	c.SetParamNames("id")
-	c.SetParamValues("task-123")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "task-123"}})
 
 	require.NoError(t, h.GetTask(c))
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)

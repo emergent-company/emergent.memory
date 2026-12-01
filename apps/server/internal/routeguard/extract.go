@@ -3,9 +3,9 @@
 // checked-in route→authority table can be kept honest by CI.
 //
 // The extractor is an AST scan (go/ast) of apps/server/domain/*/*.go. Runtime
-// enumeration via e.Routes() was deliberately NOT used: Echo bakes the group
+// enumeration via e.Router().Routes() was deliberately NOT used: Echo bakes the group
 // middleware chain into the final handler with no introspection API, so
-// e.Routes() cannot reveal the authority tier at all — and the existing
+// e.Router().Routes() cannot reveal the authority tier at all — and the existing
 // testutil boot path is an incomplete manual mirror of production (it omits
 // devtools, docs, backups, journal, A2A, share, and the extraction control
 // routes, and adds test-only /api/test/* routes). The single source of truth
@@ -27,7 +27,7 @@
 // (tier-neutral) check first and then delegates:
 //
 //	e.POST("/api/webhooks/mailgun", h.handleWithRateLimit)
-//	// func (h *H) handleWithRateLimit(c echo.Context) error { ...check...; return h.Handle(c) }
+//	// func (h *H) handleWithRateLimit(c *echo.Context) error { ...check...; return h.Handle(c) }
 //
 // Any registration style the extractor cannot classify fails closed
 // (Result.Unclassified / non-zero exit). To add support for a genuinely new
@@ -710,9 +710,10 @@ func (x *extractor) classifyMiddleware(expr ast.Expr) (middleware, bool) {
 			return middleware{"RequireShareLink", ""}, true
 		case "RequireShareIdentity":
 			return middleware{"RequireShareIdentity", ""}, true
-		case "Middleware":
-			// otelecho.Middleware / middleware.* are decorative global middleware.
-			if id, ok := sel.X.(*ast.Ident); ok && (id.Name == "otelecho" || id.Name == "middleware") {
+		case "Middleware", "NewMiddleware", "NewMiddlewareWithConfig":
+			// echootel.NewMiddleware* (the v5 OpenTelemetry middleware) and
+			// middleware.* are decorative global middleware.
+			if id, ok := sel.X.(*ast.Ident); ok && (id.Name == "echootel" || id.Name == "otelecho" || id.Name == "middleware") {
 				return middleware{"otel/echo middleware", ""}, true
 			}
 		}

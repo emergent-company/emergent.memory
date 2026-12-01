@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
@@ -64,7 +64,7 @@ func TestNewEchoClientIPTrust(t *testing.T) {
 				Log:        log,
 				HTTPLogger: &logger.HTTPLogger{},
 			})
-			e.GET("/client-ip", func(c echo.Context) error {
+			e.GET("/client-ip", func(c *echo.Context) error {
 				return c.String(http.StatusOK, c.RealIP())
 			})
 

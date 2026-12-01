@@ -154,7 +154,7 @@ func TestHandleListAgentSessionsHappyPath(t *testing.T) {
 
 	h := NewHandler(f.svc, slog.Default(), nil)
 	c, rec := newJSONContext(t, http.MethodGet, "", adminUser(), []string{"projectId", "id"}, []string{"proj-1", "ep-1"})
-	require.NoError(t, h.HandleListAgentSessions(*c))
+	require.NoError(t, h.HandleListAgentSessions(c))
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	// Wire contract: snake_case keys, key label, no message content.
@@ -178,7 +178,7 @@ func TestHandleListAgentSessionsEmpty(t *testing.T) {
 	f := newEndpointTestFixture()
 	h := NewHandler(f.svc, slog.Default(), nil)
 	c, rec := newJSONContext(t, http.MethodGet, "", adminUser(), []string{"projectId", "id"}, []string{"proj-1", "ep-1"})
-	require.NoError(t, h.HandleListAgentSessions(*c))
+	require.NoError(t, h.HandleListAgentSessions(c))
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"sessions":[]`)
 }
@@ -187,8 +187,8 @@ func TestHandleListAgentSessionsInvalidStatus(t *testing.T) {
 	f := newEndpointTestFixture()
 	h := NewHandler(f.svc, slog.Default(), nil)
 	c, _ := newJSONContext(t, http.MethodGet, "", adminUser(), []string{"projectId", "id"}, []string{"proj-1", "ep-1"})
-	(*c).Request().URL.RawQuery = "status=bogus"
-	err := h.HandleListAgentSessions(*c)
+	(c).Request().URL.RawQuery = "status=bogus"
+	err := h.HandleListAgentSessions(c)
 	assertAppError(t, err, http.StatusBadRequest)
 }
 
@@ -196,7 +196,7 @@ func TestHandleListAgentSessionsCrossProjectNotFound(t *testing.T) {
 	f := newEndpointTestFixture()
 	h := NewHandler(f.svc, slog.Default(), nil)
 	c, _ := newJSONContext(t, http.MethodGet, "", adminUser(), []string{"projectId", "id"}, []string{"proj-2", "ep-1"})
-	err := h.HandleListAgentSessions(*c)
+	err := h.HandleListAgentSessions(c)
 	assertAppError(t, err, http.StatusNotFound)
 }
 
@@ -205,7 +205,7 @@ func TestHandleListAgentSessionsNonAdminForbidden(t *testing.T) {
 	f.tokenSvc.role = "project_user"
 	h := NewHandler(f.svc, slog.Default(), nil)
 	c, _ := newJSONContext(t, http.MethodGet, "", adminUser(), []string{"projectId", "id"}, []string{"proj-1", "ep-1"})
-	err := h.HandleListAgentSessions(*c)
+	err := h.HandleListAgentSessions(c)
 	assertAppError(t, err, http.StatusForbidden)
 }
 

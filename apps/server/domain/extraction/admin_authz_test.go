@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/extraction"
@@ -48,8 +48,6 @@ func newAdminEchoWithResolver(t *testing.T, testDB *testutil.TestDB, resolver ex
 	handler := extraction.NewAdminHandler(jobsSvc, nil, "", nil)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	extraction.RegisterAdminRoutes(e, handler, am)
 

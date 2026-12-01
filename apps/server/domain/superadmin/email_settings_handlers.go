@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/email"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -15,7 +15,7 @@ import (
 // superadmin-only email settings API and keeps all secrets write-only.
 
 // GetEmailSettings returns the non-secret instance email settings.
-func (h *Handler) GetEmailSettings(c echo.Context) error {
+func (h *Handler) GetEmailSettings(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}
@@ -29,7 +29,7 @@ func (h *Handler) GetEmailSettings(c echo.Context) error {
 type updateEmailSettingsRequest = email.SettingsInput
 
 // UpdateEmailSettings validates, applies to Zitadel, and persists the settings.
-func (h *Handler) UpdateEmailSettings(c echo.Context) error {
+func (h *Handler) UpdateEmailSettings(c *echo.Context) error {
 	user, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull)
 	if err != nil {
 		return err
@@ -77,7 +77,7 @@ type testEmailRequest struct {
 }
 
 // TestEmailSettings sends a test message using the effective configuration.
-func (h *Handler) TestEmailSettings(c echo.Context) error {
+func (h *Handler) TestEmailSettings(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
@@ -32,8 +32,7 @@ func callRoute(t *testing.T, handler echo.HandlerFunc, method, requestPath strin
 		httptest.NewRequest(method, "/coverage/"+requestPath, nil),
 		httptest.NewRecorder(),
 	)
-	c.SetParamNames("*")
-	c.SetParamValues(requestPath)
+	c.SetPathValues(echo.PathValues{{Name: "*", Value: requestPath}})
 	return handler(c)
 }
 
@@ -82,8 +81,7 @@ func callRouteAt(t *testing.T, handler echo.HandlerFunc, prefix, requestPath str
 		httptest.NewRequest(http.MethodGet, prefix+requestPath, nil),
 		httptest.NewRecorder(),
 	)
-	c.SetParamNames("*")
-	c.SetParamValues(requestPath)
+	c.SetPathValues(echo.PathValues{{Name: "*", Value: requestPath}})
 	return handler(c)
 }
 

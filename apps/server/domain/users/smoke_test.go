@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/users"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -20,7 +20,7 @@ func TestRegisterRoutes(t *testing.T) {
 	users.RegisterRoutes(e, h, &auth.Middleware{})
 
 	got := map[string]bool{}
-	for _, r := range e.Routes() {
+	for _, r := range e.Router().Routes() {
 		got[r.Method+" "+r.Path] = true
 	}
 

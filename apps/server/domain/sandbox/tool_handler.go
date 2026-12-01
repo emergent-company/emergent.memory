@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -18,7 +18,7 @@ const (
 
 // getWorkspaceAndProvider validates the workspace ID, checks status, and returns the workspace + provider.
 // It also updates last_used_at asynchronously.
-func (h *Handler) getWorkspaceAndProvider(c echo.Context) (*WorkspaceResponse, Provider, error) {
+func (h *Handler) getWorkspaceAndProvider(c *echo.Context) (*WorkspaceResponse, Provider, error) {
 	user := auth.GetUser(c)
 	if user == nil {
 		return nil, nil, apperror.ErrUnauthorized
@@ -72,7 +72,7 @@ func (h *Handler) getWorkspaceAndProvider(c echo.Context) (*WorkspaceResponse, P
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/{id}/bash [post]
 // @Security     bearerAuth
-func (h *Handler) BashTool(c echo.Context) error {
+func (h *Handler) BashTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -133,7 +133,7 @@ func (h *Handler) BashTool(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "File not found"
 // @Router       /api/v1/agent/sandboxes/{id}/read [post]
 // @Security     bearerAuth
-func (h *Handler) ReadTool(c echo.Context) error {
+func (h *Handler) ReadTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -181,7 +181,7 @@ func (h *Handler) ReadTool(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/{id}/write [post]
 // @Security     bearerAuth
-func (h *Handler) WriteTool(c echo.Context) error {
+func (h *Handler) WriteTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -223,7 +223,7 @@ func (h *Handler) WriteTool(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "File not found"
 // @Router       /api/v1/agent/sandboxes/{id}/edit [post]
 // @Security     bearerAuth
-func (h *Handler) EditTool(c echo.Context) error {
+func (h *Handler) EditTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -319,7 +319,7 @@ func (h *Handler) EditTool(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/{id}/glob [post]
 // @Security     bearerAuth
-func (h *Handler) GlobTool(c echo.Context) error {
+func (h *Handler) GlobTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -366,7 +366,7 @@ func (h *Handler) GlobTool(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/{id}/grep [post]
 // @Security     bearerAuth
-func (h *Handler) GrepTool(c echo.Context) error {
+func (h *Handler) GrepTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -454,7 +454,7 @@ func parseGrepOutput(output string) []GrepMatch {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/{id}/git [post]
 // @Security     bearerAuth
-func (h *Handler) GitTool(c echo.Context) error {
+func (h *Handler) GitTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
