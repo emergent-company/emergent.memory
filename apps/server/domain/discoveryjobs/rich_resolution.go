@@ -238,6 +238,15 @@ func (s *Service) resolveGeneratedPack(
 			if !survivors[i] {
 				continue
 			}
+			// A registered name is placed by the project's own row, not by the
+			// declaration: the write path below overwrites its edge with
+			// reg.Parent, so a declared parent on that name is not a placement
+			// input at all. Resolving it anyway refused a type the project
+			// already holds — the pack lost a name it was meant to reuse and a
+			// refusal was recorded for a type that was never unplaceable.
+			if _, registered := registeredByKey[foldedTypeName(merged[i].TypeName)]; registered {
+				continue
+			}
 			parent := strings.TrimSpace(merged[i].Parent)
 			if parent == "" || strings.EqualFold(parent, catalog.RootTypeName) {
 				continue
@@ -381,9 +390,13 @@ func registeredDefinitionMap(reg RegisteredType) (JSONMap, bool) {
 // so the two currently coincide, but a future one would make the taxonomy wider
 // than the install tree. An edge naming a type the project does not hold is one
 // the install tree cannot resolve, so the taxonomy is not admitted here whatever
-// it carries. This is the scope schemas.CatalogueView reads at install time
-// (folded canonical names only); the labels are added here because resolving
-// them to their canonical name is exactly what makes such an edge installable.
+// it carries.
+//
+// The scope is the vocabulary schemas.CatalogueView carries: its keys are the
+// folded canonical names of the shipped catalogue, so a canonical name is the
+// only spelling an installed edge can carry. The labels are added on top of it
+// so that a declared edge spelled as one can be mapped onto that name instead of
+// being written verbatim.
 func (s *Service) catalogueParentScope() map[string]string {
 	scope := make(map[string]string)
 	if s.catalog == nil {

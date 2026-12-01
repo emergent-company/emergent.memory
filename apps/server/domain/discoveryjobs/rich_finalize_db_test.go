@@ -441,3 +441,48 @@ func TestCreateRichPathsIgnoreATaxonomyOnlyParent(t *testing.T) {
 		})
 	}
 }
+
+// TestCreateRichPathsKeepARegisteredTypeWithAnUnplaceableParent closes the hole
+// the placement fixpoint had. Placement asks whether a type's *declared* parent
+// resolves, but the write path discards that parent for a name the project
+// already holds: the pack carries the project's stored edge (reg.Parent). So the
+// declared parent is not placement input for a registered name — resolving it
+// anyway refused a type that is already placed, dropping it from the pack and
+// recording a refusal for a type the project still holds.
+func TestCreateRichPathsKeepARegisteredTypeWithAnUnplaceableParent(t *testing.T) {
+	for _, mode := range richModes {
+		t.Run(mode, func(t *testing.T) {
+			h := newRichFinalizeHarness(t, "rich_registered_bad_parent_"+strings.ReplaceAll(mode, "_", ""))
+			h.seedRegisteredEdge(t)
+
+			packID, jobID, resp := h.finalize(t, mode, []IncludedType{{
+				TypeName:           "Person",
+				Parent:             "NoSuchParent",
+				Properties:         map[string]any{"name": map[string]any{"type": "string"}},
+				RequiredProperties: []string{"name"},
+			}})
+
+			pack, err := h.repo.GetMemorySchema(h.ctx, packID)
+			require.NoError(t, err)
+			require.Contains(t, pack.ObjectTypeSchemas, "Person",
+				"a type the project already holds must not be dropped for a parent the reuse branch discards")
+
+			person := h.packDefinition(t, packID, "Person")
+			require.Equal(t, "Agent", person["parent"],
+				"a registered name is written with its stored edge, never the declared one")
+
+			blocked, err := h.repo.GetCandidatesByJob(h.ctx, jobID, CandidateStatusBlocked)
+			require.NoError(t, err)
+			require.Empty(t, blocked, "a registered type is placed by definition; it is not a refusal")
+			require.Empty(t, resp.BlockedTypes, "the response must not report a refusal either")
+
+			require.Equal(t, 1, h.registryRowCount(t, "Person"),
+				"reuse must not materialise a second Person row")
+
+			served, _ := h.servedType(t, "Person")
+			require.Equal(t, "Agent", served.Parent,
+				"the compiled read must still serve the project's edge")
+			require.Contains(t, served.Ancestors, "Agent")
+		})
+	}
+}
