@@ -7,12 +7,35 @@
 # gvisor/runsc), so a caller forwarding `runsc` skips the runner assertion and
 # both post-run greps and dies later inside a materialisation subtest (#1647).
 #
-# The fix is a normalisation step plus two gate lines in
-# .github/workflows/e2e.yml -- and that is the one tree a coding-agent lane
-# cannot push: the GitHub App installation token has no `workflows` permission,
-# so any push touching .github/workflows/** is refused by the remote (the same
-# constraint scripts/preflight/fetch-hygiene.baseline records). The entry is a
-# TODO handed to a human, not a permanent exemption: the same PR that applies
-# the workflow change deletes this line, and the guard fails on a stale entry,
-# so the list can only shrink.
+# The fix is the hunk below in .github/workflows/e2e.yml -- and that is the one
+# tree a coding-agent lane cannot push: the GitHub App installation token has no
+# `workflows` permission, so any push touching .github/workflows/** is refused
+# by the remote (the same constraint scripts/preflight/fetch-hygiene.baseline
+# records). The entry is a TODO handed to a human, not a permanent exemption:
+# the same change that applies the hunk deletes the line below, and the guard
+# fails on a stale entry, so the list can only shrink.
+#
+# The hunk: a `Resolve the sandbox runtime` step right after `Checkout`, and the
+# two gate lines it feeds.
+#
+#     - name: Resolve the sandbox runtime
+#       id: runtime
+#       run: |
+#         set -euo pipefail
+#         requested="${MEMORY_SANDBOX_RUNTIME:-}"
+#         canonical="$(bash .github/scripts/sandbox-runtime.sh "${requested}")"
+#         echo "sandbox runtime: requested '${requested}' -> '${canonical}'"
+#         # The step gate below, the tests and the post-run greps read this one.
+#         echo "SANDBOX_RUNTIME_CANONICAL=${canonical}" >> "$GITHUB_ENV"
+#         # The suite reads MEMORY_SANDBOX_RUNTIME: hand it the canonical word.
+#         echo "MEMORY_SANDBOX_RUNTIME=${canonical}" >> "$GITHUB_ENV"
+#
+#     # `Require the runsc runtime`, replacing the raw comparison:
+#     if: env.SANDBOX_RUNTIME_CANONICAL == 'gvisor'
+#
+#     # the post-run grep block of `Run Docker-backed sandbox tests`:
+#     if [ "${SANDBOX_RUNTIME_CANONICAL}" = "gvisor" ]; then
+#
+# Apply it in a lane with `workflows: write` (or by hand), delete the line below
+# in the same change, and the guard takes over from there.
 .github/workflows/e2e.yml
