@@ -1,13 +1,16 @@
-// Package githubfetch downloads and safely extracts a GitHub repository
-// tarball. It exists so more than one domain can fetch a repository without
-// importing another domain: blueprints own blueprint manifests, skills own
-// skill bundles, and both need exactly the same codeload rule — a fixed
-// codeload.github.com origin, an https redirect policy bound to that host, a
-// bounded download, and an extraction that refuses symlinks and every
-// non-regular entry.
+// Package githubfetch downloads and safely extracts an archive for an import.
+// It exists so more than one domain can fetch content without importing another
+// domain: blueprints own blueprint manifests, skills own skill bundles.
 //
-// The fetch is domain-neutral: it returns the path of the extracted tree (and a
-// cleanup function) and leaves manifest and bundle parsing to the caller.
+// It has two entry points, with deliberately different rules. Fetcher is the
+// GitHub one and is unchanged: a fixed codeload.github.com origin, an https
+// redirect policy bound to that host, a bounded download, and an extraction that
+// refuses symlinks and every non-regular entry. ArchiveFetcher serves the generic
+// form — a caller-supplied .zip or .tar.gz URL — and is therefore reachable only
+// through an operator allowlist, guarded by internal/outbound.
+//
+// Both are domain-neutral: they return the path of the extracted tree (and a
+// cleanup function) and leave manifest and bundle parsing to the caller.
 package githubfetch
 
 import (
@@ -305,12 +308,12 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 			continue
 		}
 		// Reject absolute paths and any traversal outside the extraction root.
-		if filepath.IsAbs(hdr.Name) || !filepath.IsLocal(name) {
-			return apperror.NewBadRequest("unsafe archive: path traversal")
+		target, ok, err := archiveEntryTarget(dest, hdr.Name)
+		if err != nil {
+			return err
 		}
-		target := filepath.Join(dest, name)
-		if target != dest && !strings.HasPrefix(target, dest+string(os.PathSeparator)) {
-			return apperror.NewBadRequest("unsafe archive: path traversal")
+		if !ok {
+			continue
 		}
 
 		entries++
@@ -347,16 +350,38 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 			}
 		case tar.TypeSymlink, tar.TypeLink:
 			// No links at all: an escaping symlink/hardlink is the classic
-			// archive-escape vector.
-			return apperror.NewBadRequest("unsafe archive: links are not allowed")
+			// archive-escape vector. The refusal names the entry so the caller
+			// can say which path in the archive caused it.
+			return unsafeArchiveEntry("link", hdr.Name)
 		default:
 			// Char/block devices, fifos and every other non-regular entry are
 			// refused rather than silently skipped: a canonical bundle is
 			// files and directories only.
-			return apperror.NewBadRequest("unsafe archive: non-regular entries are not allowed")
+			return unsafeArchiveEntry("non-regular entry", hdr.Name)
 		}
 	}
 	return nil
+}
+
+// archiveEntryTarget resolves one archive entry name to the path it may be
+// written to under dest, refusing absolute names and any traversal outside dest.
+// ok is false for an entry that names the extraction root itself ("" or "."),
+// which is skipped rather than refused. Both the tar and the zip extractor go
+// through it, so the one rule cannot drift between the two formats.
+func archiveEntryTarget(dest, rawName string) (target string, ok bool, err error) {
+	name := strings.TrimPrefix(filepath.Clean(rawName), string(os.PathSeparator))
+	name = strings.TrimPrefix(name, "./")
+	if name == "" || name == "." {
+		return "", false, nil
+	}
+	if filepath.IsAbs(rawName) || !filepath.IsLocal(name) {
+		return "", false, apperror.NewBadRequest(fmt.Sprintf("unsafe archive: path %q escapes the extraction root", rawName))
+	}
+	target = filepath.Join(dest, name)
+	if target != dest && !strings.HasPrefix(target, dest+string(os.PathSeparator)) {
+		return "", false, apperror.NewBadRequest(fmt.Sprintf("unsafe archive: path %q escapes the extraction root", rawName))
+	}
+	return target, true, nil
 }
 
 // findTopLevelDir returns the single subdirectory of dir (GitHub tarballs wrap
@@ -378,9 +403,17 @@ func findTopLevelDir(dir string) (string, error) {
 	return dir, nil
 }
 
-// archiveTooLarge maps archive/extraction limit breaches to HTTP 413.
+// archiveTooLarge maps archive/extraction limit breaches to HTTP 413. The
+// message is format- and consumer-neutral because both the GitHub tarball and a
+// generic archive source reach it.
 func archiveTooLarge() *apperror.Error {
-	return apperror.New(http.StatusRequestEntityTooLarge, "archive_too_large", "blueprint archive exceeds the size limit")
+	return apperror.New(http.StatusRequestEntityTooLarge, "archive_too_large", "archive exceeds the size limit")
+}
+
+// unsafeArchiveEntry names the offending entry, so a refusal says which path in
+// the archive caused it — the one thing a caller can act on.
+func unsafeArchiveEntry(kind, name string) *apperror.Error {
+	return apperror.NewBadRequest(fmt.Sprintf("unsafe archive: %s %q is not allowed", kind, name))
 }
 
 // fetchFailed maps outbound fetch failures (including a redirect off the

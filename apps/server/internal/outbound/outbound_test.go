@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 )
 
@@ -422,5 +423,76 @@ func TestValidateURLAllowlistCannotOpenMetadata(t *testing.T) {
 				t.Fatal("metadata address must be rejected under every policy")
 			}
 		})
+	}
+}
+
+// TestHostAllowed pins the exported matcher to the rules Policy.AllowedHosts
+// applies: exact host, "*." subdomain wildcard, never the bare domain, never a
+// partial suffix — and case-insensitive on both sides with surrounding space
+// tolerated, because an operator writes the value in a comma-separated env var.
+func TestHostAllowed(t *testing.T) {
+	allowed := []string{"artifacts.example.com", "*.cdn.example.com", "  Spaced.Example.com  ", "", "   "}
+
+	yes := []string{"artifacts.example.com", "ARTIFACTS.Example.COM", "spaced.example.com", "a.cdn.example.com"}
+	for _, host := range yes {
+		if !HostAllowed(host, allowed) {
+			t.Errorf("HostAllowed(%q) = false, want true", host)
+		}
+	}
+
+	// A wildcard covers subdomains of its suffix, never the bare domain and
+	// never a host that merely contains the suffix somewhere before its end.
+	no := []string{
+		"cdn.example.com",
+		"example.com",
+		"evil-artifacts.example.com",
+		"artifacts.example.com.evil.test",
+		"cdn.example.com.attacker.test",
+	}
+	for _, host := range no {
+		if HostAllowed(host, allowed) {
+			t.Errorf("HostAllowed(%q) = true, want false", host)
+		}
+	}
+
+	if HostAllowed("anything.example.com", nil) {
+		t.Error("an empty allowlist must allow no host")
+	}
+}
+
+// TestNewClientWithTransportInstallsGuard proves the transport seam added for
+// callers that need their own transport (a test certificate) does not weaken the
+// guard: the dial-time check runs on the clone, and the redirect policy is the
+// shared one. The base transport's dialer must never be reached for a blocked
+// literal address.
+func TestNewClientWithTransportInstallsGuard(t *testing.T) {
+	var baseDials atomic.Int32
+	base := &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			baseDials.Add(1)
+			return nil, errors.New("base dialer must not be reached")
+		},
+	}
+
+	c := NewClientWithTransport("http://169.254.169.254/latest/meta-data/", DefaultPolicy(), base)
+	if c.CheckRedirect == nil {
+		t.Fatal("redirect policy must be installed on the client")
+	}
+	if _, ok := c.Transport.(*http.Transport); !ok {
+		t.Fatalf("Transport = %T, want *http.Transport", c.Transport)
+	}
+
+	resp, err := c.Get("http://169.254.169.254/latest/meta-data/")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("a blocked literal address must be refused before the socket opens")
+	}
+	if baseDials.Load() != 0 {
+		t.Errorf("base dialer called %d times for a blocked address, want 0", baseDials.Load())
+	}
+
+	// A nil base is exactly NewClient.
+	if NewClientWithTransport("https://example.com/", DefaultPolicy(), nil).Transport == nil {
+		t.Fatal("transport must never be nil")
 	}
 }

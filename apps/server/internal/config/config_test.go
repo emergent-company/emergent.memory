@@ -525,3 +525,30 @@ func TestSourceOAuthConfigGoogleProvidersShareDeploymentApp(t *testing.T) {
 		t.Errorf("DeploymentEnvVarHint(github) = %q, want empty", hint)
 	}
 }
+
+// TestSkillsConfig_ImportPolicy pins the operator allowlist behind the generic
+// skill-import sources: SKILL_IMPORT_ALLOWED_HOSTS is comma-separated, empty by
+// default (which must yield a policy that allows no host at all), and every
+// entry reaches outbound.Policy.AllowedHosts — the field the shared guard reads —
+// trimmed, because an operator writes the value by hand.
+func TestSkillsConfig_ImportPolicy(t *testing.T) {
+	t.Setenv("SKILL_IMPORT_ALLOWED_HOSTS", "")
+	cfg, err := NewConfig(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("NewConfig: %v", err)
+	}
+	if got := cfg.Skills.ImportPolicy().AllowedHosts; len(got) != 0 {
+		t.Errorf("AllowedHosts = %v with the setting unset, want none (every archive source is refused)", got)
+	}
+
+	t.Setenv("SKILL_IMPORT_ALLOWED_HOSTS", " artifacts.example.com ,*.cdn.example.com,, ")
+	cfg, err = NewConfig(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("NewConfig: %v", err)
+	}
+	got := cfg.Skills.ImportPolicy().AllowedHosts
+	want := []string{"artifacts.example.com", "*.cdn.example.com"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("AllowedHosts = %v, want %v", got, want)
+	}
+}
