@@ -270,7 +270,63 @@ func canonicalURLString(raw string) string {
 		u.Host = host
 	}
 	u.Fragment = ""
+	// Normalise a percent-escape of an RFC 3986 unreserved byte to the literal
+	// byte, so x%7Ez.zip and x~z.zip are one identity. Every other escape is kept
+	// byte for byte: a reserved byte can be load-bearing (%2F is not a path
+	// separator), the path is case-sensitive, and the caller's hex case is not
+	// ours to re-spell.
+	if escaped := normalizeUnreservedEscapes(u.EscapedPath()); escaped != "" {
+		u.RawPath = escaped
+	}
+	u.RawQuery = normalizeUnreservedEscapes(u.RawQuery)
 	return u.String()
+}
+
+// normalizeUnreservedEscapes rewrites %XX for an unreserved byte (A-Z a-z 0-9
+// - . _ ~) as that literal byte and leaves every other byte alone.
+func normalizeUnreservedEscapes(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, okHi := unhex(s[i+1])
+			lo, okLo := unhex(s[i+2])
+			if okHi && okLo {
+				if c := hi<<4 | lo; isUnreserved(c) {
+					b.WriteByte(c)
+					i += 2
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func unhex(c byte) (byte, bool) {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0', true
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10, true
+	case 'A' <= c && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+func isUnreserved(c byte) bool {
+	switch {
+	case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+		return true
+	case c == '-', c == '.', c == '_', c == '~':
+		return true
+	}
+	return false
 }
 
 // isDefaultPort reports whether port is the scheme's default, which is the one
@@ -802,11 +858,6 @@ func expandCandidates(src Source, commit string, entries []github.TreeEntry) ([]
 	}
 
 	dirs := make(map[string]struct{})
-	// skillFile records the SKILL.md entry per candidate directory, so the
-	// installability check below is scoped to the candidates actually offered.
-	// Checking every symlink under the root instead would refuse a perfectly
-	// installable skill just because it ships a symlinked reference document.
-	skillFile := make(map[string]github.TreeEntry)
 	exists := root == ""
 	for _, entry := range entries {
 		if !inRoot(entry.Path) {
@@ -821,12 +872,26 @@ func expandCandidates(src Source, commit string, entries []github.TreeEntry) ([]
 			dir = ""
 		}
 		dirs[dir] = struct{}{}
-		skillFile[dir] = entry
 	}
 
 	if !exists {
 		return nil, sourceInvalid(fmt.Sprintf(
 			"path %q does not exist in %s at %s", root, src.Describe(), commit))
+	}
+
+	// The 3.3 GitHub install fetches the whole-repository codeload tarball and
+	// extracts it with pkg/githubfetch, which refuses every link it meets
+	// (tar.TypeSymlink/TypeLink, zip ModeSymlink) — not only the links under the
+	// requested path. So one symlink anywhere in the repository makes the whole
+	// repository unimportable today, and the plan says so rather than offering a
+	// candidate the fetch would answer 422 for. A subtree-scoped extraction is
+	// the intended fix (tracked as its own product gap); until it lands, this
+	// reports today's truth.
+	if entry, ok := firstEntry(entries, github.TreeEntry.IsSymlink); ok {
+		return nil, invalidTree(fmt.Sprintf(
+			"%s in %s at %s is a symbolic link; the GitHub install downloads the whole-repository tarball and refuses every link, "+
+				"so this repository cannot be imported until it is replaced with a regular file",
+			entry.Path, src.Describe(), commit))
 	}
 
 	repoName := src.Repo
@@ -839,11 +904,10 @@ func expandCandidates(src Source, commit string, entries []github.TreeEntry) ([]
 	}
 
 	// A root that is itself a skill is one candidate: its subtree is that skill's
-	// bundle, not a collection. Only this skill's own SKILL.md decides whether it
-	// is installable, so a nested directory's symlinked SKILL.md is not in the way.
-	if entry, ok := skillFile[root]; ok {
-		if entry.IsSymlink() {
-			return nil, symlinkedSkillFile(entry.Path, src.Describe(), commit)
+	// bundle, not a collection.
+	if _, ok := dirs[root]; ok {
+		if entry, ok := submoduleUnder(entries, root); ok {
+			return nil, incompleteSubmodule(entry.Path, src, commit, candidate(root).Name)
 		}
 		return []SourceCandidate{candidate(root)}, nil
 	}
@@ -858,12 +922,13 @@ func expandCandidates(src Source, commit string, entries []github.TreeEntry) ([]
 	if len(paths) == 0 {
 		return nil, noSkillBelow(src, commit, entries, root)
 	}
-	// A candidate whose own SKILL.md is a symbolic link could never be installed:
-	// both extractors refuse every non-regular entry. Name the path now rather
-	// than offering a candidate the install would then fail on.
+	// A gitlink inside a candidate's subtree is not part of the repository
+	// tarball — its content lives in another repository — so that candidate would
+	// install silently incomplete. A submodule outside every candidate is
+	// harmless, which is why this check is per candidate.
 	for _, dir := range paths {
-		if entry, ok := skillFile[dir]; ok && entry.IsSymlink() {
-			return nil, symlinkedSkillFile(entry.Path, src.Describe(), commit)
+		if entry, ok := submoduleUnder(entries, dir); ok {
+			return nil, incompleteSubmodule(entry.Path, src, commit, candidate(dir).Name)
 		}
 	}
 	out := make([]SourceCandidate, len(paths))
@@ -873,13 +938,35 @@ func expandCandidates(src Source, commit string, entries []github.TreeEntry) ([]
 	return out, nil
 }
 
-// symlinkedSkillFile is the 422 for a candidate file that exists but cannot be
-// installed: a SKILL.md that is a symbolic link. It names both the path and the
-// commit so the caller can look at exactly that entry.
-func symlinkedSkillFile(path, source, commit string) *apperror.Error {
+// firstEntry returns the lexicographically first entry matching pred, so a
+// refusal names the same path on every run whatever order the tree call used.
+func firstEntry(entries []github.TreeEntry, pred func(github.TreeEntry) bool) (github.TreeEntry, bool) {
+	var found github.TreeEntry
+	ok := false
+	for _, entry := range entries {
+		if pred(entry) && (!ok || entry.Path < found.Path) {
+			found, ok = entry, true
+		}
+	}
+	return found, ok
+}
+
+// submoduleUnder reports the first gitlink at or below dir ("." and the empty
+// dir both mean the whole tree).
+func submoduleUnder(entries []github.TreeEntry, dir string) (github.TreeEntry, bool) {
+	return firstEntry(entries, func(entry github.TreeEntry) bool {
+		return entry.IsSubmodule() && (dir == "" || entry.Path == dir || strings.HasPrefix(entry.Path, dir+"/"))
+	})
+}
+
+// incompleteSubmodule is the 422 for a gitlink a candidate's bundle would miss:
+// the tarball carries no submodule content, so installing the candidate would
+// produce a silently incomplete skill.
+func incompleteSubmodule(path string, src Source, commit, candidateName string) *apperror.Error {
 	return invalidTree(fmt.Sprintf(
-		"%s in %s at %s is a symbolic link, which a skill import cannot install; replace it with a regular file",
-		path, source, commit))
+		"%s in %s at %s is a git submodule; its content is not in the repository tarball, "+
+			"so skill %q would be installed incomplete — vendor the content or import it from the submodule's own repository",
+		path, src.Describe(), commit, candidateName))
 }
 
 // noSkillBelow is the 422 for a subtree that resolved but holds no skill. It

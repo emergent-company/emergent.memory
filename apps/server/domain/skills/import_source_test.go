@@ -401,6 +401,23 @@ func TestSource_IdentityNonGitHub(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, first.Identity(), second.Identity())
 
+	// An unreserved percent-escape is the same byte: %7E and ~ are one archive.
+	escaped, err := ParseSource("https://artifacts.example.com/x%7Ez.zip", allowArtifacts)
+	require.NoError(t, err)
+	plain, err := ParseSource("https://artifacts.example.com/x~z.zip", allowArtifacts)
+	require.NoError(t, err)
+	assert.Equal(t, plain.Identity(), escaped.Identity())
+	assert.Equal(t, "archive:https://artifacts.example.com/x~z.zip", escaped.Identity())
+
+	// A reserved escape is not the same byte: %2F is an encoded slash inside a
+	// path segment, not a separator, so it must stay distinct.
+	encodedSlash, err := ParseSource("https://artifacts.example.com/a%2Fb.zip", allowArtifacts)
+	require.NoError(t, err)
+	separate, err := ParseSource("https://artifacts.example.com/a/b.zip", allowArtifacts)
+	require.NoError(t, err)
+	assert.NotEqual(t, separate.Identity(), encodedSlash.Identity())
+	assert.Contains(t, encodedSlash.Identity(), "%2F")
+
 	// The well-known identity re-attaches the entry id, which is not part of the
 	// stored index URL.
 	const index = "well-known:https://artifacts.example.com/.well-known/agent-skills/index.json"
@@ -853,28 +870,33 @@ func TestResolveGitHub_UninstallableTree(t *testing.T) {
 		assert.Contains(t, appErr.Message, "symbolic link")
 	})
 
-	t.Run("a symlink outside the requested root is not in the way", func(t *testing.T) {
+	t.Run("a symlink outside the requested root still blocks the import", func(t *testing.T) {
+		// The 3.3 install downloads the whole-repository tarball, so a link the
+		// candidate's files never reach is still refused by the extractor. The
+		// plan reports that today rather than promising an install that fails.
 		src, err := resolver.Parse("acme/skills@main#skills/xlsx")
 		require.NoError(t, err)
-		resolved, err := resolver.ResolveGitHub(context.Background(), src, "")
-		require.NoError(t, err)
-		assert.Equal(t, []SourceCandidate{{Path: "skills/xlsx", Name: "xlsx"}}, resolved.Candidates)
+		_, err = resolver.ResolveGitHub(context.Background(), src, "")
+		appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+		assert.Equal(t, CodeSourceInvalidTree, appErr.Code)
+		assert.Contains(t, appErr.Message, "skills/pdf/SKILL.md")
+		assert.Contains(t, appErr.Message, "whole-repository tarball")
 	})
 }
 
-// TestResolveGitHub_RootSkillIgnoresNestedSymlink pins the scope of the symlink
-// refusal: a repository root that is itself a skill is one candidate, and only
-// its own SKILL.md decides whether it can be installed. A skill that ships a
-// symlinked reference document — or even a nested directory whose SKILL.md is a
-// link — is still installable, so refusing the whole tree would reject a valid
-// import.
-func TestResolveGitHub_RootSkillIgnoresNestedSymlink(t *testing.T) {
+// TestResolveGitHub_RepoWideLinkRefusal pins why the link refusal cannot be
+// scoped to a candidate's own SKILL.md: the 3.3 install fetches the
+// whole-repository tarball and pkg/githubfetch refuses every link in it, so a
+// root skill that ships a symlinked reference document is not installable today
+// even though no SKILL.md is a link. A subtree-scoped extraction would lift
+// this; until then the plan states today's truth.
+func TestResolveGitHub_RepoWideLinkRefusal(t *testing.T) {
 	t.Parallel()
 
 	const tree = `{"truncated":false,"tree":[
 		{"path":"SKILL.md","type":"blob","mode":"100644","sha":"r","size":1},
 		{"path":"references/link.md","type":"blob","mode":"120000","sha":"l","size":5},
-		{"path":"examples/SKILL.md","type":"blob","mode":"120000","sha":"e","size":5}
+		{"path":"examples/SKILL.md","type":"blob","mode":"100644","sha":"e","size":5}
 	]}`
 	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -889,9 +911,75 @@ func TestResolveGitHub_RootSkillIgnoresNestedSymlink(t *testing.T) {
 	resolver := resolverFor(stub, allowArtifacts)
 	src, err := resolver.Parse("acme/skills@main")
 	require.NoError(t, err)
-	resolved, err := resolver.ResolveGitHub(context.Background(), src, "")
-	require.NoError(t, err)
-	assert.Equal(t, []SourceCandidate{{Path: "", Name: "skills"}}, resolved.Candidates)
+	_, err = resolver.ResolveGitHub(context.Background(), src, "")
+	appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+	assert.Equal(t, CodeSourceInvalidTree, appErr.Code)
+	assert.Contains(t, appErr.Message, "references/link.md")
+	assert.Contains(t, appErr.Message, "symbolic link")
+}
+
+// TestResolveGitHub_SubmoduleInCandidateSubtree pins the second half of the
+// installability rule. pkg/githubfetch does not refuse a gitlink itself, but the
+// repository tarball carries no submodule content, so a candidate whose subtree
+// includes one would install silently incomplete. A gitlink outside every
+// candidate is harmless and stays allowed.
+func TestResolveGitHub_SubmoduleInCandidateSubtree(t *testing.T) {
+	t.Parallel()
+
+	resolverForTree := func(t *testing.T, tree string) *SourceResolver {
+		t.Helper()
+		stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/acme/skills/commits/main":
+				_, _ = w.Write([]byte(testCommit))
+			case "/repos/acme/skills/git/trees/" + testCommit:
+				writeJSON(t, w, tree)
+			default:
+				t.Errorf("unexpected request %s", r.URL.RequestURI())
+			}
+		})
+		return resolverFor(stub, allowArtifacts)
+	}
+
+	t.Run("a gitlink inside a candidate refuses the plan", func(t *testing.T) {
+		resolver := resolverForTree(t, `{"truncated":false,"tree":[
+			{"path":"skills/xlsx/SKILL.md","type":"blob","mode":"100644","sha":"b","size":1},
+			{"path":"skills/xlsx/vendor/lib","type":"commit","mode":"160000","sha":"sub"}
+		]}`)
+		src, err := resolver.Parse("acme/skills@main")
+		require.NoError(t, err)
+		_, err = resolver.ResolveGitHub(context.Background(), src, "")
+		appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+		assert.Equal(t, CodeSourceInvalidTree, appErr.Code)
+		assert.Contains(t, appErr.Message, "skills/xlsx/vendor/lib")
+		assert.Contains(t, appErr.Message, "git submodule")
+		assert.Contains(t, appErr.Message, "incomplete")
+	})
+
+	t.Run("a root skill containing a gitlink refuses the plan", func(t *testing.T) {
+		resolver := resolverForTree(t, `{"truncated":false,"tree":[
+			{"path":"SKILL.md","type":"blob","mode":"100644","sha":"r","size":1},
+			{"path":"vendor/lib","type":"commit","mode":"160000","sha":"sub"}
+		]}`)
+		src, err := resolver.Parse("acme/skills@main")
+		require.NoError(t, err)
+		_, err = resolver.ResolveGitHub(context.Background(), src, "")
+		appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+		assert.Equal(t, CodeSourceInvalidTree, appErr.Code)
+		assert.Contains(t, appErr.Message, "vendor/lib")
+	})
+
+	t.Run("a gitlink outside every candidate is not in the way", func(t *testing.T) {
+		resolver := resolverForTree(t, `{"truncated":false,"tree":[
+			{"path":"skills/xlsx/SKILL.md","type":"blob","mode":"100644","sha":"b","size":1},
+			{"path":"vendor/other","type":"commit","mode":"160000","sha":"sub"}
+		]}`)
+		src, err := resolver.Parse("acme/skills@main#skills")
+		require.NoError(t, err)
+		resolved, err := resolver.ResolveGitHub(context.Background(), src, "")
+		require.NoError(t, err)
+		assert.Equal(t, []SourceCandidate{{Path: "skills/xlsx", Name: "xlsx"}}, resolved.Candidates)
+	})
 }
 
 // TestSource_HostClass pins the host-class table the policy relies on: only the
