@@ -183,6 +183,24 @@ struct DeviceInfo: Sendable {
         marketingNames[modelID] ?? modelID
     }
 
+    /// Formats the app version and build for the Settings → About row, as
+    /// `"0.105.0 · build 1050"`. Either part may be missing; both empty yields
+    /// an empty string. The `· build` wording is localized.
+    static func versionDisplay(version: String?, build: String?) -> String {
+        let version = version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let build = build?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch (version.isEmpty, build.isEmpty) {
+        case (true, true):
+            return ""
+        case (true, false):
+            return build
+        case (false, true):
+            return version
+        case (false, false):
+            return String(localized: "about.version \(version) \(build)")
+        }
+    }
+
     // MARK: - Helpers
 
     /// Reads a NUL-terminated string sysctl (`hw.machine` where UIKit exists,
