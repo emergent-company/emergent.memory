@@ -3002,6 +3002,42 @@ func TestUIAgentSandboxGitTokenRef(t *testing.T) {
 	}
 }
 
+// TestUIAgentSandboxGitCredentialSource covers the project-credential field: the
+// stored source id is rendered, mapped back on submit, and can be cleared.
+func TestUIAgentSandboxGitCredentialSource(t *testing.T) {
+	const sourceID = "11111111-1111-1111-1111-111111111111"
+	f := &fakeMemory{
+		defs:          map[string]*AgentDefinition{"a1": {ID: "a1", Name: "diane"}},
+		sandboxConfig: &AgentSandboxConfig{Enabled: true, GitCredentialSourceID: sourceID},
+		providers:     []SandboxProvider{{Name: "gVisor (Docker)", Type: "gvisor", Registered: true, Healthy: true}},
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/agents/:id/sandbox", s.uiAgentSandbox)
+	e.POST("/agents/:id/sandbox/update", s.uiAgentSandboxUpdate)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/sandbox", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sandbox GET status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `name="gitCredentialSourceID"`) || !strings.Contains(body, `value="`+sourceID+`"`) {
+		t.Errorf("sandbox page should render the project credential source input, got body=%s", body)
+	}
+
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/agents/a1/sandbox/update", strings.NewReader("enabled=on&gitCredentialSourceID="+sourceID))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("sandbox update status %d", rec.Code)
+	}
+	if f.sandboxConfig == nil || f.sandboxConfig.GitCredentialSourceID != sourceID {
+		t.Errorf("project credential source not persisted, got %+v", f.sandboxConfig)
+	}
+}
+
 // TestAgentWorkingBox pins the dashboard's "Working on now" box: live items link
 // to their object and carry the run chip, an idle agent gets its own empty state,
 // and a failed read degrades only the box. The htmx wrapper is asserted because
@@ -3115,18 +3151,19 @@ func TestUIAgentWorkingHandler(t *testing.T) {
 // round-trip test can detect any field a save drops.
 func fullSandboxConfig() *AgentSandboxConfig {
 	return &AgentSandboxConfig{
-		Enabled:           true,
-		Provider:          "gvisor",
-		RunMode:           "mini",
-		OutputProxy:       "auto",
-		RepoSource:        &RepoSourceConfig{Type: "fixed", URL: "https://github.com/org/repo", Branch: "main"},
-		Tools:             []string{"bash", "read"},
-		ResourceLimits:    &ResourceLimits{CPU: "2", Memory: "4G", Disk: "10G"},
-		BaseImage:         "memory-workspace:latest",
-		SetupCommands:     []string{"make deps"},
-		EnvVars:           map[string]string{"FOO": "bar"},
-		GitTokenSecretRef: "SANDBOX_GIT_TOKEN",
-		GitToken:          "redacted-placeholder",
+		Enabled:               true,
+		Provider:              "gvisor",
+		RunMode:               "mini",
+		OutputProxy:           "auto",
+		RepoSource:            &RepoSourceConfig{Type: "fixed", URL: "https://github.com/org/repo", Branch: "main"},
+		Tools:                 []string{"bash", "read"},
+		ResourceLimits:        &ResourceLimits{CPU: "2", Memory: "4G", Disk: "10G"},
+		BaseImage:             "memory-workspace:latest",
+		SetupCommands:         []string{"make deps"},
+		EnvVars:               map[string]string{"FOO": "bar"},
+		GitTokenSecretRef:     "SANDBOX_GIT_TOKEN",
+		GitCredentialSourceID: "11111111-1111-1111-1111-111111111111",
+		GitToken:              "redacted-placeholder",
 	}
 }
 
@@ -3144,6 +3181,7 @@ func sandboxFormValues(cfg *AgentSandboxConfig) url.Values {
 	v.Set("outputProxy", sandboxOutputProxy(cfg))
 	v.Set("baseImage", sandboxBaseImage(cfg))
 	v.Set("gitTokenSecretRef", sandboxGitTokenSecretRef(cfg))
+	v.Set("gitCredentialSourceID", sandboxGitCredentialSourceID(cfg))
 	repoType := sandboxRepoSourceType(cfg)
 	if repoType == "" {
 		repoType = "none"
@@ -3225,17 +3263,18 @@ func TestMergeSandboxFormRoundTrip(t *testing.T) {
 // sets, and be covered by the round-trip test above.
 func TestAgentSandboxConfigFormCoverage(t *testing.T) {
 	formCarried := map[string]bool{
-		"enabled":              true,
-		"provider":             true,
-		"run_mode":             true,
-		"output_proxy":         true,
-		"repo_source":          true,
-		"tools":                true,
-		"resource_limits":      true,
-		"base_image":           true,
-		"setup_commands":       true,
-		"env_vars":             true,
-		"git_token_secret_ref": true,
+		"enabled":                  true,
+		"provider":                 true,
+		"run_mode":                 true,
+		"output_proxy":             true,
+		"repo_source":              true,
+		"tools":                    true,
+		"resource_limits":          true,
+		"base_image":               true,
+		"setup_commands":           true,
+		"env_vars":                 true,
+		"git_token_secret_ref":     true,
+		"git_credential_source_id": true,
 	}
 	storedOnly := map[string]bool{
 		// Server-managed legacy credential; the form never sends it and a save

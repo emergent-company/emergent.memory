@@ -16,6 +16,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
 	"github.com/emergent-company/emergent.memory/domain/graph"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
 
@@ -181,17 +182,19 @@ func (s *ObjectExtractionJobsService) DismissQuarantine(ctx context.Context, pro
 //     outside that run, so it is refused rather than guessed at;
 //   - the row's proposed type must be in the project's effective (offered)
 //     schema. If it is not, the row stays open and the item reports why;
-//   - the payload becomes a CreateGraphObjectRequest keyed by name, so a repeat
-//     accept merges into the object the first one wrote instead of duplicating
-//     it, and the graph service validates the properties against the type's
-//     effective schema (required properties included) before writing a version
-//     row;
+//   - the payload becomes a CreateGraphObjectRequest keyed by name, or — for a
+//     payload with no name — by the quarantine row it came from (see
+//     quarantineAcceptObjectKey), so a repeat accept merges into the object the
+//     first one wrote instead of duplicating it. The graph service validates
+//     the properties against the type's effective schema (required properties
+//     included) before writing a version row;
 //   - an accepted row records the created object id, so the accepted state
 //     points at what it produced.
 //
 // The object write and the row update are not one transaction: the graph write
 // commits first and the row is closed after it. A failure between them leaves
-// the row open, which is safe — re-accepting is idempotent by (type, key).
+// the row open, which is safe — re-accepting is idempotent by (type, key),
+// whether the payload was keyed by its name or by its row.
 func (s *ObjectExtractionJobsService) AcceptQuarantine(ctx context.Context, projectID string, ids []string, actorID *uuid.UUID) (*AcceptQuarantineResult, error) {
 	if len(ids) == 0 {
 		return &AcceptQuarantineResult{Items: []QuarantineAcceptItem{}}, nil
@@ -306,15 +309,12 @@ func (s *ObjectExtractionJobsService) acceptQuarantineRow(
 	if req.Key != nil && *req.Key != "" {
 		resp, wasCreated, writeErr := s.quarantineWriter.CreateOrUpdate(writeCtx, projectUUID, req, actorID)
 		if writeErr != nil {
-			// The full error stays in the log: the admin surface is
-			// project-member only, but a constraint or driver message is
-			// internal detail, so the caller gets the reason without it.
 			s.log.Warn("quarantine accept: graph write failed",
 				slog.String("quarantine_id", row.ID),
 				slog.String("type", row.TypeName),
 				logger.Error(writeErr))
 			item.Status = QuarantineAcceptFailed
-			item.Error = "the object could not be written as type " + strconv.Quote(row.TypeName) + "; see the server log"
+			item.Error = quarantineAcceptWriteError(row.TypeName, writeErr)
 			return item
 		}
 		objectID, created = resp.ID, wasCreated
@@ -326,7 +326,7 @@ func (s *ObjectExtractionJobsService) acceptQuarantineRow(
 				slog.String("type", row.TypeName),
 				logger.Error(writeErr))
 			item.Status = QuarantineAcceptFailed
-			item.Error = "the object could not be written as type " + strconv.Quote(row.TypeName) + "; see the server log"
+			item.Error = quarantineAcceptWriteError(row.TypeName, writeErr)
 			return item
 		}
 		objectID, created = resp.ID, true
@@ -347,7 +347,7 @@ func (s *ObjectExtractionJobsService) acceptQuarantineRow(
 			slog.String("object_id", objectID.String()),
 			logger.Error(err))
 		item.Status = QuarantineAcceptFailed
-		item.Error = "the object was written but the quarantine row could not be closed; retrying is safe"
+		item.Error = "the object was written but the quarantine row could not be closed; retrying updates that object instead of duplicating it"
 		// The object exists even though the row did not close, so report it: the
 		// reviewer can find it, and the retry merges into it by (type, key).
 		item.ObjectID = objectID.String()
@@ -423,8 +423,45 @@ func quarantineAcceptRequest(row *QuarantineEntry, installed map[string]agents.O
 		// Keying on the name lets a repeat accept merge into the object the
 		// first accept wrote, the same identity the extraction worker uses.
 		req.Key = &name
+	} else if rowID := strings.TrimSpace(row.ID); rowID != "" {
+		key := quarantineAcceptObjectKey(rowID)
+		req.Key = &key
 	}
 	return req, nil
+}
+
+// quarantineAcceptObjectKey is the (type, key) identity an accepted payload
+// with no name is written under. An unnamed payload has no natural identity,
+// and the graph write and the row update are not one transaction, so without a
+// key a retry after a failed row update would write a second object — and two
+// concurrent accepts of the same row would too. The quarantine row is the only
+// identity stable across those attempts, so the key derives from it.
+//
+// The trailing 12 hex characters match the machine-key shape the display layer
+// treats as an identity rather than a title (see apps/web-ui/gateway
+// machineObjectKey), so this key never renders as the object's name.
+func quarantineAcceptObjectKey(rowID string) string {
+	hex := strings.ReplaceAll(strings.TrimSpace(rowID), "-", "")
+	if len(hex) > 12 {
+		hex = hex[len(hex)-12:]
+	}
+	return "quarantine-accept-" + hex
+}
+
+// quarantineAcceptWriteError renders a graph-write failure for the admin
+// surface. A 4xx app error is a refusal of the payload itself — an object that
+// does not satisfy the type's effective schema (a missing required property, an
+// uncoercible value), a board-key or status rule — and its message is exactly
+// the reason a reviewer has to fix, so it is reported verbatim. Everything else
+// (driver, transaction, internal) is not actionable from that surface and stays
+// in the server log.
+func quarantineAcceptWriteError(typeName string, err error) string {
+	prefix := "the object could not be written as type " + strconv.Quote(typeName)
+	if appErr, ok := errors.AsType[*apperror.Error](err); ok &&
+		appErr.HTTPStatus >= 400 && appErr.HTTPStatus < 500 && appErr.Message != "" {
+		return prefix + ": " + appErr.Message
+	}
+	return prefix + "; see the server log"
 }
 
 // payloadString returns a string payload field, or "" for any other shape.
