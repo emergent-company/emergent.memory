@@ -67,7 +67,8 @@ struct ChatsSwipeRow<Content: View>: View {
                     pill(
                         label: isArchived ? "chats.unarchive" : "chats.archive",
                         systemImage: isArchived ? "tray.and.arrow.up" : "archivebox",
-                        tint: .fgAccent
+                        tint: .fg2,
+                        fill: .bg2
                     ) {
                         close()
                         isArchived ? onUnarchive() : onArchive()
@@ -76,7 +77,8 @@ struct ChatsSwipeRow<Content: View>: View {
                 pill(
                     label: "chats.delete",
                     systemImage: "trash",
-                    tint: .fgSerious
+                    tint: .fgSerious,
+                    fill: .bgSerious
                 ) {
                     close()
                     onDelete()
@@ -127,6 +129,7 @@ struct ChatsSwipeRow<Content: View>: View {
         label: LocalizedStringKey,
         systemImage: String,
         tint: Color,
+        fill: Color,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -140,7 +143,14 @@ struct ChatsSwipeRow<Content: View>: View {
             .foregroundStyle(tint)
             .frame(width: pillWidth)
             .frame(maxHeight: .infinity)
-            .background(tint.opacity(0.14))
+            // A rounded, edge-inset pill (the mockup's `border-radius` +
+            // `inset`), not a full-height square slab. The capsule matches the
+            // `SessionRunBadge` `in: Capsule()` idiom.
+            .background {
+                Capsule()
+                    .fill(fill)
+                    .padding(.vertical, 1 * .grid)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

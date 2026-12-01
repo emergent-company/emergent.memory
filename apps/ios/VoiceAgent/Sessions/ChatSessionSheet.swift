@@ -4,8 +4,10 @@ import SwiftUI
 /// timing, room) and the full set of actions. Swipe keeps only archive and
 /// delete; everything else lives here where a mis-swipe cannot reach it.
 ///
-/// Rename is deliberately absent: ``SessionLogFetching`` has no rename endpoint,
-/// so there is no backend call to bind it to. Delete is last and red and names
+/// Rename is deliberately absent here: `PATCH /api/chat/:id`
+/// (`UpdateConversation`) exists but requires the `chat:admin` scope, which the
+/// device credential does not carry. Tracked as a deferral issue; a
+/// device-scoped rename route would unlock it. Delete is last and red and names
 /// the sub-chat blast radius before its confirmation.
 struct ChatSessionSheet: View {
     let summary: SessionSummary
