@@ -29,7 +29,7 @@ private final class FakeMicrophone: MicrophoneTrackApplying {
     /// Simulates a microphone track appearing or being replaced, which is what
     /// `LocalMediaModel` publishes on refresh.
     func trackChanged() {
-        changes.send()
+        changes.send(())
     }
 }
 
