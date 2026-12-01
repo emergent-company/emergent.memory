@@ -24,7 +24,6 @@ enum A2UICardKind: String, CaseIterable {
     case question
     case code
     case entity
-    case objectForm = "object-form"
     case todo
     case result
     case sources
@@ -39,16 +38,23 @@ struct A2UIComponentCard: View {
     let onAction: (ChatUIAction) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2 * .grid) {
-            if let kind = A2UICardKind(rawValue: component.component) {
-                card(for: kind)
-            } else {
-                summaryCard
+        // A question is the native interactive card itself: it owns the card
+        // chrome, and its controls are the single implementation of every
+        // interaction shape the catalog advertises (#1705).
+        if component.component == A2UICardKind.question.rawValue {
+            questionCard
+        } else {
+            VStack(alignment: .leading, spacing: 2 * .grid) {
+                if let kind = A2UICardKind(rawValue: component.component) {
+                    card(for: kind)
+                } else {
+                    summaryCard
+                }
             }
+            .padding(3 * .grid)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bg2, in: RoundedRectangle(cornerRadius: .cornerRadiusSmall))
         }
-        .padding(3 * .grid)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bg2, in: RoundedRectangle(cornerRadius: .cornerRadiusSmall))
     }
 
     @ViewBuilder
@@ -59,7 +65,6 @@ struct A2UIComponentCard: View {
         case .question: questionCard
         case .code: codeCard
         case .entity: entityCard
-        case .objectForm: objectFormCard
         case .todo: todoCard
         case .result: resultCard
         case .sources: A2UISourcesCard(items: component.value("items"))
@@ -192,43 +197,11 @@ extension A2UIComponentCard {
     }
 
     private var questionCard: some View {
-        VStack(alignment: .leading, spacing: 2 * .grid) {
-            header(Text("chat.card.question"))
-            if let prompt = component.text("prompt"), !prompt.isEmpty {
-                label(prompt)
-            }
-            if case let .array(options)? = component.value("options"), !options.isEmpty {
-                if submittedResponse != nil {
-                    actions([])
-                } else {
-                    VStack(spacing: 1 * .grid) {
-                        ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                            optionButton(option)
-                        }
-                    }
-                }
-            } else if submittedResponse != nil {
-                actions([])
-            }
+        QuestionCardView(
+            request: component.questionRequest(submittedResponse: submittedResponse)
+        ) { answer in
+            onAction(ChatUIAction(componentId: component.id, response: answer))
         }
-    }
-
-    private func optionButton(_ option: ChatUIPropValue) -> some View {
-        let values = optionValues(option)
-        return Button {
-            onAction(ChatUIAction(componentId: component.id, response: values.response))
-        } label: {
-            Text(values.label)
-        }
-        .buttonStyle(OptionRowButtonStyle())
-    }
-
-    private func optionValues(_ option: ChatUIPropValue) -> (label: String, response: ChatUIPropValue) {
-        if case let .object(object) = option {
-            let label = (object["label"] ?? object["value"])?.displayText ?? ""
-            return (label, object["value"] ?? option)
-        }
-        return (option.displayText, option)
     }
 
     private var codeCard: some View {
@@ -256,22 +229,6 @@ extension A2UIComponentCard {
             if !relationships.isEmpty {
                 sectionLabel("chat.card.relationships")
                 rows(relationships)
-            }
-        }
-    }
-
-    private var objectFormCard: some View {
-        VStack(alignment: .leading, spacing: 2 * .grid) {
-            header(Text("chat.card.form"))
-            let fields = component.rows("fields")
-            if fields.isEmpty {
-                Text("chat.card.form.unavailable")
-                    .font(MemoryFont.bodySmall)
-                    .foregroundStyle(.fg1)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                rows(fields)
             }
         }
     }

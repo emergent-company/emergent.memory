@@ -63,6 +63,17 @@ struct DeviceInfoTests {
         #expect(DeviceInfo.modelDisplay(for: "AppleTV6,2") == "AppleTV6,2")
     }
 
+    /// The sysctl read must hand back the NUL-terminated identifier without the
+    /// trailing NUL — a decode that kept it would send control characters as
+    /// `modelId`. Guards the shared `sysctlString` helper the UIKit and the
+    /// macOS manifest builds both read through.
+    @Test func hardwareModelIdentifierIsClean() {
+        let identifier = DeviceInfo.hardwareModelIdentifier()
+        #expect(!identifier.isEmpty)
+        #expect(!identifier.contains("\0"))
+        #expect(identifier == identifier.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     // MARK: - MemorySetupClient payload encoding
 
     /// The setup request body must nest the full manifest under the `device`
