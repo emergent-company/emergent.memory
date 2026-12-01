@@ -210,6 +210,56 @@ func TestRenderSchemaCatalogTypePage(t *testing.T) {
 	}
 }
 
+// TestRenderCatalogPropertiesRowsShareColumnTracks pins issue #1679: a reader
+// reported the properties table's columns drifting, with one row's columns at a
+// different x than another's. The rows were independent flex lines, so a long
+// property name widened only its own row's label. The column tracks now live
+// once on the list and every row subgrids them, which is what this test locks:
+// a row cannot carry a track definition of its own.
+func TestRenderCatalogPropertiesRowsShareColumnTracks(t *testing.T) {
+	detail := &CatalogTypeDetail{
+		Type: CatalogType{
+			Name:  "JewelryStore",
+			Label: "Jewelry Store",
+			Properties: map[string]CatalogProperty{
+				"url":             {Type: "string", Description: "Store website."},
+				"aggregateRating": {Type: "object", Description: "The overall rating."},
+				"priceRange":      {Type: "string", Description: "A price range."},
+			},
+		},
+	}
+	html := renderHTML(t, SchemaCatalogTypePage(&SchemaCatalogTypeView{Detail: detail}, nil))
+
+	idx := strings.Index(html, `data-testid="catalog-properties"`)
+	if idx < 0 {
+		t.Fatal("properties list missing")
+	}
+	// The list element (the tag the testid sits on) carries the only column
+	// template, so all rows share identical tracks.
+	open := strings.LastIndex(html[:idx], "<div class=\"")
+	if open < 0 {
+		t.Fatal("properties list has no opening tag")
+	}
+	listTag := html[open:idx]
+	tracks := `grid-cols-[minmax(10rem,14rem)_auto_minmax(0,1fr)]`
+	if !strings.Contains(listTag, tracks) {
+		t.Errorf("properties list tag %q missing shared column tracks %q", listTag, tracks)
+	}
+	if got := strings.Count(html, tracks); got != 1 {
+		t.Errorf("column template appears %d times, want exactly 1 (on the list)", got)
+	}
+
+	rows := strings.Count(html, `class="col-span-3 grid grid-cols-subgrid `)
+	if want := len(detail.Type.Properties); rows != want {
+		t.Errorf("subgrid rows = %d, want %d (one per property)", rows, want)
+	}
+	// The per-row min-width label is what let one row's label column outgrow
+	// another's; the shared track replaces it.
+	if strings.Contains(html, "min-w-40") {
+		t.Error("per-row min-width label survived: rows can still size a column on their own")
+	}
+}
+
 // TestRenderSchemaCatalogTypePageProvidedBy pins the detail page for a name the
 // project already has from another pack: it names that pack and its live
 // definition instead of offering an install, because installing would merge the
