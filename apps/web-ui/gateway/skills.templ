@@ -56,14 +56,33 @@ templ skillsHeader(assistantAgent string) {
 					Add with assistant
 				}
 			}
-			@ui.Button(ui.ButtonProps{
-				Type:    ui.ButtonTypeLink,
-				Href:    "/skills/new",
-				Variant: ui.ButtonPrimary,
-				Size:    ui.ButtonSM,
-				Icon:    "lucide--plus",
-			}) {
-				Add skill
+			// One entry point with two ways to author a skill: write it here, or
+			// install one from a source. A menu (rather than two buttons) keeps the
+			// header to one primary action as the ways to add a skill grow.
+			@ui.Dropdown(ui.DropdownEnd, nil) {
+				@ui.Button(ui.ButtonProps{
+					Type:    ui.ButtonTypeButton,
+					Variant: ui.ButtonPrimary,
+					Size:    ui.ButtonSM,
+					Icon:    "lucide--plus",
+					Attrs:   templ.Attributes{"aria-haspopup": "menu", "data-gd-menu-trigger": ""},
+				}) {
+					Add skill
+				}
+				@ui.DropdownMenu(templ.Attributes{"aria-label": "Add skill", "class": "w-64"}) {
+					<li role="none">
+						<a href={ templ.URL("/skills/new") } role="menuitem" class="min-w-0">
+							@ui.IconSpan("lucide--pen-line", "size-4 shrink-0")
+							New skill
+						</a>
+					</li>
+					<li role="none">
+						<a href={ templ.URL("/skills/install") } role="menuitem" class="min-w-0">
+							@ui.IconSpan("lucide--download", "size-4 shrink-0")
+							Install from GitHub or URL
+						</a>
+					</li>
+				}
 			}
 		</div>
 	}
@@ -364,10 +383,17 @@ templ skillsEmpty() {
 	@ui.EmptyState(ui.EmptyStateProps{
 		Icon:        "lucide--sparkles",
 		Title:       "No skills yet",
-		Description: "Create the first skill — a name, a description, and the instructions agents will follow.",
+		Description: "Write the first skill — a name, a description, and the instructions agents will follow — or install one from a GitHub repository or an archive.",
 		Bordered:    true,
 		Class:       "py-12",
-	})
+	}) {
+		@ui.Button(ui.ButtonProps{Type: ui.ButtonTypeLink, Href: "/skills/install", Variant: ui.ButtonOutline, Size: ui.ButtonSM, Icon: "lucide--download"}) {
+			Install from GitHub or URL
+		}
+		@ui.Button(ui.ButtonProps{Type: ui.ButtonTypeLink, Href: "/skills/new", Variant: ui.ButtonPrimary, Size: ui.ButtonSM, Icon: "lucide--plus"}) {
+			New skill
+		}
+	}
 }
 
 templ skillsTable(skills []Skill, usedBy map[string]int) {
@@ -463,10 +489,11 @@ templ skillRow(rowID string, s Skill, usedBy int) {
 
 // SkillDetailPage renders one skill: scope + provenance badges, the full
 // content, the read-only Files panel (a bundle's stored files, with a download
-// and an on-demand text preview), an edit form (description + content only —
-// name is immutable), and a delete confirm dialog. A failed fetch renders the
-// whole-page error state; a failed files fetch degrades only that panel;
-// flashMsg/flashErr surface PRG feedback from the update flow.
+// and an on-demand text preview), the provenance block for a skill an import
+// installed, an edit form (description + content only — name is immutable), and
+// a delete confirm dialog. A failed fetch renders the whole-page error state; a
+// failed files fetch degrades only that panel; flashMsg/flashErr surface PRG
+// feedback from the update flow.
 templ SkillDetailPage(skill *Skill, files []SkillFileMeta, filesErr error, loadErr error, flashMsg string, flashErr error) {
 	@layout.Container(layout.ContainerLG, nil) {
 		if loadErr != nil {
@@ -478,6 +505,9 @@ templ SkillDetailPage(skill *Skill, files []SkillFileMeta, filesErr error, loadE
 			@flashToasts(flashMsg, flashErr)
 			@skillContentBlock(skill)
 			@skillFilesSection(skill.ID, files, filesErr)
+			if skill.InstalledFromSource() {
+				@skillProvenanceSection(skill, files)
+			}
 			@skillEditForm(skill)
 			@skillDeleteSection(skill)
 			@skillDeleteDialog(skill)
