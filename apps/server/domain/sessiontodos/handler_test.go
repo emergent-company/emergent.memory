@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -19,7 +19,7 @@ import (
 // Helpers
 // ---------------------------------------------------------------------------
 
-func newEchoCtx(method, path, body string) (echo.Context, *httptest.ResponseRecorder) {
+func newEchoCtx(method, path, body string) (*echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -65,7 +65,7 @@ func newTestHandler() (*testHandler, *fakeRepo) {
 	return &testHandler{svc: &handlerSvcAdapter{inner: svc}}, fake
 }
 
-func (h *testHandler) List(c echo.Context) error {
+func (h *testHandler) List(c *echo.Context) error {
 	sessionID := c.Param("sessionId")
 	if sessionID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "sessionId is required")
@@ -83,7 +83,7 @@ func (h *testHandler) List(c echo.Context) error {
 	return c.JSON(http.StatusOK, todos)
 }
 
-func (h *testHandler) Create(c echo.Context) error {
+func (h *testHandler) Create(c *echo.Context) error {
 	sessionID := c.Param("sessionId")
 	if sessionID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "sessionId is required")
@@ -99,7 +99,7 @@ func (h *testHandler) Create(c echo.Context) error {
 	return c.JSON(http.StatusCreated, todo)
 }
 
-func (h *testHandler) Update(c echo.Context) error {
+func (h *testHandler) Update(c *echo.Context) error {
 	sessionID := c.Param("sessionId")
 	todoID := c.Param("todoId")
 	if sessionID == "" || todoID == "" {
@@ -116,7 +116,7 @@ func (h *testHandler) Update(c echo.Context) error {
 	return c.JSON(http.StatusOK, todo)
 }
 
-func (h *testHandler) Delete(c echo.Context) error {
+func (h *testHandler) Delete(c *echo.Context) error {
 	sessionID := c.Param("sessionId")
 	todoID := c.Param("todoId")
 	if sessionID == "" || todoID == "" {
@@ -138,8 +138,7 @@ func TestHandler_List_ReturnsTodos(t *testing.T) {
 	require.NoError(t, fake.Create(context.Background(), &SessionTodo{SessionID: "sess-1", Content: "task A", Status: StatusDraft}))
 
 	c, rec := newEchoCtx(http.MethodGet, "/", "")
-	c.SetParamNames("sessionId")
-	c.SetParamValues("sess-1")
+	c.SetPathValues(echo.PathValues{{Name: "sessionId", Value: "sess-1"}})
 
 	err := h.List(c)
 	require.NoError(t, err)
@@ -169,8 +168,7 @@ func TestHandler_List_StatusFilter(t *testing.T) {
 	require.NoError(t, fake.Create(context.Background(), todo2))
 
 	c, rec := newEchoCtx(http.MethodGet, "/?status=completed", "")
-	c.SetParamNames("sessionId")
-	c.SetParamValues("sess")
+	c.SetPathValues(echo.PathValues{{Name: "sessionId", Value: "sess"}})
 
 	err := h.List(c)
 	require.NoError(t, err)
@@ -190,8 +188,7 @@ func TestHandler_Create_Returns201(t *testing.T) {
 	h, _ := newTestHandler()
 	body := `{"content":"new task"}`
 	c, rec := newEchoCtx(http.MethodPost, "/", body)
-	c.SetParamNames("sessionId")
-	c.SetParamValues("sess-1")
+	c.SetPathValues(echo.PathValues{{Name: "sessionId", Value: "sess-1"}})
 
 	err := h.Create(c)
 	require.NoError(t, err)
@@ -207,8 +204,7 @@ func TestHandler_Create_EmptyContent_Returns400(t *testing.T) {
 	h, _ := newTestHandler()
 	body := `{"content":""}`
 	c, _ := newEchoCtx(http.MethodPost, "/", body)
-	c.SetParamNames("sessionId")
-	c.SetParamValues("sess-1")
+	c.SetPathValues(echo.PathValues{{Name: "sessionId", Value: "sess-1"}})
 
 	err := h.Create(c)
 	require.Error(t, err)
@@ -217,8 +213,7 @@ func TestHandler_Create_EmptyContent_Returns400(t *testing.T) {
 func TestHandler_Create_InvalidJSON_Returns400(t *testing.T) {
 	h, _ := newTestHandler()
 	c, _ := newEchoCtx(http.MethodPost, "/", "not-json{{{")
-	c.SetParamNames("sessionId")
-	c.SetParamValues("sess-1")
+	c.SetPathValues(echo.PathValues{{Name: "sessionId", Value: "sess-1"}})
 
 	err := h.Create(c)
 	require.Error(t, err)
@@ -238,8 +233,7 @@ func TestHandler_Update_Returns200(t *testing.T) {
 
 	body := `{"status":"completed"}`
 	c, rec := newEchoCtx(http.MethodPatch, "/", body)
-	c.SetParamNames("sessionId", "todoId")
-	c.SetParamValues("sess", todoID)
+	c.SetPathValues(echo.PathValues{{Name: "sessionId", Value: "sess"}, {Name: "todoId", Value: todoID}})
 
 	err := h.Update(c)
 	require.NoError(t, err)
@@ -260,8 +254,7 @@ func TestHandler_Update_WrongSession_Returns404(t *testing.T) {
 
 	body := `{"status":"completed"}`
 	c, _ := newEchoCtx(http.MethodPatch, "/", body)
-	c.SetParamNames("sessionId", "todoId")
-	c.SetParamValues("sess-B", todoID)
+	c.SetPathValues(echo.PathValues{{Name: "sessionId", Value: "sess-B"}, {Name: "todoId", Value: todoID}})
 
 	err := h.Update(c)
 	require.Error(t, err)
@@ -295,8 +288,7 @@ func TestHandler_Delete_Returns204(t *testing.T) {
 	}
 
 	c, rec := newEchoCtx(http.MethodDelete, "/", "")
-	c.SetParamNames("sessionId", "todoId")
-	c.SetParamValues("sess", todoID)
+	c.SetPathValues(echo.PathValues{{Name: "sessionId", Value: "sess"}, {Name: "todoId", Value: todoID}})
 
 	err := h.Delete(c)
 	require.NoError(t, err)
@@ -313,8 +305,7 @@ func TestHandler_Delete_WrongSession_Returns404(t *testing.T) {
 	}
 
 	c, _ := newEchoCtx(http.MethodDelete, "/", "")
-	c.SetParamNames("sessionId", "todoId")
-	c.SetParamValues("sess-B", todoID)
+	c.SetPathValues(echo.PathValues{{Name: "sessionId", Value: "sess-B"}, {Name: "todoId", Value: todoID}})
 
 	err := h.Delete(c)
 	require.Error(t, err)

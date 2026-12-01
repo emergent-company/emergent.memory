@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/devtools"
 	"github.com/emergent-company/emergent.memory/internal/config"
@@ -20,7 +20,7 @@ func discardLogger() *slog.Logger {
 
 func routeSet(e *echo.Echo) map[string]bool {
 	set := map[string]bool{}
-	for _, r := range e.Routes() {
+	for _, r := range e.Router().Routes() {
 		set[r.Method+" "+r.Path] = true
 	}
 	return set

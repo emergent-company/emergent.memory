@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/feedback"
@@ -56,7 +56,7 @@ func toolsCallRequest(t *testing.T, message string) *Request {
 	return &Request{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/call", Params: raw}
 }
 
-func tokenContext(token string, user *auth.AuthUser) echo.Context {
+func tokenContext(token string, user *auth.AuthUser) *echo.Context {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/api/mcp", nil)
 	req.Header.Set("Authorization", "Bearer "+token)

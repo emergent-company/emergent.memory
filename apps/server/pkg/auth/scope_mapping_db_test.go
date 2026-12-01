@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -115,6 +117,16 @@ var authDBTestDDL = []string{
 		last_used_at timestamptz,
 		revoked_at timestamptz,
 		expires_at timestamptz
+	)`,
+	// kb.auth_introspection_cache mirrors migration 00001: the DB-backed
+	// introspection cache consulted before Zitadel on every OIDC request. The
+	// cache-shape tests need the real table so a warm entry is read back through
+	// getCachedIntrospection rather than through the lookup seam.
+	`CREATE TABLE kb.auth_introspection_cache (
+		token_hash character varying(128) PRIMARY KEY,
+		introspection_data jsonb NOT NULL,
+		expires_at timestamp with time zone NOT NULL,
+		created_at timestamp with time zone NOT NULL DEFAULT now()
 	)`,
 }
 
@@ -594,4 +606,155 @@ func TestResolveOIDCScopesOrgAdminEndToEnd(t *testing.T) {
 	}
 	got = m.resolveOIDCScopes(ctx, adminID, projID, []string{"openid"}, nil)
 	wantScopeSet(t, got, []string{"org:read", "org:invite:create", "org:project:create", "org:project:delete"})
+}
+
+// fixedProfileService is a userProfileEnsurer that returns one pre-seeded
+// profile regardless of the token subject. DB-backed auth tests need the
+// authenticated user's internal id to be a real UUID, because the membership
+// and superadmin queries bind it against uuid columns; a store keyed by an
+// arbitrary subject would produce invalid-uuid SQL. The profile row itself is
+// seeded separately so the foreign keys resolve.
+type fixedProfileService struct {
+	profile *UserProfile
+}
+
+func (f *fixedProfileService) GetByID(ctx context.Context, id string) (*UserProfile, error) {
+	return f.profile, nil
+}
+
+func (f *fixedProfileService) EnsureProfile(ctx context.Context, subjectID string, info *UserProfileInfo) (*UserProfile, bool, error) {
+	return f.profile, false, nil
+}
+
+// seedAuthTestUserWithID inserts a core.user_profiles row with an explicit id so
+// a test can seed memberships for a user whose internal id it controls.
+func seedAuthTestUserWithID(t *testing.T, ctx context.Context, db *bun.DB, id, zitadelUserID string) {
+	t.Helper()
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO core.user_profiles (id, zitadel_user_id) VALUES (?, ?)`, id, zitadelUserID); err != nil {
+		t.Fatalf("seed user profile %s: %v", id, err)
+	}
+}
+
+// introspectionCacheExpiry returns the cached expiry for token, failing when no
+// row exists. It reads kb.auth_introspection_cache directly so the assertion is
+// about what was persisted, not about a helper's return value.
+func introspectionCacheExpiry(t *testing.T, ctx context.Context, db *bun.DB, token string) time.Time {
+	t.Helper()
+	sum := sha256.Sum256([]byte(token))
+	tokenHash := hex.EncodeToString(sum[:])
+	var expiresAt time.Time
+	if err := db.NewSelect().
+		TableExpr("kb.auth_introspection_cache").
+		Column("expires_at").
+		Where("token_hash = ?", tokenHash).
+		Scan(ctx, &expiresAt); err != nil {
+		t.Fatalf("read introspection cache row: %v", err)
+	}
+	return expiresAt
+}
+
+// TestDBRoleChangeAppliesOnNextRequestWithWarmCache pins the promise in
+// finalizeOIDCUser: only raw identity claims are cached, so the role-derived
+// scope set is re-resolved on every request and a membership change takes
+// effect immediately -- it does not wait for the introspection cache TTL.
+//
+// The token is deliberately served from a REAL cache row (no
+// introspectCacheLookup seam) and the introspector is a fake that counts calls:
+// after the first request warms the cache, flipping project_viewer ->
+// project_admin must change the granted scopes while the call count stays at 1.
+// Flipping back must narrow it again. That combination is what fails if scopes
+// ever get cached, or if a cached entry short-circuits finalizeOIDCUser.
+func TestDBRoleChangeAppliesOnNextRequestWithWarmCache(t *testing.T) {
+	db := setupAuthDBTest(t)
+	ctx := context.Background()
+
+	const token = "warm-cache-role-change-token"
+	projectID := uuid.NewString()
+	userID := uuid.NewString()
+	subject := "zitadel-" + userID
+
+	seedAuthTestUserWithID(t, ctx, db, userID, subject)
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO kb.project_memberships (project_id, user_id, role) VALUES (?, ?, ?)`,
+		projectID, userID, RoleProjectViewer); err != nil {
+		t.Fatalf("seed membership: %v", err)
+	}
+
+	clearZitadelEnv(t)
+	m := newTestMiddleware(t)
+	m.db = db
+	m.userSvc = &fixedProfileService{profile: &UserProfile{ID: userID, ZitadelUserID: subject}}
+	// No superadmin / org seams: only the project-membership tier is in play.
+	m.cfg.Zitadel.DisableIntrospection = false
+	m.cfg.Zitadel.IntrospectCacheTTL = 5 * time.Minute
+	m.cfg.Zitadel.OIDCDefaultScopes = nil
+	introspector := &fakeIntrospector{introResult: &IntrospectionResult{
+		Active: true,
+		Sub:    subject,
+		Email:  "role-change@example.com",
+		Issuer: "https://zitadel.example.com",
+	}}
+	m.zitadelSvc = introspector
+
+	validate := func(t *testing.T) []string {
+		t.Helper()
+		user, err := m.validateToken(ctx, token, projectID)
+		if err != nil {
+			t.Fatalf("validateToken: %v", err)
+		}
+		return user.Scopes
+	}
+
+	// 1. First request: cold cache, viewer membership.
+	got := validate(t)
+	wantScopeSet(t, got, roleToScopesOrFail(t, RoleProjectViewer))
+	if introspector.introCalls != 1 {
+		t.Fatalf("introspection calls after first request = %d, want 1", introspector.introCalls)
+	}
+
+	// The entry is warm with most of the TTL left: the next request is served
+	// from the cache, so the assertion below cannot be satisfied by a re-read
+	// from Zitadel.
+	expiresAt := introspectionCacheExpiry(t, ctx, db, token)
+	if !expiresAt.After(time.Now().Add(4 * time.Minute)) {
+		t.Fatalf("cache entry expires at %s; want a warm entry (>4m from now) so the next request must hit it", expiresAt)
+	}
+
+	// 2. Promote viewer -> admin. The next request (inside the cache TTL) must
+	// grant the admin set without waiting for the cache to expire.
+	if _, err := db.ExecContext(ctx,
+		`UPDATE kb.project_memberships SET role = ? WHERE project_id = ? AND user_id = ?`,
+		RoleProjectAdmin, projectID, userID); err != nil {
+		t.Fatalf("promote membership: %v", err)
+	}
+	got = validate(t)
+	wantScopeSet(t, got, roleToScopesOrFail(t, RoleProjectAdmin))
+	if introspector.introCalls != 1 {
+		t.Fatalf("introspection calls after role change = %d, want 1: the warm cache was not used, so scope re-derivation was not exercised", introspector.introCalls)
+	}
+
+	// 3. Demote back. A narrowing must be as immediate as a widening.
+	if _, err := db.ExecContext(ctx,
+		`UPDATE kb.project_memberships SET role = ? WHERE project_id = ? AND user_id = ?`,
+		RoleProjectViewer, projectID, userID); err != nil {
+		t.Fatalf("demote membership: %v", err)
+	}
+	got = validate(t)
+	wantScopeSet(t, got, roleToScopesOrFail(t, RoleProjectViewer))
+	if introspector.introCalls != 1 {
+		t.Fatalf("introspection calls after demotion = %d, want 1", introspector.introCalls)
+	}
+}
+
+// roleToScopesOrFail resolves a canonical role's scope set, failing the test for
+// a role the mapping does not know (which would silently turn a want-set
+// assertion into an empty expectation).
+func roleToScopesOrFail(t *testing.T, role string) []string {
+	t.Helper()
+	scopes, ok := roleToScopes(role)
+	if !ok {
+		t.Fatalf("roleToScopes(%q) is unmapped", role)
+	}
+	return scopes
 }

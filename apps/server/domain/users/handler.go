@@ -3,7 +3,7 @@ package users
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -31,7 +31,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/users/search [get]
 // @Security     bearerAuth
-func (h *Handler) Search(c echo.Context) error {
+func (h *Handler) Search(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	emailQuery := c.QueryParam("email")

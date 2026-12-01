@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -379,7 +379,7 @@ func addZipFile(zw *zip.Writer, name string, data []byte) error {
 // @Failure      400 {object} apperror.Error "Missing token parameter"
 // @Failure      401 {object} apperror.Error "Invalid or expired token"
 // @Router       /api/mcp/bundle [get]
-func (h *Handler) HandleDownloadMCPBundle(c echo.Context) error {
+func (h *Handler) HandleDownloadMCPBundle(c *echo.Context) error {
 	token := c.QueryParam("token")
 	if token == "" {
 		return apperror.New(http.StatusBadRequest, "missing_param", "token parameter is required")
@@ -420,7 +420,7 @@ func (h *Handler) HandleDownloadMCPBundle(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Invalid, expired, or unbound token"
 // @Failure      403 {object} apperror.Error "Forbidden — revoked endpoint, wrong agent, or unavailable agent"
 // @Router       /api/mcp/agents/{agentId}/bundle [get]
-func (h *Handler) HandleDownloadAgentMCPBundle(c echo.Context) error {
+func (h *Handler) HandleDownloadAgentMCPBundle(c *echo.Context) error {
 	token := c.QueryParam("token")
 	if token == "" {
 		return apperror.New(http.StatusBadRequest, "missing_param", "token parameter is required")
@@ -464,7 +464,7 @@ func (h *Handler) HandleDownloadAgentMCPBundle(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden — project admin required"
 // @Router       /api/projects/{projectId}/mcp/bundle [get]
 // @Security     bearerAuth
-func (h *Handler) HandleGenerateMCPBundle(c echo.Context) error {
+func (h *Handler) HandleGenerateMCPBundle(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")

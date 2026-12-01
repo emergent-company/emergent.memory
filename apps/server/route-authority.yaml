@@ -382,7 +382,7 @@ routes:
     - method: PATCH
       path: /api/chat/:id
       level: project-member
-      note: RequireAuth, RequireProjectID, RequireAPITokenScopes(chat:use), RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(chat:admin)
+      note: RequireAuth, RequireProjectID, RequireAPITokenScopes(chat:use), RequireProjectTokenScope, RequireProjectMember
     - method: POST
       path: /api/chat/:id/archive
       level: project-member

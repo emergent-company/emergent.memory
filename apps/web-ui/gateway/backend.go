@@ -65,6 +65,10 @@ type MemoryBackend interface {
 	ListObjectConversations(ctx context.Context, canonicalID string, includeArchived bool) (*ConversationList, error)
 	ArchiveConversation(ctx context.Context, id string) error
 	UnarchiveConversation(ctx context.Context, id string) error
+	// RenameConversation sets a conversation's title. It is a member action
+	// (memory's chat:use), so the iOS chats list — a device credential — can
+	// rename too (issue #1723).
+	RenameConversation(ctx context.Context, id, title string) error
 	DeleteConversation(ctx context.Context, id string) error
 	CreateObjectConversation(ctx context.Context, canonicalID, title, message string) (string, error)
 	GetConversation(ctx context.Context, id string) (*ConversationDetail, error)

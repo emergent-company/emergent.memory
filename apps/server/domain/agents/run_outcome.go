@@ -169,6 +169,17 @@ func (r *Repository) terminalRunOutcome(ctx context.Context, runID string) {
 	_ = r.setRunFailureClassIfUnset(ctx, runID, cls)
 }
 
+// artifactToolCallPredicate is the SQL predicate deciding whether one tool call
+// produced a work artifact: a file write/edit, a workspace_git commit, or a
+// completed github-review-submit that did not report ok=false. It is shared by
+// the outcome classifier and RunHasArtifact so the two can never disagree about
+// what "the run produced something" means.
+const artifactToolCallPredicate = `(c.tool_name IN ('workspace_write', 'workspace_edit')
+					       OR (c.tool_name = 'workspace_git' AND c.input->>'action' = 'commit')
+					       OR (c.tool_name = 'github-review-submit'
+					           AND c.status = 'completed'
+					           AND COALESCE(c.output->>'ok', 'true') <> 'false'))`
+
 // loadRunOutcomeFacts reads the authoritative terminal row and its tool calls in
 // one query. Reading back (instead of trusting the caller's arguments) keeps the
 // classification correct when a durable cancel rewrote the terminal status and
@@ -186,13 +197,12 @@ func (r *Repository) terminalRunOutcome(ctx context.Context, runID string) {
 // have completed and not report ok=false, so a refused or errored submit is
 // still judged as producing nothing.
 //
-// The tool names are written literally in the SQL below. `bun.In(writeToolNames)`
-// would render the identical `IN ('workspace_write', 'workspace_edit')` -- bun
-// interpolates the slice rather than binding it -- so a slice changes nothing in
-// the SQL; it would only share the two-element `IN` list while the
-// `workspace_git` half stays duplicated in both `COUNT(*) FILTER` blocks. #1452
-// declared a `writeToolNames` slice for this and never referenced it; the rule
-// lives here.
+// The tool names are written literally in artifactToolCallPredicate, shared by
+// both `COUNT(*) FILTER` blocks above and by RunHasArtifact. A Go slice is not
+// used: `bun.In(writeToolNames)` would render the identical IN list anyway --
+// bun interpolates the slice rather than binding it -- so a slice would only
+// move the literals, not remove them. #1452 declared a `writeToolNames` slice
+// for this and never referenced it; the rule lives in the predicate.
 func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (runOutcomeFacts, AgentRunStatus, string, error) {
 	var row struct {
 		WorkRun      bool   `bun:"work_run"`
@@ -213,21 +223,10 @@ func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (run
 		FROM kb.agent_runs ar
 		LEFT JOIN LATERAL (
 			SELECT
-				COUNT(*) FILTER (
-					WHERE c.tool_name IN ('workspace_write', 'workspace_edit')
-					   OR (c.tool_name = 'workspace_git' AND c.input->>'action' = 'commit')
-					   OR (c.tool_name = 'github-review-submit'
-					       AND c.status = 'completed'
-					       AND COALESCE(c.output->>'ok', 'true') <> 'false')
-				) AS has_artifact,
-				COUNT(*) FILTER (
-					WHERE (c.tool_name IN ('workspace_write', 'workspace_edit')
-					       OR (c.tool_name = 'workspace_git' AND c.input->>'action' = 'commit')
-					       OR (c.tool_name = 'github-review-submit'
-					           AND c.status = 'completed'
-					           AND COALESCE(c.output->>'ok', 'true') <> 'false'))
+				COUNT(*) FILTER (WHERE `+artifactToolCallPredicate+`) AS has_artifact,
+					COUNT(*) FILTER (WHERE `+artifactToolCallPredicate+`
 					  AND c.step_number > ar.step_count - ?
-				) AS tail_artifact
+					) AS tail_artifact
 			FROM kb.agent_run_tool_calls c
 			WHERE c.run_id = ar.id
 		) tc ON true
@@ -241,6 +240,29 @@ func (r *Repository) loadRunOutcomeFacts(ctx context.Context, runID string) (run
 		TailArtifact: row.TailArtifact > 0,
 		CancelReason: row.CancelReason,
 	}, AgentRunStatus(row.Status), row.ErrorMessage, nil
+}
+
+// RunHasArtifact reports whether a run produced a work artifact: a file write,
+// a commit, or a completed review submission. It is the same test the outcome
+// classifier uses, exposed so the work-run failure router can tell "the agent
+// crashed" from "this run produced nothing to show". The latter is not evidence
+// the agent is broken, and must never count against its circuit breaker
+// (issue #1699).
+func (r *Repository) RunHasArtifact(ctx context.Context, runID string) (bool, error) {
+	if r == nil || runID == "" {
+		return true, nil
+	}
+	var row struct {
+		Count int64 `bun:"count"`
+	}
+	err := r.db.NewRaw(`
+		SELECT COUNT(*) FILTER (WHERE `+artifactToolCallPredicate+`) AS count
+		  FROM kb.agent_run_tool_calls c
+		 WHERE c.run_id = ?`, runID).Scan(ctx, &row)
+	if err != nil {
+		return true, err
+	}
+	return row.Count > 0, nil
 }
 
 // SetRunFailureClass records an outcome class on a run, overwriting any previous

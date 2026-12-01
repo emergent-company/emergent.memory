@@ -6,7 +6,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -50,7 +50,7 @@ type PresenceResponse struct {
 // @Failure      403 {object} apperror.Error "Forbidden"
 // @Router       /api/events/presence [get]
 // @Security     bearerAuth
-func (h *Handler) HandlePresence(c echo.Context) error {
+func (h *Handler) HandlePresence(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.QueryParam("projectId")
 	orgID := c.QueryParam("orgId")
@@ -129,7 +129,7 @@ func (h *Handler) snapshotPresence(now time.Time) []PresenceEntry {
 }
 
 // filterOrgMembers keeps only entries whose user belongs to orgID.
-func (h *Handler) filterOrgMembers(c echo.Context, orgID string, entries []PresenceEntry) ([]PresenceEntry, error) {
+func (h *Handler) filterOrgMembers(c *echo.Context, orgID string, entries []PresenceEntry) ([]PresenceEntry, error) {
 	if h.db == nil || len(entries) == 0 {
 		return entries, nil
 	}

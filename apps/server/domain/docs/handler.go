@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -27,7 +27,7 @@ func NewHandler(svc *Service) *Handler {
 // @Success      200 {object} DocumentList "List of documentation with metadata"
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/docs [get]
-func (h *Handler) ListDocuments(c echo.Context) error {
+func (h *Handler) ListDocuments(c *echo.Context) error {
 	docs, err := h.svc.ListDocuments()
 	if err != nil {
 		return apperror.ErrInternal.WithMessage("failed to list documents").WithInternal(err)
@@ -49,7 +49,7 @@ func (h *Handler) ListDocuments(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Document not found"
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/docs/{slug} [get]
-func (h *Handler) GetDocument(c echo.Context) error {
+func (h *Handler) GetDocument(c *echo.Context) error {
 	slug := c.Param("slug")
 	if slug == "" {
 		return apperror.ErrBadRequest.WithMessage("slug is required")
@@ -75,7 +75,7 @@ func (h *Handler) GetDocument(c echo.Context) error {
 // @Success      200 {object} CategoriesResponse "List of categories"
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/docs/categories [get]
-func (h *Handler) GetCategories(c echo.Context) error {
+func (h *Handler) GetCategories(c *echo.Context) error {
 	categories, err := h.svc.GetCategories()
 	if err != nil {
 		return apperror.ErrInternal.WithMessage("failed to get categories").WithInternal(err)

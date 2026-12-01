@@ -586,7 +586,10 @@ func (r *ValidationReport) validateUIConfig(packName, sourceFile, field, typeNam
 // whole view be ignored, which is silent at render time — so it is reported
 // here, offline, where the author is looking.
 var (
-	uiViewKeys        = map[string]bool{"inline": true, "sections": true, "more": true}
+	uiViewKeys = map[string]bool{
+		"inline": true, "sections": true, "more": true,
+		"layout": true, "subtitle": true, "date": true, "text": true, "number": true, "unit": true,
+	}
 	uiViewSectionKeys = map[string]bool{"title": true, "relation": true, "dir": true, "limit": true}
 )
 
@@ -608,7 +611,7 @@ func (r *ValidationReport) validateUIView(packName, sourceFile, field, typeName 
 	for _, key := range sortedMapKeys(view) {
 		if !uiViewKeys[key] {
 			r.add(ValidationWarning, "pack", packName, sourceFile, field+"."+key,
-				fmt.Sprintf("type %q ui.view: unknown key %q (known: inline, sections, more) — the whole view is ignored at render time", typeName, key))
+				fmt.Sprintf("type %q ui.view: unknown key %q (known: inline, sections, more, layout, subtitle, date, text, number, unit) — the whole view is ignored at render time", typeName, key))
 		}
 	}
 
@@ -631,6 +634,33 @@ func (r *ValidationReport) validateUIView(packName, sourceFile, field, typeName 
 		if _, ok := moreRaw.(bool); !ok {
 			r.add(ValidationWarning, "pack", packName, sourceFile, field+".more",
 				fmt.Sprintf("type %q ui.view.more must be true or false", typeName))
+		}
+	}
+
+	// A card layout is optional; when present it must be one of the three the
+	// renderer draws. Anything else degrades to no view at render time, which is
+	// silent — so it is reported here, like the rest of the view vocabulary.
+	if layoutRaw, ok := view["layout"]; ok {
+		layout, isString := layoutRaw.(string)
+		switch {
+		case !isString:
+			r.add(ValidationWarning, "pack", packName, sourceFile, field+".layout",
+				fmt.Sprintf("type %q ui.view.layout must be a string (media, teaser or stat)", typeName))
+		case layout == "", layout == "media", layout == "teaser", layout == "stat":
+		default:
+			r.add(ValidationWarning, "pack", packName, sourceFile, field+".layout",
+				fmt.Sprintf("type %q ui.view.layout %q must be media, teaser or stat — the whole view is ignored at render time", typeName, layout))
+		}
+	}
+
+	// Each per-layout slot names one property; anything but a property name is
+	// a silent empty slot, so the shape is checked here.
+	for _, slot := range []string{"subtitle", "date", "text", "number", "unit"} {
+		if slotRaw, ok := view[slot]; ok {
+			if _, isString := slotRaw.(string); !isString {
+				r.add(ValidationWarning, "pack", packName, sourceFile, field+"."+slot,
+					fmt.Sprintf("type %q ui.view.%s must be a property name (a string)", typeName, slot))
+			}
 		}
 	}
 

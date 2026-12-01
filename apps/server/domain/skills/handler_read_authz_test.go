@@ -2,6 +2,7 @@ package skills
 
 import (
 	"context"
+	"github.com/labstack/echo/v5"
 	"net/http"
 	"testing"
 
@@ -26,8 +27,7 @@ func TestHandler_GetSkill_GlobalReadableByAnyAuthenticatedUser(t *testing.T) {
 	stranger := &auth.AuthUser{ID: uuid.NewString()}
 	c, rec := newEchoCtx(t, http.MethodGet, "/api/skills/"+global.ID.String(), nil, stranger)
 	withRequestUser(c, stranger)
-	c.SetParamNames("id")
-	c.SetParamValues(global.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: global.ID.String()}})
 
 	require.NoError(t, h.GetSkill(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -50,8 +50,7 @@ func TestHandler_GetSkill_OrgScopedReadableByMember(t *testing.T) {
 	member := &auth.AuthUser{ID: seedOrgMember(t, db, orgA)}
 	c, rec := newEchoCtx(t, http.MethodGet, "/api/skills/"+orgSkill.ID.String(), nil, member)
 	withRequestUser(c, member)
-	c.SetParamNames("id")
-	c.SetParamValues(orgSkill.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: orgSkill.ID.String()}})
 
 	require.NoError(t, h.GetSkill(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -77,8 +76,7 @@ func TestHandler_GetSkill_OrgScopedCrossOrgNotFound(t *testing.T) {
 	attacker := &auth.AuthUser{ID: seedOrgMember(t, db, orgA)} // member of orgA only
 	c, _ := newEchoCtx(t, http.MethodGet, "/api/skills/"+orgSkill.ID.String(), nil, attacker)
 	withRequestUser(c, attacker)
-	c.SetParamNames("id")
-	c.SetParamValues(orgSkill.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: orgSkill.ID.String()}})
 	assertStatus(t, h.GetSkill(c), http.StatusNotFound)
 }
 
@@ -94,8 +92,7 @@ func TestHandler_GetSkill_ProjectScopedReadableByMember(t *testing.T) {
 	member := &auth.AuthUser{ID: seedOrgMember(t, db, orgA)}
 	c, rec := newEchoCtx(t, http.MethodGet, "/api/skills/"+projSkill.ID.String(), nil, member)
 	withRequestUser(c, member)
-	c.SetParamNames("id")
-	c.SetParamValues(projSkill.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: projSkill.ID.String()}})
 
 	require.NoError(t, h.GetSkill(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -122,8 +119,7 @@ func TestHandler_GetSkill_ProjectScopedCrossProjectNotFound(t *testing.T) {
 	attacker := &auth.AuthUser{ID: seedOrgMember(t, db, orgA)} // member of orgA only
 	c, _ := newEchoCtx(t, http.MethodGet, "/api/skills/"+projSkill.ID.String(), nil, attacker)
 	withRequestUser(c, attacker)
-	c.SetParamNames("id")
-	c.SetParamValues(projSkill.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: projSkill.ID.String()}})
 	assertStatus(t, h.GetSkill(c), http.StatusNotFound)
 }
 
@@ -135,8 +131,7 @@ func TestHandler_GetSkill_UnknownIDNotFound(t *testing.T) {
 	member := &auth.AuthUser{ID: seedOrgMember(t, db, orgA)}
 	c, _ := newEchoCtx(t, http.MethodGet, "/api/skills/"+uuid.NewString(), nil, member)
 	withRequestUser(c, member)
-	c.SetParamNames("id")
-	c.SetParamValues(uuid.NewString())
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: uuid.NewString()}})
 	assertStatus(t, h.GetSkill(c), http.StatusNotFound)
 }
 
@@ -152,7 +147,6 @@ func TestHandler_GetSkill_NoUserUnauthorized(t *testing.T) {
 	require.NoError(t, h.repo.Create(ctx, orgSkill))
 
 	c, _ := newEchoCtx(t, http.MethodGet, "/api/skills/"+orgSkill.ID.String(), nil, nil)
-	c.SetParamNames("id")
-	c.SetParamValues(orgSkill.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: orgSkill.ID.String()}})
 	assertStatus(t, h.GetSkill(c), http.StatusUnauthorized)
 }

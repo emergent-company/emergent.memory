@@ -41,6 +41,12 @@ func TestDeviceSurfacePath(t *testing.T) {
 		{"POST", "/api/conversations/c1/archive", true},
 		{"POST", "/api/conversations/c1/unarchive", true},
 		{"DELETE", "/api/conversations/c1", true},
+		// Rename (#1723): the same one-id PATCH shape the iOS chats list uses.
+		{"PATCH", "/api/conversations/c1", true},
+		{"PATCH", "/api/conversations//", false},
+		{"PATCH", "/api/conversations/c1/history", false},
+		{"PATCH", "/api/conversations/c1/archive", false},
+		{"PUT", "/api/conversations/c1", false},
 		{"POST", "/api/conversations/c1/archive/extra", false},
 		{"POST", "/api/conversations/c1/unarchive/extra", false},
 		{"POST", "/api/conversations/c1/nested/archive", false},

@@ -3,7 +3,7 @@ package authinfo
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
@@ -51,7 +51,7 @@ type IssuerResponse struct {
 // @Produce      json
 // @Success      200 {object} IssuerResponse "Issuer information"
 // @Router       /api/auth/issuer [get]
-func (h *Handler) Issuer(c echo.Context) error {
+func (h *Handler) Issuer(c *echo.Context) error {
 	if h.cfg != nil && h.cfg.Standalone.IsEnabled() {
 		return c.JSON(http.StatusOK, IssuerResponse{Standalone: true})
 	}
@@ -76,7 +76,7 @@ func (h *Handler) Issuer(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/auth/me [get]
 // @Security     bearerAuth
-func (h *Handler) Me(c echo.Context) error {
+func (h *Handler) Me(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	resp := TokenInfoResponse{

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,7 @@ func TestMemoryClientConversationLifecycleRoutes(t *testing.T) {
 	}{
 		{"archive", http.MethodPost, "/api/chat/c1/archive", func(m *MemoryClient) error { return m.ArchiveConversation(context.Background(), "c1") }},
 		{"unarchive", http.MethodPost, "/api/chat/c1/unarchive", func(m *MemoryClient) error { return m.UnarchiveConversation(context.Background(), "c1") }},
+		{"rename", http.MethodPatch, "/api/chat/c1", func(m *MemoryClient) error { return m.RenameConversation(context.Background(), "c1", "New name") }},
 		{"delete", http.MethodDelete, "/api/chat/c1", func(m *MemoryClient) error { return m.DeleteConversation(context.Background(), "c1") }},
 	}
 	for _, tc := range cases {
@@ -81,6 +83,32 @@ func TestMemoryClientConversationLifecycleRoutes(t *testing.T) {
 	}
 }
 
+// TestMemoryClientRenameConversationSendsTitle pins the rename body: memory's
+// update applies only the provided (non-nil) fields, so the title must arrive as
+// {"title": ...} on the PATCH.
+func TestMemoryClientRenameConversationSendsTitle(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"c1","title":"New name"}`)
+	}))
+	defer srv.Close()
+
+	m := NewMemoryClient(srv.URL, "proj")
+	if err := m.RenameConversation(context.Background(), "c1", "New name"); err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodPatch || gotPath != "/api/chat/c1" {
+		t.Errorf("request = %s %s, want PATCH /api/chat/c1", gotMethod, gotPath)
+	}
+	if gotBody["title"] != "New name" {
+		t.Errorf("body title = %v, want %q", gotBody["title"], "New name")
+	}
+}
+
 // --- gateway routes: lifecycle actions (tasks 5.2/5.5) ---
 
 func newConversationLifecycleEcho(f MemoryBackend) (*Server, *echo.Echo) {
@@ -88,8 +116,59 @@ func newConversationLifecycleEcho(f MemoryBackend) (*Server, *echo.Echo) {
 	e := echo.New()
 	e.POST("/api/conversations/:id/archive", s.archiveConversation)
 	e.POST("/api/conversations/:id/unarchive", s.unarchiveConversation)
+	e.PATCH("/api/conversations/:id", s.renameConversation)
 	e.DELETE("/api/conversations/:id", s.deleteConversation)
 	return s, e
+}
+
+// TestRenameConversationRoute covers the PATCH /api/conversations/:id contract:
+// a trimmed title reaches memory and the route answers 200; an empty or
+// whitespace-only title is a 400 with no memory call (#1723).
+func TestRenameConversationRoute(t *testing.T) {
+	f := &fakeMemory{}
+	_, e := newConversationLifecycleEcho(f)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPatch, "/api/conversations/c1",
+		strings.NewReader(`{"title":"  Renamed chat  "}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rename status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if len(f.renamedConvs) != 1 || f.renamedConvs[0] != "c1=Renamed chat" {
+		t.Errorf("renamed = %v, want [c1=Renamed chat]", f.renamedConvs)
+	}
+
+	for _, body := range []string{`{}`, `{"title":"   "}`} {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPatch, "/api/conversations/c1", strings.NewReader(body))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		e.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: status = %d, want 400", body, rec.Code)
+		}
+	}
+	if len(f.renamedConvs) != 1 {
+		t.Errorf("rejected titles must not reach memory, got %v", f.renamedConvs)
+	}
+}
+
+// TestRenameConversationNotFound asserts a foreign/unknown id propagates
+// memory's 404 rather than a generic bad gateway.
+func TestRenameConversationNotFound(t *testing.T) {
+	notFound := &memoryHTTPError{Status: http.StatusNotFound, Code: "not_found", Message: "Conversation not found"}
+	f := &fakeMemory{renameConvErr: notFound}
+	_, e := newConversationLifecycleEcho(f)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPatch, "/api/conversations/foreign",
+		strings.NewReader(`{"title":"x"}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("rename foreign status = %d, want 404", rec.Code)
+	}
 }
 
 // TestConversationLifecycleRoutes asserts each rail action reaches its backend

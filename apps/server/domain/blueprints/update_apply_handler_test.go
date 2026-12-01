@@ -3,6 +3,7 @@ package blueprints
 import (
 	"context"
 	"encoding/json"
+	"github.com/labstack/echo/v5"
 	"net/http"
 	"testing"
 	"time"
@@ -18,8 +19,7 @@ import (
 func TestHandler_ApplyBlueprintUpdates_RequiresProject(t *testing.T) {
 	h, _ := newAuthzHandler(t)
 	c, _ := newAuthzCtx(t, http.MethodPost, "/api/blueprints/foo/updates/apply", nil, &auth.AuthUser{ID: uuid.NewString()})
-	c.SetParamNames("name")
-	c.SetParamValues("foo")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "foo"}})
 	err := h.ApplyBlueprintUpdates(c)
 	assertAppErrorCode(t, err, apperror.ErrBadRequest.Code)
 }
@@ -29,8 +29,7 @@ func TestHandler_ApplyBlueprintUpdates_EnqueuesJob(t *testing.T) {
 	proj := uuid.NewString()
 	c, rec := newAuthzCtx(t, http.MethodPost, "/api/blueprints/foo/updates/apply", nil,
 		&auth.AuthUser{ID: uuid.NewString(), ProjectID: proj})
-	c.SetParamNames("name")
-	c.SetParamValues("foo")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "foo"}})
 
 	require.NoError(t, h.ApplyBlueprintUpdates(c))
 	assert.Equal(t, http.StatusAccepted, rec.Code)
@@ -54,8 +53,7 @@ func TestHandler_ApplyBlueprintUpdates_DuplicateRejected(t *testing.T) {
 
 	c, _ := newAuthzCtx(t, http.MethodPost, "/api/blueprints/foo/updates/apply", nil,
 		&auth.AuthUser{ID: uuid.NewString(), ProjectID: proj})
-	c.SetParamNames("name")
-	c.SetParamValues("foo")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "foo"}})
 
 	err = h.ApplyBlueprintUpdates(c)
 	assertAppErrorCode(t, err, apperror.ErrConflict.Code)
@@ -81,8 +79,7 @@ func TestHandler_GetBlueprintUpdates_IncludesLatestJob(t *testing.T) {
 
 	c, rec := newAuthzCtx(t, http.MethodGet, "/api/blueprints/foo/updates", nil,
 		&auth.AuthUser{ID: uuid.NewString(), ProjectID: proj})
-	c.SetParamNames("name")
-	c.SetParamValues("foo")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "foo"}})
 
 	require.NoError(t, h.GetBlueprintUpdates(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -104,8 +101,7 @@ func TestHandler_ApplyBlueprintUpdates_MergeFlag(t *testing.T) {
 	body := []byte(`{"mergeTypeConflicts":true}`)
 	c, rec := newAuthzCtx(t, http.MethodPost, "/api/blueprints/foo/updates/apply", body,
 		&auth.AuthUser{ID: uuid.NewString(), ProjectID: proj})
-	c.SetParamNames("name")
-	c.SetParamValues("foo")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "foo"}})
 
 	require.NoError(t, h.ApplyBlueprintUpdates(c))
 	assert.Equal(t, http.StatusAccepted, rec.Code)
@@ -120,8 +116,7 @@ func TestHandler_ApplyBlueprintUpdates_RejectsInvalidBody(t *testing.T) {
 	proj := uuid.NewString()
 	c, _ := newAuthzCtx(t, http.MethodPost, "/api/blueprints/foo/updates/apply", []byte(`not-json`),
 		&auth.AuthUser{ID: uuid.NewString(), ProjectID: proj})
-	c.SetParamNames("name")
-	c.SetParamValues("foo")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "foo"}})
 
 	err := h.ApplyBlueprintUpdates(c)
 	assertAppErrorCode(t, err, apperror.ErrBadRequest.Code)

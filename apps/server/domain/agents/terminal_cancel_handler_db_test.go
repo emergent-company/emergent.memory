@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/internal/testdb"
@@ -24,8 +24,7 @@ func callCancelRun(t *testing.T, h *Handler, projectID, agentID, runID string) (
 		"/api/projects/"+projectID+"/agents/"+agentID+"/runs/"+runID+"/cancel", nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("id", "runId")
-	c.SetParamValues(agentID, runID)
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: agentID}, {Name: "runId", Value: runID}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-1", ProjectID: projectID})
 	if err := h.CancelRun(c); err != nil {
 		t.Fatalf("CancelRun returned error: %v", err)

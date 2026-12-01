@@ -62,15 +62,14 @@ func TestCatalogInstruction(t *testing.T) {
 // fail loudly (issue #414 review nit).
 func TestBasicCatalogIDs(t *testing.T) {
 	want := map[string]bool{
-		"proposal":    true,
-		"approval":    true,
-		"question":    true,
-		"code":        true,
-		"entity":      true,
-		"object-form": true,
-		"todo":        true,
-		"result":      true,
-		"sources":     true,
+		"proposal": true,
+		"approval": true,
+		"question": true,
+		"code":     true,
+		"entity":   true,
+		"todo":     true,
+		"result":   true,
+		"sources":  true,
 	}
 	if len(BasicCatalog) != len(want) {
 		t.Fatalf("BasicCatalog has %d components, want %d (a catalog change needs an intentional test update)", len(BasicCatalog), len(want))

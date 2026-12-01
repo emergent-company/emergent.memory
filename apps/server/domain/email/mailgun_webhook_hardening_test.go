@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -82,7 +82,7 @@ func TestMailgunWebhook_RejectsReplayedToken(t *testing.T) {
 func webhookWithRateLimits(cfg *Config) *echo.Echo {
 	h := NewMailgunWebhookHandler(nil, cfg, discardLogger())
 	e := echo.New()
-	e.HTTPErrorHandler = func(err error, c echo.Context) {
+	e.HTTPErrorHandler = func(c *echo.Context, err error) {
 		status, body := apperror.ToHTTPError(err)
 		_ = c.JSON(status, body)
 	}

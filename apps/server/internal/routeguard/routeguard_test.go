@@ -105,7 +105,7 @@ func TestExtractSynthetic(t *testing.T) {
 	src := `package demo
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
 
@@ -179,7 +179,7 @@ func TestExtractFailClosedGroupHelper(t *testing.T) {
 	src := `package demo
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
 
@@ -196,7 +196,7 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	g.Add("GET", "/added", h.X)
 }
 
-func (h *Handler) X(c echo.Context) error { return nil }
+func (h *Handler) X(c *echo.Context) error { return nil }
 `
 	if err := os.WriteFile(filepath.Join(domainDir, "routes.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
@@ -315,11 +315,11 @@ func TestExtractHandlerMethodMiddlewareFailsClosed(t *testing.T) {
 	}
 	src := `package demo
 
-import "github.com/labstack/echo/v4"
+import "github.com/labstack/echo/v5"
 
 type Handler struct{}
 
-func (h *Handler) Handle(c echo.Context) error { return nil }
+func (h *Handler) Handle(c *echo.Context) error { return nil }
 func (h *Handler) rateLimitMiddleware() echo.MiddlewareFunc { return nil }
 
 func RegisterRoutes(e *echo.Echo, h *Handler) {
@@ -358,13 +358,13 @@ func TestExtractUnknownInlineMiddlewareStillFailsClosed(t *testing.T) {
 	src := `package demo
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"example.com/mystery"
 )
 
 type Handler struct{}
 
-func (h *Handler) Handle(c echo.Context) error { return nil }
+func (h *Handler) Handle(c *echo.Context) error { return nil }
 
 func RegisterRoutes(e *echo.Echo, h *Handler) {
 	e.POST("/a", h.Handle, mysteryMiddleware)

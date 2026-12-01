@@ -8,7 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -17,7 +17,7 @@ import (
 
 // newTempoTestContext builds an Echo context for a trace route without a
 // server: these tests exercise the Tempo mapping, which runs before auth.
-func newTempoTestContext(t *testing.T, target string) echo.Context {
+func newTempoTestContext(t *testing.T, target string) *echo.Context {
 	t.Helper()
 	return echo.New().NewContext(
 		httptest.NewRequest(http.MethodGet, target, nil),
@@ -176,11 +176,10 @@ func TestProxyMapsNon2xxBackendAnswer(t *testing.T) {
 
 // newTempoTraceContext binds a trace id and a project-scoped user so GetTrace
 // reaches the Tempo call without a database-backed superadmin lookup.
-func newTempoTraceContext(t *testing.T, traceID string) echo.Context {
+func newTempoTraceContext(t *testing.T, traceID string) *echo.Context {
 	t.Helper()
 	c := newTempoTestContext(t, "/api/traces/"+traceID)
-	c.SetParamNames("id")
-	c.SetParamValues(traceID)
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: traceID}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ProjectID: "proj-1"})
 	return c
 }

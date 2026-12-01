@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -22,7 +22,7 @@ import (
 // @Success      200 {object} map[string]any
 // @Router       /api/projects/{projectId}/skills/proposals [get]
 // @Security     bearerAuth
-func (h *Handler) ListSkillProposals(c echo.Context) error {
+func (h *Handler) ListSkillProposals(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if _, err := h.requireProjectMember(c, projectID); err != nil {
 		return err
@@ -59,7 +59,7 @@ func (h *Handler) ListSkillProposals(c echo.Context) error {
 // @Success      200 {object} ProposalDTO
 // @Router       /api/projects/{projectId}/skills/proposals/{proposalId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetSkillProposal(c echo.Context) error {
+func (h *Handler) GetSkillProposal(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if _, err := h.requireProjectMember(c, projectID); err != nil {
 		return err
@@ -91,7 +91,7 @@ func (h *Handler) GetSkillProposal(c echo.Context) error {
 // @Success      200 {object} map[string]any
 // @Router       /api/projects/{projectId}/skills/proposals/{proposalId}/approve [post]
 // @Security     bearerAuth
-func (h *Handler) ApproveSkillProposal(c echo.Context) error {
+func (h *Handler) ApproveSkillProposal(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if _, err := h.requireProjectMember(c, projectID); err != nil {
 		return err
@@ -137,7 +137,7 @@ func (h *Handler) ApproveSkillProposal(c echo.Context) error {
 // @Success      200 {object} map[string]any
 // @Router       /api/projects/{projectId}/skills/proposals/{proposalId}/reject [post]
 // @Security     bearerAuth
-func (h *Handler) RejectSkillProposal(c echo.Context) error {
+func (h *Handler) RejectSkillProposal(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if _, err := h.requireProjectMember(c, projectID); err != nil {
 		return err

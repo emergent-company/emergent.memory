@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -82,7 +82,7 @@ func TestRequireProjectMemberEndToEnd(t *testing.T) {
 	m := &Middleware{db: db, cfg: &config.Config{}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 
 	run := func(user *AuthUser, projectID string) error {
-		handler := m.RequireProjectMember()(func(c echo.Context) error { return nil })
+		handler := m.RequireProjectMember()(func(c *echo.Context) error { return nil })
 		c := makeEchoCtx(projectID, user)
 		return handler(c)
 	}

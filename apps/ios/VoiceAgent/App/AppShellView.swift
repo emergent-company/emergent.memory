@@ -21,6 +21,9 @@ enum AppRoute: Hashable {
     case session(SessionRoute)
     case chat(ChatRoute)
     case objects(ObjectRoute)
+    /// The project-wide chats list (all agents), reached from a single-agent
+    /// empty list's "See every agent's chats" action.
+    case allAgents
 }
 
 /// Level 1: the two-tab root shell.
@@ -119,6 +122,8 @@ struct AppShellView: View {
                         chatDestination(chatRoute)
                     case let .objects(objectRoute):
                         objectsDestination(objectRoute)
+                    case .allAgents:
+                        allAgentsDestination()
                     }
                 }
         }
@@ -128,7 +133,13 @@ struct AppShellView: View {
     /// Logs the push, then builds the agent's second level.
     private func agentDestination(_ route: AgentRoute) -> some View {
         Log.nav.info("push AgentLevelView \(route.agentName)")
-        return AgentLevelView(agentName: route.agentName)
+        return AgentLevelView(agentName: route.agentName, path: $path)
+    }
+
+    /// Logs the push, then builds the project-wide chats list.
+    private func allAgentsDestination() -> some View {
+        Log.nav.info("push AllAgentsChatsView")
+        return AllAgentsChatsView()
     }
 
     /// Logs the push, then builds the session detail.

@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/health"
@@ -52,8 +52,6 @@ func newDiagnosticsEcho(t *testing.T, testDB *testutil.TestDB) *testutil.HTTPCli
 	m := health.NewMetricsHandler(testDB.DB)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	health.RegisterRoutes(e, h, m, am)
 
@@ -127,7 +125,7 @@ func TestDiagnosticsAuthz(t *testing.T) {
 }
 
 // TestPlatformGateDoesNotLeakToUnrelatedPaths is the regression guard for the
-// Echo v4.15 group-middleware catch-all: registering the platform gate under an
+// Echo group-middleware catch-all: registering the platform gate under an
 // EMPTY-prefix group (e.Group("")) auto-registers a global "/*" RouteNotFound
 // catch-all, so RequireAuth + RequireSuperadminFull would run on every
 // otherwise-unmatched request and leak 401/403 onto unrelated paths (including

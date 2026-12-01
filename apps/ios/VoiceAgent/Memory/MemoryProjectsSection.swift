@@ -45,7 +45,7 @@ struct MemoryProjectsSection: View {
                 projectPendingRemoval = nil
             }
         } message: {
-            Text("projects.remove.confirm.message")
+            Text("projects.remove.confirm.message \(projectPendingRemoval?.displayName ?? "")")
         }
     }
 

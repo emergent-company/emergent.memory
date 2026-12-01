@@ -241,3 +241,44 @@ func TestRunOutcome_FailedReviewSubmissionIsNotAnArtifact(t *testing.T) {
 
 	require.Equal(t, string(FailureClassNoArtifact), runFailureClass(t, tdb.DB, ctx, runID))
 }
+
+// TestRunHasArtifact pins the predicate the work-run router uses to keep
+// no-artifact runs off the agent breaker (#1699): reads do not count, writes and
+// commits do, and a review submission counts only when it actually completed and
+// did not report ok=false.
+func TestRunHasArtifact(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "agents_run_has_artifact")
+	t.Cleanup(tdb.Close)
+
+	_, projectID := insertOrgAndProject(t, tdb.DB, ctx)
+	agentID := insertRuntimeAgent(t, tdb.DB, ctx, projectID, "artifact-agent")
+	repo := NewRepository(tdb.DB)
+
+	emptyRun := insertSubjectRun(t, tdb.DB, ctx, agentID, string(RunStatusRunning), uuid.NewString())
+	insertToolCall(t, tdb.DB, ctx, emptyRun, "workspace_read", `{}`, 1)
+	has, err := repo.RunHasArtifact(ctx, emptyRun)
+	require.NoError(t, err)
+	require.False(t, has, "a run that only read produced no artifact")
+
+	writeRun := insertSubjectRun(t, tdb.DB, ctx, agentID, string(RunStatusRunning), uuid.NewString())
+	insertToolCall(t, tdb.DB, ctx, writeRun, "workspace_write", `{}`, 1)
+	has, err = repo.RunHasArtifact(ctx, writeRun)
+	require.NoError(t, err)
+	require.True(t, has, "a file write is an artifact")
+
+	refusedRun := insertSubjectRun(t, tdb.DB, ctx, agentID, string(RunStatusRunning), uuid.NewString())
+	insertReviewToolCall(t, tdb.DB, ctx, refusedRun, "github-review-submit", `{}`, `{"ok": false}`, "completed", 2)
+	has, err = repo.RunHasArtifact(ctx, refusedRun)
+	require.NoError(t, err)
+	require.False(t, has, "a refused review submission is not a review")
+
+	reviewRun := insertSubjectRun(t, tdb.DB, ctx, agentID, string(RunStatusRunning), uuid.NewString())
+	insertReviewToolCall(t, tdb.DB, ctx, reviewRun, "github-review-submit", `{}`, `{"ok": true}`, "completed", 2)
+	has, err = repo.RunHasArtifact(ctx, reviewRun)
+	require.NoError(t, err)
+	require.True(t, has, "a completed review submission is the review run's artifact")
+}

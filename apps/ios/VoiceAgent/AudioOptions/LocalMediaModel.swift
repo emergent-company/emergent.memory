@@ -41,6 +41,14 @@ final class LocalMediaModel: ObservableObject {
     /// The ID of the selected audio input device.
     @Published private(set) var selectedAudioDeviceID: String = AudioManager.shared.inputDevice.deviceId
 
+    /// The display name of the selected input device, for the Settings → Agent →
+    /// Audio row. Falls back to the manager's current device when the selected
+    /// id is not in the list (e.g. the device list has not refreshed yet).
+    var selectedAudioDeviceName: String {
+        audioDevices.first { $0.deviceId == selectedAudioDeviceID }?.name
+            ?? AudioManager.shared.inputDevice.name
+    }
+
     private let localParticipant: LocalParticipant
     private var cancellables = Set<AnyCancellable>()
 

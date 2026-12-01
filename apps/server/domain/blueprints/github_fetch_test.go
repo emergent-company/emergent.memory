@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -872,7 +872,6 @@ func TestRoute_ImportBlueprint_Unauthenticated401(t *testing.T) {
 	h := NewHandler(svc)
 
 	e := echo.New()
-	e.HideBanner = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	RegisterRoutes(e, h, mw)
 

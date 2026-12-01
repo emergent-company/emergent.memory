@@ -112,6 +112,18 @@ func (m *MemoryClient) UnarchiveConversation(ctx context.Context, id string) err
 	return m.do(ctx, http.MethodPost, "/api/chat/"+url.PathEscape(id)+"/unarchive", nil, nil)
 }
 
+// RenameConversation sets one conversation's title via memory's
+// PATCH /api/chat/{id} (body {"title": ...}). Memory's update is member-scoped
+// (chat:use) and applies the owner-or-shared predicate, so a caller may rename
+// only a conversation they own or one that is project-shared; a foreign private
+// id surfaces as not-found. That is what lets the iOS chats list (a device
+// credential, whose agents:read expands to chat:use) rename a conversation —
+// issue #1723.
+func (m *MemoryClient) RenameConversation(ctx context.Context, id, title string) error {
+	body := map[string]string{"title": title}
+	return m.do(ctx, http.MethodPatch, "/api/chat/"+url.PathEscape(id), body, nil)
+}
+
 // DeleteConversation permanently deletes one conversation (its messages and
 // accessible sub-chats cascade on memory's side). Irreversible; a foreign or
 // unknown id surfaces as not-found.
