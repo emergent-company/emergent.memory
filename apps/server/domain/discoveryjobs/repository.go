@@ -534,6 +534,12 @@ type DocumentContent struct {
 
 // CreateMemorySchema creates a new memory schema from discovery results
 func (r *Repository) CreateMemorySchema(ctx context.Context, params CreateMemorySchemaParams) (uuid.UUID, error) {
+	return r.createMemorySchema(ctx, r.db, params)
+}
+
+// createMemorySchema writes the pack row through db, so a caller running inside a
+// transaction can insert the pack on the same connection as the rest of its write.
+func (r *Repository) createMemorySchema(ctx context.Context, db bun.IDB, params CreateMemorySchemaParams) (uuid.UUID, error) {
 	type row struct {
 		bun.BaseModel `bun:"table:kb.graph_schemas"`
 
@@ -565,13 +571,66 @@ func (r *Repository) CreateMemorySchema(ctx context.Context, params CreateMemory
 	}
 
 	var packID uuid.UUID
-	err := r.db.NewInsert().
+	err := db.NewInsert().
 		Model(r2).
 		Returning("id").
 		Scan(ctx, &packID)
 	if err != nil {
 		r.log.Error("failed to create memory schema", logger.Error(err))
 		return uuid.Nil, apperror.ErrInternal.WithInternal(err)
+	}
+	return packID, nil
+}
+
+// CreateInstalledMemorySchema creates a pack and installs it into the project in
+// one transaction, after proving the pack's object-type tree.
+//
+// The finalize path installs the pack it just generated, so it is a write path
+// that must run the same tree gate every other pack install runs (design D7): a
+// declared parent the tree cannot resolve, a second root, a cycle, an over-deep
+// chain or an incompatible property override refuses the request instead of
+// writing a pack whose compiled read silently degrades the project's whole
+// hierarchy. The proof, the pack insert and the assignment share one
+// transaction, so a refused or failed install leaves neither a pack row nor an
+// assignment behind and a retry is not blocked by a unique name.
+//
+// A refused tree is returned as a *schemas.TypeTreeRefusal; a read or write
+// failure is returned as the error it is.
+func (r *Repository) CreateInstalledMemorySchema(ctx context.Context, params CreateMemorySchemaParams) (uuid.UUID, error) {
+	if params.ProjectID == nil {
+		return uuid.Nil, apperror.NewBadRequest("project id is required for a schema installed into a project")
+	}
+	declarations, err := packDefinitions(params.ObjectTypeSchemas)
+	if err != nil {
+		return uuid.Nil, err
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		r.log.Error("failed to begin the memory schema transaction", logger.Error(err))
+		return uuid.Nil, apperror.NewInternal("failed to begin the memory schema transaction", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if len(declarations) > 0 {
+		// Validate under the per-project tree lock (ValidatePackTypeTree takes it),
+		// inside the transaction that writes the pack, so the tree proved is the
+		// tree installed and no concurrent registry write can slip between them.
+		if err := schemas.ValidatePackTypeTree(ctx, tx, params.ProjectID.String(), declarations); err != nil {
+			return uuid.Nil, err
+		}
+	}
+
+	packID, err := r.createMemorySchema(ctx, tx, params)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := r.installSchemaToProject(ctx, tx, *params.ProjectID, packID); err != nil {
+		return uuid.Nil, fmt.Errorf("install the generated schema %s: %w", packID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		r.log.Error("failed to commit the installed memory schema", logger.Error(err))
+		return uuid.Nil, apperror.NewInternal("failed to commit the installed memory schema", err)
 	}
 	return packID, nil
 }

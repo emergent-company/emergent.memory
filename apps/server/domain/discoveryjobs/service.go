@@ -850,7 +850,7 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 
 	if req.Mode == "create" {
 		// Create new memory schema
-		packID, err := s.repo.CreateMemorySchema(ctx, CreateMemorySchemaParams{
+		packID, err := s.repo.CreateInstalledMemorySchema(ctx, CreateMemorySchemaParams{
 			Name:                    req.PackName,
 			Version:                 "1.0.0",
 			Description:             fmt.Sprintf("Discovery pack with %d types and %d relationships", len(req.IncludedTypes), len(req.IncludedRelationships)),
@@ -870,15 +870,9 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		message = fmt.Sprintf("Created new memory schema \"%s\" with %d types", req.PackName, len(req.IncludedTypes))
 		s.log.Info("created new memory schema", slog.String("pack_id", packID.String()))
 
-		// Auto-install schema into project so it appears in installed list. The
-		// pack row is already written, so a swallowed install failure would tell
-		// the caller "created and installed" for a pack the project does not
-		// hold, and a retry of the same request would hit the unique-name
-		// constraint. Report it instead; the pack id names what was created but
-		// not installed so the caller can install or remove it.
-		if installErr := s.repo.InstallSchemaToProject(ctx, projectID, packID); installErr != nil {
-			return nil, fmt.Errorf("create: install the generated schema %s: %w", packID, installErr)
-		}
+		// The pack and its project assignment were written by the same transaction
+		// that proved the pack's type tree, so a failed install leaves neither
+		// behind and a retry is not blocked by a unique name.
 
 		// Generate extraction prompts (keywords, domain description) and write back to schema.
 		discoveredTypes := includedTypesToDiscovered(req.IncludedTypes)
@@ -1095,7 +1089,7 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		generated, uiConfigs = resolution.ObjectTypeSchemas, resolution.UIConfigs
 		relationshipTypeSchemas = resolveGeneratedRelationships(relationshipTypeSchemas, resolution.Renames)
 
-		packID, err := s.repo.CreateMemorySchema(ctx, CreateMemorySchemaParams{
+		packID, err := s.repo.CreateInstalledMemorySchema(ctx, CreateMemorySchemaParams{
 			Name:                    req.PackName,
 			Version:                 "1.0.0",
 			Description:             fmt.Sprintf("Enriched discovery pack with %d types", len(generated)),
@@ -1115,10 +1109,6 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		message = fmt.Sprintf("Created enriched schema \"%s\" with %d types", req.PackName, len(generated)) +
 			blockedTypesMessageSuffix(blockedTypes)
 		s.log.Info("created enriched memory schema", slog.String("pack_id", packID.String()))
-
-		if installErr := s.repo.InstallSchemaToProject(ctx, projectID, packID); installErr != nil {
-			return nil, fmt.Errorf("create_rich: install the generated schema: %w", installErr)
-		}
 
 		// Generate extraction prompts from the generated types.
 		discoveredTypes := make([]DiscoveredType, 0, len(generated))
@@ -1178,7 +1168,7 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		generated.ObjectTypes, uiConfigs = resolution.ObjectTypeSchemas, resolution.UIConfigs
 		generated.RelationshipTypes = resolveGeneratedRelationships(generated.RelationshipTypes, resolution.Renames)
 
-		packID, err := s.repo.CreateMemorySchema(ctx, CreateMemorySchemaParams{
+		packID, err := s.repo.CreateInstalledMemorySchema(ctx, CreateMemorySchemaParams{
 			Name:                    req.PackName,
 			Version:                 "1.0.0",
 			Description:             fmt.Sprintf("Combined-enriched schema with %d types, %d rel types", len(generated.ObjectTypes), len(generated.RelationshipTypes)),
@@ -1199,10 +1189,6 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 			req.PackName, len(generated.ObjectTypes), len(generated.RelationshipTypes)) +
 			blockedTypesMessageSuffix(blockedTypes)
 		s.log.Info("created combined-enriched memory schema", slog.String("pack_id", packID.String()))
-
-		if installErr := s.repo.InstallSchemaToProject(ctx, projectID, packID); installErr != nil {
-			return nil, fmt.Errorf("create_rich_combined: install the generated schema: %w", installErr)
-		}
 
 		discoveredTypes := make([]DiscoveredType, 0, len(generated.ObjectTypes))
 		for typeName, raw := range generated.ObjectTypes {
@@ -1272,7 +1258,7 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		generatedObjects, uiConfigs = resolution.ObjectTypeSchemas, resolution.UIConfigs
 		generatedRels = resolveGeneratedRelationships(generatedRels, resolution.Renames)
 
-		packID, err := s.repo.CreateMemorySchema(ctx, CreateMemorySchemaParams{
+		packID, err := s.repo.CreateInstalledMemorySchema(ctx, CreateMemorySchemaParams{
 			Name:                    req.PackName,
 			Version:                 "1.0.0",
 			Description:             fmt.Sprintf("Sequential-enriched schema with %d types, %d rel types", len(generatedObjects), len(generatedRels)),
@@ -1293,10 +1279,6 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 			req.PackName, len(generatedObjects), len(generatedRels)) +
 			blockedTypesMessageSuffix(blockedTypes)
 		s.log.Info("created sequential-enriched memory schema", slog.String("pack_id", packID.String()))
-
-		if installErr := s.repo.InstallSchemaToProject(ctx, projectID, packID); installErr != nil {
-			return nil, fmt.Errorf("create_rich_sequential: install the generated schema: %w", installErr)
-		}
 
 		discoveredTypes := make([]DiscoveredType, 0, len(generatedObjects))
 		for typeName, raw := range generatedObjects {
