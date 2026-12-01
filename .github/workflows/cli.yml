@@ -5,9 +5,10 @@ on:
     branches: [master, main]
     paths:
       - 'apps/cli/**'
-      # apps/cli/go.mod carries a `replace` to the local SDK module, so CLI
-      # code links SDK source that lives outside apps/cli/**.
+      # apps/cli/go.mod carries `replace` directives to the local SDK and shared
+      # bundle modules, so CLI code links source that lives outside apps/cli/**.
       - 'apps/server/pkg/sdk/**'
+      - 'apps/server/pkg/skillbundle/**'
       - '.github/workflows/cli.yml'
       - 'deploy/**'
       - 'VERSION'
@@ -73,7 +74,8 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "${GITHUB_BASE_REF}" 2>/dev/null || true
+            git fetch --no-tags --prune origin \
+              "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}" 2>/dev/null || true
             BASE="origin/${GITHUB_BASE_REF}"
           else
             BASE="${BEFORE}"

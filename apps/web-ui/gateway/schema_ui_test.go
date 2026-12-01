@@ -154,19 +154,23 @@ func TestRenderSchemaEditorDerivedGate(t *testing.T) {
 	}
 }
 
-// TestRenderSchemaListProvenanceLink pins the Schema list's origin treatment:
-// the owning blueprint is rendered once as the type group's heading (a link to
-// the blueprint) instead of a "Blueprint-derived" chip repeated on every row.
+// TestRenderSchemaListProvenanceLink pins the Schema page's origin treatment.
+// Object types are a hierarchy, so the owning blueprint cannot be a group
+// heading above them: it renders on the row as a badge that names and links the
+// blueprint. Relationship types have no supertype and keep the origin-grouped
+// list, so their blueprint/pack heading is unchanged. Provenance stays
+// kind-qualified: a relationship sharing an object type's name must not inherit
+// that type's blueprint.
 func TestRenderSchemaListProvenanceLink(t *testing.T) {
 	compiled := &CompiledSchemaTypes{
 		ObjectTypes: []CompiledType{
-			{Name: "person", SchemaName: "personal-memory", SchemaVersion: "1.0.0"},
-			{Name: "note", SchemaName: "agent-notes", SchemaVersion: "2.0.0", SchemaID: "pack-notes"},
+			{Name: "person", Label: "Person", SchemaName: "personal-memory", SchemaVersion: "1.0.0"},
+			{Name: "note", Label: "Note", SchemaName: "agent-notes", SchemaVersion: "2.0.0", SchemaID: "pack-notes"},
 		},
 		// Same name as the object type above, different namespace: the
 		// kind-qualified provenance keys must keep the two apart, so this
-		// relationship stays in its own pack group while the object type
-		// groups under bp1.
+		// relationship stays in its pack group and never shows the object
+		// type's blueprint badge.
 		RelationshipTypes: []CompiledType{
 			{Name: "note", SchemaName: "agent-notes", SchemaVersion: "2.0.0", SchemaID: "pack-notes"},
 		},
@@ -175,10 +179,9 @@ func TestRenderSchemaListProvenanceLink(t *testing.T) {
 		"object:person": {BlueprintID: "bp1", BlueprintName: "personal-memory", BlueprintVersion: "1.0.0"},
 	}
 	html := renderHTML(t, SchemaPage(&SchemaListView{Compiled: compiled, Provenance: prov}, nil))
+
+	// Relationship types keep the origin heading and link.
 	for _, want := range []string{
-		`data-schema-group="blueprint:bp1"`,
-		`class="text-info text-sm font-semibold hover:underline" href="/blueprints/bp1"`,
-		"personal-memory v1.0.0",
 		`data-schema-group="pack:agent-notes@2.0.0"`,
 		`class="text-warning text-sm font-semibold hover:underline" href="/schema/packs/pack-notes"`,
 		"agent-notes v2.0.0",
@@ -187,11 +190,22 @@ func TestRenderSchemaListProvenanceLink(t *testing.T) {
 			t.Errorf("schema list groups missing %q", want)
 		}
 	}
-	if got := strings.Count(html, `data-schema-group="blueprint:bp1"`); got != 1 {
-		t.Errorf("blueprint group rendered %d times, want 1 (a relationship sharing the object type's name must not inherit its blueprint)", got)
+
+	// Object types are not origin-grouped; the blueprint renders per row as a
+	// badge that names and links the owning blueprint.
+	if strings.Contains(html, `data-schema-group="blueprint:bp1"`) {
+		t.Error("object types must not be origin-grouped: the tree replaces the grouped list")
 	}
-	if strings.Contains(html, "Blueprint-derived") {
-		t.Error("provenance must be a group heading, not a per-row badge")
+	for _, want := range []string{
+		`href="/blueprints/bp1"`,
+		"personal-memory v1.0.0",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("object row missing blueprint provenance %q", want)
+		}
+	}
+	if got := strings.Count(html, `href="/blueprints/bp1"`); got != 1 {
+		t.Errorf("blueprint badge rendered %d times, want 1 (a relationship sharing the object type's name must not inherit its blueprint)", got)
 	}
 }
 
@@ -560,7 +574,7 @@ func TestRenderObjectTypeCardIsCollapsible(t *testing.T) {
 		Name:        "Scenario",
 		Description: description,
 		Properties:  json.RawMessage(`{"name":{"type":"string"}}`),
-	}, "/schema/object-types/Scenario"))
+	}, "/schema/object-types/Scenario", objectTypeCardMeta{}))
 
 	if !strings.Contains(html, "<details") {
 		t.Fatal("type card must be a collapsible <details> element")

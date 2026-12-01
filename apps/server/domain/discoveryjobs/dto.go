@@ -155,13 +155,31 @@ type IncludedRelationship struct {
 type FinalizeDiscoveryResponse struct {
 	SchemaID uuid.UUID `json:"schema_id"`
 	Message  string    `json:"message"`
+	// BlockedTypes names the generated types a create_rich* finalize refused to
+	// install and the reason each could not be placed. The type is omitted from
+	// the pack (correct: an unplaceable type is not installed as a root child),
+	// but the caller asked for it and used to learn nothing about it: the
+	// refusal was only ever written to a candidate row no reader asks for.
+	//
+	// These are the names the placement pass refused, which is a subset of the
+	// names absent from the pack: a generated name that converged onto another
+	// type (a rename in resolveGeneratedPack) is absent under its proposed
+	// spelling but is not blocked — it is installed under the converged name.
+	// Empty means the placement pass refused nothing.
+	BlockedTypes []BlockedGeneratedType `json:"blocked_types,omitempty"`
 }
 
 // DiscoveredType represents a type discovered by the LLM
 type DiscoveredType struct {
-	TypeName    string  `json:"type_name"`
-	Description string  `json:"description"`
-	Confidence  float32 `json:"confidence"`
+	TypeName string `json:"type_name"`
+	// ProposedName is the name the run proposed before the semantic classifier
+	// or the spelling resolver converged it onto TypeName. It is in-memory only:
+	// it exists so a redefinition refused at reconcile can name both the proposal
+	// and the registered type it resolved to (task 5.4). The stored job payload
+	// keeps TypeName as the one name.
+	ProposedName string  `json:"-"`
+	Description  string  `json:"description"`
+	Confidence   float32 `json:"confidence"`
 	// Parent is the canonical supertype the type is installed under, filled in
 	// from the built-in catalog when the discovered type aligns onto a catalog
 	// type (Movie -> CreativeWork). The model never supplies it: a discovered

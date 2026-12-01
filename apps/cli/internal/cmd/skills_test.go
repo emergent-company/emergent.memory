@@ -24,20 +24,26 @@ import (
 
 func TestBuildSkillImportMetadata(t *testing.T) {
 	// Always sets source=cli, even with no frontmatter metadata.
-	meta := buildSkillImportMetadata("", "", nil)
+	meta := buildSkillImportMetadata("", "", "", nil, nil)
 	assert.Equal(t, map[string]any{"source": "cli"}, meta)
 
 	// Version/license populate when present; frontmatter keys pass through.
-	meta = buildSkillImportMetadata("1.0", "MIT", map[string]any{"author": "emergent"})
+	meta = buildSkillImportMetadata("1.0", "MIT", "", nil, map[string]any{"author": "emergent"})
 	assert.Equal(t, "cli", meta["source"])
 	assert.Equal(t, "1.0", meta["version"])
 	assert.Equal(t, "MIT", meta["license"])
 	assert.Equal(t, "emergent", meta["author"])
 
 	// Explicit top-level fields override nested metadata values.
-	meta = buildSkillImportMetadata("2.0", "Apache-2.0", map[string]any{"version": "1.0", "license": "MIT"})
+	meta = buildSkillImportMetadata("2.0", "Apache-2.0", "", nil, map[string]any{"version": "1.0", "license": "MIT"})
 	assert.Equal(t, "2.0", meta["version"])
 	assert.Equal(t, "Apache-2.0", meta["license"])
+
+	// The optional agentskills.io fields are stored so an export can rebuild
+	// the frontmatter instead of dropping them.
+	meta = buildSkillImportMetadata("", "", "Requires python 3.11", []string{"Read", "Bash(git:*)"}, nil)
+	assert.Equal(t, "Requires python 3.11", meta["compatibility"])
+	assert.Equal(t, []string{"Read", "Bash(git:*)"}, meta["allowed_tools"])
 }
 
 // ---------------------------------------------------------------------------

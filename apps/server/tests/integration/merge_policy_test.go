@@ -59,8 +59,7 @@ func TestMergePolicySuite(t *testing.T) {
 func (s *MergePolicyTestSuite) SetupSuite() {
 	s.ctx = context.Background()
 	testutil.LoadEnvFiles()
-	db, err := testutil.SetupTestDB(s.ctx, "merge_policy")
-	require.NoError(s.T(), err)
+	db := testutil.SetupTestDBOrFail(s.T(), s.ctx, "merge_policy")
 	s.testDB = db
 	s.log = slog.Default()
 }

@@ -1147,6 +1147,33 @@ templ extractionJobRow(documentID string, job ExtractionJob, hint *mergeReviewHi
 					Size:    ui.BadgeSizeXS,
 				})
 			}
+			// Types the run proposed but the effective schema does not carry. The
+			// count is what tells an operator "the model invented 3 Personnel
+			// entities", which the deduped DiscoveredTypes list cannot; the
+			// fallback badge names the policy that decided what happened to them
+			// (`thing` kept them under the root, `quarantine` parked them,
+			// `drop` discarded them).
+			{{ rejected := job.RejectedTypeCounts() }}
+			if len(rejected) > 0 {
+				for _, rc := range rejected {
+					@ui.Badge(ui.BadgeProps{
+						Label:   rc.Type + " ×" + strconv.Itoa(rc.Count),
+						Variant: ui.BadgeWarning,
+						Style:   ui.BadgeStyleSoft,
+						Size:    ui.BadgeSizeXS,
+						Icon:    "lucide--triangle-alert",
+						Attrs:   templ.Attributes{"data-testid": "extraction-rejected-type", "title": "Proposed type outside the effective schema"},
+					})
+				}
+				if fallback := job.UnknownTypeFallback(); fallback != "" {
+					@ui.Badge(ui.BadgeProps{
+						Label:   "fallback: " + fallback,
+						Variant: ui.BadgeGhost,
+						Size:    ui.BadgeSizeXS,
+						Attrs:   templ.Attributes{"data-testid": "extraction-unknown-type-fallback"},
+					})
+				}
+			}
 			<a class="link link-primary text-xs" href={ templ.URL(traceHref) } data-testid="extraction-view-trace">View trace →</a>
 			if job.Status == "failed" {
 				<form method="post" action={ templ.URL("/documents/" + url.PathEscape(documentID) + "/extractions/" + url.PathEscape(job.ID) + "/retry") }>

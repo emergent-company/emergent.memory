@@ -14,6 +14,7 @@ require (
 	github.com/caarlos0/env/v11 v11.3.1
 	github.com/docker/docker v28.5.2+incompatible
 	github.com/emergent-company/emergent.memory/apps/server/pkg/sdk v0.24.0
+	github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle v0.0.0
 	github.com/firecracker-microvm/firecracker-go-sdk v1.0.0
 	github.com/google/jsonschema-go v0.4.3
 	github.com/google/uuid v1.6.0
@@ -137,6 +138,7 @@ require (
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
+	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/labstack/gommon v0.5.0 // indirect
 	github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 // indirect
 	github.com/mailgun/errors v0.4.0 // indirect
@@ -205,3 +207,5 @@ require (
 )
 
 replace github.com/emergent-company/emergent.memory/apps/server/pkg/sdk => ./pkg/sdk
+
+replace github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle => ./pkg/skillbundle

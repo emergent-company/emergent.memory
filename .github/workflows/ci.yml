@@ -334,6 +334,24 @@ jobs:
       - name: Go module file drift guard
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: bash scripts/preflight/go-mod-tidy.sh
+      # apps/server/pkg/skillbundle is a *nested* module: a nested module is not
+      # in its parent's build list, so `go test ./pkg/...` from apps/server —
+      # exactly what server.yml runs — never reaches it, and a repo-wide
+      # `./...` from the root does not either. Without this step the bundle
+      # rules that both server ingestion and the CLI's `skills import` /
+      # `validate` / `export` enforce would ship tested in no CI job at all.
+      # server.yml is path-filtered and advisory; this required, unfiltered job
+      # is the only place the test can gate a merge (same reasoning as the
+      # guards above, #1673). GOWORK=off on purpose: the module must be
+      # self-contained, because the image stages build it in module mode with no
+      # go.work — a test dependency supplied only by the workspace union would
+      # pass here and fail the Docker builds.
+      - name: Shared skill bundle rules (nested module)
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        working-directory: apps/server/pkg/skillbundle
+        env:
+          GOWORK: "off"
+        run: go test -count=1 ./...
       # The generated swagger spec is no longer committed (#270): `task
       # server:swagger` and both Dockerfiles regenerate it at build time, so
       # there is no artifact left to drift from its annotations and the old

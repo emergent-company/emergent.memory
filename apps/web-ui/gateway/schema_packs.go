@@ -5,8 +5,11 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/a-h/templ"
+	ui "github.com/emergent-company/go-daisy/components/ui"
 	"github.com/labstack/echo/v4"
 )
 
@@ -504,7 +507,21 @@ func (s *Server) uiSchemaPack(c echo.Context) error {
 
 	if id != "" {
 		if pack, packErr := s.memory.GetSchema(ctx, id); packErr == nil && pack != nil && pack.ID != "" {
-			return s.page(c, pageTitle(pack.Name), SchemaPackPendingPage(pendingPackFromSchema(pack), flashError(c)))
+			view := pendingPackFromSchema(pack)
+			// Only a pending pack has an install to preview. Reading it is what
+			// turns the page from a name list into an install review, and its
+			// answer is the server's own — the page never re-derives whether the
+			// install would be accepted.
+			if view.PendingReview {
+				review, reviewErr := s.memory.GetPackReview(ctx, id)
+				if reviewErr != nil {
+					captureError(reviewErr)
+					view.ReviewErr = userFacingError(reviewErr).Error()
+				} else {
+					view.Review = review
+				}
+			}
+			return s.page(c, pageTitle(pack.Name), SchemaPackPendingPage(view, flashError(c)))
 		}
 	}
 	return s.page(c, pageTitle("Schema pack"), SchemaPackPage(nil, nil, ""))
@@ -554,6 +571,151 @@ type pendingPack struct {
 	// PendingReview distinguishes a pack a discovery run proposed (the flag the
 	// server sets) from a pack that is merely unassigned.
 	PendingReview bool
+
+	// Review is the server's install preview for a pending pack: per type the
+	// parent and ancestor chain, whether the project already holds the type,
+	// which ancestors the install materialises, any type the install refuses and
+	// the proposed extensions of registered types. It is nil when the pack is not
+	// pending review, or when the read failed (ReviewErr then says why) — the page
+	// still renders the name list rather than failing outright.
+	Review *packReview
+	// ReviewErr is the read failure of Review, shown as a notice. An install
+	// refusal is not an error: it is Review.Blocked/Refusal, the server's own
+	// answer, which disables the button.
+	ReviewErr string
+}
+
+// InstallBlocked reports whether the server refused this pack's install. The
+// page renders one alert per refusal beside the button and disables it; a pack
+// with no preview read is never treated as blocked, because the page does not
+// pre-judge an install it could not preview.
+func (p *pendingPack) InstallBlocked() bool {
+	return p != nil && p.Review != nil && !p.Review.Installable
+}
+
+// installButtonAttrs carries the install button's test id and, when the server
+// refused the pack, its disabled attribute. The reasons render as alerts
+// immediately above the button (one per refused type, plus a whole-set refusal):
+// a disabled control that does not say why is a dead end.
+func (p *pendingPack) installButtonAttrs() templ.Attributes {
+	attrs := templ.Attributes{"data-testid": "schema-pack-install"}
+	if p != nil && p.Review != nil && !p.Review.Installable {
+		attrs["disabled"] = true
+	}
+	return attrs
+}
+
+// reviewChainLabel renders a type's ancestor chain nearest-first, excluding the
+// type itself, for the row's "Chain" line. An ancestor the project does not hold
+// yet — one the install materialises from the shipped catalogue — carries a
+// "(projected)" marker, so the reviewer can tell the project's own lineage from
+// the part the install adds.
+func reviewChainLabel(chain, projected []string) string {
+	if len(chain) == 0 {
+		return "—"
+	}
+	fromCatalogue := make(map[string]bool, len(projected))
+	for _, name := range projected {
+		fromCatalogue[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	parts := make([]string, 0, len(chain))
+	for _, ancestor := range chain {
+		if fromCatalogue[strings.ToLower(strings.TrimSpace(ancestor))] {
+			parts = append(parts, ancestor+" (projected)")
+			continue
+		}
+		parts = append(parts, ancestor)
+	}
+	return strings.Join(parts, " → ")
+}
+
+// reviewActionLabel names the install's per-type decision in the page's words.
+// The vocabulary is the server's action set (install, replace, merge, skip,
+// restore); "skip" is a type the project already owns outside this pack, so this
+// install leaves it alone rather than calling it new.
+func reviewActionLabel(action string) string {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "install":
+		return "New type"
+	case "replace":
+		return "Refresh — replaces this project's declaration"
+	case "merge":
+		return "Merge into existing"
+	case "skip":
+		return "Existing — left unchanged"
+	case "restore":
+		return "Restore"
+	case "retired":
+		return "Retired"
+	}
+	return "Install"
+}
+
+// reviewActionTone is the badge tone for a per-type action: only a brand-new
+// type is an unqualified success, a refresh or merge changes something already
+// live, and a type the install leaves alone is neutral.
+func reviewActionTone(action string) ui.BadgeIntent {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "install":
+		return ui.BadgeSuccess
+	case "replace", "merge", "restore":
+		return ui.BadgeWarning
+	case "retired":
+		return ui.BadgeError
+	}
+	return ui.BadgeNeutral
+}
+
+// reviewConfidenceLabel renders a candidate's confidence as a percentage: the
+// proposing run's own score, which is the reviewer's only ordering hint when
+// several types are extended.
+func reviewConfidenceLabel(confidence float32) string {
+	return strconv.Itoa(int(confidence*100+0.5)) + "% confidence"
+}
+
+// reviewRetiredNote says that a project's retirement hides declared types from
+// this install: the install does not re-create a retired name, and the note is
+// what stops a reviewer reading its absence from the list as a bug.
+func reviewRetiredNote(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	if len(names) == 1 {
+		return "This project retired " + names[0] + ", so the install does not re-create it."
+	}
+	return "This project retired " + reviewNames(names) + ", so the install does not re-create them."
+}
+
+// reviewNames is a comma-separated list of type or property names for a
+// sentence: one line, so a long list does not become a bullet list of one word
+// each.
+func reviewNames(names []string) string {
+	return strings.Join(names, ", ")
+}
+
+// reviewExtensionSummary is the one-line "Adds N, changes M" summary beside an
+// extension's type name, so a long list reads at a glance.
+func reviewExtensionSummary(ext packReviewExtension) string {
+	parts := make([]string, 0, 3)
+	if len(ext.Added) > 0 {
+		parts = append(parts, "adds "+strconv.Itoa(len(ext.Added)))
+	}
+	if len(ext.Changed) > 0 {
+		parts = append(parts, "changes "+strconv.Itoa(len(ext.Changed)))
+	}
+	if len(ext.Required) > 0 {
+		parts = append(parts, "requires "+strconv.Itoa(len(ext.Required)))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// reviewParentLabel is the parent as the row shows it: the stored spelling, or
+// the reserved root when the install stores no parent.
+func reviewParentLabel(parent string) string {
+	if parent == "" {
+		return "Thing (root)"
+	}
+	return parent
 }
 
 // pendingPackFromSchema turns a schema definition into the review view model.

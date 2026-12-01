@@ -259,7 +259,7 @@ func TestMaybeAutoApplyRefusesARefreshIncompatibleWithTheStoredParent(t *testing
 // another pack) is not discovery's to redefine. The apply preserves it, reports it
 // under preserved_types, and still installs the pack.
 func TestMaybeAutoApplyDoesNotRefreshATypeItDoesNotOwn(t *testing.T) {
-	h := newTreeHarness(t, "autoapply_refresh_curated")
+	h := newTreeHarness(t, "autoapply_refresh_preserved")
 
 	_, err := h.db.NewRaw(`
 		INSERT INTO kb.project_object_schema_registry
@@ -267,7 +267,7 @@ func TestMaybeAutoApplyDoesNotRefreshATypeItDoesNotOwn(t *testing.T) {
 			 extraction_config, enabled, parent_type, projected)
 		VALUES (?, 'Person', 'custom', 1,
 		        '{"type":"object","properties":{"name":{"type":"string"}}}'::jsonb,
-		        '{"label":"Curated"}'::jsonb, '{}'::jsonb, true, 'Thing', false)
+		        '{"label":"Project authored"}'::jsonb, '{}'::jsonb, true, 'Thing', false)
 	`, h.projectID).Exec(h.ctx)
 	require.NoError(t, err)
 
@@ -290,15 +290,15 @@ func TestMaybeAutoApplyDoesNotRefreshATypeItDoesNotOwn(t *testing.T) {
 		"a project-authored definition must not be rewritten by the auto-apply path")
 	require.NotContains(t, string(after.JSONSchema), `"email"`)
 	require.Equal(t, string(before.UIConfig), string(after.UIConfig),
-		"a curated ui_config must not be rewritten")
-	require.Nil(t, after.SchemaID, "the curated row must keep its NULL schema_id")
+		"the preserved row's ui_config must not be rewritten")
+	require.Nil(t, after.SchemaID, "the preserved row must keep its NULL schema_id")
 	require.Equal(t, before.SchemaVersion, after.SchemaVersion,
 		"a preserved row must not bump its version")
 	require.Len(t, h.versionHistory(t, "Person"), 1,
 		"a preserved row must not manufacture a version snapshot")
 
 	require.Equal(t, 1, h.assignmentCount(t, pack),
-		"the pack still installs; only the curated definition is left alone")
+		"the pack still installs; only the preserved definition is left alone")
 
 	autoApplied, report := h.jobReport(t)
 	require.True(t, autoApplied)

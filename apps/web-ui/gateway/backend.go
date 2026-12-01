@@ -272,7 +272,7 @@ type MemoryBackend interface {
 	CreateRelationship(ctx context.Context, req *CreateRelationshipRequest) error
 	SearchObjectsFTS(ctx context.Context, query, typeFilter string) ([]GraphObject, error)
 	ListGraphObjectsPage(ctx context.Context, params ObjectListParams) ([]GraphObject, string, error)
-	CountObjects(ctx context.Context, branchID string) (int, error)
+	CountObjects(ctx context.Context, branchID, typeName string) (int, error)
 	SearchObjects(ctx context.Context, mode, query, types, branchID string, limit, offset int) ([]ObjectSearchResult, bool, error)
 	SearchObjectsUnified(ctx context.Context, query, types, branchID string, limit int) ([]ObjectSearchResult, error)
 	SearchUnified(ctx context.Context, params UnifiedSearchParams) (*UnifiedSearchResponse, error)
@@ -293,6 +293,10 @@ type MemoryBackend interface {
 	StartDocumentDiscovery(ctx context.Context, documentID string) (*DiscoveryStartResult, error)
 	RetryDiscoveryJob(ctx context.Context, jobID string) (*DiscoveryStartResult, error)
 	CancelDiscoveryJob(ctx context.Context, jobID string) error
+	// GetPackReview reads what installing a pending pack would do (parents,
+	// ancestor chains, projected ancestors, reuse and any refusal), so the review
+	// page renders the install's own answer.
+	GetPackReview(ctx context.Context, packID string) (*packReview, error)
 	ListAllSchemas(ctx context.Context) ([]SchemaInfo, error)
 	GetSchema(ctx context.Context, packID string) (*BlueprintSchema, error)
 	CreateSchemaPack(ctx context.Context, req *SchemaPackWriteRequest) (*BlueprintSchema, error)
@@ -343,6 +347,12 @@ type MemoryBackend interface {
 	UpdateSkill(ctx context.Context, id, description, content string) (*Skill, error)
 	DeleteSkill(ctx context.Context, id string) error
 	RestoreSkill(ctx context.Context, id string, pin bool) (*Skill, error)
+	// ListSkillFiles lists a skill bundle's stored file metadata; the listing
+	// never carries bytes.
+	ListSkillFiles(ctx context.Context, skillID string) ([]SkillFileMeta, error)
+	// DownloadSkillFile streams one stored file's bytes and the content type
+	// memory sniffed from them.
+	DownloadSkillFile(ctx context.Context, skillID, filePath string) (io.ReadCloser, string, error)
 	// ListSkillCaptureProposals lists the proposal inbox/history: status is
 	// pending, applied, rejected, failed or all, limit caps the rows returned.
 	ListSkillCaptureProposals(ctx context.Context, status string, limit int) ([]SkillCaptureProposal, error)

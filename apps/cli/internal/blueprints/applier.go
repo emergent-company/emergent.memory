@@ -2,6 +2,7 @@ package blueprints
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -419,9 +420,16 @@ func (b *Blueprinter) createSkill(ctx context.Context, sk SkillFile) BlueprintsR
 		Metadata:    skillProvenanceMetadata(sk),
 	}
 	// Global skill — empty projectID
-	if _, err := b.skills.Create(ctx, "", req); err != nil {
+	created, err := b.skills.Create(ctx, "", req)
+	if err != nil {
 		return BlueprintsResult{ResourceType: "skill", Name: sk.Name, SourceFile: sk.SourceFile,
 			Action: BlueprintsActionError, Error: fmt.Errorf("create skill: %w", err)}
+	}
+	if sk.Files != nil {
+		if err := b.putSkillFiles(ctx, created.ID, sk); err != nil {
+			return BlueprintsResult{ResourceType: "skill", Name: sk.Name, SourceFile: sk.SourceFile,
+				Action: BlueprintsActionError, Error: fmt.Errorf("create skill: store supporting files: %w", err)}
+		}
 	}
 	return BlueprintsResult{ResourceType: "skill", Name: sk.Name, SourceFile: sk.SourceFile, Action: BlueprintsActionCreated}
 }
@@ -438,7 +446,32 @@ func (b *Blueprinter) updateSkill(ctx context.Context, sk SkillFile, skillID str
 		return BlueprintsResult{ResourceType: "skill", Name: sk.Name, SourceFile: sk.SourceFile,
 			Action: BlueprintsActionError, Error: fmt.Errorf("update skill: %w", err)}
 	}
+	// The source directory is authoritative: replacing the bundle is what makes
+	// a removed file disappear on upgrade. A nil Files slice means the source
+	// did not describe a bundle, so the stored one is left alone.
+	if sk.Files != nil {
+		if err := b.putSkillFiles(ctx, skillID, sk); err != nil {
+			return BlueprintsResult{ResourceType: "skill", Name: sk.Name, SourceFile: sk.SourceFile,
+				Action: BlueprintsActionError, Error: fmt.Errorf("update skill: replace supporting files: %w", err)}
+		}
+	}
 	return BlueprintsResult{ResourceType: "skill", Name: sk.Name, SourceFile: sk.SourceFile, Action: BlueprintsActionUpdated}
+}
+
+// putSkillFiles replaces a skill's whole stored bundle with the files carried by
+// the blueprint's skill directory, so a body that references scripts/ or
+// references/ finds them in the agent sandbox.
+func (b *Blueprinter) putSkillFiles(ctx context.Context, skillID string, sk SkillFile) error {
+	files := make([]sdkskills.PutSkillFile, len(sk.Files))
+	for i, f := range sk.Files {
+		files[i] = sdkskills.PutSkillFile{
+			Path:          f.Path,
+			ContentBase64: base64.StdEncoding.EncodeToString(f.Content),
+			Mode:          f.Mode,
+		}
+	}
+	_, err := b.skills.PutFiles(ctx, skillID, &sdkskills.PutSkillFilesRequest{Files: files})
+	return err
 }
 
 // skillProvenanceMetadata merges a skill file's frontmatter metadata with
@@ -526,7 +559,11 @@ func (b *Blueprinter) dryRunSkills(skills []SkillFile) []BlueprintsResult {
 		if b.upgrade {
 			action = "create or update"
 		}
-		fmt.Fprintf(b.out, "[dry-run] would %s skill %q (%s)\n", action, sk.Name, sk.SourceFile)
+		files := ""
+		if len(sk.Files) > 0 {
+			files = fmt.Sprintf(" with %d supporting file(s)", len(sk.Files))
+		}
+		fmt.Fprintf(b.out, "[dry-run] would %s skill %q%s (%s)\n", action, sk.Name, files, sk.SourceFile)
 		results = append(results, BlueprintsResult{
 			ResourceType: "skill",
 			Name:         sk.Name,
@@ -587,14 +624,20 @@ func (b *Blueprinter) printResult(r BlueprintsResult) {
 		fmt.Fprintf(b.out, "  error    %s %q: %v\n", r.ResourceType, r.Name, r.Error)
 	}
 
-	// A cross-pack skip leaves the registry naming the old owner while the
-	// compiled-types and graph-validation reads use the newly installed pack.
-	// Say so on the pack's output line group rather than leaving the operator to
-	// discover the disagreement with `memory schemas get` (#338).
+	// A cross-pack skip whose read paths resolve the newly installed pack also
+	// moves the registry owner to it (#1589). A project-authored row or a
+	// cross-scope fork keeps its owner, and only a merge takes it over (#338).
+	// Say which happened on the pack's output line group rather than leaving the
+	// operator to discover the disagreement with `memory schemas get`.
 	for _, s := range r.ShadowedTypes {
 		owner := s.RegistryOwnerPack
 		if owner == "" {
 			owner = "unknown"
+		}
+		if s.RegistryOwnerMoved {
+			_, _ = fmt.Fprintf(b.out, "           shadowed type %q: registry owner moved from %q to %q\n",
+				s.TypeName, owner, s.ShadowingPack)
+			continue
 		}
 		_, _ = fmt.Fprintf(b.out, "           shadowed type %q: registry owner %q, effective definition from %q (pass --merge-types to merge)\n",
 			s.TypeName, owner, s.ShadowingPack)
@@ -783,7 +826,11 @@ func PrintInspect(
 		if sk.Description != "" {
 			desc = " — " + sk.Description
 		}
-		fmt.Fprintf(out, "Skill %q%s\n", sk.Name, desc)
+		files := ""
+		if len(sk.Files) > 0 {
+			files = fmt.Sprintf(" (%d supporting file(s))", len(sk.Files))
+		}
+		fmt.Fprintf(out, "Skill %q%s%s\n", sk.Name, desc, files)
 	}
 	if len(skills) > 0 {
 		fmt.Fprintln(out)

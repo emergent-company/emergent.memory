@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
 	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
@@ -55,6 +57,13 @@ type QuarantineSchemaSource interface {
 	GetProjectSchemas(ctx context.Context, projectID string) (*ExtractionSchemas, error)
 }
 
+// QuarantineReasonUnknownType is the reason recorded on a row whose payload was
+// rejected because its type is outside the effective schema. The `thing`
+// fallback records the same reason on the row it links to the root-typed object
+// it wrote, and the `_unclassified` marker on that object carries it too, so one
+// vocabulary names the rejection on both surfaces.
+const QuarantineReasonUnknownType = "unknown_type"
+
 // QuarantineItem is one dropped extraction result: an object or relationship
 // whose type is not in the installed schema (strict typing). It is recorded so
 // a reviewer can see what a run leaked instead of losing it silently.
@@ -63,22 +72,33 @@ type QuarantineItem struct {
 	TypeName string         `json:"type_name"` // the (unknown) type
 	Payload  map[string]any `json:"payload"`   // the raw entity/relationship
 	Reason   string         `json:"reason"`    // "unknown_type"
+	// ObjectID is the graph object the payload was persisted as, set only by the
+	// `thing` fallback: the row keeps the proposed type for review while pointing
+	// at the root-typed object that now carries the content. Nil for a payload
+	// that was not written (quarantine, drop, a refused fallback write, or a
+	// fallback write the graph writer failed).
+	ObjectID *string `json:"object_id,omitempty"`
 }
 
 // QuarantineEntry is a stored quarantine row returned to the admin surface.
 type QuarantineEntry struct {
-	ID               string         `json:"id"`
-	ProjectID        string         `json:"project_id"`
-	DocumentID       *string        `json:"document_id,omitempty"`
-	JobID            *string        `json:"job_id,omitempty"`
-	Kind             string         `json:"kind"`
-	TypeName         string         `json:"type_name"`
-	Payload          map[string]any `json:"payload"`
-	Reason           string         `json:"reason"`
-	Status           string         `json:"status"`
-	CreatedAt        time.Time      `json:"created_at"`
-	ResolvedAt       *time.Time     `json:"resolved_at,omitempty"`
-	ResolvedObjectID *string        `json:"resolved_object_id,omitempty"`
+	ID         string         `json:"id"`
+	ProjectID  string         `json:"project_id"`
+	DocumentID *string        `json:"document_id,omitempty"`
+	JobID      *string        `json:"job_id,omitempty"`
+	Kind       string         `json:"kind"`
+	TypeName   string         `json:"type_name"`
+	Payload    map[string]any `json:"payload"`
+	Reason     string         `json:"reason"`
+	Status     string         `json:"status"`
+	// ObjectID is the graph object a retained payload was persisted as (the
+	// `thing` fallback). Null for a payload that was not written.
+	ObjectID  *string   `json:"object_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	// ResolvedObjectID is the object this row produced when a reviewer accepted
+	// it. Null for a row that is still open or was dismissed.
+	ResolvedObjectID *string    `json:"resolved_object_id,omitempty"`
+	ResolvedAt       *time.Time `json:"resolved_at,omitempty"`
 }
 
 // QuarantineAcceptItem is the outcome of accepting one named quarantine row.
@@ -286,16 +306,27 @@ func (s *ObjectExtractionJobsService) acceptQuarantineRow(
 	if req.Key != nil && *req.Key != "" {
 		resp, wasCreated, writeErr := s.quarantineWriter.CreateOrUpdate(writeCtx, projectUUID, req, actorID)
 		if writeErr != nil {
+			// The full error stays in the log: the admin surface is
+			// project-member only, but a constraint or driver message is
+			// internal detail, so the caller gets the reason without it.
+			s.log.Warn("quarantine accept: graph write failed",
+				slog.String("quarantine_id", row.ID),
+				slog.String("type", row.TypeName),
+				logger.Error(writeErr))
 			item.Status = QuarantineAcceptFailed
-			item.Error = "create object: " + writeErr.Error()
+			item.Error = "the object could not be written as type " + strconv.Quote(row.TypeName) + "; see the server log"
 			return item
 		}
 		objectID, created = resp.ID, wasCreated
 	} else {
 		resp, writeErr := s.quarantineWriter.Create(writeCtx, projectUUID, req, actorID)
 		if writeErr != nil {
+			s.log.Warn("quarantine accept: graph write failed",
+				slog.String("quarantine_id", row.ID),
+				slog.String("type", row.TypeName),
+				logger.Error(writeErr))
 			item.Status = QuarantineAcceptFailed
-			item.Error = "create object: " + writeErr.Error()
+			item.Error = "the object could not be written as type " + strconv.Quote(row.TypeName) + "; see the server log"
 			return item
 		}
 		objectID, created = resp.ID, true
@@ -311,8 +342,15 @@ func (s *ObjectExtractionJobsService) acceptQuarantineRow(
 		Where("status = ?", QuarantineStatusOpen).
 		Exec(ctx)
 	if err != nil {
+		s.log.Warn("quarantine accept: closing the row failed",
+			slog.String("quarantine_id", row.ID),
+			slog.String("object_id", objectID.String()),
+			logger.Error(err))
 		item.Status = QuarantineAcceptFailed
-		item.Error = "mark quarantine accepted: " + err.Error()
+		item.Error = "the object was written but the quarantine row could not be closed; retrying is safe"
+		// The object exists even though the row did not close, so report it: the
+		// reviewer can find it, and the retry merges into it by (type, key).
+		item.ObjectID = objectID.String()
 		return item
 	}
 	if n, rowsErr := res.RowsAffected(); rowsErr == nil && n == 0 {
@@ -337,6 +375,19 @@ func (s *ObjectExtractionJobsService) acceptQuarantineRow(
 func quarantineAcceptRequest(row *QuarantineEntry, installed map[string]agents.ObjectSchema) (*graph.CreateGraphObjectRequest, error) {
 	if row.Kind != "object" {
 		return nil, fmt.Errorf("quarantine row holds a %s payload; only object payloads can be accepted", row.Kind)
+	}
+	// A row written by the `thing` fallback already names the object that holds
+	// its content: the payload was persisted as a root-typed object with an
+	// `_unclassified` marker instead of being retained. Writing it again as its
+	// proposed type would leave two objects with the same content, and the id is
+	// not the identity a retype can trust either (it points at a staging row once
+	// the run's branch is merged). Moving such an object to its proposed type is
+	// its own action, so this one refuses rather than duplicating it.
+	if row.ObjectID != nil && *row.ObjectID != "" {
+		return nil, fmt.Errorf(
+			"this payload was already written as a %s object (%s) by the unknown-type fallback; reclassify that object instead of accepting the row, which would create a duplicate",
+			catalog.RootTypeName, *row.ObjectID,
+		)
 	}
 	typeName := strings.TrimSpace(row.TypeName)
 	if typeName == "" {
@@ -398,7 +449,7 @@ func (s *ObjectExtractionJobsService) QuarantineDropped(
 	}
 	for i := range items {
 		if items[i].Reason == "" {
-			items[i].Reason = "unknown_type"
+			items[i].Reason = QuarantineReasonUnknownType
 		}
 	}
 
@@ -421,9 +472,9 @@ func (s *ObjectExtractionJobsService) QuarantineDropped(
 		}
 		_, err = tx.NewRaw(`
 			INSERT INTO kb.extraction_quarantine
-				(project_id, document_id, job_id, kind, type_name, payload, reason)
-			VALUES (?, ?, ?, ?, ?, ?::jsonb, ?)`,
-			projectID, documentID, jobID, item.Kind, item.TypeName, string(payload), item.Reason,
+				(project_id, document_id, job_id, kind, type_name, payload, reason, object_id)
+			VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
+			projectID, documentID, jobID, item.Kind, item.TypeName, string(payload), item.Reason, item.ObjectID,
 		).Exec(ctx)
 		if err != nil {
 			return written, fmt.Errorf("insert quarantine row: %w", err)

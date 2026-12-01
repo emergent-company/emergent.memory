@@ -18,6 +18,7 @@ import (
 
 	domainagents "github.com/emergent-company/emergent.memory/domain/agents"
 	"github.com/emergent-company/emergent.memory/domain/branches"
+	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/documents"
 	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
 	"github.com/emergent-company/emergent.memory/domain/graph"
@@ -574,6 +575,57 @@ func (e *extractionBatchError) Error() string {
 
 func (e *extractionBatchError) Unwrap() error { return e.Err }
 
+// extractionPolicy is the extraction behaviour a run applies, resolved once
+// from the project's pipeline policy before the batch loop. Every batch of a
+// chunked document and the run's result therefore describe the same policy
+// (extraction-settings: "resolved once per run"), so a policy edited while a
+// job is in flight applies to the next run instead of splitting one run's
+// batches across two policies.
+type extractionPolicy struct {
+	// StrictTypes is extract.strict_types: only the effective schema's types
+	// may be persisted.
+	StrictTypes bool
+	// UnknownTypeFallback is the resolved three-way policy (quarantine | thing |
+	// drop) for an object whose type is outside the effective schema.
+	UnknownTypeFallback string
+}
+
+// defaultExtractionPolicy is the behaviour when the project's policy cannot be
+// read: strict typing on and unknown types quarantined, which was the only
+// behaviour before the policy existed.
+func defaultExtractionPolicy() extractionPolicy {
+	return extractionPolicy{
+		StrictTypes:         true,
+		UnknownTypeFallback: pipeline.UnknownTypeQuarantine,
+	}
+}
+
+// resolveExtractionPolicy reads the project's policy and resolves the fields
+// persistence applies. It must be called once per run, before the batch loop:
+// persistResults no longer reads the project, so no batch can see a policy a
+// sibling batch did not.
+func (w *ObjectExtractionWorker) resolveExtractionPolicy(ctx context.Context, projectID string) extractionPolicy {
+	resolvedPolicy := defaultExtractionPolicy()
+	if w.projectsRepo == nil {
+		return resolvedPolicy
+	}
+	project, err := w.projectsRepo.GetByID(ctx, projectID, false)
+	if err != nil || project == nil {
+		return resolvedPolicy
+	}
+	pol, err := pipeline.Resolve(project.PipelineMode, project.PipelinePolicy)
+	if err != nil {
+		return resolvedPolicy
+	}
+	resolvedPolicy.StrictTypes = pol.Extract.StrictTypes
+	// The resolved fallback, not the legacy flag directly: an unset fallback
+	// resolves through apply.quarantine_unknown_types, so this is the same
+	// answer for every policy stored before extract.unknown_type_fallback
+	// existed.
+	resolvedPolicy.UnknownTypeFallback = pol.Extract.ResolveUnknownTypeFallback(pol.Apply)
+	return resolvedPolicy
+}
+
 // processJob processes a single extraction job.
 func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtractionJob) (result *ObjectExtractionResults, err error) {
 	// Resolve the project's extraction agent before opening the transcript run:
@@ -774,6 +826,13 @@ func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtr
 			return nil, fmt.Errorf("create pipeline: %w", err)
 		}
 
+		// Resolve the extraction policy once for the whole run, before the batch
+		// loop. persistResults applies this value for every batch, so a policy
+		// edited while the job is in flight cannot make batch 1 and batch 2 of
+		// the same document follow different rules (or report a value only one
+		// of them used).
+		runPolicy := w.resolveExtractionPolicy(ctx, job.ProjectID)
+
 		// Run extraction over each batch, accumulating results.
 		// persistResults upserts by (project_id, type, name) so duplicate entities
 		// across overlapping batches are merged naturally.
@@ -804,7 +863,7 @@ func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtr
 				return nil, &extractionBatchError{Batch: i + 1, Total: len(batches), Err: err}
 			}
 
-			result, err := w.persistResults(ctx, job, pipelineOutput, stagingBranchID, documentVersion, existingByIdentityID, schemas)
+			result, err := w.persistResults(ctx, job, pipelineOutput, stagingBranchID, documentVersion, existingByIdentityID, schemas, runPolicy)
 			if err != nil {
 				w.deleteStagingBranch(ctx, job, stagingBranchID)
 				return nil, fmt.Errorf("persist results (batch %d/%d): %w", i+1, len(batches), err)
@@ -821,6 +880,9 @@ func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtr
 	if totalResult == nil {
 		totalResult = &ObjectExtractionResults{}
 	}
+	// The payload MarkCompleted persists is the run's, not the last batch's:
+	// one post-loop step, two rewrites over disjoint keys (8.6; #1622/#1625).
+	syncDebugInfoRunPayload(totalResult)
 
 	// Auto-merge the staging branch into main when the project opts in.
 	// Best-effort: failures are logged and the branch is left for manual review.
@@ -853,10 +915,6 @@ func (w *ObjectExtractionWorker) processJob(ctx context.Context, job *ObjectExtr
 	return totalResult, nil
 }
 
-// accumulateBatchResults folds one extraction batch's counts into the run
-// total. It must add ObjectsMerged: persistResults upserts by (project, type,
-// name), so a later batch can merge what an earlier one created, and the
-// zero-object warning judges "produced" on created+merged (#233).
 // existingEntitiesMax caps how many existing entities are fetched as
 // identity-resolution context. The prompt renders at most
 // agents.ExistingEntityPromptMaxTotal of them, and the persistence index is
@@ -927,25 +985,168 @@ func (w *ObjectExtractionWorker) existingEntitiesForTypes(ctx context.Context, p
 	return out
 }
 
+// accumulateBatchResults folds one extraction batch's results into the run
+// total. Every value MarkCompleted persists must be folded here: the item
+// counts are sums, and the type lists are dedupe-unions. Taking them from the
+// first batch alone under-reports any document the chunker splits into more
+// than one batch (#1614).
+//
+// It must add ObjectsMerged: persistResults upserts by (project, type, name),
+// so a later batch can merge what an earlier one created, and the zero-object
+// warning judges "produced" on created+merged (#233).
 func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 	total.ObjectsCreated += batch.ObjectsCreated
 	total.ObjectsMerged += batch.ObjectsMerged
 	total.RelationshipsCreated += batch.RelationshipsCreated
+	total.TotalItems += batch.TotalItems
+	total.ProcessedItems += batch.ProcessedItems
+	total.SuccessfulItems += batch.SuccessfulItems
+	total.FailedItems += batch.FailedItems
 	total.CreatedObjectIDs = append(total.CreatedObjectIDs, batch.CreatedObjectIDs...)
 	total.DroppedObjects += batch.DroppedObjects
 	total.DroppedRelationships += batch.DroppedRelationships
-	if len(batch.DroppedObjectTypes) > 0 {
-		seen := map[string]bool{}
-		for _, t := range total.DroppedObjectTypes {
-			seen[t] = true
+	// Quarantined is a count of rows written, so it adds — and it has to be
+	// folded rather than left at the first batch's value, because
+	// syncDebugInfoRunTotals rebuilds the payload's `quarantined` key from it.
+	total.Quarantined += batch.Quarantined
+	// Proposed counts add: each batch is its own pipeline run over its own text,
+	// so the same real-world edge proposed in two batches is two proposals and
+	// its temp_ids are batch-local (#1622, folded from #1625).
+	total.ProposedRelationships += batch.ProposedRelationships
+	total.OrphanEntities += batch.OrphanEntities
+	// The type lists are dedupe-unions (dev #1616): a type found in several
+	// overlapping batches is one type, in first-seen order.
+	total.DroppedObjectTypes = unionUnique(total.DroppedObjectTypes, batch.DroppedObjectTypes)
+	total.DiscoveredTypes = unionUnique(total.DiscoveredTypes, batch.DiscoveredTypes)
+	// The fallback is a per-run constant (#1626 resolves the policy once in
+	// processJob and threads it into persistResults), so this fold only carries
+	// that one value onto the total; first-wins is kept as the fold's rule so a
+	// total that already carries a value cannot be overwritten. Pinned by
+	// TestAccumulateBatchResultsFirstResolvedFallbackWins.
+	if total.ResolvedUnknownTypeFallback == "" {
+		total.ResolvedUnknownTypeFallback = batch.ResolvedUnknownTypeFallback
+	}
+	// Counts add across batches — the same type proposed in two batches is two
+	// rejected entities, unlike DroppedObjectTypes which dedupes names.
+	for typeName, count := range batch.RejectedObjectTypeCounts {
+		if total.RejectedObjectTypeCounts == nil {
+			total.RejectedObjectTypeCounts = make(map[string]int, len(batch.RejectedObjectTypeCounts))
 		}
-		for _, t := range batch.DroppedObjectTypes {
-			if !seen[t] {
-				seen[t] = true
-				total.DroppedObjectTypes = append(total.DroppedObjectTypes, t)
-			}
+		total.RejectedObjectTypeCounts[typeName] += count
+	}
+	// The payload rebuild is NOT done here: MarkCompleted persists total.DebugInfo
+	// verbatim, and persistResults built that map for the batch it just persisted,
+	// so a fold that stopped at the struct fields would store batch 1's numbers for
+	// any chunked document. The run does it once after the loop, through both
+	// syncDebugInfoRunTotals and syncDebugInfoProposedTotals (they touch disjoint
+	// keys); rebuilding per fold would run the same rewrite N-1 times.
+}
+
+// syncDebugInfoRunTotals rebuilds the run-total keys of result.DebugInfo from the
+// struct fields accumulateBatchResults folds, so the payload MarkCompleted
+// persists is the whole run's and not the last batch's (8.6). persistResults
+// builds a fresh DebugInfo per batch; only the struct survives the fold, and this
+// function is one of the two rewrites the run applies once, after the loop.
+//
+// It is deliberately not a generic "fold every key" pass: a generic fold has to
+// pick a rule per key, and a ratio does not add. Two other keys had exactly this
+// shape — a proposed measurement left at batch 1's value for want of an
+// accumulated counterpart: relationship_count (additive in intent, like
+// entity_count) and orphan_rate (a ratio, so re-derived rather than summed). That
+// was #1622, and it is fixed by #1625 (dae98abc1): ObjectExtractionResults now
+// carries ProposedRelationships and OrphanEntities, accumulateBatchResults folds
+// both, and syncDebugInfoProposedTotals rewrites relationship_count and
+// orphan_rate from them — this function's sibling, over disjoint keys, run from
+// the same post-loop point.
+//
+// What is left here is entity_count: a count of what the batch PROPOSED
+// (len(output.Entities)) whose accumulated counterpart is TotalItems, which
+// MarkCompleted writes from that same expression (dev #1616). So it is rebuilt
+// below from TotalItems; leaving it at batch 1's value would put it in the same
+// record as a folded total_items and disagree with it. The three post-loop keys
+// therefore now agree: entity_count from TotalItems, relationship_count from
+// ProposedRelationships, orphan_rate from OrphanEntities over TotalItems.
+//
+// The keys rebuilt below are exactly the ones whose debug value is the same
+// variable the struct field is built from: sums (objects_created, objects_merged,
+// dropped_objects, dropped_relationships, quarantined), entity_count from
+// TotalItems, the deduped type names, and the two 8.6 keys — the counted
+// rejections (sum per proposed type) and the run's resolved fallback (first-wins,
+// see accumulateBatchResults).
+func syncDebugInfoRunTotals(result *ObjectExtractionResults) {
+	if result == nil || result.DebugInfo == nil {
+		return
+	}
+	result.DebugInfo["objects_created"] = result.ObjectsCreated
+	result.DebugInfo["objects_merged"] = result.ObjectsMerged
+	// entity_count is what the batch proposed (len(output.Entities)) and TotalItems
+	// is the column MarkCompleted writes from that same expression, so a payload
+	// that kept batch 1's entity_count would contradict the folded total_items of
+	// its own record. No reader distinguishes the two meanings: the only
+	// `entity_count` field on the wire is ObjectExtractionLog's step column
+	// (dto.go:193), which is not built from debug_info.
+	result.DebugInfo["entity_count"] = result.TotalItems
+	result.DebugInfo["dropped_objects"] = result.DroppedObjects
+	result.DebugInfo["dropped_object_types"] = result.DroppedObjectTypes
+	result.DebugInfo["dropped_relationships"] = result.DroppedRelationships
+	result.DebugInfo["quarantined"] = result.Quarantined
+	result.DebugInfo["unknown_type_fallback"] = result.ResolvedUnknownTypeFallback
+	result.DebugInfo["rejected_object_type_counts"] = result.RejectedObjectTypeCounts
+}
+
+// syncDebugInfoRunPayload applies the run's post-loop payload rewrites to the
+// folded result. They are one step over disjoint keys: syncDebugInfoRunTotals
+// rebuilds entity_count and its neighbours from the folded fields (8.6), and
+// syncDebugInfoProposedTotals rewrites relationship_count and orphan_rate from
+// the folded ProposedRelationships / OrphanEntities (#1622, fixed by #1625).
+// Naming the pair is what let the tests pin that both run — each rewrite alone
+// leaves a run-total key at the last batch's value.
+func syncDebugInfoRunPayload(result *ObjectExtractionResults) {
+	syncDebugInfoRunTotals(result)
+	syncDebugInfoProposedTotals(result)
+}
+
+// syncDebugInfoProposedTotals rewrites the two payload keys that describe what
+// the run proposed, from the totals accumulateBatchResults folds (#1622).
+//
+// persistResults builds DebugInfo for the batch it just persisted and
+// MarkCompleted writes that map verbatim, so on a chunked document the payload
+// would otherwise carry batch 1's proposed counts next to run-total neighbours
+// (total_items, objects_created, ...). Neither key has a persisted column to be
+// rebuilt from: relationship_count has no proposed-relationship counterpart
+// (RelationshipsCreated counts rows written, not proposals), and orphan_rate is
+// a ratio of the batch's own two counts, which neither adds nor averages. The
+// fold carries ProposedRelationships and OrphanEntities for exactly this.
+//
+// A single-batch run's payload is already built from the same locals as its
+// fields, so rewriting is a no-op there; like its neighbours, the rewrite skips
+// a result that never had a payload.
+func syncDebugInfoProposedTotals(result *ObjectExtractionResults) {
+	if result == nil || result.DebugInfo == nil {
+		return
+	}
+	result.DebugInfo["relationship_count"] = result.ProposedRelationships
+	result.DebugInfo["orphan_rate"] = result.OrphanRate()
+}
+
+// unionUnique appends src's values that dst does not already hold, preserving
+// first-seen order. The run-total type lists are unions rather than
+// concatenations: a type found in several overlapping batches is one type.
+func unionUnique[T comparable](dst, src []T) []T {
+	if len(src) == 0 {
+		return dst
+	}
+	seen := make(map[T]bool, len(dst)+len(src))
+	for _, v := range dst {
+		seen[v] = true
+	}
+	for _, v := range src {
+		if !seen[v] {
+			seen[v] = true
+			dst = append(dst, v)
 		}
 	}
+	return dst
 }
 
 // autoMergeEnabled reports whether the project has auto-merge enabled: the
@@ -1521,6 +1722,7 @@ func (w *ObjectExtractionWorker) persistResults(
 	documentVersion int,
 	existingByIdentityID map[string]agents.ExistingEntityContext,
 	schemas *ExtractionSchemas,
+	runPolicy extractionPolicy,
 ) (*ObjectExtractionResults, error) {
 	projectID, err := uuid.Parse(job.ProjectID)
 	if err != nil {
@@ -1535,23 +1737,16 @@ func (w *ObjectExtractionWorker) persistResults(
 	// Strictness is skipped when no schema is installed (the bootstrap/open
 	// path relies on the static EntityExtractionSchema fallback and must not be
 	// zeroed) and can be turned off per project via extract.strict_types.
-	strict := true
-	quarantine := true
-	if w.projectsRepo != nil {
-		if project, perr := w.projectsRepo.GetByID(ctx, job.ProjectID, false); perr == nil && project != nil {
-			if pol, polerr := pipeline.Resolve(project.PipelineMode, project.PipelinePolicy); polerr == nil {
-				strict = pol.Extract.StrictTypes
-				// The resolved fallback, not the legacy flag directly: an unset
-				// fallback resolves to the flag's value, so this is the same
-				// answer for every policy stored before extract.unknown_type_fallback
-				// existed. It is deliberately "!= drop" rather than
-				// "== quarantine" because a `thing` fallback has no write branch
-				// yet and must retain the payload (quarantine) instead of
-				// discarding it until that branch exists.
-				quarantine = pol.Extract.ResolveUnknownTypeFallback(pol.Apply) != pipeline.UnknownTypeDrop
-			}
-		}
-	}
+	//
+	// The policy is the run's, resolved once by the caller before the batch
+	// loop: reading the project here again would let a policy edited while a
+	// chunked job is in flight apply to some batches and not others, while the
+	// run result can describe only one value. A mid-flight edit therefore takes
+	// effect on the next run, not on the remaining batches of this one.
+	strict := runPolicy.StrictTypes
+	// unknownTypeFallback is the run's resolved three-way policy: what an object
+	// whose type is outside the effective schema becomes.
+	unknownTypeFallback := runPolicy.UnknownTypeFallback
 	filterObjects := strict && schemas != nil && len(schemas.ObjectSchemas) > 0
 	allowedObjects := map[string]bool{}
 	if filterObjects {
@@ -1606,27 +1801,67 @@ func (w *ObjectExtractionWorker) persistResults(
 	droppedObjects := 0
 	droppedObjectTypes := []string{}
 	seenDroppedObjectTypes := map[string]bool{}
+	// rejectedObjectTypeCounts counts every entity that took the unknown-type
+	// branch below, per proposed type. The count is taken at the branch entry,
+	// before the policy switch, because the proposed type was rejected whichever
+	// branch runs: `thing` still writes the entity (as the root), and `drop`
+	// discards it, but in all three cases the type it proposed was not accepted.
+	rejectedObjectTypeCounts := map[string]int{}
 	var quarantined []QuarantineItem
+	// quarantineFailedFallback retains a `thing` payload whose graph write failed.
+	// `thing` promises an unknown type is never lost; a writer error is one of the
+	// ways that write can end, so it fails closed to quarantine with no object to
+	// point at, exactly as a write the root definition refuses does.
+	quarantineFailedFallback := func(entity agents.InternalEntity) {
+		droppedObjects++
+		quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
+	}
+	// rootSchema is the catalogue's root definition, resolved once per persist
+	// pass — that is, once per batch, because persistResults is called once per
+	// batch (not once per run) — and used only to validate a `thing` fallback
+	// write. It is never added to `schemas.ObjectSchemas`, so the type list the
+	// extractor is asked to produce is unchanged by the fallback (design D12).
+	var rootSchema *agents.ObjectSchema
 	for _, entity := range output.Entities {
+		// unclassified is set when this entity's type is outside the schema and
+		// the policy persists it under the reserved root instead of discarding it.
+		unclassified := false
 		if filterObjects && !allowedObjects[entity.Type] {
-			droppedObjects++
+			// The proposed type is recorded whichever branch runs: this list is
+			// the run's report of what the extractor proposed outside the schema.
 			if !seenDroppedObjectTypes[entity.Type] {
 				seenDroppedObjectTypes[entity.Type] = true
 				droppedObjectTypes = append(droppedObjectTypes, entity.Type)
 			}
-			if quarantine {
-				quarantined = append(quarantined, QuarantineItem{
-					Kind:     "object",
-					TypeName: entity.Type,
-					Payload: map[string]any{
-						"type":        entity.Type,
-						"name":        entity.Name,
-						"description": entity.Description,
-						"properties":  entity.Properties,
-					},
-				})
+			rejectedObjectTypeCounts[entity.Type]++
+			switch unknownTypeFallback {
+			case pipeline.UnknownTypeDrop:
+				// Drop writes neither an object nor a quarantine row.
+				droppedObjects++
+				continue
+			case pipeline.UnknownTypeThing:
+				// Persisted under the root below, so it is not discarded and not
+				// counted as a dropped object.
+				unclassified = true
+				if rootSchema == nil {
+					resolved, serr := loadRootObjectSchema()
+					if serr != nil {
+						// No root definition means the fallback cannot validate its
+						// write. Fail closed to quarantine rather than storing an
+						// unvalidated object or losing the payload.
+						w.log.Warn("unclassified fallback: catalogue root unavailable, quarantining instead",
+							logger.Error(serr))
+						droppedObjects++
+						quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
+						continue
+					}
+					rootSchema = &resolved
+				}
+			default: // pipeline.UnknownTypeQuarantine
+				droppedObjects++
+				quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
+				continue
 			}
-			continue
 		}
 		// Identity resolution: when the extractor referenced an existing
 		// object (prompt context from the project's main graph), persist the
@@ -1669,10 +1904,39 @@ func (w *ObjectExtractionWorker) persistResults(
 			properties["_extraction_source"] = *job.SourceType
 		}
 
+		objectType := entity.Type
+		if unclassified {
+			// Rewrite the write into the reserved root and validate it against the
+			// catalogue's root definition — the project's schema set need not carry
+			// the root, and graph validation would pass the type through unvalidated.
+			validated, fallbackErr := applyUnclassifiedFallback(entity, properties, *rootSchema, job)
+			if fallbackErr != nil {
+				// Refused: the payload does not satisfy the root's definition, so it
+				// is not written as a root object. Quarantine it instead of losing
+				// it, which is also the pre-policy behaviour for an unknown type.
+				w.log.Warn("unclassified fallback refused, quarantining instead",
+					slog.String("name", entity.Name),
+					slog.String("type", entity.Type),
+					logger.Error(fallbackErr))
+				droppedObjects++
+				quarantined = append(quarantined, unknownTypeQuarantineItem(entity, nil))
+				continue
+			}
+			properties = validated
+			objectType = catalog.RootTypeName
+			// Scope the dedup key to the proposed type: two proposals that share
+			// a name but not a type are different entities, and a name-only key
+			// would merge the second onto the first root object and replace its
+			// `_unclassified` marker, losing the first proposal (#1594). A
+			// repeated mention of the same (name, proposed type) still collapses.
+			key = unclassifiedObjectKey(key, entity.Type)
+		}
+
+		var persistedObjectID uuid.UUID
 		if key != "" {
 			// Upsert: merge into existing object when (project_id, type, key) matches.
 			graphObj, created, err := w.graphWriter.CreateOrUpdate(ctx, projectID, &graph.CreateGraphObjectRequest{
-				Type:            entity.Type,
+				Type:            objectType,
 				Key:             &key,
 				Name:            &name,
 				Properties:      properties,
@@ -1685,8 +1949,12 @@ func (w *ObjectExtractionWorker) persistResults(
 					slog.String("name", entity.Name),
 					slog.String("type", entity.Type),
 					logger.Error(err))
+				if unclassified {
+					quarantineFailedFallback(entity)
+				}
 				continue
 			}
+			persistedObjectID = graphObj.ID
 			tempIDToObjectID[entity.TempID] = graphObj.ID
 			createdObjectIDs = append(createdObjectIDs, graphObj.ID.String())
 			if created {
@@ -1697,7 +1965,7 @@ func (w *ObjectExtractionWorker) persistResults(
 		} else {
 			// No name → cannot key for dedup, fall back to plain Create.
 			graphObj, err := w.graphWriter.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
-				Type:            entity.Type,
+				Type:            objectType,
 				Properties:      properties,
 				Status:          stringPtr("suggested"),
 				BranchID:        stagingBranchID,
@@ -1707,11 +1975,22 @@ func (w *ObjectExtractionWorker) persistResults(
 				w.log.Warn("failed to create graph object (no name)",
 					slog.String("type", entity.Type),
 					logger.Error(err))
+				if unclassified {
+					quarantineFailedFallback(entity)
+				}
 				continue
 			}
+			persistedObjectID = graphObj.ID
 			tempIDToObjectID[entity.TempID] = graphObj.ID
 			createdObjectIDs = append(createdObjectIDs, graphObj.ID.String())
 			objectsCreated++
+		}
+
+		if unclassified {
+			// The row records the proposed type while pointing at the object that
+			// now carries the content, so a reviewer can find and reclassify it.
+			id := persistedObjectID.String()
+			quarantined = append(quarantined, unknownTypeQuarantineItem(entity, &id))
 		}
 	}
 
@@ -1721,7 +2000,12 @@ func (w *ObjectExtractionWorker) persistResults(
 	for _, rel := range output.Relationships {
 		if filterRelationships && !allowedRelationships[rel.Type] {
 			droppedRelationships++
-			if quarantine {
+			// A relationship type has no root fallback: rewriting an edge to the
+			// object root would invent a relationship type out of an object type
+			// namespace. So `drop` discards it and both `quarantine` and `thing`
+			// retain it for review — the fallback that says "keep the leak" keeps
+			// this one too, and only `drop` (which writes nothing at all) loses it.
+			if unknownTypeFallback != pipeline.UnknownTypeDrop {
 				quarantined = append(quarantined, QuarantineItem{
 					Kind:     "relationship",
 					TypeName: rel.Type,
@@ -1790,30 +2074,45 @@ func (w *ObjectExtractionWorker) persistResults(
 	}
 
 	successfulItems := objectsCreated + objectsMerged
+	// Counted from the same per-batch inputs CalculateOrphanRate uses, so the
+	// payload's ratio and the fold's numerator describe the same proposals.
+	orphanEntities := len(agents.GetOrphanTempIDs(output.Entities, output.Relationships))
 	return &ObjectExtractionResults{
-		ObjectsCreated:       objectsCreated,
-		ObjectsMerged:        objectsMerged,
-		RelationshipsCreated: relationshipsCreated,
-		TotalItems:           len(output.Entities),
-		ProcessedItems:       len(output.Entities),
-		SuccessfulItems:      successfulItems,
-		FailedItems:          len(output.Entities) - successfulItems,
-		DiscoveredTypes:      discoveredTypes,
-		CreatedObjectIDs:     createdObjectIDs,
-		DroppedObjects:       droppedObjects,
-		DroppedObjectTypes:   droppedObjectTypes,
-		DroppedRelationships: droppedRelationships,
-		Quarantined:          quarantinedCount,
+		ObjectsCreated:        objectsCreated,
+		ObjectsMerged:         objectsMerged,
+		RelationshipsCreated:  relationshipsCreated,
+		ProposedRelationships: len(output.Relationships),
+		OrphanEntities:        orphanEntities,
+		TotalItems:            len(output.Entities),
+		ProcessedItems:        len(output.Entities),
+		SuccessfulItems:       successfulItems,
+		FailedItems:           len(output.Entities) - successfulItems,
+		DiscoveredTypes:       discoveredTypes,
+		CreatedObjectIDs:      createdObjectIDs,
+		DroppedObjects:        droppedObjects,
+		DroppedObjectTypes:    droppedObjectTypes,
+		DroppedRelationships:  droppedRelationships,
+		// The resolved policy is reported even when nothing was rejected: it is
+		// the run result's own record of the rule that was applied, which is what
+		// makes rejected_object_type_counts readable after the fact (8.6). It is
+		// read from runPolicy directly rather than from the local copy the
+		// switch uses below, so the record is provably the run's resolved rule
+		// (#1626).
+		ResolvedUnknownTypeFallback: runPolicy.UnknownTypeFallback,
+		RejectedObjectTypeCounts:    rejectedObjectTypeCounts,
+		Quarantined:                 quarantinedCount,
 		DebugInfo: JSON{
-			"entity_count":          len(output.Entities),
-			"objects_created":       objectsCreated,
-			"objects_merged":        objectsMerged,
-			"relationship_count":    len(output.Relationships),
-			"orphan_rate":           agents.CalculateOrphanRate(output.Entities, output.Relationships),
-			"dropped_objects":       droppedObjects,
-			"dropped_object_types":  droppedObjectTypes,
-			"dropped_relationships": droppedRelationships,
-			"quarantined":           quarantinedCount,
+			"entity_count":                len(output.Entities),
+			"objects_created":             objectsCreated,
+			"objects_merged":              objectsMerged,
+			"relationship_count":          len(output.Relationships),
+			"orphan_rate":                 agents.CalculateOrphanRate(output.Entities, output.Relationships),
+			"dropped_objects":             droppedObjects,
+			"dropped_object_types":        droppedObjectTypes,
+			"dropped_relationships":       droppedRelationships,
+			"unknown_type_fallback":       unknownTypeFallback,
+			"rejected_object_type_counts": rejectedObjectTypeCounts,
+			"quarantined":                 quarantinedCount,
 		},
 	}, nil
 }

@@ -119,4 +119,18 @@ const (
 	CandidateStatusApproved  = "approved"
 	CandidateStatusRejected  = "rejected"
 	CandidateStatusMerged    = "merged"
+	// CandidateStatusExtension marks a row that is not a proposal for a new type
+	// but a record of a proposal refused as a redefinition of a registered type.
+	// TypeName is the registered type it would have extended; InferredSchema is
+	// the part of the proposal that type does not declare (task 5.4). The status
+	// column is free text, so no migration is needed.
+	CandidateStatusExtension = "extension"
+	// CandidateStatusBlocked marks a generated type a create_rich* finalize
+	// refused to install because it could not be placed in the project's tree:
+	// its name collides with the reserved root, or a parent it declares resolves
+	// in neither the project, the catalogue, nor the generated pack. TypeName is
+	// the refused type and ExtractionContext names the reason (task 5.6). The
+	// row is not a proposal for a new type, so it is not read as one; the status
+	// column is free text, so no migration is needed.
+	CandidateStatusBlocked = "blocked"
 )

@@ -197,10 +197,45 @@ func (h *AdminHandler) ListQuarantine(c echo.Context) error {
 	}))
 }
 
-// DismissQuarantineRequest is the body for
-// POST /api/admin/extraction-jobs/projects/:projectId/quarantine/dismiss.
-type DismissQuarantineRequest struct {
+// quarantineBatchMaxIDs caps the id list of one quarantine bulk action. Every
+// accepted row triggers a graph write (schema validation, a version row and an
+// embedding job), so an unbounded list would let one request do unbounded work;
+// 100 matches the bulk endpoints in domain/graph.
+const quarantineBatchMaxIDs = 100
+
+// QuarantineIDsRequest is the body both quarantine bulk actions take: the rows
+// the reviewer selected on the admin surface.
+type QuarantineIDsRequest struct {
 	IDs []string `json:"ids"`
+}
+
+// bindQuarantineIDs binds and validates the {"ids": [...]} body shared by the
+// quarantine bulk actions. Ids are validated here rather than left to the query:
+// the column is a uuid, so a malformed id would otherwise fail the whole batch
+// as a 500 instead of naming a bad request, and a duplicate id would be counted
+// twice in the response while naming one row.
+func bindQuarantineIDs(c echo.Context) ([]string, error) {
+	var req QuarantineIDsRequest
+	if err := c.Bind(&req); err != nil || len(req.IDs) == 0 {
+		return nil, apperror.NewBadRequest("ids is required")
+	}
+	if len(req.IDs) > quarantineBatchMaxIDs {
+		return nil, apperror.NewBadRequest("ids must not exceed " + strconv.Itoa(quarantineBatchMaxIDs))
+	}
+	seen := make(map[string]struct{}, len(req.IDs))
+	ids := make([]string, 0, len(req.IDs))
+	for _, raw := range req.IDs {
+		id, err := uuid.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, apperror.NewBadRequest("ids must be quarantine row UUIDs")
+		}
+		if _, dup := seen[id.String()]; dup {
+			continue
+		}
+		seen[id.String()] = struct{}{}
+		ids = append(ids, id.String())
+	}
+	return ids, nil
 }
 
 // DismissQuarantine handles
@@ -208,21 +243,15 @@ type DismissQuarantineRequest struct {
 // marks the named open quarantine rows resolved.
 func (h *AdminHandler) DismissQuarantine(c echo.Context) error {
 	projectID := c.Param("projectId")
-	var req DismissQuarantineRequest
-	if err := c.Bind(&req); err != nil || len(req.IDs) == 0 {
-		return apperror.NewBadRequest("ids is required")
+	ids, err := bindQuarantineIDs(c)
+	if err != nil {
+		return err
 	}
-	n, err := h.jobsService.DismissQuarantine(c.Request().Context(), projectID, req.IDs)
+	n, err := h.jobsService.DismissQuarantine(c.Request().Context(), projectID, ids)
 	if err != nil {
 		return apperror.NewInternal("failed to dismiss quarantine", err)
 	}
 	return c.JSON(http.StatusOK, SuccessResponse(map[string]any{"dismissed": n}))
-}
-
-// AcceptQuarantineRequest is the body for
-// POST /api/admin/extraction-jobs/projects/:projectId/quarantine/accept.
-type AcceptQuarantineRequest struct {
-	IDs []string `json:"ids"`
 }
 
 // AcceptQuarantine handles
@@ -233,9 +262,9 @@ type AcceptQuarantineRequest struct {
 // response reports every row's outcome.
 func (h *AdminHandler) AcceptQuarantine(c echo.Context) error {
 	projectID := c.Param("projectId")
-	var req AcceptQuarantineRequest
-	if err := c.Bind(&req); err != nil || len(req.IDs) == 0 {
-		return apperror.NewBadRequest("ids is required")
+	ids, err := bindQuarantineIDs(c)
+	if err != nil {
+		return err
 	}
 	// Attribution: the accept is a user action, so the graph version row must
 	// name the reviewer rather than a synthetic system actor.
@@ -245,7 +274,7 @@ func (h *AdminHandler) AcceptQuarantine(c echo.Context) error {
 			actorID = &id
 		}
 	}
-	result, err := h.jobsService.AcceptQuarantine(c.Request().Context(), projectID, req.IDs, actorID)
+	result, err := h.jobsService.AcceptQuarantine(c.Request().Context(), projectID, ids, actorID)
 	if err != nil {
 		return apperror.NewInternal("failed to accept quarantine", err)
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/domain/documents"
 	"github.com/emergent-company/emergent.memory/domain/graph"
+	"github.com/emergent-company/emergent.memory/domain/pipeline"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 	"github.com/emergent-company/emergent.memory/pkg/xberg"
@@ -39,6 +40,11 @@ type DiscoveryStarter interface {
 	// it returns false, a sync must not start discovery; an error means the
 	// setting could not be read and delegation is skipped.
 	AutoDiscoveryEnabled(ctx context.Context, projectID uuid.UUID) (bool, error)
+	// PipelineMode reports the project's knowledge-pipeline mode. Mode off is
+	// the project switching the pipeline off, so a sync must not enqueue
+	// discovery; an error means the mode could not be read and delegation is
+	// skipped (fail closed), like an unreadable auto-discovery setting.
+	PipelineMode(ctx context.Context, projectID uuid.UUID) (string, error)
 }
 
 // SourceExtractReader reports the project's auto-extract-after-source-sync
@@ -798,11 +804,17 @@ func (w *SyncWorker) ProcessJob(ctx context.Context, job *SyncJob) error {
 }
 
 // delegateDiscovery starts schema discovery for the documents a sync ingested,
-// unless the project has turned automatic discovery off.
+// unless the project has turned automatic discovery off or set its knowledge
+// pipeline to mode off.
+//
+// The two gates are independent: auto_discovery_enabled is the per-source-sync
+// switch, and pipeline mode off is the project saying the knowledge pipeline
+// itself should stop. Before #1584 the mode was stored and echoed back but no
+// discovery path read it, so `pipeline set off` behaved exactly like suggest.
 //
 // It never fails the sync: ingestion is the sync's job, discovery is a
 // follow-on whose failures are visible on the Schema page and in the
-// Needs-attention panel. The setting is read per sync (not cached) so a change
+// Needs-attention panel. Both gates are read per sync (not cached) so a change
 // applies to the next one, and a failed lookup skips delegation — fail closed —
 // rather than spending model calls on a guess.
 func (w *SyncWorker) delegateDiscovery(ctx context.Context, projectID uuid.UUID, createdDocIDs []string, log *slog.Logger) {
@@ -817,6 +829,17 @@ func (w *SyncWorker) delegateDiscovery(ctx context.Context, projectID uuid.UUID,
 		return
 	case !enabled:
 		log.Info("auto-discovery disabled for project; skipping discovery delegation",
+			"project_id", projectID.String(), "documents", len(createdDocIDs))
+		return
+	}
+
+	mode, err := w.discovery.PipelineMode(ctx, projectID)
+	if err != nil {
+		log.Warn("pipeline mode lookup failed; skipping discovery delegation", "error", err)
+		return
+	}
+	if mode == pipeline.ModeOff {
+		log.Info("pipeline mode off; skipping discovery delegation",
 			"project_id", projectID.String(), "documents", len(createdDocIDs))
 		return
 	}

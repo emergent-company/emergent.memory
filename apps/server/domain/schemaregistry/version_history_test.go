@@ -45,10 +45,10 @@ func TestGetTypeVersionRowsSelectsByRegistryID(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"registry_id", "type_name", "schema_version", "json_schema", "ui_config",
 			"extraction_config", "enabled", "description", "namespace", "created_by",
-			"created_at",
+			"created_at", "parent_type",
 		}).
-			AddRow(registryID, "Person", 4, `{"type":"object"}`, nil, nil, true, nil, nil, nil, createdAt).
-			AddRow(registryID, "person", 3, `{"type":"object"}`, nil, nil, true, nil, nil, nil, createdAt))
+			AddRow(registryID, "Person", 4, `{"type":"object"}`, nil, nil, true, nil, nil, nil, createdAt, "Agent").
+			AddRow(registryID, "person", 3, `{"type":"object"}`, nil, nil, true, nil, nil, nil, createdAt, nil))
 
 	rows, err := repo.getTypeVersionRows(context.Background(), projectID, registryID)
 	require.NoError(t, err)
@@ -57,6 +57,9 @@ func TestGetTypeVersionRowsSelectsByRegistryID(t *testing.T) {
 	require.Equal(t, "Person", rows[0].TypeName)
 	require.Equal(t, 3, rows[1].SchemaVersion)
 	require.Equal(t, "person", rows[1].TypeName, "a version written under the old spelling must stay in the history")
+	require.NotNil(t, rows[0].ParentType, "each version carries the parent edge in force when it was written")
+	require.Equal(t, "Agent", *rows[0].ParentType)
+	require.Nil(t, rows[1].ParentType, "a snapshot written before the hierarchy column existed has no parent edge")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

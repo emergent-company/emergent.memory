@@ -296,18 +296,48 @@ func TestUnknownTypeFallbackResolution(t *testing.T) {
 	}
 }
 
-// TestUnknownTypeFallbackPresetsUnset pins that no mode preset sets the new key:
-// the resolver must reach the legacy flag on every preset, so the auto preset's
-// switch to `thing` is a deliberate later change, not a side effect of this one.
-func TestUnknownTypeFallbackPresetsUnset(t *testing.T) {
-	for _, mode := range []string{ModeOff, ModeSuggest, ModeAuto} {
-		pol := DefaultPolicy(mode)
-		if pol.Extract.UnknownTypeFallback != "" {
-			t.Fatalf("%s preset must leave unknown_type_fallback unset, got %q", mode, pol.Extract.UnknownTypeFallback)
-		}
-		if got := pol.Extract.ResolveUnknownTypeFallback(pol.Apply); got != UnknownTypeQuarantine {
-			t.Fatalf("%s preset must resolve to quarantine (the pre-field behaviour), got %q", mode, got)
-		}
+// TestUnknownTypeFallbackPresets pins the per-mode unknown-type preset (task
+// 8.7): auto persists an unknown type under the root (`thing`) because it runs
+// unattended, while suggest and off keep quarantine, the behaviour every project
+// had before the fallback existed.
+//
+// The suggest/off half asserts the *resolved* value with the key unset, not an
+// explicit field. Setting it explicitly would make the legacy
+// Apply.QuarantineUnknownTypes flag inert for every preset-derived policy (an
+// explicit value always wins), turning a project's later
+// `quarantine_unknown_types = false` into a no-op — a precedence change that
+// outlives this task — and would add the key to the wire form of every stored
+// suggest policy, which TestUnknownTypeFallbackJSON pins as absent. The auto
+// preset is the opposite case: it must state `thing` so a flag change cannot
+// silently re-point it, and it is the only mode whose preset differs from the
+// legacy answer.
+func TestUnknownTypeFallbackPresets(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		stored   string
+		resolved string
+	}{
+		{ModeAuto, UnknownTypeThing, UnknownTypeThing},
+		{ModeSuggest, "", UnknownTypeQuarantine},
+		{ModeOff, "", UnknownTypeQuarantine},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			pol := DefaultPolicy(tc.mode)
+			if pol.Extract.UnknownTypeFallback != tc.stored {
+				t.Fatalf("%s preset unknown_type_fallback = %q, want %q", tc.mode, pol.Extract.UnknownTypeFallback, tc.stored)
+			}
+			if got := pol.Extract.ResolveUnknownTypeFallback(pol.Apply); got != tc.resolved {
+				t.Fatalf("%s preset must resolve to %q, got %q", tc.mode, tc.resolved, got)
+			}
+		})
+	}
+
+	// The auto preset is self-describing: it survives a flipped legacy flag,
+	// which is the whole point of setting it explicitly.
+	auto := DefaultPolicy(ModeAuto)
+	auto.Apply.QuarantineUnknownTypes = false
+	if got := auto.Extract.ResolveUnknownTypeFallback(auto.Apply); got != UnknownTypeThing {
+		t.Fatalf("auto preset must keep thing when the legacy flag is off, got %q", got)
 	}
 }
 

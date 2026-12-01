@@ -46,3 +46,169 @@ objectTypeSchemas:
       description: Site URL.
   required:
   - name
+- name: AboutPage
+  label: About Page
+  description: A web page that describes an organization, person or site.
+  category: web
+  parent: WebPage
+  labels:
+  - about page
+  - about us page
+  ui:
+    icon: tabler--browser
+    color: '#3B82F6'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    description:
+      type: string
+      description: What the page covers.
+  required:
+  - name
+- name: ContactPage
+  label: Contact Page
+  description: A web page giving contact details for an organization or person.
+  category: web
+  parent: WebPage
+  labels:
+  - contact page
+  - contact us page
+  ui:
+    icon: tabler--app-window
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    contact_email:
+      type: string
+      title: Contact email
+      description: Email address published on the page.
+  required:
+  - name
+- name: FAQPage
+  label: FAQ Page
+  description: A web page presenting one or more sets of frequently asked questions.
+  category: web
+  parent: WebPage
+  labels:
+  - faq page
+  - frequently asked questions
+  ui:
+    icon: tabler--app-window
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    description:
+      type: string
+      description: Topics the questions cover.
+  required:
+  - name
+- name: ItemPage
+  label: Item Page
+  description: A web page devoted to a single item such as a particular product or hotel.
+  category: web
+  parent: WebPage
+  labels:
+  - item page
+  - product detail page
+  - detail page
+  ui:
+    icon: tabler--browser
+    color: '#3B82F6'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    item_name:
+      type: string
+      title: Item
+      description: The item the page is about.
+  required:
+  - name
+- name: ProfilePage
+  label: Profile Page
+  description: A web page presenting a profile of a person or organization.
+  category: web
+  parent: WebPage
+  labels:
+  - profile page
+  - user profile
+  ui:
+    icon: tabler--user
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    person_name:
+      type: string
+      title: Profile subject
+      description: Person or organization the profile describes.
+  required:
+  - name
+- name: QAPage
+  label: QA Page
+  description: A web page focused on a specific question and its answers.
+  category: web
+  parent: WebPage
+  labels:
+  - qa page
+  - question and answer page
+  ui:
+    icon: tabler--message-star
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    topic:
+      type: string
+      description: Subject the questions ask about.
+  required:
+  - name
+- name: SearchResultsPage
+  label: Search Results Page
+  description: A web page listing the results of a search query.
+  category: web
+  parent: WebPage
+  labels:
+  - search results page
+  - results page
+  - search page
+  ui:
+    icon: tabler--browser
+    color: '#3B82F6'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    query:
+      type: string
+      description: The search query the page answers.
+  required:
+  - name

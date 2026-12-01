@@ -65,14 +65,15 @@ var batch11Parents = map[string]string{
 
 // batch11Aliases is the discovery spelling each type absorbs. Every one is owned
 // by exactly one type: the two words that already had an owner are migrated below,
-// not duplicated.
+// not duplicated. Batch 15 later moved "risk calculator" from MedicalRiskEstimator
+// to MedicalRiskCalculator, so it is deliberately absent from this list.
 var batch11Aliases = map[string][]string{
 	"MedicalSignOrSymptom":    {"sign or symptom", "clinical finding"},
 	"MedicalSign":             {"objective sign"},
 	"MedicalSymptom":          {"symptom"},
 	"MedicalCause":            {"causative agent", "disease cause"},
 	"MedicalRiskFactor":       {"risk factor", "clinical risk factor"},
-	"MedicalRiskEstimator":    {"risk calculator", "risk estimator"},
+	"MedicalRiskEstimator":    {"risk estimator"},
 	"MedicalRiskScore":        {"clinical risk score", "risk score"},
 	"MedicalContraindication": {"contraindication"},
 	"MedicalIndication":       {"clinical indication", "indication"},
@@ -122,7 +123,8 @@ func TestBatch11TypesAndFacets(t *testing.T) {
 	}
 
 	// The health facet counts the 16 types the catalogue already had plus the 27
-	// this batch adds.
+	// this batch adds. Later batches add health types of their own, so this is a
+	// floor rather than an equality: batch 15 took the facet to 75.
 	res := List(cat, ListFilter{Limit: maxListLimit})
 	var health int
 	for _, c := range res.Categories {
@@ -130,7 +132,7 @@ func TestBatch11TypesAndFacets(t *testing.T) {
 			health = c.Count
 		}
 	}
-	require.Equal(t, 43, health, "health category facet count")
+	require.GreaterOrEqual(t, health, 43, "health category facet count")
 }
 
 // TestBatch11ProjectionChains pins the hops batch 11 adds, so a projection of a

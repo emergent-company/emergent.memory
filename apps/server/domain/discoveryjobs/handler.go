@@ -102,6 +102,7 @@ func (h *Handler) RetryDiscovery(c echo.Context) error {
 // GetJobStatus handles GET /discovery-jobs/:jobId
 // @Summary      Get discovery job status
 // @Description  Retrieves the current status, progress, and results of a discovery job
+// @Description  Each discovered type reports "parent": the canonical supertype the run resolved it under when it aligned onto a shipped catalog type (Movie -> CreativeWork). The model never supplies it, and a discovered name the catalog does not know carries no parent, which reads as a child of the reserved root Thing.
 // @Tags         discovery-jobs
 // @Accept       json
 // @Produce      json
@@ -193,6 +194,7 @@ func (h *Handler) CancelJob(c echo.Context) error {
 // FinalizeDiscovery handles POST /discovery-jobs/:jobId/finalize
 // @Summary      Finalize discovery job
 // @Description  Creates or extends a schema from discovered types and relationships
+// @Description  A selected type may carry "parent", the canonical supertype the job discovered it under, so the finalised pack keeps the catalog's tree edge. Omitted, the type is installed as a child of the reserved root Thing.
 // @Tags         discovery-jobs
 // @Accept       json
 // @Produce      json
@@ -245,4 +247,44 @@ func (h *Handler) FinalizeDiscovery(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, result)
+}
+
+// ReviewPack handles GET /discovery-jobs/packs/:packId/review
+// @Summary      Review a pending discovery pack
+// @Description  Returns what an install of a pending discovery pack would do, type by type: each type's parent and ancestor chain, whether the project already holds it, which catalogue ancestors the install materialises, any type the install would refuse, and the proposed extensions of already-registered types. Writes nothing.
+// @Tags         discovery-jobs
+// @Accept       json
+// @Produce      json
+// @Param        X-Project-ID header string true "Project ID"
+// @Param        packId path string true "Schema pack ID (UUID)"
+// @Success      200 {object} PackReview "Install preview"
+// @Failure      400 {object} apperror.Error "Bad request"
+// @Failure      401 {object} apperror.Error "Unauthorized"
+// @Failure      404 {object} apperror.Error "Pack not found"
+// @Failure      500 {object} apperror.Error "Internal server error"
+// @Router       /discovery-jobs/packs/{packId}/review [get]
+// @Security     bearerAuth
+func (h *Handler) ReviewPack(c echo.Context) error {
+	packID, err := uuid.Parse(c.Param("packId"))
+	if err != nil {
+		return apperror.NewBadRequest("invalid pack ID")
+	}
+
+	// The project comes from the header, the way the finalize route reads it:
+	// this route has no project segment, and the pack alone does not name the
+	// project whose tree it must be proved against.
+	projectIDStr := c.Request().Header.Get("X-Project-ID")
+	if projectIDStr == "" {
+		return apperror.NewBadRequest("X-Project-ID header required")
+	}
+	projectID, err := uuid.Parse(projectIDStr)
+	if err != nil {
+		return apperror.NewBadRequest("invalid project ID")
+	}
+
+	review, err := h.svc.ReviewPack(c.Request().Context(), projectID, packID)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, review)
 }

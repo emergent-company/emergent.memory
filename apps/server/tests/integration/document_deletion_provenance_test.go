@@ -56,8 +56,7 @@ func (s *DocumentDeletionProvenanceSuite) SetupSuite() {
 	testutil.LoadEnvFiles()
 	s.log = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	db, err := testutil.SetupTestDB(s.ctx, "doc_deletion_provenance")
-	s.Require().NoError(err, "Failed to setup test database")
+	db := testutil.SetupTestDBOrFail(s.T(), s.ctx, "doc_deletion_provenance")
 	s.testDB = db
 
 	s.graphSvc = s.newGraphService()

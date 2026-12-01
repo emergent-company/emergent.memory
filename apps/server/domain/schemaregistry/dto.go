@@ -9,7 +9,7 @@ import (
 type SchemaRegistryEntryDTO struct {
 	ID            string  `json:"id"`
 	Type          string  `json:"type"`
-	Source        string  `json:"source"` // 'template', 'custom', 'discovered'
+	Source        string  `json:"source"` // 'template', 'custom', 'discovered', 'catalog' (a projected ancestor)
 	SchemaID      *string `json:"schema_id,omitempty"`
 	SchemaName    *string `json:"schema_name,omitempty"`
 	SchemaVersion int     `json:"schema_version"`
@@ -96,7 +96,14 @@ type ObjectTypeVersionDTO struct {
 	Namespace        *string         `bun:"namespace" json:"namespace"`
 	CreatedBy        *string         `bun:"created_by" json:"created_by"`
 	CreatedAt        time.Time       `bun:"created_at" json:"created_at"`
-	Active           bool            `bun:"-" json:"active"`
+	// ParentType is the parent edge in force when this version was written, not
+	// the live edge: the version trigger copies parent_type whenever it changes,
+	// so a re-parent is explainable through the history. It is null only for
+	// snapshots written before the hierarchy column existed; a direct child of
+	// the reserved root reports the stored root name (catalog.RootTypeName),
+	// never null.
+	ParentType *string `bun:"parent_type" json:"parentType,omitempty"`
+	Active     bool    `bun:"-" json:"active"`
 }
 
 // ObjectTypeHistoryResponse is the API response for a type's version history.
@@ -110,7 +117,7 @@ type ObjectTypeHistoryResponse struct {
 // ListTypesQuery contains query parameters for listing types
 type ListTypesQuery struct {
 	EnabledOnly bool   `query:"enabled_only"`
-	Source      string `query:"source"` // 'template', 'custom', 'discovered', 'all'
+	Source      string `query:"source"` // 'template', 'custom', 'discovered', 'catalog', 'all'
 	Search      string `query:"search"`
 	Namespace   string `query:"namespace"` // filter by namespace; "all" returns everything; default returns only namespace=NULL
 }

@@ -32,7 +32,7 @@ func skillsToolDefinitions() []ToolDefinition {
 			Name:          "skill-get",
 			OutputSchema:  objectOutputSchema(),
 			RequiredScope: "skills:read",
-			Description:   "Get a single skill by its UUID or name. Returns the full skill including content, description, scope, and metadata.",
+			Description:   "Get a single skill by its UUID or name. Returns the full skill including content, description, scope, metadata and the metadata of its supporting files — use skill-file-get to read one of those files.",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertySchema{
@@ -42,6 +42,26 @@ func skillsToolDefinitions() []ToolDefinition {
 					},
 				},
 				Required: []string{"skill_id"},
+			},
+		},
+		{
+			Name:          "skill-file-get",
+			OutputSchema:  objectOutputSchema(),
+			RequiredScope: "skills:read",
+			Description:   "Read one supporting file of a skill as text, without a sandbox workspace. Returns at most 64 KiB; a larger file is truncated and says so, and a binary file is reported by path and size instead of being inlined.",
+			InputSchema: InputSchema{
+				Type: "object",
+				Properties: map[string]PropertySchema{
+					"skill_id": {
+						Type:        "string",
+						Description: "UUID or name of the skill that owns the file",
+					},
+					"path": {
+						Type:        "string",
+						Description: "File path relative to the skill directory, exactly as listed by skill-get (e.g. 'references/api.md')",
+					},
+				},
+				Required: []string{"skill_id", "path"},
 			},
 		},
 		{
@@ -174,37 +194,92 @@ func (s *Service) executeGetSkill(ctx context.Context, projectID string, args ma
 		return nil, toolArgErrorf("get_skill: 'skill_id' is required")
 	}
 
-	// Try UUID first.
-	if id, err := uuid.Parse(idStr); err == nil {
-		sk, err := s.skillsRepo.FindByID(ctx, id)
-		if err != nil {
-			return nil, fmt.Errorf("get_skill: %w", err)
-		}
-		// Same tier resolution as the REST GetSkill route (shared helper), so a
-		// cross-project/org read by UUID is refused (404) rather than leaked.
-		if err := s.skillsRepo.AuthorizeSkillAccess(ctx, sk); err != nil {
-			return nil, fmt.Errorf("get_skill: %w", err)
-		}
-		return s.wrapResult(sk.ToDTO())
+	sk, err := s.lookupSkillRef(ctx, projectID, idStr)
+	if err != nil {
+		return nil, fmt.Errorf("get_skill: %w", err)
+	}
+	// Same-function authorizer: the read below is by UUID and could otherwise
+	// cross a project boundary.
+	if err := s.skillsRepo.AuthorizeSkillAccess(ctx, sk); err != nil {
+		return nil, fmt.Errorf("get_skill: %w", err)
 	}
 
-	// Not a UUID — treat as skill name. Search project-scoped skills first,
-	// then fall back to global skills.
+	// The DTO carries the bundle's file metadata (paths, sizes, modes, hashes)
+	// so the caller can ask skill-file-get for one of them. Bytes stay out of
+	// the listing.
+	files, err := s.skillsRepo.ListFiles(ctx, sk.ID)
+	if err != nil {
+		return nil, fmt.Errorf("get_skill: %w", err)
+	}
+	return s.wrapResult(sk.ToDTO().WithFiles(files))
+}
+
+// skill-file-get reads one supporting file of a skill as text, with no sandbox
+// workspace. The text/binary/truncation contract is skills.ReadTextFile, shared
+// with the skill tool's `path` argument.
+func (s *Service) executeGetSkillFile(ctx context.Context, projectID string, args map[string]any) (*ToolResult, error) {
+	idStr, _ := args["skill_id"].(string)
+	if idStr == "" {
+		return nil, toolArgErrorf("skill_file_get: 'skill_id' is required")
+	}
+	filePath, _ := args["path"].(string)
+	if filePath == "" {
+		return nil, toolArgErrorf("skill_file_get: 'path' is required")
+	}
+
+	sk, err := s.lookupSkillRef(ctx, projectID, idStr)
+	if err != nil {
+		return nil, fmt.Errorf("skill_file_get: %w", err)
+	}
+	// Same-function authorizer: GetFile is a by-UUID read of any stored file.
+	if err := s.skillsRepo.AuthorizeSkillAccess(ctx, sk); err != nil {
+		return nil, fmt.Errorf("skill_file_get: %w", err)
+	}
+	file, err := s.skillsRepo.GetFile(ctx, sk.ID, filePath)
+	if err != nil {
+		return nil, fmt.Errorf("skill_file_get: %w", err)
+	}
+	return s.wrapResult(skills.ReadTextFile(file))
+}
+
+// lookupSkillRef resolves a skill reference that may be a UUID or a name. A
+// UUID goes through the shared tier check (AuthorizeSkillAccess) so a
+// cross-project/org read is refused (404) rather than leaked; a name searches
+// project-scoped skills first, then global ones.
+//
+// The file calls in the callers are gated again, in their own function: the
+// mcp-authz guard pairs a raw skills.Repository call with an Authorize* helper
+// lexically, so a by-UUID ListFiles/GetFile cannot rely on this function's
+// check. For a UUID ref the access check therefore runs twice — once here, so
+// the skill is safe to return, and once at the file read. That is a membership
+// read, not a second data read.
+func (s *Service) lookupSkillRef(ctx context.Context, projectID, ref string) (*skills.Skill, error) {
+	if id, err := uuid.Parse(ref); err == nil {
+		sk, err := s.skillsRepo.FindByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.skillsRepo.AuthorizeSkillAccess(ctx, sk); err != nil {
+			return nil, err
+		}
+		return sk, nil
+	}
+
 	for _, lookup := range []func() ([]*skills.Skill, error){
 		func() ([]*skills.Skill, error) { return s.skillsRepo.FindAll(ctx, &projectID, nil) },
 		func() ([]*skills.Skill, error) { return s.skillsRepo.FindAll(ctx, nil, nil) },
 	} {
 		all, err := lookup()
 		if err != nil {
-			return nil, fmt.Errorf("get_skill: %w", err)
+			return nil, err
 		}
 		for _, sk := range all {
-			if sk.Name == idStr {
-				return s.wrapResult(sk.ToDTO())
+			if sk.Name == ref {
+				return sk, nil
 			}
 		}
 	}
-	return nil, notFoundf("skill_not_found", "get_skill: skill %q not found", idStr)
+	return nil, notFoundf("skill_not_found", "skill %q not found", ref)
 }
 
 func (s *Service) executeCreateSkill(ctx context.Context, projectID string, args map[string]any) (*ToolResult, error) {

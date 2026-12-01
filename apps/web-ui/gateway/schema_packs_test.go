@@ -691,3 +691,265 @@ func TestPendingPackFromSchema(t *testing.T) {
 		t.Errorf("array-form relationship types = %q, want %q", got, want)
 	}
 }
+
+// --- pending pack install review (task 5.5) ---
+
+// reviewTestServer wires the pending-pack page over a fakeMemory, the way the
+// existing pending-review test does.
+func reviewTestServer(t *testing.T, f *fakeMemory) *Server {
+	t.Helper()
+	f.schemasByID = map[string]*BlueprintSchema{
+		"pack-1": {
+			ID:                "pack-1",
+			Name:              "Reviewed pack",
+			Version:           "1.0.0",
+			Source:            "discovered",
+			PendingReview:     true,
+			ObjectTypeSchemas: json.RawMessage(`{"Engineer":{"type":"object","parent":"Person"}}`),
+		},
+	}
+	return &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+}
+
+// renderReviewPage renders /schema/packs/pack-1 and returns the body.
+func renderReviewPage(t *testing.T, f *fakeMemory) string {
+	t.Helper()
+	s := reviewTestServer(t, f)
+	e := echo.New()
+	e.GET("/schema/packs/:id", s.uiSchemaPack)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/schema/packs/pack-1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	return rec.Body.String()
+}
+
+// installButton is the rendered install control, so a test can assert its
+// enabled/disabled state without reading class names.
+func installButton(t *testing.T, body string) string {
+	t.Helper()
+	start := strings.Index(body, `data-testid="schema-pack-install"`)
+	if start < 0 {
+		t.Fatal("install button missing")
+	}
+	end := strings.Index(body[start:], ">")
+	if end < 0 {
+		t.Fatalf("install button has no closing tag: %q", body[start:])
+	}
+	return body[start : start+end]
+}
+
+// TestUISchemaPackReviewShowsPlacement pins the review's per-type answer for a
+// pack whose types are placed, refreshed and projected: the parent, the resolved
+// chain with the catalogue ancestor marked, the action, and an install button
+// the server would accept.
+func TestUISchemaPackReviewShowsPlacement(t *testing.T) {
+	f := &fakeMemory{packReviews: map[string]*packReview{
+		"pack-1": {
+			PackID:        "pack-1",
+			PackName:      "Reviewed pack",
+			PendingReview: true,
+			Installable:   true,
+			Types: []packReviewType{
+				{
+					Name: "Engineer", Parent: "Person",
+					Ancestors:          []string{"Person", "Agent"},
+					ProjectedAncestors: []string{"Agent"},
+					Action:             "install",
+				},
+				{Name: "Person", Ancestors: []string{}, Action: "skip", Reused: true},
+			},
+			Projected: []string{"Agent"},
+		},
+	}}
+
+	body := renderReviewPage(t, f)
+	for _, want := range []string{
+		"Types this install writes",
+		"Engineer", "Person",
+		"New type",
+		"Existing — left unchanged",
+		"Parent: ", "Chain: ",
+		"Person → Agent (projected)",
+		"ancestor only — not installed in this project yet",
+		"adds 1 such type from the shipped catalogue",
+		"Agent",
+		`data-testid="schema-pack-review-type"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("review page missing %q", want)
+		}
+	}
+	if got := installButton(t, body); strings.Contains(got, "disabled") {
+		t.Errorf("install button = %q, want enabled for a provable pack", got)
+	}
+	if strings.Contains(body, `data-testid="schema-pack-install-blocked"`) {
+		t.Error("a provable pack must not render an install refusal")
+	}
+	if got := strings.Join(f.packReviewFetches, ","); got != "pack-1" {
+		t.Errorf("GetPackReview calls = %q, want exactly one for pack-1", got)
+	}
+}
+
+// TestUISchemaPackReviewBlocksUnresolvedParent pins the state the brief calls
+// out: a parent that resolves nowhere disables the install, and the page says
+// which type and which parent the server refused.
+func TestUISchemaPackReviewBlocksUnresolvedParent(t *testing.T) {
+	f := &fakeMemory{packReviews: map[string]*packReview{
+		"pack-1": {
+			PackID:        "pack-1",
+			PendingReview: true,
+			Installable:   false,
+			Types:         []packReviewType{},
+			Blocked: []packReviewBlocked{{
+				TypeName: "Engineer",
+				Reason:   `type "Engineer" declares parent "Staff", which is neither a live type in the project nor a catalogue type`,
+			}},
+		},
+	}}
+
+	body := renderReviewPage(t, f)
+	for _, want := range []string{
+		`data-testid="schema-pack-blocked-type"`,
+		"Engineer",
+		`which is neither a live type in the project nor a catalogue type`,
+		`data-testid="schema-pack-install-blocked"`,
+		"Cannot install:",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("blocked review page missing %q", want)
+		}
+	}
+	if got := installButton(t, body); !strings.Contains(got, "disabled") {
+		t.Errorf("install button = %q, want disabled when the server refuses the pack", got)
+	}
+}
+
+// TestUISchemaPackReviewSplitsExtensions pins the added/changed rendering: each
+// extended type gets one row, its properties are split the way the server split
+// them, and a definition-only proposal says so instead of rendering blank.
+func TestUISchemaPackReviewSplitsExtensions(t *testing.T) {
+	f := &fakeMemory{packReviews: map[string]*packReview{
+		"pack-1": {
+			PackID:        "pack-1",
+			PendingReview: true,
+			Installable:   true,
+			Types:         []packReviewType{{Name: "Engineer", Action: "install"}},
+			Extensions: []packReviewExtension{
+				{
+					TypeName:   "Organization",
+					Added:      []string{"founded"},
+					Changed:    []string{"name"},
+					Required:   []string{"email"},
+					Confidence: 0.9,
+					Reasons:    []string{`proposal "Organisation" differs from the registered definition: adds properties founded`},
+				},
+				{TypeName: "Project", DefinitionOnly: true},
+			},
+		},
+	}}
+
+	body := renderReviewPage(t, f)
+	for _, want := range []string{
+		"Proposed extensions to existing types",
+		"was not created as a separate type",
+		"Organization",
+		"Would add: ", "founded",
+		"Would change: ", "name",
+		"Would require: ", "email",
+		"adds 1, changes 1, requires 1",
+		"90% confidence",
+		"The run's own note: ",
+		"differs from the registered definition: adds properties founded",
+		"Project",
+		"differs at the definition level",
+		`data-testid="schema-pack-review-extension"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("extension review missing %q", want)
+		}
+	}
+}
+
+// TestUISchemaPackReviewRetiredAndRefusal pins the two whole-pack notes: retired
+// names are reported (never silently dropped), and a set-level refusal disables
+// the install with the gate's own sentence.
+func TestUISchemaPackReviewRetiredAndRefusal(t *testing.T) {
+	f := &fakeMemory{packReviews: map[string]*packReview{
+		"pack-1": {
+			PackID:        "pack-1",
+			PendingReview: true,
+			Installable:   false,
+			Retired:       []string{"LegacyThing"},
+			Refusal:       "declarations form a cycle: A and B declare each other",
+		},
+	}}
+
+	body := renderReviewPage(t, f)
+	for _, want := range []string{
+		`data-testid="schema-pack-review-retired"`,
+		"LegacyThing",
+		"declarations form a cycle: A and B declare each other",
+		`data-testid="schema-pack-install-blocked"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("retired/refusal review missing %q", want)
+		}
+	}
+	if got := installButton(t, body); !strings.Contains(got, "disabled") {
+		t.Errorf("install button = %q, want disabled for a set-level refusal", got)
+	}
+}
+
+// TestUISchemaPackReviewReadFailure pins the honest fallback: when the preview
+// cannot be read the page says so and still lists the pack's own names, rather
+// than hiding the pack behind an error page or offering an unreviewed install.
+func TestUISchemaPackReviewReadFailure(t *testing.T) {
+	f := &fakeMemory{packReviewErr: errors.New("preview unavailable")}
+
+	body := renderReviewPage(t, f)
+	for _, want := range []string{
+		`data-testid="schema-pack-review-error"`,
+		"Could not preview this install",
+		"Engineer",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("read-failure page missing %q", want)
+		}
+	}
+	if strings.Contains(body, `data-testid="schema-pack-install-blocked"`) {
+		t.Error("a preview read failure must not be presented as a server refusal")
+	}
+	if got := installButton(t, body); strings.Contains(got, "disabled") {
+		t.Errorf("install button = %q, want enabled: the page does not pre-judge an install it could not preview", got)
+	}
+}
+
+// TestUISchemaPackReviewOnlyForPending pins the read boundary: an installed or
+// merely-unassigned pack has no proposal to preview, so the page does not ask
+// the server for one.
+func TestUISchemaPackReviewOnlyForPending(t *testing.T) {
+	f := &fakeMemory{
+		schemasByID: map[string]*BlueprintSchema{
+			"installed-1": {
+				ID:                "installed-1",
+				Name:              "Installed pack",
+				ObjectTypeSchemas: json.RawMessage(`{"Engineer":{"type":"object"}}`),
+				PendingReview:     false,
+			},
+		},
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/schema/packs/:id", s.uiSchemaPack)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/schema/packs/installed-1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if len(f.packReviewFetches) != 0 {
+		t.Errorf("GetPackReview calls = %v, want none for a non-pending pack", f.packReviewFetches)
+	}
+}

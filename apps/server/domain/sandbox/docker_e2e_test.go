@@ -32,17 +32,108 @@ func skipWithoutDocker(t *testing.T) {
 	}
 }
 
-// newRealGVisorProvider creates a GVisorProvider configured for testing
-// (standard runtime, no custom network).
+// sandboxRuntimeEnv selects which container runtime the Docker-backed tests
+// exercise. The empty default (and "standard"/"runc") pins the standard
+// runtime, which every Docker-capable host can run. "gvisor"/"runsc" explicitly
+// asks for the production runtime, and only then may a missing runsc fail the
+// suite: whether a host advertises runsc is an infra decision, so a generic unit
+// job must not depend on it (#1631, #1634).
+const sandboxRuntimeEnv = "MEMORY_SANDBOX_RUNTIME"
+
+// sandboxRuntimeMode resolves MEMORY_SANDBOX_RUNTIME into whether the standard
+// runtime is forced. An empty value keeps the historical runc behaviour, so a
+// developer without gVisor still gets coverage; "gvisor" asks for runsc and the
+// caller fails (never falls back) when the daemon does not advertise it.
+func sandboxRuntimeMode(raw string) (forceStandard bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "standard", "runc":
+		return true, nil
+	case "gvisor", "runsc":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s=%q: want empty, %q or %q", sandboxRuntimeEnv, raw, "standard", "gvisor")
+	}
+}
+
+// TestSandboxRuntimeModeSelection pins the env parsing the CI job relies on:
+// the default and explicit "standard"/"runc" force runc, "gvisor"/"runsc" turn
+// detection on, and a typo fails instead of silently running the wrong runtime.
+func TestSandboxRuntimeModeSelection(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"", true},
+		{"standard", true},
+		{"RUNC", true},
+		{"gvisor", false},
+		{" runsc ", false},
+	} {
+		got, err := sandboxRuntimeMode(tc.raw)
+		require.NoError(t, err, "raw=%q", tc.raw)
+		assert.Equal(t, tc.want, got, "raw=%q", tc.raw)
+	}
+
+	if _, err := sandboxRuntimeMode("gvisor-ish"); err == nil {
+		t.Fatal("an unknown runtime name must be rejected, not silently mapped to a default")
+	}
+}
+
+// gVisorRuntimeRequested reports whether MEMORY_SANDBOX_RUNTIME explicitly asks
+// for the production (runsc) runtime. Intent, not the presence of CI, decides
+// whether a daemon without runsc is a failure: a generic unit job runs with the
+// variable unset and must stay green on a runc-only host (#1634).
+func gVisorRuntimeRequested() (bool, error) {
+	forceStandard, err := sandboxRuntimeMode(os.Getenv(sandboxRuntimeEnv))
+	if err != nil {
+		return false, err
+	}
+	return !forceStandard, nil
+}
+
+// requireGVisorRuntime enforces a runsc request that the daemon cannot satisfy.
+// It fails only when the runtime was explicitly requested via
+// MEMORY_SANDBOX_RUNTIME; otherwise it skips, because a generic unit job never
+// asked for the production runtime and the host's runsc availability is an infra
+// decision (#1631, #1634). A job that does ask for runsc and does not get it is
+// red, so the production runtime cannot disappear from coverage again.
+func requireGVisorRuntime(t *testing.T, p *GVisorProvider) {
+	t.Helper()
+	if p.useGVisor {
+		return
+	}
+	requested, err := gVisorRuntimeRequested()
+	require.NoError(t, err)
+	if requested {
+		t.Fatalf("%s=%q requests the runsc runtime, but the Docker daemon does not advertise it; run this job on a host that advertises runsc (a host decision, see #1631) rather than letting the production runtime disappear from CI",
+			sandboxRuntimeEnv, os.Getenv(sandboxRuntimeEnv))
+	}
+	t.Skipf("%s does not request gvisor and the Docker daemon does not advertise runsc; skipping the gVisor-only assertion on this runc-only host (host runtime availability is an infra decision, see #1631)",
+		sandboxRuntimeEnv)
+}
+
+// newRealGVisorProvider creates a GVisorProvider for the Docker E2E suite using
+// the runtime selected by MEMORY_SANDBOX_RUNTIME (default runc, no custom
+// network).
+//
+// In gvisor mode a daemon that does not advertise runsc FAILS the test instead
+// of quietly falling back to runc: a skip (or a fallback) is why gVisor coverage
+// could disappear without anyone noticing (#1631). Whether the host actually
+// gains runsc is an infra decision, so only an explicit request may depend on
+// it; with the variable unset the suite runs on the standard runtime (#1634).
 func newRealGVisorProvider(t *testing.T) *GVisorProvider {
 	t.Helper()
+	forceStandard, err := sandboxRuntimeMode(os.Getenv(sandboxRuntimeEnv))
+	require.NoError(t, err)
 	p, err := NewGVisorProvider(
 		slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		&GVisorProviderConfig{
-			ForceStandardRuntime: true, // Use runc — runsc may not be installed
-		},
+		&GVisorProviderConfig{ForceStandardRuntime: forceStandard},
 	)
 	require.NoError(t, err, "failed to create GVisorProvider")
+	if !forceStandard {
+		requireGVisorRuntime(t, p)
+		require.Equal(t, gvisorRuntime, p.runtimeName)
+	}
 	return p
 }
 
@@ -92,6 +183,22 @@ func TestDockerE2E_FullWorkspaceLifecycle(t *testing.T) {
 		}
 	})
 	t.Logf("created workspace container: %s", result.ProviderID[:12])
+
+	// The suite runs once per requested runtime (MEMORY_SANDBOX_RUNTIME). Only a
+	// gVisor pass has something to prove here: the container must really have
+	// been created with runsc, so a provider that silently fell back to runc
+	// cannot pass the gVisor pass. A standard-mode run makes no runsc claim, and
+	// a runc-only host must not fail it (#1631, #1634).
+	requested, err := gVisorRuntimeRequested()
+	require.NoError(t, err)
+	if requested {
+		info, err := p.client.ContainerInspect(t.Context(), result.ProviderID)
+		require.NoError(t, err, "failed to inspect created container")
+		require.Equal(t, gvisorRuntime, p.runtimeName,
+			"a gVisor pass must not fall back to the standard runtime")
+		assert.Equal(t, gvisorRuntime, info.HostConfig.Runtime,
+			"container runtime must match the requested gVisor runtime")
+	}
 
 	// Step 2: Verify git is available (emergent-workspace:latest includes it)
 	installResult, err := p.Exec(t.Context(), result.ProviderID, &ExecRequest{

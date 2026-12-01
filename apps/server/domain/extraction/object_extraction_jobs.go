@@ -528,19 +528,83 @@ type ObjectExtractionResults struct {
 	// sets skipExtraction (sorted). They are also written to DebugInfo.
 	SkippedTypes []string
 	// DroppedObjects / DroppedRelationships count entities/relationships the
-	// model produced whose type is not in the effective installed schema; they
-	// are discarded (strict typing) and reported rather than persisted.
-	DroppedObjects       int
-	DroppedObjectTypes   []string
+	// run produced but did not persist. For an unknown type that depends on the
+	// fallback in force: `drop` counts the entity here and discards it;
+	// `quarantine` counts it here and parks its payload (see Quarantined);
+	// `thing` writes it as the root, so it is counted in ObjectsCreated and
+	// DroppedObjects stays 0. A `thing` write that cannot complete is the only
+	// way a `thing` entity bumps it: the catalogue root is unavailable, the root
+	// definition refuses the entity's properties, or the graph writer errors —
+	// each fails closed to quarantine.
+	DroppedObjects int
+	// DroppedObjectTypes names the proposed types that were outside the effective
+	// schema, deduped, in first-seen order. Despite the name it does not mean
+	// "what was dropped": the proposed type is recorded whichever branch runs, so
+	// under `thing` it lists a type for entities that were written (nothing was
+	// dropped — DroppedObjects is 0) and under `quarantine` for payloads that are
+	// parked rather than lost. The name is kept because its debug_info key
+	// `dropped_object_types` is on the wire (admin job DTO, `memory extraction
+	// jobs get --json`) and every stored job already carries it;
+	// RejectedObjectTypeCounts is the count-bearing field for the same branch,
+	// counted per entity rather than per type.
+	DroppedObjectTypes []string
+	// DroppedRelationships counts relationships the run produced whose type is
+	// outside the effective schema. A relationship type has no root fallback, so
+	// `drop` discards it while `quarantine` and `thing` park the payload for
+	// review; the count is the same either way.
 	DroppedRelationships int
+	// ResolvedUnknownTypeFallback is the unknown-type fallback actually in force
+	// for this run (quarantine | thing | drop). It is the run's resolved policy
+	// — extractionPolicy.UnknownTypeFallback, resolved once from the project by
+	// processJob before the batch loop (#1626) and threaded into every
+	// persistResults call — reported back unchanged so the record names the rule
+	// that was applied. It is reported for every run that persisted
+	// results — including one that rejected nothing — because "which policy was
+	// in force" is what makes a run's rejections readable later (extraction
+	// settings requirement, design D12). Empty when the run persisted nothing
+	// through persistResults (the agent-selected extraction path counts rows
+	// instead of persisting them).
+	ResolvedUnknownTypeFallback string
+	// RejectedObjectTypeCounts counts, per proposed object type, how many
+	// entities took the unknown-type branch — that is, proposed a type outside
+	// the effective schema and were handled by the resolved fallback. The
+	// proposed type was rejected under all three policies; whether the entity
+	// was written (thing), quarantined (quarantine) or discarded (drop) is what
+	// DroppedObjects and Quarantined report. Empty when nothing was rejected.
+	// DroppedObjectTypes keeps its deduped-names meaning; this adds the counts.
+	RejectedObjectTypeCounts map[string]int
 	// Quarantined counts the dropped unknown-type results recorded to
 	// kb.extraction_quarantine (when apply.quarantine_unknown_types is on);
 	// zero when quarantine is off or nothing was dropped.
 	Quarantined int
+	// ProposedRelationships counts the relationships the model proposed, before
+	// type filtering, dropping or persistence failures. RelationshipsCreated
+	// cannot stand in for it: it counts rows actually written, so a filtered or
+	// failed relationship is invisible there. The run's
+	// debug_info.relationship_count is rebuilt from this fold (#1622).
+	ProposedRelationships int
+	// OrphanEntities counts the proposed entities that appear in no proposed
+	// relationship in their own batch. OrphanRate is a ratio of this count over
+	// TotalItems, so the run's value is that ratio over the folded totals, not
+	// the sum (nor the mean) of the batches' rates (#1622).
+	OrphanEntities int
 	// OutcomeWarning is set when the run's outcome needs naming: types skipped
 	// by skipExtraction and/or a run that wrote no objects. It rides the same
 	// debug_info/notification path as VarianceWarning (#233).
 	OutcomeWarning *RunOutcomeWarning
+}
+
+// OrphanRate is the share of the run's proposed entities that appear in no
+// proposed relationship. It is recomputed over the folded totals rather than
+// summed across batches: a rate over one batch's own two counts does not add,
+// and averaging batch rates would weight a one-entity batch like a large one
+// (#1622). A run that proposed nothing reports 0, matching
+// agents.CalculateOrphanRate.
+func (r *ObjectExtractionResults) OrphanRate() float64 {
+	if r == nil || r.TotalItems == 0 {
+		return 0
+	}
+	return float64(r.OrphanEntities) / float64(r.TotalItems)
 }
 
 // MarkFailed marks a job as failed with an error message

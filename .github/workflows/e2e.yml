@@ -20,12 +20,45 @@ on:
   # No `pull_request` trigger: feature PRs go to `dev` for a fast lane. Runs on
   # the `dev -> main` promotion/hotfix PR via promotion.yml and on pushes to main.
   workflow_call:
+    inputs:
+      # Declared here too, so the `${{ inputs.TEST_RUN }}` below is a defined
+      # input on a reusable-workflow call rather than an empty reference. Callers
+      # (promotion.yml) pass nothing, so the default keeps the full suite.
+      TEST_RUN:
+        description: "Optional -run filter (e.g. TestCLIInstalled_Version)"
+        required: false
+        type: string
+        default: ""
+      # The container runtime the `sandbox` job requests. An explicit input, not
+      # an inference from `github.event_name`: inside a called workflow that is
+      # the *caller's* event, so a manual re-dispatch of promotion.yml would
+      # otherwise make the called job demand runsc and fail on the five
+      # runc-only slots (#1647). A caller that passes nothing -- promotion.yml
+      # does -- gets `standard`, the runtime the required promotion gate must be
+      # able to run anywhere.
+      sandbox_runtime:
+        description: "Container runtime for the sandbox job: standard or gvisor"
+        required: false
+        type: string
+        default: standard
   workflow_dispatch:
     inputs:
       TEST_RUN:
         description: "Optional -run filter (e.g. TestCLIInstalled_Version)"
         required: false
         default: ""
+      # A direct dispatch is where the production-runtime proof lives, so it asks
+      # for runsc by default. Nothing schedules a dispatch of this workflow
+      # (#1543), so this is a human-triggered run, not the path that reports the
+      # required `promotion` check.
+      sandbox_runtime:
+        description: "Container runtime for the sandbox job"
+        required: false
+        type: choice
+        options:
+          - standard
+          - gvisor
+        default: gvisor
 
 # Serialise runs on the same ref instead of cancelling the in-flight one.
 # Cancelling a running e2e job is precisely what strands a compose project on the
@@ -342,6 +375,22 @@ jobs:
           # uploads that blow the 10 GB repo budget (see runner-cache-hygiene.yml).
           cache: false
 
+      # Some api tests drive the real `memory` binary (the skill-bundle round
+      # trip in tests/api/skills_bundle_test.go). Build it from this checkout so
+      # the tests exercise the PR's CLI rather than a release binary, and put it
+      # on PATH for the step below. The job sets MEMORY_E2E_REQUIRE_CLI=1, which
+      # turns a missing binary into a failure instead of a skip — a skipping
+      # test is not evidence that the CLI path works.
+      - name: Build the memory CLI from this checkout
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/memory-cli-bin"
+          (cd apps/cli && GOWORK=off CGO_ENABLED=0 go build \
+            -o "${RUNNER_TEMP}/memory-cli-bin/memory" ./cmd)
+          echo "${RUNNER_TEMP}/memory-cli-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/memory-cli-bin/memory" version
+
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -418,11 +467,28 @@ jobs:
           # are ephemeral, so they cannot be hard-coded).
           MEMORY_TEST_TOKEN: e2e-test-user
           MEMORY_AUTH_MODE: standalone
+          # This job builds a `memory` binary above; a test that needs it and
+          # finds none must fail, not skip (tests/api/skills_bundle_test.go).
+          MEMORY_E2E_REQUIRE_CLI: "1"
+          # Same dispatch input the CLI-install job uses, so one API test can be
+          # dispatched on a branch without waiting for the whole suite. Empty on
+          # every other event: the full suite is what promotion runs.
+          TEST_RUN: ${{ inputs.TEST_RUN }}
         # A clean run is ~13m on the self-hosted runner, so a 15m budget failed
         # PRs on elapsed time alone when the runner was slow (issue #1971). Keep
         # this in step with the `test:e2e` Taskfile target, and leave the job's
         # 30m timeout as the outer bound.
-        run: go test -v ./tests/api/... -timeout 25m
+        run: |
+          set -euo pipefail
+          # Flags before the package pattern: `go test` stops parsing its own
+          # flags at the first package argument, and -run is a test-binary flag
+          # that a later argument would hand to the pattern list instead.
+          args=(-v -timeout 25m)
+          if [ -n "${TEST_RUN}" ]; then
+            echo "Dispatching with -run ${TEST_RUN}"
+            args+=(-run "${TEST_RUN}")
+          fi
+          go test "${args[@]}" ./tests/api/...
 
       - name: Show server logs on failure
         if: failure()
@@ -651,6 +717,181 @@ jobs:
   # whose teardown job lands there; deterministic per-host reaping needs a host
   # label on the runners, which is fleet-owned.
   # ───────────────────────────────────────────────────────────────────────────
+  # ───────────────────────────────────────────────────────────────────────────
+  # sandbox: the Docker-backed tests of apps/server/domain/sandbox
+  #
+  # server.yml's unit job runs this package under -short: the skill
+  # materialisation pass runs (it is deliberately not short-gated), the long
+  # Docker E2E tests skip in short mode, and nothing there requests gVisor —
+  # after product #1636 that pass runs only when MEMORY_SANDBOX_RUNTIME
+  # explicitly asks for it. This job is where that request is made, and where the
+  # long Docker E2E family runs at all.
+  #
+  # It lives in this workflow, not in one of its own, because a
+  # `workflow_dispatch` cannot run a workflow file that is not on the default
+  # branch: a new file is only dispatchable after it merges, which is exactly the
+  # "wired but unobserved" state this job exists to end. A new JOB in an existing
+  # workflow dispatches fine on a branch, because GitHub takes the workflow file
+  # from the ref being dispatched.
+  #
+  # Runtime: the suite selects it from MEMORY_SANDBOX_RUNTIME (product #1633,
+  # which also runs TestSkillMaterializationE2E under runc *and* runsc). Which
+  # runtime this job asks for is the `sandbox_runtime` input declared above, not
+  # an inference from `github.event_name`: inside a called workflow that is the
+  # *caller's* event, so a manual re-dispatch of promotion.yml used to make this
+  # job demand runsc and look like a real failure on the five runc-only slots
+  # (#1647). The defaults are:
+  #
+  #   * `workflow_call` (the promotion gate) and `push` default to `standard`,
+  #     so a promotion cannot fail on the luck of the draw;
+  #   * `workflow_dispatch` defaults to `gvisor`, so a direct dispatch is where
+  #     the production-runtime proof lives.
+  #
+  # That matters because the `memory` pool is not homogeneous: it spans two Linux
+  # hosts and only one advertises `runsc` -- two of the seven slots -- and every
+  # runner exposes exactly `self-hosted, Linux, X64, memory` with no host label,
+  # so a job cannot ask for the runsc half. Adding that label is a fleet-owned
+  # change, tracked outside this repository.
+  #
+  # Until it exists, an unconditional runsc requirement would make whichever gate
+  # invokes this job depend on runner assignment: promotion.yml calls this
+  # workflow, and `promotion` is the required check on `dev -> main`, so ~5 runs
+  # in 7 would go red for a reason unrelated to the change under review.
+  #
+  # A `gvisor` run asserts the daemon advertises runsc and additionally requires
+  # the `gvisor` materialisation subtest and its `runtime "runsc"` log line. The
+  # heavier lifecycle/warm-pool/MCP suite runs on both; only the runtime differs.
+  # The job-level `env:` below is the one place the requested runtime is
+  # normalised: the step gate, the value the tests read, and the assertion block
+  # all read that same variable, so they cannot drift apart.
+  # ───────────────────────────────────────────────────────────────────────────
+  sandbox:
+    name: Sandbox Docker E2E
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux, x64, memory]
+    timeout-minutes: 20
+
+    env:
+      # The one normalisation point for this job's runtime. `push` has no input
+      # value, so it falls back to `standard`; a `workflow_call` caller that
+      # passes nothing gets the `workflow_call` default (`standard`); a direct
+      # dispatch gets its default (`gvisor`). The step gate below, the value the
+      # tests read, and the assertions all read this variable, so no one of them
+      # can drift from the others.
+      MEMORY_SANDBOX_RUNTIME: ${{ inputs.sandbox_runtime || 'standard' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/server/go.mod
+          # The memory runners are persistent: GOCACHE/GOMODCACHE live on local
+          # disk between jobs, so the built-in Actions cache only adds multi-GB
+          # uploads that blow the 10 GB repo budget (see runner-cache-hygiene.yml).
+          cache: false
+
+      - name: Require the runsc runtime
+        # Runs exactly when this run asked for the production runtime, i.e. a
+        # dispatch (or a caller that forwards `gvisor`) -- never the required
+        # promotion gate. A daemon that cannot provide it must fail here, in one
+        # line, rather than as a filesystem assertion inside a materialisation
+        # subtest.
+        if: env.MEMORY_SANDBOX_RUNTIME == 'gvisor'
+        run: |
+          runtimes=$(docker info --format '{{json .Runtimes}}')
+          echo "$runtimes"
+          if ! printf '%s' "$runtimes" | grep -q '"runsc"'; then
+            echo "::error title=This runner has no gVisor::the 'memory' pool spans two hosts and only one advertises runsc, yet every runner exposes the same labels, so a job cannot ask for the runsc half. This job needs one of those slots; a runner label (or gVisor on the other host) is a fleet-owned change, see the job comment in .github/workflows/e2e.yml."
+            exit 1
+          fi
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull the workspace image
+        # The provider pulls this image itself and falls back to a local copy, so
+        # a missing image would surface as a test failure. Pulling it here makes
+        # that its own red step with its own message.
+        run: docker pull ghcr.io/emergent-company/memory-workspace:latest
+
+      - name: Run Docker-backed sandbox tests
+        working-directory: apps/server
+        env:
+          # Module mode, like every other job that builds this binary: the
+          # workspace's MVS union is not what ships.
+          GOWORK: "off"
+          # MEMORY_SANDBOX_RUNTIME comes from the job-level env above -- the same
+          # value the step gate above and the assertions below read.
+        run: |
+          set -o pipefail
+          # skipWithoutDocker turns a missing daemon into a skip, and a skip is
+          # not evidence: fail here, loudly, before anything can skip.
+          docker info > /dev/null
+          go test ./domain/sandbox \
+            -run 'TestDockerE2E|TestSkillMaterializationE2E' \
+            -count=1 -v -timeout 15m | tee "${RUNNER_TEMP}/sandbox-e2e.log"
+          # `go test` exits 0 for a skipped test, so a green step proves nothing
+          # on its own. These greps are what make a skip red: the standard-runtime
+          # materialisation subtest must have run and passed, and the Docker E2E
+          # family must have run at least one passing case.
+          # (TestDockerE2E_GitHubAppClonePushVerify skips without GITHUB_APP_* env.)
+          grep -q -- '--- PASS: TestSkillMaterializationE2E/standard' "${RUNNER_TEMP}/sandbox-e2e.log"
+          grep -q -- '--- PASS: TestDockerE2E_' "${RUNNER_TEMP}/sandbox-e2e.log"
+          # The gVisor half exists only when this run asked for it: with
+          # MEMORY_SANDBOX_RUNTIME=standard the subtest skips instead of falling
+          # back (product #1631's helper fails only on an explicit request), so
+          # requiring it unconditionally would make a promotion red for the wrong
+          # reason. Where it is required, the second grep is what makes it a
+          # *runtime* proof rather than a green tick: the test logs
+          # `materialised greeter at … (runtime "runsc")`.
+          if [ "${MEMORY_SANDBOX_RUNTIME}" = "gvisor" ]; then
+            grep -q -- '--- PASS: TestSkillMaterializationE2E/gvisor' "${RUNNER_TEMP}/sandbox-e2e.log"
+            grep -q -- 'runtime "runsc"' "${RUNNER_TEMP}/sandbox-e2e.log"
+          fi
+
+      - name: Reap stranded workspace containers
+        if: always()
+        # A hard-failed test can leave its container behind and the runner is
+        # persistent; `memory.workspace=true` is the label the provider puts on
+        # everything it creates, and the test's own t.Cleanup destroys its
+        # container and volume on the normal path.
+        #
+        # The filter is label-only and NOT scoped to this run: it matches every
+        # labelled container on the Docker daemon, including one created by a
+        # different job just now, and — because the daemon outlives the runner —
+        # a developer's own workspace on this shared host. The 6 h age gate
+        # (the same one `teardown` uses for compose projects) is the only thing
+        # standing between this step and live work: a container is removed only
+        # once it predates anything in flight. The price of that gate is that a
+        # container leaked by *this* job is younger than 6 h and therefore
+        # survives its own run — it is left in place deliberately, to be caught
+        # by a later run or by the host-side reaper. On the first run of this
+        # job the unaged version removed two containers it had not created.
+        run: |
+          set -uo pipefail
+          now=$(date +%s)
+          stranded=()
+          for id in $(docker ps -aq --filter "label=memory.workspace=true" || true); do
+            created=$(date -d "$(docker inspect -f '{{.Created}}' "$id")" +%s 2>/dev/null || echo "$now")
+            if [ $((now - created)) -gt 21600 ]; then
+              stranded+=("$id")
+            else
+              echo "left in place (younger than 6 h): $id"
+            fi
+          done
+          if [ "${#stranded[@]}" -eq 0 ]; then
+            echo "No stranded workspace container."
+          else
+            docker rm -f "${stranded[@]}" || true
+          fi
+
   teardown:
     name: Reap e2e stacks
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)

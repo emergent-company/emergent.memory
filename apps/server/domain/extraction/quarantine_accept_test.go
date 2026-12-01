@@ -83,6 +83,20 @@ func TestQuarantineAcceptRequestShape(t *testing.T) {
 		require.ErrorContains(t, err, `type "Vendor" is not installed`)
 	})
 
+	t.Run("a row the thing fallback already wrote is refused", func(t *testing.T) {
+		objectID := uuid.NewString()
+		row := &QuarantineEntry{
+			Kind:     "object",
+			TypeName: "Personnel",
+			ObjectID: &objectID,
+			Payload:  map[string]any{"name": "Ada"},
+		}
+		_, err := quarantineAcceptRequest(row, installed)
+		require.ErrorContains(t, err, "already written as a Thing object")
+		require.ErrorContains(t, err, objectID)
+		require.ErrorContains(t, err, "reclassify")
+	})
+
 	t.Run("a row with no type at all is refused", func(t *testing.T) {
 		row := &QuarantineEntry{Kind: "object", Payload: map[string]any{"name": "Ada"}}
 		_, err := quarantineAcceptRequest(row, installed)
@@ -119,31 +133,39 @@ func TestAcceptQuarantineWritesObjectAndClosesRow(t *testing.T) {
 
 	jobID := uuid.NewString()
 	docID := uuid.NewString()
+	// A row the `thing` fallback already wrote carries the object it produced.
+	// Its type is installed here, so the only reason to refuse it is that
+	// accepting would duplicate the object that already holds the payload.
+	fallbackObjectID := uuid.NewString()
 	n, err := svc.QuarantineDropped(ctx, projectID, &docID, &jobID, []QuarantineItem{
 		{Kind: "object", TypeName: "Personnel", Payload: map[string]any{
 			"type": "Personnel", "name": "Ada", "properties": map[string]any{"role": "CEO"},
 		}},
 		{Kind: "object", TypeName: "Vendor", Payload: map[string]any{"name": "Acme"}},
 		{Kind: "relationship", TypeName: "REPORTS_TO", Payload: map[string]any{"source_ref": "a", "target_ref": "b"}},
+		{Kind: "object", TypeName: "Widget", ObjectID: &fallbackObjectID, Payload: map[string]any{"name": "Ours"}},
 	})
 	require.NoError(t, err)
-	require.Equal(t, 3, n)
+	require.Equal(t, 4, n)
 
 	writer := &fakeQuarantineWriter{objectID: uuid.New()}
 	svc.WithQuarantineAccept(writer, fakeQuarantineSchemas{installed: map[string]agents.ObjectSchema{
 		"Personnel": {Name: "Personnel"},
+		"Widget":    {Name: "Widget"},
 	}})
 
 	rows, err := svc.ListQuarantine(ctx, projectID, "open", 100)
 	require.NoError(t, err)
-	require.Len(t, rows, 3)
-	var personnelRow, vendorRow, relRow string
+	require.Len(t, rows, 4)
+	var personnelRow, vendorRow, relRow, fallbackRow string
 	for _, row := range rows {
-		switch {
-		case row.TypeName == "Personnel":
+		switch row.TypeName {
+		case "Personnel":
 			personnelRow = row.ID
-		case row.TypeName == "Vendor":
+		case "Vendor":
 			vendorRow = row.ID
+		case "Widget":
+			fallbackRow = row.ID
 		default:
 			relRow = row.ID
 		}
@@ -151,13 +173,14 @@ func TestAcceptQuarantineWritesObjectAndClosesRow(t *testing.T) {
 	require.NotEmpty(t, personnelRow)
 	require.NotEmpty(t, vendorRow)
 	require.NotEmpty(t, relRow)
+	require.NotEmpty(t, fallbackRow)
 
 	missingID := uuid.NewString()
-	result, err := svc.AcceptQuarantine(ctx, projectID, []string{personnelRow, vendorRow, relRow, missingID}, nil)
+	result, err := svc.AcceptQuarantine(ctx, projectID, []string{personnelRow, vendorRow, relRow, fallbackRow, missingID}, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Accepted)
-	require.Equal(t, 3, result.Failed)
-	require.Len(t, result.Items, 4)
+	require.Equal(t, 4, result.Failed)
+	require.Len(t, result.Items, 5)
 
 	byID := map[string]QuarantineAcceptItem{}
 	for _, item := range result.Items {
@@ -170,6 +193,9 @@ func TestAcceptQuarantineWritesObjectAndClosesRow(t *testing.T) {
 	require.Contains(t, byID[vendorRow].Error, "not installed")
 	require.Equal(t, QuarantineAcceptFailed, byID[relRow].Status)
 	require.Contains(t, byID[relRow].Error, "only object payloads")
+	require.Equal(t, QuarantineAcceptFailed, byID[fallbackRow].Status)
+	require.Contains(t, byID[fallbackRow].Error, "already written as a Thing object")
+	require.Contains(t, byID[fallbackRow].Error, fallbackObjectID)
 	require.Equal(t, QuarantineAcceptFailed, byID[missingID].Status)
 
 	// The writer saw exactly the one acceptable payload.
@@ -178,15 +204,16 @@ func TestAcceptQuarantineWritesObjectAndClosesRow(t *testing.T) {
 	require.Equal(t, "Ada", *writer.created[0].Key)
 	require.NotNil(t, writer.created[0].ExtractionJobID, "lineage from the quarantine row is kept")
 
-	// Open rows are the two that could not be accepted; the accepted one is
-	// visible under "all" with its resolved object id.
+	// Open rows are the three that could not be accepted; the accepted one is
+	// visible under "all" with its resolved object id. The fallback row stays
+	// open too: refusing it is not a resolution.
 	open, err := svc.ListQuarantine(ctx, projectID, "open", 100)
 	require.NoError(t, err)
-	require.Len(t, open, 2)
+	require.Len(t, open, 3)
 
 	all, err := svc.ListQuarantine(ctx, projectID, "all", 100)
 	require.NoError(t, err)
-	require.Len(t, all, 3)
+	require.Len(t, all, 4)
 	var accepted *QuarantineEntry
 	for i := range all {
 		if all[i].ID == personnelRow {

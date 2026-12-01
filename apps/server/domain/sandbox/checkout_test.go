@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -235,4 +236,68 @@ func TestConfigureGitAuth_SurfacesNonZeroExit(t *testing.T) {
 		t.Fatal("expected an error when the setup command fails")
 	}
 	assert.Contains(t, err.Error(), "permission denied")
+}
+
+// TestCloneRepositoryQuotesShellArgs drives CloneRepository through a recording
+// provider so the command that actually reaches Exec is asserted. cloneURL,
+// branch and destPath were interpolated with %q, which leaves $(…), backticks
+// and $VAR expanding inside the double-quoted word.
+func TestCloneRepositoryQuotesShellArgs(t *testing.T) {
+	hostileBranch := "feat/$(touch pwned)"
+	prov := &recordingProvider{}
+	cs := NewCheckoutService(nil, discardLogger())
+
+	err := cs.CloneRepository(context.Background(), prov, "ws-1",
+		"https://github.com/org/repo", hostileBranch, "/workspace/it's", "")
+	assert.NoError(t, err)
+	assert.NotEmpty(t, prov.execs, "expected a clone exec")
+
+	clone := prov.execs[0].Command
+	assert.Contains(t, clone, `git clone --depth 1 --branch 'feat/$(touch pwned)' 'https://github.com/org/repo' '/workspace/it'\''s' 2>&1`)
+	assert.NotContains(t, clone, `"feat/$(touch pwned)"`, "the branch must not be double-quoted")
+
+	identity := prov.execs[len(prov.execs)-1].Command
+	assert.Contains(t, identity, "git config user.name 'Memory Agent'")
+	assert.Contains(t, identity, "git config user.email 'agent@memory.local'")
+}
+
+func TestCloneRepositoryQuotesSHACheckout(t *testing.T) {
+	prov := &recordingProvider{}
+	cs := NewCheckoutService(nil, discardLogger())
+
+	err := cs.CloneRepository(context.Background(), prov, "ws-1",
+		"https://github.com/org/repo", "abc123d", "/workspace", "")
+	assert.NoError(t, err)
+
+	var checkout string
+	for _, req := range prov.execs {
+		if strings.HasPrefix(req.Command, "git checkout ") {
+			checkout = req.Command
+		}
+	}
+	assert.Equal(t, "git checkout 'abc123d' 2>&1", checkout)
+	// The clone itself must not take --branch for a SHA.
+	assert.Contains(t, prov.execs[0].Command, "git clone --depth 1 'https://github.com/org/repo' '/workspace' 2>&1")
+}
+
+func TestGitShellCommandsQuoteArgs(t *testing.T) {
+	cases := map[string]struct{ got, want string }{
+		"clone": {
+			got:  gitCloneCommand("https://example.com/a?x=$(id)", "", "/tmp/a b"),
+			want: `git clone --depth 1 'https://example.com/a?x=$(id)' '/tmp/a b' 2>&1`,
+		},
+		"checkout ref": {
+			got:  gitCheckoutRefCommand("a`id`b"),
+			want: "git checkout 'a`id`b' 2>&1",
+		},
+		"identity": {
+			got:  gitConfigureIdentityCommand("bot's $(id)", "a@b.c"),
+			want: `git config user.name 'bot'\''s $(id)' && git config user.email 'a@b.c'`,
+		},
+	}
+	for name, c := range cases {
+		if c.got != c.want {
+			t.Errorf("%s = %s, want %s", name, c.got, c.want)
+		}
+	}
 }

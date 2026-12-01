@@ -28,12 +28,14 @@ templ SchemaPage(view *SchemaListView, loadErr error) {
 				var compiled *CompiledSchemaTypes
 				var provenance map[string]*ProvenanceInfo
 				var discovery *SchemaDiscoveryView
+				var shadowed int
 				var flashMsg string
 				var flashErr error
 				if view != nil {
 					compiled = view.Compiled
 					provenance = view.Provenance
 					discovery = view.Discovery
+					shadowed = view.ShadowedObjectTypes
 					flashMsg = view.FlashMsg
 					flashErr = view.FlashErr
 				}
@@ -54,7 +56,7 @@ templ SchemaPage(view *SchemaListView, loadErr error) {
 					})
 				} else {
 					@sectionCount(compiledTypeCountLabel(compiled))
-					@compiledTypeCards("Object types", compiled.ObjectTypes, false, "/schema/object-types/", provenance)
+					@objectTypeTreeSection(compiled.ObjectTypes, provenance, shadowed)
 					@compiledTypeCards("Relationship types", compiled.RelationshipTypes, true, "", provenance)
 				}
 			}
@@ -275,7 +277,7 @@ templ typeCardList(types []CompiledType, endpoints bool, linkPrefix string) {
 		if endpoints {
 			@relationshipTypeCard(t)
 		} else {
-			@objectTypeCard(t, linkPrefix+url.PathEscape(t.Name))
+			@objectTypeCard(t, linkPrefix+url.PathEscape(t.Name), objectTypeCardMeta{})
 		}
 	}
 }
@@ -352,17 +354,132 @@ templ compiledTypeCards(title string, types []CompiledType, endpoints bool, link
 	}
 }
 
+// objectTypeTreeSection is the Schema page's object-type hierarchy. It replaces
+// the origin-grouped flat list for object types: the reserved root is the
+// header, a top-level type is a card directly under it, and a type declaring a
+// parent renders inside that parent's children. Relationship types keep the
+// flat list (they have endpoints, not a supertype). Origin moves from the group
+// heading to a per-row badge — the owning blueprint for a derived type, the
+// owning pack for a project-authored one — so the origin still reads without
+// implying a hierarchy.
+templ objectTypeTreeSection(types []CompiledType, provenance map[string]*ProvenanceInfo, shadowed int) {
+	{{ tree := buildObjectTypeTree(types) }}
+	@ui.Section("Object types", ui.SectionProps{
+		// The empty state replaces the children, which would swallow the
+		// shadowed note. A tree with no roots but shadowed rows still has
+		// something to say (the header and the dropped-declaration count), so
+		// the empty branch is gated on both being absent.
+		Margin:     "mb-8",
+		Raw:        true,
+		Empty:      len(tree.Roots) == 0 && shadowed == 0,
+		EmptyIcon:  "lucide--box",
+		EmptyTitle: "No Object types",
+		EmptyDesc:  "None compiled yet.",
+	}) {
+		<div class="flex flex-col gap-3" data-testid="schema-type-tree">
+			@objectTypeTreeHeader(tree)
+			if shadowed > 0 {
+				<div data-testid="schema-type-tree-shadowed">
+					@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+						{ countLabel(shadowed, "shadowed declaration is", "shadowed declarations are") } hidden here: a higher-precedence declaration of the same name won. Edit the winning type to change what is shown.
+					}
+				</div>
+			}
+			if len(tree.Roots) > 0 {
+				<ul class="ml-1 flex flex-col gap-2 border-l border-base-content/10 pl-4" data-testid="schema-type-tree-roots">
+					for _, node := range tree.Roots {
+						@objectTypeTreeNode(node, 0, provenance)
+					}
+				</ul>
+			}
+		</div>
+	}
+}
+
+// objectTypeTreeHeader names the reserved root derived from the compiled data.
+// It is a header, never an installed type: no type row links to it and none of
+// the page's actions target it.
+templ objectTypeTreeHeader(tree objectTypeTree) {
+	<div class="flex items-center gap-2.5" data-testid="schema-type-tree-root" data-schema-root-type={ tree.RootName }>
+		@ui.IconTile("lucide--layers", ui.IconTileProps{Tone: "primary"})
+		<div class="min-w-0">
+			<p class="truncate text-sm font-semibold">{ tree.headerLabel() }</p>
+			if tree.RootName != "" {
+				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+					Reserved root type — a header, not an installed type. Every top-level type below inherits from it.
+				}
+			} else {
+				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS}) {
+					Every type with no declared parent hangs here. No reserved root is named: the compiled data does not prove one.
+				}
+			}
+		</div>
+	</div>
+}
+
+// objectTypeTreeNode is one type in the hierarchy and, recursively, its
+// descendants. Each node renders once, so a type is reachable whether it is a
+// child, a top-level type, a projected ancestor or an orphan whose declared
+// parent is not in this project.
+templ objectTypeTreeNode(node *objectTypeNode, depth int, provenance map[string]*ProvenanceInfo) {
+	{{ prov := provenance[provenanceKindObject+":"+node.Type.Name]
+	packLabel, packID := packOriginFor(node.Type, prov) }}
+	<li class="flex flex-col gap-2" data-testid="schema-type-tree-node" data-schema-type={ node.Type.Name } data-schema-depth={ strconv.Itoa(depth) }>
+		@objectTypeCard(node.Type, "/schema/object-types/"+url.PathEscape(node.Type.Name), objectTypeCardMeta{
+			Provenance:    prov,
+			PackLabel:     packLabel,
+			PackID:        packID,
+			MissingParent: node.MissingParent,
+			CycleParent:   node.CycleParent,
+		})
+		if len(node.Children) > 0 {
+			<ul class="ml-4 flex flex-col gap-2 border-l border-base-content/10 pl-4" data-testid="schema-type-tree-children">
+				for _, child := range node.Children {
+					@objectTypeTreeNode(child, depth+1, provenance)
+				}
+			</ul>
+		}
+	</li>
+}
+
+// objectTypeCardMeta is the tree's per-row context for the shared object-type
+// card: the owning blueprint (a badge, since the origin grouping is gone), the
+// owning schema pack for a project-authored type (likewise a badge with its
+// /schema/packs link) and a declared parent that is not in the compiled set (a
+// visible note). The pack page passes the zero value.
+type objectTypeCardMeta struct {
+	Provenance *ProvenanceInfo
+	// PackLabel names the schema pack a project-authored type comes from, and
+	// PackID is that pack's page id (empty when the API did not report one, in
+	// which case the badge still names the pack but cannot link it).
+	PackLabel     string
+	PackID        string
+	MissingParent string
+	// CycleParent is set on the member of a parent cycle promoted to the top
+	// level; it names the type it declared as its parent, so the row can explain
+	// the cycle instead of claiming that parent is missing.
+	CycleParent string
+}
+
 // objectTypeCard is one collapsed object type: the declared icon, the label
 // (linked to the type's detail page), its description, property count and a
-// chevron. Where it comes from is the group heading above it, so the card does
-// not repeat a provenance chip. The property table only renders when the card
-// is opened, which is what keeps a 26-type project scannable.
-templ objectTypeCard(t CompiledType, href string) {
+// chevron. The property table only renders when the card is opened, which is
+// what keeps a 26-type project scannable.
+templ objectTypeCard(t CompiledType, href string, meta objectTypeCardMeta) {
 	{{ properties := compiledProperties(t.Properties) }}
 	<details
 		class="group rounded-box border border-base-content/10 bg-base-100"
 		data-testid="schema-object-type"
 		data-schema-type={ t.Name }
+		if t.Projected {
+			data-schema-projected="true"
+		}
+		if meta.MissingParent != "" {
+			data-schema-missing-parent={ meta.MissingParent }
+		}
+		if meta.CycleParent != "" {
+			data-schema-cycle={ meta.CycleParent }
+		}
 	>
 		<summary class="flex cursor-pointer list-none items-center gap-3 px-3 py-2.5 select-none [&::-webkit-details-marker]:hidden">
 			@typeIconTile(compiledTypeIcon(t), compiledTypeColor(t))
@@ -381,8 +498,32 @@ templ objectTypeCard(t CompiledType, href string) {
 						{ t.Description }
 					}
 				}
+				if t.Projected {
+					<span class="text-muted-faint text-[11px]">Ancestor only — projected so a descendant's parent chain resolves; not installed in this project.</span>
+				}
+				if meta.MissingParent != "" {
+					<span class="text-muted-faint text-[11px]">Declared parent "{ meta.MissingParent }" is not in this project.</span>
+				}
+				if meta.CycleParent != "" {
+					<span class="text-muted-faint text-[11px]">Declared parent "{ meta.CycleParent }" forms a parent cycle; promoted to the top level.</span>
+				}
 			</div>
 			<div class="flex shrink-0 items-center gap-2">
+				if meta.Provenance != nil {
+					@provenanceBadgeLink(meta.Provenance, ui.BadgeSizeXS)
+				}
+				if meta.PackLabel != "" {
+					@packBadgeLink(meta.PackLabel, meta.PackID, ui.BadgeSizeXS)
+				}
+				if t.Projected {
+					@ui.Badge(ui.BadgeProps{Label: "Ancestor only", Variant: ui.BadgeWarning, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--git-branch"})
+				}
+				if meta.MissingParent != "" {
+					@ui.Badge(ui.BadgeProps{Label: "Parent missing", Variant: ui.BadgeNeutral, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--unlink"})
+				}
+				if meta.CycleParent != "" {
+					@ui.Badge(ui.BadgeProps{Label: "Parent cycle", Variant: ui.BadgeNeutral, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--refresh-cw"})
+				}
 				if len(properties) > 0 {
 					@ui.Badge(ui.BadgeProps{
 						Label:   countLabel(len(properties), "property", "properties"),
@@ -456,6 +597,36 @@ templ provenanceBadge(size ui.BadgeSize) {
 	@components.StatusBadge("Blueprint-derived", ui.BadgeSecondary, "lucide--library", components.StatusBadgeOpts{Style: ui.BadgeStyleSoft, Size: size})
 }
 
+// provenanceBadgeLink is the tree's per-row origin marker. The object-type list
+// is a hierarchy, not an origin-grouped list, so the owning blueprint cannot be
+// a group heading: it renders on the row as a badge that names and links the
+// blueprint (the detail page's origin line does the same in words). Relationship
+// types keep their origin headings.
+templ provenanceBadgeLink(p *ProvenanceInfo, size ui.BadgeSize) {
+	if p != nil {
+		<a class="inline-flex" href={ templ.URL("/blueprints/" + url.PathEscape(p.BlueprintID)) } title={ "From blueprint " + typeProvenanceLabel(p) }>
+			@components.StatusBadge(typeProvenanceLabel(p), ui.BadgeSecondary, "lucide--library", components.StatusBadgeOpts{Style: ui.BadgeStyleSoft, Size: size})
+		</a>
+	}
+}
+
+// packBadgeLink is the tree row's origin marker for a project-authored type:
+// the schema pack owns it, so the badge names the pack and links its page,
+// keeping what the origin heading said before the tree replaced it. A type
+// reported without a pack id still names its pack, unlinked, rather than going
+// silent about where it came from.
+templ packBadgeLink(label, packID string, size ui.BadgeSize) {
+	if packID != "" {
+		<a class="inline-flex" data-testid="schema-type-pack-link" href={ templ.URL("/schema/packs/" + url.PathEscape(packID)) } title={ "From schema pack " + label }>
+			@components.StatusBadge(label, ui.BadgeWarning, "lucide--package", components.StatusBadgeOpts{Style: ui.BadgeStyleSoft, Size: size})
+		</a>
+	} else {
+		<span class="inline-flex" data-testid="schema-type-pack-badge" title={ "From schema pack " + label }>
+			@components.StatusBadge(label, ui.BadgeWarning, "lucide--package", components.StatusBadgeOpts{Style: ui.BadgeStyleSoft, Size: size})
+		</span>
+	}
+}
+
 // --- "Add schema" ---
 
 // SchemaAddPage renders the Schema-area "Add schema" action: the installable
@@ -527,7 +698,7 @@ templ SchemaObjectTypePage(view *SchemaObjectTypeView, loadErr error) {
 			}
 		} else {
 			@schemaObjectTypeHeader(view.Detail, view.Icon, view.Color)
-			@flashToasts(view.FlashMsg, view.FlashErr)
+			@flashToastsWarn(view.FlashMsg, view.WarnMsg, view.FlashErr)
 			@layout.Rail(schemaSubNav("compiled"), nil) {
 				if view.Detail.Description != "" {
 					@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "mt-1"}) {
@@ -694,7 +865,7 @@ templ SchemaObjectTypeEditPage(view *SchemaEditView) {
 }
 
 templ schemaEditorHeader(view *SchemaEditView) {
-	@detailHeader(crumbsActive(nav.Crumbs("Schema", "/schema", objectTypeLabel(view.Detail), "Edit")), "", "Edit "+objectTypeLabel(view.Detail), "The type name is immutable; edit the description and typed properties.", detailHeaderOpts{Margin: "mb-4"})
+	@detailHeader(crumbsActive(nav.Crumbs("Schema", "/schema", objectTypeLabel(view.Detail), "Edit")), "", "Edit "+objectTypeLabel(view.Detail), "The type name is immutable; edit the description, parent and typed properties.", detailHeaderOpts{Margin: "mb-4"})
 }
 
 // schemaPropertiesAddAction is the Properties header's action: a client-wired
@@ -734,6 +905,25 @@ templ schemaEditorForm(view *SchemaEditView) {
 							<input id="object-type-name" type="text" class="input w-full" value={ view.Detail.Name } disabled/>
 							@ui.Badge(ui.BadgeProps{Label: "immutable", Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS, Icon: "lucide--lock"})
 						</div>
+					}
+				</div>
+				<div class="min-w-0">
+					@form.FormControl("object-type-parent", "Parent type", form.LabelAbove, "The supertype this type inherits from. Top level means no declared parent.", "", nil) {
+						// parent_set makes "top level" explicit: the select always
+						// posts, so an empty parent is a deliberate clear rather
+						// than an omitted field the pack merge would leave alone.
+						<input type="hidden" name="parent_set" value="1"/>
+						<select id="object-type-parent" name="parent" class="select w-full" data-testid="object-type-parent">
+							<option value="" if view.Parent == "" { selected }>{ parentNoneOption }</option>
+							for _, opt := range view.ParentOptions {
+								<option value={ opt.Value } if view.Parent == opt.Value { selected }>{ opt.Label }</option>
+							}
+						</select>
+						if view.ParentUnavailable != "" {
+							@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS, Class: "mt-1"}) {
+								Current parent "{ view.ParentUnavailable }" is not in this project's compiled types. Saving with top level selected will clear it.
+							}
+						}
 					}
 				</div>
 				<div class="min-w-0 sm:col-span-2">

@@ -82,6 +82,18 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 		r.compilePack(pp.MemorySchema, response, seenObjIdx, seenRelIdx)
 	}
 
+	// A type authored in the project's own registry has no pack to declare it,
+	// so the pack walk above never reaches it and this view disagreed with the
+	// extraction read about the project's offered set (#1645): extraction offers
+	// an authored type and this read did not, so object forms and type pickers
+	// could not resolve its properties while extraction wrote objects of it. Add
+	// those rows before the retirement filter and the tree resolution, the same
+	// place the projected rows are added, so a parent edge and inherited
+	// properties resolve.
+	if err := r.addProjectAuthoredTypes(ctx, projectID, response, seenObjIdx); err != nil {
+		return nil, err
+	}
+
 	// A type the project's registry holds only because a descendant needed its
 	// ancestor chain has no pack to declare it, so the pack walk above never
 	// reaches it. Add those rows before the retirement filter and the tree
@@ -124,9 +136,12 @@ func (r *Repository) GetCompiledTypesByProject(ctx context.Context, projectID st
 // (ValidateCreateTypeName) or named in an object-type allowlist
 // (agents.ValidateObjectTypesAllowlist), so a compiled view must not offer it.
 //
-// A stale declaration arrives from a pack installed before #1515, and the
-// registry row it materialised is removed by the object-type-hierarchy backfill
-// (task 2.14); until that lands, this filter is what keeps the pickers honest.
+// A stale declaration arrives from a pack installed before #1515. The
+// reconciliation pass removes both halves of that state (the stored declaration,
+// through the ordinary pack update, and the registry row it materialised) —
+// object-type-hierarchy task 2.14 — but this filter stays: a compiled view is
+// derived from stored packs, and a read must not depend on a backfill having
+// run. It is the read-side guard, not a substitute for converging the state.
 //
 // Matching is the exact reserved spelling modulo surrounding space, the same
 // rule as the write refusal. Case is deliberately NOT folded: a live project
@@ -141,6 +156,50 @@ func dropReservedRootObjectType(objectTypes []ObjectTypeSchema) []ObjectTypeSche
 		kept = append(kept, objectType)
 	}
 	return kept
+}
+
+// registryTypeRow is one live kb.project_object_schema_registry row as the
+// compiled read consumes it: a name, the parent edge the tree resolver walks and
+// the stored JSON Schema definition.
+type registryTypeRow struct {
+	TypeName   string          `bun:"type_name"`
+	ParentType *string         `bun:"parent_type"`
+	JSONSchema json.RawMessage `bun:"json_schema"`
+}
+
+// addProjectAuthoredTypes appends the project's live project-authored registry
+// rows to the compiled view. The registry create path stores an authored type as
+// source 'custom' with no schema_id and projected false
+// (schemaregistry.Repository.CreateType), so no pack declares it and the pack
+// walk never reaches it. Extraction already offers those rows
+// (extraction.MemorySchemaProvider.GetProjectSchemas, #1588), and the compiled
+// view is what object forms, type pickers and citation metadata read, so the
+// two reads must agree about the project's offered set (#1645).
+//
+// The predicates mirror the extraction read exactly: a live, unprojected custom
+// row that is enabled. A pack-contributed row (schema_id set) is not read here —
+// the assigned pack declares it and the pack walk already has it — and a
+// projected row is scaffolding, read by addProjectedAncestors instead. `enabled`
+// filters the offer on both reads: a type an operator switched off is not
+// offered anywhere.
+func (r *Repository) addProjectAuthoredTypes(ctx context.Context, projectID string, response *CompiledTypesResponse, seenObjIdx map[string]int) error {
+	var rows []registryTypeRow
+	if err := r.db.NewRaw(`
+		SELECT type_name, parent_type, json_schema
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ?
+		  AND source = 'custom'
+		  AND schema_id IS NULL
+		  AND superseded_at IS NULL
+		  AND enabled = true
+		  AND projected = false
+		ORDER BY type_name
+	`, projectID).Scan(ctx, &rows); err != nil {
+		r.log.Error("failed to read project-authored types", logger.Error(err))
+		return apperror.NewDatabase("read project-authored types", err)
+	}
+	appendRegistryRows(rows, false, response, seenObjIdx)
+	return nil
 }
 
 // addProjectedAncestors appends the project's live projected registry rows to the
@@ -163,15 +222,9 @@ func dropReservedRootObjectType(objectTypes []ObjectTypeSchema) []ObjectTypeSche
 // projected copy answer for it.
 //
 // Only live rows are read (superseded_at IS NULL): a retired row is not a live
-// type, so a projection retirement stamps cannot reappear here. The name is
-// matched case-insensitively against the declared set because the registry's
-// uniqueness folds case, even though pack shadowing itself is exact-spelling.
+// type, so a projection retirement stamps cannot reappear here.
 func (r *Repository) addProjectedAncestors(ctx context.Context, projectID string, response *CompiledTypesResponse, seenObjIdx map[string]int) error {
-	var rows []struct {
-		TypeName   string          `bun:"type_name"`
-		ParentType *string         `bun:"parent_type"`
-		JSONSchema json.RawMessage `bun:"json_schema"`
-	}
+	var rows []registryTypeRow
 	if err := r.db.NewRaw(`
 		SELECT type_name, parent_type, json_schema
 		FROM kb.project_object_schema_registry
@@ -181,44 +234,66 @@ func (r *Repository) addProjectedAncestors(ctx context.Context, projectID string
 		r.log.Error("failed to read projected ancestors", logger.Error(err))
 		return apperror.NewDatabase("read projected ancestors", err)
 	}
-	if len(rows) == 0 {
-		return nil
-	}
+	appendRegistryRows(rows, true, response, seenObjIdx)
+	return nil
+}
 
+// appendRegistryRows appends live registry rows the pack walk cannot reach to the
+// compiled view. A name a pack declares is left to the pack: a pack declaration
+// is never authored or projected, and the pack's definition wins over the
+// registry's copy of the same name (design D5). That is why a declared name is
+// skipped rather than appended and shadowed — shadowing would drop the pack's
+// entry from the resolver and let the registry's copy answer for it. Matching is
+// case-insensitive because the registry's uniqueness folds case, even though pack
+// shadowing itself is exact-spelling.
+//
+// projected marks the entries it appends: a projection is ancestor scaffolding,
+// not a declaration, and the response keeps the two distinguishable so a reader
+// (and the parity gate) can compare offered sets on the same footing (design D5).
+func appendRegistryRows(rows []registryTypeRow, projected bool, response *CompiledTypesResponse, seenObjIdx map[string]int) {
 	declared := make(map[string]bool, len(seenObjIdx))
 	for name := range seenObjIdx {
 		declared[strings.ToLower(name)] = true
 	}
 
 	for _, row := range rows {
-		if declared[strings.ToLower(row.TypeName)] {
+		typeName := strings.TrimSpace(row.TypeName)
+		if typeName == "" {
 			continue
 		}
-		// The row's json_schema is the catalogue definition, so its properties and
-		// required list are whatever a catalogue declaration carries. The parent
-		// comes from the column, not a "parent" key: the column is the edge the
-		// resolver walks (see LoadTypeTreeState).
-		entry := ObjectTypeSchema{Name: row.TypeName, Projected: true}
-		if len(row.JSONSchema) > 0 {
-			var def struct {
-				Description string          `json:"description"`
-				Properties  json.RawMessage `json:"properties"`
-				Required    []string        `json:"required"`
-			}
-			if err := json.Unmarshal(row.JSONSchema, &def); err == nil {
-				entry.Description = def.Description
-				entry.Properties = def.Properties
-				entry.Required = def.Required
-			}
+		folded := strings.ToLower(typeName)
+		if declared[folded] {
+			continue
 		}
-		if row.ParentType != nil {
-			entry.Parent = strings.TrimSpace(*row.ParentType)
-		}
-		declared[strings.ToLower(row.TypeName)] = true
-		seenObjIdx[row.TypeName] = len(response.ObjectTypes)
-		response.ObjectTypes = append(response.ObjectTypes, entry)
+		declared[folded] = true
+		seenObjIdx[typeName] = len(response.ObjectTypes)
+		response.ObjectTypes = append(response.ObjectTypes, compiledEntryFromRegistryRow(typeName, row, projected))
 	}
-	return nil
+}
+
+// compiledEntryFromRegistryRow converts one registry row into the compiled entry
+// the registry reads append. The row's json_schema is the type's definition, so
+// its properties and required list are whatever the row carries, and the parent
+// comes from the column, not a "parent" key: the column is the edge the resolver
+// walks (see LoadTypeTreeState).
+func compiledEntryFromRegistryRow(typeName string, row registryTypeRow, projected bool) ObjectTypeSchema {
+	entry := ObjectTypeSchema{Name: typeName, Projected: projected}
+	if len(row.JSONSchema) > 0 {
+		var def struct {
+			Description string          `json:"description"`
+			Properties  json.RawMessage `json:"properties"`
+			Required    []string        `json:"required"`
+		}
+		if err := json.Unmarshal(row.JSONSchema, &def); err == nil {
+			entry.Description = def.Description
+			entry.Properties = def.Properties
+			entry.Required = def.Required
+		}
+	}
+	if row.ParentType != nil {
+		entry.Parent = strings.TrimSpace(*row.ParentType)
+	}
+	return entry
 }
 
 // dropRetiredObjectTypes removes the compiled object types whose declared name a
@@ -1488,6 +1563,15 @@ type typeAction struct {
 	// owner. A skip is only allowed when it matches the declared parent, and the
 	// comparison runs after the tree plan has resolved that parent (task 3.4).
 	ownedParent string
+	// repointFromSchemaID is set on a cross-pack "skip" whose registry row is
+	// owned by a pack in the same registry scope: the incoming declaration wins
+	// the last-wins read paths, so the writer re-points the row's schema_id at the
+	// incoming pack (bumping schema_version so the previous owner stays in the
+	// type's version history) instead of leaving the registry naming a pack that
+	// no longer provides the definition (#1589). Empty means the row keeps its
+	// owner: a project-authored row, or a cross-scope fork that only a merge may
+	// take over (#338).
+	repointFromSchemaID string
 	// ownedSchemaIDs scopes a "restore" action to registry rows owned by one of
 	// these schema IDs, so types installed by unrelated packs are left alone.
 	ownedSchemaIDs []string
@@ -1733,12 +1817,20 @@ func (r *Repository) planTypeActions(
 				mergedSchema:   merged,
 			})
 		} else {
-			// The registry row keeps its owner and its parent, while the newest
-			// assignment makes the read paths resolve the type from the incoming
-			// declaration. That is only the documented shadow when the two
-			// declarations agree on the parent; the refusal for a disagreeing one
-			// runs after the tree plan, where the declared parent is resolved
-			// (task 3.4).
+			// The newest assignment makes the read paths resolve the type from
+			// this pack's declaration. That is only the documented shadow when
+			// the two declarations agree on the parent; the refusal for a
+			// disagreeing one runs after the tree plan, where the declared
+			// parent is resolved (task 3.4).
+			//
+			// The registry must then name the pack whose declaration is in force
+			// (#1589). When the row belongs to a pack in the same registry scope,
+			// the writer re-points schema_id at this pack and bumps the type's
+			// version, which records the previous owner in the type's history.
+			// The stored definition itself is untouched: a skip writes no
+			// definition, and a project-authored row has no pack owner to move
+			// to. A cross-scope same-name fork keeps its owner deliberately — the
+			// registry row is not captured without an explicit merge (#338).
 			var owned string
 			if existingRow.ParentType != nil {
 				owned = *existingRow.ParentType
@@ -1754,14 +1846,19 @@ func (r *Repository) planTypeActions(
 			if existingRow.SchemaID != nil {
 				shadowed.RegistryOwnerSchemaID = *existingRow.SchemaID
 			}
-			actions = append(actions, typeAction{
+			action := typeAction{
 				name:           typeName,
 				incomingSchema: incomingSchema,
 				action:         "skip",
 				conflict:       &conflict,
 				shadowed:       shadowed,
 				ownedParent:    owned,
-			})
+			}
+			if existingRow.SchemaID != nil && *existingRow.SchemaID != pack.ID && sameScope {
+				action.repointFromSchemaID = *existingRow.SchemaID
+				shadowed.RegistryOwnerMoved = true
+			}
+			actions = append(actions, action)
 		}
 	}
 
@@ -1858,7 +1955,10 @@ func recordActionSummary(result *AssignPackResult, actions []typeAction) {
 // installed pack is idempotent and refreshes the types it owns (an upgrade);
 // types owned by another pack are skipped unless req.Merge (every type) or
 // req.MergeTypes (the named ones) asks for them, in which case they are
-// additively merged and the incoming pack becomes the owner.
+// additively merged and the incoming pack becomes the owner. A skip that leaves
+// the read paths resolving the incoming declaration also moves the registry
+// row's owner to this pack when the row belongs to a pack in the same scope, so
+// the registry names the owner of the definition in force (#1589).
 func (r *Repository) AssignPackWithTypes(ctx context.Context, projectID, userID string, req *AssignPackRequest) (*AssignPackResult, error) {
 	// Get the full schema
 	var pack GraphMemorySchema
@@ -2403,6 +2503,38 @@ func (r *Repository) assignPackWithTypesTx(
 			}
 
 		case "skip":
+			if a.repointFromSchemaID != "" {
+				// The incoming declaration wins the read paths, so the registry
+				// row must name this pack instead of the one whose definition the
+				// newest assignment superseded (#1589). Bumping schema_version
+				// makes the version trigger record the handover: the previous
+				// version keeps the old schema_id, the new one carries this pack's.
+				// The definition columns are untouched — a skip writes no
+				// definition — and the expected owner in the predicate makes a
+				// stale plan fail loudly instead of moving a row another writer has
+				// since re-owned.
+				res, err := tx.NewRaw(`
+					UPDATE kb.project_object_schema_registry
+					SET schema_id = ?, schema_version = schema_version + 1, updated_at = ?
+					WHERE project_id = ? AND lower(type_name) = lower(?) AND superseded_at IS NULL
+					  AND schema_id = ?
+				`, schemaID, now, projectID, a.name, a.repointFromSchemaID).Exec(ctx)
+				if err != nil {
+					return err
+				}
+				moved, err := res.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if moved != 1 {
+					return fmt.Errorf("re-point shadowed type %q: rewrote %d rows, want the one planned registry row", a.name, moved)
+				}
+				r.log.Info("type already registered, registry ownership moved to the newest declaration",
+					slog.String("typeName", a.name),
+					slog.String("projectId", projectID),
+					slog.String("previousOwnerSchemaId", a.repointFromSchemaID))
+				continue
+			}
 			r.log.Info("type already registered, skipping",
 				slog.String("typeName", a.name),
 				slog.String("projectId", projectID))

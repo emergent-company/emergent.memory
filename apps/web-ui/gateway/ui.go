@@ -2310,12 +2310,14 @@ func (s *Server) uiSkills(c echo.Context) error {
 }
 
 // uiSkill renders one skill: scope + provenance badges, the full content, the
-// edit form (description + content only — name is immutable), and a delete
-// button with a confirm dialog. ?updated=1 / ?err=1 surface PRG feedback from
-// the update flow.
+// read-only Files panel, the edit form (description + content only — name is
+// immutable), and a delete button with a confirm dialog. The files listing is a
+// separate read, so a failure there degrades the panel instead of the page.
+// ?updated=1 / ?err=1 surface PRG feedback from the update flow.
 func (s *Server) uiSkill(c echo.Context) error {
+	ctx := c.Request().Context()
 	id := c.Param("id")
-	skill, err := s.memory.GetSkill(c.Request().Context(), id)
+	skill, err := s.memory.GetSkill(ctx, id)
 	var flashMsg string
 	flashErr := flashError(c)
 	if c.QueryParam("updated") != "" {
@@ -2325,9 +2327,15 @@ func (s *Server) uiSkill(c echo.Context) error {
 		flashMsg = "Skill restored."
 	}
 	if err != nil {
-		return s.page(c, pageTitle("Skill"), SkillDetailPage(nil, userFacingError(err), "", nil))
+		return s.page(c, pageTitle("Skill"), SkillDetailPage(nil, nil, nil, userFacingError(err), "", nil))
 	}
-	return s.page(c, pageTitle(skill.Name), SkillDetailPage(skill, nil, flashMsg, flashErr))
+	files, filesErr := s.memory.ListSkillFiles(ctx, id)
+	var filesLoadErr error
+	if filesErr != nil {
+		captureError(filesErr)
+		filesLoadErr = userFacingError(filesErr)
+	}
+	return s.page(c, pageTitle(skill.Name), SkillDetailPage(skill, files, filesLoadErr, nil, flashMsg, flashErr))
 }
 
 // uiNewSkill renders the create form page. ?err=1 surfaces PRG feedback from

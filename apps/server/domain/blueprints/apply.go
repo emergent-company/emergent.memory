@@ -34,14 +34,16 @@ type ApplyOptions struct {
 	// an object type name already registered in the project. Without it, apply
 	// blocks with 409 before materializing anything.
 	MergeTypeConflicts bool `json:"mergeTypeConflicts,omitempty"`
-	// SkillProvenance stamps provenance on skills CREATED by this apply. It is
-	// used by the marketplace install path (source=marketplace, source_url =
-	// <issuer>/listings/<slug>). Existing skills keep their stored provenance.
+	// SkillProvenance stamps provenance on skills CREATED by this apply. The
+	// marketplace install path supplies an explicit override (source=marketplace,
+	// source_url = <issuer>/listings/<slug>); when nil, a server-side apply
+	// defaults to source=blueprint, matching the CLI applier. Existing skills
+	// keep their stored provenance.
 	SkillProvenance *SkillProvenance `json:"-"`
 }
 
-// SkillProvenance carries the marketplace provenance written onto created
-// skills.
+// SkillProvenance carries the provenance written onto skills created by an
+// apply (source plus, for marketplace installs, the listing URL).
 type SkillProvenance struct {
 	Source    string
 	SourceURL string
@@ -177,7 +179,7 @@ func (s *Service) Apply(ctx context.Context, blueprintID, projectID, userID stri
 	}
 
 	// Skills: create-or-update by name (global scope: project_id NULL, org_id NULL).
-	result.Skills, err = s.applySkills(ctx, manifest.Skills, opts.SkillProvenance)
+	result.Skills, err = s.applySkills(ctx, manifest.Skills, skillProvenanceOrDefault(opts.SkillProvenance))
 	if err != nil {
 		return nil, err
 	}
@@ -751,6 +753,18 @@ func (s *Service) applyAgents(ctx context.Context, projectID, blueprintID, bpNam
 		}
 	}
 	return counts, nil
+}
+
+// skillProvenanceOrDefault returns the provenance to stamp on skills created by
+// an apply. An explicit override (the marketplace install path) wins; otherwise
+// the apply is itself the provenance, so a server-side blueprint apply stamps
+// source=blueprint exactly as the CLI applier does. Without this default the
+// created skills carried no metadata.source at all.
+func skillProvenanceOrDefault(p *SkillProvenance) *SkillProvenance {
+	if p != nil {
+		return p
+	}
+	return &SkillProvenance{Source: skills.SourceBlueprint}
 }
 
 // applySkills creates or updates global skills by name (project_id NULL,

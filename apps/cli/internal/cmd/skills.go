@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/emergent-company/emergent.memory/apps/cli/internal/client"
@@ -16,6 +18,7 @@ import (
 	internalui "github.com/emergent-company/emergent.memory/apps/cli/internal/ui"
 	sdkerrors "github.com/emergent-company/emergent.memory/apps/server/pkg/sdk/errors"
 	sdkskills "github.com/emergent-company/emergent.memory/apps/server/pkg/sdk/skills"
+	"github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -442,13 +445,17 @@ unless the --confirm flag is provided.`,
 // skills import
 // ─────────────────────────────────────────────
 
-// skillFrontmatter is the YAML frontmatter parsed from SKILL.md files.
+// skillFrontmatter is the YAML frontmatter parsed from a single SKILL.md file.
+// AllowedTools is the shared type so `allowed-tools:` accepts both the sequence
+// form and the space-separated string form agentskills.io clients emit.
 type skillFrontmatter struct {
-	Name        string         `yaml:"name"`
-	Description string         `yaml:"description"`
-	Version     string         `yaml:"version"`
-	License     string         `yaml:"license"`
-	Metadata    map[string]any `yaml:"metadata,omitempty"`
+	Name          string                 `yaml:"name"`
+	Description   string                 `yaml:"description"`
+	Version       string                 `yaml:"version"`
+	License       string                 `yaml:"license"`
+	Compatibility string                 `yaml:"compatibility"`
+	AllowedTools  skillbundle.StringList `yaml:"allowed-tools,omitempty"`
+	Metadata      map[string]any         `yaml:"metadata,omitempty"`
 }
 
 // EffectiveVersion returns the version from the top-level version field,
@@ -468,8 +475,12 @@ var skillImportCmd = &cobra.Command{
 	Short: "Import skills from a SKILL.md file or directory",
 	Long: `Import one or more skills and register them on the server so agents can use them.
 
-Import a single SKILL.md file:
+Import a single SKILL.md file (body only — sibling files are not read, and the
+command warns when the directory holds any):
   memory skills import path/to/SKILL.md
+
+Import a whole skill directory (SKILL.md plus its scripts/, references/ and assets/):
+  memory skills import path/to/deploy-checklist
 
 Import all skills found in a directory (scans one level deep for SKILL.md files):
   memory skills import --from-dir .agents/skills/
@@ -536,68 +547,131 @@ Import built-in skills including experimental ones:
 			return importFoundSkills(cmd, c, projectID, orgID, all, skillImportAllFlag)
 		}
 
-		// --- single file import ---
+		// --- single path import: a directory takes the whole-bundle path ---
 		if len(args) == 0 {
 			return fmt.Errorf("provide a SKILL.md path, --from-dir, --discover, or --builtin")
 		}
-
-		data, err := os.ReadFile(args[0])
-		if err != nil {
-			return fmt.Errorf("failed to read file %s: %w", args[0], err)
-		}
-
-		fm, content, err := parseSkillFile(data)
-		if err != nil {
-			return fmt.Errorf("failed to parse skill file: %w", err)
-		}
-
-		if fm.Name == "" {
-			return fmt.Errorf("frontmatter missing required field: name")
-		}
-		if fm.Description == "" {
-			return fmt.Errorf("frontmatter missing required field: description")
-		}
-		if !skillSlugRe.MatchString(fm.Name) || len(fm.Name) > 64 {
-			return fmt.Errorf("name %q is not a valid slug (lowercase, hyphens, max 64 chars)", fm.Name)
-		}
-		if strings.TrimSpace(content) == "" {
-			return fmt.Errorf("skill content (after frontmatter) is empty")
-		}
-
-		req := &sdkskills.CreateSkillRequest{
-			Name:        fm.Name,
-			Description: fm.Description,
-			Content:     content,
-			Metadata:    buildSkillImportMetadata(fm.EffectiveVersion(), fm.License, fm.Metadata),
-		}
-
-		var skill *sdkskills.Skill
-		if orgID != "" {
-			skill, err = c.SDK.Skills.CreateOrgSkill(context.Background(), orgID, req)
-		} else {
-			skill, err = c.SDK.Skills.Create(context.Background(), projectID, req)
-		}
-		if err != nil {
-			// A 409 conflict means a skill with this name already exists in the
-			// target scope — treat the re-run as idempotent (no duplicate).
-			if sdkerrors.IsConflict(err) {
-				fmt.Fprintf(cmd.OutOrStdout(), "Skill %q already exists on the server — nothing to import.\n", fm.Name)
-				return nil
-			}
-			return fmt.Errorf("failed to import skill: %w", err)
-		}
-
-		out := cmd.OutOrStdout()
-
-		if skillJSONFlag || output == "json" {
-			return json.NewEncoder(out).Encode(skill)
-		}
-
-		fmt.Fprintf(out, "Skill imported!\n")
-		fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
-		fmt.Fprintf(out, "  Name: %s\n", skill.Name)
-		return nil
+		return importSkillPath(cmd, c, projectID, orgID, args[0])
 	},
+}
+
+// importSkillPath is the positional form of `skills import`. A directory is a
+// whole-bundle import — the same walker `--from-dir` uses — so the skill keeps
+// its scripts/, references/ and assets/. A file is stored as its own body only;
+// when the directory holding it also holds entries that would be dropped, the
+// import names them rather than losing them silently.
+func importSkillPath(cmd *cobra.Command, c *client.Client, projectID, orgID, path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("failed to read %s: %w", path, err)
+	}
+	if info.IsDir() {
+		skills, err := discoverSkillsInDir(path)
+		if err != nil {
+			return fmt.Errorf("scanning directory: %w", err)
+		}
+		if len(skills) == 0 {
+			return fmt.Errorf("no SKILL.md file found in %s", path)
+		}
+		return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("failed to read file %s: %w", path, err)
+	}
+
+	warnUnimportedSiblings(cmd, path)
+
+	fm, content, err := parseSkillFile(data)
+	if err != nil {
+		return fmt.Errorf("failed to parse skill file: %w", err)
+	}
+
+	// The same frontmatter rules the server and `memory skills validate`
+	// apply, from the shared bundle package — not a second copy of them.
+	if err := skillbundle.ValidateFrontmatter(skillbundle.Frontmatter{
+		Name:        fm.Name,
+		Description: fm.Description,
+	}); err != nil {
+		return fmt.Errorf("invalid SKILL.md: %w", err)
+	}
+	if strings.TrimSpace(content) == "" {
+		return fmt.Errorf("skill content (after frontmatter) is empty")
+	}
+
+	req := &sdkskills.CreateSkillRequest{
+		Name:        fm.Name,
+		Description: fm.Description,
+		Content:     content,
+		Metadata: buildSkillImportMetadata(fm.EffectiveVersion(), fm.License,
+			fm.Compatibility, []string(fm.AllowedTools), fm.Metadata),
+	}
+
+	var skill *sdkskills.Skill
+	if orgID != "" {
+		skill, err = c.SDK.Skills.CreateOrgSkill(context.Background(), orgID, req)
+	} else {
+		skill, err = c.SDK.Skills.Create(context.Background(), projectID, req)
+	}
+	if err != nil {
+		// A 409 conflict means a skill with this name already exists in the
+		// target scope — treat the re-run as idempotent (no duplicate).
+		if sdkerrors.IsConflict(err) {
+			fmt.Fprintf(cmd.OutOrStdout(), "Skill %q already exists on the server — nothing to import.\n", fm.Name)
+			return nil
+		}
+		return fmt.Errorf("failed to import skill: %w", err)
+	}
+
+	out := cmd.OutOrStdout()
+
+	if skillJSONFlag || output == "json" {
+		return json.NewEncoder(out).Encode(skill)
+	}
+
+	fmt.Fprintf(out, "Skill imported!\n")
+	fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
+	fmt.Fprintf(out, "  Name: %s\n", skill.Name)
+	return nil
+}
+
+// warnUnimportedSiblings tells the user what a single-file import leaves behind.
+// A SKILL.md beside scripts/, references/ or assets/ is exactly the shape whose
+// supporting files are dropped by a body-only import, so the entries are named
+// and the whole-bundle command is offered — silence here is the loss the bundle
+// support was added to prevent.
+func warnUnimportedSiblings(cmd *cobra.Command, skillPath string) {
+	dir := filepath.Dir(skillPath)
+	base := filepath.Base(skillPath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		// The read below reports the same problem with more context.
+		return
+	}
+	siblings := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.Name() == base {
+			continue
+		}
+		name := e.Name()
+		if e.IsDir() {
+			name += "/"
+		}
+		siblings = append(siblings, name)
+	}
+	if len(siblings) == 0 {
+		return
+	}
+	sort.Strings(siblings)
+	fmt.Fprintf(cmd.ErrOrStderr(),
+		"Warning: %s has sibling entries that are NOT imported: %s\n",
+		skillPath, strings.Join(siblings, ", "))
+	fmt.Fprintf(cmd.ErrOrStderr(), "  A single-file import stores that file's body only.\n")
+	if base == "SKILL.md" {
+		fmt.Fprintf(cmd.ErrOrStderr(),
+			"  To import the whole skill directory, run: memory skills import --from-dir %s\n", dir)
+	}
 }
 
 // importFoundSkills imports a list of FoundSkills to the server.
@@ -629,7 +703,6 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 	imported := 0
 	skipped := 0
 	errors := 0
-	var err error
 
 	for _, s := range skills {
 		if existing[s.Name] {
@@ -653,17 +726,32 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 			}
 		}
 
+		// The bundle walker decides what this skill is: its body and every
+		// sibling file, with the shared rules and the shared caps. A skill from
+		// a single SKILL.md has no Dir and therefore no files.
+		body, files, warnings, err := skillBundleFor(s)
+		if err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
+			errors++
+			continue
+		}
+		for _, w := range bundleWarnings(s.Name, warnings) {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", w)
+		}
+
 		req := &sdkskills.CreateSkillRequest{
 			Name:        s.Name,
 			Description: s.Description,
-			Content:     s.Content,
-			Metadata:    buildSkillImportMetadata(s.Version, s.License, s.Metadata),
+			Content:     body,
+			Metadata: buildSkillImportMetadata(s.Version, s.License,
+				s.Compatibility, []string(s.AllowedTools), s.Metadata),
 		}
 
+		var created *sdkskills.Skill
 		if orgID != "" {
-			_, err = c.SDK.Skills.CreateOrgSkill(context.Background(), orgID, req)
+			created, err = c.SDK.Skills.CreateOrgSkill(context.Background(), orgID, req)
 		} else {
-			_, err = c.SDK.Skills.Create(context.Background(), projectID, req)
+			created, err = c.SDK.Skills.Create(context.Background(), projectID, req)
 		}
 		if err != nil {
 			// Name already exists (matched by name) — idempotent re-run.
@@ -677,7 +765,17 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 			continue
 		}
 
-		fmt.Fprintf(out, "Imported '%s'\n", s.Name)
+		if err := uploadSkillBundle(context.Background(), c, created, files); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
+			errors++
+			continue
+		}
+
+		if len(files) > 0 {
+			fmt.Fprintf(out, "Imported '%s' (%d file(s))\n", s.Name, len(files))
+		} else {
+			fmt.Fprintf(out, "Imported '%s'\n", s.Name)
+		}
 		imported++
 	}
 
@@ -725,14 +823,18 @@ func importFromEmbeddedCatalog(cmd *cobra.Command, c *client.Client, projectID, 
 		}
 		content := skillContentFromBytes(data)
 		skills = append(skills, FoundSkill{
-			Path:         skillMDPath,
-			Name:         fm.Name,
-			Description:  fm.Description,
-			Version:      fm.EffectiveVersion(),
-			License:      fm.License,
-			Content:      content,
-			Experimental: fm.Experimental,
-			Metadata:     fm.metadataMap(),
+			Path:          skillMDPath,
+			Name:          fm.Name,
+			Description:   fm.Description,
+			Version:       fm.EffectiveVersion(),
+			License:       fm.License,
+			Compatibility: fm.Compatibility,
+			AllowedTools:  fm.AllowedTools,
+			Content:       content,
+			Experimental:  fm.Experimental,
+			Metadata:      fm.metadataMap(),
+			Dir:           e.Name(),
+			FS:            catalog,
 		})
 	}
 
@@ -769,8 +871,8 @@ func resolveSkillContent() (string, error) {
 // license/version from the SKILL.md frontmatter when present. Existing
 // frontmatter metadata keys are preserved; explicit top-level license/version
 // override any nested metadata values.
-func buildSkillImportMetadata(version, license string, frontmatterMeta map[string]any) map[string]any {
-	meta := make(map[string]any, len(frontmatterMeta)+3)
+func buildSkillImportMetadata(version, license, compatibility string, allowedTools []string, frontmatterMeta map[string]any) map[string]any {
+	meta := make(map[string]any, len(frontmatterMeta)+6)
 	for k, v := range frontmatterMeta {
 		meta[k] = v
 	}
@@ -780,6 +882,15 @@ func buildSkillImportMetadata(version, license string, frontmatterMeta map[strin
 	}
 	if version != "" {
 		meta["version"] = version
+	}
+	// The agentskills.io optional fields are stored so an export can rebuild the
+	// frontmatter exactly; without them a compatibility note or tool allowlist
+	// would be lost on the first export.
+	if compatibility != "" {
+		meta["compatibility"] = compatibility
+	}
+	if len(allowedTools) > 0 {
+		meta["allowed_tools"] = allowedTools
 	}
 	return meta
 }
@@ -887,6 +998,10 @@ func init() {
 	skillImportCmd.Flags().Bool("builtin", false, "Import from the built-in embedded Memory skill catalog")
 	skillImportCmd.Flags().BoolVar(&skillImportExperimentalFlag, "experimental", false, "Include experimental skills when importing from the built-in catalog (--builtin)")
 
+	// export / validate flags
+	skillExportCmd.Flags().StringVar(&skillExportDirFlag, "dir", ".", "Parent directory to write <dir>/<name>/ into")
+	skillExportCmd.Flags().BoolVar(&skillExportForceFlag, "force", false, "Replace an existing non-empty <dir>/<name> (a full replacement: stale files are removed)")
+
 	// Assemble
 	skillListCmd.Flags().IntVar(&skillListLimit, "limit", 0, "Maximum number of skills to show (0 = all)")
 	skillListCmd.Flags().IntVar(&skillListPage, "page", 1, "Page number (1-based, used with --limit)")
@@ -897,6 +1012,8 @@ func init() {
 	skillsCmd.AddCommand(skillUpdateCmd)
 	skillsCmd.AddCommand(skillDeleteCmd)
 	skillsCmd.AddCommand(skillImportCmd)
+	skillsCmd.AddCommand(skillExportCmd)
+	skillsCmd.AddCommand(skillValidateCmd)
 
 	rootCmd.AddCommand(skillsCmd)
 }

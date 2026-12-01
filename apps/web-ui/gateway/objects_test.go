@@ -1579,6 +1579,65 @@ func TestObjectTypePropertyRows(t *testing.T) {
 	}
 }
 
+// TestObjectTypePropertyRowsOmitsUnclassifiedMarker pins the editor half of 8.4:
+// a `thing`-fallback object carries its proposed type under `_unclassified`, and
+// the property editor must not offer that marker as an editable field — the
+// object's own content is editable, the bookkeeping is not.
+//
+// The editor is objectTypePropertyRows, which reaches stored keys through
+// graphObjectProperties (underscore-prefixed keys are internal), so this also
+// pins that the fallback marker did not arrive through some other route: it is
+// not a declared property either, and the card's rendered form still offers
+// `name`/`url` while mentioning none of the marker's payload.
+func TestObjectTypePropertyRowsOmitsUnclassifiedMarker(t *testing.T) {
+	obj := GraphObject{
+		ID: "o1", Type: "Thing", Key: "ada",
+		Properties: map[string]any{
+			"name":               "Ada",
+			"url":                "https://example.com/ada",
+			"_extraction_job_id": "job-1",
+			"_unclassified": map[string]any{
+				"proposed_type":       "Personnel",
+				"reason":              "unknown_type",
+				"job_id":              "job-1",
+				"document_id":         "doc-1",
+				"proposed_properties": map[string]any{"role": "CEO"},
+			},
+		},
+	}
+	// The root type's declared properties: no `_unclassified` among them.
+	defs := []objectPropertyDef{
+		{Name: "name", Type: "string"},
+		{Name: "description", Type: "string"},
+		{Name: "url", Type: "string"},
+	}
+
+	rows := objectTypePropertyRows(obj, defs)
+	names := make([]string, 0, len(rows))
+	for _, r := range rows {
+		names = append(names, r.Name)
+		if strings.HasPrefix(r.Name, "_") {
+			t.Errorf("row %q: an internal key must not be editable", r.Name)
+		}
+	}
+	want := []string{"name", "description", "url"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("rows = %v, want %v (declared fields only, no marker)", names, want)
+	}
+
+	html := renderHTML(t, objectTypePropertiesCard(&obj, defs, "Thing"))
+	for _, leaked := range []string{"_unclassified", "proposed_type", "Personnel", "proposed_properties"} {
+		if strings.Contains(html, leaked) {
+			t.Errorf("the type card must not surface the fallback marker (%q):\n%s", leaked, html)
+		}
+	}
+	for _, want := range []string{`name="prop_name"`, `name="prop_url"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("the type card must still offer the object's own content (%q):\n%s", want, html)
+		}
+	}
+}
+
 func TestSimilarObjectLabel(t *testing.T) {
 	if got := similarObjectLabel(SimilarObject{ID: "o1", Type: "person", Key: "sam-lee"}); got != "sam-lee" {
 		t.Errorf("key label = %q, want sam-lee", got)
@@ -2288,6 +2347,9 @@ func TestUIObjectsStatsPartialBranchScoped(t *testing.T) {
 	}
 	if f.lastCountBranch != "b1" {
 		t.Fatalf("CountObjects branch = %q, want b1", f.lastCountBranch)
+	}
+	if f.lastCountType != "" {
+		t.Fatalf("stats count type filter = %q, want none (it is a project-wide total)", f.lastCountType)
 	}
 	if !strings.Contains(rec.Body.String(), "7") {
 		t.Errorf("stats partial missing branch-scoped count 7: %s", rec.Body.String())
@@ -3069,6 +3131,34 @@ func TestUIObjectStatusDropdownWiring(t *testing.T) {
 	})
 }
 
+func TestUIObjectCreateFormOffersInheritedProperties(t *testing.T) {
+	// A catalogue type declares no `name`; the create write validates the
+	// effective set, which inherits the reserved root's required `name`. A
+	// declarations-only form therefore cannot satisfy the write — the page has
+	// to offer the inherited property.
+	compiled := &CompiledSchemaTypes{ObjectTypes: []CompiledType{{
+		Name:               "Article",
+		Properties:         json.RawMessage(`{"headline":{"type":"string"}}`),
+		ResolvedProperties: json.RawMessage(`{"headline":{"type":"string"},"name":{"type":"string"}}`),
+	}}}
+	f := &fakeMemory{compiled: compiled}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/objects/new", s.uiObjectNew)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/objects/new?type=Article", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, field := range []string{`name="prop_name"`, `name="prop_headline"`} {
+		if !strings.Contains(body, field) {
+			t.Errorf("create form missing %s for a type that inherits it in:\n%s", field, body)
+		}
+	}
+}
+
 func TestUIObjectCreate(t *testing.T) {
 	compiled := &CompiledSchemaTypes{ObjectTypes: []CompiledType{{Name: "person", BoardEnabled: true, Properties: json.RawMessage(`{"first_name":{"type":"string"},"active":{"type":"boolean"},"tags":{"type":"array"},"meta":{"type":"object"},"checks":{"type":"array"},"authors":{"type":"array","items":{"type":"string"}},"scores":{"type":"array","items":{"type":"integer"}}}`)}}}
 	newServer := func(f *fakeMemory) *Server { return &Server{cfg: Config{DefaultAgent: "memory"}, memory: f} }
@@ -3173,6 +3263,67 @@ func TestUIObjectCreate(t *testing.T) {
 			if !reflect.DeepEqual(got.Properties[k], v) {
 				t.Errorf("property %q = %#v, want %#v", k, got.Properties[k], v)
 			}
+		}
+	})
+
+	t.Run("first-class name is mirrored into properties.name", func(t *testing.T) {
+		// A catalogue type declares no `name` of its own: the effective set
+		// inherits it from the reserved root, which declares it required, so the
+		// create write refuses a request whose only name is the first-class
+		// field. The form submits just that field (the user sees no reason to
+		// fill a second Name input), so the handler mirrors it.
+		inheriting := &CompiledSchemaTypes{ObjectTypes: []CompiledType{{
+			Name:               "article",
+			Properties:         json.RawMessage(`{"headline":{"type":"string"}}`),
+			ResolvedProperties: json.RawMessage(`{"headline":{"type":"string"},"name":{"type":"string"}}`),
+		}}}
+		f := &fakeMemory{compiled: inheriting, createObjectResult: &GraphObject{ID: "o-mirror"}}
+		e := echo.New()
+		e.POST("/objects", newServer(f).uiObjectCreate)
+
+		form := url.Values{}
+		form.Set("type", "article")
+		form.Set("name", "Why the sea is salty")
+		form.Set("prop_headline", "Why the sea is salty")
+		rec := post(e, form)
+
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303 (body: %s)", rec.Code, rec.Body.String())
+		}
+		got := f.lastCreateObjectReq
+		if got == nil {
+			t.Fatal("CreateObject not called")
+		}
+		if got.Properties["name"] != "Why the sea is salty" {
+			t.Errorf("properties[name] = %#v, want the first-class name", got.Properties["name"])
+		}
+	})
+
+	t.Run("an explicit prop_name wins over the mirror", func(t *testing.T) {
+		inheriting := &CompiledSchemaTypes{ObjectTypes: []CompiledType{{
+			Name:               "article",
+			Properties:         json.RawMessage(`{"headline":{"type":"string"}}`),
+			ResolvedProperties: json.RawMessage(`{"headline":{"type":"string"},"name":{"type":"string"}}`),
+		}}}
+		f := &fakeMemory{compiled: inheriting, createObjectResult: &GraphObject{ID: "o-nomirror"}}
+		e := echo.New()
+		e.POST("/objects", newServer(f).uiObjectCreate)
+
+		form := url.Values{}
+		form.Set("type", "article")
+		form.Set("name", "the title column")
+		form.Set("prop_name", "the property value")
+		post(e, form)
+
+		got := f.lastCreateObjectReq
+		if got == nil {
+			t.Fatal("CreateObject not called")
+		}
+		if got.Name == nil || *got.Name != "the title column" {
+			t.Errorf("first-class name = %v, want the title column", got.Name)
+		}
+		if got.Properties["name"] != "the property value" {
+			t.Errorf("properties[name] = %#v, want the submitted property value", got.Properties["name"])
 		}
 	})
 

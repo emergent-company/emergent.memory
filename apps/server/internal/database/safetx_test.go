@@ -16,8 +16,7 @@ import (
 func TestSafeTx_CommitThenRollback(t *testing.T) {
 	// Setup test database
 	ctx := context.Background()
-	testDB, err := testutil.SetupTestDB(ctx, "safetx")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "safetx")
 	defer testDB.Close()
 
 	// Begin a SafeTx
@@ -35,8 +34,7 @@ func TestSafeTx_CommitThenRollback(t *testing.T) {
 
 func TestSafeTx_RollbackWithoutCommit(t *testing.T) {
 	ctx := context.Background()
-	testDB, err := testutil.SetupTestDB(ctx, "safetx")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "safetx")
 	defer testDB.Close()
 
 	// Begin a SafeTx
@@ -50,8 +48,7 @@ func TestSafeTx_RollbackWithoutCommit(t *testing.T) {
 
 func TestSafeTx_DoubleCommit(t *testing.T) {
 	ctx := context.Background()
-	testDB, err := testutil.SetupTestDB(ctx, "safetx")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "safetx")
 	defer testDB.Close()
 
 	// Begin a SafeTx
@@ -69,8 +66,7 @@ func TestSafeTx_DoubleCommit(t *testing.T) {
 
 func TestSafeTx_DeferPattern(t *testing.T) {
 	ctx := context.Background()
-	testDB, err := testutil.SetupTestDB(ctx, "safetx")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "safetx")
 	defer testDB.Close()
 
 	// This test verifies the common defer pattern works correctly
@@ -100,8 +96,7 @@ func TestSafeTx_DeferPattern(t *testing.T) {
 
 func TestSafeTx_DeferPatternWithoutCommit(t *testing.T) {
 	ctx := context.Background()
-	testDB, err := testutil.SetupTestDB(ctx, "safetx")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "safetx")
 	defer testDB.Close()
 
 	// This test verifies the defer pattern rolls back on early return
@@ -126,12 +121,11 @@ func TestSafeTx_DeferPatternWithoutCommit(t *testing.T) {
 
 func TestSafeTx_TransactionIsolation(t *testing.T) {
 	ctx := context.Background()
-	testDB, err := testutil.SetupTestDB(ctx, "safetx")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "safetx")
 	defer testDB.Close()
 
 	// Create a temp table for testing
-	_, err = testDB.DB.ExecContext(ctx, `CREATE TEMP TABLE safetx_test (id serial primary key, value text)`)
+	_, err := testDB.DB.ExecContext(ctx, `CREATE TEMP TABLE safetx_test (id serial primary key, value text)`)
 	require.NoError(t, err)
 
 	// Insert in a transaction that gets rolled back

@@ -220,28 +220,33 @@ type fakeMemory struct {
 	discoveryRetries   []string // job ids passed to RetryDiscoveryJob
 	discoveryCancels   []string // job ids passed to CancelDiscoveryJob
 	discoveryStartErr  error
-	extractErr         error               // CreateExtractionJob failure
-	uploaded           []string            // filenames received via UploadDocument
-	uploadResult       *UploadResult       // non-nil overrides the UploadDocument result
-	extracted          []string            // document ids passed to CreateExtractionJob
-	deletedDocuments   []string            // document ids passed to DeleteDocument, in order
-	deleteDocErr       error               // DeleteDocument failure
-	summary            *ExtractionSummary  // returned by GetExtractionSummary
-	docContent         *string             // returned by GetDocumentContent (nil → "")
-	objects            []GraphObject       // returned by ListExtractionObjects
-	lookupObjects      []GraphObject       // returned by LookupGraphObjectByKey
-	lookupErr          error               // LookupGraphObjectByKey failure
-	lastLookupType     string              // last typeFilter passed to LookupGraphObjectByKey
-	lastLookupKey      string              // last key passed to LookupGraphObjectByKey
-	relns              []GraphRelationship // returned by ListRelationships
-	edgesErr           error               // GetObjectEdges failure, with the object still readable
-	branches           []Branch            // returned by ListBranches
-	extractionJobs     []ExtractionJob     // returned by ListExtractionJobs
-	extractionJobsErr  error               // ListProjectExtractionJobs failure
-	extractionJob      *ExtractionJob      // returned by GetExtractionJob (rich DTO with spans/cost/error details)
-	downloadDocBody    []byte              // raw bytes returned by DownloadDocument
-	downloadDocCT      string              // Content-Type returned by DownloadDocument
-	downloadDocErr     error               // DownloadDocument failure
+
+	// pending-pack install preview (GET /discovery-jobs/packs/:id/review)
+	packReviews       map[string]*packReview
+	packReviewErr     error
+	packReviewFetches []string
+	extractErr        error               // CreateExtractionJob failure
+	uploaded          []string            // filenames received via UploadDocument
+	uploadResult      *UploadResult       // non-nil overrides the UploadDocument result
+	extracted         []string            // document ids passed to CreateExtractionJob
+	deletedDocuments  []string            // document ids passed to DeleteDocument, in order
+	deleteDocErr      error               // DeleteDocument failure
+	summary           *ExtractionSummary  // returned by GetExtractionSummary
+	docContent        *string             // returned by GetDocumentContent (nil → "")
+	objects           []GraphObject       // returned by ListExtractionObjects
+	lookupObjects     []GraphObject       // returned by LookupGraphObjectByKey
+	lookupErr         error               // LookupGraphObjectByKey failure
+	lastLookupType    string              // last typeFilter passed to LookupGraphObjectByKey
+	lastLookupKey     string              // last key passed to LookupGraphObjectByKey
+	relns             []GraphRelationship // returned by ListRelationships
+	edgesErr          error               // GetObjectEdges failure, with the object still readable
+	branches          []Branch            // returned by ListBranches
+	extractionJobs    []ExtractionJob     // returned by ListExtractionJobs
+	extractionJobsErr error               // ListProjectExtractionJobs failure
+	extractionJob     *ExtractionJob      // returned by GetExtractionJob (rich DTO with spans/cost/error details)
+	downloadDocBody   []byte              // raw bytes returned by DownloadDocument
+	downloadDocCT     string              // Content-Type returned by DownloadDocument
+	downloadDocErr    error               // DownloadDocument failure
 	// Document version history (GET /api/documents/:id/versions).
 	documentVersions    []DocumentVersion
 	documentVersionsErr error
@@ -411,6 +416,7 @@ type fakeMemory struct {
 	objectCount          int                  // returned by CountObjects
 	objectCountErr       error                // CountObjects failure
 	lastCountBranch      string               // last branchID passed to CountObjects
+	lastCountType        string               // last type filter passed to CountObjects
 	searchResults        []ObjectSearchResult // returned by SearchObjects
 	searchHasMore        bool                 // returned by SearchObjects
 	searchObjectsErr     error                // SearchObjects failure
@@ -549,6 +555,16 @@ type fakeMemory struct {
 	deletedSkillID  string  // last id passed to DeleteSkill
 	restoredSkillID string  // last id passed to RestoreSkill
 	restoredPinned  bool    // last pin flag passed to RestoreSkill
+
+	skillFiles             []SkillFileMeta   // returned by ListSkillFiles
+	skillFilesErr          error             // failure for ListSkillFiles only
+	skillFileBodies        map[string][]byte // file path → bytes returned by DownloadSkillFile
+	skillFileCT            string            // content type DownloadSkillFile reports
+	skillFileErr           error             // failure for DownloadSkillFile
+	skillFileReadSkill     string            // last skill id passed to a file read
+	skillFileReadPath      string            // last file path passed to DownloadSkillFile
+	skillFileListCalls     int               // ListSkillFiles invocations
+	skillFileDownloadCalls int               // DownloadSkillFile invocations
 
 	skillProposals     []SkillCaptureProposal // returned by ListSkillCaptureProposals
 	skillProposalErr   error                  // failure for any proposal read/action
@@ -1562,6 +1578,22 @@ func (f *fakeMemory) CancelDiscoveryJob(ctx context.Context, jobID string) error
 	return nil
 }
 
+// GetPackReview answers the pending-pack install preview. A test sets
+// packReviews by pack id; an unset id answers with no preview, which is the
+// shape the page treats as "render the pack's name list".
+func (f *fakeMemory) GetPackReview(ctx context.Context, packID string) (*packReview, error) {
+	f.packReviewFetches = append(f.packReviewFetches, packID)
+	if f.packReviewErr != nil {
+		return nil, f.packReviewErr
+	}
+	if review, ok := f.packReviews[packID]; ok {
+		return review, nil
+	}
+	// No configured preview: the page falls back to the pack's own name list,
+	// which is the state of a pending pack nobody has asked the server about.
+	return nil, nil
+}
+
 func (f *fakeMemory) ListDocumentSourceCounts(ctx context.Context) ([]DocumentSourceCount, error) {
 	f.recordCatalog("ListDocumentSourceCounts")
 	if f.docSourceCountsErr != nil {
@@ -1964,11 +1996,12 @@ func (f *fakeMemory) ListGraphObjectsPage(ctx context.Context, p ObjectListParam
 	return out, f.nextPageCursor, nil
 }
 
-func (f *fakeMemory) CountObjects(ctx context.Context, branchID string) (int, error) {
+func (f *fakeMemory) CountObjects(ctx context.Context, branchID, typeName string) (int, error) {
 	if f.objectCountErr != nil {
 		return 0, f.objectCountErr
 	}
 	f.lastCountBranch = branchID
+	f.lastCountType = typeName
 	return f.objectCount, nil
 }
 
@@ -2563,6 +2596,40 @@ func (f *fakeMemory) RestoreSkill(ctx context.Context, id string, pin bool) (*Sk
 		}
 	}
 	return &Skill{ID: id, Name: "restored"}, nil
+}
+
+// ListSkillFiles and DownloadSkillFile mirror memory's bundle read routes. The
+// listing is metadata-only; the bytes come from skillFileBodies so a test can
+// pin what the gateway streams and which headers it sets. The call counters are
+// what let a route test prove a rejected request never reached the backend.
+func (f *fakeMemory) ListSkillFiles(ctx context.Context, skillID string) ([]SkillFileMeta, error) {
+	f.skillFileListCalls++
+	f.skillFileReadSkill = skillID
+	if f.skillFilesErr != nil {
+		return nil, f.skillFilesErr
+	}
+	return f.skillFiles, nil
+}
+
+func (f *fakeMemory) DownloadSkillFile(ctx context.Context, skillID, filePath string) (io.ReadCloser, string, error) {
+	f.skillFileDownloadCalls++
+	f.skillFileReadSkill = skillID
+	f.skillFileReadPath = filePath
+	if f.skillFileErr != nil {
+		return nil, "", f.skillFileErr
+	}
+	body, ok := f.skillFileBodies[filePath]
+	if !ok {
+		// Memory answers a non-2xx with the parsed envelope, so the fake does
+		// too: the download proxy classifies by carried status, not by the text
+		// of a plain error.
+		return nil, "", &memoryHTTPError{Status: http.StatusNotFound, Code: "not_found", Message: "file not found"}
+	}
+	contentType := f.skillFileCT
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	return io.NopCloser(bytes.NewReader(body)), contentType, nil
 }
 
 func (f *fakeMemory) ListSkillCaptureProposals(ctx context.Context, status string, limit int) ([]SkillCaptureProposal, error) {
