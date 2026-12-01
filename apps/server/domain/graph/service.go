@@ -5647,17 +5647,23 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		Relationships:                 responseRelSummaries,
 	}
 
+	// A block merge with a conflict applies nothing at all — it answers with the
+	// conflict report so a caller can choose a strategy. The write-policy guard
+	// must agree, or it would turn that report into 409 source_owned over a
+	// written-on-nothing merge (#1701).
+	appliesMerge := conflictCount == 0 && relConflict == 0 || strategy != "block"
+
 	// A merge that would version a target object owned by an exclusive source is
 	// refused before anything is written (#1701). A dry run still reports the
 	// plan — previewing is how a caller discovers the conflict.
-	if req.Execute {
+	if req.Execute && appliesMerge {
 		if err := s.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, strategy, settings.SimilarityAction, objectSummaries, targetObjects); err != nil {
 			return nil, err
 		}
 	}
 
 	// If execute is requested, apply merge transactionally.
-	if req.Execute && (conflictCount == 0 && relConflict == 0 || strategy != "block") {
+	if req.Execute && appliesMerge {
 		var reconcileLeft int
 		appliedCount, err := s.applyMerge(ctx, projectID, targetBranchID, settings, objectSummaries, relSummaries, sourceObjects, targetObjects, sourceRels, targetRels, &reconcileLeft) //nolint:staticcheck
 		if err != nil {

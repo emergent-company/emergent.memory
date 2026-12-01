@@ -464,3 +464,69 @@ func TestExternalRefUpsertStampsSourceOwnership(t *testing.T) {
 	_, err = svc.Patch(ctx, projectID, resp.ID, &graph.PatchGraphObjectRequest{Name: &name}, &person)
 	requireSourceOwnedRefusal(t, err)
 }
+
+// TestBlockMergeWithConflictReportsInsteadOfRefusing pins the same agreement at
+// the MergeBranch level: a `block` merge that found a conflict applies nothing,
+// so its answer must stay the conflict report even when the plan holds a summary
+// that would trip the write-policy guard if the merge ran. The guard only runs
+// for a merge that applies; the same branch with a strategy that applies is
+// refused.
+func TestBlockMergeWithConflictReportsInsteadOfRefusing(t *testing.T) {
+	ctx, db, repo, svc, projectID := setupDeterministicMergeTest(t, "graph_block_merge_policy")
+	sourceID := createTestSource(t, ctx, db, projectID, "block-merge-owner")
+	setSourceWritePolicy(t, ctx, db, sourceID, "exclusive")
+
+	barry := "Barry Farber"
+	_, err := svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type: "Person", Key: strPtr("policy-target"), Name: &barry,
+		Properties: map[string]any{"name": barry, "role": "host"},
+	}, nil)
+	require.NoError(t, err)
+	robin := "Robin Hood"
+	_, err = svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type: "Person", Key: strPtr("policy-conflict"), Name: &robin,
+		Properties: map[string]any{"name": robin, "role": "outlaw"},
+	}, nil)
+	require.NoError(t, err)
+
+	branch := &graph.Branch{ID: uuid.New(), ProjectID: projectID, Name: "block-src"}
+	require.NoError(t, repo.CreateBranch(ctx, branch))
+	// Additive change: a fast-forward into the exclusive source's object, which
+	// is a write and therefore guarded when the merge actually applies.
+	_, err = svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type: "Person", Key: strPtr("policy-target"), Name: &barry, BranchID: &branch.ID,
+		Properties: map[string]any{"name": barry, "role": "host", "city": "New York"},
+	}, nil)
+	require.NoError(t, err)
+	// A genuine value conflict on a different object, so a block merge stops.
+	_, err = svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type: "Person", Key: strPtr("policy-conflict"), Name: &robin, BranchID: &branch.ID,
+		Properties: map[string]any{"name": robin, "role": "noble"},
+	}, nil)
+	require.NoError(t, err)
+
+	// The fast-forward target belongs to the exclusive source.
+	_, err = db.ExecContext(ctx, `
+		UPDATE kb.graph_objects SET data_class = 'source', owner_source_id = ?
+		WHERE project_id = ? AND key = 'policy-target' AND branch_id IS NULL AND supersedes_id IS NULL`,
+		sourceID, projectID)
+	require.NoError(t, err)
+
+	resp, err := svc.MergeBranch(ctx, projectID, nil, &graph.BranchMergeRequest{
+		// Policy empty so the legacy conflict strategy is the effective action:
+		// a named preset would ignore ConflictStrategy.
+		SourceBranchID: branch.ID, Execute: true, ConflictStrategy: "block",
+	})
+	require.NoError(t, err, "a block merge that applies nothing must not be refused")
+	require.False(t, resp.Applied, "a block merge with a conflict applies nothing")
+	require.NotZero(t, resp.ConflictCount)
+	require.Nil(t, branchMergedAt(t, ctx, db, branch.ID))
+
+	_, err = svc.MergeBranch(ctx, projectID, nil, &graph.BranchMergeRequest{
+		SourceBranchID: branch.ID, Execute: true, ConflictStrategy: "enrich",
+	})
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr, "a merge that applies must be refused")
+	require.Equal(t, 409, appErr.HTTPStatus)
+	require.Nil(t, branchMergedAt(t, ctx, db, branch.ID))
+}
