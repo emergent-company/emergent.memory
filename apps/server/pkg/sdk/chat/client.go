@@ -299,8 +299,8 @@ func (c *Client) GetConversation(ctx context.Context, id string) (*ConversationW
 	return &result, nil
 }
 
-// UpdateConversation updates conversation properties.
-// Server: PATCH /api/chat/:id (requires chat:admin scope)
+// UpdateConversation updates conversation properties (title, draft text).
+// Server: PATCH /api/chat/:id (requires chat:use scope; owner-or-shared)
 func (c *Client) UpdateConversation(ctx context.Context, id string, req *UpdateConversationRequest) (*Conversation, error) {
 	var result Conversation
 	if err := c.patchJSON(ctx, c.base+"/api/chat/"+url.PathEscape(id), req, &result); err != nil {
@@ -310,7 +310,7 @@ func (c *Client) UpdateConversation(ctx context.Context, id string, req *UpdateC
 }
 
 // DeleteConversation permanently deletes a conversation and all its messages.
-// Server: DELETE /api/chat/:id → 200 {status: "deleted"} (requires chat:admin scope)
+// Server: DELETE /api/chat/:id → 200 {status: "deleted"} (requires chat:use scope; owner-or-shared)
 func (c *Client) DeleteConversation(ctx context.Context, id string) error {
 	req, err := c.prepareRequest(ctx, "DELETE", c.base+"/api/chat/"+url.PathEscape(id), nil)
 	if err != nil {

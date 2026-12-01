@@ -117,6 +117,7 @@ struct ChatsView: View {
                 onOpen: { open(summary) },
                 onArchive: { archive(summary) },
                 onUnarchive: { unarchive(summary) },
+                onRename: { title in rename(summary, to: title) },
                 onDelete: { pendingDelete = summary }
             )
             #if os(iOS)

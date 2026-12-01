@@ -109,6 +109,49 @@ func TestParseTypeUIView(t *testing.T) {
 			},
 		},
 		{
+			name: "media layout",
+			raw:  `{"view":{"layout":"media","subtitle":"role","inline":["email","born"]}}`,
+			check: func(t *testing.T, v *typeUIView) {
+				if v.Layout != "media" || v.Subtitle != "role" {
+					t.Errorf("layout/subtitle = %q/%q, want media/role", v.Layout, v.Subtitle)
+				}
+				if len(v.Inline) != 2 || v.Inline[0] != "email" || v.Inline[1] != "born" {
+					t.Errorf("inline = %v, want [email born]", v.Inline)
+				}
+			},
+		},
+		{
+			name: "teaser layout",
+			raw:  `{"view":{"layout":"teaser","date":"decided_on","text":"summary"}}`,
+			check: func(t *testing.T, v *typeUIView) {
+				if v.Layout != "teaser" || v.Date != "decided_on" || v.Text != "summary" {
+					t.Errorf("teaser = %+v, want decided_on/summary", v)
+				}
+			},
+		},
+		{
+			name: "stat layout alone is still a view",
+			raw:  `{"view":{"layout":"stat","number":"capacity_mwh","unit":"capacity_unit","subtitle":"technology"}}`,
+			check: func(t *testing.T, v *typeUIView) {
+				if v.Layout != "stat" || v.Number != "capacity_mwh" || v.Unit != "capacity_unit" || v.Subtitle != "technology" {
+					t.Errorf("stat = %+v, want number/unit/subtitle", v)
+				}
+				if len(v.Inline) != 0 || len(v.Sections) != 0 {
+					t.Errorf("stat = %+v, want no inline/sections", v)
+				}
+			},
+		},
+		{
+			name:    "unknown layout value is refused",
+			raw:     `{"view":{"layout":"carousel"}}`,
+			wantErr: true,
+		},
+		{
+			name:    "layout of the wrong type is refused",
+			raw:     `{"view":{"layout":["media"]}}`,
+			wantErr: true,
+		},
+		{
 			name:    "unknown key is refused",
 			raw:     `{"view":{"sectons":[{"relation":["serves"]}]}}`,
 			wantErr: true,
@@ -174,6 +217,9 @@ func TestParseTypeUIView(t *testing.T) {
 func TestTypeUIViewOfDegradesSilently(t *testing.T) {
 	if got := typeUIViewOf(jsonRaw(`{"view":{"nonsense":true}}`)); got != nil {
 		t.Fatalf("typeUIViewOf() = %+v, want nil for a malformed view", got)
+	}
+	if got := typeUIViewOf(jsonRaw(`{"view":{"layout":"carousel"}}`)); got != nil {
+		t.Fatalf("typeUIViewOf() = %+v, want nil for an unknown layout", got)
 	}
 	if got := typeUIViewOf(jsonRaw(`{"view":{"inline":["status"]}}`)); got == nil {
 		t.Fatal("typeUIViewOf() = nil for a valid view")
