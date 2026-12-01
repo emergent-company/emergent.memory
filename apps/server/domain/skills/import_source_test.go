@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -140,6 +141,22 @@ func TestParseSource_Forms(t *testing.T) {
 				Owner: "anthropics", Repo: "skills", Path: "skills/pdf"},
 		},
 		{
+			name: "shorthand with a .git suffix",
+			raw:  "acme/skills.git",
+			want: Source{Raw: "acme/skills.git", Form: FormGitHubShorthand, Owner: "acme", Repo: "skills"},
+		},
+		{
+			name: "shorthand with .git, ref and path",
+			raw:  "acme/skills.git@v1.2.0#skills/pdf",
+			want: Source{Raw: "acme/skills.git@v1.2.0#skills/pdf", Form: FormGitHubShorthand,
+				Owner: "acme", Repo: "skills", Ref: "v1.2.0", Path: "skills/pdf"},
+		},
+		{
+			name: "path containing a space",
+			raw:  "acme/skills#skill dir",
+			want: Source{Raw: "acme/skills#skill dir", Form: FormGitHubShorthand, Owner: "acme", Repo: "skills", Path: "skill dir"},
+		},
+		{
 			name: "shorthand qualified ref",
 			raw:  "acme/docs@refs/tags/v1.0.0#docs",
 			want: Source{Raw: "acme/docs@refs/tags/v1.0.0#docs", Form: FormGitHubShorthand,
@@ -193,7 +210,7 @@ func TestParseSource_Forms(t *testing.T) {
 			raw:    "https://artifacts.example.com/.well-known/agent-skills/index.json#pdf",
 			policy: allowArtifacts,
 			want: Source{Raw: "https://artifacts.example.com/.well-known/agent-skills/index.json#pdf", Form: FormWellKnown,
-				IndexURL: "https://artifacts.example.com/.well-known/agent-skills/index.json#pdf", IndexID: "pdf"},
+				IndexURL: "https://artifacts.example.com/.well-known/agent-skills/index.json", IndexID: "pdf"},
 		},
 		{
 			name:   "well-known index without an id",
@@ -258,7 +275,16 @@ func TestParseSource_Forms(t *testing.T) {
 		{name: "too many segments", raw: "acme/skills/extra", wantMessage: "not a recognised source"},
 		{name: "malformed owner", raw: "acme!/skills", wantMessage: "malformed owner"},
 		{name: "malformed ref", raw: "acme/skills@v1:2", wantMessage: "ref"},
-		{name: "whitespace in a source", raw: "acme/skills@v1 2", wantNotSource: true},
+		{name: "ref with an empty segment", raw: "acme/skills@a//b", wantMessage: "empty segment"},
+		{name: "ref with a dot segment", raw: "acme/skills@a/./b", wantMessage: "beginning with a dot"},
+		{name: "ref that is a dot", raw: "acme/skills@.", wantMessage: "beginning with a dot"},
+		{name: "ref that is a dot dot", raw: "acme/skills@..", wantMessage: "invalid"},
+		{name: "ref with a leading slash", raw: "acme/skills@/lead", wantMessage: "empty segment"},
+		{name: "ref with a trailing slash", raw: "github:acme/skills@trail/", wantMessage: "empty segment"},
+		{name: "ref with a space", raw: "acme/skills@a b", wantMessage: "invalid"},
+		{name: "ref ending in a dot", raw: "acme/skills@v1.", wantMessage: "ending with a dot"},
+		{name: "ref with a .lock segment", raw: "acme/skills@main.lock", wantMessage: ".lock"},
+		{name: "ref longer than a path component", raw: "acme/skills@" + strings.Repeat("a", 300), wantMessage: "longer than"},
 	}
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
@@ -272,6 +298,50 @@ func TestParseSource_Forms(t *testing.T) {
 				assert.Contains(t, err.Error(), tc.wantMessage)
 			}
 		})
+	}
+}
+
+// TestParseSource_CanonicalIdentity pins the identity rule the stored
+// provenance and the idempotency check will compare: GitHub's owner and
+// repository names are case-insensitive, so every spelling of one repository
+// names one source. A ref and a path are case-sensitive in git and keep their
+// case — lowercasing either would name a different revision or directory.
+func TestParseSource_CanonicalIdentity(t *testing.T) {
+	t.Parallel()
+
+	want := "github:acme/skills@v1.2.0#Skills/PDF"
+	spellings := []string{
+		"github:Acme/Skills@v1.2.0#Skills/PDF",
+		"ACME/skills@v1.2.0#Skills/PDF",
+		"acme/SKILLS@v1.2.0#Skills/PDF",
+		"acme/skills.git@v1.2.0#Skills/PDF",
+		"https://github.com/Acme/Skills/tree/v1.2.0/Skills/PDF",
+		"https://github.com/acme/skills.git/tree/v1.2.0/Skills/PDF",
+	}
+	for _, raw := range spellings {
+		t.Run(raw, func(t *testing.T) {
+			t.Parallel()
+			src, err := ParseSource(raw, allowArtifacts)
+			require.NoError(t, err)
+			assert.Equal(t, "acme", src.Owner)
+			assert.Equal(t, "skills", src.Repo)
+			assert.Equal(t, "v1.2.0", src.Ref, "a ref is case-sensitive and must keep its case")
+			assert.Equal(t, "Skills/PDF", src.Path, "a path is case-sensitive and must keep its case")
+			assert.Equal(t, want, src.Identity())
+			assert.Equal(t, raw, src.Raw, "the caller's spelling is kept for display")
+		})
+	}
+
+	// A different ref or path is a different source, so the identity is not
+	// collapsing what must stay distinct.
+	for _, raw := range []string{
+		"acme/skills@v1.2.1#Skills/PDF",
+		"acme/skills@v1.2.0#Skills/pdf",
+		"acme/skills@v1.2.0",
+	} {
+		src, err := ParseSource(raw, allowArtifacts)
+		require.NoError(t, err)
+		assert.NotEqual(t, want, src.Identity(), "%s must not collapse onto %s", raw, want)
 	}
 }
 
@@ -292,6 +362,13 @@ func TestParseSource_RefusesWithoutRequest(t *testing.T) {
 		"https://evil.example.com/x.zip",
 		"acme/skills#../../etc",
 		"https://github.com/acme/skills/issues/1",
+		"acme/skills@a//b",
+		"acme/skills@a/./b",
+		"acme/skills@.",
+		"acme/skills@/lead",
+		"acme/skills@trail/",
+		"acme/skills@a b",
+		"acme/skills@" + strings.Repeat("a", 300),
 	} {
 		t.Run(raw, func(t *testing.T) {
 			_, err := resolver.Parse(raw)
@@ -403,18 +480,18 @@ func TestResolveGitHub_RequestedRoot(t *testing.T) {
 	}
 }
 
-// TestResolveGitHub_DefaultRef proves a source that names no ref reads the
-// default branch rather than guessing one, and that the commit endpoint is
-// never asked for HEAD.
+// TestResolveGitHub_DefaultRef proves a source that names no ref resolves the
+// default branch's head in one request: the commit list answers it, so a no-ref
+// source costs exactly what a ref'd source costs (a resolution and a tree read),
+// and the commit endpoint is never asked for HEAD.
 func TestResolveGitHub_DefaultRef(t *testing.T) {
 	t.Parallel()
 
 	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/acme/skills":
-			writeJSON(t, w, `{"full_name":"acme/skills","default_branch":"trunk"}`)
-		case "/repos/acme/skills/commits/trunk":
-			_, _ = w.Write([]byte(testCommit))
+		case "/repos/acme/skills/commits":
+			assert.Equal(t, "1", r.URL.Query().Get("per_page"), "the default branch head is the first commit")
+			writeJSON(t, w, `[{"sha":"`+testCommit+`"}]`)
 		case "/repos/acme/skills/git/trees/" + testCommit:
 			writeJSON(t, w, `{"truncated":false,"tree":[{"path":"SKILL.md","type":"blob","sha":"a","size":1}]}`)
 		default:
@@ -430,9 +507,9 @@ func TestResolveGitHub_DefaultRef(t *testing.T) {
 	assert.Equal(t, testCommit, resolved.Commit)
 	assert.Equal(t, []SourceCandidate{{Path: "", Name: "skills"}}, resolved.Candidates)
 	calls := stub.recorded()
-	require.Len(t, calls, 3)
-	assert.Equal(t, "/repos/acme/skills", calls[0].uri)
-	assert.Equal(t, "/repos/acme/skills/commits/trunk", calls[1].uri)
+	require.Len(t, calls, 2, "a no-ref source must cost a resolution and a tree read, not a metadata read")
+	assert.Equal(t, "/repos/acme/skills/commits?per_page=1", calls[0].uri)
+	assert.Equal(t, "/repos/acme/skills/git/trees/"+testCommit+"?recursive=1", calls[1].uri)
 }
 
 // TestResolveGitHub_CommitRefMakesNoRefRequest proves a 40-hex ref is canonicalised
@@ -635,6 +712,70 @@ func TestResolveGitHub_PathRefusals(t *testing.T) {
 	})
 }
 
+// TestResolveGitHub_UninstallableTree pins the two entries that exist but cannot
+// be imported: a requested path that is a git submodule (its content lives in
+// another repository) and a SKILL.md that is a symbolic link (both extractors
+// refuse non-regular entries). Each is a 422 naming the path, so a caller learns
+// which path is the problem instead of being told it does not exist.
+func TestResolveGitHub_UninstallableTree(t *testing.T) {
+	t.Parallel()
+
+	const tree = `{"truncated":false,"tree":[
+		{"path":"vendor/lib","type":"commit","mode":"160000","sha":"sub"},
+		{"path":"skills/pdf/SKILL.md","type":"blob","mode":"120000","sha":"link","size":20},
+		{"path":"skills/xlsx/SKILL.md","type":"blob","mode":"100644","sha":"b","size":1}
+	]}`
+	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/skills/commits/main":
+			_, _ = w.Write([]byte(testCommit))
+		case "/repos/acme/skills/git/trees/" + testCommit:
+			writeJSON(t, w, tree)
+		default:
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+	})
+	resolver := resolverFor(stub, allowArtifacts)
+
+	t.Run("requested root is a submodule", func(t *testing.T) {
+		src, err := resolver.Parse("acme/skills@main#vendor/lib")
+		require.NoError(t, err)
+		_, err = resolver.ResolveGitHub(context.Background(), src, "")
+		appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+		assert.Equal(t, CodeSourceInvalidTree, appErr.Code)
+		assert.Contains(t, appErr.Message, "git submodule")
+		assert.Contains(t, appErr.Message, "vendor/lib")
+		assert.NotContains(t, appErr.Message, "does not exist")
+	})
+
+	t.Run("requested root is inside a submodule", func(t *testing.T) {
+		src, err := resolver.Parse("acme/skills@main#vendor/lib/deeper")
+		require.NoError(t, err)
+		_, err = resolver.ResolveGitHub(context.Background(), src, "")
+		appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+		assert.Equal(t, CodeSourceInvalidTree, appErr.Code)
+		assert.Contains(t, appErr.Message, "vendor/lib")
+	})
+
+	t.Run("symlinked SKILL.md", func(t *testing.T) {
+		src, err := resolver.Parse("acme/skills@main#skills")
+		require.NoError(t, err)
+		_, err = resolver.ResolveGitHub(context.Background(), src, "")
+		appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+		assert.Equal(t, CodeSourceInvalidTree, appErr.Code)
+		assert.Contains(t, appErr.Message, "skills/pdf/SKILL.md")
+		assert.Contains(t, appErr.Message, "symbolic link")
+	})
+
+	t.Run("a symlink outside the requested root is not in the way", func(t *testing.T) {
+		src, err := resolver.Parse("acme/skills@main#skills/xlsx")
+		require.NoError(t, err)
+		resolved, err := resolver.ResolveGitHub(context.Background(), src, "")
+		require.NoError(t, err)
+		assert.Equal(t, []SourceCandidate{{Path: "skills/xlsx", Name: "xlsx"}}, resolved.Candidates)
+	})
+}
+
 // TestSource_HostClass pins the host-class table the policy relies on: only the
 // GitHub forms are fetched from fixed hosts.
 func TestSource_HostClass(t *testing.T) {
@@ -685,22 +826,31 @@ func TestResolveGitHub_TreeRequestIsAtTheCommit(t *testing.T) {
 }
 
 // TestParseSource_GitHubTreePathNeedsRef guards the ambiguity rule: a path after
-// tree/ without a ref segment is not a source, rather than being guessed at.
+// tree/ without a ref segment is not a source, rather than being guessed at. The
+// refusal is the caller's 400 with the grammar in the message, not just any
+// error.
 func TestParseSource_GitHubTreePathNeedsRef(t *testing.T) {
 	t.Parallel()
 
-	if _, err := ParseSource("https://github.com/acme/skills/tree", allowArtifacts); err == nil {
-		t.Fatal("a tree URL without a ref must be refused")
-	}
+	_, err := ParseSource("https://github.com/acme/skills/tree", allowArtifacts)
+	appErr := requireAppError(t, err, http.StatusBadRequest)
+	assert.Equal(t, CodeSourceInvalid, appErr.Code)
+	assert.Contains(t, appErr.Message, "owner/repo or owner/repo/tree")
 }
 
-// TestResolveGitHub_NoDefaultBranch proves a repository that reports no default
-// branch is an upstream failure rather than a silent resolution of nothing.
-func TestResolveGitHub_NoDefaultBranch(t *testing.T) {
+// TestResolveGitHub_EmptyRepository proves the empty-repository answer stays an
+// upstream failure that names GitHub's status: the commit list replies 409, and
+// reporting that as the caller's bad source would make a content problem look
+// like a typo.
+func TestResolveGitHub_EmptyRepository(t *testing.T) {
 	t.Parallel()
 
 	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(t, w, `{"full_name":"acme/skills"}`)
+		if r.URL.Path != "/repos/acme/skills/commits" {
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+		w.WriteHeader(http.StatusConflict)
+		writeJSON(t, w, `{"message":"Git Repository is empty."}`)
 	})
 	resolver := resolverFor(stub, allowArtifacts)
 	src, err := resolver.Parse("acme/skills")
@@ -708,5 +858,6 @@ func TestResolveGitHub_NoDefaultBranch(t *testing.T) {
 	_, err = resolver.ResolveGitHub(context.Background(), src, "")
 	appErr := requireAppError(t, err, http.StatusBadGateway)
 	assert.Equal(t, CodeSourceUpstream, appErr.Code)
-	assert.Contains(t, appErr.Message, "no default branch")
+	assert.Contains(t, appErr.Message, "409")
+	assert.Equal(t, 1, stub.callCount(), "an empty repository must not be probed further")
 }

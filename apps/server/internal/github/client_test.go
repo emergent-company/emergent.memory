@@ -145,6 +145,98 @@ func TestListTree(t *testing.T) {
 	}
 }
 
+// TestListTreeEntries_KeepsNonBlobEntries pins what the entry form adds to
+// ListTree: directories, submodule gitlinks and the symlink mode, which is what
+// lets a caller explain why a path cannot be imported instead of reporting it as
+// missing or offering it as a candidate.
+func TestListTreeEntries_KeepsNonBlobEntries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requireAuth(t, r)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"truncated": false,
+			"tree": []map[string]any{
+				{"path": "docs", "type": "tree", "mode": "040000", "sha": "dir"},
+				{"path": "docs/guide.md", "type": "blob", "mode": "100644", "sha": "sha-guide", "size": 12},
+				{"path": "docs/link.md", "type": "blob", "mode": "120000", "sha": "sha-link", "size": 9},
+				{"path": "vendor/lib", "type": "commit", "mode": "160000", "sha": "sha-sub"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	entries, err := newTestClient(t, srv.URL, Config{}).ListTreeEntries(context.Background(), "acme/docs", "main")
+	if err != nil {
+		t.Fatalf("ListTreeEntries() error = %v", err)
+	}
+	if len(entries) != 4 {
+		t.Fatalf("ListTreeEntries() = %+v, want all four entries", entries)
+	}
+	if entries[1].IsSymlink() || !entries[2].IsSymlink() {
+		t.Errorf("symlink detection = %v/%v, want false/true", entries[1].IsSymlink(), entries[2].IsSymlink())
+	}
+	if !entries[3].IsSubmodule() || entries[3].Path != "vendor/lib" {
+		t.Errorf("submodule entry = %+v, want vendor/lib as a gitlink", entries[3])
+	}
+}
+
+// TestHeadCommit pins the one-request default-branch resolution: the commit list
+// answers the default branch's head, so a source without a ref costs what a
+// source with one costs.
+func TestHeadCommit(t *testing.T) {
+	const want = "0123456789abcdef0123456789abcdef01234567"
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requireAuth(t, r)
+		calls = append(calls, r.URL.RequestURI())
+		_ = json.NewEncoder(w).Encode([]map[string]any{{"sha": want}})
+	}))
+	defer srv.Close()
+
+	sha, err := newTestClient(t, srv.URL, Config{}).HeadCommit(context.Background(), "acme/docs")
+	if err != nil {
+		t.Fatalf("HeadCommit() error = %v", err)
+	}
+	if sha != want {
+		t.Fatalf("HeadCommit() = %q, want %q", sha, want)
+	}
+	if len(calls) != 1 || calls[0] != "/repos/acme/docs/commits?per_page=1" {
+		t.Fatalf("requests = %v, want exactly the one-call commit list", calls)
+	}
+}
+
+// TestHeadCommit_EmptyRepository pins the empty-repository answer: GitHub
+// replies 409, which reaches the caller as the package's *HTTPError so the
+// skills layer can report the status rather than a transport failure.
+func TestHeadCommit_EmptyRepository(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"message":"Git Repository is empty."}`))
+	}))
+	defer srv.Close()
+
+	_, err := newTestClient(t, srv.URL, Config{}).HeadCommit(context.Background(), "acme/docs")
+	httpErr, ok := errors.AsType[*HTTPError](err)
+	if !ok {
+		t.Fatalf("HeadCommit() error = %v, want *HTTPError", err)
+	}
+	if httpErr.StatusCode != http.StatusConflict {
+		t.Fatalf("status = %d, want %d", httpErr.StatusCode, http.StatusConflict)
+	}
+}
+
+// TestHeadCommit_NoCommits pins the guard for a body the endpoint should never
+// send: an empty list is malformed, not a commit.
+func TestHeadCommit_NoCommits(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+
+	if _, err := newTestClient(t, srv.URL, Config{}).HeadCommit(context.Background(), "acme/docs"); err == nil {
+		t.Fatal("HeadCommit(empty list) = nil error, want error")
+	}
+}
+
 func TestListTree_ResolvesDefaultBranch(t *testing.T) {
 	var sawTree bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -49,6 +49,10 @@ const (
 	CodeSourceNotFound = "source_not_found"
 	// CodeSourceNoSkill is a subtree that resolved but holds no SKILL.md.
 	CodeSourceNoSkill = "source_no_skill"
+	// CodeSourceInvalidTree is a resolved tree that cannot be imported: a skill
+	// directory whose SKILL.md is a symbolic link, or a path that is a git
+	// submodule, whose content lives in another repository.
+	CodeSourceInvalidTree = "source_invalid_tree"
 	// CodeSourceUpstream is any other upstream failure, including a rate limit,
 	// reported as a 502.
 	CodeSourceUpstream = "source_upstream_error"
@@ -119,7 +123,9 @@ type Source struct {
 	Raw  string
 	Form SourceForm
 
-	// GitHub form.
+	// GitHub form. Owner and Repo are canonical: GitHub treats both as
+	// case-insensitive, so they are lowercased at parse and Acme/Skills and
+	// acme/skills name one source. Raw keeps the caller's spelling for display.
 	Owner string
 	Repo  string
 	// Ref is a branch, tag, qualified ref or commit id, or "" for the
@@ -155,8 +161,9 @@ func (s Source) IsGitHub() bool {
 	return s.Form == FormGitHubShorthand || s.Form == FormGitHubTree
 }
 
-// Describe renders the source as owner/repo[@ref][#path] for an error message.
-// It never renders a token: a token is not a field of Source.
+// Describe renders the source as owner/repo[@ref][#path] for an error message,
+// with the canonical (lowercase) owner and repository. It never renders a token:
+// a token is not a field of Source.
 func (s Source) Describe() string {
 	switch {
 	case s.IsGitHub():
@@ -180,6 +187,25 @@ func (s Source) Describe() string {
 		return s.IndexURL
 	case s.Form == FormArchiveURL:
 		return s.ArchiveURL
+	}
+	return s.Raw
+}
+
+// Identity is the canonical identity of one source: the string a stored
+// provenance record and the idempotency check compare, so the same repository
+// written two ways is one source and not two. GitHub's owner and repository
+// names are case-insensitive and are lowercased at parse; a ref and a path are
+// case-sensitive in git and are kept exactly as written. Stored rows should
+// carry Identity(), not Describe(), because the form-specific prefix is what
+// keeps an archive URL from colliding with a repository of the same name.
+func (s Source) Identity() string {
+	switch {
+	case s.IsGitHub():
+		return "github:" + s.Describe()
+	case s.Form == FormWellKnown:
+		return "well-known:" + s.Describe()
+	case s.Form == FormArchiveURL:
+		return "archive:" + s.ArchiveURL
 	}
 	return s.Raw
 }
@@ -255,7 +281,10 @@ func parseGitHubTreeURL(raw string, u *url.URL) (Source, error) {
 	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
 		return invalid(fmt.Sprintf("a GitHub URL must name owner/repo; accepted source forms are %s", AcceptedForms))
 	}
-	src := Source{Raw: raw, Form: FormGitHubTree, Owner: parts[0], Repo: strings.TrimSuffix(parts[1], ".git")}
+	// GitHub's owner and repository names are case-insensitive, so the canonical
+	// fields are lowercased here; Raw keeps the caller's spelling.
+	src := Source{Raw: raw, Form: FormGitHubTree,
+		Owner: strings.ToLower(parts[0]), Repo: strings.ToLower(strings.TrimSuffix(parts[1], ".git"))}
 	if !githubfetch.OrgRepoRe.MatchString(src.Owner) || !githubfetch.OrgRepoRe.MatchString(src.Repo) ||
 		src.Owner == "." || src.Owner == ".." || src.Repo == "." || src.Repo == ".." {
 		return invalid("a GitHub URL has a malformed owner or repository name")
@@ -301,10 +330,14 @@ func parseGenericSourceURL(raw string, u *url.URL, policy outbound.Policy) (Sour
 		if strings.ContainsAny(id, "\x00\n\r\t ") {
 			return Source{}, sourceInvalid("a well-known entry id may not contain whitespace or control characters")
 		}
+		// The index URL is stored without the fragment: the entry id is a separate
+		// field, and keeping both in the URL would render it twice in a message.
+		indexURL := *u
+		indexURL.Fragment = ""
 		return Source{
 			Raw:      raw,
 			Form:     FormWellKnown,
-			IndexURL: u.String(),
+			IndexURL: indexURL.String(),
 			IndexID:  id,
 		}, nil
 	}
@@ -358,7 +391,12 @@ func parseGitHubShorthand(raw, body string) (Source, error) {
 		return Source{}, sourceInvalid(fmt.Sprintf(
 			"%q is not a recognised source; accepted source forms are %s", raw, AcceptedForms))
 	}
-	src.Owner, src.Repo = parts[0], parts[1]
+	// A trailing .git is accepted on both GitHub spellings, so a URL copied as a
+	// clone command and the same repository written as owner/repo are one source.
+	// Owner and repository names are case-insensitive in GitHub; lowercasing them
+	// is what makes Acme/Skills and acme/skills one canonical identity.
+	src.Owner = strings.ToLower(parts[0])
+	src.Repo = strings.ToLower(strings.TrimSuffix(parts[1], ".git"))
 	if !githubfetch.OrgRepoRe.MatchString(src.Owner) || !githubfetch.OrgRepoRe.MatchString(src.Repo) ||
 		src.Owner == "." || src.Owner == ".." || src.Repo == "." || src.Repo == ".." {
 		return Source{}, sourceInvalid(fmt.Sprintf(
@@ -367,15 +405,45 @@ func parseGitHubShorthand(raw, body string) (Source, error) {
 	return src, nil
 }
 
-// validateRef constrains a ref to what githubfetch.RefRe allows for the tarball
-// path (the same ref is passed there later), and refuses the separators git
-// itself refuses. A 40-hex commit passes unchanged; ResolveRef canonicalises it.
+// maxRefBytes bounds a ref. Git documents no length cap, but a ref is a
+// sequence of path components on whatever host checks the repository out, and a
+// component longer than 255 bytes is refused by common filesystems; a ref past
+// that is a mistake or a probe, not a branch.
+const maxRefBytes = 255
+
+// validateRef accepts a ref git itself can hold and that the request path can
+// carry: per segment, no empty segment (so no leading, trailing or doubled "/"),
+// no component beginning with "." (which covers "." and ".."), no component
+// ending in "." or ".lock", and only the characters githubfetch.RefRe admits.
+//
+// It runs at parse time on purpose. A ref like "a/./b" used to pass the old
+// checks and then fail inside the request path with a plain error, which the
+// resolver classified as a 502 "could not reach GitHub"; a malformed ref is the
+// caller's 400 and costs no request.
 func validateRef(ref string) error {
 	if ref == "" {
 		return errors.New("a source names an empty ref; drop the @ or name a branch, tag or commit")
 	}
-	if !githubfetch.RefRe.MatchString(ref) || strings.Contains(ref, "..") || strings.HasPrefix(ref, "/") {
+	if len(ref) > maxRefBytes {
+		return fmt.Errorf("ref %q is longer than %d bytes", ref, maxRefBytes)
+	}
+	if !githubfetch.RefRe.MatchString(ref) || strings.Contains(ref, "..") {
 		return fmt.Errorf("ref %q is invalid", ref)
+	}
+	// modelref:allow — this splits a git ref into segments to refuse an empty
+	// component, a dot-leading component and a .lock component, not a routed
+	// model name, so modelref.Parse does not apply.
+	for _, segment := range strings.Split(ref, "/") {
+		switch {
+		case segment == "":
+			return fmt.Errorf("ref %q has an empty segment", ref)
+		case strings.HasPrefix(segment, "."):
+			return fmt.Errorf("ref %q has a segment beginning with a dot", ref)
+		case strings.HasSuffix(segment, "."):
+			return fmt.Errorf("ref %q has a segment ending with a dot", ref)
+		case strings.HasSuffix(segment, ".lock"):
+			return fmt.Errorf("ref %q has a .lock segment, which git refuses", ref)
+		}
 	}
 	return nil
 }
@@ -423,10 +491,15 @@ func cutPrefixFold(s, prefix string) (string, bool) {
 
 // looksLikeLocalPath reports whether an input is shaped like a local path rather
 // than a GitHub shorthand. A single segment is a directory or file name; a
-// leading ".", "/" or "~" is a filesystem path; a backslash, an embedded space
-// or a trailing separator is too. A two-segment name that passes the shorthand
-// grammar is accepted as owner/repo — the two are genuinely indistinguishable,
-// which is why the CLI decides local-vs-source by looking at the filesystem.
+// leading ".", "/" or "~" is a filesystem path; a backslash or a trailing
+// separator is too. A two-segment name that passes the shorthand grammar is
+// accepted as owner/repo — the two are genuinely indistinguishable, which is why
+// the CLI decides local-vs-source by looking at the filesystem.
+//
+// A space is not a signal: a repository path is allowed to contain one, so a
+// shorthand like acme/skills#skill dir keeps its path rather than being read as
+// a local directory. A single word with a space is still a path by the
+// single-segment rule.
 func looksLikeLocalPath(s string) bool {
 	switch {
 	case strings.HasPrefix(s, "."), strings.HasPrefix(s, "/"),
@@ -435,8 +508,6 @@ func looksLikeLocalPath(s string) bool {
 	case strings.Contains(s, `\`):
 		return true
 	case strings.HasSuffix(s, "/"):
-		return true
-	case strings.ContainsAny(s, " \t"):
 		return true
 	}
 	return !strings.Contains(s, "/")
@@ -543,32 +614,24 @@ func (r *SourceResolver) ResolveGitHub(ctx context.Context, src Source, token st
 	}
 
 	repo := src.Owner + "/" + src.Repo
-	ref := src.Ref
-	if ref == "" {
-		// The commit endpoint takes a branch name, not HEAD, so the default branch
-		// is read first. It is one extra anonymous request for a source that names
-		// no ref, and it is what keeps a public repository installable without a
-		// token.
-		meta, err := client.GetRepo(ctx, repo)
-		if err != nil {
-			return ResolvedSource{}, r.upstreamError(err, src)
-		}
-		ref = strings.TrimSpace(meta.DefaultBranch)
-		if ref == "" {
-			return ResolvedSource{}, sourceUpstream(fmt.Sprintf(
-				"GitHub reports no default branch for %s, so name a ref", src.Describe()))
-		}
+	var commit string
+	if src.Ref == "" {
+		// The default branch's head comes from the commit list in one request, so a
+		// source without a ref costs what a ref'd source costs: one resolution and
+		// one tree read. (The commit endpoint takes a branch name, so resolving the
+		// default branch through it would need the metadata read first.)
+		commit, err = client.HeadCommit(ctx, repo)
+	} else {
+		commit, err = client.ResolveRef(ctx, src.Owner, src.Repo, src.Ref)
 	}
-
-	commit, err := client.ResolveRef(ctx, src.Owner, src.Repo, ref)
 	if err != nil {
 		return ResolvedSource{}, r.upstreamError(err, src)
 	}
-	blobs, err := client.ListTree(ctx, repo, commit)
+	entries, err := client.ListTreeEntries(ctx, repo, commit)
 	if err != nil {
 		return ResolvedSource{}, r.upstreamError(err, src)
 	}
-	candidates, err := expandCandidates(src, commit, blobs)
+	candidates, err := expandCandidates(src, commit, entries)
 	if err != nil {
 		return ResolvedSource{}, err
 	}
@@ -628,21 +691,57 @@ func sourceUpstream(message string) *apperror.Error {
 	return apperror.New(http.StatusBadGateway, CodeSourceUpstream, message)
 }
 
+// invalidTree is a 422: the tree resolved, but what it holds where the source
+// points cannot be installed (or read at all, for a submodule). The message
+// names the path, because the caller's next move is to look at exactly it.
+func invalidTree(message string) *apperror.Error {
+	return apperror.New(http.StatusUnprocessableEntity, CodeSourceInvalidTree, message)
+}
+
 // expandCandidates finds the skill directories a resolved tree holds, under the
 // subtree src.Path names.
-func expandCandidates(src Source, commit string, blobs []github.Blob) ([]SourceCandidate, error) {
+func expandCandidates(src Source, commit string, entries []github.TreeEntry) ([]SourceCandidate, error) {
 	root := src.Path
+	inRoot := func(p string) bool {
+		return root == "" || p == root || strings.HasPrefix(p, root+"/")
+	}
+
+	// A requested root that is a submodule, or that lies inside one, is in the
+	// tree but its content is not: name the submodule rather than reporting a
+	// path that plainly exists as missing.
+	if root != "" {
+		for _, entry := range entries {
+			if entry.IsSubmodule() && (entry.Path == root || strings.HasPrefix(root, entry.Path+"/")) {
+				return nil, invalidTree(fmt.Sprintf(
+					"path %q is a git submodule (%s) in %s at %s; a submodule's content lives in another repository, "+
+						"so import the skill from that repository instead",
+					root, entry.Path, src.Describe(), commit))
+			}
+		}
+	}
+
+	// A symlinked SKILL.md cannot be installed: both extractors refuse every
+	// non-regular entry, so this names the path before a candidate is offered for
+	// something the install would then fail on.
+	for _, entry := range entries {
+		if inRoot(entry.Path) && path.Base(entry.Path) == SkillDirFile && entry.IsSymlink() {
+			return nil, invalidTree(fmt.Sprintf(
+				"%s in %s at %s is a symbolic link, which a skill import cannot install; replace it with a regular file",
+				entry.Path, src.Describe(), commit))
+		}
+	}
+
 	dirs := make(map[string]struct{})
 	exists := root == ""
-	for _, blob := range blobs {
-		if root != "" && blob.Path != root && !strings.HasPrefix(blob.Path, root+"/") {
+	for _, entry := range entries {
+		if !inRoot(entry.Path) {
 			continue
 		}
 		exists = true
-		if path.Base(blob.Path) != SkillDirFile {
+		if entry.Type != "blob" || path.Base(entry.Path) != SkillDirFile {
 			continue
 		}
-		dir := path.Dir(blob.Path)
+		dir := path.Dir(entry.Path)
 		if dir == "." {
 			dir = ""
 		}
@@ -677,7 +776,7 @@ func expandCandidates(src Source, commit string, blobs []github.Blob) ([]SourceC
 	}
 	sort.Strings(paths)
 	if len(paths) == 0 {
-		return nil, noSkillBelow(src, commit, blobs, root)
+		return nil, noSkillBelow(src, commit, entries, root)
 	}
 	out := make([]SourceCandidate, len(paths))
 	for i, dir := range paths {
@@ -689,16 +788,16 @@ func expandCandidates(src Source, commit string, blobs []github.Blob) ([]SourceC
 // noSkillBelow is the 422 for a subtree that resolved but holds no skill. It
 // names the paths that are there, because "no SKILL.md" alone leaves a caller
 // guessing whether the path was right.
-func noSkillBelow(src Source, commit string, blobs []github.Blob, root string) *apperror.Error {
+func noSkillBelow(src Source, commit string, entries []github.TreeEntry, root string) *apperror.Error {
 	paths := make([]string, 0, maxNamedPaths)
 	seen := make(map[string]struct{})
-	for _, blob := range blobs {
-		if root != "" && blob.Path != root && !strings.HasPrefix(blob.Path, root+"/") {
+	for _, entry := range entries {
+		if root != "" && entry.Path != root && !strings.HasPrefix(entry.Path, root+"/") {
 			continue
 		}
 		// Name the entry at the level asked about: the first segment below the
 		// root, as a directory when it has children.
-		rest := strings.TrimPrefix(strings.TrimPrefix(blob.Path, root), "/")
+		rest := strings.TrimPrefix(strings.TrimPrefix(entry.Path, root), "/")
 		// modelref:allow — this splits a repository path to name the first entry
 		// below the requested root, not a routed model name, so modelref.Parse
 		// does not apply.
