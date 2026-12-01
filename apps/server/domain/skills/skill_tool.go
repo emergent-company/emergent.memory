@@ -65,6 +65,14 @@ type SkillToolDeps struct {
 	// adds a directory to the catalog and the tool result; nothing depends on
 	// it being set.
 	Layout *SkillLayout
+	// NeedsSandbox names the skills whose stored bundle contains an executable
+	// file in a run that has no workspace, so their scripts cannot run here. It
+	// is computed ONCE per run by the executor (SkillsNeedingSandbox, one
+	// file-metadata read) and threaded into both catalog builders so the system
+	// instruction and this tool's description cannot disagree about a skill. It
+	// is nil for a run with a workspace, where the scripts do run — so nothing
+	// is marked there.
+	NeedsSandbox map[string]bool
 }
 
 // BuildSkillTool creates the `skill` ADK tool for an agent run.
@@ -109,10 +117,16 @@ func BuildSkillTool(ctx context.Context, deps SkillToolDeps) (tool.Tool, error) 
 	// Bundle reads are an optional capability: without it the tool serves the
 	// body exactly as it did before bundles existed.
 	files, _ := deps.Repo.(skillFileRepo)
-	loader := &skillLoader{byName: byName, deps: deps, files: files, layout: deps.Layout}
+	loader := &skillLoader{
+		byName:       byName,
+		deps:         deps,
+		files:        files,
+		layout:       deps.Layout,
+		needsSandbox: deps.NeedsSandbox,
+	}
 
 	// Build the available_skills XML block for the tool description
-	desc := buildSkillListXML(advertised, len(all), deps.Layout)
+	desc := buildSkillListXML(advertised, len(all), deps.Layout, deps.NeedsSandbox)
 
 	inputSchema := &jsonschema.Schema{
 		Type: "object",
@@ -150,6 +164,10 @@ type skillLoader struct {
 	deps   SkillToolDeps
 	files  skillFileRepo // nil when the repo has no bundle-file capability
 	layout *SkillLayout  // nil when nothing was materialised into a workspace
+	// needsSandbox names the skills whose scripts cannot run in this run (no
+	// workspace). It is the executor's one file-map read for the whole run, so
+	// the result cannot contradict the catalog the model was given.
+	needsSandbox map[string]bool
 }
 
 // load implements one `skill` call: the body plus its file list, or one file by
@@ -193,6 +211,12 @@ func (l *skillLoader) load(ctx context.Context, args map[string]any) map[string]
 		if metas, err := l.files.ListFiles(ctx, s.ID); err == nil && len(metas) > 0 {
 			result["files"] = fileMetadataList(metas)
 		}
+	}
+	// The run cannot run this skill's scripts (it has no workspace), and the
+	// executor's one file-map read says this skill stores an executable. The
+	// same sentence is in the catalog entry the model already read.
+	if l.needsSandbox[s.Name] {
+		result["sandbox_note"] = SandboxUnavailableNote
 	}
 	return result
 }
@@ -322,8 +346,10 @@ func filterByDeclaredSkills(deps SkillToolDeps, all []*Skill) []*Skill {
 // into the skill tool's description so the LLM knows what skills are available.
 // A skill whose files were materialised into the workspace names its directory;
 // a body-only skill, or a run with no workspace, produces exactly the entry it
-// produced before bundles existed.
-func buildSkillListXML(skills []*Skill, total int, layout *SkillLayout) string {
+// produced before bundles existed. A skill whose stored files contain an
+// executable, in a run with no workspace (needsSandbox), states that its scripts
+// cannot run here — the same sentence the system instruction carries.
+func buildSkillListXML(skills []*Skill, total int, layout *SkillLayout, needsSandbox map[string]bool) string {
 	var b strings.Builder
 
 	b.WriteString("Load a named skill to get detailed workflow instructions.\n\n")
@@ -340,6 +366,9 @@ func buildSkillListXML(skills []*Skill, total int, layout *SkillLayout) string {
 		if dir := layout.PathFor(s.Name); dir != "" {
 			fmt.Fprintf(&b, "    <files>supporting files are on disk at %s: %s</files>\n",
 				dir, layout.FileList(s.Name, 20))
+		}
+		if needsSandbox[s.Name] {
+			fmt.Fprintf(&b, "    <scripts>%s</scripts>\n", SandboxUnavailableNote)
 		}
 		fmt.Fprintf(&b, "  </skill>\n")
 	}

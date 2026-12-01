@@ -44,6 +44,62 @@ func (w sandboxSkillWriter) WriteFile(ctx context.Context, path string, content 
 	})
 }
 
+// runHasWorkspace reports whether the run has a usable workspace. It is the
+// same predicate runPipeline uses to add the workspace tools (executor.go:4090)
+// and the workspace instruction (executor.go:4272), so "has a workspace" means
+// one thing in the code. A degraded provisioning attempt is not a workspace: it
+// is recorded as no workspace and the run degrades to store-backed reads.
+func runHasWorkspace(wsResult *sandbox.ProvisioningResult) bool {
+	return wsResult != nil && wsResult.Workspace != nil && !wsResult.Degraded
+}
+
+// resolveSkillNeedsSandbox computes, once per run, the skills whose stored file
+// set contains an executable while the run has nowhere to run it. The mark is
+// present only when the run has no workspace — a workspace can run the script,
+// so nothing is flagged there and no read is paid for it.
+//
+// The selection matches the two builders exactly: the skill tool's declared set
+// (including the legacy "skill"-in-tools wildcard) and the prompt's
+// SelectForAgent set are the same set, because both call SelectForAgent.
+//
+// A nil result is the common case and means "mark nothing": no workspace
+// question, no skill opted in, no bundle capability, or a read failure. The
+// catalog then reads exactly as it did before this mark existed.
+func (ae *AgentExecutor) resolveSkillNeedsSandbox(ctx context.Context, req ExecuteRequest, wsResult *sandbox.ProvisioningResult) map[string]bool {
+	if ae == nil || ae.skillRepo == nil || req.AgentDefinition == nil {
+		return nil
+	}
+	def := req.AgentDefinition
+
+	// Only a run that can carry the skill tool (or the prompt block) has a
+	// catalog to mark: skills/auto-load declared, or the legacy "skill" entry.
+	optedIn := len(def.Skills) > 0 || def.AutoLoadSkills
+	if !optedIn {
+		for _, t := range def.Tools {
+			if t == "skill" {
+				optedIn = true
+				break
+			}
+		}
+	}
+	if !optedIn || runHasWorkspace(wsResult) {
+		return nil
+	}
+
+	all, err := ae.skillRepo.FindForAgent(ctx, req.ProjectID, req.OrgID)
+	if err != nil || len(all) == 0 {
+		return nil
+	}
+
+	// The legacy opt-in advertises every skill, exactly like buildSkillTool.
+	declared := def.Skills
+	if len(declared) == 0 && !def.AutoLoadSkills {
+		declared = []string{"*"}
+	}
+	matched := skills.SelectForAgent(declared, def.AutoLoadSkills, def.Name, all)
+	return skills.SkillsNeedingSandbox(ctx, ae.skillRepo, matched)
+}
+
 // materializeSkills writes the run's matched skills into its workspace before
 // the first model call and records where they landed on req.SkillLayout.
 //
