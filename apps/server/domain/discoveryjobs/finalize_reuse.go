@@ -7,6 +7,27 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/typehygiene"
 )
 
+// includedTypesToDiscovered projects a finalize request's types onto the
+// discovered shape the extraction-prompt builders consume. The parent edge is
+// part of that shape: a finalized pack keeps the catalogue edge (the pack itself
+// is built with it), so the prompt input must carry the same tree rather than a
+// flat list of names (#1665).
+func includedTypesToDiscovered(types []IncludedType) []DiscoveredType {
+	out := make([]DiscoveredType, len(types))
+	for i, t := range types {
+		out[i] = DiscoveredType{
+			TypeName:           t.TypeName,
+			Parent:             t.Parent,
+			Description:        t.Description,
+			Properties:         t.Properties,
+			RequiredProperties: t.RequiredProperties,
+			ExampleInstances:   t.ExampleInstances,
+			Frequency:          t.Frequency,
+		}
+	}
+	return out
+}
+
 // resolveIncludedTypes converges a finalize request's types and relationship
 // endpoints onto the names the project already uses, in the same
 // reuse-then-parent order the auto apply path runs (#1620):
@@ -41,18 +62,7 @@ func (s *Service) resolveIncludedTypes(
 		return types, relationships
 	}
 
-	discovered := make([]DiscoveredType, len(types))
-	for i, t := range types {
-		discovered[i] = DiscoveredType{
-			TypeName:           t.TypeName,
-			Parent:             t.Parent,
-			Description:        t.Description,
-			Properties:         t.Properties,
-			RequiredProperties: t.RequiredProperties,
-			ExampleInstances:   t.ExampleInstances,
-			Frequency:          t.Frequency,
-		}
-	}
+	discovered := includedTypesToDiscovered(types)
 
 	// Branch 1: the semantic merge the discovery run runs before it reconciles.
 	discovered = s.mergeSemanticallySimilarTypes(ctx, discovered, registered, current)
