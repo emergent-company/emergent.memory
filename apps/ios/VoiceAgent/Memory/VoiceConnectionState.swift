@@ -38,21 +38,21 @@ enum VoiceConnectionState: Equatable {
     ) -> VoiceConnectionState {
         switch phase {
         case .idle, .failed:
-            return latched == .dropped ? .dropped : .live
+            latched == .dropped ? .dropped : .live
         case .connecting:
-            return .live
+            .live
         case .connected:
             switch roomState {
             case .reconnecting:
-                return .reconnecting
+                .reconnecting
             case .connecting:
                 // A full reconnect re-enters `.connecting` before it is back:
                 // keep the strip instead of blinking it away.
-                return latched == .reconnecting ? .reconnecting : .live
+                latched == .reconnecting ? .reconnecting : .live
             case .disconnected, .disconnecting:
-                return .dropped
+                .dropped
             case .connected:
-                return .live
+                .live
             }
         }
     }
