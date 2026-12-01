@@ -3,12 +3,10 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"flag"
 	"fmt"
 	"os"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
 	"github.com/emergent-company/emergent.memory/internal/dbtarget"
@@ -90,8 +88,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Connect to database
-	db, err := sql.Open("pgx", dbURL)
+	// Connect to database. OpenDB installs a notice handler, so a migration that
+	// reports what it did through RAISE NOTICE/RAISE INFO (00330 names every
+	// retired duplicate type) is visible to the operator instead of being
+	// dropped by the driver (issue #1664).
+	db, err := migrate.OpenDB(dbURL, os.Stderr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error connecting to database: %v\n", err)
 		os.Exit(1)
@@ -266,7 +267,8 @@ Host/port precedence: DATABASE_URL > DB_HOST/DB_PORT > POSTGRES_HOST/POSTGRES_PO
                       > MEMORY_PG_HOST/MEMORY_PG_PORT > built-in localhost:5432.
 
 The resolved target (host, port, database, user) is printed at startup, before
-any migration runs.
+any migration runs. PostgreSQL NOTICE and INFO messages raised by a migration are
+printed to stderr as they happen, so a migration's operator report is visible.
 
 Fail-closed: a mutating command (up, up-to, down, mark-applied) REFUSES to run
 when the resolved target is loopback (localhost, 127.0.0.1, ::1, 0.0.0.0) unless
