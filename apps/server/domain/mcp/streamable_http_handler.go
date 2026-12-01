@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 
@@ -304,7 +305,7 @@ func (h *StreamableHTTPHandler) handleGET(c *echo.Context, protocolVersion strin
 	}
 
 	// Set up SSE stream
-	w := c.Response()
+	w := echoresp.Writer(c)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/events"
@@ -694,7 +695,7 @@ func (h *A2AHandler) streamRun(
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
-	writer := sse.NewWriter(c.Response())
+	writer := sse.NewWriter(echoresp.Writer(c))
 	if err := writer.Start(); err != nil {
 		return writeA2AError(c, NewA2AError(A2ACodeInvalidAgentResponse, A2AReasonInvalidAgentResponse, "SSE streaming not supported"))
 	}

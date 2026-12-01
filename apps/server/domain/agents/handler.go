@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 
@@ -3015,7 +3016,7 @@ func (h *Handler) GetRunLogs(c *echo.Context) error {
 		c.Response().Header().Set("X-Content-Type-Options", "nosniff")
 		c.Response().WriteHeader(http.StatusOK)
 
-		flusher, canFlush := c.Response().(http.Flusher)
+		flusher, canFlush := echoresp.Writer(c).(http.Flusher)
 		for _, entry := range entries {
 			var line string
 			switch entry.Kind {
@@ -3053,7 +3054,7 @@ func (h *Handler) GetRunLogs(c *echo.Context) error {
 	}
 
 	// SSE mode (default)
-	writer := sse.NewWriter(c.Response())
+	writer := sse.NewWriter(echoresp.Writer(c))
 	if err := writer.Start(); err != nil {
 		return apperror.NewInternal("SSE streaming not supported", err)
 	}

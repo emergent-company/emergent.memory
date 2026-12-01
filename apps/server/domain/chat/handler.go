@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 	"go.opentelemetry.io/otel/attribute"
@@ -1102,7 +1103,7 @@ func (h *Handler) StreamChat(c *echo.Context) error {
 	}
 
 	// Now that validation is done and conversation is ready, start SSE streaming
-	w := c.Response()
+	w := echoresp.Writer(c)
 	sseWriter := sse.NewWriter(w)
 	if err := sseWriter.Start(); err != nil {
 		return apperror.ErrInternal.WithMessage("failed to start SSE stream")
@@ -2455,7 +2456,7 @@ func (h *Handler) QueryStream(c *echo.Context) error {
 	}
 
 	// Start SSE stream.
-	sseWriter := sse.NewWriter(c.Response())
+	sseWriter := sse.NewWriter(echoresp.Writer(c))
 	if err := sseWriter.Start(); err != nil {
 		return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 	}
@@ -2551,7 +2552,7 @@ func (h *Handler) AskStream(c *echo.Context) error {
 	}
 	if agentProjectID == "" {
 		// No project available at all — fall back to a helpful static message.
-		sseWriter := sse.NewWriter(c.Response())
+		sseWriter := sse.NewWriter(echoresp.Writer(c))
 		if err := sseWriter.Start(); err != nil {
 			return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 		}
@@ -2630,7 +2631,7 @@ func (h *Handler) AskStream(c *echo.Context) error {
 	}
 
 	// Start SSE stream.
-	sseWriter := sse.NewWriter(c.Response())
+	sseWriter := sse.NewWriter(echoresp.Writer(c))
 	if err := sseWriter.Start(); err != nil {
 		return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 	}
@@ -3113,7 +3114,7 @@ func (h *Handler) RememberStream(c *echo.Context) error {
 		})
 
 	default: // "stream"
-		sseWriter := sse.NewWriter(c.Response())
+		sseWriter := sse.NewWriter(echoresp.Writer(c))
 		if err := sseWriter.Start(); err != nil {
 			return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 		}
@@ -3614,7 +3615,7 @@ func (h *Handler) RememberFile(c *echo.Context) error {
 		})
 
 	default: // "stream"
-		sseWriter := sse.NewWriter(c.Response())
+		sseWriter := sse.NewWriter(echoresp.Writer(c))
 		if err := sseWriter.Start(); err != nil {
 			return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 		}
@@ -3911,7 +3912,7 @@ func (h *Handler) ForgetStream(c *echo.Context) error {
 		})
 
 	default: // "stream"
-		sseWriter := sse.NewWriter(c.Response())
+		sseWriter := sse.NewWriter(echoresp.Writer(c))
 		if err := sseWriter.Start(); err != nil {
 			return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 		}

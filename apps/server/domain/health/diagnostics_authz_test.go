@@ -125,7 +125,7 @@ func TestDiagnosticsAuthz(t *testing.T) {
 }
 
 // TestPlatformGateDoesNotLeakToUnrelatedPaths is the regression guard for the
-// Echo v4.15 group-middleware catch-all: registering the platform gate under an
+// Echo group-middleware catch-all: registering the platform gate under an
 // EMPTY-prefix group (e.Group("")) auto-registers a global "/*" RouteNotFound
 // catch-all, so RequireAuth + RequireSuperadminFull would run on every
 // otherwise-unmatched request and leak 401/403 onto unrelated paths (including

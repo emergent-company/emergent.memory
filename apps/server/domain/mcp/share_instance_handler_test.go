@@ -450,9 +450,9 @@ func TestShareAdminScopeGuardRejectsShareToken(t *testing.T) {
 		nextCalled := false
 		err := guard(func(*echo.Context) error { nextCalled = true; return nil })(newCtx(shareToken))
 		require.Error(t, err)
-		he, ok := err.(*echo.HTTPError)
-		require.True(t, ok, "expected echo.HTTPError, got %T", err)
-		assert.Equal(t, http.StatusForbidden, he.Code)
+		he, ok := err.(*apperror.StructuredHTTPError)
+		require.True(t, ok, "expected *apperror.StructuredHTTPError, got %T", err)
+		assert.Equal(t, http.StatusForbidden, he.HTTPStatus)
 		assert.False(t, nextCalled, "share token must not reach the share-admin handler")
 	})
 

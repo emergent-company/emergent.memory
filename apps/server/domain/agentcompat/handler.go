@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/agents"
@@ -104,7 +105,7 @@ const ssePrefix = "data: "
 const sseDone = "data: [DONE]\n\n"
 
 func (h *Handler) writeStream(c *echo.Context, result *Result, model string, opts *StreamOptions) error {
-	rw := c.Response()
+	rw := echoresp.Writer(c)
 	rw.Header().Set(echo.HeaderContentType, "text/event-stream")
 	rw.Header().Set("Cache-Control", "no-cache")
 	rw.Header().Set("Connection", "keep-alive")

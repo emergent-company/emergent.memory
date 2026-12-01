@@ -45,9 +45,11 @@ func NewEcho(p EchoParams) *echo.Echo {
 	// panics, response-write errors) land in the same stream.
 	e.Logger = log
 
-	// Client-IP trust is explicit, never echo v4's permissive default (which
-	// trusts loopback/private/link-local peers — GHSA-246p-cpwv-v3jq /
-	// GHSA-99jh-6h7p-pp36). With TRUSTED_PROXY_CIDRS set, X-Forwarded-For is
+	// Client-IP trust is explicit and configured, not left to a framework
+	// default. echo v5's RealIP() would report the socket peer with no
+	// extractor, but its ExtractIPFromXFFHeader() with no options still trusts
+	// loopback/private/link-local peers — the shape of GHSA-246p-cpwv-v3jq /
+	// GHSA-99jh-6h7p-pp36. With TRUSTED_PROXY_CIDRS set, X-Forwarded-For is
 	// resolved to the right-most untrusted hop; unset fails closed to the
 	// socket peer address. NewConfig rejects malformed CIDRs, so the error
 	// branch below only guards direct NewEcho callers (tests).

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/a2ui"
@@ -308,7 +309,7 @@ func (h *ShareHandler) Stream(c *echo.Context) error {
 		return apperror.New(http.StatusConflict, "conflict", "session is archived")
 	}
 
-	writer := sse.NewWriter(c.Response())
+	writer := sse.NewWriter(echoresp.Writer(c))
 	_ = writer.Start()
 
 	// Collect the full response text and any A2UI surfaces emitted during the

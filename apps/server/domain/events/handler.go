@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 	"go.uber.org/fx"
@@ -183,7 +184,7 @@ func (h *Handler) HandleStream(c *echo.Context) error {
 	connectionID := h.generateConnectionID()
 
 	// Set up SSE headers
-	w := c.Response()
+	w := echoresp.Writer(c)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -297,7 +298,7 @@ func (h *Handler) HandleUserStream(c *echo.Context) error {
 	connectionID := h.generateConnectionID()
 
 	// Set up SSE headers
-	w := c.Response()
+	w := echoresp.Writer(c)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")

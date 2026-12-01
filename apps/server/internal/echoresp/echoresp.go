@@ -9,8 +9,21 @@
 package echoresp
 
 import (
+	"net/http"
+
 	"github.com/labstack/echo/v5"
 )
+
+// Writer returns the http.ResponseWriter underneath c's echo response.
+//
+// Streaming code (SSE) needs the writer echo would hand to a plain
+// http.Handler, not the *echo.Response wrapper: v4 code reached it through
+// Response.Writer, and probing the raw writer is what makes a non-flushing
+// test double fail the flush check instead of panicking inside
+// *echo.Response.Flush.
+func Writer(c *echo.Context) http.ResponseWriter {
+	return Of(c).ResponseWriter
+}
 
 // Of returns the *echo.Response backing c.
 //

@@ -73,6 +73,47 @@ func TestHTTPErrorHandler_EchoError(t *testing.T) {
 	}
 }
 
+// TestHTTPErrorHandler_PredefinedEchoError is the echo v5 migration guard: the
+// router returns predefined errors (echo.ErrNotFound, echo.ErrMethodNotAllowed)
+// that are HTTPStatusCoder sentinels rather than *echo.HTTPError. A handler
+// that only type-asserts *echo.HTTPError would downgrade every 404/405 to a
+// 500, so this asserts the status survives and the message is the status text.
+func TestHTTPErrorHandler_PredefinedEchoError(t *testing.T) {
+	log := slog.Default()
+	handler := HTTPErrorHandler(log)
+
+	for _, tt := range []struct {
+		name     string
+		err      error
+		want     int
+		wantCode string
+	}{
+		{"not found", echo.ErrNotFound, http.StatusNotFound, "not_found"},
+		{"method not allowed", echo.ErrMethodNotAllowed, http.StatusMethodNotAllowed, "internal_error"},
+		{"wrapped", fmt.Errorf("router: %w", echo.ErrNotFound), http.StatusNotFound, "not_found"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := echo.New()
+			rec := httptest.NewRecorder()
+			c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+
+			handler(c, tt.err)
+
+			if rec.Code != tt.want {
+				t.Fatalf("Status = %d, want %d", rec.Code, tt.want)
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("Failed to parse response: %v", err)
+			}
+			errObj := resp["error"].(map[string]any)
+			if errObj["code"] != tt.wantCode {
+				t.Errorf("Code = %v, want %v", errObj["code"], tt.wantCode)
+			}
+		})
+	}
+}
+
 func TestHTTPErrorHandler_EchoError_AllStatusCodes(t *testing.T) {
 	tests := []struct {
 		name     string
