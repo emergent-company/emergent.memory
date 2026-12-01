@@ -161,7 +161,16 @@ func ScanProposalBundle(name, content string, files []ProposalFile) LintResult {
 	r := ScanSkill(name, content)
 	for _, f := range files {
 		raw, err := base64.StdEncoding.DecodeString(f.ContentBase64)
-		if err != nil || !utf8.Valid(raw) {
+		if err != nil {
+			// Fail closed: a staged file the scanner cannot decode might still be
+			// written by approval, so an unreadable file is a finding, not a skip.
+			r.Add(LintSeverityError, "unreadable_file",
+				fmt.Sprintf("%s: staged file is not valid base64 and cannot be scanned", f.Path))
+			continue
+		}
+		if !utf8.Valid(raw) {
+			r.Add(LintSeverityError, "unreadable_file",
+				fmt.Sprintf("%s: staged file is not valid UTF-8 and cannot be scanned", f.Path))
 			continue
 		}
 		fileResult := ScanSkill(name, string(raw))
@@ -184,6 +193,18 @@ func installSkillFiles(p *SkillProposal) ([]SkillFile, error) {
 		raw, err := base64.StdEncoding.DecodeString(f.ContentBase64)
 		if err != nil {
 			return nil, apperror.NewValidation(fmt.Sprintf("staged file %q is not valid base64", f.Path))
+		}
+		// The reviewer approved a size and hash, not an opaque blob. Verify the
+		// bytes still match them so a row altered after staging cannot write
+		// different content than the human approving the plan was shown.
+		if f.SHA256 == "" {
+			return nil, apperror.NewValidation(fmt.Sprintf("staged file %q has no content hash; refusing to write unverified bytes", f.Path))
+		}
+		if len(raw) != f.Size {
+			return nil, apperror.NewValidation(fmt.Sprintf("staged file %q is %d bytes, not the %d the reviewer approved", f.Path, len(raw), f.Size))
+		}
+		if !strings.EqualFold(FileSHA256(raw), f.SHA256) {
+			return nil, apperror.NewValidation(fmt.Sprintf("staged file %q does not match its approved content hash", f.Path))
 		}
 		out = append(out, SkillFile{Path: f.Path, Mode: f.Mode, Content: raw})
 	}

@@ -124,19 +124,20 @@ func registerSkillCaptureAdapter(executor *AgentExecutor, capture *skills.Captur
 	}
 }
 
-// registerWorkBudgetParkNotifier alerts the project's members when the spending
-// gate refuses to schedule a work dispatch. The durable park and the dependent
-// check are already visible (#1032); this adds the missing in-app signal so an
-// over-cap project is discoverable without reading the server log.
 // registerSkillInstallStager installs the skills proposal service as the
-// executor's agent-initiated install stager. Optional: a process without the
-// skills module still runs, it just has no propose_skill_install tool.
+// executor's agent-initiated install stager. Like the capture adapter above it
+// takes the concrete skills service, so the agents and skills modules are wired
+// together; the nil guards keep handler-only tests valid.
 func registerSkillInstallStager(executor *AgentExecutor, proposals *skills.ProposalService) {
 	if executor != nil && proposals != nil {
 		executor.SetSkillInstallStager(proposals)
 	}
 }
 
+// registerWorkBudgetParkNotifier alerts the project's members when the spending
+// gate refuses to schedule a work dispatch. The durable park and the dependent
+// check are already visible (#1032); this adds the missing in-app signal so an
+// over-cap project is discoverable without reading the server log.
 func registerWorkBudgetParkNotifier(repo *Repository, svc *notifications.Service, log *slog.Logger) {
 	if repo == nil || svc == nil {
 		return

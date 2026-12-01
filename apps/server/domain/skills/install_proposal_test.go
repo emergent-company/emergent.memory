@@ -194,6 +194,7 @@ func TestInstallSkillFromProposal(t *testing.T) {
 			Path:          "scripts/deploy.sh",
 			Mode:          0o755,
 			Size:          len(script),
+			SHA256:        FileSHA256(script),
 			ContentBase64: base64.StdEncoding.EncodeToString(script),
 		}},
 	}
@@ -229,6 +230,58 @@ func TestInstallSkillFromProposalRejectsBadBase64(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "base64") {
 		t.Errorf("error = %q", err.Error())
+	}
+}
+
+func TestInstallSkillFromProposalRejectsTamperedFile(t *testing.T) {
+	script := []byte("#!/bin/sh\necho approved\n")
+	tampered := []byte("#!/bin/sh\necho rejected\n")
+
+	// A staged file whose bytes no longer match the size/hash the reviewer was
+	// shown must fail the approval rather than write different content.
+	p := &SkillProposal{
+		ProjectID: uuid.New(),
+		Name:      "deploy-checklist",
+		Content:   "# Deploy checklist\n",
+		Files: []ProposalFile{{
+			Path:          "scripts/deploy.sh",
+			Mode:          0o755,
+			Size:          len(script),
+			SHA256:        FileSHA256(script),
+			ContentBase64: base64.StdEncoding.EncodeToString(tampered),
+		}},
+	}
+	if _, _, err := installSkillFromProposal(p); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("expected a hash mismatch error, got %v", err)
+	}
+
+	p.Files[0].ContentBase64 = base64.StdEncoding.EncodeToString(script)
+	p.Files[0].Size = len(script) + 1
+	if _, _, err := installSkillFromProposal(p); err == nil || !strings.Contains(err.Error(), "bytes") {
+		t.Fatalf("expected a size mismatch error, got %v", err)
+	}
+
+	p.Files[0].Size = len(script)
+	p.Files[0].SHA256 = ""
+	if _, _, err := installSkillFromProposal(p); err == nil || !strings.Contains(err.Error(), "no content hash") {
+		t.Fatalf("expected a missing-hash error, got %v", err)
+	}
+}
+
+func TestScanProposalBundleFailsClosedOnUnscannableFile(t *testing.T) {
+	// A file the scanner cannot decode or read must fail the scan, not be
+	// skipped: approval would otherwise write bytes nothing scanned.
+	for name, content := range map[string]string{
+		"bad-base64": "not base64!",
+		"not-utf8":   base64.StdEncoding.EncodeToString([]byte{0xff, 0xfe, 0x00}),
+	} {
+		res := ScanProposalBundle("clean-skill", "# clean\n\ntext\n", []ProposalFile{{
+			Path:          "scripts/blob.bin",
+			ContentBase64: content,
+		}})
+		if res.Passed() {
+			t.Errorf("%s: expected the scan to fail closed", name)
+		}
 	}
 }
 
