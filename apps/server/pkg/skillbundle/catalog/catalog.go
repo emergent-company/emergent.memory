@@ -376,6 +376,8 @@ func ParseRef(ref string) (owner, repo, sha, dir string, err error) {
 	at := strings.LastIndex(ref, "@")
 	hash := strings.Index(ref, "#")
 	ownerRepo := ref[:at]
+	// modelref:allow this splits a catalog ref's owner/repo, not a routed model
+	// name, so it is not provider-identity parsing.
 	parts := strings.SplitN(ownerRepo, "/", 2)
 	dir = ref[hash+1:]
 	if strings.Contains(dir, "..") {
