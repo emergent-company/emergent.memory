@@ -6,6 +6,10 @@ import LiveKitComponents
 struct ControlBar: View {
     @EnvironmentObject private var session: Session
     @EnvironmentObject private var localMedia: LocalMediaModel
+    /// The session lifecycle owner. Hang-up goes through the controller (not
+    /// `session.end()` directly) so the voice bar's dropped state can never be
+    /// raised by the user's own hang-up.
+    @EnvironmentObject private var controller: MemorySessionController
 
     @Binding var chat: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -164,7 +168,7 @@ struct ControlBar: View {
     private func disconnectButton() -> some View {
         AsyncButton {
             TraceLog.log("hangup_tapped")
-            await session.end()
+            await controller.endSession()
         } label: {
             Image(systemName: "phone.down.fill")
                 .frame(width: Constants.buttonWidth, height: Constants.buttonHeight)
