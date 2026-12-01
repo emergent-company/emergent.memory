@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -46,7 +46,7 @@ func NewHandler(svc *Service, log *slog.Logger) *Handler {
 // @Failure      400 {object} apperror.Error
 // @Failure      401 {object} apperror.Error
 // @Router       /api/mcp-relay/connect [get]
-func (h *Handler) Connect(c echo.Context) error {
+func (h *Handler) Connect(c *echo.Context) error {
 	projectID, err := auth.GetProjectID(c)
 	if err != nil || projectID == "" {
 		return apperror.ErrBadRequest.WithMessage("missing project context")
@@ -193,7 +193,7 @@ func (h *Handler) Connect(c echo.Context) error {
 // @Success      200 {object} ListSessionsResponse
 // @Failure      401 {object} apperror.Error
 // @Router       /api/mcp-relay/sessions [get]
-func (h *Handler) ListSessions(c echo.Context) error {
+func (h *Handler) ListSessions(c *echo.Context) error {
 	projectID, err := auth.GetProjectID(c)
 	if err != nil || projectID == "" {
 		return apperror.ErrBadRequest.WithMessage("missing project context")
@@ -222,7 +222,7 @@ func (h *Handler) ListSessions(c echo.Context) error {
 // @Success      200 {object} map[string]any
 // @Failure      404 {object} apperror.Error
 // @Router       /api/mcp-relay/sessions/{instanceId}/tools [get]
-func (h *Handler) GetTools(c echo.Context) error {
+func (h *Handler) GetTools(c *echo.Context) error {
 	projectID, err := auth.GetProjectID(c)
 	if err != nil || projectID == "" {
 		return apperror.ErrBadRequest.WithMessage("missing project context")
@@ -250,7 +250,7 @@ func (h *Handler) GetTools(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Failure      503 {object} apperror.Error
 // @Router       /api/mcp-relay/sessions/{instanceId}/call [post]
-func (h *Handler) CallTool(c echo.Context) error {
+func (h *Handler) CallTool(c *echo.Context) error {
 	projectID, err := auth.GetProjectID(c)
 	if err != nil || projectID == "" {
 		return apperror.ErrBadRequest.WithMessage("missing project context")

@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -27,7 +27,7 @@ const wantChallenge = `Bearer resource_metadata="https://api.example.com/.well-k
 // from Response.Before: a header set after the handler returns is already
 // flushed and silently dropped.
 func TestOAuthChallengeMiddlewareCoversSelfWrittenUnauthorized(t *testing.T) {
-	e := challengeServer(func(c echo.Context) error {
+	e := challengeServer(func(c *echo.Context) error {
 		return c.JSON(http.StatusUnauthorized, map[string]any{
 			"error": map[string]any{"code": "missing_token", "message": "Missing authorization token"},
 		})
@@ -44,7 +44,7 @@ func TestOAuthChallengeMiddlewareCoversSelfWrittenUnauthorized(t *testing.T) {
 // A 401 returned as an error (server error handler renders it) must carry the
 // challenge too.
 func TestOAuthChallengeMiddlewareCoversReturnedError(t *testing.T) {
-	e := challengeServer(func(c echo.Context) error {
+	e := challengeServer(func(c *echo.Context) error {
 		return apperror.ErrMissingToken
 	}, "/api/mcp")
 
@@ -65,11 +65,11 @@ func TestOAuthChallengeMiddlewareWrapsGroupAuth(t *testing.T) {
 	g := e.Group("/api/mcp")
 	g.Use(oauthChallengeMiddleware)
 	g.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			return c.JSON(http.StatusUnauthorized, map[string]any{"error": "missing_token"})
 		}
 	})
-	g.GET("", func(c echo.Context) error { return c.NoContent(http.StatusOK) })
+	g.GET("", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
 
 	req := httptest.NewRequest(http.MethodGet, "https://api.example.com/api/mcp", nil)
 	rec := httptest.NewRecorder()
@@ -82,7 +82,7 @@ func TestOAuthChallengeMiddlewareWrapsGroupAuth(t *testing.T) {
 // The challenge names the metadata URL of the resource the request addressed,
 // so the metadata handler answers with a matching "resource" value.
 func TestOAuthChallengeMiddlewareUsesAddressedPath(t *testing.T) {
-	e := challengeServer(func(c echo.Context) error {
+	e := challengeServer(func(c *echo.Context) error {
 		return c.JSON(http.StatusUnauthorized, map[string]any{"error": "missing_token"})
 	}, "/api/mcp/sse/:projectId")
 
@@ -98,7 +98,7 @@ func TestOAuthChallengeMiddlewareUsesAddressedPath(t *testing.T) {
 }
 
 func TestOAuthChallengeMiddlewareIgnoresNonUnauthorized(t *testing.T) {
-	e := challengeServer(func(c echo.Context) error {
+	e := challengeServer(func(c *echo.Context) error {
 		return c.JSON(http.StatusForbidden, map[string]any{"error": "forbidden"})
 	}, "/api/mcp")
 
@@ -111,7 +111,7 @@ func TestOAuthChallengeMiddlewareIgnoresNonUnauthorized(t *testing.T) {
 }
 
 func TestOAuthChallengeMiddlewarePassesThroughSuccess(t *testing.T) {
-	e := challengeServer(func(c echo.Context) error {
+	e := challengeServer(func(c *echo.Context) error {
 		return c.NoContent(http.StatusNoContent)
 	}, "/api/mcp")
 

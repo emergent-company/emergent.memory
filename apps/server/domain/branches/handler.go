@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -23,7 +23,7 @@ func NewHandler(svc *Service) *Handler {
 // resolveProjectID resolves the project ID for branch-scoped operations from
 // (in priority order) the ?project_id query param, then X-Project-ID header /
 // API token binding. Returns a bad-request error when none is resolvable.
-func resolveProjectID(c echo.Context) (string, error) {
+func resolveProjectID(c *echo.Context) (string, error) {
 	if pid := c.QueryParam("project_id"); pid != "" {
 		if _, err := uuid.Parse(pid); err != nil {
 			return "", apperror.ErrBadRequest.WithMessage("invalid project_id format")
@@ -50,7 +50,7 @@ func resolveProjectID(c echo.Context) (string, error) {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/graph/branches [get]
 // @Security     bearerAuth
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 
 	projectID, err := resolveProjectID(c)
 	if err != nil {
@@ -82,7 +82,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/graph/branches/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetByID(c echo.Context) error {
+func (h *Handler) GetByID(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -123,7 +123,7 @@ func (h *Handler) GetByID(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/graph/branches [post]
 // @Security     bearerAuth
-func (h *Handler) Create(c echo.Context) error {
+func (h *Handler) Create(c *echo.Context) error {
 
 	var req CreateBranchRequest
 	if err := c.Bind(&req); err != nil {
@@ -185,7 +185,7 @@ func (h *Handler) Create(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/graph/branches/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) Update(c echo.Context) error {
+func (h *Handler) Update(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -232,7 +232,7 @@ func (h *Handler) Update(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/graph/branches/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) Delete(c echo.Context) error {
+func (h *Handler) Delete(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {

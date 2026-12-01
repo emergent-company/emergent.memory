@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/events"
 	"github.com/emergent-company/emergent.memory/internal/config"
@@ -73,7 +73,7 @@ func NewA2AHandler(repo *Repository, executor *AgentExecutor, eventsSvc *events.
 // A missing project is a client-side mistake, not a server fault, so it is
 // surfaced as an A2A PROJECT_REQUIRED (HTTP 400) envelope naming the expected
 // selector rather than the generic INVALID_AGENT_RESPONSE.
-func acpProjectID(c echo.Context) (string, error) {
+func acpProjectID(c *echo.Context) (string, error) {
 	user := auth.GetUser(c)
 	if user == nil {
 		return "", apperror.ErrUnauthorized
@@ -109,7 +109,7 @@ func acpProjectID(c echo.Context) (string, error) {
 // Failure semantics are the shared helper's: 401 without an authenticated user,
 // 403 for a non-member or a token bound elsewhere, 404 for a project that does
 // not exist, so the A2A surface gains no project-existence oracle.
-func (h *A2AHandler) addressedProject(c echo.Context) (string, error) {
+func (h *A2AHandler) addressedProject(c *echo.Context) (string, error) {
 	projectID, err := acpProjectID(c)
 	if err != nil {
 		return "", err
@@ -344,7 +344,7 @@ func AgentDefinitionToSkill(def *AgentDefinition) AgentSkill {
 
 // extendedAgentCard returns the per-project AgentCard, deriving skills from
 // external-visibility agent definitions for the resolved project.
-func (h *A2AHandler) extendedAgentCard(c echo.Context, projectID string) (AgentCard, error) {
+func (h *A2AHandler) extendedAgentCard(c *echo.Context, projectID string) (AgentCard, error) {
 	defs, err := h.repo.FindExternalAgentDefinitions(c.Request().Context(), projectID)
 	if err != nil {
 		return AgentCard{}, apperror.NewInternal("failed to list external agents", err)
@@ -364,7 +364,7 @@ func (h *A2AHandler) extendedAgentCard(c echo.Context, projectID string) (AgentC
 // resort). A spoofed X-Forwarded-Host/Proto header therefore cannot point
 // unauthenticated clients at an attacker-controlled origin when either config
 // value is set.
-func (h *A2AHandler) resolveInterfaceOrigin(c echo.Context) string {
+func (h *A2AHandler) resolveInterfaceOrigin(c *echo.Context) string {
 	if h.a2aOrigin != "" {
 		return h.a2aOrigin
 	}
@@ -398,7 +398,7 @@ func (h *A2AHandler) resolveInterfaceOrigin(c echo.Context) string {
 // configured the interface origin is the last resort, so the value is always
 // absolute. Registry galleries render this as the agent's tile; leaving it unset
 // gives a blank tile even when every other field is populated.
-func (h *A2AHandler) resolveIconURL(c echo.Context) string {
+func (h *A2AHandler) resolveIconURL(c *echo.Context) string {
 	base := h.frontendURL
 	if base == "" {
 		base = h.resolveInterfaceOrigin(c)
@@ -410,7 +410,7 @@ func (h *A2AHandler) resolveIconURL(c echo.Context) string {
 // fields populated: the advertised interface URL (see resolveInterfaceOrigin)
 // and the absolute icon URL (see resolveIconURL). Both are deployment
 // coordinates, never tenant data.
-func (h *A2AHandler) withInterfaceOrigin(c echo.Context, card AgentCard) AgentCard {
+func (h *A2AHandler) withInterfaceOrigin(c *echo.Context, card AgentCard) AgentCard {
 	for i := range card.SupportedInterfaces {
 		card.SupportedInterfaces[i].URL = h.resolveInterfaceOrigin(c)
 	}
@@ -419,7 +419,7 @@ func (h *A2AHandler) withInterfaceOrigin(c echo.Context, card AgentCard) AgentCa
 }
 
 // GlobalAgentCardHandler serves GET /.well-known/agent-card.json (no auth).
-func (h *A2AHandler) GlobalAgentCardHandler(c echo.Context) error {
+func (h *A2AHandler) GlobalAgentCardHandler(c *echo.Context) error {
 	if _, a2aErr := ResolveA2AVersion(c); a2aErr != nil {
 		return writeA2AError(c, a2aErr)
 	}
@@ -427,7 +427,7 @@ func (h *A2AHandler) GlobalAgentCardHandler(c echo.Context) error {
 }
 
 // ExtendedAgentCardHandler serves GET /extendedAgentCard (agents:read).
-func (h *A2AHandler) ExtendedAgentCardHandler(c echo.Context) error {
+func (h *A2AHandler) ExtendedAgentCardHandler(c *echo.Context) error {
 	if _, a2aErr := ResolveA2AVersion(c); a2aErr != nil {
 		return writeA2AError(c, a2aErr)
 	}

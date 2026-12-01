@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -66,13 +66,12 @@ func newA2ATestRouterWithAuthz(t *testing.T, authorize func(context.Context, str
 
 // newA2AActionContext builds an Echo context with the terminal wildcard param
 // set to the given value and (optionally) an authenticated user.
-func newA2AActionContext(wildcard string, user *auth.AuthUser) (echo.Context, *httptest.ResponseRecorder) {
+func newA2AActionContext(wildcard string, user *auth.AuthUser) (*echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/tasks/"+wildcard, nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("*")
-	c.SetParamValues(wildcard)
+	c.SetPathValues(echo.PathValues{{Name: "*", Value: wildcard}})
 	if user != nil {
 		c.Set(string(auth.UserContextKey), user)
 	}
@@ -375,7 +374,7 @@ func TestA2ARoutes_NonA2ARouteErrorShapeUnchanged(t *testing.T) {
 	mw := auth.NewMiddleware(auth.MiddlewareParams{Cfg: cfg, Log: slog.Default()})
 	// A plain (non-A2A) route protected only by RequireAuth, with no A2A error
 	// middleware.
-	e.GET("/plain", func(c echo.Context) error { return c.String(http.StatusOK, "ok") }, mw.RequireAuth())
+	e.GET("/plain", func(c *echo.Context) error { return c.String(http.StatusOK, "ok") }, mw.RequireAuth())
 
 	req := httptest.NewRequest(http.MethodGet, "/plain", nil)
 	rec := httptest.NewRecorder()
@@ -554,7 +553,7 @@ func TestA2ARoutes_EveryAuthenticatedRouteConsultsTheGuard(t *testing.T) {
 	}
 
 	guarded := 0
-	for _, route := range e.Routes() {
+	for _, route := range e.Router().Routes() {
 		if route.Method == echo.RouteNotFound {
 			continue
 		}

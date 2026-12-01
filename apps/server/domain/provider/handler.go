@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/adk"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -92,7 +92,7 @@ func (h *Handler) networkDisabledErr() error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /projects/{projectId}/providers [get]
-func (h *Handler) ListProjectProviders(c echo.Context) error {
+func (h *Handler) ListProjectProviders(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.ErrBadRequest.WithMessage("projectId is required")
@@ -112,7 +112,7 @@ func (h *Handler) ListProjectProviders(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /organizations/{orgId}/project-providers [get]
-func (h *Handler) ListProjectConfigs(c echo.Context) error {
+func (h *Handler) ListProjectConfigs(c *echo.Context) error {
 	orgID := c.Param("orgId")
 
 	resp, err := h.creds.ListProjectConfigsByOrg(c.Request().Context(), orgID)
@@ -132,7 +132,7 @@ func (h *Handler) ListProjectConfigs(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /projects/{projectId}/providers/{provider} [put]
-func (h *Handler) SaveProjectConfig(c echo.Context) error {
+func (h *Handler) SaveProjectConfig(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.ErrBadRequest.WithMessage("projectId is required")
@@ -160,7 +160,7 @@ func (h *Handler) SaveProjectConfig(c echo.Context) error {
 // @Failure 403 {object} apperror.Error
 // @Failure 404 {object} apperror.Error
 // @Router /projects/{projectId}/providers/{provider} [get]
-func (h *Handler) GetProjectConfig(c echo.Context) error {
+func (h *Handler) GetProjectConfig(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	provider := ProviderType(c.Param("provider"))
 
@@ -182,7 +182,7 @@ func (h *Handler) GetProjectConfig(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /projects/{projectId}/providers/{provider} [delete]
-func (h *Handler) DeleteProjectConfig(c echo.Context) error {
+func (h *Handler) DeleteProjectConfig(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	provider := ProviderType(c.Param("provider"))
 
@@ -201,7 +201,7 @@ func (h *Handler) DeleteProjectConfig(c echo.Context) error {
 // @Success 200 {array} ProviderSupportedModel
 // @Failure 401 {object} apperror.Error
 // @Router /providers/{provider}/models [get]
-func (h *Handler) ListModels(c echo.Context) error {
+func (h *Handler) ListModels(c *echo.Context) error {
 	provider := ProviderType(c.Param("provider"))
 
 	var modelType *ModelType
@@ -225,7 +225,7 @@ func (h *Handler) ListModels(c echo.Context) error {
 // @Success 200 {array} ProviderSupportedModel
 // @Failure 401 {object} apperror.Error
 // @Router /v1/models [get]
-func (h *Handler) ListAllModels(c echo.Context) error {
+func (h *Handler) ListAllModels(c *echo.Context) error {
 	var modelType *ModelType
 	if mt := c.QueryParam("type"); mt != "" {
 		t := ModelType(mt)
@@ -246,7 +246,7 @@ func (h *Handler) ListAllModels(c echo.Context) error {
 // @Success 200 {array} ProviderPricing
 // @Failure 401 {object} apperror.Error
 // @Router /pricing [get]
-func (h *Handler) ListPricing(c echo.Context) error {
+func (h *Handler) ListPricing(c *echo.Context) error {
 	rows, err := h.repo.ListPricing(c.Request().Context())
 	if err != nil {
 		return err
@@ -264,7 +264,7 @@ func (h *Handler) ListPricing(c echo.Context) error {
 // @Success 200 {array} ProviderDefinitionResponse
 // @Failure 401 {object} apperror.Error
 // @Router /provider-definitions [get]
-func (h *Handler) ListProviderDefinitions(c echo.Context) error {
+func (h *Handler) ListProviderDefinitions(c *echo.Context) error {
 	defs := h.registry.List()
 	resp := make([]ProviderDefinitionResponse, 0, len(defs))
 	for _, d := range defs {
@@ -284,7 +284,7 @@ func (h *Handler) ListProviderDefinitions(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /projects/{projectId}/usage [get]
-func (h *Handler) GetProjectUsageSummary(c echo.Context) error {
+func (h *Handler) GetProjectUsageSummary(c *echo.Context) error {
 	projectID := c.Param("projectId")
 
 	if err := h.creds.assertCallerOwnsProject(c.Request().Context(), projectID); err != nil {
@@ -321,7 +321,7 @@ func (h *Handler) GetProjectUsageSummary(c echo.Context) error {
 // @Failure 403 {object} apperror.Error
 // @Failure 404 {object} apperror.Error
 // @Router /projects/{projectId}/usage/budget [get]
-func (h *Handler) GetProjectBudget(c echo.Context) error {
+func (h *Handler) GetProjectBudget(c *echo.Context) error {
 	projectID := c.Param("projectId")
 
 	if err := h.creds.assertCallerOwnsProject(c.Request().Context(), projectID); err != nil {
@@ -344,7 +344,7 @@ func (h *Handler) GetProjectBudget(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /organizations/{orgId}/usage [get]
-func (h *Handler) GetOrgUsageSummary(c echo.Context) error {
+func (h *Handler) GetOrgUsageSummary(c *echo.Context) error {
 	orgID := c.Param("orgId")
 
 	ctx := c.Request().Context()
@@ -374,7 +374,7 @@ func (h *Handler) GetOrgUsageSummary(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /projects/{projectId}/usage/timeseries [get]
-func (h *Handler) GetProjectUsageTimeSeries(c echo.Context) error {
+func (h *Handler) GetProjectUsageTimeSeries(c *echo.Context) error {
 	projectID := c.Param("projectId")
 
 	if err := h.creds.assertCallerOwnsProject(c.Request().Context(), projectID); err != nil {
@@ -405,7 +405,7 @@ func (h *Handler) GetProjectUsageTimeSeries(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /projects/{projectId}/usage/by-agent [get]
-func (h *Handler) GetProjectUsageByAgent(c echo.Context) error {
+func (h *Handler) GetProjectUsageByAgent(c *echo.Context) error {
 	projectID := c.Param("projectId")
 
 	if err := h.creds.assertCallerOwnsProject(c.Request().Context(), projectID); err != nil {
@@ -445,7 +445,7 @@ func (h *Handler) GetProjectUsageByAgent(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /projects/{projectId}/usage/runs [get]
-func (h *Handler) GetProjectUsageRuns(c echo.Context) error {
+func (h *Handler) GetProjectUsageRuns(c *echo.Context) error {
 	projectID := c.Param("projectId")
 
 	if err := h.creds.assertCallerOwnsProject(c.Request().Context(), projectID); err != nil {
@@ -487,7 +487,7 @@ const usageNote = "Costs shown are estimates based on retail pricing and may not
 // parseUsagePaging reads limit/offset for the run log. limit defaults to 50 and
 // anything outside [1, 200] is clamped rather than rejected, so a hand-edited
 // URL degrades instead of erroring; a negative offset is treated as 0.
-func parseUsagePaging(c echo.Context) (limit, offset int) {
+func parseUsagePaging(c *echo.Context) (limit, offset int) {
 	limit = 50
 	if raw := c.QueryParam("limit"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
@@ -512,7 +512,7 @@ func parseUsagePaging(c echo.Context) (limit, offset int) {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /organizations/{orgId}/usage/timeseries [get]
-func (h *Handler) GetOrgUsageTimeSeries(c echo.Context) error {
+func (h *Handler) GetOrgUsageTimeSeries(c *echo.Context) error {
 	orgID := c.Param("orgId")
 
 	ctx := c.Request().Context()
@@ -557,7 +557,7 @@ type UpsertProjectPricingOverridesRequest struct {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /projects/{projectId}/pricing-overrides [get]
-func (h *Handler) ListProjectPricingOverrides(c echo.Context) error {
+func (h *Handler) ListProjectPricingOverrides(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.ErrBadRequest.WithMessage("projectId is required")
@@ -583,7 +583,7 @@ func (h *Handler) ListProjectPricingOverrides(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /projects/{projectId}/pricing-overrides [put]
-func (h *Handler) UpsertProjectPricingOverrides(c echo.Context) error {
+func (h *Handler) UpsertProjectPricingOverrides(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.ErrBadRequest.WithMessage("projectId is required")
@@ -630,7 +630,7 @@ func (h *Handler) UpsertProjectPricingOverrides(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /projects/{projectId}/pricing-overrides/{provider}/{model} [delete]
-func (h *Handler) DeleteProjectPricingOverride(c echo.Context) error {
+func (h *Handler) DeleteProjectPricingOverride(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.ErrBadRequest.WithMessage("projectId is required")
@@ -660,7 +660,7 @@ func (h *Handler) DeleteProjectPricingOverride(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /organizations/{orgId}/usage/by-project [get]
-func (h *Handler) GetOrgUsageByProject(c echo.Context) error {
+func (h *Handler) GetOrgUsageByProject(c *echo.Context) error {
 	orgID := c.Param("orgId")
 
 	ctx := c.Request().Context()
@@ -729,7 +729,7 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func parseTimeRange(c echo.Context) (since, until *time.Time) {
+func parseTimeRange(c *echo.Context) (since, until *time.Time) {
 	if s := c.QueryParam("since"); s != "" {
 		if t, err := time.Parse(time.RFC3339, s); err == nil {
 			since = &t
@@ -768,7 +768,7 @@ type testProjectProviderRequest struct {
 // @Failure 400 {object} apperror.Error
 // @Failure 401 {object} apperror.Error
 // @Router /projects/{projectId}/providers/{provider}/test [post]
-func (h *Handler) TestProjectProvider(c echo.Context) error {
+func (h *Handler) TestProjectProvider(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	providerParam := c.Param("provider")
 	p := ProviderType(providerParam)
@@ -886,7 +886,7 @@ type TestProviderResponse struct {
 // @Failure 400 {object} apperror.Error
 // @Failure 401 {object} apperror.Error
 // @Router /providers/{provider}/test [post]
-func (h *Handler) TestProvider(c echo.Context) error {
+func (h *Handler) TestProvider(c *echo.Context) error {
 	providerParam := c.Param("provider")
 	if providerParam != string(ProviderGoogleAI) &&
 		providerParam != string(ProviderVertexAI) &&
@@ -952,7 +952,7 @@ func (h *Handler) TestProvider(c echo.Context) error {
 // @Success 200 {object} UsageSummaryResponse
 // @Failure 401 {object} apperror.Error
 // @Router /users/me/usage [get]
-func (h *Handler) GetCurrentUserUsageSummary(c echo.Context) error {
+func (h *Handler) GetCurrentUserUsageSummary(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	since, until := parseTimeRange(c)
@@ -975,7 +975,7 @@ func (h *Handler) GetCurrentUserUsageSummary(c echo.Context) error {
 // @Success 200 {object} UsageTimeSeriesResponse
 // @Failure 401 {object} apperror.Error
 // @Router /users/me/usage/timeseries [get]
-func (h *Handler) GetCurrentUserUsageTimeSeries(c echo.Context) error {
+func (h *Handler) GetCurrentUserUsageTimeSeries(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	granularity := c.QueryParam("granularity")

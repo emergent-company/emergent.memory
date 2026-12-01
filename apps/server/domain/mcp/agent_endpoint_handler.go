@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -46,7 +46,7 @@ const (
 )
 
 // HandleAgentEndpoint handles POST /api/mcp/agents/:agentId.
-func (h *AgentEndpointHandler) HandleAgentEndpoint(c echo.Context) error {
+func (h *AgentEndpointHandler) HandleAgentEndpoint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	agentID := c.Param("agentId")
 	if agentID == "" {

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/agents"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -54,7 +54,7 @@ type sourceTriggerDTO struct {
 // @Failure      403 {object} apperror.Error
 // @Router       /api/orgs/{orgId}/source-apps [post]
 // @Security     bearerAuth
-func (h *Handler) RegisterSourceApp(c echo.Context) error {
+func (h *Handler) RegisterSourceApp(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -82,7 +82,7 @@ func (h *Handler) RegisterSourceApp(c echo.Context) error {
 // @Success      200 {array} SourceApp
 // @Router       /api/orgs/{orgId}/source-apps [get]
 // @Security     bearerAuth
-func (h *Handler) ListSourceApps(c echo.Context) error {
+func (h *Handler) ListSourceApps(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -107,7 +107,7 @@ func (h *Handler) ListSourceApps(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "App still bound to project sources"
 // @Router       /api/orgs/{orgId}/source-apps/{appId} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteSourceApp(c echo.Context) error {
+func (h *Handler) DeleteSourceApp(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -138,7 +138,7 @@ func (h *Handler) DeleteSourceApp(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/orgs/{orgId}/source-apps/{appId} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateSourceApp(c echo.Context) error {
+func (h *Handler) UpdateSourceApp(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -168,7 +168,7 @@ func (h *Handler) UpdateSourceApp(c echo.Context) error {
 // @Success      200 {array} SourceTrigger
 // @Router       /api/data-source-integrations/{id}/triggers [get]
 // @Security     bearerAuth
-func (h *Handler) ListSourceTriggers(c echo.Context) error {
+func (h *Handler) ListSourceTriggers(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -195,7 +195,7 @@ func (h *Handler) ListSourceTriggers(c echo.Context) error {
 // @Success      201 {object} SourceTrigger
 // @Router       /api/data-source-integrations/{id}/triggers [post]
 // @Security     bearerAuth
-func (h *Handler) CreateSourceTrigger(c echo.Context) error {
+func (h *Handler) CreateSourceTrigger(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -227,7 +227,7 @@ func (h *Handler) CreateSourceTrigger(c echo.Context) error {
 // @Success      200 {object} SourceTrigger
 // @Router       /api/data-source-integrations/{id}/triggers/{triggerId} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateSourceTrigger(c echo.Context) error {
+func (h *Handler) UpdateSourceTrigger(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -260,7 +260,7 @@ func (h *Handler) UpdateSourceTrigger(c echo.Context) error {
 // @Success      204
 // @Router       /api/data-source-integrations/{id}/triggers/{triggerId} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteSourceTrigger(c echo.Context) error {
+func (h *Handler) DeleteSourceTrigger(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -280,7 +280,7 @@ func (h *Handler) DeleteSourceTrigger(c echo.Context) error {
 }
 
 // projectIDFromCaller resolves the X-Project-ID for the project-scoped group.
-func (h *Handler) projectIDFromCaller(c echo.Context) (uuid.UUID, error) {
+func (h *Handler) projectIDFromCaller(c *echo.Context) (uuid.UUID, error) {
 	raw, err := auth.GetProjectID(c)
 	if err != nil {
 		return uuid.Nil, apperror.ErrBadRequest
@@ -300,7 +300,7 @@ func (h *Handler) projectIDFromCaller(c echo.Context) (uuid.UUID, error) {
 // @Success      200 {array} SourceApp
 // @Router       /api/data-source-integrations/source-apps [get]
 // @Security     bearerAuth
-func (h *Handler) ListProjectSourceApps(c echo.Context) error {
+func (h *Handler) ListProjectSourceApps(c *echo.Context) error {
 	projectID, err := h.projectIDFromCaller(c)
 	if err != nil {
 		return err
@@ -322,7 +322,7 @@ func (h *Handler) ListProjectSourceApps(c echo.Context) error {
 // @Success      201 {object} SourceApp
 // @Router       /api/data-source-integrations/source-apps [post]
 // @Security     bearerAuth
-func (h *Handler) RegisterProjectSourceApp(c echo.Context) error {
+func (h *Handler) RegisterProjectSourceApp(c *echo.Context) error {
 	projectID, err := h.projectIDFromCaller(c)
 	if err != nil {
 		return err
@@ -359,7 +359,7 @@ func (h *Handler) RegisterProjectSourceApp(c echo.Context) error {
 // @Success      200 {object} SourceApp
 // @Router       /api/data-source-integrations/source-apps/{appId} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateProjectSourceApp(c echo.Context) error {
+func (h *Handler) UpdateProjectSourceApp(c *echo.Context) error {
 	projectID, err := h.projectIDFromCaller(c)
 	if err != nil {
 		return err
@@ -388,7 +388,7 @@ func (h *Handler) UpdateProjectSourceApp(c echo.Context) error {
 // @Success      204
 // @Router       /api/data-source-integrations/source-apps/{appId} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteProjectSourceApp(c echo.Context) error {
+func (h *Handler) DeleteProjectSourceApp(c *echo.Context) error {
 	projectID, err := h.projectIDFromCaller(c)
 	if err != nil {
 		return err
@@ -414,7 +414,7 @@ func (h *Handler) DeleteProjectSourceApp(c echo.Context) error {
 // @Success      200 {array} string
 // @Router       /api/data-source-integrations/source-apps/{appId}/installation-repositories [get]
 // @Security     bearerAuth
-func (h *Handler) ListInstallationRepositories(c echo.Context) error {
+func (h *Handler) ListInstallationRepositories(c *echo.Context) error {
 	projectID, err := h.projectIDFromCaller(c)
 	if err != nil {
 		return err
@@ -437,7 +437,7 @@ func (h *Handler) ListInstallationRepositories(c echo.Context) error {
 // BackfillSourceIssues handles POST /api/data-source-integrations/:id/issues/backfill.
 // It imports all open non-PR issues as unassigned board items; it never starts
 // a run, so a first install cannot launch every historical issue.
-func (h *Handler) BackfillSourceIssues(c echo.Context) error {
+func (h *Handler) BackfillSourceIssues(c *echo.Context) error {
 	projectID, err := h.projectIDFromCaller(c)
 	if err != nil {
 		return err
@@ -454,7 +454,7 @@ func (h *Handler) BackfillSourceIssues(c echo.Context) error {
 }
 
 // GetSourceWorkflow handles GET /api/data-source-integrations/:id/workflow.
-func (h *Handler) GetSourceWorkflow(c echo.Context) error {
+func (h *Handler) GetSourceWorkflow(c *echo.Context) error {
 	projectID, err := h.projectIDFromCaller(c)
 	if err != nil {
 		return err
@@ -474,7 +474,7 @@ func (h *Handler) GetSourceWorkflow(c echo.Context) error {
 }
 
 // PutSourceWorkflow handles PUT /api/data-source-integrations/:id/workflow.
-func (h *Handler) PutSourceWorkflow(c echo.Context) error {
+func (h *Handler) PutSourceWorkflow(c *echo.Context) error {
 	projectID, err := h.projectIDFromCaller(c)
 	if err != nil {
 		return err

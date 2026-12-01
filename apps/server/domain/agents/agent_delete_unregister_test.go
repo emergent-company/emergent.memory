@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -98,8 +98,7 @@ func TestHandlerDeleteAgent_TearsDownTriggerRegistrations(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/admin/agents/:id")
-	c.SetParamNames("id")
-	c.SetParamValues(agentID)
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: agentID}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: uuid.NewString(), ProjectID: projectID})
 
 	require.NoError(t, h.DeleteAgent(c))

@@ -17,7 +17,7 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // MaxImportArchiveSize is the maximum accepted size (1 GiB) of an imported
@@ -95,7 +95,7 @@ type CreateBackupRequestDTO struct {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/organizations/{orgId}/backups [get]
 // @Security     bearerAuth
-func (h *Handler) ListBackups(c echo.Context) error {
+func (h *Handler) ListBackups(c *echo.Context) error {
 
 	orgID, err := h.requireOrgAdmin(c)
 	if err != nil {
@@ -154,7 +154,7 @@ func (h *Handler) ListBackups(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/projects/{projectId}/backups [post]
 // @Security     bearerAuth
-func (h *Handler) CreateBackup(c echo.Context) error {
+func (h *Handler) CreateBackup(c *echo.Context) error {
 	projectID, orgID, err := h.requireProjectBackupAuthority(c)
 	if err != nil {
 		return err
@@ -198,7 +198,7 @@ func (h *Handler) CreateBackup(c echo.Context) error {
 
 // parseRetentionDays reads the optional retentionDays form value, defaulting to
 // 30 when absent and validating the 1..365 range.
-func parseRetentionDays(c echo.Context) (int, *apperror.Error) {
+func parseRetentionDays(c *echo.Context) (int, *apperror.Error) {
 	retentionDays := 30
 	if rd := c.FormValue("retentionDays"); rd != "" {
 		parsed, err := strconv.Atoi(rd)
@@ -217,7 +217,7 @@ func parseRetentionDays(c echo.Context) (int, *apperror.Error) {
 // and ZIP signature, and returns the raw archive bytes. The caller must have
 // already capped the request body with http.MaxBytesReader (see ImportBackup) so
 // that an oversized upload is rejected while being read, not after.
-func readArchiveUpload(c echo.Context) ([]byte, *apperror.Error) {
+func readArchiveUpload(c *echo.Context) ([]byte, *apperror.Error) {
 	file, err := c.FormFile("file")
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
@@ -270,7 +270,7 @@ func readArchiveUpload(c echo.Context) ([]byte, *apperror.Error) {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/organizations/{orgId}/backups/import [post]
 // @Security     bearerAuth
-func (h *Handler) ImportBackup(c echo.Context) error {
+func (h *Handler) ImportBackup(c *echo.Context) error {
 	orgID, err := h.requireOrgAdmin(c)
 	if err != nil {
 		return err
@@ -323,7 +323,7 @@ func (h *Handler) ImportBackup(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Backup not found"
 // @Router       /api/v1/organizations/{orgId}/backups/{backupId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetBackup(c echo.Context) error {
+func (h *Handler) GetBackup(c *echo.Context) error {
 
 	orgID, err := h.requireOrgAdmin(c)
 	if err != nil {
@@ -357,7 +357,7 @@ func (h *Handler) GetBackup(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Failed to generate download URL"
 // @Router       /api/v1/organizations/{orgId}/backups/{backupId}/download [get]
 // @Security     bearerAuth
-func (h *Handler) DownloadBackup(c echo.Context) error {
+func (h *Handler) DownloadBackup(c *echo.Context) error {
 
 	orgID, err := h.requireOrgAdmin(c)
 	if err != nil {
@@ -410,7 +410,7 @@ func (h *Handler) DownloadBackup(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Failed to delete backup"
 // @Router       /api/v1/organizations/{orgId}/backups/{backupId} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteBackup(c echo.Context) error {
+func (h *Handler) DeleteBackup(c *echo.Context) error {
 
 	orgID, err := h.requireOrgAdmin(c)
 	if err != nil {
@@ -458,7 +458,7 @@ type RestoreRequestDTO struct {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/projects/{projectId}/restore [post]
 // @Security     bearerAuth
-func (h *Handler) RestoreBackup(c echo.Context) error {
+func (h *Handler) RestoreBackup(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var dto RestoreRequestDTO
@@ -485,7 +485,7 @@ func (h *Handler) RestoreBackup(c echo.Context) error {
 }
 
 // restoreOverwrite handles POST /projects/:projectId/restore.
-func (h *Handler) restoreOverwrite(c echo.Context, ctx context.Context, user *auth.AuthUser, dto RestoreRequestDTO, preSnapshot bool) error {
+func (h *Handler) restoreOverwrite(c *echo.Context, ctx context.Context, user *auth.AuthUser, dto RestoreRequestDTO, preSnapshot bool) error {
 	projectID, orgID, err := h.requireProjectBackupAuthority(c)
 	if err != nil {
 		return err
@@ -532,7 +532,7 @@ func (h *Handler) restoreOverwrite(c echo.Context, ctx context.Context, user *au
 
 // restoreClone handles POST /organizations/:orgId/restore. The path org is the
 // clone destination (supports cross-org restore).
-func (h *Handler) restoreClone(c echo.Context, ctx context.Context, user *auth.AuthUser, dto RestoreRequestDTO) error {
+func (h *Handler) restoreClone(c *echo.Context, ctx context.Context, user *auth.AuthUser, dto RestoreRequestDTO) error {
 	orgID, err := h.requireOrgAdmin(c)
 	if err != nil {
 		return err
@@ -597,7 +597,7 @@ func (h *Handler) fetchBackupByID(ctx context.Context, backupID string) (*Backup
 // @Failure      404 {object} apperror.Error "Restore job not found"
 // @Router       /api/v1/restores/{restoreId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetRestoreStatus(c echo.Context) error {
+func (h *Handler) GetRestoreStatus(c *echo.Context) error {
 
 	job, err := h.requireRestoreOwnership(c)
 	if err != nil {
@@ -617,7 +617,7 @@ func (h *Handler) GetRestoreStatus(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/superadmin/database-backups [get]
 // @Security     bearerAuth
-func (h *Handler) ListDatabaseBackups(c echo.Context) error {
+func (h *Handler) ListDatabaseBackups(c *echo.Context) error {
 
 	backups, err := h.service.ListDatabaseBackups(c.Request().Context())
 	if err != nil {
@@ -640,7 +640,7 @@ func (h *Handler) ListDatabaseBackups(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Failed to generate download URL"
 // @Router       /api/superadmin/database-backups/{id}/download [get]
 // @Security     bearerAuth
-func (h *Handler) DownloadDatabaseBackup(c echo.Context) error {
+func (h *Handler) DownloadDatabaseBackup(c *echo.Context) error {
 
 	id := c.Param("id")
 	url, err := h.service.GetDatabaseBackupDownloadURL(c.Request().Context(), id)

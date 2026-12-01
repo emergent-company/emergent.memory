@@ -3,7 +3,7 @@ package mcp
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -25,7 +25,7 @@ import (
 // @Failure      409 {object} apperror.Error "Active endpoint already exists"
 // @Router       /api/projects/{projectId}/agents/{agentId}/mcp-endpoint [post]
 // @Security     bearerAuth
-func (h *Handler) HandleCreateAgentEndpoint(c echo.Context) error {
+func (h *Handler) HandleCreateAgentEndpoint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	agentID := c.Param("agentId")
@@ -41,7 +41,7 @@ func (h *Handler) HandleCreateAgentEndpoint(c echo.Context) error {
 
 // HandleGetAgentEndpoint handles
 // GET /api/projects/:projectId/agents/:agentId/mcp-endpoint.
-func (h *Handler) HandleGetAgentEndpoint(c echo.Context) error {
+func (h *Handler) HandleGetAgentEndpoint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	agentID := c.Param("agentId")
@@ -57,7 +57,7 @@ func (h *Handler) HandleGetAgentEndpoint(c echo.Context) error {
 
 // HandleRevokeAgentEndpoint handles
 // DELETE /api/projects/:projectId/agent-mcp-endpoints/:id.
-func (h *Handler) HandleRevokeAgentEndpoint(c echo.Context) error {
+func (h *Handler) HandleRevokeAgentEndpoint(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	id := c.Param("id")
@@ -87,7 +87,7 @@ func (h *Handler) HandleRevokeAgentEndpoint(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Duplicate label"
 // @Router       /api/projects/{projectId}/agent-mcp-endpoints/{id}/keys [post]
 // @Security     bearerAuth
-func (h *Handler) HandleCreateAgentKey(c echo.Context) error {
+func (h *Handler) HandleCreateAgentKey(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	endpointID := c.Param("id")
@@ -107,7 +107,7 @@ func (h *Handler) HandleCreateAgentKey(c echo.Context) error {
 
 // HandleListAgentKeys handles
 // GET /api/projects/:projectId/agent-mcp-endpoints/:id/keys.
-func (h *Handler) HandleListAgentKeys(c echo.Context) error {
+func (h *Handler) HandleListAgentKeys(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	endpointID := c.Param("id")
@@ -123,7 +123,7 @@ func (h *Handler) HandleListAgentKeys(c echo.Context) error {
 
 // HandleRevokeAgentKey handles
 // DELETE /api/projects/:projectId/agent-mcp-keys/:id.
-func (h *Handler) HandleRevokeAgentKey(c echo.Context) error {
+func (h *Handler) HandleRevokeAgentKey(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	id := c.Param("id")
@@ -138,7 +138,7 @@ func (h *Handler) HandleRevokeAgentKey(c echo.Context) error {
 
 // HandleRotateAgentKey handles
 // POST /api/projects/:projectId/agent-mcp-keys/:id/rotate.
-func (h *Handler) HandleRotateAgentKey(c echo.Context) error {
+func (h *Handler) HandleRotateAgentKey(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	id := c.Param("id")

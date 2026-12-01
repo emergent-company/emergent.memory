@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/useraccess"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -16,7 +16,7 @@ func TestRegisterRoutes(t *testing.T) {
 	useraccess.RegisterRoutes(e, h, &auth.Middleware{})
 
 	got := map[string]bool{}
-	for _, r := range e.Routes() {
+	for _, r := range e.Router().Routes() {
 		got[r.Method+" "+r.Path] = true
 	}
 

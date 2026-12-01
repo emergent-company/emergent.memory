@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -165,7 +166,7 @@ func TestStreamRun_WriteFailureRequestsRunCancellation(t *testing.T) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/message:stream", nil)
 	c := e.NewContext(req, httptest.NewRecorder())
-	c.Response().Writer = newFailingResponseWriter()
+	echoresp.Of(c).ResponseWriter = newFailingResponseWriter()
 
 	run := &AgentRun{ID: "run-1", Status: RunStatusRunning}
 	err := h.streamRun(c, "proj-1", "task-1", "ctx-1", run,

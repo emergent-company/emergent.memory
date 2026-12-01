@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/internal/jobs"
@@ -78,7 +78,7 @@ func selectCounts(errorColumn string) string {
 // @Failure      403 {object} apperror.Error "Forbidden"
 // @Router       /api/metrics/jobs [get]
 // @Security     bearerAuth
-func (h *MetricsHandler) JobMetrics(c echo.Context) error {
+func (h *MetricsHandler) JobMetrics(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	ctx := c.Request().Context()
@@ -250,7 +250,7 @@ func (h *MetricsHandler) getQueueMetrics(ctx context.Context, name, projectID st
 // @Failure      403 {object} apperror.Error "Forbidden"
 // @Router       /api/metrics/scheduler [get]
 // @Security     bearerAuth
-func (h *MetricsHandler) SchedulerMetrics(c echo.Context) error {
+func (h *MetricsHandler) SchedulerMetrics(c *echo.Context) error {
 	// This would need to be wired up to the scheduler service
 	// For now, return a placeholder
 	return c.JSON(http.StatusOK, map[string]interface{}{

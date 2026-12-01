@@ -14,7 +14,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -44,8 +44,7 @@ func TestCreateTypeRefusesArchiveMarker(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("projectId")
-	c.SetParamValues("11111111-1111-4111-8111-111111111111")
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: "11111111-1111-4111-8111-111111111111"}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "22222222-2222-4222-8222-222222222222"})
 
 	createErr := handler.CreateType(c)
@@ -75,8 +74,7 @@ func TestCreateTypeRefusesPaddedName(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("projectId")
-	c.SetParamValues("11111111-1111-4111-8111-111111111111")
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: "11111111-1111-4111-8111-111111111111"}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "22222222-2222-4222-8222-222222222222"})
 
 	createErr := handler.CreateType(c)
@@ -141,18 +139,16 @@ func TestHandlerCreateTypeMapsCaseDuplicateTo409(t *testing.T) {
 
 // newSchemaRegistryContext builds the echo context a schema-registry handler test
 // needs: the path params, the JSON content type, and the authenticated user.
-func newSchemaRegistryContext(t *testing.T, method string, body []byte, projectID, typeName string) echo.Context {
+func newSchemaRegistryContext(t *testing.T, method string, body []byte, projectID, typeName string) *echo.Context {
 	t.Helper()
 	e := echo.New()
 	req := httptest.NewRequest(method, "/api/schema-registry/projects/"+projectID+"/types", bytes.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	c := e.NewContext(req, httptest.NewRecorder())
 	if typeName == "" {
-		c.SetParamNames("projectId")
-		c.SetParamValues(projectID)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 	} else {
-		c.SetParamNames("projectId", "typeName")
-		c.SetParamValues(projectID, typeName)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "typeName", Value: typeName}})
 	}
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: testutil.AdminUser.ID})
 	return c

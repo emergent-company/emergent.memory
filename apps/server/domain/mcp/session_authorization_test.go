@@ -7,7 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -21,7 +22,7 @@ func newSessionAuthzHandler() *StreamableHTTPHandler {
 	return NewStreamableHTTPHandler(&Service{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
-func sessionAuthzContext(method, sessionID string, user *auth.AuthUser) echo.Context {
+func sessionAuthzContext(method, sessionID string, user *auth.AuthUser) *echo.Context {
 	e := echo.New()
 	req := httptest.NewRequest(method, "/api/mcp", nil)
 	if sessionID != "" {
@@ -205,16 +206,16 @@ func TestStreamableGetAndDeleteRejectForeignCaller(t *testing.T) {
 	// path is exercised here; the refusal happens before streaming starts.
 	getCtx := sessionAuthzContext(http.MethodGet, "s1", intruder)
 	require.NoError(t, h.handleGET(getCtx, LatestProtocolVersion))
-	require.Equal(t, http.StatusNotFound, getCtx.Response().Status)
+	require.Equal(t, http.StatusNotFound, echoresp.Of(getCtx).Status)
 
 	delCtx := sessionAuthzContext(http.MethodDelete, "s1", intruder)
 	require.NoError(t, h.handleDELETE(delCtx))
-	require.Equal(t, http.StatusNotFound, delCtx.Response().Status)
+	require.Equal(t, http.StatusNotFound, echoresp.Of(delCtx).Status)
 	require.NotNil(t, h.getSession("s1"), "a refused DELETE must not terminate the session")
 
 	ownerDelCtx := sessionAuthzContext(http.MethodDelete, "s1", owner)
 	require.NoError(t, h.handleDELETE(ownerDelCtx))
-	require.Equal(t, http.StatusNoContent, ownerDelCtx.Response().Status)
+	require.Equal(t, http.StatusNoContent, echoresp.Of(ownerDelCtx).Status)
 	require.Nil(t, h.getSession("s1"))
 }
 
@@ -262,8 +263,7 @@ func TestHandleSSEMessageRejectsForeignSession(t *testing.T) {
 		e := echo.New()
 		req := httptest.NewRequest(http.MethodPost, "/mcp/sse/"+projectA+"/message?sessionId=sse-1", nil)
 		c := e.NewContext(req, httptest.NewRecorder())
-		c.SetParamNames("projectId")
-		c.SetParamValues(projectA)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectA}})
 		c.Set(string(auth.UserContextKey), user)
 		return h.HandleSSEMessage(c)
 	}

@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // #811 — the raw X-Org-ID header must not be trusted as the request
@@ -30,7 +30,7 @@ func runRequireAuth(t *testing.T, m *Middleware, headers map[string]string) (nex
 	c := e.NewContext(req, rec)
 
 	nextCalled = false
-	h := m.RequireAuth()(func(c echo.Context) error {
+	h := m.RequireAuth()(func(c *echo.Context) error {
 		nextCalled = true
 		user = GetUser(c)
 		return nil

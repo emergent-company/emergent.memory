@@ -3,7 +3,7 @@ package extraction
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/emergent-company/emergent.memory/domain/apitoken"
@@ -34,7 +34,7 @@ func NewProjectEmbeddingHandler(
 }
 
 // requireProjectAdmin checks that the authenticated user is a project_admin for the given project.
-func (h *ProjectEmbeddingHandler) requireProjectAdmin(c echo.Context, projectID string) error {
+func (h *ProjectEmbeddingHandler) requireProjectAdmin(c *echo.Context, projectID string) error {
 	user := auth.MustGetUser(c)
 	role, err := h.apitokenSvc.GetUserProjectRole(c.Request().Context(), projectID, user.ID)
 	if err != nil {
@@ -65,7 +65,7 @@ type ProjectEmbeddingProgressResponse struct {
 // @Failure      401  {object}  apperror.Error
 // @Failure      403  {object}  apperror.Error
 // @Router       /api/projects/{id}/embeddings/progress [get]
-func (h *ProjectEmbeddingHandler) Progress(c echo.Context) error {
+func (h *ProjectEmbeddingHandler) Progress(c *echo.Context) error {
 	projectID := c.Param("id")
 	if err := h.requireProjectAdmin(c, projectID); err != nil {
 		return err
@@ -120,7 +120,7 @@ type ProjectEmbeddingRetriggerResponse struct {
 // @Failure      401  {object}  apperror.Error
 // @Failure      403  {object}  apperror.Error
 // @Router       /api/projects/{id}/embeddings/retrigger [post]
-func (h *ProjectEmbeddingHandler) Retrigger(c echo.Context) error {
+func (h *ProjectEmbeddingHandler) Retrigger(c *echo.Context) error {
 	projectID := c.Param("id")
 	if err := h.requireProjectAdmin(c, projectID); err != nil {
 		return err
@@ -163,7 +163,7 @@ type ProjectEmbeddingCancelResponse struct {
 // @Failure      401  {object}  apperror.Error
 // @Failure      403  {object}  apperror.Error
 // @Router       /api/projects/{id}/embeddings/queue [delete]
-func (h *ProjectEmbeddingHandler) Cancel(c echo.Context) error {
+func (h *ProjectEmbeddingHandler) Cancel(c *echo.Context) error {
 	projectID := c.Param("id")
 	if err := h.requireProjectAdmin(c, projectID); err != nil {
 		return err
