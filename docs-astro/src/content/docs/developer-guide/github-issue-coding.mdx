@@ -15,10 +15,11 @@ item:
 - **Backfill**: **Import open issues** imports the open issues unassigned in
   `ready`; assigning one to the agent starts it.
 
-Ingest itself never starts a run. The source `issues` trigger binds the source to
-the agent that owns its issues and stamps the provenance the Board needs to route
-a start; adding `backlog` to that agent's trigger statuses is the opt-in that
-starts work as the issue arrives.
+Ingest starts a run only when the bound agent's rule names the lane the issue
+lands in. By default that is not the case: a new issue rests in Backlog. The
+source `issues` trigger binds the source to the agent that owns its issues and
+stamps the provenance the Board needs to route a start; adding `backlog` to that
+agent's trigger statuses is the opt-in that starts work as the issue arrives.
 
 Both paths use the same run invocation contract, so an agent can run with a
 different model, context, environment or source credential depending on the
@@ -52,8 +53,9 @@ For work a human starts, configure the coding agent's work rule for object type
 `GitHubIssue` with pickup status `ready` (the lane above Backlog), plus a prompt
 and an invocation. Moving a Backlog item to Ready then starts the run, and so does
 assigning the item to the agent. The run works an item the source minted because
-the item carries the trigger's provenance — `source_trigger_id` and
-`dispatched_by` — which the Board re-reads the invocation from.
+the item carries the trigger's provenance: the Board resolves the invocation from
+the trigger row named by `source_trigger_id`, and `dispatched_by` names the agent
+that dispatched it.
 
 The source trigger has event `issues`, the same agent picker as pull-request
 triggers, and can also carry:
@@ -87,9 +89,11 @@ into a lane the rule triggers on.
 A claim is the cross-lane signal on the issue itself: `status: in-progress`, a
 `manager: memory-coding` label, and an assignee. Before the integration starts
 work it reads the live issue and refuses to start if another lane holds it: any
-`status: blocked`, any other `manager:` label, or `status: in-progress` without
-`manager: memory-coding`. That check runs when a delivery starts work at ingest,
-again when a run starts for an item the source dispatched, and on a delivery that
+`status: blocked`, any other `manager:` label, `status: in-progress` without
+`manager: memory-coding`, or an assignee that is not the configured
+`assignee_login` (with `assignee_login` unset, any assignee at all counts as
+someone else's). That check runs when a delivery starts work at ingest, again
+when a run starts for an item the source dispatched, and on a delivery that
 observes an item sitting in `ready` or `in_progress`. The refused item is mirrored
 as blocked with a `claim_conflict` property.
 

@@ -1300,12 +1300,15 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	}
 	// The deliveries that (re)enter the board: the first sight of an issue, an
 	// item stored without a status, or a reopen of one a human closed. All of
-	// them land in the initial lane. An issue already on the board keeps the lane
-	// a human put it in — a delivery never moves it backwards.
+	// them land in the initial lane, unassigned: the board item's agent column is
+	// a human's start signal, so an item that reopens after a run must not carry
+	// the old agent into Backlog — it takes a fresh move. An issue already on the
+	// board keeps the lane a human put it in; a delivery never moves it backwards.
 	entering := existing == nil || existing.Status == nil ||
 		(p.Action == "reopened" && (status == "cancelled" || status == "done"))
 	if entering {
 		status = GitHubIssueInitialStatus
+		assignee = ""
 	}
 	// A trigger whose agent cannot be resolved routes nothing: not a run, and not
 	// the provenance a human board move would need (the board resolves the lane
@@ -1468,8 +1471,9 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		// operator needs to see why a new issue produced no run. Nothing was
 		// written to GitHub and no run was started; the issue still lands on the
 		// board in the initial lane carrying its dispatch provenance, so a human
-		// board move (or the reconciler, once the agent is enabled again) can
-		// still start it (issue #1478).
+		// board move can still start it (issue #1478). Enabling the agent does not
+		// start it by itself: the item is no longer entering, and the lane a human
+		// must move it into is what the rule picks up.
 		skipCause = fmt.Errorf("sources: issue trigger %s is bound to disabled agent %q; nothing was claimed and no run was started", trigger.ID, agentName)
 		if d.log != nil {
 			d.log.Info("issue dispatch skipped: agent disabled",

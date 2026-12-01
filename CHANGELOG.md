@@ -254,12 +254,12 @@
 
   The gate is the rule itself, not a new switch: an agent whose `GitHubIssue`
   rule triggers on `backlog` (or a legacy `triggerStatuses` naming it) keeps the
-  old auto-start-on-ingest behaviour, and a definition that cannot be read starts
-  nothing rather than guessing. The agents side asks the same question before it
-  dispatches a freshly created issue, so a rules-based and a legacy definition
-  agree on what a landing lane means. A project picks up the new lane on its next
-  issue delivery, since the provider pack is reconciled in place; no migration and
-  no rule edit are required.
+  old auto-start-on-ingest behaviour, and on ingest a definition that cannot be
+  read starts nothing rather than guessing. The agents side asks the same
+  question before it dispatches a freshly created issue, so a rules-based and a
+  legacy definition agree on what a landing lane means. A project picks up the
+  new lane on its next issue delivery, since the provider pack is reconciled in
+  place; no migration and no rule edit are required.
 
 ### Upgrade notes — run before the next release
 

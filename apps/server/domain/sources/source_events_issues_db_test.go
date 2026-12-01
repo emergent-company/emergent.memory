@@ -250,6 +250,32 @@ func TestSourceEventDispatcherIssueLandsInBacklog(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, SourceEventSkipped, ev.State)
 	}
+
+	// Reopening an item a human closed puts it back in Backlog, unassigned, with
+	// its provenance restamped: the item (re)enters the board, so it takes a
+	// fresh move. Inheriting the old agent would leave an item sitting in the
+	// entry lane looking already routed, and the board item's agent column is a
+	// human's start signal — reopening is not one.
+	beforeAssigned, beforeLabels, beforeComment := assignedPath, labelsPath, commentPath
+	liveLabels = `[]`
+	store.req = nil
+	store.head = &graph.GraphObject{
+		CanonicalID: uuid.New(), Type: "GitHubIssue", Status: ptr("done"), Assignee: ptr("coding-agent"),
+		Properties: map[string]any{"repo": "owner/repo", "issue_number": 737, "source_id": sourceID.String()},
+	}
+	reopen := []byte(`{"action":"reopened","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[],"user":{"login":"mkucharz","type":"User"}}}`)
+	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-issue-reopened", signWebhook(webhookSecret, reopen), reopen))
+	require.NotNil(t, store.req)
+	require.Equal(t, GitHubIssueInitialStatus, *store.req.Status, "a reopen lands in Backlog, not the pickup lane")
+	require.Nil(t, store.req.Assignee, "a reopen clears the old agent: the item takes a fresh move")
+	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"], "a reopen restamps the provenance")
+	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
+	require.Equal(t, beforeAssigned, assignedPath, "a reopen must not assign the GitHub issue")
+	require.Equal(t, beforeLabels, labelsPath, "a reopen must not write claim labels")
+	require.Equal(t, beforeComment, commentPath, "a reopen must not post a receipt")
+	ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-issue-reopened")
+	require.NoError(t, err)
+	require.Equal(t, SourceEventSkipped, ev.State, "a reopen starts no work")
 }
 
 // TestSourceEventDispatcherIssueUnresolvableAgentFails pins the delivery outcome
@@ -640,9 +666,10 @@ func ptr(s string) *string { return &s }
 // refuses the run with "agent is disabled". That claim made the issue read as
 // "taken" while nobody owned it, and `claim-issue.sh --scan` skipped it. The
 // delivery must instead touch nothing on GitHub, mirror the board item without an
-// assignee, and record the skip with the reason; the item keeps its dispatch
-// provenance so a human board move can still start it, and once the agent is
-// enabled again a later delivery must still claim and start it.
+// assignee, and record the skip with the reason. The item keeps its dispatch
+// provenance so a human board move can start it later. Re-enabling the agent does
+// not start it by itself: a redelivery of an item already on the board is not an
+// entry, so the backlog lane still gates it — the human move is the recovery.
 func TestSourceEventDispatcherIssueDisabledAgentDoesNotClaim(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
@@ -745,17 +772,33 @@ func TestSourceEventDispatcherIssueDisabledAgentDoesNotClaim(t *testing.T) {
 	require.NotNil(t, ev.Error)
 	require.Contains(t, *ev.Error, "disabled agent")
 
-	// Re-enabled agent: the same issue must still be claimable and dispatchable.
+	// Re-enabling the agent does not start the issue: the item is already on the
+	// board, so the redelivery is not an entry, and its lane (`backlog`) is not
+	// one the rule picks up. Nothing is claimed or dispatched — the human board
+	// move into `ready` is what starts it.
 	_, err = db.DB.ExecContext(ctx, `UPDATE kb.agents SET enabled = true WHERE id = ?`, agentID)
 	require.NoError(t, err)
 	store.req = nil
+	store.head = &graph.GraphObject{
+		CanonicalID: uuid.New(), ProjectID: projectID, Version: 1,
+		Status:   ptr(GitHubIssueInitialStatus),
+		Assignee: nil,
+		Properties: map[string]any{
+			"repo": "owner/repo", "issue_number": 737,
+			"source_id":                       sourceID.String(),
+			"source_trigger_id":               trigger.ID.String(),
+			agents.SourceDispatchedByProperty: "coding-agent",
+		},
+	}
 	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-enabled", signWebhook(webhookSecret, body), body))
-	require.NotEmpty(t, writes, "an enabled agent must claim the issue on GitHub")
+	require.Empty(t, writes, "a redelivery to a backlog item must not claim it on GitHub")
+	require.Zero(t, mints, "a delivery that cannot start anything must not mint a token")
+	require.Equal(t, 0, countSourceRuns(t, db, agentID), "re-enabling the agent must not start a backlog item")
 	require.NotNil(t, store.req)
-	require.Equal(t, "coding-agent", *store.req.Assignee)
-	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"])
-	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
+	require.Nil(t, store.req.Assignee, "the backlog item stays unassigned until a human starts it")
+	require.Equal(t, GitHubIssueInitialStatus, *store.req.Status, "a redelivery must not move the item out of Backlog")
+	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"], "provenance survives a non-start delivery")
 	ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-enabled")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventDispatched, ev.State)
+	require.Equal(t, SourceEventSkipped, ev.State)
 }
