@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -463,4 +464,499 @@ func TestImportBudgetError_ClassifiesOnlyADeadline(t *testing.T) {
 	require.ErrorAs(t, h.importBudgetError(expired, apperror.NewValidation("chain lost")), &appErr)
 	assert.Equal(t, http.StatusBadGateway, appErr.HTTPStatus)
 	assert.Equal(t, CodeSourceUpstream, appErr.Code)
+}
+
+// importSkillMDBody is a SKILL.md whose body the test chooses, so a source can
+// move its content without moving its frontmatter.
+func importSkillMDBody(name, body string) string {
+	return "---\nname: " + name + "\ndescription: the " + name + " skill\nlicense: MIT\n---\n\n" + body
+}
+
+// TestImport_SkillMDOnlyBodyChangeReplaces covers the shape files_hash cannot
+// see: a skill that is only a SKILL.md digests to the empty-set hash on every
+// install, so an anchor on that digest alone would freeze it forever. It must be
+// install-once-unchanged, then update on a body change, and the recorded commit
+// must move with the content.
+func TestImport_SkillMDOnlyBodyChangeReplaces(t *testing.T) {
+	older := "3333333333333333333333333333333333333333"
+	newer := "4444444444444444444444444444444444444444"
+	v1 := importSkillMDBody("pdf", "# pdf v1\n")
+	v2 := importSkillMDBody("pdf", "# pdf v2\n")
+
+	f := newImportHarness(t)
+	f.useGitHubAt(t, older, map[string]importTarEntry{
+		"pdf/SKILL.md": {body: v1, mode: 0o644},
+	})
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	install := func() ImportInstalledSkill {
+		t.Helper()
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source:  "github:acme/skills@v1",
+			Scope:   "org",
+			ScopeID: f.orgID,
+			Select:  []string{"pdf"},
+			Confirm: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		out := decodeResponse[ImportInstallResponse](t, rec)
+		require.Len(t, out.Installed, 1)
+		return out.Installed[0]
+	}
+
+	first := install()
+	require.True(t, first.Created)
+
+	emptySetHash := BundleHash([]SkillFile{})
+	before := f.skillRow(t, first.ID)
+	assert.Equal(t, emptySetHash, before.Metadata.FilesHash,
+		"a SKILL.md-only bundle has no files to hash, which is why the digest cannot be the anchor")
+
+	// The same body again changes nothing at all.
+	again := install()
+	assert.False(t, again.Created)
+	unchanged := f.skillRow(t, first.ID)
+	assert.Equal(t, before.UpdatedAt, unchanged.UpdatedAt, "an identical body writes nothing")
+
+	// Upstream moves the body: same file set, different content.
+	f.useGitHubAt(t, newer, map[string]importTarEntry{
+		"pdf/SKILL.md": {body: v2, mode: 0o644},
+	})
+	edited := install()
+	assert.False(t, edited.Created, "the row is replaced, not created")
+	assert.Equal(t, first.ID, edited.ID)
+
+	after := f.skillRow(t, first.ID)
+	assert.Equal(t, emptySetHash, after.Metadata.FilesHash, "the file digest still cannot tell the versions apart")
+	assert.Equal(t, newer, after.Metadata.OriginCommit, "the recorded revision moves with the content")
+	assert.Equal(t, "https://github.com/acme/skills/tree/"+newer, after.Metadata.SourceURL)
+
+	parsed, err := ParseSkillMarkdown([]byte(v2))
+	require.NoError(t, err)
+	assert.Equal(t, parsed.Body, after.Content, "the body moved to the new version")
+	assert.NotEqual(t, before.Metadata.ContentHash, after.Metadata.ContentHash)
+	assert.Equal(t, 1, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID))
+}
+
+// TestImport_BodyOnlyEditReplacesTheRow is the case that silently no-ops when
+// the anchor is files_hash alone: a source with files whose SKILL.md body changed
+// while every sibling file stayed byte-identical.
+func TestImport_BodyOnlyEditReplacesTheRow(t *testing.T) {
+	older := "5555555555555555555555555555555555555555"
+	newer := "6666666666666666666666666666666666666666"
+	v1 := importSkillMDBody("pdf", "# pdf v1\n")
+	v2 := importSkillMDBody("pdf", "# pdf v2\n")
+
+	f := newImportHarness(t)
+	f.useGitHubAt(t, older, map[string]importTarEntry{
+		"pdf/SKILL.md":          {body: v1, mode: 0o644},
+		"pdf/references/api.md": {body: "# API\n", mode: 0o644},
+	})
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	install := func() ImportInstalledSkill {
+		t.Helper()
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source:  "github:acme/skills@v1",
+			Scope:   "org",
+			ScopeID: f.orgID,
+			Select:  []string{"pdf"},
+			Confirm: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		out := decodeResponse[ImportInstallResponse](t, rec)
+		require.Len(t, out.Installed, 1)
+		return out.Installed[0]
+	}
+
+	first := install()
+	require.True(t, first.Created)
+	before := f.skillRow(t, first.ID)
+
+	f.useGitHubAt(t, newer, map[string]importTarEntry{
+		"pdf/SKILL.md":          {body: v2, mode: 0o644},
+		"pdf/references/api.md": {body: "# API\n", mode: 0o644},
+	})
+	second := install()
+	assert.False(t, second.Created)
+	assert.Equal(t, first.ID, second.ID)
+
+	after := f.skillRow(t, first.ID)
+	assert.Equal(t, before.Metadata.FilesHash, after.Metadata.FilesHash,
+		"every sibling file is identical, so only the content digest can see this edit")
+	assert.NotEqual(t, before.Metadata.ContentHash, after.Metadata.ContentHash)
+
+	parsed, err := ParseSkillMarkdown([]byte(v2))
+	require.NoError(t, err)
+	assert.Equal(t, parsed.Body, after.Content)
+	assert.Equal(t, newer, after.Metadata.OriginCommit, "a body-only edit must not keep the old revision")
+}
+
+// TestImport_PlanReportsTheAction: the plan says what a confirm will do — create,
+// replace or unchanged — from the same decision the confirm acts on.
+func TestImport_PlanReportsTheAction(t *testing.T) {
+	older := "7777777777777777777777777777777777777777"
+	newer := "8888888888888888888888888888888888888888"
+
+	f := newImportHarness(t)
+	f.useGitHubAt(t, older, map[string]importTarEntry{
+		"pdf/SKILL.md":          {body: importSkillMDBody("pdf", "# pdf v1\n"), mode: 0o644},
+		"pdf/references/api.md": {body: "# API\n", mode: 0o644},
+		"xlsx/SKILL.md":         {body: importSkillMD("xlsx", "MIT"), mode: 0o644},
+	})
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+		Source:  "github:acme/skills@v1",
+		Scope:   "org",
+		ScopeID: f.orgID,
+		Select:  []string{"pdf"},
+		Confirm: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, rec.Code)
+
+	plan := func() map[string]ImportCandidatePlan {
+		t.Helper()
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source:  "github:acme/skills@v1",
+			Scope:   "org",
+			ScopeID: f.orgID,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec.Code)
+		out := map[string]ImportCandidatePlan{}
+		for _, cand := range decodeResponse[ImportPlanResponse](t, rec).Candidates {
+			out[cand.Name] = cand
+		}
+		return out
+	}
+
+	installed := plan()
+	require.Contains(t, installed, "pdf")
+	assert.Equal(t, ImportActionUnchanged, installed["pdf"].Action, "the installed candidate is a no-op to confirm again")
+	assert.False(t, installed["pdf"].Conflict)
+	assert.Equal(t, ImportActionCreate, installed["xlsx"].Action, "a candidate this scope does not hold is a create")
+	assert.False(t, installed["xlsx"].Conflict)
+
+	// Upstream moves the body: the plan must now say the confirm would replace.
+	f.useGitHubAt(t, newer, map[string]importTarEntry{
+		"pdf/SKILL.md":          {body: importSkillMDBody("pdf", "# pdf v2\n"), mode: 0o644},
+		"pdf/references/api.md": {body: "# API\n", mode: 0o644},
+	})
+	moved := plan()
+	assert.Equal(t, ImportActionReplace, moved["pdf"].Action, "a moved body is a replace")
+	assert.False(t, moved["pdf"].Conflict, "a moved body is still this source, so it is not a name conflict")
+	assert.NotContains(t, moved, "xlsx", "the replaced tree no longer carries it")
+}
+
+// TestImport_PlanConflictUsesTheEffectiveName: the plan resolves select and name
+// the way the confirm does, so a rename onto a taken name is a reported conflict
+// rather than a plan that then refuses to install.
+func TestImport_PlanConflictUsesTheEffectiveName(t *testing.T) {
+	f := newImportHarness(t)
+	f.useGitHub(t, planAndConfirmSource())
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	taken := testSkill("xlsx", nil)
+	taken.OrgID = &f.orgID
+	require.NoError(t, f.handler.repo.Create(context.Background(), taken))
+
+	plan := func(name string) ImportPlanResponse {
+		t.Helper()
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source:  "github:acme/skills@v1",
+			Scope:   "org",
+			ScopeID: f.orgID,
+			Select:  []string{"pdf"},
+			Name:    name,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec.Code)
+		return decodeResponse[ImportPlanResponse](t, rec)
+	}
+
+	renamed := plan("xlsx")
+	require.Len(t, renamed.Candidates, 1, "select narrows the plan to the install it would perform")
+	assert.Equal(t, "xlsx", renamed.Candidates[0].Name)
+	assert.Equal(t, "pdf", renamed.Candidates[0].Path)
+	assert.True(t, renamed.Candidates[0].Conflict, "the effective name is taken, so the plan says so")
+
+	rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+		Source:  "github:acme/skills@v1",
+		Scope:   "org",
+		ScopeID: f.orgID,
+		Select:  []string{"pdf"},
+		Name:    "xlsx",
+		Confirm: true,
+	})
+	requireImportStatus(t, err, http.StatusConflict)
+	_ = rec
+	assert.Equal(t, 1, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID))
+
+	free := plan("pdf-renamed")
+	require.Len(t, free.Candidates, 1)
+	assert.False(t, free.Candidates[0].Conflict)
+}
+
+// mutableWellKnown wires a well-known index whose advertised raw SKILL.md the test
+// swaps between requests. The entry id stays fixed, so the skill's origin_id does
+// too: what changes is the source's name, body or frontmatter — exactly the
+// upstream edits these tests are about.
+func mutableWellKnown(t *testing.T, f *importHarness, entryID, first string) (*atomic.Value, string) {
+	t.Helper()
+	var body atomic.Value
+	body.Store(first)
+	advertised := "/artifacts/" + entryID + "/SKILL.md"
+	stub := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == wellKnownIndexPath {
+			writeJSON(t, w, indexJSON(t,
+				entry(entryID, string(WellKnownSkillMD), advertised, digestOf(body.Load().(string))),
+			))
+			return
+		}
+		_, _ = w.Write([]byte(body.Load().(string)))
+	})
+	f.useWellKnown(t, stub)
+	return &body, stub.indexURL() + "#" + entryID
+}
+
+// TestImport_UpstreamRenameReplacesTheRow: the origin_id is the identity and the
+// name is a value the source owns. A rename therefore moves the row that already
+// holds the origin — in one transaction — instead of leaving the old name behind
+// and inserting a second row carrying the same origin_id.
+func TestImport_UpstreamRenameReplacesTheRow(t *testing.T) {
+	f := newImportHarness(t)
+	body, source := mutableWellKnown(t, f, "pdf", importSkillMD("pdf", "MIT"))
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	confirm := func() ImportInstallResponse {
+		t.Helper()
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source: source, Scope: "org", ScopeID: f.orgID, Confirm: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		out := decodeResponse[ImportInstallResponse](t, rec)
+		require.Len(t, out.Installed, 1)
+		return out
+	}
+
+	first := confirm().Installed[0]
+	require.True(t, first.Created)
+	require.Equal(t, "pdf", first.Name)
+	before := f.skillRow(t, first.ID)
+
+	// Upstream renames the skill. The entry — and so the origin — is unchanged.
+	body.Store(importSkillMD("pdf-lib", "MIT"))
+
+	planRec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+		Source: source, Scope: "org", ScopeID: f.orgID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, planRec.Code)
+	planned := decodeResponse[ImportPlanResponse](t, planRec)
+	require.Len(t, planned.Candidates, 1)
+	assert.Equal(t, "pdf-lib", planned.Candidates[0].Name)
+	assert.Equal(t, ImportActionReplace, planned.Candidates[0].Action, "a rename is a replace, not a no-op")
+	assert.False(t, planned.Candidates[0].Conflict, "the origin holds the row, so no name collision")
+
+	second := confirm().Installed[0]
+	assert.False(t, second.Created)
+	assert.Equal(t, first.ID, second.ID, "the rename moved the existing row")
+	assert.Equal(t, "pdf-lib", second.Name)
+
+	after := f.skillRow(t, first.ID)
+	assert.Equal(t, "pdf-lib", after.Name, "the row follows the source")
+	assert.NotEqual(t, before.UpdatedAt, after.UpdatedAt)
+	assert.Equal(t, 1, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID),
+		"no second row carries the same origin")
+}
+
+// TestImport_RenameOntoTakenNameConflicts: a rename may not take a name another
+// row holds. The refusal is a 409 naming both rows, and it writes nothing.
+func TestImport_RenameOntoTakenNameConflicts(t *testing.T) {
+	f := newImportHarness(t)
+	body, source := mutableWellKnown(t, f, "pdf", importSkillMD("pdf", "MIT"))
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+		Source: source, Scope: "org", ScopeID: f.orgID, Confirm: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, rec.Code)
+	first := decodeResponse[ImportInstallResponse](t, rec).Installed[0]
+
+	taken := testSkill("xlsx", nil)
+	taken.OrgID = &f.orgID
+	require.NoError(t, f.handler.repo.Create(context.Background(), taken))
+
+	// Upstream renames its skill onto the name another row already holds.
+	body.Store(importSkillMD("xlsx", "MIT"))
+
+	_, err = f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+		Source: source, Scope: "org", ScopeID: f.orgID, Confirm: true,
+	})
+	requireImportStatus(t, err, http.StatusConflict)
+	assert.Contains(t, err.Error(), `"xlsx"`, "the refusal names the name that is taken")
+	assert.Contains(t, err.Error(), first.ID, "and the row the source would have renamed")
+	assert.Contains(t, err.Error(), taken.ID.String(), "and the row standing in its way")
+
+	row := f.skillRow(t, first.ID)
+	assert.Equal(t, "pdf", row.Name, "nothing was renamed")
+	assert.Equal(t, "xlsx", f.skillRow(t, taken.ID.String()).Name, "the other row is untouched")
+	assert.Equal(t, 2, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID))
+}
+
+// TestImport_DuplicateOriginIsRefused: after this change the lookup cannot create
+// two rows for one origin, so finding two means something wrote outside the path.
+// The import refuses to guess which one it owns rather than updating one at random.
+func TestImport_DuplicateOriginIsRefused(t *testing.T) {
+	commit := "9999999999999999999999999999999999999999"
+	f := newImportHarness(t)
+	f.useGitHubAt(t, commit, map[string]importTarEntry{
+		"pdf/SKILL.md": {body: importSkillMD("pdf", "MIT"), mode: 0o644},
+	})
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+		Source: "github:acme/skills@v1", Scope: "org", ScopeID: f.orgID, Confirm: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, rec.Code)
+	installed := decodeResponse[ImportInstallResponse](t, rec).Installed[0]
+	row := f.skillRow(t, installed.ID)
+
+	dup := testSkill("pdf-copy", nil)
+	dup.OrgID = &f.orgID
+	dup.Metadata = &SkillMetadata{Source: SourceGitHub, OriginID: row.Metadata.OriginID}
+	require.NoError(t, f.handler.repo.Create(context.Background(), dup))
+
+	_, err = f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+		Source: "github:acme/skills@v1", Scope: "org", ScopeID: f.orgID, Confirm: true,
+	})
+	requireImportStatus(t, err, http.StatusConflict)
+	assert.Contains(t, err.Error(), installed.ID, "the refusal names both rows")
+	assert.Contains(t, err.Error(), dup.ID.String())
+}
+
+// importSkillMDFrontmatter is a SKILL.md that declares the two optional
+// agentskills.io fields an import has to carry into the row.
+func importSkillMDFrontmatter(name, license, compatibility, allowedTools string) string {
+	out := "---\nname: " + name + "\ndescription: the " + name + " skill\n"
+	if license != "" {
+		out += "license: " + license + "\n"
+	}
+	if compatibility != "" {
+		out += "compatibility: " + compatibility + "\n"
+	}
+	if allowedTools != "" {
+		out += "allowed-tools: " + allowedTools + "\n"
+	}
+	return out + "---\n\n# " + name + "\n\nbody of " + name + "\n"
+}
+
+// TestImport_FrontmatterValuesAreStoredAndAnchored: compatibility and allowed_tools
+// are written to the row (an export reconstructs frontmatter from it), and they are
+// part of the unchanged predicate — otherwise an upstream allowed-tools correction
+// would silently report "already installed".
+func TestImport_FrontmatterValuesAreStoredAndAnchored(t *testing.T) {
+	commit := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	f := newImportHarness(t)
+	tree := func(body string) map[string]importTarEntry {
+		return map[string]importTarEntry{"pdf/SKILL.md": {body: body, mode: 0o644}}
+	}
+	f.useGitHubAt(t, commit, tree(importSkillMDFrontmatter("pdf", "MIT", "requires python 3.11", "Read Bash(git:*)")))
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	confirm := func() ImportInstalledSkill {
+		t.Helper()
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source: "github:acme/skills@v1", Scope: "org", ScopeID: f.orgID, Confirm: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		out := decodeResponse[ImportInstallResponse](t, rec)
+		require.Len(t, out.Installed, 1)
+		return out.Installed[0]
+	}
+
+	first := confirm()
+	require.True(t, first.Created)
+	stored := f.skillRow(t, first.ID)
+	assert.Equal(t, "requires python 3.11", stored.Metadata.Compatibility)
+	assert.Equal(t, []string{"Read", "Bash(git:*)"}, stored.Metadata.AllowedTools)
+
+	// The identical source is still a no-op: nothing above is spuriously unequal
+	// (a nil slice and an empty one compare equal here, which is the point).
+	again := confirm()
+	assert.False(t, again.Created)
+	assert.Equal(t, stored.UpdatedAt, f.skillRow(t, first.ID).UpdatedAt)
+
+	// An upstream allowed-tools correction is a replace, not "already installed".
+	f.useGitHubAt(t, commit, tree(importSkillMDFrontmatter("pdf", "MIT", "requires python 3.11", "Read")))
+	edited := confirm()
+	assert.False(t, edited.Created)
+	afterTools := f.skillRow(t, first.ID)
+	assert.Equal(t, []string{"Read"}, afterTools.Metadata.AllowedTools)
+	assert.NotEqual(t, stored.UpdatedAt, afterTools.UpdatedAt)
+
+	// A license correction alone moves neither digest, and is still a replace.
+	f.useGitHubAt(t, commit, tree(importSkillMDFrontmatter("pdf", "Apache-2.0", "requires python 3.11", "Read")))
+	rellicensed := confirm()
+	assert.False(t, rellicensed.Created)
+	afterLicense := f.skillRow(t, first.ID)
+	assert.Equal(t, "Apache-2.0", afterLicense.Metadata.License)
+	assert.Equal(t, afterTools.Metadata.ContentHash, afterLicense.Metadata.ContentHash,
+		"the body did not move, which is why the frontmatter has to be compared as values")
+}
+
+// TestImport_UnchangedReportsTheStoredCommit: the ref is resolved before the anchor
+// is compared, so a moved tag can resolve to a different commit with identical
+// content. The answer then describes what the row already holds — commit, source
+// commit and the browsable URL, which embeds the commit — not a write that did not
+// happen.
+func TestImport_UnchangedReportsTheStoredCommit(t *testing.T) {
+	const (
+		installedAt = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		resolvedTo  = "cccccccccccccccccccccccccccccccccccccccc"
+	)
+	entries := map[string]importTarEntry{
+		"pdf/SKILL.md": {body: importSkillMD("pdf", "MIT"), mode: 0o644},
+	}
+
+	f := newImportHarness(t)
+	f.useGitHubAt(t, installedAt, entries)
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	confirm := func() ImportInstallResponse {
+		t.Helper()
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source: "github:acme/skills@v1", Scope: "org", ScopeID: f.orgID, Confirm: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		return decodeResponse[ImportInstallResponse](t, rec)
+	}
+
+	first := confirm()
+	require.Equal(t, installedAt, first.Commit)
+	before := f.skillRow(t, first.Installed[0].ID)
+
+	// The tag moved onto a commit with byte-identical content.
+	f.useGitHubAt(t, resolvedTo, entries)
+	second := confirm()
+
+	require.Len(t, second.Installed, 1)
+	assert.False(t, second.Installed[0].Created, "the content is unchanged, so nothing was written")
+	assert.Equal(t, installedAt, second.Commit, "the answer names the revision the row records")
+	assert.Equal(t, installedAt, second.Source.Commit)
+	assert.Equal(t, "https://github.com/acme/skills/tree/"+installedAt, second.Source.URL,
+		"the URL embeds the stored commit, not the resolved one")
+
+	after := f.skillRow(t, first.Installed[0].ID)
+	assert.Equal(t, installedAt, after.Metadata.OriginCommit)
+	assert.Equal(t, before.UpdatedAt, after.UpdatedAt)
 }

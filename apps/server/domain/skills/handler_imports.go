@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -231,8 +232,18 @@ type ImportCandidatePlan struct {
 	FileCount     int              `json:"file_count"`
 	TotalBytes    int              `json:"total_bytes"`
 	HasExecutable bool             `json:"has_executable"`
-	Conflict      bool             `json:"conflict"`
-	Warnings      []string         `json:"warnings"`
+	// Conflict is true when a confirm would refuse this candidate: the name is
+	// held by a skill that is not this source. It is a separate flag from Action
+	// because a conflicted candidate is not installed at all; Action then
+	// describes the write that would have happened had the name been free.
+	Conflict bool `json:"conflict"`
+	// Action is what a confirm does for this candidate: ImportActionCreate for a
+	// new row, ImportActionReplace when the scope already holds this origin at
+	// different content, ImportActionUnchanged when it holds this exact skill so
+	// the install writes nothing. It comes from the same decision the confirm
+	// acts on, so the plan cannot promise a write the confirm does not perform.
+	Action   string   `json:"action"`
+	Warnings []string `json:"warnings"`
 }
 
 // ImportPlanResponse is the 200 a plan answers with. Plan is always true, so a
@@ -335,62 +346,65 @@ func (h *Handler) ImportSkill(c *echo.Context) error {
 		}
 	}
 
-	existing, err := h.skillsByName(ctx, scope)
+	existing, err := h.skillsInScope(ctx, scope)
 	if err != nil {
 		return h.importBudgetError(ctx, err)
 	}
 
-	if !req.Confirm {
-		return c.JSON(http.StatusOK, h.importPlanResponse(scope, prepared, existing))
-	}
-
-	selected, err := selectImportCandidates(prepared.candidates, req.Select)
+	// The candidate set the caller asked for: select narrows it and name renames
+	// the one candidate it may apply to. Plan and confirm resolve the request the
+	// same way, so a plan describes exactly the install a confirm performs — with
+	// the same 400 for a name that cannot apply, and the same effective names for
+	// the conflict lookup below. A plan that resolved the request differently
+	// would report `conflict: false` for a request the confirm then refuses.
+	selected, err := resolveImportSelection(prepared.candidates, req.Select, req.Name)
 	if err != nil {
 		return err
 	}
-	if req.Name != "" {
-		if len(selected) != 1 {
-			return apperror.NewBadRequest(
-				"name can only be given when exactly one candidate is selected; select one skill or drop name")
+
+	if !req.Confirm {
+		plan, err := h.importPlanResponse(scope, prepared, selected, existing)
+		if err != nil {
+			return h.importBudgetError(ctx, err)
 		}
-		if err := ValidateSkillName(req.Name); err != nil {
-			return err
-		}
-		selected[0].name = req.Name
+		return c.JSON(http.StatusOK, plan)
 	}
 
-	// Every selected candidate is validated and every target name resolved before
+	// Every selected candidate is validated and every one of them decided before
 	// the first write: a bad third bundle, or a name this scope holds from
 	// another source, must not leave the first two installed.
-	writes := make([]importWrite, 0, len(selected))
+	decisions := make([]importDecision, 0, len(selected))
 	for _, cand := range selected {
 		if err := h.validateImportCandidate(cand); err != nil {
 			return err
 		}
 	}
 	for _, cand := range selected {
-		write, err := planImportWrite(cand, existing[cand.name], prepared.identityFor(cand))
+		decision, err := decideImport(existing, cand, prepared.identityFor(cand))
 		if err != nil {
-			return err
+			return h.importBudgetError(ctx, err)
 		}
-		writes = append(writes, write)
+		if decision.conflict != nil {
+			return decision.conflict
+		}
+		decisions = append(decisions, decision)
 	}
 
-	installed := make([]ImportInstalledSkill, 0, len(writes))
-	for _, write := range writes {
+	installed := make([]ImportInstalledSkill, 0, len(decisions))
+	for _, decision := range decisions {
 		var (
 			skill *Skill
 			err   error
 		)
-		switch {
-		case write.unchanged:
-			// Same identity, same digest: the row already holds this content, so
-			// nothing is written and the existing skill is reported instead.
-			skill = write.replace
-		case write.replace != nil:
-			skill, err = h.replaceImportCandidate(ctx, write.replace, prepared, write.cand)
+		switch decision.action {
+		case ImportActionUnchanged:
+			// Same identity, same skill: the row already holds this, so nothing is
+			// written and the existing row is reported instead.
+			skill = decision.row
+		case ImportActionReplace:
+			skill, err = h.replaceImportCandidate(ctx, decision.row, prepared, decision.cand)
 		default:
-			skill, err = h.installImportCandidate(ctx, scope, prepared, write.cand)
+			skill, err = h.installImportCandidate(ctx, scope, prepared, decision.cand)
 		}
 		if err != nil {
 			return h.importBudgetError(ctx, err)
@@ -398,17 +412,50 @@ func (h *Handler) ImportSkill(c *echo.Context) error {
 		installed = append(installed, ImportInstalledSkill{
 			ID:      skill.ID.String(),
 			Name:    skill.Name,
-			Path:    write.cand.path,
-			Created: write.created,
+			Path:    decision.cand.path,
+			Created: decision.action == ImportActionCreate,
 		})
 	}
 
+	commit := responseCommit(prepared, decisions)
 	return c.JSON(http.StatusCreated, ImportInstallResponse{
 		Installed: installed,
 		Scope:     scope,
-		Source:    prepared.sourceInfo(),
-		Commit:    prepared.commit,
+		Source:    prepared.sourceInfoAt(commit),
+		Commit:    commit,
 	})
+}
+
+// responseCommit is the revision a confirm's answer reports. It is the resolved
+// commit whenever anything was written, because that is what was written. When the
+// request wrote nothing, the rows already record the revision they were installed
+// at, and reporting the newly resolved one would describe a write that did not
+// happen — a tag moved onto a commit with identical content is the case that makes
+// the difference visible. Two unchanged rows recording different revisions (possible
+// for two candidates of one repository installed at different times) leave the
+// resolved commit as the only value the answer can honestly carry, and a
+// single-row no-op — the case that matters — reports its own.
+func responseCommit(prepared *preparedImport, decisions []importDecision) string {
+	if len(decisions) == 0 {
+		return prepared.commit
+	}
+	stored := ""
+	for _, decision := range decisions {
+		if decision.action != ImportActionUnchanged || decision.row == nil || decision.row.Metadata == nil {
+			return prepared.commit
+		}
+		if stored == "" {
+			stored = decision.row.Metadata.OriginCommit
+			continue
+		}
+		if stored != decision.row.Metadata.OriginCommit {
+			return prepared.commit
+		}
+	}
+	if stored == "" {
+		return prepared.commit
+	}
+	return stored
 }
 
 // resolveImportScope resolves the body-supplied scope and authorizes the caller
@@ -512,8 +559,29 @@ type preparedImport struct {
 	candidates []importCandidate
 }
 
-func (p *preparedImport) sourceInfo() ImportSourceInfo {
-	return ImportSourceInfo{Kind: p.kind, Identity: p.src.Identity(), Commit: p.commit, URL: p.url}
+// sourceInfo is the source block at the revision the import resolved: what a plan
+// reports, and what an install reports when it wrote at that revision.
+func (p *preparedImport) sourceInfo() ImportSourceInfo { return p.sourceInfoAt(p.commit) }
+
+// sourceInfoAt is the same block at an explicit revision. A confirm that wrote
+// nothing has to report the revision its rows already record, not the one the ref
+// resolves to now, or the answer would describe a write that did not happen. The
+// URL is rebuilt for that revision rather than reused: a GitHub source's URL
+// embeds the commit, and a stored commit next to a resolved URL would send the
+// reader to a tree the row does not describe.
+func (p *preparedImport) sourceInfoAt(commit string) ImportSourceInfo {
+	return ImportSourceInfo{Kind: p.kind, Identity: p.src.Identity(), Commit: commit, URL: p.urlAt(commit)}
+}
+
+// urlAt is the browsable location of the source at a revision. Only a GitHub
+// source's URL carries the commit (/tree/<commit>/<path>); an archive or a
+// well-known location is revision-free, so a stored and a resolved revision
+// produce the same URL for them.
+func (p *preparedImport) urlAt(commit string) string {
+	if p.src.IsGitHub() {
+		return githubSourceURL(p.src, commit)
+	}
+	return p.url
 }
 
 // identityFor is the stable identity one candidate records as
@@ -534,9 +602,13 @@ func (p *preparedImport) identityFor(cand importCandidate) string {
 
 // metadataFor is the provenance an install records for one candidate: the source
 // value D2 enumerates, the stable identity, the resolved revision, the browsable
-// location, and the license and version the tree itself declares. A replacement
-// starts from the row's existing metadata so operator-owned fields (pinned,
-// locked, lifecycle_state) survive a re-install; a create starts empty.
+// location, and the license, version, compatibility and allowed-tools the tree
+// itself declares. The declared values are written, not dropped: SkillMetadata
+// carries them so an export can reconstruct the frontmatter the row came from, and
+// a field the struct declares but the import does not write would make that
+// reconstruction quietly lossy. A replacement starts from the row's existing
+// metadata so operator-owned fields (pinned, locked, lifecycle_state) survive a
+// re-install; a create starts empty.
 //
 // content_hash and files_hash are deliberately not set here: both are
 // server-owned, computed by the store from the content and the bundle it is
@@ -552,15 +624,23 @@ func (p *preparedImport) metadataFor(cand importCandidate, previous *SkillMetada
 	meta.SourceURL = p.url
 	meta.License = cand.license
 	meta.Version = cand.version
+	meta.Compatibility = cand.compatibility
+	meta.AllowedTools = cand.allowedTools
 	return meta
 }
 
 // importCandidate is one parsed skill the install could write.
 type importCandidate struct {
-	path          string
-	name          string
-	description   string
-	license       string
+	path        string
+	name        string
+	description string
+	license     string
+	// compatibility and allowedTools are the agentskills.io optional frontmatter
+	// fields. They are carried because the row declares them (SkillMetadata) and
+	// an export reconstructs frontmatter from the row: dropping them on the way in
+	// would make that reconstruction lossy for exactly the fields the format added.
+	compatibility string
+	allowedTools  []string
 	version       string
 	body          string
 	files         []SkillFile
@@ -977,14 +1057,16 @@ func newImportCandidate(dir string, bundle *Bundle, warnings []string) importCan
 		files = []SkillFile{}
 	}
 	cand := importCandidate{
-		path:        dir,
-		name:        bundle.Frontmatter.Name,
-		description: bundle.Frontmatter.Description,
-		license:     bundle.Frontmatter.License,
-		version:     bundle.Frontmatter.Version,
-		body:        bundle.Body,
-		files:       files,
-		warnings:    warnings,
+		path:          dir,
+		name:          bundle.Frontmatter.Name,
+		description:   bundle.Frontmatter.Description,
+		license:       bundle.Frontmatter.License,
+		compatibility: bundle.Frontmatter.Compatibility,
+		allowedTools:  []string(bundle.Frontmatter.AllowedTools),
+		version:       bundle.Frontmatter.Version,
+		body:          bundle.Body,
+		files:         files,
+		warnings:      warnings,
 	}
 	for _, f := range files {
 		if f.Mode == FileModeExec {
@@ -1016,15 +1098,17 @@ func newSingleFileCandidate(body []byte) (importCandidate, error) {
 	}, nil), nil
 }
 
-// importPlanResponse builds the 200 body. A Conflict names a skill of the same
-// name in the target scope that this request cannot refresh — one from another
-// source, or one with no identity at all. A row this source already owns is not
-// a conflict: confirming it either changes nothing (same digest) or updates it,
-// and neither is a name collision. A plan never refuses because of it.
-func (h *Handler) importPlanResponse(scope ImportScope, prepared *preparedImport, existing map[string]*Skill) ImportPlanResponse {
-	candidates := make([]ImportCandidatePlan, 0, len(prepared.candidates))
+// importPlanResponse builds the 200 body. Each candidate carries the action a
+// confirm would take and, separately, whether the name is held by a skill this
+// request cannot touch — one from another source, or one with no identity at
+// all. A row this source already owns is not a conflict: confirming it either
+// changes nothing or replaces it. A plan never refuses a candidate; the one
+// error it can return is a scope that records this origin twice, which no
+// per-candidate answer can describe honestly.
+func (h *Handler) importPlanResponse(scope ImportScope, prepared *preparedImport, candidates []importCandidate, existing *importScopeIndex) (ImportPlanResponse, error) {
+	plans := make([]ImportCandidatePlan, 0, len(candidates))
 	var warnings []string
-	for _, cand := range prepared.candidates {
+	for _, cand := range candidates {
 		files := make([]ImportFilePlan, 0, len(cand.files))
 		total := 0
 		for _, f := range cand.files {
@@ -1032,8 +1116,11 @@ func (h *Handler) importPlanResponse(scope ImportScope, prepared *preparedImport
 			files = append(files, ImportFilePlan{Path: f.Path, Size: size, Mode: f.Mode})
 			total += size
 		}
-		row := existing[cand.name]
-		candidates = append(candidates, ImportCandidatePlan{
+		decision, err := decideImport(existing, cand, prepared.identityFor(cand))
+		if err != nil {
+			return ImportPlanResponse{}, err
+		}
+		plans = append(plans, ImportCandidatePlan{
 			Path:          cand.path,
 			Name:          cand.name,
 			Description:   cand.description,
@@ -1042,7 +1129,8 @@ func (h *Handler) importPlanResponse(scope ImportScope, prepared *preparedImport
 			FileCount:     len(files),
 			TotalBytes:    total,
 			HasExecutable: cand.hasExecutable,
-			Conflict:      row != nil && !sameOrigin(row, prepared.identityFor(cand)),
+			Conflict:      decision.conflict != nil,
+			Action:        decision.action,
 			Warnings:      cand.warnings,
 		})
 		warnings = append(warnings, cand.warnings...)
@@ -1052,9 +1140,9 @@ func (h *Handler) importPlanResponse(scope ImportScope, prepared *preparedImport
 		Source:     prepared.sourceInfo(),
 		Commit:     prepared.commit,
 		Scope:      scope,
-		Candidates: candidates,
+		Candidates: plans,
 		Warnings:   warnings,
-	}
+	}, nil
 }
 
 // sameOrigin reports whether an existing row is the same source skill as the one
@@ -1068,6 +1156,48 @@ func sameOrigin(existing *Skill, identity string) bool {
 		return false
 	}
 	return existing.Metadata.OriginID == identity
+}
+
+// importWouldWriteNothing is the one idempotency predicate: it reports whether
+// applying cand to an existing row would write nothing at all. Both the plan's
+// `unchanged` action and the confirm's skipped write come from it, so the two
+// cannot disagree about what a re-install does.
+//
+// The anchor has to cover everything the install writes, and it cannot be a
+// digest of one thing. `files_hash` is a digest over the bundle's *files*; the
+// SKILL.md body is the row's content, not a bundle file (pkg/skillbundle
+// deliberately excludes it), so a skill that is only a SKILL.md digests to the
+// empty-set hash on every install and any body-only edit leaves files_hash
+// untouched. Anchoring on files_hash alone therefore freezes every single-file
+// skill after its first install and turns a body-only update into a 201 that
+// records the new commit while keeping the old body — a provenance lie.
+// ContentHash is the body's digest, already stored and already computed
+// server-side by the store, so the second term is that — never a second hash
+// invented here.
+//
+// The name is part of the anchor. With the row found by origin_id, a rename
+// changes nothing else — same body, same files, same frontmatter — so an anchor
+// over content alone would report `unchanged` and keep the old name, which is the
+// opposite of what a maintainer's rename means.
+//
+// The frontmatter-derived values are in neither digest: an upstream license,
+// description, version, compatibility or allowed-tools correction moves nothing in
+// files_hash or content_hash, so they are compared as values, against exactly what
+// the install would write. That is a comparison of stored state, not a third
+// digest, and it keeps content_hash's meaning (the body) intact for every other
+// reader.
+func importWouldWriteNothing(existing *Skill, cand importCandidate, identity string) bool {
+	if !sameOrigin(existing, identity) {
+		return false
+	}
+	return existing.Name == cand.name &&
+		existing.Metadata.FilesHash == BundleHash(importBundleFiles(cand)) &&
+		existing.Metadata.ContentHash == computeContentHash(cand.body) &&
+		existing.Description == cand.description &&
+		existing.Metadata.License == cand.license &&
+		existing.Metadata.Version == cand.version &&
+		existing.Metadata.Compatibility == cand.compatibility &&
+		slices.Equal(existing.Metadata.AllowedTools, cand.allowedTools)
 }
 
 // selectImportCandidates narrows the candidate set. An empty select means every
@@ -1117,6 +1247,30 @@ func selectImportCandidates(candidates []importCandidate, selected []string) ([]
 	return out, nil
 }
 
+// resolveImportSelection turns the request's candidate set into the one the plan
+// reports and the confirm writes: select narrows it, and name renames the single
+// candidate it may apply to. Both halves call this, so a plan cannot describe a
+// request the confirm resolves differently — in particular the conflict lookup
+// uses the effective (renamed) name, which is what the confirm's 409 checks.
+func resolveImportSelection(candidates []importCandidate, selected []string, name string) ([]importCandidate, error) {
+	out, err := selectImportCandidates(candidates, selected)
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		return out, nil
+	}
+	if len(out) != 1 {
+		return nil, apperror.NewBadRequest(
+			"name can only be given when exactly one candidate is selected; select one skill or drop name")
+	}
+	if err := ValidateSkillName(name); err != nil {
+		return nil, err
+	}
+	out[0].name = name
+	return out, nil
+}
+
 // validateImportCandidate applies the create and bundle rules before any insert,
 // so a bundle the store would refuse is refused before the first write.
 func (h *Handler) validateImportCandidate(cand importCandidate) error {
@@ -1130,38 +1284,83 @@ func (h *Handler) validateImportCandidate(cand importCandidate) error {
 	return ValidateBundleFiles(cand.files, h.repo.MaxFileBytes(), h.repo.MaxBundleBytes(), h.repo.MaxBundleFiles())
 }
 
-// importWrite is what a confirm will do for one candidate. It is decided for
-// every selected candidate before the first write, so a refusal cannot leave a
-// half-applied request behind.
-type importWrite struct {
+// The actions a confirm can take for one candidate. They are what the plan
+// reports, so a review panel can say "new", "update" or "already installed"
+// without inferring it from absent flags.
+const (
+	// ImportActionCreate installs a new row: the scope does not hold this skill.
+	ImportActionCreate = "create"
+	// ImportActionReplace updates the row this origin already owns, because the
+	// content, the frontmatter-derived values or the name moved.
+	ImportActionReplace = "replace"
+	// ImportActionUnchanged writes nothing: the row already holds this exact
+	// skill from this exact origin.
+	ImportActionUnchanged = "unchanged"
+)
+
+// importDecision is what a confirm will do for one candidate, and it is decided
+// for every selected candidate before the first write so a refusal cannot leave a
+// half-applied request behind. The plan is built from the same function, so it
+// cannot advertise an action the confirm does not take.
+type importDecision struct {
 	cand importCandidate
-	// replace is the existing row this candidate updates or is identical to; nil
-	// means the candidate creates a new row.
-	replace *Skill
-	// unchanged means the row already holds this exact content: the digest
-	// matches, so the write is skipped entirely and the row is reported as-is.
-	unchanged bool
-	// created is what the response reports: true only for a new row.
-	created bool
+	// action is one of the ImportAction values: the write the confirm performs.
+	action string
+	// row is the existing row the action reads or writes — the row to replace, or
+	// the row already holding an identical skill. nil only for a create.
+	row *Skill
+	// conflict is the refusal a confirm answers instead of writing: the name is
+	// held by a skill that is not this origin. It is a value rather than an error
+	// because a plan reports it per candidate instead of refusing the request;
+	// action still says which write the confirm would have made.
+	conflict error
 }
 
-// planImportWrite decides one candidate's write. A name the target scope already
-// holds is a conflict unless the row came from this same identity (D2/D8): the
-// identity is the key and the digest is the value, so an identical digest writes
-// nothing and a different one replaces the bundle.
-func planImportWrite(cand importCandidate, existing *Skill, identity string) (importWrite, error) {
-	write := importWrite{cand: cand, replace: existing, created: existing == nil}
-	if existing == nil {
-		return write, nil
+// decideImport decides one candidate against what the target scope holds.
+//
+// The identity is the key and the content is the value (D2/D8), so the lookup is
+// by origin_id and only falls back to name. That ordering is what makes an
+// upstream rename an update instead of a second row: the row that carries this
+// origin_id is this skill whatever it is currently called. A row with no
+// origin_id — hand-written, legacy, or another source's — is only ever found by
+// name, and a name it holds is the 409 it has always been.
+//
+// The returned error is not a per-candidate refusal; it means the scope itself
+// cannot be read as an identity map (two rows claiming one origin), which no
+// action can honestly describe.
+func decideImport(index *importScopeIndex, cand importCandidate, identity string) (importDecision, error) {
+	owned, err := index.rowFor(identity)
+	if err != nil {
+		return importDecision{}, err
 	}
-	if !sameOrigin(existing, identity) {
-		return importWrite{}, importNameConflict(cand.name, existing.ID.String())
+	// Another row holding the target name is what a rename and a fresh collision
+	// have in common: the candidate cannot take it.
+	held := index.byName[cand.name]
+
+	if owned != nil {
+		if held != nil && held.ID != owned.ID {
+			return importDecision{
+				cand:     cand,
+				action:   ImportActionReplace,
+				row:      owned,
+				conflict: importRenameConflict(cand.name, owned.ID.String(), held.ID.String()),
+			}, nil
+		}
+		action := ImportActionReplace
+		if importWouldWriteNothing(owned, cand, identity) {
+			action = ImportActionUnchanged
+		}
+		return importDecision{cand: cand, action: action, row: owned}, nil
 	}
-	// A row from this source that carries no recorded digest cannot be proven
-	// identical, so it is replaced rather than assumed unchanged.
-	write.unchanged = existing.Metadata.FilesHash != "" &&
-		existing.Metadata.FilesHash == BundleHash(importBundleFiles(cand))
-	return write, nil
+
+	if held != nil {
+		return importDecision{
+			cand:     cand,
+			action:   ImportActionCreate,
+			conflict: importNameConflict(cand.name, held.ID.String()),
+		}, nil
+	}
+	return importDecision{cand: cand, action: ImportActionCreate}, nil
 }
 
 // importBundleFiles is a candidate's file set as the store expects it: a
@@ -1200,34 +1399,80 @@ func (h *Handler) installImportCandidate(ctx context.Context, scope ImportScope,
 }
 
 // replaceImportCandidate moves an existing row and its whole bundle to new
-// content in one transaction: description, body, provenance metadata and
+// content in one transaction: name, description, body, provenance metadata and
 // updated_at all travel with the file set, so a row can never advertise a
 // description or a commit that belongs to a bundle it no longer holds. A file the
 // new tree omits disappears, which is the whole point of a replace.
+//
+// The name is part of the replace because the origin_id is the identity and the
+// name is a value the source owns: a source that renamed a skill must move the
+// row it already installed, not leave a row under the old name and insert a
+// second one carrying the same origin.
 //
 // The ordering inside the transaction is the row update first and the bundle
 // second, and it is load-bearing: the bundle replacement is what writes
 // metadata.files_hash, and the row update writes the metadata it was handed. Run
 // the other way round, the row update would overwrite the fresh hash with the
 // stale one it still carried, and the next install would think the content moved
-// again. UpdateWithFiles is the store method with exactly this shape and ordering
-// (it is shared with blueprint ingestion, which has the same replace semantics),
-// so the import path reuses it instead of keeping a second copy of the
-// transaction that could drift.
+// again. UpdateWithFiles and RenameWithFiles are the store methods with exactly
+// this shape and ordering (UpdateWithFiles is shared with blueprint ingestion,
+// which has the same replace semantics), so the import path reuses them instead of
+// keeping a second copy of the transaction that could drift.
 func (h *Handler) replaceImportCandidate(ctx context.Context, existing *Skill, prepared *preparedImport, cand importCandidate) (*Skill, error) {
 	description := cand.description
 	content := cand.body
-	return h.repo.UpdateWithFiles(ctx, existing.ID, &UpdateSkillDTO{
+	dto := &UpdateSkillDTO{
 		Description: &description,
 		Content:     &content,
 		Metadata:    prepared.metadataFor(cand, existing.Metadata),
-	}, importBundleFiles(cand))
+	}
+	if cand.name != existing.Name {
+		return h.repo.RenameWithFiles(ctx, existing.ID, cand.name, dto, importBundleFiles(cand))
+	}
+	return h.repo.UpdateWithFiles(ctx, existing.ID, dto, importBundleFiles(cand))
 }
 
-// skillsByName maps every skill name in the target tier to its row, so a plan can
-// name a conflict and a confirm can decide, per candidate, whether this scope
-// already holds that name from this source or from another one.
-func (h *Handler) skillsByName(ctx context.Context, scope ImportScope) (map[string]*Skill, error) {
+// importScopeIndex is what the target tier already holds, indexed the two ways an
+// import has to ask. Names are unique per tier (the store enforces it through a
+// partial index), so name is a plain map. An origin_id is unique by design rather
+// than by constraint, which is why the second index keeps every row carrying one:
+// a duplicate is a state the import must refuse rather than silently resolve.
+type importScopeIndex struct {
+	byName   map[string]*Skill
+	byOrigin map[string][]*Skill
+}
+
+// rowFor returns the row this origin already owns in the scope, if any. More than
+// one row carrying the identity is refused with a 409 naming both, rather than
+// picking one: after this change the lookup makes that state unreachable, so
+// finding it means something wrote outside this path and the import cannot know
+// which row is the truth.
+func (x *importScopeIndex) rowFor(identity string) (*Skill, error) {
+	if identity == "" {
+		return nil, nil
+	}
+	rows := x.byOrigin[identity]
+	switch len(rows) {
+	case 0:
+		return nil, nil
+	case 1:
+		return rows[0], nil
+	}
+	ids := make([]string, 0, len(rows))
+	names := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID.String())
+		names = append(names, fmt.Sprintf("%q", row.Name))
+	}
+	return nil, apperror.NewConflict(fmt.Sprintf(
+		"origin %q is recorded by %d skills in this scope (%s, named %s); the import cannot tell which one to update, so it wrote nothing",
+		identity, len(rows), strings.Join(ids, ", "), strings.Join(names, ", ")))
+}
+
+// skillsInScope reads every skill in the target tier into the two indexes an
+// import consults, so a plan can name a conflict and a confirm can decide, per
+// candidate, whether this scope already holds that origin, that name, or both.
+func (h *Handler) skillsInScope(ctx context.Context, scope ImportScope) (*importScopeIndex, error) {
 	var (
 		list []*Skill
 		err  error
@@ -1243,11 +1488,17 @@ func (h *Handler) skillsByName(ctx context.Context, scope ImportScope) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]*Skill, len(list))
-	for _, s := range list {
-		out[s.Name] = s
+	index := &importScopeIndex{
+		byName:   make(map[string]*Skill, len(list)),
+		byOrigin: make(map[string][]*Skill, len(list)),
 	}
-	return out, nil
+	for _, s := range list {
+		index.byName[s.Name] = s
+		if s.Metadata != nil && s.Metadata.OriginID != "" {
+			index.byOrigin[s.Metadata.OriginID] = append(index.byOrigin[s.Metadata.OriginID], s)
+		}
+	}
+	return index, nil
 }
 
 // rejectDuplicateCandidateNames refuses a tree that resolves two directories to
@@ -1288,6 +1539,15 @@ func importNameConflict(name, existingID string) error {
 	return apperror.NewConflict(fmt.Sprintf(
 		"a skill named %q already exists in this scope (%s); choose another name or update that skill",
 		name, existingID))
+}
+
+// importRenameConflict is the same refusal where the source renamed a skill it
+// already installed onto a name another row holds. Both ids are named because the
+// caller has to choose: the row being renamed, and the row standing in its way.
+func importRenameConflict(name, ownedID, heldID string) error {
+	return apperror.NewConflict(fmt.Sprintf(
+		"the source renamed its skill to %q, but this scope already holds that name on another skill (%s); the skill being updated is %s, so rename or remove the other one first",
+		name, heldID, ownedID))
 }
 
 // importRelPath expresses a candidate path relative to the fetched root.
