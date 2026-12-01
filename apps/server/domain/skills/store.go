@@ -424,6 +424,20 @@ func (r *Repository) GetOrgIDForProject(ctx context.Context, projectID string) (
 	return orgID, nil
 }
 
+// OrgExists reports whether orgID names an organisation. An import naming an
+// organisation scope has to answer 404 for an id that is not one, rather than
+// 403 for "not a member of nothing".
+func (r *Repository) OrgExists(ctx context.Context, orgID string) (bool, error) {
+	exists, err := r.db.NewSelect().
+		TableExpr("kb.orgs").
+		Where("id = ?", orgID).
+		Exists(ctx)
+	if err != nil {
+		return false, apperror.NewInternal("failed to check organization existence", err)
+	}
+	return exists, nil
+}
+
 // Create inserts a new skill. Always uses Bun ORM for the INSERT (excluding the vector
 // column to avoid pgx binding issues with vector(768)), then issues a separate raw UPDATE
 // to set description_embedding when an embedding was generated.

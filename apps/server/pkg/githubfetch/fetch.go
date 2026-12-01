@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -435,7 +436,7 @@ func extractArchiveScoped(r io.Reader, dest string, maxFiles int, maxBytes int64
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return apperror.NewInternal("failed to create archive parent directory", err)
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, extractedFileMode(fs.FileMode(hdr.Mode)))
 			if err != nil {
 				return apperror.NewInternal("failed to create extracted file", err)
 			}
