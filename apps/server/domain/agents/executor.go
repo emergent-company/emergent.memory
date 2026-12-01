@@ -1019,6 +1019,11 @@ type AgentExecutor struct {
 	// can add the foreground capture policy block. Nil makes capture appear off.
 	projectCapture ProjectCaptureConfigReader
 
+	// skillInstallStager stages an agent-initiated skill install for human
+	// approval. Nil disables the propose_skill_install tool (unit tests and a
+	// process built without the skills module).
+	skillInstallStager skills.SkillInstallStager
+
 	// now is the clock used to stamp the current date and time into each run's
 	// first user message (issue #330). Nil means time.Now. It is a field so
 	// tests can freeze it; runPipeline reads it exactly once per run.
@@ -1072,6 +1077,13 @@ func (ae *AgentExecutor) SetSkillCaptureHook(h SkillCaptureHook) { ae.skillCaptu
 // SetProjectCaptureConfigReader installs the project policy reader.
 func (ae *AgentExecutor) SetProjectCaptureConfigReader(r ProjectCaptureConfigReader) {
 	ae.projectCapture = r
+}
+
+// SetSkillInstallStager installs the optional agent-initiated skill install
+// stager. An install never writes a skill: the stager validates the proposed
+// bundle and stages it for human approval.
+func (ae *AgentExecutor) SetSkillInstallStager(s skills.SkillInstallStager) {
+	ae.skillInstallStager = s
 }
 
 // userCancelReason is the terminal reason recorded when a run is stopped by an
@@ -4107,6 +4119,20 @@ func (ae *AgentExecutor) runPipeline(
 		)
 	}
 
+	// Add the agent-initiated skill install tool when the definition opts in.
+	// It stages a proposal; it never writes a skill.
+	if installTool, installErr := ae.buildSkillInstallTool(run, req); installErr != nil {
+		ae.log.Warn("failed to build skill install tool, continuing without it",
+			slog.String("run_id", run.ID),
+			slog.String("error", installErr.Error()),
+		)
+	} else if installTool != nil {
+		resolvedTools = append(resolvedTools, installTool)
+		ae.log.Info("skill install tool added to agent pipeline",
+			slog.String("run_id", run.ID),
+		)
+	}
+
 	// Add the run-finalizing work terminator tools for object-driven runs.
 	if workTools, workErr := ae.buildWorkTools(req, run, terminatorState); workErr != nil {
 		ae.log.Warn("failed to build work tools, continuing without them",
@@ -6091,6 +6117,44 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 	}
 
 	return skills.BuildSkillTool(ctx, deps)
+}
+
+// buildSkillInstallTool constructs the propose_skill_install tool when the agent
+// definition opts in by naming it in Tools. Returns (nil, nil) otherwise.
+//
+// The tool is deliberately opt-in and separate from the skill read tool: a run
+// that can load skills does not automatically get to ask for new executable
+// code, and the install it proposes is inert until a human approves it.
+func (ae *AgentExecutor) buildSkillInstallTool(run *AgentRun, req ExecuteRequest) (tool.Tool, error) {
+	if req.AgentDefinition == nil || ae.skillInstallStager == nil {
+		return nil, nil
+	}
+	optedIn := false
+	for _, name := range req.AgentDefinition.Tools {
+		if name == "propose_skill_install" {
+			optedIn = true
+			break
+		}
+	}
+	if !optedIn {
+		return nil, nil
+	}
+
+	deps := skills.SkillInstallToolDeps{
+		Stager:    ae.skillInstallStager,
+		ProjectID: req.ProjectID,
+		AgentName: req.AgentDefinition.Name,
+		Logger:    ae.log,
+	}
+	if ae.actorAgentID(req) != nil {
+		deps.AgentID = ae.actorAgentID(req)
+	}
+	if run != nil && run.ID != "" {
+		if id, err := uuid.Parse(run.ID); err == nil {
+			deps.AgentRunID = &id
+		}
+	}
+	return skills.BuildSkillInstallTool(deps)
 }
 
 // resolveAgentID returns the agent ID for the run record.

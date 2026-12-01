@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -26,7 +26,7 @@ import (
 // @Failure      503 {object} apperror.Error "Authorization server metadata could not be fetched"
 // @Router       /api/admin/mcp-servers/{id}/oauth/authorize [post]
 // @Security     bearerAuth
-func (h *Handler) StartMCPOAuth(c echo.Context) error {
+func (h *Handler) StartMCPOAuth(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -54,7 +54,7 @@ func (h *Handler) StartMCPOAuth(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/admin/mcp-servers/{id}/oauth/status [get]
 // @Security     bearerAuth
-func (h *Handler) MCPOAuthStatus(c echo.Context) error {
+func (h *Handler) MCPOAuthStatus(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -81,7 +81,7 @@ func (h *Handler) MCPOAuthStatus(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/admin/mcp-servers/{id}/oauth [delete]
 // @Security     bearerAuth
-func (h *Handler) DisconnectMCPOAuth(c echo.Context) error {
+func (h *Handler) DisconnectMCPOAuth(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -111,7 +111,7 @@ func (h *Handler) DisconnectMCPOAuth(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/admin/mcp-servers/{id}/oauth/client [put]
 // @Security     bearerAuth
-func (h *Handler) ProvisionMCPOAuthClient(c echo.Context) error {
+func (h *Handler) ProvisionMCPOAuthClient(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -142,7 +142,7 @@ func (h *Handler) ProvisionMCPOAuthClient(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/admin/mcp-servers/{id}/oauth/client [delete]
 // @Security     bearerAuth
-func (h *Handler) ClearMCPOAuthClient(c echo.Context) error {
+func (h *Handler) ClearMCPOAuthClient(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -172,7 +172,7 @@ func (h *Handler) ClearMCPOAuthClient(c echo.Context) error {
 // @Param        state query string true "Opaque single-use state"
 // @Success      303 "Redirect to the MCP servers page"
 // @Router       /api/mcp-servers/oauth/callback [get]
-func (h *Handler) CompleteMCPOAuth(c echo.Context) error {
+func (h *Handler) CompleteMCPOAuth(c *echo.Context) error {
 	ctx := c.Request().Context()
 	if provErr := c.QueryParam("error"); provErr != "" {
 		h.svc.log.Warn("MCP OAuth authorization was denied", slog.String("error", provErr))

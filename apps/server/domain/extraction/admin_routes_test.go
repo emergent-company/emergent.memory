@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
@@ -17,7 +17,7 @@ func TestQuarantineAcceptRouteIsRegistered(t *testing.T) {
 	RegisterAdminRoutes(e, &AdminHandler{}, &auth.Middleware{})
 
 	const want = "/api/admin/extraction-jobs/projects/:projectId/quarantine/accept"
-	for _, r := range e.Routes() {
+	for _, r := range e.Router().Routes() {
 		if r.Method == http.MethodPost && r.Path == want {
 			return
 		}
@@ -34,7 +34,7 @@ func TestParsingBulkRetryRouteIsSibling(t *testing.T) {
 	RegisterAdminRoutes(e, &AdminHandler{}, &auth.Middleware{})
 
 	const want = "/api/admin/parsing-jobs/projects/:projectId/bulk-retry"
-	for _, r := range e.Routes() {
+	for _, r := range e.Router().Routes() {
 		if r.Method == http.MethodPost && r.Path == want {
 			return
 		}

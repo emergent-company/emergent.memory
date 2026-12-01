@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -20,8 +20,7 @@ func TestListPacksMissingProjectID(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("projectId")
-	c.SetParamValues("")
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: ""}})
 
 	h := schemas.NewHandler(nil) // svc never reached for a missing param
 	err := h.ListPacks(c)

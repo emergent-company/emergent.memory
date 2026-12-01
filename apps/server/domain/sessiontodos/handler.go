@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -23,7 +23,7 @@ func NewHandler(svc *Service) *Handler {
 // caller resolves the authenticated caller's identity (project + user) for the
 // session-todo ownership predicate. The route is RequireAuth-guarded, so
 // MustGetUser is safe; a missing project id fails closed with a 400.
-func caller(c echo.Context) (projectID, ownerUserID string, err error) {
+func caller(c *echo.Context) (projectID, ownerUserID string, err error) {
 	user := auth.MustGetUser(c)
 	projectID, err = auth.GetProjectID(c)
 	if err != nil {
@@ -41,7 +41,7 @@ func caller(c echo.Context) (projectID, ownerUserID string, err error) {
 // @Failure      400  {object}  apperror.Error
 // @Failure      401  {object}  apperror.Error
 // @Router       /api/v1/agent/sessions/{sessionId}/todos [get]
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	projectID, ownerUserID, err := caller(c)
 	if err != nil {
 		return err
@@ -72,7 +72,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure      400  {object}  apperror.Error
 // @Failure      401  {object}  apperror.Error
 // @Router       /api/v1/agent/sessions/{sessionId}/todos [post]
-func (h *Handler) Create(c echo.Context) error {
+func (h *Handler) Create(c *echo.Context) error {
 	projectID, ownerUserID, err := caller(c)
 	if err != nil {
 		return err
@@ -102,7 +102,7 @@ func (h *Handler) Create(c echo.Context) error {
 // @Failure      400  {object}  apperror.Error
 // @Failure      404  {object}  apperror.Error
 // @Router       /api/v1/agent/sessions/{sessionId}/todos/{todoId} [patch]
-func (h *Handler) Update(c echo.Context) error {
+func (h *Handler) Update(c *echo.Context) error {
 	projectID, ownerUserID, err := caller(c)
 	if err != nil {
 		return err
@@ -131,7 +131,7 @@ func (h *Handler) Update(c echo.Context) error {
 // @Success      204
 // @Failure      404  {object}  apperror.Error
 // @Router       /api/v1/agent/sessions/{sessionId}/todos/{todoId} [delete]
-func (h *Handler) Delete(c echo.Context) error {
+func (h *Handler) Delete(c *echo.Context) error {
 	projectID, ownerUserID, err := caller(c)
 	if err != nil {
 		return err

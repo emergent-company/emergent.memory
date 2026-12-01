@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
@@ -419,6 +420,73 @@ func (r *Repository) SetSourceEventClaimState(ctx context.Context, projectID, cl
 		return false, err
 	}
 	return updated, nil
+}
+
+// ReleaseSourceEventClaimsForRun moves every active claim bound to a run to a
+// terminal (cancelled) state. It is how a run that will never execute — its
+// agent was disabled after the run was enqueued — gives the subject back:
+// ClaimSourceSubject only re-claims a row in ('superseded','cancelled','done'),
+// so a claim left pending suppresses every later delivery as a duplicate and the
+// required reviewed check never resolves (issue #1699).
+func (r *Repository) ReleaseSourceEventClaimsForRun(ctx context.Context, projectID, runID uuid.UUID) (int, error) {
+	if r == nil || runID == uuid.Nil {
+		return 0, nil
+	}
+	var released int
+	err := r.projectTx(ctx, projectID, func(ctx context.Context, tx bun.Tx) error {
+		res, err := tx.NewUpdate().
+			Table("kb.source_event_claims").
+			Set("state = ?", SourceClaimCancelled).
+			Set("updated_at = now()").
+			Where("project_id = ?", projectID).
+			Where("run_id = ?", runID).
+			Where("state IN (?)", bun.In([]string{SourceClaimPending, SourceClaimRunning})).
+			Exec(ctx)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		released = int(n)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return released, nil
+}
+
+// ReleaseSourceEventClaimForSubject moves the active claim for one
+// subject/head to a terminal (cancelled) state, whether or not a run was bound
+// to it. It covers the delivery whose run was never attached: a disabled agent
+// can skip a run that was created outside the claim path, leaving the claim
+// pending with run_id NULL for ever (issue #1699).
+func (r *Repository) ReleaseSourceEventClaimForSubject(ctx context.Context, projectID, sourceID uuid.UUID, subjectRef, headSHA string) (bool, error) {
+	if r == nil || sourceID == uuid.Nil || strings.TrimSpace(subjectRef) == "" || strings.TrimSpace(headSHA) == "" {
+		return false, nil
+	}
+	var released bool
+	err := r.projectTx(ctx, projectID, func(ctx context.Context, tx bun.Tx) error {
+		res, err := tx.NewUpdate().
+			Table("kb.source_event_claims").
+			Set("state = ?", SourceClaimCancelled).
+			Set("updated_at = now()").
+			Where("project_id = ?", projectID).
+			Where("source_id = ?", sourceID).
+			Where("subject_ref = ?", subjectRef).
+			Where("head_sha = ?", headSHA).
+			Where("state IN (?)", bun.In([]string{SourceClaimPending, SourceClaimRunning})).
+			Exec(ctx)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		released = n > 0
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return released, nil
 }
 
 // CancelSourceSubjectClaims cancels active claims for a subject (closed/draft)

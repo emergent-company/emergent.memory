@@ -565,6 +565,65 @@ func TestContentBearingWithheldPatchFailsClosed(t *testing.T) {
 	require.Equal(t, 0, reviews, "content nobody saw must not be approved")
 }
 
+// TestAWithheldRemovalDoesNotWedgeTheHead pins the removal shape the
+// content-bearing rule still refused: a file this change deletes reports
+// deletions > 0, so it can never satisfy the content-free exemption, and GitHub
+// withholds the patch for a deletion over its per-file limit -- no re-read can
+// make it appear. The deleted lines are the file at the base revision and the
+// change adds no content to inspect, so it is named as a gap rather than
+// refusing the verdict. Product #1725 hung here.
+func TestAWithheldRemovalDoesNotWedgeTheHead(t *testing.T) {
+	head := truncationHead
+	api := newDiffReviewAPI(t, head, []map[string]any{
+		{"filename": "docs/schema.dbml", "status": "removed", "additions": 0, "deletions": 3460},
+		{"filename": "small.go", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@\n-a\n+b"},
+	})
+	client := api.client()
+	h := &ReviewToolHandler{}
+	ctx := mcp.ContextWithNewToolResultCache(context.Background())
+
+	_, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil, prDiffArgs(head, nil))
+	require.NoError(t, err)
+
+	_, err = h.executeReviewSubmit(ctx, client, "project-1", "owner/repo", nil,
+		reviewSubmitArgs(head, "MERGE", "removes the generated schema dump"))
+	require.NoError(t, err, "a withheld removal must not refuse the verdict")
+	reviews, _, _ := api.posted()
+	require.Equal(t, 1, reviews)
+	require.Contains(t, api.lastReviewBody(), "docs/schema.dbml", "the gap must be named on the review")
+}
+
+// TestAnOversizedRemovalDoesNotWedgeTheHead covers the residual shape the
+// withheld-patch test does not reach: GitHub *did* return the patch, but it
+// alone exceeds this tool's whole-result budget, so no selection can render it.
+// The remedy the render used to print -- split the change so the patch is
+// returned -- is unreachable for a removal: splitting commits does not change
+// the pull request file's line counts, and a partial delete becomes a withheld
+// modification that also fails closed. It is a gap like the withheld removal.
+func TestAnOversizedRemovalDoesNotWedgeTheHead(t *testing.T) {
+	head := truncationHead
+	api := newDiffReviewAPI(t, head, []map[string]any{
+		{"filename": "generated/huge_schema.dbml", "status": "removed", "additions": 0,
+			"deletions": maxDiffBytes,
+			"patch":     "-" + strings.Repeat("removed line\n", maxDiffBytes/8)},
+		{"filename": "small.go", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@\n-a\n+b"},
+	})
+	client := api.client()
+	h := &ReviewToolHandler{}
+	ctx := mcp.ContextWithNewToolResultCache(context.Background())
+
+	res, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil, prDiffArgs(head, nil))
+	require.NoError(t, err)
+	require.Contains(t, res.StructuredContent["withheldFiles"].([]string), "generated/huge_schema.dbml")
+
+	_, err = h.executeReviewSubmit(ctx, client, "project-1", "owner/repo", nil,
+		reviewSubmitArgs(head, "MERGE", "removes an oversized generated dump"))
+	require.NoError(t, err, "an oversized removal must not refuse the verdict")
+	reviews, _, _ := api.posted()
+	require.Equal(t, 1, reviews)
+	require.Contains(t, api.lastReviewBody(), "generated/huge_schema.dbml")
+}
+
 // TestPatchTooLargeToRenderFailsClosed covers the other shape no read here can
 // show: a patch larger than the whole-result budget. It stays refused with the
 // same remedy rather than becoming an approval with a footnote.

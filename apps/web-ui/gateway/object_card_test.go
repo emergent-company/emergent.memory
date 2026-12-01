@@ -317,3 +317,107 @@ func TestObjectCardMarksProseFields(t *testing.T) {
 		t.Errorf("title field must stay plain text: %+v", byName["title"])
 	}
 }
+
+// cardWithView builds a fixture whose one type declares the given ui.view
+// layout, so a test can assert on the resolved view payload.
+func cardWithView(typ string, viewJSON string, props map[string]any) *fakeMemory {
+	return &fakeMemory{
+		objects: []GraphObject{{
+			ID:         cardObjectID,
+			Type:       typ,
+			Key:        "dana",
+			Name:       "Dana Whitfield",
+			Status:     "active",
+			Properties: props,
+		}},
+		compiled: &CompiledSchemaTypes{ObjectTypes: []CompiledType{{
+			Name:       typ,
+			Label:      "Person",
+			UI:         json.RawMessage(`{"icon":"user","color":"#3b82f6","view":` + viewJSON + `}`),
+			Properties: json.RawMessage(`{"role":{"type":"string","title":"Role"},"email":{"type":"string"},"born":{"type":"string"},"capacity_mwh":{"type":"number","title":"Capacity"},"capacity_unit":{"type":"string"}}`),
+		}}},
+	}
+}
+
+// TestObjectCardCarriesDeclarationDrivenView pins the payload the iOS renderer
+// draws its three layouts from: a type that declares ui.view.layout arrives as
+// a resolved `view`, and every card also carries the flattened `entity` fallback.
+func TestObjectCardCarriesDeclarationDrivenView(t *testing.T) {
+	t.Run("media", func(t *testing.T) {
+		_, card := getCard(t, newObjectCardEcho(cardWithView("person", `{"layout":"media","subtitle":"role","inline":["email","born"]}`,
+			map[string]any{"role": "Director of Platform", "email": "dana.whitfield@acme.dev", "born": "1984-03-11"})),
+			"/api/objects/"+cardObjectID+"/card")
+
+		if card.View == nil || card.View.Kind != "media" {
+			t.Fatalf("view = %+v, want a media layout", card.View)
+		}
+		if card.View.Subtitle == nil || card.View.Subtitle.Value != "Director of Platform" || card.View.Subtitle.Label != "Role" {
+			t.Errorf("subtitle = %+v, want Role / Director of Platform", card.View.Subtitle)
+		}
+		if len(card.View.Facts) != 2 {
+			t.Fatalf("facts = %+v, want email and born", card.View.Facts)
+		}
+		if card.View.Facts[0] != (objectCardField{Label: "Email", Value: "dana.whitfield@acme.dev"}) {
+			t.Errorf("first fact = %+v, want Email / dana.whitfield@acme.dev", card.View.Facts[0])
+		}
+		if card.View.Facts[1] != (objectCardField{Label: "Born", Value: "1984-03-11"}) {
+			t.Errorf("second fact = %+v, want Born / 1984-03-11", card.View.Facts[1])
+		}
+
+		if card.Entity == nil || card.Entity.Title != "Dana Whitfield" || card.Entity.Type.Label != "Person" {
+			t.Fatalf("entity = %+v, want the flattened fallback", card.Entity)
+		}
+		if len(card.Entity.Facts) != 2 {
+			t.Errorf("entity facts = %+v, want the same two declared facts", card.Entity.Facts)
+		}
+	})
+
+	t.Run("teaser", func(t *testing.T) {
+		_, card := getCard(t, newObjectCardEcho(cardWithView("decision", `{"layout":"teaser","date":"decided_on","text":"summary"}`,
+			map[string]any{"decided_on": "2026-11-18", "summary": "Deploy on Railway."})),
+			"/api/objects/"+cardObjectID+"/card")
+
+		if card.View == nil || card.View.Kind != "teaser" {
+			t.Fatalf("view = %+v, want a teaser layout", card.View)
+		}
+		if card.View.Status == nil || card.View.Status.Label != "Active" {
+			t.Errorf("status = %+v, want the object's status badge", card.View.Status)
+		}
+		if card.View.Date == nil || card.View.Date.Value != "2026-11-18" {
+			t.Errorf("date = %+v, want 2026-11-18", card.View.Date)
+		}
+		if card.View.Text == nil || card.View.Text.Value != "Deploy on Railway." {
+			t.Errorf("text = %+v, want the clamped text", card.View.Text)
+		}
+	})
+
+	t.Run("stat", func(t *testing.T) {
+		_, card := getCard(t, newObjectCardEcho(cardWithView("storage", `{"layout":"stat","number":"capacity_mwh","unit":"capacity_unit","subtitle":"technology"}`,
+			map[string]any{"capacity_mwh": "100", "capacity_unit": "MWh", "technology": "molten iron"})),
+			"/api/objects/"+cardObjectID+"/card")
+
+		if card.View == nil || card.View.Kind != "stat" {
+			t.Fatalf("view = %+v, want a stat layout", card.View)
+		}
+		if card.View.Number == nil || card.View.Number.Value != "100" {
+			t.Errorf("number = %+v, want 100", card.View.Number)
+		}
+		if card.View.Unit == nil || card.View.Unit.Value != "MWh" {
+			t.Errorf("unit = %+v, want MWh", card.View.Unit)
+		}
+		if card.View.Subtitle == nil || card.View.Subtitle.Value != "molten iron" {
+			t.Errorf("subtitle = %+v, want molten iron", card.View.Subtitle)
+		}
+	})
+
+	t.Run("no layout omits the view and keeps the entity", func(t *testing.T) {
+		f := cardFixture() // a person type with icon/color but no ui.view.layout
+		_, card := getCard(t, newObjectCardEcho(f), "/api/objects/"+cardObjectID+"/card")
+		if card.View != nil {
+			t.Errorf("view = %+v, want nil when the type declares no layout", card.View)
+		}
+		if card.Entity == nil {
+			t.Fatal("entity = nil, want the fallback on every card")
+		}
+	})
+}

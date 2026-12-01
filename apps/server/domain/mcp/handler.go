@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/oauthas"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -78,7 +78,7 @@ const prmWellKnownPath = "/.well-known/oauth-protected-resource"
 // @Success      200 {object} map[string]any "Protected resource metadata"
 // @Router       /.well-known/oauth-protected-resource [get]
 // @Router       /.well-known/oauth-protected-resource/{resourcePath} [get]
-func (h *Handler) HandleOAuthProtectedResource(c echo.Context) error {
+func (h *Handler) HandleOAuthProtectedResource(c *echo.Context) error {
 	origin := requestOrigin(c)
 	resourceURL := origin
 	// Keep the addressed path verbatim: RFC 9728 §3.3 requires the returned
@@ -117,7 +117,7 @@ func (h *Handler) HandleOAuthProtectedResource(c echo.Context) error {
 
 // requestOrigin returns the externally visible origin of the request, honouring
 // the reverse proxy's X-Forwarded-Proto.
-func requestOrigin(c echo.Context) string {
+func requestOrigin(c *echo.Context) string {
 	scheme := "https"
 	if c.Request().TLS == nil && c.Request().Header.Get("X-Forwarded-Proto") == "" {
 		scheme = "http"
@@ -140,7 +140,7 @@ func requestOrigin(c echo.Context) string {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/mcp/rpc [post]
 // @Security     bearerAuth
-func (h *Handler) HandleRPC(c echo.Context) error {
+func (h *Handler) HandleRPC(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	// Fail closed: a per-agent share credential is only valid at its agent
@@ -187,7 +187,7 @@ func (h *Handler) HandleRPC(c echo.Context) error {
 }
 
 // handleNotification processes JSON-RPC notifications
-func (h *Handler) handleNotification(c echo.Context, req *Request) {
+func (h *Handler) handleNotification(c *echo.Context, req *Request) {
 	switch req.Method {
 	case "notifications/initialized":
 		// Mark session as fully initialized
@@ -206,7 +206,7 @@ func (h *Handler) handleNotification(c echo.Context, req *Request) {
 }
 
 // routeMethod routes JSON-RPC requests to the appropriate handler
-func (h *Handler) routeMethod(c echo.Context, req *Request, user *auth.AuthUser) *Response {
+func (h *Handler) routeMethod(c *echo.Context, req *Request, user *auth.AuthUser) *Response {
 	switch req.Method {
 	case "initialize":
 		return h.handleInitialize(c, req, user)
@@ -236,7 +236,7 @@ func (h *Handler) routeMethod(c echo.Context, req *Request, user *auth.AuthUser)
 }
 
 // handleInitialize handles the initialize method
-func (h *Handler) handleInitialize(c echo.Context, req *Request, user *auth.AuthUser) *Response {
+func (h *Handler) handleInitialize(c *echo.Context, req *Request, user *auth.AuthUser) *Response {
 	// Parse params
 	var params InitializeParams
 	if len(req.Params) > 0 {
@@ -327,7 +327,7 @@ func (h *Handler) handleInitialize(c echo.Context, req *Request, user *auth.Auth
 }
 
 // handleToolsList handles the tools/list method
-func (h *Handler) handleToolsList(c echo.Context, req *Request, user *auth.AuthUser) *Response {
+func (h *Handler) handleToolsList(c *echo.Context, req *Request, user *auth.AuthUser) *Response {
 	// Check session initialization
 	token := extractToken(c)
 	session := h.getSession(token)
@@ -355,7 +355,7 @@ func (h *Handler) handleToolsList(c echo.Context, req *Request, user *auth.AuthU
 }
 
 // handleToolsCall handles the tools/call method
-func (h *Handler) handleToolsCall(c echo.Context, req *Request, user *auth.AuthUser) *Response {
+func (h *Handler) handleToolsCall(c *echo.Context, req *Request, user *auth.AuthUser) *Response {
 	// Check session initialization
 	token := extractToken(c)
 	session := h.getSession(token)
@@ -481,7 +481,7 @@ func (h *Handler) handleToolsCall(c echo.Context, req *Request, user *auth.AuthU
 
 // handleProjectSessionAction performs `project` action=list or action=use on
 // this session. It returns the JSON-RPC response; the caller always returns it.
-func (h *Handler) handleProjectSessionAction(c echo.Context, req *Request, user *auth.AuthUser, action string, args map[string]any) *Response {
+func (h *Handler) handleProjectSessionAction(c *echo.Context, req *Request, user *auth.AuthUser, action string, args map[string]any) *Response {
 	// The service resolves the caller from the standard context (the echo context
 	// carries it for auth.MustGetUser only), so stamp it for the project-list query.
 	ctx := auth.ContextWithUser(c.Request().Context(), user)
@@ -564,7 +564,7 @@ func (h *Handler) getSession(token string) *Session {
 }
 
 // extractToken extracts session identifier from request (Bearer token or X-API-Key).
-func extractToken(c echo.Context) string {
+func extractToken(c *echo.Context) string {
 	authHeader := c.Request().Header.Get("Authorization")
 	if len(authHeader) > 7 && authHeader[:7] == "Bearer " {
 		return authHeader[7:]
@@ -581,7 +581,7 @@ func extractToken(c echo.Context) string {
 // session switch wins, then the auth-resolved header/token project, then the
 // initialize-time session value, then the raw X-Project-ID header (the legacy
 // resources/prompts paths accepted it).
-func (h *Handler) resolveSessionProject(c echo.Context, user *auth.AuthUser) string {
+func (h *Handler) resolveSessionProject(c *echo.Context, user *auth.AuthUser) string {
 	session := h.getSession(extractToken(c))
 	if session != nil && session.ProjectSwitched {
 		return session.ProjectID
@@ -628,7 +628,7 @@ func requiresProject(toolName string, args map[string]any) bool {
 // returns a JSON-RPC error when the caller is a restricted share instance whose
 // allowlist does not cover MCP resources/prompts. Resolution failures fail
 // closed. A nil return means the request may proceed.
-func (h *Handler) denyInstanceContent(c echo.Context, req *Request, user *auth.AuthUser, kind string) *Response {
+func (h *Handler) denyInstanceContent(c *echo.Context, req *Request, user *auth.AuthUser, kind string) *Response {
 	scope, err := h.svc.ResolveInstanceScope(c.Request().Context(), user.APITokenID)
 	if err != nil {
 		return NewErrorResponse(req.ID, ErrCodeInternalError,
@@ -641,7 +641,7 @@ func (h *Handler) denyInstanceContent(c echo.Context, req *Request, user *auth.A
 	return nil
 }
 
-func (h *Handler) handleResourcesList(c echo.Context, req *Request, user *auth.AuthUser) *Response {
+func (h *Handler) handleResourcesList(c *echo.Context, req *Request, user *auth.AuthUser) *Response {
 	if resp := h.denyInstanceContent(c, req, user, "Resources"); resp != nil {
 		return resp
 	}
@@ -651,7 +651,7 @@ func (h *Handler) handleResourcesList(c echo.Context, req *Request, user *auth.A
 	return NewSuccessResponse(req.ID, result)
 }
 
-func (h *Handler) handleResourcesRead(c echo.Context, req *Request, user *auth.AuthUser) *Response {
+func (h *Handler) handleResourcesRead(c *echo.Context, req *Request, user *auth.AuthUser) *Response {
 	if resp := h.denyInstanceContent(c, req, user, "Resources"); resp != nil {
 		return resp
 	}
@@ -690,7 +690,7 @@ func (h *Handler) handleResourcesRead(c echo.Context, req *Request, user *auth.A
 	return NewSuccessResponse(req.ID, result)
 }
 
-func (h *Handler) handlePromptsList(c echo.Context, req *Request, user *auth.AuthUser) *Response {
+func (h *Handler) handlePromptsList(c *echo.Context, req *Request, user *auth.AuthUser) *Response {
 	if resp := h.denyInstanceContent(c, req, user, "Prompts"); resp != nil {
 		return resp
 	}
@@ -700,7 +700,7 @@ func (h *Handler) handlePromptsList(c echo.Context, req *Request, user *auth.Aut
 	return NewSuccessResponse(req.ID, result)
 }
 
-func (h *Handler) handlePromptsGet(c echo.Context, req *Request, user *auth.AuthUser) *Response {
+func (h *Handler) handlePromptsGet(c *echo.Context, req *Request, user *auth.AuthUser) *Response {
 	if resp := h.denyInstanceContent(c, req, user, "Prompts"); resp != nil {
 		return resp
 	}

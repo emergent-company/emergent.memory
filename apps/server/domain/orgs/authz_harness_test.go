@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/domain/orgs"
@@ -65,8 +65,6 @@ func newAuthzServer(t *testing.T) (*testutil.TestDB, *echo.Echo) {
 	h := orgs.NewHandler(svc)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	orgs.RegisterRoutes(e, h, mw)
 

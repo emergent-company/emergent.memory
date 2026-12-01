@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -51,7 +51,7 @@ func seedSuperadmin(t *testing.T, ctx context.Context, db bun.IDB, userID string
 // The user is injected into BOTH the echo context (for auth.MustGetUser) and the
 // request context.Context (for the service-layer shared helper, which reads via
 // auth.RequireUser) — mirroring RequireAuth's InjectAuthContext.
-func newAuthzCtx(t *testing.T, method, target string, body []byte, user *auth.AuthUser) (echo.Context, *httptest.ResponseRecorder) {
+func newAuthzCtx(t *testing.T, method, target string, body []byte, user *auth.AuthUser) (*echo.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	e := echo.New()
 	var req *http.Request
@@ -143,16 +143,14 @@ func TestHandler_GlobalCatalogueWrites_RequireSuperadmin(t *testing.T) {
 	t.Run("global publish denied for member", func(t *testing.T) {
 		bp := seedGlobal(t)
 		c, _ := newAuthzCtx(t, http.MethodPost, "/api/blueprints/"+bp.ID+"/publish", nil, &auth.AuthUser{ID: member})
-		c.SetParamNames("id")
-		c.SetParamValues(bp.ID)
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: bp.ID}})
 		assertForbidden(t, h.PublishBlueprint(c))
 	})
 
 	t.Run("global deprecate denied for member", func(t *testing.T) {
 		bp := seedGlobal(t)
 		c, _ := newAuthzCtx(t, http.MethodPost, "/api/blueprints/"+bp.ID+"/deprecate", nil, &auth.AuthUser{ID: member})
-		c.SetParamNames("id")
-		c.SetParamValues(bp.ID)
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: bp.ID}})
 		assertForbidden(t, h.DeprecateBlueprint(c))
 	})
 
@@ -160,16 +158,14 @@ func TestHandler_GlobalCatalogueWrites_RequireSuperadmin(t *testing.T) {
 		bp := seedGlobal(t)
 		body, _ := json.Marshal(NewVersionRequest{Version: "2.0.0"})
 		c, _ := newAuthzCtx(t, http.MethodPost, "/api/blueprints/"+bp.ID+"/versions", body, &auth.AuthUser{ID: member})
-		c.SetParamNames("id")
-		c.SetParamValues(bp.ID)
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: bp.ID}})
 		assertForbidden(t, h.NewVersion(c))
 	})
 
 	t.Run("global publish allowed for superadmin", func(t *testing.T) {
 		bp := seedGlobal(t)
 		c, rec := newAuthzCtx(t, http.MethodPost, "/api/blueprints/"+bp.ID+"/publish", nil, &auth.AuthUser{ID: super})
-		c.SetParamNames("id")
-		c.SetParamValues(bp.ID)
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: bp.ID}})
 		require.NoError(t, h.PublishBlueprint(c))
 		assert.Equal(t, http.StatusOK, rec.Code)
 	})
@@ -179,8 +175,7 @@ func TestHandler_GlobalCatalogueWrites_RequireSuperadmin(t *testing.T) {
 		proj := uuid.NewString()
 		body, _ := json.Marshal(NewVersionRequest{Version: "2.1.0"})
 		c, rec := newAuthzCtx(t, http.MethodPost, "/api/blueprints/"+bp.ID+"/versions", body, &auth.AuthUser{ID: member, ProjectID: proj})
-		c.SetParamNames("id")
-		c.SetParamValues(bp.ID)
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: bp.ID}})
 		require.NoError(t, h.NewVersion(c))
 		assert.Equal(t, http.StatusCreated, rec.Code)
 	})

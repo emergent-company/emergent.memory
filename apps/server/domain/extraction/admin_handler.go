@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/agents"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -42,7 +42,7 @@ func NewAdminHandler(jobsService *ObjectExtractionJobsService, parsingJobs *Docu
 
 // CreateJob handles POST /api/admin/extraction-jobs
 // Creates a new extraction job
-func (h *AdminHandler) CreateJob(c echo.Context) error {
+func (h *AdminHandler) CreateJob(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var dto CreateExtractionJobDTO
@@ -147,7 +147,7 @@ type BackfillRequest struct {
 // Backfill selects documents matching a filter and enqueues an extraction job
 // for each, used to re-extract documents after a schema change (or repair
 // never-extracted / failed documents).
-func (h *AdminHandler) Backfill(c echo.Context) error {
+func (h *AdminHandler) Backfill(c *echo.Context) error {
 	projectID := c.Param("projectId")
 
 	var req BackfillRequest
@@ -178,7 +178,7 @@ func (h *AdminHandler) Backfill(c echo.Context) error {
 
 // ListQuarantine handles GET /api/admin/extraction-jobs/projects/:projectId/quarantine
 // and lists the dropped unknown-type extraction results recorded for the project.
-func (h *AdminHandler) ListQuarantine(c echo.Context) error {
+func (h *AdminHandler) ListQuarantine(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	status := c.QueryParam("status")
 	limit := 100
@@ -214,7 +214,7 @@ type QuarantineIDsRequest struct {
 // the column is a uuid, so a malformed id would otherwise fail the whole batch
 // as a 500 instead of naming a bad request, and a duplicate id would be counted
 // twice in the response while naming one row.
-func bindQuarantineIDs(c echo.Context) ([]string, error) {
+func bindQuarantineIDs(c *echo.Context) ([]string, error) {
 	var req QuarantineIDsRequest
 	if err := c.Bind(&req); err != nil || len(req.IDs) == 0 {
 		return nil, apperror.NewBadRequest("ids is required")
@@ -241,7 +241,7 @@ func bindQuarantineIDs(c echo.Context) ([]string, error) {
 // DismissQuarantine handles
 // POST /api/admin/extraction-jobs/projects/:projectId/quarantine/dismiss and
 // marks the named open quarantine rows resolved.
-func (h *AdminHandler) DismissQuarantine(c echo.Context) error {
+func (h *AdminHandler) DismissQuarantine(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	ids, err := bindQuarantineIDs(c)
 	if err != nil {
@@ -260,7 +260,7 @@ func (h *AdminHandler) DismissQuarantine(c echo.Context) error {
 // proposed type and marks the row accepted (#1587). Rows fail independently, so
 // one payload whose type is still not installed does not stop the others; the
 // response reports every row's outcome.
-func (h *AdminHandler) AcceptQuarantine(c echo.Context) error {
+func (h *AdminHandler) AcceptQuarantine(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	ids, err := bindQuarantineIDs(c)
 	if err != nil {
@@ -283,7 +283,7 @@ func (h *AdminHandler) AcceptQuarantine(c echo.Context) error {
 
 // ListJobs handles GET /api/admin/extraction-jobs/projects/:projectId
 // Lists extraction jobs for a project with pagination
-func (h *AdminHandler) ListJobs(c echo.Context) error {
+func (h *AdminHandler) ListJobs(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -352,7 +352,7 @@ func (h *AdminHandler) ListJobs(c echo.Context) error {
 
 // GetJob handles GET /api/admin/extraction-jobs/:jobId
 // Gets a single extraction job by ID
-func (h *AdminHandler) GetJob(c echo.Context) error {
+func (h *AdminHandler) GetJob(c *echo.Context) error {
 	jobID := c.Param("jobId")
 	if jobID == "" {
 		return apperror.NewBadRequest("jobId is required")
@@ -484,7 +484,7 @@ func modelCandidates(model string) []string {
 
 // UpdateJob handles PATCH /api/admin/extraction-jobs/:jobId
 // Updates an extraction job
-func (h *AdminHandler) UpdateJob(c echo.Context) error {
+func (h *AdminHandler) UpdateJob(c *echo.Context) error {
 	jobID := c.Param("jobId")
 	if jobID == "" {
 		return apperror.NewBadRequest("jobId is required")
@@ -558,7 +558,7 @@ func (h *AdminHandler) UpdateJob(c echo.Context) error {
 
 // DeleteJob handles DELETE /api/admin/extraction-jobs/:jobId
 // Deletes an extraction job
-func (h *AdminHandler) DeleteJob(c echo.Context) error {
+func (h *AdminHandler) DeleteJob(c *echo.Context) error {
 	jobID := c.Param("jobId")
 	if jobID == "" {
 		return apperror.NewBadRequest("jobId is required")
@@ -589,7 +589,7 @@ func (h *AdminHandler) DeleteJob(c echo.Context) error {
 
 // CancelJob handles POST /api/admin/extraction-jobs/:jobId/cancel
 // Cancels a pending or running extraction job
-func (h *AdminHandler) CancelJob(c echo.Context) error {
+func (h *AdminHandler) CancelJob(c *echo.Context) error {
 	jobID := c.Param("jobId")
 	if jobID == "" {
 		return apperror.NewBadRequest("jobId is required")
@@ -620,7 +620,7 @@ func (h *AdminHandler) CancelJob(c echo.Context) error {
 
 // RetryJob handles POST /api/admin/extraction-jobs/:jobId/retry
 // Retries a failed or stuck extraction job
-func (h *AdminHandler) RetryJob(c echo.Context) error {
+func (h *AdminHandler) RetryJob(c *echo.Context) error {
 	jobID := c.Param("jobId")
 	if jobID == "" {
 		return apperror.NewBadRequest("jobId is required")
@@ -685,7 +685,7 @@ func retryJobFailure(err error, jobID, projectID string, log *slog.Logger) error
 
 // GetStatistics handles GET /api/admin/extraction-jobs/projects/:projectId/statistics
 // Gets job statistics for a project
-func (h *AdminHandler) GetStatistics(c echo.Context) error {
+func (h *AdminHandler) GetStatistics(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -744,7 +744,7 @@ func (h *AdminHandler) GetStatistics(c echo.Context) error {
 
 // BulkCancelJobs handles POST /api/admin/extraction-jobs/projects/:projectId/bulk-cancel
 // Cancels all pending/running jobs for a project
-func (h *AdminHandler) BulkCancelJobs(c echo.Context) error {
+func (h *AdminHandler) BulkCancelJobs(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -770,7 +770,7 @@ func (h *AdminHandler) BulkCancelJobs(c echo.Context) error {
 
 // BulkDeleteJobs handles DELETE /api/admin/extraction-jobs/projects/:projectId/bulk-delete
 // Deletes all completed/failed/cancelled jobs for a project
-func (h *AdminHandler) BulkDeleteJobs(c echo.Context) error {
+func (h *AdminHandler) BulkDeleteJobs(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -798,7 +798,7 @@ func (h *AdminHandler) BulkDeleteJobs(c echo.Context) error {
 // re-run failures the classifier marks non-retryable. Only an explicit 1/true
 // opts in: a missing or unrecognised value keeps the safe default so a random
 // query string cannot turn a bulk retry into a loop on an unfixed cause.
-func includeNonRetryableQuery(c echo.Context) bool {
+func includeNonRetryableQuery(c *echo.Context) bool {
 	switch strings.ToLower(strings.TrimSpace(c.QueryParam("include_non_retryable"))) {
 	case "1", "true", "yes":
 		return true
@@ -809,7 +809,7 @@ func includeNonRetryableQuery(c echo.Context) bool {
 
 // BulkRetryJobs handles POST /api/admin/extraction-jobs/projects/:projectId/bulk-retry
 // Retries all failed jobs for a project
-func (h *AdminHandler) BulkRetryJobs(c echo.Context) error {
+func (h *AdminHandler) BulkRetryJobs(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -839,7 +839,7 @@ func (h *AdminHandler) BulkRetryJobs(c echo.Context) error {
 // It requeues the latest terminal conversion failure for each document in the
 // project. Unlike schema migrations, parsing is deterministic enough that a
 // fresh retry budget is safe; the failed attempt remains in the job history.
-func (h *AdminHandler) BulkRetryParsingJobs(c echo.Context) error {
+func (h *AdminHandler) BulkRetryParsingJobs(c *echo.Context) error {
 	if h.parsingJobs == nil {
 		return apperror.NewInternal("parsing retry is not configured", nil)
 	}
@@ -877,7 +877,7 @@ func (h *AdminHandler) BulkRetryParsingJobs(c echo.Context) error {
 // @Failure      400 {object} apperror.Error
 // @Failure      409 {object} apperror.Error
 // @Router       /api/admin/parsing-jobs/{jobId}/retry [post]
-func (h *AdminHandler) RetryParsingJob(c echo.Context) error {
+func (h *AdminHandler) RetryParsingJob(c *echo.Context) error {
 	if h.parsingJobs == nil {
 		return apperror.NewInternal("parsing retry is not configured", nil)
 	}
@@ -918,7 +918,7 @@ func (h *AdminHandler) RetryParsingJob(c echo.Context) error {
 
 // GetLogs handles GET /api/admin/extraction-jobs/:jobId/logs
 // Gets detailed extraction logs for a job
-func (h *AdminHandler) GetLogs(c echo.Context) error {
+func (h *AdminHandler) GetLogs(c *echo.Context) error {
 	jobID := c.Param("jobId")
 	if jobID == "" {
 		return apperror.NewBadRequest("jobId is required")

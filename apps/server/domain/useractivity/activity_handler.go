@@ -3,7 +3,7 @@ package useractivity
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -21,7 +21,7 @@ import (
 // @Failure      403 {object} apperror.Error "Forbidden"
 // @Router       /api/orgs/{id}/activity [get]
 // @Security     bearerAuth
-func (h *Handler) OrgActivity(c echo.Context) error {
+func (h *Handler) OrgActivity(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ID == "" {
 		return apperror.ErrUnauthorized
@@ -50,7 +50,7 @@ func (h *Handler) OrgActivity(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden"
 // @Router       /api/projects/{id}/activity [get]
 // @Security     bearerAuth
-func (h *Handler) ProjectActivity(c echo.Context) error {
+func (h *Handler) ProjectActivity(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ID == "" {
 		return apperror.ErrUnauthorized
@@ -77,7 +77,7 @@ func (h *Handler) ProjectActivity(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/me/activity [get]
 // @Security     bearerAuth
-func (h *Handler) MyActivity(c echo.Context) error {
+func (h *Handler) MyActivity(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ID == "" {
 		return apperror.ErrUnauthorized

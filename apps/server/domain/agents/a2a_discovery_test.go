@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -37,7 +37,7 @@ func newTestA2AHandler() *A2AHandler {
 	}
 }
 
-func newA2AEchoContextNoAuth(method, path string) (echo.Context, *httptest.ResponseRecorder) {
+func newA2AEchoContextNoAuth(method, path string) (*echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
 	req := httptest.NewRequest(method, path, nil)
 	rec := httptest.NewRecorder()

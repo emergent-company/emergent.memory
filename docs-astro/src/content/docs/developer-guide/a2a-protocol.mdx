@@ -160,7 +160,7 @@ instead, so one stream serves both renderer classes.
 
 ### A2UI catalogs
 
-Memory ships one catalog, `memory-basic`, with nine components tuned for agent
+Memory ships one catalog, `memory-basic`, with eight components tuned for agent
 approval and review flows rather than for general layout:
 
 | Component | Purpose |
@@ -170,10 +170,13 @@ approval and review flows rather than for general layout:
 | `question` | Ask the user a question and resume the run with the answer |
 | `code` | Show a code block with language metadata |
 | `entity` | Preview a knowledge-graph entity |
-| `object-form` | Edit a graph object's fields |
 | `todo` | Show task progress |
 | `result` | Show a structured operation result |
 | `sources` | Cite the documents and chunks a claim came from |
+
+The catalog has no form component: a model that needs structured input from the
+user asks a `question` card (`interactionType` `text`, `choice`, `multi` or
+`bool`), whose answer returns on the surface-action channel.
 
 The catalog is closed: agent output is validated against it, and output that
 falls outside it is repaired by re-prompting the model. Surface messages naming

@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"github.com/labstack/echo/v5"
 	"net/http"
 	"strings"
 	"testing"
@@ -81,8 +82,7 @@ func TestSetAgentOverride_InvalidModelReturns400(t *testing.T) {
 	c, _ := newEchoContextWithUser(http.MethodPut,
 		"/api/projects/proj-test-id/agent-definitions/overrides/some-agent",
 		`{"model":{"name":"/deepseek-v4-flash"}}`)
-	c.SetParamNames("projectId", "agentName")
-	c.SetParamValues("proj-test-id", "some-agent")
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: "proj-test-id"}, {Name: "agentName", Value: "some-agent"}})
 
 	err := h.SetAgentOverride(c)
 

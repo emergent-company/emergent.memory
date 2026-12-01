@@ -13,6 +13,11 @@ struct ChatsView: View {
     /// The agent definition id used to scope the list, when known.
     let agentID: String
 
+    /// The level-1 navigation path, threaded through ``AgentLevelView`` so the
+    /// session sheet's "Open" action (and the all-agents empty-state action) can
+    /// push a conversation programmatically.
+    @Binding var path: [AppRoute]
+
     @Environment(ActiveSessionStore.self) var activeSession
     @EnvironmentObject var controller: MemorySessionController
     @Environment(\.dismiss) private var dismiss
@@ -22,6 +27,8 @@ struct ChatsView: View {
     @State var includeArchived = false
     /// Conversation awaiting delete confirmation.
     @State var pendingDelete: SessionSummary?
+    /// Conversation whose session-info sheet is presented (long press).
+    @State var sheetSummary: SessionSummary?
     /// Parents whose sub-chat disclosure is open. Empty by default; the branch
     /// belonging to the currently open chat is opened on load.
     @State var expandedThreads: Set<String> = []
@@ -101,6 +108,21 @@ struct ChatsView: View {
             } else {
                 Text("chats.delete.message")
             }
+        }
+        .sheet(item: $sheetSummary) { summary in
+            ChatSessionSheet(
+                summary: summary,
+                agentName: agentName,
+                childCount: childCount(of: summary),
+                onOpen: { open(summary) },
+                onArchive: { archive(summary) },
+                onUnarchive: { unarchive(summary) },
+                onRename: { title in rename(summary, to: title) },
+                onDelete: { pendingDelete = summary }
+            )
+            #if os(iOS)
+            .presentationDetents([.medium])
+            #endif
         }
     }
 
@@ -250,32 +272,21 @@ struct ChatsView: View {
     }
 
     private func sessionRow(_ summary: SessionSummary) -> some View {
-        NavigationLink(value: route(for: summary)) {
-            ChatRow(summary: summary)
-        }
+        ChatsSwipeRow(
+            summary: summary,
+            onArchive: { archive(summary) },
+            onUnarchive: { unarchive(summary) },
+            onDelete: { pendingDelete = summary },
+            content: {
+                NavigationLink(value: route(for: summary)) {
+                    ChatRow(summary: summary)
+                }
+                .buttonStyle(.plain)
+            }
+        )
         .listRowBackground(Color.clear)
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
-                pendingDelete = summary
-            } label: {
-                Label("chats.delete", systemImage: "trash")
-            }
-
-            if summary.isArchived {
-                Button {
-                    unarchive(summary)
-                } label: {
-                    Label("chats.unarchive", systemImage: "tray.and.arrow.up")
-                }
-                .tint(.fgAccent)
-            } else {
-                Button {
-                    archive(summary)
-                } label: {
-                    Label("chats.archive", systemImage: "archivebox")
-                }
-                .tint(.fgAccent)
-            }
+        .onLongPressGesture {
+            sheetSummary = summary
         }
     }
 

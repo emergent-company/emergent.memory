@@ -3,7 +3,7 @@ package agents
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // A2A v1.0 error envelope (google.rpc.Status) and version negotiation.
@@ -176,13 +176,13 @@ func (e *A2AError) Envelope() A2AErrorEnvelope {
 }
 
 // writeA2AError writes an A2A error envelope with the A2A content type.
-func writeA2AError(c echo.Context, err *A2AError) error {
+func writeA2AError(c *echo.Context, err *A2AError) error {
 	c.Response().Header().Set(echo.HeaderContentType, A2AContentType)
 	return c.JSON(err.Code.HTTPStatus(), err.Envelope())
 }
 
 // writeA2AJSON writes a 200 response with the A2A content type.
-func writeA2AJSON(c echo.Context, v any) error {
+func writeA2AJSON(c *echo.Context, v any) error {
 	c.Response().Header().Set(echo.HeaderContentType, A2AContentType)
 	return c.JSON(http.StatusOK, v)
 }
@@ -190,7 +190,7 @@ func writeA2AJSON(c echo.Context, v any) error {
 // ResolveA2AVersion negotiates the A2A protocol version from the A2A-Version
 // header or query parameter, defaulting to A2AProtocolVersion. Returns a
 // VERSION_NOT_SUPPORTED error for any other value.
-func ResolveA2AVersion(c echo.Context) (string, *A2AError) {
+func ResolveA2AVersion(c *echo.Context) (string, *A2AError) {
 	v := c.Request().Header.Get(A2AVersionHeader)
 	if v == "" {
 		v = c.QueryParam(A2AVersionHeader)

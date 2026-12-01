@@ -121,6 +121,21 @@ fi
 # `ci` job runs this file and the lane token cannot push .github/workflows/**
 # (no `workflows` permission). It exercises the scanner, the baseline's stale
 # and wrong-environment rules, and the guard's wiring below (#1232).
+# `sandbox-runtime.test.sh` is #1678: the e2e `sandbox` job used to gate its
+# runsc prerequisite and its "the gvisor subtest really ran" greps on the raw
+# `sandbox_runtime` input, while the suite it gates accepts five spellings for
+# two runtimes (empty/standard/runc, gvisor/runsc, case-insensitive, trimmed).
+# A caller forwarding `runsc` therefore made the suite demand runsc while the
+# job skipped every runsc assertion and died later inside a materialisation
+# subtest (#1647's symptom). `.github/scripts/sandbox-runtime.sh` is now the one
+# normalisation point; its hermetic suite pins the two canonical words, the
+# fail-closed rejection of an unknown value, the vocabulary's agreement with
+# both Go suites, and -- the regression that matters -- that the workflow gates
+# only on the canonical value. The workflow half of that change is listed in
+# .github/scripts/sandbox-runtime.baseline (the lane token has no `workflows`
+# permission, so it could not be pushed here); the guard enforces the contract
+# as soon as a human applies it, and fails on the stale baseline entry until
+# they delete it. It runs here because the required `ci` job runs this file.
 # `ensure-release.test.sh` is #1031's suite for the one helper that may create
 # the shared `v*` Release object. The tag fan-out's five writers still
 # blind-create (or poll for) that object, which is how v0.103.0 shipped without
@@ -130,7 +145,7 @@ fi
 # guards above -- no `workflows` permission -- so the suite runs here, drives
 # the helper against a stub `gh`, and fails on a new blind creator or a stale
 # baseline entry.
-for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh; do
+for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh sandbox-runtime.test.sh; do
   echo "==> .github/scripts/$suite"
   if bash "$root/.github/scripts/$suite"; then
     echo "==> .github/scripts/$suite PASSED"
@@ -177,4 +192,4 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, fx graph build/validation, registry-read liveness)"
+echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness)"

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -23,8 +23,7 @@ func TestUpdateWorkItemStatusHandler_MalformedBody(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("projectId", "canonicalId")
-	c.SetParamValues("p1", "w1")
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: "p1"}, {Name: "canonicalId", Value: "w1"}})
 
 	err := h.UpdateWorkItemStatus(c)
 	require.Error(t, err)
@@ -49,8 +48,7 @@ func TestUpdateWorkItemStatusHandler_SetsStatus(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("projectId", "canonicalId")
-	c.SetParamValues(projectID, canonicalID)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "canonicalId", Value: canonicalID}})
 
 	require.NoError(t, h.UpdateWorkItemStatus(c))
 	require.Equal(t, http.StatusOK, rec.Code)

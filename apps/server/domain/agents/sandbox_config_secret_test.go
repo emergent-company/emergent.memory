@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/sandbox"
@@ -52,8 +52,7 @@ func TestUpdateSandboxConfigRedactsRestoredSecret(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("id")
-	c.SetParamValues(defID)
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: defID}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-test-id", ProjectID: projectID})
 
 	require.NoError(t, h.UpdateSandboxConfig(c))
@@ -108,8 +107,7 @@ func TestGetProjectSettingRedactsAgentOverrideSandboxSecrets(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/projects/"+projectID+"/settings/agent_override/secret-agent", nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("category", "key")
-	c.SetParamValues(SettingsCategoryAgentOverride, "secret-agent")
+	c.SetPathValues(echo.PathValues{{Name: "category", Value: SettingsCategoryAgentOverride}, {Name: "key", Value: "secret-agent"}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-test-id", ProjectID: projectID})
 
 	require.NoError(t, h.GetProjectSetting(c))

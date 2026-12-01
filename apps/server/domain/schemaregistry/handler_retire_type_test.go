@@ -7,6 +7,7 @@ package schemaregistry_test
 import (
 	"encoding/json"
 	"errors"
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -33,7 +34,7 @@ func TestHandlerRetireTypeReturnsTheArchivedSpelling(t *testing.T) {
 	c := newSchemaRegistryContext(t, http.MethodPost, nil, projectID, "Gadget")
 	require.NoError(t, handler.RetireType(c))
 
-	rec, ok := c.Response().Writer.(*httptest.ResponseRecorder)
+	rec, ok := echoresp.Of(c).ResponseWriter.(*httptest.ResponseRecorder)
 	require.True(t, ok, "the test context owns the recorder")
 	require.Equal(t, http.StatusOK, rec.Code)
 
@@ -130,7 +131,7 @@ func TestHandlerGetTypeVersionHistoryAnswersForARetiredType(t *testing.T) {
 	c := newSchemaRegistryContext(t, http.MethodGet, nil, projectID, retired.ArchivedTypeName)
 	require.NoError(t, handler.GetTypeVersionHistory(c))
 
-	rec, ok := c.Response().Writer.(*httptest.ResponseRecorder)
+	rec, ok := echoresp.Of(c).ResponseWriter.(*httptest.ResponseRecorder)
 	require.True(t, ok, "the test context owns the recorder")
 	require.Equal(t, http.StatusOK, rec.Code)
 

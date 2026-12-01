@@ -3,7 +3,7 @@ package useraccess
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -33,7 +33,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /user/orgs-and-projects [get]
 // @Security     bearerAuth
-func (h *Handler) GetOrgsAndProjects(c echo.Context) error {
+func (h *Handler) GetOrgsAndProjects(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	tree, err := h.svc.GetAccessTree(c.Request().Context(), user.ID)
