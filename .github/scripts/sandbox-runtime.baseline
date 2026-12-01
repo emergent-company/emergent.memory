@@ -10,8 +10,10 @@
 # The fix is the hunk below in .github/workflows/e2e.yml -- and that is the one
 # tree a coding-agent lane cannot push: the GitHub App installation token has no
 # `workflows` permission, so any push touching .github/workflows/** is refused
-# by the remote (the same constraint scripts/preflight/fetch-hygiene.baseline
-# records). The entry is a TODO handed to a human, not a permanent exemption:
+# by the remote -- the same constraint the other lane-proof guards record in
+# scripts/preflight/all.sh: their guard lands in the required `ci` job and the
+# workflow hunk is handed to someone with a `workflows: write` credential. The
+# entry is a TODO handed to a human, not a permanent exemption:
 # the same change that applies the hunk deletes the line below, and the guard
 # fails on a stale entry, so the list can only shrink.
 #
