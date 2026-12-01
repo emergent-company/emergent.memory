@@ -72,9 +72,26 @@ func TestBoardRunRows(t *testing.T) {
 	if first.Outcome != "Step limit reached" || first.OutcomeTone != "warning" {
 		t.Errorf("first row outcome = %q/%q", first.Outcome, first.OutcomeTone)
 	}
+	// A run that used its whole budget says the budget was fixed at dispatch, so
+	// "120/120" beside an agent configured for 200 does not read as stale config
+	// (#1714).
+	if !strings.Contains(first.BudgetNote, "120 steps was fixed when this run was queued") {
+		t.Errorf("first row budget note = %q", first.BudgetNote)
+	}
 	second := rows[1]
 	if second.Steps != "12/30 steps" || second.Duration != "1m" {
 		t.Errorf("second row steps/duration = %q/%q", second.Steps, second.Duration)
+	}
+	if second.BudgetNote != "" {
+		t.Errorf("a run under its budget carries no note, got %q", second.BudgetNote)
+	}
+	// A step budget can also be reported on a run that finished with room left,
+	// and on a run with no recorded limit at all: neither gets a note.
+	if got := boardRunBudgetNote(WorkItemRun{StepCount: 66, MaxSteps: intPtr(120)}); got != "" {
+		t.Errorf("unused budget note = %q", got)
+	}
+	if got := boardRunBudgetNote(WorkItemRun{StepCount: 7}); got != "" {
+		t.Errorf("no-limit note = %q", got)
 	}
 	if second.PRURL != "https://github.com/acme/repo/pull/42" {
 		t.Errorf("second row PR = %q", second.PRURL)
@@ -230,6 +247,24 @@ func TestWorkPreviewRunOutcomeRendersMarkdown(t *testing.T) {
 	// Both the clamped body and the modal carry the rendered markdown.
 	if got := strings.Count(body, "<h2>PR</h2>"); got != 2 {
 		t.Errorf("rendered markdown appears %d times, want drawer + modal:\n%s", got, body)
+	}
+}
+
+// TestWorkPreviewRunBudgetNote pins the rendered note: a run that used its whole
+// step budget says the budget was fixed at dispatch, so "120/120 steps" beside an
+// agent configured for 200 cannot read as stale configuration (#1714). A run that
+// finished with room left carries no note.
+func TestWorkPreviewRunBudgetNote(t *testing.T) {
+	body := renderHTML(t, workPreviewRuns([]WorkItemRun{
+		{ID: "capped", AgentName: "coding", Status: "cancelled", StartedAt: "2026-11-29T09:00:00Z", StepCount: 120, MaxSteps: intPtr(120)},
+		{ID: "room", AgentName: "coding", Status: "completed", StartedAt: "2026-11-29T08:00:00Z", StepCount: 66, MaxSteps: intPtr(120)},
+	}))
+
+	if !strings.Contains(body, "Budget of 120 steps was fixed when this run was queued") {
+		t.Errorf("capped run must explain its budget:\n%s", body)
+	}
+	if got := strings.Count(body, `data-testid="board-run-budget-note"`); got != 1 {
+		t.Errorf("budget note rendered %d times, want only for the capped run:\n%s", got, body)
 	}
 }
 

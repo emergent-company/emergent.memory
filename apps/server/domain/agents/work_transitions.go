@@ -546,12 +546,13 @@ func (p *WorkerPool) reenqueueWork(ctx context.Context, log *slog.Logger, agent 
 	if agentDef != nil && head != nil {
 		trigger = agentDef.MatchWorkTrigger(head.Type, head.Status)
 	}
-	inv := workRunInvocation(ctx, nil, projectID, head, trigger, agentDef)
+	inv := workRunInvocation(ctx, p.workInvocation, projectID, head, trigger, agentDef)
 	sourceTriggerID := workSourceTriggerID(head)
 	if prev, perr := p.repo.FindLatestRunForSubject(ctx, canonicalID); perr == nil && prev != nil && prev.AgentID == agent.ID {
-		if prev.RunInvocation != nil {
-			inv = withReviewStepBudget(prev.RunInvocation, head, agentDef)
-		}
+		// The retry runs under the configuration in force now; the previous
+		// snapshot only supplies what the fresh resolution could not resolve,
+		// and never its step budget (#1714).
+		inv = requeueInvocation(inv, prev.RunInvocation)
 		if prev.SourceTriggerID != nil {
 			sourceTriggerID = prev.SourceTriggerID
 		}

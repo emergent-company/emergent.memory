@@ -61,3 +61,59 @@ func TestWorkRunTrustedExternalIssue(t *testing.T) {
 	require.False(t, workRunTrusted(&graph.WorkObjectHead{Type: "GitHubIssue"}))
 	require.True(t, workRunTrusted(&graph.WorkObjectHead{Type: "GitHubReviewLane"}))
 }
+
+// requeueInvocation is the #1714 regression: a retried item must run under the
+// step budget in force now, not the one snapshotted on its first attempt. The
+// production symptom was an item dispatched at 120 steps that kept 120 on every
+// requeue after the trigger was raised to 200, while both the definition and the
+// trigger row said 200.
+func TestRequeueInvocationDropsPreviousStepBudget(t *testing.T) {
+	stale := 120
+	prev := &AgentInvocation{
+		MaxSteps: &stale,
+		Model:    "agent/model",
+		Credential: &AgentCredentialRef{
+			Kind:        CredentialKindGitHubApp,
+			Permissions: map[string]string{PermissionContents: "write"},
+		},
+	}
+
+	t.Run("fresh configuration wins over the snapshot", func(t *testing.T) {
+		fresh := 200
+		inv := requeueInvocation(&AgentInvocation{MaxSteps: &fresh}, prev)
+		require.NotNil(t, inv)
+		require.NotNil(t, inv.MaxSteps)
+		require.Equal(t, 200, *inv.MaxSteps)
+		// Fields the fresh resolution could not carry survive the retry, so a
+		// source-dispatched item keeps its push credential.
+		require.Equal(t, "agent/model", inv.Model)
+		require.NotNil(t, inv.Credential)
+		require.Equal(t, "write", inv.Credential.Permissions[PermissionContents])
+	})
+
+	t.Run("the previous budget is never inherited", func(t *testing.T) {
+		inv := requeueInvocation(nil, prev)
+		require.NotNil(t, inv)
+		require.Nil(t, inv.MaxSteps, "an unresolved invocation must fall back to the live definition, not the snapshot")
+		require.NotNil(t, inv.Credential)
+	})
+
+	t.Run("no previous run leaves the fresh invocation alone", func(t *testing.T) {
+		fresh := 200
+		inv := requeueInvocation(&AgentInvocation{MaxSteps: &fresh}, nil)
+		require.NotNil(t, inv.MaxSteps)
+		require.Equal(t, 200, *inv.MaxSteps)
+		require.Nil(t, requeueInvocation(nil, nil))
+	})
+
+	t.Run("a review lane keeps its sized budget", func(t *testing.T) {
+		// workRunInvocation has already applied the review sizing to fresh;
+		// the requeue merge must not replace it with the snapshot's lower one.
+		defMax := 250
+		head := &graph.WorkObjectHead{Type: ReviewLaneObjectType, Properties: map[string]any{"changed_files": float64(5)}}
+		fresh := workRunInvocation(context.Background(), nil, "project-1", head, nil, &AgentDefinition{MaxSteps: &defMax})
+		inv := requeueInvocation(fresh, prev)
+		require.NotNil(t, inv.MaxSteps)
+		require.Equal(t, 255, *inv.MaxSteps)
+	})
+}

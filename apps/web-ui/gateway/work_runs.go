@@ -25,8 +25,12 @@ type boardRunRow struct {
 	Started      string
 	Duration     string
 	Steps        string
-	PRURL        string
-	Outcome      string
+	// BudgetNote explains a step budget the run could not reuse, so "120/120
+	// steps" beside an agent configured for more reads as the run's own frozen
+	// budget rather than as a stale configuration (#1714).
+	BudgetNote string
+	PRURL      string
+	Outcome    string
 	// OutcomeTone is "" for an ordinary final summary, "warning" for a parked
 	// run, and "error" for a failure. The template maps it to a text class.
 	OutcomeTone string
@@ -50,6 +54,7 @@ func boardRunRows(runs []WorkItemRun) []boardRunRow {
 			Started:      relTime(run.StartedAt),
 			Duration:     boardRunDuration(run),
 			Steps:        boardRunSteps(run),
+			BudgetNote:   boardRunBudgetNote(run),
 			PRURL:        boardRunPRURL(run),
 			Outcome:      outcome,
 			OutcomeTone:  tone,
@@ -155,6 +160,23 @@ func boardRunSteps(run WorkItemRun) string {
 		return strconv.Itoa(run.StepCount) + " steps"
 	}
 	return ""
+}
+
+// boardRunBudgetNote explains a run that used up its step budget. A run's
+// max_steps is frozen on the row when it is queued — it is the invocation
+// snapshot, not a live read of the agent or trigger configuration — so a limit
+// raised afterwards cannot lift an existing run's cap. Without the note "120/120
+// steps" beside an agent configured for 200 read as a stale config (#1714).
+// Only a run that reached its budget gets the note, so an ordinary completed run
+// stays one line.
+func boardRunBudgetNote(run WorkItemRun) string {
+	if run.MaxSteps == nil || *run.MaxSteps <= 0 {
+		return ""
+	}
+	if run.StepCount < *run.MaxSteps {
+		return ""
+	}
+	return "Budget of " + strconv.Itoa(*run.MaxSteps) + " steps was fixed when this run was queued — a limit raised later applies to the next run."
 }
 
 // boardRunDuration renders how long the run took. The server's duration_ms is

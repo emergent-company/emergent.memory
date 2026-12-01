@@ -26,6 +26,12 @@ type WorkerPool struct {
 	// runs (nil disables the claim path, e.g. in unit tests).
 	workObjects WorkObjectStore
 
+	// workInvocation re-resolves a source trigger's invocation when a failed or
+	// timed-out item is re-enqueued, so a retry runs under the configuration in
+	// force now rather than the snapshot its first attempt was dispatched with
+	// (nil leaves requeues on that snapshot, e.g. in unit tests; #1714).
+	workInvocation WorkInvocationResolver
+
 	// refreshInterval is how often the supervisor reconciles queue configuration.
 	refreshInterval time.Duration
 
@@ -75,6 +81,13 @@ func (p *WorkerPool) SetRefreshInterval(d time.Duration) {
 	if d > 0 {
 		p.refreshInterval = d
 	}
+}
+
+// SetWorkInvocationResolver installs the source-trigger invocation resolver the
+// pool re-resolves on requeue. Without it a retried item is re-enqueued from the
+// previous run's snapshot, which would keep its step budget frozen (#1714).
+func (p *WorkerPool) SetWorkInvocationResolver(r WorkInvocationResolver) {
+	p.workInvocation = r
 }
 
 // Start launches the supervisor. It is idempotent — safe to call once.
