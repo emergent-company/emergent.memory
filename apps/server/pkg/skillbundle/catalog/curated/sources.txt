@@ -16,7 +16,9 @@
 #
 # then review sources.txt and curated/catalog.json together in the PR. CI's
 # catalog test fails when the snapshot disagrees with this list or when a
-# snapshot's digest no longer matches its bytes.
+# snapshot's digest no longer matches its bytes. Each upstream licence is
+# reproduced in NOTICE.md next to this file; add the licence text when a new
+# repository joins the list.
 #
 # obra/superpowers (MIT) — https://github.com/obra/superpowers
 obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/brainstorming
