@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -59,6 +60,9 @@ type sourceImportServer struct {
 	// movedTo, when set, is applied before the first confirm is served: it is
 	// the ref moving between the plan and the confirm.
 	movedTo string
+	// movedCandidates, when set with movedTo, is what the source offers once the
+	// ref has moved — the shape of a tree that moved and now conflicts.
+	movedCandidates []sdkskills.ImportCandidatePlan
 
 	// planErr/confirmErr, when set, answer that request with a refusal.
 	planErr    *apiError
@@ -187,6 +191,9 @@ func (s *sourceImportServer) handleImport(w http.ResponseWriter, r *http.Request
 	if s.movedTo != "" {
 		s.currentCommit = s.movedTo
 		s.movedTo = ""
+		if s.movedCandidates != nil {
+			s.candidates = s.movedCandidates
+		}
 	}
 	s.confirmCalls++
 	if s.confirmErr != nil {
@@ -618,6 +625,84 @@ func TestImportSkillSource_DryRunJSONIsThePlan(t *testing.T) {
 	assert.Zero(t, s.confirmCalls, "a JSON dry run writes nothing")
 }
 
+// A real import with --json is the install response and nothing else: the
+// reviewer's reproduction decoded stdout with json.load and failed because the
+// human plan was printed first. The whole stream is one document here, decoded
+// the way a script decodes it.
+func TestImportSkillSource_JSONInstallIsOneDocument(t *testing.T) {
+	resetSourceImportFlags(t)
+	skillImportYesFlag = true
+	skillJSONFlag = true
+
+	srv, s := newSourceImportServer(t, sourceCommitA, sourcePlanPDF(sdkskills.ImportActionCreate))
+	c := newSourceImportClient(t, srv.URL, testProjectID, "")
+
+	out, errOut, err := runImportSkillSource(t, c, testProjectID, "github:acme/skills#skills/pdf")
+	require.NoError(t, err)
+
+	var install sdkskills.ImportInstallResponse
+	require.NoError(t, json.Unmarshal([]byte(out), &install),
+		"a --json import must be exactly one decodable document, got: %q", out)
+	assert.Equal(t, sourceCommitA, install.Commit)
+	require.Len(t, install.Installed, 1)
+	assert.Equal(t, "pdf", install.Installed[0].Name)
+
+	// And the document is the whole of stdout: no plan, no install prose.
+	assert.NotContains(t, out, "Scope:")
+	assert.NotContains(t, out, "Candidates:")
+	assert.NotContains(t, out, "Installed 1 skill(s)")
+	assert.NotContains(t, out, "Dry run")
+	assert.NotContains(t, errOut, "Scope:", "the plan is suppressed, not moved to stderr")
+	assert.Equal(t, 1, s.confirmCalls)
+}
+
+// --json is a document mode, not a confirmation shortcut: without --yes the
+// command still refuses off a terminal, and it writes no partial document.
+func TestImportSkillSource_JSONWithoutYesStillRefusesAndWritesNoDocument(t *testing.T) {
+	resetSourceImportFlags(t)
+	skillJSONFlag = true
+	t.Setenv("CI", "1")
+
+	srv, s := newSourceImportServer(t, sourceCommitA, sourcePlanPDF(sdkskills.ImportActionCreate))
+	c := newSourceImportClient(t, srv.URL, testProjectID, "")
+
+	out, _, err := runImportSkillSource(t, c, testProjectID, "github:acme/skills#skills/pdf")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--yes")
+	assert.Empty(t, strings.TrimSpace(out), "a refusal must not leave a partial document on stdout")
+	assert.Zero(t, s.confirmCalls)
+}
+
+// A typed refusal with --json is a document too, so a script that captures
+// stdout can read the code instead of parsing stderr.
+func TestImportSkillSource_JSONMovedRefIsOneErrorDocument(t *testing.T) {
+	resetSourceImportFlags(t)
+	skillImportYesFlag = true
+	skillJSONFlag = true
+
+	srv, s := newSourceImportServer(t, sourceCommitA, sourcePlanPDF(sdkskills.ImportActionCreate))
+	s.movedTo = sourceCommitB
+	c := newSourceImportClient(t, srv.URL, testProjectID, "")
+
+	out, _, err := runImportSkillSource(t, c, testProjectID, "github:acme/skills#skills/pdf")
+	require.Error(t, err)
+
+	var doc struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &doc),
+		"a typed refusal with --json is one document, got: %q", out)
+	assert.Equal(t, "conflict", doc.Error.Code)
+	assert.Contains(t, doc.Error.Message, sourceCommitA)
+	assert.Contains(t, doc.Error.Message, sourceCommitB)
+	assert.Contains(t, doc.Error.Message, "nothing was installed")
+	assert.NotContains(t, out, "Scope:", "the plan prose must not be on the document stream")
+	assert.Equal(t, 1, s.confirmCalls)
+}
+
 // ---------------------------------------------------------------------------
 // Confirmation and --yes
 // ---------------------------------------------------------------------------
@@ -865,4 +950,90 @@ func TestImportSkillArg_LocalPathRefusesSourceOnlyFlags(t *testing.T) {
 	err := importSkillArg(cmd, c, testProjectID, "", dir)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--dry-run")
+}
+
+// An argument can be both an existing path and a source spelling. os.Stat is the
+// discriminator, so the path wins — and the ordering is the whole guarantee: with
+// the checks the other way round both of these would take the plan/confirm branch
+// and install a directory from the platform's own servers.
+func TestImportSkillArg_ExistingPathWinsOverASourceSpelling(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// spelling is the argument as typed, relative to the working directory.
+		spelling string
+		// components are the path segments the spelling resolves to on disk.
+		components []string
+	}{
+		{
+			name:       "a shorthand",
+			spelling:   "github:acme/skills",
+			components: []string{"github:acme", "skills"},
+		},
+		{
+			name:       "an https archive url",
+			spelling:   "https://skills.example.com/pdf",
+			components: []string{"https:", "skills.example.com", "pdf"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetSourceImportFlags(t)
+
+			srv, s := newSourceImportServer(t, sourceCommitA)
+			c := newSourceImportClient(t, srv.URL, testProjectID, "")
+
+			root := t.TempDir()
+			// The frontmatter name and the directory name must agree, exactly as
+			// any local import requires, so the fixture is built under the name
+			// the last path segment will have.
+			leaf := tc.components[len(tc.components)-1]
+			built := writeSkillFixture(t, root, leaf)
+			dir := root
+			for _, part := range tc.components {
+				dir = filepath.Join(dir, part)
+			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o755))
+			require.NoError(t, os.Rename(built, dir))
+
+			// The argument really is a source spelling, so only the stat can be
+			// what keeps it local.
+			require.True(t, isSkillSource(tc.spelling), "%q is a source form", tc.spelling)
+			t.Chdir(root)
+
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			require.NoError(t, importSkillArg(cmd, c, testProjectID, "", tc.spelling))
+
+			assert.Contains(t, out.String(), "Imported '"+leaf+"'")
+			require.Len(t, s.creates, 1, "an existing path takes the client-side upload")
+			assert.Equal(t, 1, s.filesPuts)
+			assert.Zero(t, s.planCalls+s.confirmCalls, "an existing path must never reach the import endpoint")
+		})
+	}
+}
+
+// A 409 on the confirm is a moved ref or a name conflict, and the re-plan's commit
+// tells them apart: a conflict resolves the same commit, so the server's message
+// (which names the row holding the name) is the one that reaches the user.
+func TestImportSkillSource_ConfirmConflictIsReportedAsAConflictNotAMove(t *testing.T) {
+	resetSourceImportFlags(t)
+	skillImportYesFlag = true
+
+	srv, s := newSourceImportServer(t, sourceCommitA, sourcePlanPDF(sdkskills.ImportActionCreate))
+	s.confirmErr = &apiError{http.StatusConflict, "conflict",
+		`a skill named "pdf" already exists in this scope`}
+	c := newSourceImportClient(t, srv.URL, testProjectID, "")
+
+	_, _, err := runImportSkillSource(t, c, testProjectID, "github:acme/skills#skills/pdf")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "conflict", "the machine code is visible")
+	assert.Contains(t, err.Error(), `already exists`, "the server's message names the row")
+	assert.NotContains(t, err.Error(), "the source moved", "an unmoved ref is not reported as a move")
+	assert.NotContains(t, err.Error(), sourceCommitB)
+
+	// plan, confirm, re-plan: the re-plan is how the CLI learns the ref did not
+	// move, and nothing is installed.
+	require.Len(t, s.bodies, 3)
+	assert.Equal(t, 1, s.confirmCalls)
 }

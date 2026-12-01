@@ -234,8 +234,14 @@ func resolveSourceImportScope(ctx context.Context, c *client.Client, projectID s
 // whole request anyway, --dry-run returns before the prompt, and the confirm
 // sends the plan's commit back so a ref that moved is a 409 rather than an
 // install at a commit nobody reviewed.
+//
+// --json is a document mode, not a confirmation shortcut: stdout carries exactly
+// one JSON value and never prose — the plan for --dry-run, the install response
+// for a real import, and {"error":{"code","message"}} for a typed refusal — so a
+// script can decode it whole. The prompt and every diagnostic go to stderr.
 func importSkillSource(cmd *cobra.Command, c *client.Client, projectID, source string) error {
 	out := cmd.OutOrStdout()
+	asJSON := skillImportWantsJSON()
 	ctx := context.Background()
 
 	// --ref is folded into the source, and a token is a GitHub credential: the
@@ -271,7 +277,7 @@ func importSkillSource(cmd *cobra.Command, c *client.Client, projectID, source s
 
 	plan, err := c.SDK.Skills.PlanImport(ctx, req)
 	if err != nil {
-		return skillImportError(err)
+		return jsonRefusal(cmd, asJSON, skillImportError(err))
 	}
 
 	// A body-omitted scope is derived by the server, which names the organisation
@@ -281,19 +287,23 @@ func importSkillSource(cmd *cobra.Command, c *client.Client, projectID, source s
 		label = sourceImportScope{kind: "org", id: plan.Scope.ID, derivedFrom: scope.derivedFrom}.label()
 	}
 
-	// --json emits the plan for a dry run — the machine-readable form of the
-	// review — and the install result for a real one. The plan is otherwise
-	// printed for a human to confirm, because it is the thing being confirmed.
-	if skillImportDryRunFlag && (skillJSONFlag || output == "json") {
-		return json.NewEncoder(out).Encode(plan)
-	}
-
-	printImportPlan(cmd, label, plan)
-
 	if skillImportDryRunFlag {
+		// A dry run's document is the plan — the machine-readable form of the
+		// review a human would read.
+		if asJSON {
+			return json.NewEncoder(out).Encode(plan)
+		}
+		printImportPlan(cmd, label, plan)
 		_, _ = fmt.Fprintln(out, "\nDry run: nothing installed.")
 		return nil
 	}
+
+	// The plan is prose, so --json suppresses it: stdout carries the install
+	// document and nothing else.
+	if !asJSON {
+		printImportPlan(cmd, label, plan)
+	}
+
 	if len(plan.Candidates) == 0 {
 		return fmt.Errorf("the source yielded no candidates to install")
 	}
@@ -302,7 +312,7 @@ func importSkillSource(cmd *cobra.Command, c *client.Client, projectID, source s
 			"%d of %d candidate(s) conflict with a skill in this scope — the install is all-or-nothing and writes nothing; rename or select another candidate",
 			conflicts, len(plan.Candidates))
 	}
-	if err := confirmSourceInstall(cmd); err != nil {
+	if err := confirmSourceInstall(cmd, asJSON); err != nil {
 		return err
 	}
 
@@ -311,22 +321,60 @@ func importSkillSource(cmd *cobra.Command, c *client.Client, projectID, source s
 	req.Commit = plan.Commit
 	install, err := c.SDK.Skills.ImportSource(ctx, req)
 	if err != nil {
-		return sourceInstallError(ctx, c, req, plan, err)
+		return jsonRefusal(cmd, asJSON, sourceInstallError(ctx, c, req, plan, err))
 	}
 
-	if skillJSONFlag || output == "json" {
+	if asJSON {
 		return json.NewEncoder(out).Encode(install)
 	}
 	printImportInstall(cmd, label, install)
 	return nil
 }
 
+// skillImportWantsJSON is the command tree's one JSON selector, so --json means
+// the same thing here as in every sibling command.
+func skillImportWantsJSON() bool {
+	return skillJSONFlag || output == "json"
+}
+
+// importRefusal is a typed API refusal, kept structured so one refusal can be
+// rendered twice: as the "<code>: <message>" text the CLI prints, and as the
+// {"error":{"code","message"}} document a --json caller decodes.
+type importRefusal struct {
+	code    string
+	message string
+}
+
+func (e *importRefusal) Error() string {
+	return e.code + ": " + e.message
+}
+
+// jsonRefusal writes the refusal document when the caller asked for JSON, and
+// returns the error either way so the exit status is unchanged. Only a typed
+// refusal carries a code worth emitting; anything else stays a text error with
+// stdout left empty, so a JSON reader never sees half a document.
+func jsonRefusal(cmd *cobra.Command, asJSON bool, err error) error {
+	var refusal *importRefusal
+	if !asJSON || !errors.As(err, &refusal) {
+		return err
+	}
+	_ = json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+		"error": map[string]string{"code": refusal.code, "message": refusal.message},
+	})
+	return err
+}
+
 // sourceInstallError renders a failed confirm. A 409 on a plan that named a
-// commit is either a moved ref or a name conflict, and the difference matters: a
-// moved ref is re-planned once (without the stale commit, which the endpoint
-// checks before it plans) so the message can name the commit the source now
-// resolves to, and the command refuses instead of installing the new tree. The
-// machine code is always in the message, so a script can branch on it.
+// commit is either a moved ref or a name conflict, and the re-plan's commit is
+// what tells them apart: the endpoint checks the asserted commit before it plans,
+// so a name conflict resolves the same commit again while a moved ref resolves a
+// new one.
+//
+//   - same commit (or no re-plan): a name conflict, and the server's own message
+//     names the row that holds the name — so it is reported as the conflict it
+//     is rather than as a move;
+//   - a new commit: the tree moved under the plan, so nothing is installed and
+//     the message names both commits.
 func sourceInstallError(ctx context.Context, c *client.Client, req *sdkskills.ImportSkillRequest, plan *sdkskills.ImportPlanResponse, err error) error {
 	code := sdkskills.ErrorCode(err)
 	if code != "conflict" || plan.Commit == "" {
@@ -336,12 +384,13 @@ func sourceInstallError(ctx context.Context, c *client.Client, req *sdkskills.Im
 	replan.Commit = ""
 	fresh, planErr := c.SDK.Skills.PlanImport(ctx, &replan)
 	if planErr != nil || fresh.Commit == "" || fresh.Commit == plan.Commit {
-		// Same commit, or the re-plan failed: this was not a moved ref, and the
-		// server's own message (which names the commit when it did move) stands.
+		// Same commit, or the re-plan failed: not a moved ref. The server's
+		// message (which names the existing row) stands.
 		return skillImportError(err)
 	}
-	return fmt.Errorf("%s: the source moved — the plan resolved %s, %s now resolves %s; nothing was installed, so re-run to plan the new commit",
-		code, plan.Commit, req.Source, fresh.Commit)
+	return &importRefusal{code: code, message: fmt.Sprintf(
+		"the source moved — the plan resolved %s, %s now resolves %s; nothing was installed, so re-run to plan the new commit",
+		plan.Commit, req.Source, fresh.Commit)}
 }
 
 // skillImportError renders a typed API refusal as "<code>: <message>", the shape
@@ -351,22 +400,28 @@ func sourceInstallError(ctx context.Context, c *client.Client, req *sdkskills.Im
 func skillImportError(err error) error {
 	var apiErr *sdkerrors.Error
 	if errors.As(err, &apiErr) && apiErr.Code != "" {
-		return fmt.Errorf("%s: %s", apiErr.Code, apiErr.Message)
+		return &importRefusal{code: apiErr.Code, message: apiErr.Message}
 	}
 	return err
 }
 
 // confirmSourceInstall asks before a write. --yes skips the prompt; a
 // non-interactive caller without it is refused rather than defaulted to yes, and
-// the refusal names both ways forward (--yes, or --dry-run to only print).
-func confirmSourceInstall(cmd *cobra.Command) error {
+// the refusal names both ways forward (--yes, or --dry-run to only print). The
+// prompt is a diagnostic, so in JSON mode it goes to stderr and cannot corrupt
+// the document on stdout.
+func confirmSourceInstall(cmd *cobra.Command, asJSON bool) error {
 	if skillImportYesFlag {
 		return nil
 	}
 	if isNonInteractive() {
 		return fmt.Errorf("refusing to install without confirmation — re-run with --yes, or --dry-run to print the plan only")
 	}
-	_, _ = fmt.Fprint(cmd.OutOrStdout(), "\nInstall these skills? [y/N]: ")
+	prompt := cmd.OutOrStdout()
+	if asJSON {
+		prompt = cmd.ErrOrStderr()
+	}
+	_, _ = fmt.Fprint(prompt, "\nInstall these skills? [y/N]: ")
 	scanner := bufio.NewScanner(cmd.InOrStdin())
 	if !scanner.Scan() {
 		return fmt.Errorf("install cancelled — nothing was written")

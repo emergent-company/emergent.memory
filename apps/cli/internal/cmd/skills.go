@@ -940,7 +940,7 @@ func importFromEmbeddedCatalog(cmd *cobra.Command, c *client.Client, projectID, 
 		return nil
 	}
 
-	return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag)
+	return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag || skillImportYesFlag)
 }
 
 // ─────────────────────────────────────────────
