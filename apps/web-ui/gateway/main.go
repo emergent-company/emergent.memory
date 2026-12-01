@@ -203,6 +203,9 @@ func main() {
 	// irreversible one; the client confirms before calling it.
 	api.POST("/conversations/:id/archive", s.archiveConversation)
 	api.POST("/conversations/:id/unarchive", s.unarchiveConversation)
+	// Rename (title) is the fourth conversation action and the only PATCH.
+	// Device-reachable: see deviceSurfacePath in auth.go (#1723).
+	api.PATCH("/conversations/:id", s.renameConversation)
 	api.DELETE("/conversations/:id", s.deleteConversation)
 	api.GET("/runs/:runId/history", s.getRunHistory)
 	api.GET("/runs/:runId/events", s.runEvents)

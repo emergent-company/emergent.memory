@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -119,7 +119,7 @@ func TestHandleDownloadAgentMCPBundleMissingToken(t *testing.T) {
 
 // newAgentBundleContext builds an echo context for the agent bundle route with
 // an optional token query parameter.
-func newAgentBundleContext(t *testing.T, agentID, token string) (echo.Context, *httptest.ResponseRecorder) {
+func newAgentBundleContext(t *testing.T, agentID, token string) (*echo.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	e := echo.New()
 	target := "/api/mcp/agents/" + agentID + "/bundle"
@@ -129,8 +129,7 @@ func newAgentBundleContext(t *testing.T, agentID, token string) (echo.Context, *
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("agentId")
-	c.SetParamValues(agentID)
+	c.SetPathValues(echo.PathValues{{Name: "agentId", Value: agentID}})
 	return c, rec
 }
 

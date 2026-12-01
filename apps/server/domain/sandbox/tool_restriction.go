@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // ToolRestrictionMiddleware checks if the tool being invoked is in the agent definition's
@@ -14,7 +14,7 @@ import (
 // If config is nil or has no tools restriction, all tools are allowed.
 func ToolRestrictionMiddleware(config *AgentSandboxConfig, log *slog.Logger) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			// If no config or workspace disabled, skip restriction
 			if config == nil || !config.Enabled {
 				return next(c)

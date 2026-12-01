@@ -10,6 +10,25 @@ private struct CardDecision {
     let primary: Bool
 }
 
+/// The catalog cards the native renderer draws as first-class cards.
+///
+/// The server's `BasicCatalog` (`apps/server/pkg/a2ui/a2ui.go`) is the source of
+/// truth for what a `memory-basic` surface may carry; an id outside this set
+/// falls back to the summary card. The switch in ``A2UIComponentCard/card(for:)``
+/// is exhaustive over this enum, so adding a case cannot compile without a card,
+/// and the parity test pins the cases to a checked-in copy of the catalog so a
+/// new server component cannot be silently unrendered (#1706).
+enum A2UICardKind: String, CaseIterable {
+    case proposal
+    case approval
+    case question
+    case code
+    case entity
+    case todo
+    case result
+    case sources
+}
+
 /// Native SwiftUI renderer for a validated A2UI surface: resolves catalog ids
 /// to card views and falls back to a summary card for unknown components.
 /// Renders only the pre-approved catalog — never raw markup or a web view.
@@ -19,26 +38,36 @@ struct A2UIComponentCard: View {
     let onAction: (ChatUIAction) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2 * .grid) {
-            content
+        // A question is the native interactive card itself: it owns the card
+        // chrome, and its controls are the single implementation of every
+        // interaction shape the catalog advertises (#1705).
+        if component.component == A2UICardKind.question.rawValue {
+            questionCard
+        } else {
+            VStack(alignment: .leading, spacing: 2 * .grid) {
+                if let kind = A2UICardKind(rawValue: component.component) {
+                    card(for: kind)
+                } else {
+                    summaryCard
+                }
+            }
+            .padding(3 * .grid)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bg2, in: RoundedRectangle(cornerRadius: .cornerRadiusSmall))
         }
-        .padding(3 * .grid)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bg2, in: RoundedRectangle(cornerRadius: .cornerRadiusSmall))
     }
 
     @ViewBuilder
-    private var content: some View {
-        switch component.component {
-        case "proposal": proposalCard
-        case "approval": approvalCard
-        case "question": questionCard
-        case "code": codeCard
-        case "entity": entityCard
-        case "object-form": objectFormCard
-        case "todo": todoCard
-        case "result": resultCard
-        default: summaryCard
+    private func card(for kind: A2UICardKind) -> some View {
+        switch kind {
+        case .proposal: proposalCard
+        case .approval: approvalCard
+        case .question: questionCard
+        case .code: codeCard
+        case .entity: entityCard
+        case .todo: todoCard
+        case .result: resultCard
+        case .sources: A2UISourcesCard(items: component.value("items"))
         }
     }
 
@@ -168,43 +197,11 @@ extension A2UIComponentCard {
     }
 
     private var questionCard: some View {
-        VStack(alignment: .leading, spacing: 2 * .grid) {
-            header(Text("chat.card.question"))
-            if let prompt = component.text("prompt"), !prompt.isEmpty {
-                label(prompt)
-            }
-            if case let .array(options)? = component.value("options"), !options.isEmpty {
-                if submittedResponse != nil {
-                    actions([])
-                } else {
-                    VStack(spacing: 1 * .grid) {
-                        ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                            optionButton(option)
-                        }
-                    }
-                }
-            } else if submittedResponse != nil {
-                actions([])
-            }
+        QuestionCardView(
+            request: component.questionRequest(submittedResponse: submittedResponse)
+        ) { answer in
+            onAction(ChatUIAction(componentId: component.id, response: answer))
         }
-    }
-
-    private func optionButton(_ option: ChatUIPropValue) -> some View {
-        let values = optionValues(option)
-        return Button {
-            onAction(ChatUIAction(componentId: component.id, response: values.response))
-        } label: {
-            Text(values.label)
-        }
-        .buttonStyle(OptionRowButtonStyle())
-    }
-
-    private func optionValues(_ option: ChatUIPropValue) -> (label: String, response: ChatUIPropValue) {
-        if case let .object(object) = option {
-            let label = (object["label"] ?? object["value"])?.displayText ?? ""
-            return (label, object["value"] ?? option)
-        }
-        return (option.displayText, option)
     }
 
     private var codeCard: some View {
@@ -232,22 +229,6 @@ extension A2UIComponentCard {
             if !relationships.isEmpty {
                 sectionLabel("chat.card.relationships")
                 rows(relationships)
-            }
-        }
-    }
-
-    private var objectFormCard: some View {
-        VStack(alignment: .leading, spacing: 2 * .grid) {
-            header(Text("chat.card.form"))
-            let fields = component.rows("fields")
-            if fields.isEmpty {
-                Text("chat.card.form.unavailable")
-                    .font(MemoryFont.bodySmall)
-                    .foregroundStyle(.fg1)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                rows(fields)
             }
         }
     }

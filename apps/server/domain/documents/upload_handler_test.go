@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -89,7 +89,7 @@ func newTestUploadHandler(t *testing.T, stor uploadStorage, allowedMIME string) 
 	return h.WithAllowedMIMETypes(cfg.Storage.AllowedMIMETypes)
 }
 
-func echoCtxWithUser(t *testing.T, method, path string, body io.Reader, contentType string) (echo.Context, *httptest.ResponseRecorder) {
+func echoCtxWithUser(t *testing.T, method, path string, body io.Reader, contentType string) (*echo.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	req := httptest.NewRequest(method, path, body)
 	if contentType != "" {

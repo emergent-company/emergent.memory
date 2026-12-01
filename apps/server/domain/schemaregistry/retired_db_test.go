@@ -14,7 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
@@ -105,7 +106,7 @@ func TestListRetiredTypesIsScopedToTheProject(t *testing.T) {
 
 // retiredListContext builds the handler's request context for the discovery
 // read, including the URL the search parameter is read from.
-func retiredListContext(t *testing.T, projectID, search string) echo.Context {
+func retiredListContext(t *testing.T, projectID, search string) *echo.Context {
 	t.Helper()
 	target := "/api/schema-registry/projects/" + url.PathEscape(projectID) + "/retired-types"
 	if search != "" {
@@ -113,8 +114,7 @@ func retiredListContext(t *testing.T, projectID, search string) echo.Context {
 	}
 	e := echo.New()
 	c := e.NewContext(httptest.NewRequest(http.MethodGet, target, nil), httptest.NewRecorder())
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectID)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 	return c
 }
 
@@ -134,7 +134,7 @@ func TestHandlerListRetiredTypesReturnsTheArchivedSpelling(t *testing.T) {
 	c := retiredListContext(t, projectID, "")
 	require.NoError(t, schemaregistry.NewHandler(repo).ListRetiredTypes(c))
 
-	rec, ok := c.Response().Writer.(*httptest.ResponseRecorder)
+	rec, ok := echoresp.Of(c).ResponseWriter.(*httptest.ResponseRecorder)
 	require.True(t, ok, "the test context owns the recorder")
 	require.Equal(t, http.StatusOK, rec.Code)
 

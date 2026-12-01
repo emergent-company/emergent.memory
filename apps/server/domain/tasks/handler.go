@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -32,7 +32,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/tasks/counts [get]
 // @Security     bearerAuth
-func (h *Handler) GetCounts(c echo.Context) error {
+func (h *Handler) GetCounts(c *echo.Context) error {
 	projectID := c.QueryParam("project_id")
 	if projectID == "" {
 		// Try to get from header (X-Project-ID)
@@ -68,7 +68,7 @@ func (h *Handler) GetCounts(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/tasks/all/counts [get]
 // @Security     bearerAuth
-func (h *Handler) GetAllCounts(c echo.Context) error {
+func (h *Handler) GetAllCounts(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	counts, err := h.svc.GetAllCounts(c.Request().Context(), user.ID)
@@ -100,7 +100,7 @@ func (h *Handler) GetAllCounts(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/tasks [get]
 // @Security     bearerAuth
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	projectID := c.QueryParam("project_id")
 	if projectID == "" {
 		projectID = c.Request().Header.Get("X-Project-ID")
@@ -152,7 +152,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/tasks/all [get]
 // @Security     bearerAuth
-func (h *Handler) ListAll(c echo.Context) error {
+func (h *Handler) ListAll(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	params := TaskListParams{
@@ -194,7 +194,7 @@ func (h *Handler) ListAll(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/tasks/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetByID(c echo.Context) error {
+func (h *Handler) GetByID(c *echo.Context) error {
 
 	taskID := c.Param("id")
 	if taskID == "" {
@@ -237,7 +237,7 @@ func (h *Handler) GetByID(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/tasks/{id}/resolve [post]
 // @Security     bearerAuth
-func (h *Handler) Resolve(c echo.Context) error {
+func (h *Handler) Resolve(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	taskID := c.Param("id")
@@ -284,7 +284,7 @@ func (h *Handler) Resolve(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/tasks/{id}/cancel [post]
 // @Security     bearerAuth
-func (h *Handler) Cancel(c echo.Context) error {
+func (h *Handler) Cancel(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	taskID := c.Param("id")

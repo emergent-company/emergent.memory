@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -39,7 +39,7 @@ func TestMiddleware_ShedReturns429WithRetryAfter(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	h := g.Middleware(ClassBulk)(func(c echo.Context) error {
+	h := g.Middleware(ClassBulk)(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "ok")
 	})
 	err := h(c)
@@ -66,7 +66,7 @@ func TestMiddleware_NoCapacityReturns429(t *testing.T) {
 	defer hold()
 
 	e := echo.New()
-	h := g.Middleware(ClassBulk)(func(c echo.Context) error {
+	h := g.Middleware(ClassBulk)(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "ok")
 	})
 
@@ -87,7 +87,7 @@ func TestMiddleware_PassesThroughWhenNormal(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	h := g.Middleware(ClassBulk)(func(c echo.Context) error {
+	h := g.Middleware(ClassBulk)(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "ok")
 	})
 	require.NoError(t, h(c))
@@ -111,7 +111,7 @@ func TestMiddleware_BudgetExpiryReturns429WithRetryAfter(t *testing.T) {
 	defer hold()
 
 	e := echo.New()
-	h := g.Middleware(ClassBulk)(func(c echo.Context) error {
+	h := g.Middleware(ClassBulk)(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "ok")
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/graph/objects/bulk", nil)
@@ -134,7 +134,7 @@ func TestMiddleware_ReleasesPermitOnHandlerError(t *testing.T) {
 	m.set(sample(5.0, 0.0, time.Now()))
 
 	e := echo.New()
-	h := g.Middleware(ClassBulk)(func(c echo.Context) error {
+	h := g.Middleware(ClassBulk)(func(c *echo.Context) error {
 		return errors.New("boom")
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/graph/objects/bulk-update", nil)
@@ -159,7 +159,7 @@ func TestMiddleware_ReleasesPermitOnPanic(t *testing.T) {
 	m.set(sample(5.0, 0.0, time.Now()))
 
 	e := echo.New()
-	h := g.Middleware(ClassBulk)(func(c echo.Context) error {
+	h := g.Middleware(ClassBulk)(func(c *echo.Context) error {
 		panic("handler exploded")
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/graph/objects/bulk-update", nil)

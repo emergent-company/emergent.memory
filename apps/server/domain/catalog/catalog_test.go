@@ -353,7 +353,7 @@ relationshipTypeSchemas:
 func TestLoadManifestAndSplitCount(t *testing.T) {
 	cat, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "1.12.0", cat.Version,
+	require.Equal(t, "1.12.1", cat.Version,
 		"bump data/00-manifest.yaml and this literal together when adding types")
 	require.True(t, hasPair(cat.Relationships, "authored_by", "Movie", "Person"),
 		"ancestry expansion must apply authored_by (CreativeWork) to Movie")
@@ -693,50 +693,63 @@ func TestPlaylistTrackOrdering(t *testing.T) {
 }
 
 // TestSeriesMembershipStaysBounded guards the CreativeWork -> CreativeWorkSeries
-// cross-product, the widest declaration in the catalogue. The count legitimately
-// grows by one pair per new CreativeWork descendant per CreativeWorkSeries
-// descendant, so a magic ceiling has to be retuned by every CreativeWork batch:
-// batch 10 (+126), batch 14 (+217) and batch 16 (+126) each moved it, and each of
-// those batches taught the next author to raise the number rather than read it.
+// cross-product, the widest declaration in the catalogue. The count grows by one
+// pair per new CreativeWork descendant per CreativeWorkSeries descendant, so a
+// magic ceiling has to be retuned by every CreativeWork batch — batch 10, batch 14
+// and batch 16 each moved it — and each move taught the next author to raise the
+// number rather than read it.
 //
-// So pin the shape instead. part_of_series is declared twice — Episode -> TVSeries
-// and CreativeWork -> CreativeWorkSeries — so every expanded pair must come from a
-// CreativeWork or an Episode descendant and land on a CreativeWorkSeries or a
-// TVSeries descendant. A declaration widened to any other type trips this
-// immediately, which is what the ceiling was actually protecting, and no batch has
-// to touch a constant again.
+// So pin the shape, and pin that both declarations are still there. part_of_series
+// is declared twice — Episode -> TVSeries and CreativeWork -> CreativeWorkSeries —
+// so the pairs must cover *exactly* the CreativeWork and Episode descendants as
+// sources and exactly the CreativeWorkSeries and TVSeries descendants as targets.
+// Containment catches a declaration widened to any other type; the coverage loops
+// catch a declaration that narrowed or disappeared, which no ceiling ever could.
 func TestSeriesMembershipStaysBounded(t *testing.T) {
 	cat := loadCat(t)
 	desc := descendants(cat.Types)
 
-	sources := make(map[string]bool)
+	wantSources := make(map[string]bool)
 	for _, name := range desc["CreativeWork"] {
-		sources[name] = true
+		wantSources[name] = true
 	}
 	for _, name := range desc["Episode"] {
-		sources[name] = true
+		wantSources[name] = true
 	}
-	targets := make(map[string]bool)
+	wantTargets := make(map[string]bool)
 	for _, name := range desc["CreativeWorkSeries"] {
-		targets[name] = true
+		wantTargets[name] = true
 	}
 	for _, name := range desc["TVSeries"] {
-		targets[name] = true
+		wantTargets[name] = true
 	}
 
-	series := 0
+	sources := make(map[string]bool)
+	targets := make(map[string]bool)
 	for _, r := range cat.Relationships {
 		if r.Name != "part_of_series" {
 			continue
 		}
-		series++
-		require.Truef(t, sources[r.SourceType],
+		require.Truef(t, wantSources[r.SourceType],
 			"part_of_series source %s is neither a CreativeWork nor an Episode descendant", r.SourceType)
-		require.Truef(t, targets[r.TargetType],
+		require.Truef(t, wantTargets[r.TargetType],
 			"part_of_series target %s is neither a CreativeWorkSeries nor a TVSeries descendant", r.TargetType)
+		sources[r.SourceType] = true
+		targets[r.TargetType] = true
 	}
-	require.NotZero(t, series)
-	t.Logf("part_of_series expanded pairs: %d; catalog total: %d", series, len(cat.Relationships))
+
+	// Coverage in both directions. Containment alone would stay green if one of
+	// the two declarations were deleted: the other declaration's pairs are still
+	// in shape. Every ancestor in each set is a source or target of at least one
+	// pair, so a lost declaration shows up as a missing name, not as a green test.
+	for name := range wantSources {
+		require.Truef(t, sources[name], "part_of_series lost its %s source", name)
+	}
+	for name := range wantTargets {
+		require.Truef(t, targets[name], "part_of_series lost its %s target", name)
+	}
+	t.Logf("part_of_series: %d pairs from %d sources x %d targets; catalog total: %d",
+		len(sources)*len(targets), len(sources), len(targets), len(cat.Relationships))
 	require.Less(t, len(cat.Relationships), maxAncestryPairs)
 }
 

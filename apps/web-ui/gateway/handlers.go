@@ -398,6 +398,41 @@ func (s *Server) unarchiveConversation(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
+// renameConversationRequest is the PATCH /api/conversations/:id body: the new
+// conversation title. Memory's update also carries draftText; the rename action
+// only ever sets the title.
+type renameConversationRequest struct {
+	Title string `json:"title"`
+}
+
+// maxConversationTitleLength mirrors memory's validateUpdateConversationRequest
+// ceiling (512 characters), so an oversized title is rejected here rather than
+// after a proxy hop.
+const maxConversationTitleLength = 512
+
+// renameConversation handles PATCH /api/conversations/:id — the per-row Rename
+// action. Memory's PATCH /api/chat/{id} is member-scoped (chat:use) and applies
+// the owner-or-shared predicate, so the iOS chats list (a device credential,
+// whose agents:read expands to chat:use) can rename a conversation it created,
+// while a foreign private id stays a 404 (issue #1723).
+func (s *Server) renameConversation(c echo.Context) error {
+	var in renameConversationRequest
+	if err := c.Bind(&in); err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "title is required"})
+	}
+	if len(title) > maxConversationTitleLength {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "title must be at most 512 characters"})
+	}
+	if err := s.memory.RenameConversation(c.Request().Context(), c.Param("id"), title); err != nil {
+		return agentMemoryError(c, err)
+	}
+	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
+}
+
 // deleteConversation handles DELETE /api/conversations/:id — the rail's
 // per-row Delete action, reached only after the client shows its confirmation
 // dialog. Permanent; a foreign/unknown id is 404.

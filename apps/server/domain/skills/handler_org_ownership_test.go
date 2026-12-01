@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -35,7 +35,7 @@ func seedOrgMember(t *testing.T, db bun.IDB, orgID string) string {
 
 // withRequestUser embeds the authenticated user in the request context (the
 // source auth.RequireUser reads), mirroring InjectAuthContext.
-func withRequestUser(c echo.Context, user *auth.AuthUser) {
+func withRequestUser(c *echo.Context, user *auth.AuthUser) {
 	c.SetRequest(c.Request().WithContext(auth.ContextWithUser(c.Request().Context(), user)))
 }
 
@@ -78,8 +78,7 @@ func TestHandler_OrgSkill_NoUserUnauthorized(t *testing.T) {
 	h, _, orgA, _ := newOrgSkillHandler(t)
 
 	c, _ := newEchoCtx(t, http.MethodPost, "/api/orgs/"+orgA+"/skills", orgCreateBody(t), nil)
-	c.SetParamNames("orgId")
-	c.SetParamValues(orgA)
+	c.SetPathValues(echo.PathValues{{Name: "orgId", Value: orgA}})
 	assertStatus(t, h.CreateOrgSkill(c), http.StatusUnauthorized)
 }
 
@@ -102,32 +101,28 @@ func TestHandler_OrgSkill_NonMemberForbidden(t *testing.T) {
 	t.Run("create in foreign org forbidden", func(t *testing.T) {
 		c, _ := newEchoCtx(t, http.MethodPost, "/api/orgs/"+orgB+"/skills", orgCreateBody(t), &auth.AuthUser{ID: attacker})
 		withRequestUser(c, &auth.AuthUser{ID: attacker})
-		c.SetParamNames("orgId")
-		c.SetParamValues(orgB)
+		c.SetPathValues(echo.PathValues{{Name: "orgId", Value: orgB}})
 		assertStatus(t, h.CreateOrgSkill(c), http.StatusForbidden)
 	})
 
 	t.Run("list foreign org forbidden", func(t *testing.T) {
 		c, _ := newEchoCtx(t, http.MethodGet, "/api/orgs/"+orgB+"/skills", nil, &auth.AuthUser{ID: attacker})
 		withRequestUser(c, &auth.AuthUser{ID: attacker})
-		c.SetParamNames("orgId")
-		c.SetParamValues(orgB)
+		c.SetPathValues(echo.PathValues{{Name: "orgId", Value: orgB}})
 		assertStatus(t, h.ListOrgSkills(c), http.StatusForbidden)
 	})
 
 	t.Run("update foreign org skill forbidden", func(t *testing.T) {
 		c, _ := newEchoCtx(t, http.MethodPatch, "/api/orgs/"+orgB+"/skills/"+skillB.ID.String(), orgUpdateBody(t), &auth.AuthUser{ID: attacker})
 		withRequestUser(c, &auth.AuthUser{ID: attacker})
-		c.SetParamNames("orgId", "id")
-		c.SetParamValues(orgB, skillB.ID.String())
+		c.SetPathValues(echo.PathValues{{Name: "orgId", Value: orgB}, {Name: "id", Value: skillB.ID.String()}})
 		assertStatus(t, h.UpdateOrgSkill(c), http.StatusForbidden)
 	})
 
 	t.Run("delete foreign org skill forbidden", func(t *testing.T) {
 		c, _ := newEchoCtx(t, http.MethodDelete, "/api/orgs/"+orgB+"/skills/"+skillB.ID.String(), nil, &auth.AuthUser{ID: attacker})
 		withRequestUser(c, &auth.AuthUser{ID: attacker})
-		c.SetParamNames("orgId", "id")
-		c.SetParamValues(orgB, skillB.ID.String())
+		c.SetPathValues(echo.PathValues{{Name: "orgId", Value: orgB}, {Name: "id", Value: skillB.ID.String()}})
 		assertStatus(t, h.DeleteOrgSkill(c), http.StatusForbidden)
 	})
 }
@@ -142,8 +137,7 @@ func TestHandler_OrgSkill_MemberCreateUpdateDelete(t *testing.T) {
 	// Create.
 	c, rec := newEchoCtx(t, http.MethodPost, "/api/orgs/"+orgA+"/skills", orgCreateBody(t), &auth.AuthUser{ID: member})
 	withRequestUser(c, &auth.AuthUser{ID: member})
-	c.SetParamNames("orgId")
-	c.SetParamValues(orgA)
+	c.SetPathValues(echo.PathValues{{Name: "orgId", Value: orgA}})
 	require.NoError(t, h.CreateOrgSkill(c))
 	assert.Equal(t, http.StatusCreated, rec.Code)
 	created := decodeResponse[SkillDTO](t, rec)
@@ -152,8 +146,7 @@ func TestHandler_OrgSkill_MemberCreateUpdateDelete(t *testing.T) {
 	// Update.
 	u, urec := newEchoCtx(t, http.MethodPatch, "/api/orgs/"+orgA+"/skills/"+created.ID, orgUpdateBody(t), &auth.AuthUser{ID: member})
 	withRequestUser(u, &auth.AuthUser{ID: member})
-	u.SetParamNames("orgId", "id")
-	u.SetParamValues(orgA, created.ID)
+	u.SetPathValues(echo.PathValues{{Name: "orgId", Value: orgA}, {Name: "id", Value: created.ID}})
 	require.NoError(t, h.UpdateOrgSkill(u))
 	assert.Equal(t, http.StatusOK, urec.Code)
 	assert.Equal(t, "updated", decodeResponse[SkillDTO](t, urec).Content)
@@ -161,8 +154,7 @@ func TestHandler_OrgSkill_MemberCreateUpdateDelete(t *testing.T) {
 	// Delete.
 	d, drec := newEchoCtx(t, http.MethodDelete, "/api/orgs/"+orgA+"/skills/"+created.ID, nil, &auth.AuthUser{ID: member})
 	withRequestUser(d, &auth.AuthUser{ID: member})
-	d.SetParamNames("orgId", "id")
-	d.SetParamValues(orgA, created.ID)
+	d.SetPathValues(echo.PathValues{{Name: "orgId", Value: orgA}, {Name: "id", Value: created.ID}})
 	require.NoError(t, h.DeleteOrgSkill(d))
 	assert.Equal(t, http.StatusNoContent, drec.Code)
 }
@@ -186,8 +178,7 @@ func TestHandler_OrgSkill_CrossOrgSkillNotFound(t *testing.T) {
 	// Address org B's skill through the org A route.
 	c, _ := newEchoCtx(t, http.MethodPatch, "/api/orgs/"+orgA+"/skills/"+skillB.ID.String(), orgUpdateBody(t), &auth.AuthUser{ID: member})
 	withRequestUser(c, &auth.AuthUser{ID: member})
-	c.SetParamNames("orgId", "id")
-	c.SetParamValues(orgA, skillB.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "orgId", Value: orgA}, {Name: "id", Value: skillB.ID.String()}})
 	assertStatus(t, h.UpdateOrgSkill(c), http.StatusNotFound)
 }
 
@@ -208,8 +199,7 @@ func TestHandler_ProjectSkill_NonMemberForbidden(t *testing.T) {
 
 	c, _ := newEchoCtx(t, http.MethodPost, "/api/projects/"+projectB+"/skills", orgCreateBody(t), &auth.AuthUser{ID: attacker})
 	withRequestUser(c, &auth.AuthUser{ID: attacker})
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectB)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectB}})
 	assertStatus(t, h.CreateProjectSkill(c), http.StatusForbidden)
 }
 
@@ -233,8 +223,7 @@ func TestHandler_RestoreProjectSkill(t *testing.T) {
 	c, rec := newEchoCtx(t, http.MethodPost, "/api/projects/"+projectA+"/skills/"+sk.ID.String()+"/restore",
 		[]byte(`{"pin":true}`), &auth.AuthUser{ID: member})
 	withRequestUser(c, &auth.AuthUser{ID: member})
-	c.SetParamNames("projectId", "id")
-	c.SetParamValues(projectA, sk.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectA}, {Name: "id", Value: sk.ID.String()}})
 	require.NoError(t, h.RestoreProjectSkill(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -252,8 +241,7 @@ func TestHandler_RestoreProjectSkill(t *testing.T) {
 	c, _ = newEchoCtx(t, http.MethodPost, "/api/projects/"+projectA+"/skills/"+sk.ID.String()+"/restore",
 		[]byte(`{}`), &auth.AuthUser{ID: outsider})
 	withRequestUser(c, &auth.AuthUser{ID: outsider})
-	c.SetParamNames("projectId", "id")
-	c.SetParamValues(projectA, sk.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectA}, {Name: "id", Value: sk.ID.String()}})
 	assertStatus(t, h.RestoreProjectSkill(c), http.StatusForbidden)
 }
 
@@ -277,7 +265,6 @@ func TestHandler_ProjectSkill_CrossProjectSkillNotFound(t *testing.T) {
 
 	c, _ := newEchoCtx(t, http.MethodPatch, "/api/projects/"+projectA+"/skills/"+skillB.ID.String(), orgUpdateBody(t), &auth.AuthUser{ID: member})
 	withRequestUser(c, &auth.AuthUser{ID: member})
-	c.SetParamNames("projectId", "id")
-	c.SetParamValues(projectA, skillB.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectA}, {Name: "id", Value: skillB.ID.String()}})
 	assertStatus(t, h.UpdateProjectSkill(c), http.StatusNotFound)
 }

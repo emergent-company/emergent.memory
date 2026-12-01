@@ -46,7 +46,7 @@ func TestResourcesReadNamesTheUnknownURI(t *testing.T) {
 	user := &auth.AuthUser{ID: "user-1", ProjectID: "11111111-1111-1111-1111-111111111111"}
 	c, _ := newJSONContext(t, "POST", "", user, nil, nil)
 
-	resp := h.handleResourcesRead(*c, &Request{
+	resp := h.handleResourcesRead(c, &Request{
 		JSONRPC: "2.0",
 		Params:  []byte(`{"uri":"memory://nope"}`),
 	}, user)
@@ -62,7 +62,7 @@ func TestResourcesReadNamesAnInvalidProjectID(t *testing.T) {
 	user := &auth.AuthUser{ID: "user-1", ProjectID: "not-a-uuid"}
 	c, _ := newJSONContext(t, "POST", "", user, nil, nil)
 
-	resp := h.handleResourcesRead(*c, &Request{
+	resp := h.handleResourcesRead(c, &Request{
 		JSONRPC: "2.0",
 		Params:  []byte(`{"uri":"memory://project/x/metadata"}`),
 	}, user)
@@ -78,7 +78,7 @@ func TestPromptsGetNamesTheUnknownPrompt(t *testing.T) {
 	user := &auth.AuthUser{ID: "user-1", ProjectID: "11111111-1111-1111-1111-111111111111"}
 	c, _ := newJSONContext(t, "POST", "", user, nil, nil)
 
-	resp := h.handlePromptsGet(*c, &Request{JSONRPC: "2.0", Params: []byte(`{"name":"nope"}`)}, user)
+	resp := h.handlePromptsGet(c, &Request{JSONRPC: "2.0", Params: []byte(`{"name":"nope"}`)}, user)
 
 	require.NotNil(t, resp.Error)
 	assert.Equal(t, ErrCodeNotFound, resp.Error.Code)

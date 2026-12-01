@@ -64,6 +64,19 @@ struct ObjectCardView: View {
                     .listRowInsets(EdgeInsets(top: 2 * .grid, leading: 0, bottom: 0, trailing: 0))
             }
 
+            // The declaration-driven body: the type's `ui.view` layout (media /
+            // teaser / stat) in the host-owned fixed frame, or the flattened
+            // `entity` row when the type declares no layout. Only the body comes
+            // from the declaration — the identity line above and the sections
+            // below are host-owned, so the two surfaces cannot drift.
+            if card.view?.layoutKind != nil || card.entity != nil {
+                Section {
+                    ObjectCardDeclarationBody(card: card)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 2 * .grid, leading: 0, bottom: 2 * .grid, trailing: 0))
+                }
+            }
+
             if let workflow = card.workflow {
                 workflowSection(workflow, card: card)
             }
@@ -216,7 +229,7 @@ struct ObjectStatusBadge: View {
 
 /// One property: its label (with the schema description behind an info
 /// button), and its value, or a muted dash when it has none.
-private struct ObjectCardFieldRow: View {
+struct ObjectCardFieldRow: View {
     let field: ObjectCardField
 
     @State private var showsDescription = false

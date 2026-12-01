@@ -221,6 +221,15 @@ final class SessionsStore: ObservableObject {
         return await perform { try await client.unarchiveConversation(id: id) }
     }
 
+    /// Renames `id` to `title`, then reloads. A blank title is a no-op: it would
+    /// clear the row's name and make the list fall back to the preview.
+    @discardableResult
+    func rename(id: String, title: String) async -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return await perform { try await client.renameConversation(id: id, title: trimmed) }
+    }
+
     /// Deletes `id`, then reloads.
     @discardableResult
     func delete(id: String) async -> Bool {

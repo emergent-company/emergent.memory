@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -133,6 +133,14 @@ func TestRejectDeviceTokenOutsideSurface(t *testing.T) {
 		{"conversation message write rejected", "POST", "/api/chat/c1/messages", deviceScopes, true},
 		{"conversation delete archive path rejected", "DELETE", "/api/chat/c1/archive", deviceScopes, true},
 
+		// Rename (issue #1723): the iOS Chats list renames a conversation via
+		// the gateway's PATCH /api/conversations/{id}, which relays exactly this
+		// memory shape. One non-empty conversation id, PATCH only.
+		{"conversation rename allowed", "PATCH", "/api/chat/c1", deviceScopes, false},
+		{"conversation rename without id rejected", "PATCH", "/api/chat/", deviceScopes, true},
+		{"conversation rename nested rejected", "PATCH", "/api/chat/c1/history", deviceScopes, true},
+		{"conversation rename via put rejected", "PUT", "/api/chat/c1", deviceScopes, true},
+
 		{"other voice setting rejected", "GET", "/api/projects/p1/settings/voice/goodbyeText", deviceScopes, true},
 		{"non-voice setting rejected", "GET", "/api/projects/p1/settings/budget/limit", deviceScopes, true},
 		{"voice setting write rejected", "PUT", "/api/projects/p1/settings/voice/enabled", deviceScopes, true},
@@ -182,7 +190,7 @@ func TestDeviceWorkItemWriteScopeCarveOut(t *testing.T) {
 		m := &Middleware{}
 		e := echo.New()
 		e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-			return func(c echo.Context) error {
+			return func(c *echo.Context) error {
 				c.Set(string(UserContextKey), user)
 				return next(c)
 			}
@@ -195,7 +203,7 @@ func TestDeviceWorkItemWriteScopeCarveOut(t *testing.T) {
 			"retry", "unblock", "cancel", "comments",
 		} {
 			path := "/:canonicalId/" + action
-			work.POST(path, func(c echo.Context) error {
+			work.POST(path, func(c *echo.Context) error {
 				return c.NoContent(http.StatusNoContent)
 			})
 		}

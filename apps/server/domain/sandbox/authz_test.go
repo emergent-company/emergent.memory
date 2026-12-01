@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/sandbox"
@@ -42,8 +42,6 @@ func newMCPHostingEcho(t *testing.T, testDB *testutil.TestDB) *testutil.HTTPClie
 	handler := sandbox.NewMCPHostingHandler(hosting, log)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	sandbox.RegisterMCPHostingRoutes(e, handler, am, log)
 
@@ -66,8 +64,6 @@ func newAgentSandboxesEcho(t *testing.T, testDB *testutil.TestDB) *testutil.HTTP
 	handler := sandbox.NewHandler(svc, orchestrator, nil, nil, log)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	sandbox.RegisterRoutes(e, handler, am, log)
 

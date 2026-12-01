@@ -3,7 +3,7 @@ package orgs
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -33,7 +33,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs [get]
 // @Security     bearerAuth
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	orgs, err := h.svc.List(c.Request().Context(), user.ID)
@@ -58,7 +58,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) Get(c echo.Context) error {
+func (h *Handler) Get(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	id := c.Param("id")
 
@@ -83,7 +83,7 @@ func (h *Handler) Get(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs [post]
 // @Security     bearerAuth
-func (h *Handler) Create(c echo.Context) error {
+func (h *Handler) Create(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var req CreateOrgRequest
@@ -115,7 +115,7 @@ func (h *Handler) Create(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) Update(c echo.Context) error {
+func (h *Handler) Update(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	id := c.Param("id")
 
@@ -146,7 +146,7 @@ func (h *Handler) Update(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) Delete(c echo.Context) error {
+func (h *Handler) Delete(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	id := c.Param("id")
 
@@ -169,7 +169,7 @@ func (h *Handler) Delete(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{id}/members [get]
 // @Security     bearerAuth
-func (h *Handler) ListMembers(c echo.Context) error {
+func (h *Handler) ListMembers(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	id := c.Param("id")
 
@@ -198,7 +198,7 @@ func (h *Handler) ListMembers(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{id}/members [post]
 // @Security     bearerAuth
-func (h *Handler) AddMember(c echo.Context) error {
+func (h *Handler) AddMember(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	id := c.Param("id")
 
@@ -232,7 +232,7 @@ func (h *Handler) AddMember(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{id}/members/{userId} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateMemberRole(c echo.Context) error {
+func (h *Handler) UpdateMemberRole(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	id := c.Param("id")
 	userID := c.Param("userId")
@@ -265,7 +265,7 @@ func (h *Handler) UpdateMemberRole(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{id}/members/{userId} [delete]
 // @Security     bearerAuth
-func (h *Handler) RemoveMember(c echo.Context) error {
+func (h *Handler) RemoveMember(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	id := c.Param("id")
 	userID := c.Param("userId")

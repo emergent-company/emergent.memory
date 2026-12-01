@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -35,7 +35,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /discovery-jobs/projects/{projectId}/start [post]
 // @Security     bearerAuth
-func (h *Handler) StartDiscovery(c echo.Context) error {
+func (h *Handler) StartDiscovery(c *echo.Context) error {
 
 	projectIDStr := c.Param("projectId")
 	projectID, err := uuid.Parse(projectIDStr)
@@ -74,7 +74,7 @@ func (h *Handler) StartDiscovery(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /discovery-jobs/{jobId}/retry [post]
 // @Security     bearerAuth
-func (h *Handler) RetryDiscovery(c echo.Context) error {
+func (h *Handler) RetryDiscovery(c *echo.Context) error {
 	jobIDStr := c.Param("jobId")
 	jobID, err := uuid.Parse(jobIDStr)
 	if err != nil {
@@ -114,7 +114,7 @@ func (h *Handler) RetryDiscovery(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /discovery-jobs/{jobId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetJobStatus(c echo.Context) error {
+func (h *Handler) GetJobStatus(c *echo.Context) error {
 
 	jobIDStr := c.Param("jobId")
 	jobID, err := uuid.Parse(jobIDStr)
@@ -143,7 +143,7 @@ func (h *Handler) GetJobStatus(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /discovery-jobs/projects/{projectId} [get]
 // @Security     bearerAuth
-func (h *Handler) ListJobs(c echo.Context) error {
+func (h *Handler) ListJobs(c *echo.Context) error {
 
 	projectIDStr := c.Param("projectId")
 	projectID, err := uuid.Parse(projectIDStr)
@@ -174,7 +174,7 @@ func (h *Handler) ListJobs(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /discovery-jobs/{jobId} [delete]
 // @Security     bearerAuth
-func (h *Handler) CancelJob(c echo.Context) error {
+func (h *Handler) CancelJob(c *echo.Context) error {
 
 	jobIDStr := c.Param("jobId")
 	jobID, err := uuid.Parse(jobIDStr)
@@ -208,7 +208,7 @@ func (h *Handler) CancelJob(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /discovery-jobs/{jobId}/finalize [post]
 // @Security     bearerAuth
-func (h *Handler) FinalizeDiscovery(c echo.Context) error {
+func (h *Handler) FinalizeDiscovery(c *echo.Context) error {
 
 	jobIDStr := c.Param("jobId")
 	jobID, err := uuid.Parse(jobIDStr)
@@ -264,7 +264,7 @@ func (h *Handler) FinalizeDiscovery(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /discovery-jobs/packs/{packId}/review [get]
 // @Security     bearerAuth
-func (h *Handler) ReviewPack(c echo.Context) error {
+func (h *Handler) ReviewPack(c *echo.Context) error {
 	packID, err := uuid.Parse(c.Param("packId"))
 	if err != nil {
 		return apperror.NewBadRequest("invalid pack ID")

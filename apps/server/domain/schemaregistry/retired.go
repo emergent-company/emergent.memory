@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -113,7 +113,7 @@ func (r *Repository) ListRetiredTypes(ctx context.Context, projectID, search str
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/retired-types [get]
 // @Security     bearerAuth
-func (h *Handler) ListRetiredTypes(c echo.Context) error {
+func (h *Handler) ListRetiredTypes(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {

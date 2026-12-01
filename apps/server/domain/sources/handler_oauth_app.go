@@ -3,7 +3,7 @@ package sources
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -18,7 +18,7 @@ import (
 // @Success      200 {array} OAuthAppDTO "Org OAuth apps"
 // @Router       /api/orgs/{orgId}/data-source-integrations/oauth-apps [get]
 // @Security     bearerAuth
-func (h *Handler) ListOrgOAuthApps(c echo.Context) error {
+func (h *Handler) ListOrgOAuthApps(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -41,7 +41,7 @@ func (h *Handler) ListOrgOAuthApps(c echo.Context) error {
 // @Success      201 {object} OAuthAppDTO "Created org OAuth app"
 // @Router       /api/orgs/{orgId}/data-source-integrations/oauth-apps [post]
 // @Security     bearerAuth
-func (h *Handler) CreateOrgOAuthApp(c echo.Context) error {
+func (h *Handler) CreateOrgOAuthApp(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -67,7 +67,7 @@ func (h *Handler) CreateOrgOAuthApp(c echo.Context) error {
 // @Success      200 {object} OAuthAppDTO "Org OAuth app"
 // @Router       /api/orgs/{orgId}/data-source-integrations/oauth-apps/{appId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetOrgOAuthApp(c echo.Context) error {
+func (h *Handler) GetOrgOAuthApp(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -91,7 +91,7 @@ func (h *Handler) GetOrgOAuthApp(c echo.Context) error {
 // @Success      200 {object} OAuthAppDTO "Updated org OAuth app"
 // @Router       /api/orgs/{orgId}/data-source-integrations/oauth-apps/{appId} [put]
 // @Security     bearerAuth
-func (h *Handler) UpdateOrgOAuthApp(c echo.Context) error {
+func (h *Handler) UpdateOrgOAuthApp(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func (h *Handler) UpdateOrgOAuthApp(c echo.Context) error {
 // @Success      204 "Deleted"
 // @Router       /api/orgs/{orgId}/data-source-integrations/oauth-apps/{appId} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteOrgOAuthApp(c echo.Context) error {
+func (h *Handler) DeleteOrgOAuthApp(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -136,7 +136,7 @@ func (h *Handler) DeleteOrgOAuthApp(c echo.Context) error {
 // @Success      200 {array} OAuthAppDTO "Project OAuth apps"
 // @Router       /api/projects/{projectId}/data-source-integrations/oauth-apps [get]
 // @Security     bearerAuth
-func (h *Handler) ListProjectOAuthApps(c echo.Context) error {
+func (h *Handler) ListProjectOAuthApps(c *echo.Context) error {
 	projectID, err := h.pathProjectID(c)
 	if err != nil {
 		return err
@@ -158,7 +158,7 @@ func (h *Handler) ListProjectOAuthApps(c echo.Context) error {
 // @Success      201 {object} OAuthAppDTO "Created project OAuth app"
 // @Router       /api/projects/{projectId}/data-source-integrations/oauth-apps [post]
 // @Security     bearerAuth
-func (h *Handler) CreateProjectOAuthApp(c echo.Context) error {
+func (h *Handler) CreateProjectOAuthApp(c *echo.Context) error {
 	projectID, err := h.pathProjectID(c)
 	if err != nil {
 		return err
@@ -184,7 +184,7 @@ func (h *Handler) CreateProjectOAuthApp(c echo.Context) error {
 // @Success      200 {object} OAuthAppDTO "Project OAuth app"
 // @Router       /api/projects/{projectId}/data-source-integrations/oauth-apps/{appId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetProjectOAuthApp(c echo.Context) error {
+func (h *Handler) GetProjectOAuthApp(c *echo.Context) error {
 	projectID, err := h.pathProjectID(c)
 	if err != nil {
 		return err
@@ -207,7 +207,7 @@ func (h *Handler) GetProjectOAuthApp(c echo.Context) error {
 // @Success      200 {object} OAuthAppDTO "Updated project OAuth app"
 // @Router       /api/projects/{projectId}/data-source-integrations/oauth-apps/{appId} [put]
 // @Security     bearerAuth
-func (h *Handler) UpdateProjectOAuthApp(c echo.Context) error {
+func (h *Handler) UpdateProjectOAuthApp(c *echo.Context) error {
 	projectID, err := h.pathProjectID(c)
 	if err != nil {
 		return err
@@ -232,7 +232,7 @@ func (h *Handler) UpdateProjectOAuthApp(c echo.Context) error {
 // @Success      204 "Deleted"
 // @Router       /api/projects/{projectId}/data-source-integrations/oauth-apps/{appId} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteProjectOAuthApp(c echo.Context) error {
+func (h *Handler) DeleteProjectOAuthApp(c *echo.Context) error {
 	projectID, err := h.pathProjectID(c)
 	if err != nil {
 		return err

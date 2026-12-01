@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -34,8 +34,7 @@ func TestHandler_GetSkill_CarriesFileMetadataOnly(t *testing.T) {
 
 	user := &auth.AuthUser{ID: seedOrgMember(t, db, orgID), ProjectID: projectID}
 	c, rec := newEchoCtx(t, http.MethodGet, "/api/skills/"+sk.ID.String(), nil, user)
-	c.SetParamNames("id")
-	c.SetParamValues(sk.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: sk.ID.String()}})
 	c.SetRequest(c.Request().WithContext(auth.ContextWithUser(
 		auth.ContextWithOrgID(c.Request().Context(), orgID), user)))
 
@@ -70,8 +69,7 @@ func TestHandler_ListProjectSkills_CarriesFileMetadata(t *testing.T) {
 
 	user := &auth.AuthUser{ID: seedOrgMember(t, db, orgID), ProjectID: projectID}
 	c, rec := newEchoCtx(t, http.MethodGet, "/api/projects/"+projectID+"/skills", nil, user)
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectID)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 	c.SetRequest(c.Request().WithContext(auth.ContextWithUser(
 		auth.ContextWithOrgID(c.Request().Context(), orgID), user)))
 
@@ -111,16 +109,14 @@ func TestHandler_ListProjectSkills_CarriesFileMetadata(t *testing.T) {
 
 // projectFileCtx builds a project-group echo context for skill :id with the
 // given extra wildcard value ("" omits the wildcard parameter).
-func projectFileCtx(t *testing.T, h *Handler, db bun.IDB, orgID, projectID string, skillID uuid.UUID, method, target string, body []byte, wildcard string) (echo.Context, *httptest.ResponseRecorder) {
+func projectFileCtx(t *testing.T, h *Handler, db bun.IDB, orgID, projectID string, skillID uuid.UUID, method, target string, body []byte, wildcard string) (*echo.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	user := &auth.AuthUser{ID: seedOrgMember(t, db, orgID), ProjectID: projectID}
 	c, rec := newEchoCtx(t, method, target, body, user)
 	if wildcard == "" {
-		c.SetParamNames("projectId", "id")
-		c.SetParamValues(projectID, skillID.String())
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "id", Value: skillID.String()}})
 	} else {
-		c.SetParamNames("projectId", "id", "*")
-		c.SetParamValues(projectID, skillID.String(), wildcard)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "id", Value: skillID.String()}, {Name: "*", Value: wildcard}})
 	}
 	c.SetRequest(c.Request().WithContext(auth.ContextWithUser(
 		auth.ContextWithOrgID(c.Request().Context(), orgID), user)))

@@ -12,6 +12,9 @@ const (
 	ProposalKindCreate = "create"
 	ProposalKindPatch  = "patch"
 	ProposalKindDelete = "delete"
+	// ProposalKindInstall stages an agent-initiated install from a source. Its
+	// bundle is captured at propose time and written only by a human approval.
+	ProposalKindInstall = "install"
 
 	ProposalStatusPending  = "pending"
 	ProposalStatusApplying = "applying"
@@ -29,8 +32,9 @@ const (
 	ProposalSourceForeground = "foreground"
 )
 
-// SkillProposal is a staged candidate from the skill-capture loop. It is inert
-// until the proposal service applies it through the normal skills store.
+// SkillProposal is a staged candidate from the skill-capture loop or an
+// agent-initiated install. It is inert until the proposal service applies it
+// through the normal skills store.
 type SkillProposal struct {
 	bun.BaseModel `bun:"table:kb.skill_proposals,alias:sp"`
 
@@ -48,16 +52,22 @@ type SkillProposal struct {
 	BaseContentHash string     `bun:"base_content_hash,notnull" json:"baseContentHash"`
 	PatchOld        string     `bun:"patch_old,notnull" json:"patchOld"`
 	PatchNew        string     `bun:"patch_new,notnull" json:"patchNew"`
-	Evidence        string     `bun:"evidence,notnull" json:"evidence"`
-	Confidence      float64    `bun:"confidence,notnull" json:"confidence"`
-	Source          string     `bun:"source,notnull" json:"source"`
-	Status          string     `bun:"status,notnull" json:"status"`
-	AutoApplied     bool       `bun:"auto_applied,notnull" json:"autoApplied"`
-	ReviewedBy      *uuid.UUID `bun:"reviewed_by,type:uuid" json:"reviewedBy,omitempty"`
-	ReviewNote      string     `bun:"review_note,notnull" json:"reviewNote"`
-	CreatedAt       time.Time  `bun:"created_at,notnull,default:now()" json:"createdAt"`
-	AppliedAt       *time.Time `bun:"applied_at" json:"appliedAt,omitempty"`
-	ClaimedAt       *time.Time `bun:"claimed_at" json:"claimedAt,omitempty"`
+	// Files is the staged bundle of an install proposal. It is empty for every
+	// other kind; approval writes exactly these bytes.
+	Files []ProposalFile `bun:"files,type:jsonb,notnull,default:'[]'" json:"files,omitempty"`
+	// SourceRef records where an install proposal's bundle came from. It is
+	// provenance for the reviewer and is never fetched at approval time.
+	SourceRef   string     `bun:"source_ref,notnull" json:"sourceRef,omitempty"`
+	Evidence    string     `bun:"evidence,notnull" json:"evidence"`
+	Confidence  float64    `bun:"confidence,notnull" json:"confidence"`
+	Source      string     `bun:"source,notnull" json:"source"`
+	Status      string     `bun:"status,notnull" json:"status"`
+	AutoApplied bool       `bun:"auto_applied,notnull" json:"autoApplied"`
+	ReviewedBy  *uuid.UUID `bun:"reviewed_by,type:uuid" json:"reviewedBy,omitempty"`
+	ReviewNote  string     `bun:"review_note,notnull" json:"reviewNote"`
+	CreatedAt   time.Time  `bun:"created_at,notnull,default:now()" json:"createdAt"`
+	AppliedAt   *time.Time `bun:"applied_at" json:"appliedAt,omitempty"`
+	ClaimedAt   *time.Time `bun:"claimed_at" json:"claimedAt,omitempty"`
 
 	// Lint/scan findings are computed on read for pending proposals; they are
 	// not persisted (the review input keeps the audit trail).
@@ -104,29 +114,31 @@ type SkillUsage struct {
 
 // ProposalDTO is the API representation of a staged proposal.
 type ProposalDTO struct {
-	ID              string        `json:"id"`
-	ProjectID       string        `json:"projectId"`
-	AgentID         *string       `json:"agentId,omitempty"`
-	AgentRunID      *string       `json:"agentRunId,omitempty"`
-	AgentName       string        `json:"agentName,omitempty"`
-	ReviewID        *string       `json:"reviewId,omitempty"`
-	Kind            string        `json:"kind"`
-	Name            string        `json:"name"`
-	Description     string        `json:"description"`
-	Content         string        `json:"content"`
-	BaseSkillID     *string       `json:"baseSkillId,omitempty"`
-	BaseContentHash string        `json:"baseContentHash,omitempty"`
-	PatchOld        string        `json:"patchOld,omitempty"`
-	PatchNew        string        `json:"patchNew,omitempty"`
-	Evidence        string        `json:"evidence,omitempty"`
-	Confidence      float64       `json:"confidence"`
-	Source          string        `json:"source"`
-	Status          string        `json:"status"`
-	AutoApplied     bool          `json:"autoApplied"`
-	ReviewNote      string        `json:"reviewNote,omitempty"`
-	Findings        []LintFinding `json:"findings,omitempty"`
-	CreatedAt       string        `json:"createdAt"`
-	AppliedAt       *string       `json:"appliedAt,omitempty"`
+	ID              string             `json:"id"`
+	ProjectID       string             `json:"projectId"`
+	AgentID         *string            `json:"agentId,omitempty"`
+	AgentRunID      *string            `json:"agentRunId,omitempty"`
+	AgentName       string             `json:"agentName,omitempty"`
+	ReviewID        *string            `json:"reviewId,omitempty"`
+	Kind            string             `json:"kind"`
+	Name            string             `json:"name"`
+	Description     string             `json:"description"`
+	Content         string             `json:"content"`
+	BaseSkillID     *string            `json:"baseSkillId,omitempty"`
+	BaseContentHash string             `json:"baseContentHash,omitempty"`
+	PatchOld        string             `json:"patchOld,omitempty"`
+	PatchNew        string             `json:"patchNew,omitempty"`
+	Files           []ProposalFileMeta `json:"files,omitempty"`
+	SourceRef       string             `json:"sourceRef,omitempty"`
+	Evidence        string             `json:"evidence,omitempty"`
+	Confidence      float64            `json:"confidence"`
+	Source          string             `json:"source"`
+	Status          string             `json:"status"`
+	AutoApplied     bool               `json:"autoApplied"`
+	ReviewNote      string             `json:"reviewNote,omitempty"`
+	Findings        []LintFinding      `json:"findings,omitempty"`
+	CreatedAt       string             `json:"createdAt"`
+	AppliedAt       *string            `json:"appliedAt,omitempty"`
 }
 
 func strPtr(id *uuid.UUID) *string {
@@ -154,6 +166,8 @@ func (p *SkillProposal) ToDTO() *ProposalDTO {
 		BaseContentHash: p.BaseContentHash,
 		PatchOld:        p.PatchOld,
 		PatchNew:        p.PatchNew,
+		Files:           proposalFileMetas(p.Files),
+		SourceRef:       p.SourceRef,
 		Evidence:        p.Evidence,
 		Confidence:      p.Confidence,
 		Source:          p.Source,

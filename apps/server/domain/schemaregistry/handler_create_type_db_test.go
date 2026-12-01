@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
 	"github.com/emergent-company/emergent.memory/domain/schemas"
@@ -64,8 +64,7 @@ func TestCreateTypeReportsACaseFoldedDuplicateAs409(t *testing.T) {
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		rec := httptest.NewRecorder()
 		c := e.NewContext(req, rec)
-		c.SetParamNames("projectId")
-		c.SetParamValues(projectID)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 		c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: testutil.AdminUser.ID})
 		return handler.CreateType(c)
 	}

@@ -3,12 +3,24 @@
 //
 // Both this API server and the web-UI gateway need the same trust model:
 // X-Forwarded-For is honoured only when the request arrived from a proxy the
-// operator named, and never from echo v4's permissive default — that default
-// trusts loopback, private and link-local peers, which is the trust model
-// behind GHSA-246p-cpwv-v3jq (rate-limiter bypass via spoofed X-Forwarded-For)
-// and GHSA-99jh-6h7p-pp36 (attacker-supplied X-Real-IP forwarded by default).
-// Unset configuration fails closed: the extractor only ever returns the socket
-// peer address, so no forwarded header can move a rate-limit bucket.
+// operator named. The explicit options below are what enforce that, not the
+// echo major version. Re-derived against echo v5 (v5.4.7), whose semantics
+// differ from v4 in two ways that matter here:
+//
+//   - RealIP() with no configured extractor returns the socket peer — v5 is
+//     fail-closed by default, where v4 fell back to the legacy header-trusting
+//     extractor.
+//   - ExtractIPFromXFFHeader() called with *no* options still trusts loopback,
+//     private and link-local peers (newIPChecker defaults). That is the trust
+//     model behind GHSA-246p-cpwv-v3jq (rate-limiter bypass via spoofed
+//     X-Forwarded-For) and GHSA-99jh-6h7p-pp36 (attacker-supplied X-Real-IP
+//     forwarded by default), so adopting v5 alone does not close it.
+//
+// This helper therefore disables all three implicit trust classes and adds
+// only the operator's ranges; the resolved address is the right-most untrusted
+// hop. Unset configuration fails closed to ExtractIPDirect(): the extractor
+// only ever returns the socket peer, so no forwarded header can move a
+// rate-limit bucket.
 //
 // The server (apps/server) and the gateway (apps/web-ui/gateway) are separate
 // Go modules, and the gateway image is built from apps/web-ui/gateway alone
@@ -21,7 +33,7 @@ import (
 	"net"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // EnvVar is the environment variable holding the trusted proxy CIDRs

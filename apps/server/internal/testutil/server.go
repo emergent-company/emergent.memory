@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 	"go.uber.org/fx"
 	"google.golang.org/adk/v2/session"
@@ -341,8 +341,6 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 
 	// Create Echo instance
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 
 	// Use custom error handler to properly handle apperror.Error types
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
@@ -379,7 +377,7 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 	protected.Use(authMiddleware.RequireAuth())
 
 	// Simple endpoint that returns user info (for testing auth)
-	protected.GET("/me", func(c echo.Context) error {
+	protected.GET("/me", func(c *echo.Context) error {
 		user := auth.GetUser(c)
 		if user == nil {
 			return echo.NewHTTPError(http.StatusUnauthorized, "No user in context")
@@ -398,7 +396,7 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 	scopedGroup := e.Group("/api/test/scoped")
 	scopedGroup.Use(authMiddleware.RequireAuth())
 	scopedGroup.Use(authMiddleware.RequireScopes("documents:read"))
-	scopedGroup.GET("", func(c echo.Context) error {
+	scopedGroup.GET("", func(c *echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]any{"message": "You have documents:read scope"})
 	})
 
@@ -406,7 +404,7 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 	projectGroup := e.Group("/api/test/project")
 	projectGroup.Use(authMiddleware.RequireAuth())
 	projectGroup.Use(authMiddleware.RequireProjectID())
-	projectGroup.GET("", func(c echo.Context) error {
+	projectGroup.GET("", func(c *echo.Context) error {
 		user := auth.GetUser(c)
 		return c.JSON(http.StatusOK, map[string]any{
 			"message":   "Project ID required endpoint",

@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/emergent-company/emergent.memory/domain/mcp"
@@ -114,13 +114,13 @@ func (h *EmbeddingControlHandler) currentStatus() EmbeddingStatusResponse {
 
 // Status returns the current pause/run state of all embedding workers.
 // @Router /api/embeddings/status [get]
-func (h *EmbeddingControlHandler) Status(c echo.Context) error {
+func (h *EmbeddingControlHandler) Status(c *echo.Context) error {
 	return c.JSON(http.StatusOK, h.currentStatus())
 }
 
 // Pause pauses all embedding workers (object, relationship, sweep).
 // @Router /api/embeddings/pause [post]
-func (h *EmbeddingControlHandler) Pause(c echo.Context) error {
+func (h *EmbeddingControlHandler) Pause(c *echo.Context) error {
 	h.objectWorker.Pause()
 	h.relWorker.Pause()
 	h.sweepWorker.Pause()
@@ -132,7 +132,7 @@ func (h *EmbeddingControlHandler) Pause(c echo.Context) error {
 
 // Resume resumes all embedding workers.
 // @Router /api/embeddings/resume [post]
-func (h *EmbeddingControlHandler) Resume(c echo.Context) error {
+func (h *EmbeddingControlHandler) Resume(c *echo.Context) error {
 	h.objectWorker.Resume()
 	h.relWorker.Resume()
 	h.sweepWorker.Resume()
@@ -156,7 +156,7 @@ type EmbeddingConfigRequest struct {
 // Config updates embedding worker configuration at runtime.
 // All fields are optional — only provided fields are changed.
 // @Router /api/embeddings/config [patch]
-func (h *EmbeddingControlHandler) Config(c echo.Context) error {
+func (h *EmbeddingControlHandler) Config(c *echo.Context) error {
 	var req EmbeddingConfigRequest
 	if err := c.Bind(&req); err != nil {
 		// The bind error names a decoder detail; the caller only needs to know
@@ -269,7 +269,7 @@ type EmbeddingCoverageResponse struct {
 // core.superadmins role instead) while keeping the gateway's project-scoped
 // embeddings page working.
 // @Router /api/embeddings/progress [get]
-func (h *EmbeddingControlHandler) Progress(c echo.Context) error {
+func (h *EmbeddingControlHandler) Progress(c *echo.Context) error {
 	ctx := c.Request().Context()
 	user := auth.MustGetUser(c)
 
@@ -293,7 +293,7 @@ func (h *EmbeddingControlHandler) Progress(c echo.Context) error {
 }
 
 // progressByProject returns the queue statistics scoped to a single project.
-func (h *EmbeddingControlHandler) progressByProject(ctx context.Context, c echo.Context, projectID string) error {
+func (h *EmbeddingControlHandler) progressByProject(ctx context.Context, c *echo.Context, projectID string) error {
 	// The two per-queue aggregates are independent. On large projects the
 	// relationship leg dominates (it joins the queue table with
 	// kb.graph_relationships to resolve the project), so run both concurrently
@@ -320,7 +320,7 @@ func (h *EmbeddingControlHandler) progressByProject(ctx context.Context, c echo.
 
 // progressGlobal returns the deployment-wide queue statistics. Callers must have
 // already been authorized (admin:read) by the Progress handler.
-func (h *EmbeddingControlHandler) progressGlobal(ctx context.Context, c echo.Context) error {
+func (h *EmbeddingControlHandler) progressGlobal(ctx context.Context, c *echo.Context) error {
 	var (
 		objStats *GraphEmbeddingQueueStats
 		relStats *GraphRelationshipEmbeddingQueueStats
@@ -375,7 +375,7 @@ func embeddingProgressResponse(objStats *GraphEmbeddingQueueStats, relStats *Gra
 // @Produce      json
 // @Success      200  {object}  EmbeddingCoverageResponse
 // @Router       /api/embeddings/coverage [get]
-func (h *EmbeddingControlHandler) Coverage(c echo.Context) error {
+func (h *EmbeddingControlHandler) Coverage(c *echo.Context) error {
 	ctx := c.Request().Context()
 	user := auth.MustGetUser(c)
 
@@ -399,7 +399,7 @@ func (h *EmbeddingControlHandler) Coverage(c echo.Context) error {
 }
 
 // coverageByProject returns embedding coverage scoped to a single project.
-func (h *EmbeddingControlHandler) coverageByProject(ctx context.Context, c echo.Context, projectID string) error {
+func (h *EmbeddingControlHandler) coverageByProject(ctx context.Context, c *echo.Context, projectID string) error {
 	// The two per-queue counts are independent; run both concurrently instead of
 	// serially (same shape as progressByProject).
 	var (
@@ -424,7 +424,7 @@ func (h *EmbeddingControlHandler) coverageByProject(ctx context.Context, c echo.
 
 // coverageGlobal returns the deployment-wide embedding coverage. Callers must
 // have already been authorized (superadmin_full) by the Coverage handler.
-func (h *EmbeddingControlHandler) coverageGlobal(ctx context.Context, c echo.Context) error {
+func (h *EmbeddingControlHandler) coverageGlobal(ctx context.Context, c *echo.Context) error {
 	var (
 		objCov *EmbeddingCoverage
 		relCov *EmbeddingCoverage
@@ -470,7 +470,7 @@ type EmbeddingResetScheduleResponse struct {
 // @Router /api/embeddings/reset-schedule [post]
 // DiagnoseQueue runs a SELECT-only version of the Dequeue query and returns
 // the count of immediately eligible jobs, plus min/max scheduled_at.
-func (h *EmbeddingControlHandler) DiagnoseQueue(c echo.Context) error {
+func (h *EmbeddingControlHandler) DiagnoseQueue(c *echo.Context) error {
 	ctx := c.Request().Context()
 
 	type row struct {
@@ -511,7 +511,7 @@ func (h *EmbeddingControlHandler) DiagnoseQueue(c echo.Context) error {
 	})
 }
 
-func (h *EmbeddingControlHandler) ResetSchedule(c echo.Context) error {
+func (h *EmbeddingControlHandler) ResetSchedule(c *echo.Context) error {
 	ctx := c.Request().Context()
 
 	objN, err := h.objectJobsSvc.ResetSchedule(ctx)
@@ -532,7 +532,7 @@ func (h *EmbeddingControlHandler) ResetSchedule(c echo.Context) error {
 
 // ClearQueue deletes all pending and processing jobs from both embedding queues.
 // @Router /api/embeddings/queue [delete]
-func (h *EmbeddingControlHandler) ClearQueue(c echo.Context) error {
+func (h *EmbeddingControlHandler) ClearQueue(c *echo.Context) error {
 	ctx := c.Request().Context()
 
 	objN, err := h.objectJobsSvc.ClearPendingJobs(ctx)
