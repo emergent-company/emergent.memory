@@ -360,7 +360,7 @@ func extractZipSafe(path, dest string, maxFiles int, maxBytes int64) error {
 			if err := checkEntryCollision(dest, target, zf.Name, false); err != nil {
 				return err
 			}
-			n, err := extractZipFile(zf, target, maxBytes-total)
+			n, err := extractZipFile(zf, target, maxBytes-total, mode)
 			total += n
 			if err != nil {
 				return err
@@ -370,6 +370,21 @@ func extractZipSafe(path, dest string, maxFiles int, maxBytes int64) error {
 	return nil
 }
 
+// extractedFileMode is the mode an extracted entry is written with. It keeps
+// exactly the executable bit, because that is the only distinction the skill
+// store can hold (kb.skill_files.mode is CHECK'd to 0644 or 0755) and the only
+// one a bundle's meaning depends on: a skill's scripts run in a sandbox, and an
+// import that dropped the bit would install a skill whose executable files are
+// indistinguishable from data. A source's group-write or setgid bits are not
+// carried, because the store cannot record them and inventing them would make
+// the extracted tree differ from what the walker reports.
+func extractedFileMode(mode fs.FileMode) os.FileMode {
+	if mode.Perm()&0o111 != 0 {
+		return 0o755
+	}
+	return 0o644
+}
+
 // invalidArchiveCollision is a malformed-archive caller error: the entry names a
 // path that another entry already occupies as the other type.
 func invalidArchiveCollision(name string) *apperror.Error {
@@ -377,8 +392,9 @@ func invalidArchiveCollision(name string) *apperror.Error {
 }
 
 // extractZipFile writes one entry, enforcing budget as the entry inflates rather
-// than against the size the archive declares for itself.
-func extractZipFile(zf *zip.File, target string, budget int64) (int64, error) {
+// than against the size the archive declares for itself. mode is the entry's
+// archive mode, reduced to the executable bit the store can hold.
+func extractZipFile(zf *zip.File, target string, budget int64, mode fs.FileMode) (int64, error) {
 	rc, err := zf.Open()
 	if err != nil {
 		return 0, apperror.NewInternal("failed to read archive entry", err)
@@ -388,7 +404,7 @@ func extractZipFile(zf *zip.File, target string, budget int64) (int64, error) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return 0, apperror.NewInternal("failed to create archive parent directory", err)
 	}
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, extractedFileMode(mode))
 	if err != nil {
 		return 0, apperror.NewInternal("failed to create extracted file", err)
 	}

@@ -15,6 +15,10 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	global.Use(authMiddleware.RequireAuth())
 	global.GET("", h.ListGlobalSkills)
 	global.POST("", h.CreateGlobalSkill)
+	// Plan or confirm an install from a source. The target scope travels in the
+	// body, so the authorization each scope mirrors is applied inside the handler
+	// (before any fetch) rather than by a route group.
+	global.POST("/import", h.ImportSkill)
 	global.GET("/:id", h.GetSkill)
 	global.PATCH("/:id", h.UpdateGlobalSkill)
 	global.DELETE("/:id", h.DeleteGlobalSkill)
