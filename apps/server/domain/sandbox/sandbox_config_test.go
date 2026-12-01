@@ -404,6 +404,48 @@ func TestValidate_GitTokenSecretRef(t *testing.T) {
 	assert.NotEmpty(t, errs)
 }
 
+func TestValidate_GitCredentialSourceID(t *testing.T) {
+	ok := &AgentSandboxConfig{
+		Enabled:               true,
+		GitCredentialSourceID: "11111111-1111-1111-1111-111111111111",
+		RepoSource:            &RepoSourceConfig{Type: RepoSourceFixed, URL: "https://github.com/acme/repo.git"},
+	}
+	assert.Empty(t, ok.Validate(), "a source UUID is a valid credential reference")
+
+	for _, bad := range []string{"acme/repo", "not-a-uuid", "  "} {
+		cfg := &AgentSandboxConfig{Enabled: true, GitCredentialSourceID: bad}
+		assert.NotEmpty(t, cfg.Validate(), "git_credential_source_id must reject %q", bad)
+	}
+}
+
+// GitHubRepoFromURL is the trust anchor for a definition-pinned credential: it
+// must never invent an owner/name out of something it cannot read.
+func TestGitHubRepoFromURL(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"https://github.com/emergent-company/emergent.memory.git", "emergent-company/emergent.memory", true},
+		{"https://github.com/emergent-company/emergent.memory", "emergent-company/emergent.memory", true},
+		{"https://github.com/emergent-company/emergent.memory/", "emergent-company/emergent.memory", true},
+		{"https://github.com/acme/repo.git?ref=dev", "acme/repo", true},
+		{"  https://ghes.example.com/acme/repo.git  ", "acme/repo", true},
+		{"http://github.com/acme/repo", "", false},
+		{"git@github.com:acme/repo.git", "", false},
+		{"https://github.com/acme", "", false},
+		{"https://github.com", "", false},
+		{"", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := GitHubRepoFromURL(tc.in)
+		assert.Equal(t, tc.ok, ok, "GitHubRepoFromURL(%q) ok", tc.in)
+		if tc.ok {
+			assert.Equal(t, tc.want, got, "GitHubRepoFromURL(%q)", tc.in)
+		}
+	}
+}
+
 func TestAgentSandboxConfig_RedactSecrets_RedactsGitToken(t *testing.T) {
 	cfg := &AgentSandboxConfig{
 		Enabled:  true,

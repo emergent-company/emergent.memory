@@ -1259,6 +1259,9 @@ templ agentSandboxForm(data agentSandboxData) {
 				@form.FormControl("agent-sandbox-git-token-ref", "Git token (server secret)", form.LabelAbove, "Reference to a server-managed git credential, not a literal token. Leave empty for public repositories.", "", nil) {
 					<input id="agent-sandbox-git-token-ref" name="gitTokenSecretRef" type="text" value={ sandboxGitTokenSecretRef(data.Config) } placeholder="SANDBOX_GIT_TOKEN" class="input w-full"/>
 				}
+				@form.FormControl("agent-sandbox-git-credential-source", "Git credential source", form.LabelAbove, "Project data source (GitHub App) whose installation mints this agent's git credential. When set, the server secret above is not used.", "", nil) {
+					<input id="agent-sandbox-git-credential-source" name="gitCredentialSourceId" type="text" value={ sandboxGitCredentialSourceID(data.Config) } placeholder="source id" class="input w-full"/>
+				}
 			</div>
 			}
 		}

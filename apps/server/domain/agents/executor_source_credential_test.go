@@ -419,6 +419,112 @@ func TestApplyInvocation_BuildRunMintsCredential(t *testing.T) {
 	assert.Equal(t, "ghs_test_token", req.EnvVars["GH_TOKEN"])
 }
 
+// definitionGitSource is an agent definition that names the project data source
+// whose App mints its sandbox credential, and pins the repository to mint for.
+func definitionGitSource() *AgentDefinition {
+	return &AgentDefinition{
+		ID: "def-1",
+		SandboxConfig: map[string]any{
+			"enabled":                  true,
+			"git_credential_source_id": "11111111-1111-1111-1111-111111111111",
+			"repo_source": map[string]any{
+				"type":   "fixed",
+				"url":    "https://github.com/acme/repo.git",
+				"branch": "dev",
+			},
+		},
+	}
+}
+
+// A manual, scheduled or chat run has no verified source subject, so it used to
+// fall back to the deployment-global token. A definition that names a project
+// data source now gets a per-project, per-repository installation token instead.
+func TestApplySourceGitCredential_DefinitionSourceMintsForManualRun(t *testing.T) {
+	minter := &fakeSourceCredentialMinter{}
+	ae := credentialTestExecutor(minter)
+	req := &ExecuteRequest{ProjectID: "proj-1", AgentDefinition: definitionGitSource()}
+
+	got := ae.applySourceGitCredential(context.Background(), "run-1", nil, req)
+
+	require.True(t, got)
+	require.Equal(t, 1, minter.calls)
+	assert.Equal(t, "proj-1", minter.projectID)
+	assert.Equal(t, "11111111-1111-1111-1111-111111111111", minter.sourceID)
+	assert.Equal(t, "acme/repo", minter.repo, "the repository comes from the definition, never from metadata")
+	assert.Equal(t, map[string]string{"contents": "write", "pull_requests": "write"}, minter.permissions)
+	assert.Equal(t, "ghs_test_token", req.EnvVars["GH_TOKEN"])
+}
+
+// A task_context repo source takes its repository from run metadata, which the
+// model and any trigger body can write. A credential whose repository the model
+// can choose is exactly what the verified-subject rule exists to prevent.
+func TestApplySourceGitCredential_DefinitionSourceRequiresFixedRepo(t *testing.T) {
+	minter := &fakeSourceCredentialMinter{}
+	ae := credentialTestExecutor(minter)
+	def := definitionGitSource()
+	def.SandboxConfig["repo_source"] = map[string]any{"type": "task_context"}
+	req := &ExecuteRequest{
+		ProjectID:       "proj-1",
+		AgentDefinition: def,
+		TriggerMetadata: map[string]any{"repo": "acme/private"},
+	}
+
+	require.False(t, ae.applySourceGitCredential(context.Background(), "run-1", nil, req))
+	assert.Zero(t, minter.calls, "a model-chosen repository must never select a credential")
+	assert.NotContains(t, req.EnvVars, "GH_TOKEN")
+}
+
+// A verified issue subject keeps its own source identity: the definition's
+// configured source is a fallback for runs that have none, not an override.
+func TestApplySourceGitCredential_IssueSubjectWinsOverDefinitionSource(t *testing.T) {
+	minter := &fakeSourceCredentialMinter{}
+	ae := credentialTestExecutor(minter)
+	req := &ExecuteRequest{
+		ProjectID:       "proj-1",
+		AgentDefinition: definitionGitSource(),
+		SourceSubject:   issueSubject(),
+	}
+
+	ae.applySourceGitCredential(context.Background(), "run-1", nil, req)
+
+	require.Equal(t, 1, minter.calls)
+	assert.Equal(t, "src-1", minter.sourceID)
+	assert.Equal(t, "acme/repo", minter.repo)
+}
+
+// A credential-denying run with no subject still gets the downscoped token when
+// its definition names a source: plan mode must be able to read the private
+// repository it is planning against.
+func TestApplySourceGitCredential_NoWriteRunDefinitionSourceMintsReadOnly(t *testing.T) {
+	minter := &fakeSourceCredentialMinter{}
+	ae := credentialTestExecutor(minter)
+	req := &ExecuteRequest{
+		ProjectID:          "proj-1",
+		AgentDefinition:    definitionGitSource(),
+		NoWriteCredentials: true,
+		Profile:            ProfilePlanID,
+	}
+
+	require.True(t, ae.applySourceGitCredential(context.Background(), "run-1", nil, req))
+	require.Equal(t, 1, minter.calls)
+	assert.Equal(t, "acme/repo", minter.repo)
+	assert.Equal(t, map[string]string{"contents": "read"}, minter.permissions,
+		"a plan run must never ask for a write permission")
+}
+
+// A failed definition-path mint is best-effort like the subject path: the run
+// provisions without a source credential and falls back to whatever the
+// deployment configured.
+func TestApplySourceGitCredential_DefinitionSourceMintErrorIsBestEffort(t *testing.T) {
+	minter := &fakeSourceCredentialMinter{err: errors.New("installation deleted")}
+	ae := credentialTestExecutor(minter)
+	req := &ExecuteRequest{ProjectID: "proj-1", AgentDefinition: definitionGitSource()}
+
+	require.False(t, ae.applySourceGitCredential(context.Background(), "run-1", nil, req))
+	assert.Equal(t, 1, minter.calls)
+	assert.NotContains(t, req.EnvVars, "GH_TOKEN")
+}
+
 func TestRequiresCredentialedCheckout(t *testing.T) {
 	plan := &ExecuteRequest{NoWriteCredentials: true}
 	build := &ExecuteRequest{}

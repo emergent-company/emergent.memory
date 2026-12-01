@@ -2947,6 +2947,53 @@ func TestUIAgentSandboxExplicitAutoSubmit(t *testing.T) {
 	}
 }
 
+// TestUIAgentSandboxGitCredentialSource covers the project-credential field: the
+// stored source id renders, a submit maps it back, and a save that does not carry
+// it preserves the stored value instead of erasing it (the #1393 shape).
+func TestUIAgentSandboxGitCredentialSource(t *testing.T) {
+	const sourceID = "11111111-1111-1111-1111-111111111111"
+	f := &fakeMemory{
+		defs:          map[string]*AgentDefinition{"a1": {ID: "a1", Name: "diane"}},
+		sandboxConfig: &AgentSandboxConfig{Enabled: true, GitCredentialSourceID: sourceID},
+		providers:     []SandboxProvider{{Name: "gVisor (Docker)", Type: "gvisor", Registered: true, Healthy: true}},
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/agents/:id/sandbox", s.uiAgentSandbox)
+	e.POST("/agents/:id/sandbox/update", s.uiAgentSandboxUpdate)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/sandbox", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sandbox GET status %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `name="gitCredentialSourceId"`) || !strings.Contains(rec.Body.String(), `value="`+sourceID+`"`) {
+		t.Errorf("sandbox page should render the git credential source input, got body=%s", rec.Body.String())
+	}
+
+	// A save that omits the field keeps the stored source.
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/agents/a1/sandbox/update", strings.NewReader("enabled=on"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("sandbox update status %d", rec.Code)
+	}
+	if f.sandboxConfig == nil || f.sandboxConfig.GitCredentialSourceID != sourceID {
+		t.Errorf("a partial save must not erase the credential source, got %+v", f.sandboxConfig)
+	}
+
+	// An explicit value maps back.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/agents/a1/sandbox/update",
+		strings.NewReader("enabled=on&gitCredentialSourceId=22222222-2222-2222-2222-222222222222"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther || f.sandboxConfig.GitCredentialSourceID != "22222222-2222-2222-2222-222222222222" {
+		t.Errorf("git credential source not persisted, got %d %+v", rec.Code, f.sandboxConfig)
+	}
+}
+
 // TestUIAgentSandboxGitTokenRef covers the git-token secret-reference field: it is
 // rendered from the stored config, mapped back on submit, and a raw git token in
 // the env-vars textarea is rejected (issue #1844).
@@ -3126,7 +3173,9 @@ func fullSandboxConfig() *AgentSandboxConfig {
 		SetupCommands:     []string{"make deps"},
 		EnvVars:           map[string]string{"FOO": "bar"},
 		GitTokenSecretRef: "SANDBOX_GIT_TOKEN",
-		GitToken:          "redacted-placeholder",
+
+		GitCredentialSourceID: "11111111-1111-1111-1111-111111111111",
+		GitToken:              "redacted-placeholder",
 	}
 }
 
@@ -3144,6 +3193,7 @@ func sandboxFormValues(cfg *AgentSandboxConfig) url.Values {
 	v.Set("outputProxy", sandboxOutputProxy(cfg))
 	v.Set("baseImage", sandboxBaseImage(cfg))
 	v.Set("gitTokenSecretRef", sandboxGitTokenSecretRef(cfg))
+	v.Set("gitCredentialSourceId", sandboxGitCredentialSourceID(cfg))
 	repoType := sandboxRepoSourceType(cfg)
 	if repoType == "" {
 		repoType = "none"
@@ -3225,17 +3275,18 @@ func TestMergeSandboxFormRoundTrip(t *testing.T) {
 // sets, and be covered by the round-trip test above.
 func TestAgentSandboxConfigFormCoverage(t *testing.T) {
 	formCarried := map[string]bool{
-		"enabled":              true,
-		"provider":             true,
-		"run_mode":             true,
-		"output_proxy":         true,
-		"repo_source":          true,
-		"tools":                true,
-		"resource_limits":      true,
-		"base_image":           true,
-		"setup_commands":       true,
-		"env_vars":             true,
-		"git_token_secret_ref": true,
+		"enabled":                  true,
+		"provider":                 true,
+		"run_mode":                 true,
+		"output_proxy":             true,
+		"repo_source":              true,
+		"tools":                    true,
+		"resource_limits":          true,
+		"base_image":               true,
+		"setup_commands":           true,
+		"env_vars":                 true,
+		"git_token_secret_ref":     true,
+		"git_credential_source_id": true,
 	}
 	storedOnly := map[string]bool{
 		// Server-managed legacy credential; the form never sends it and a save

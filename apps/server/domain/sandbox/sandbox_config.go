@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // RepoSourceType defines how a workspace obtains its repository content.
@@ -94,6 +96,17 @@ type AgentSandboxConfig struct {
 	// GitTokenSecretRef (issue #1844). It is server-managed: read endpoints redact
 	// it, and the write path never accepts a new value.
 	GitToken string `json:"git_token,omitempty"`
+
+	// GitCredentialSourceID names the project data source (a github_app source)
+	// whose GitHub App installation supplies this sandbox's git credential. When
+	// set, a run that has no source subject of its own — a manual, scheduled or
+	// chat run — is minted a short-lived installation token scoped to the
+	// repository in repo_source, instead of falling back to the deployment-global
+	// token in GitTokenSecretRef. It is a source id, not a secret: the App private
+	// key stays sealed in kb.source_apps, and the credential is per project and
+	// per repository. The mint still fails closed unless the named source's
+	// allowlist covers that repository (#1680).
+	GitCredentialSourceID string `json:"git_credential_source_id,omitempty"`
 }
 
 // RepoSourceConfig defines the repository source for a workspace.
@@ -451,6 +464,15 @@ func (c *AgentSandboxConfig) Validate() []string {
 		errs = append(errs, fmt.Sprintf("git_token_secret_ref must be %q (or empty)", GitTokenSecretRefEnv))
 	}
 
+	// The project credential source is an id, not a name: a malformed value would
+	// otherwise reach the minter and fail the run at provision time instead of at
+	// write time, where an operator can see it.
+	if c.GitCredentialSourceID != "" {
+		if _, err := uuid.Parse(strings.TrimSpace(c.GitCredentialSourceID)); err != nil {
+			errs = append(errs, fmt.Sprintf("git_credential_source_id must be a source UUID (got %q)", c.GitCredentialSourceID))
+		}
+	}
+
 	// Validate resource limits
 	if c.ResourceLimits != nil {
 		if c.ResourceLimits.CPU != "" {
@@ -608,6 +630,34 @@ func ResolveRepoSource(cfg *AgentSandboxConfig, taskCtx *TaskContext) (string, s
 	default:
 		return "", "", false
 	}
+}
+
+// GitHubRepoFromURL extracts the owner/name identifier from an https clone URL.
+// It reports false for anything it cannot read as owner/name, so a caller never
+// mints a credential against a repository identifier it merely guessed. A GHES
+// URL with a path prefix yields the trailing two segments, which is the form the
+// installation-token API and the source allowlist both use.
+func GitHubRepoFromURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	rest, ok := strings.CutPrefix(trimmed, "https://")
+	if !ok {
+		return "", false
+	}
+	if idx := strings.IndexAny(rest, "?#"); idx >= 0 {
+		rest = rest[:idx]
+	}
+	// modelref:allow: a clone URL's path segments are owner/name, not routed model names.
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) < 3 {
+		// host alone, or host/owner with no repository name.
+		return "", false
+	}
+	owner := parts[len(parts)-2]
+	name := strings.TrimSuffix(parts[len(parts)-1], ".git")
+	if owner == "" || name == "" {
+		return "", false
+	}
+	return owner + "/" + name, true
 }
 
 // firecrackerVariants lists known Firecracker rootfs variant names.

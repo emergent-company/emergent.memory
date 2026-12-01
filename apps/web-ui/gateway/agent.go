@@ -1984,6 +1984,13 @@ func mergeSandboxForm(existing *AgentSandboxConfig, form url.Values) (*AgentSand
 	// A git token is a server-managed secret: the form stores a reference, not
 	// a literal (issue #1844).
 	cfg.GitTokenSecretRef = strings.TrimSpace(form.Get("gitTokenSecretRef"))
+	// The project credential source supersedes that secret when set. Written only
+	// when the form carries the field, so a POST that never had it cannot erase a
+	// configured source — while the form's own input always posts, so clearing it
+	// there still clears it (#1393 is the shape of the opposite bug).
+	if form.Has("gitCredentialSourceId") {
+		cfg.GitCredentialSourceID = strings.TrimSpace(form.Get("gitCredentialSourceId"))
+	}
 
 	// The selects always submit a concrete value; normalize the defaults back to
 	// the canonical empty form the API stores ("" means structured / off).
@@ -2174,6 +2181,15 @@ func sandboxGitTokenSecretRef(cfg *AgentSandboxConfig) string {
 		return ""
 	}
 	return cfg.GitTokenSecretRef
+}
+
+// sandboxGitCredentialSourceID renders the project data source whose App mints
+// this agent's git credential, when one is configured.
+func sandboxGitCredentialSourceID(cfg *AgentSandboxConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.GitCredentialSourceID
 }
 
 // sandboxToolEnabled reports whether tool is in the config's tool allowlist

@@ -28,6 +28,10 @@ type AgentSandboxConfig struct {
 	// GitTokenSecretRef names a server-side git credential (not a literal); the
 	// server resolves it at provision time.
 	GitTokenSecretRef string `json:"git_token_secret_ref,omitempty"`
+	// GitCredentialSourceID names a project github_app data source whose
+	// installation mints this agent's git credential for runs with no source
+	// subject of their own. When set, GitTokenSecretRef is not used.
+	GitCredentialSourceID string `json:"git_credential_source_id,omitempty"`
 	// GitToken is the legacy plaintext git token; memory redacts it on read so the
 	// gateway only ever sees the redaction placeholder.
 	GitToken string `json:"git_token,omitempty"`

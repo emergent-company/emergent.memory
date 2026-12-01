@@ -3216,12 +3216,13 @@ func readOnlyGitPermissions() map[string]string {
 // when one was minted or a caller already supplied one.
 //
 // Trust boundary: the identity comes only from a verified source subject — the
-// dispatcher-written run column copied by ExecuteWithRun/Resume. Trigger
-// metadata and work-object properties are model/user-writable and are never
-// consulted for credential identity. Only an issue subject gets an implicit
-// write credential; a pull-request subject keeps the narrower explicit-review
-// path, and a credential-denying profile is limited to the contents:read token
-// in applyReadOnlyGitCredential.
+// dispatcher-written run column copied by ExecuteWithRun/Resume — or, failing
+// that, from the agent definition's own sandbox config (see
+// applyDefinitionGitCredential). Trigger metadata and work-object properties are
+// model/user-writable and are never consulted for credential identity. Only an
+// issue subject gets an implicit write credential; a pull-request subject keeps
+// the narrower explicit-review path, and a credential-denying profile is limited
+// to the contents:read token in applyReadOnlyGitCredential.
 func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID string, run *AgentRun, req *ExecuteRequest) bool {
 	if ae == nil || ae.sourceCredentials == nil || req == nil || req.AgentDefinition == nil || len(req.AgentDefinition.SandboxConfig) == 0 {
 		return false
@@ -3248,13 +3249,12 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 				slog.String("repo", req.SourceSubject.Repo),
 			)
 		}
-		return false
+		// No issue subject of its own (a manual, scheduled or chat run), but the
+		// definition may name the project credential that covers its repository.
+		return ae.applyDefinitionGitCredential(ctx, runID, req, writeGitPermissions())
 	}
 	subject := req.SourceSubject
-	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, subject.SourceID, subject.Repo, map[string]string{
-		PermissionContents:     "write",
-		PermissionPullRequests: "write",
-	})
+	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, subject.SourceID, subject.Repo, writeGitPermissions())
 	if err != nil {
 		// Never log the token; the error text comes from the minter and omits it.
 		ae.log.Warn("failed to mint implicit source git credential; provisioning without one",
@@ -3279,16 +3279,104 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 	return true
 }
 
+// writeGitPermissions is the credential an issue-coding run holds: enough to
+// clone, push a branch and open a pull request, and nothing else. Both implicit
+// write paths ask for exactly this set so they cannot drift apart.
+func writeGitPermissions() map[string]string {
+	return map[string]string{
+		PermissionContents:     "write",
+		PermissionPullRequests: "write",
+	}
+}
+
+// applyDefinitionGitCredential mints the credential an agent definition declares
+// with sandbox_config.git_credential_source_id, for a run that has no verified
+// source subject: a manual, a scheduled or a chat run. Without it those runs
+// fall back to the deployment-global token in git_token_secret_ref, which is one
+// credential shared by every project on the deployment.
+//
+// Trust boundary: both halves of the target come from the definition's own
+// sandbox config — the source id from git_credential_source_id and the
+// repository from a *fixed* repo_source — and sandbox config is admin-written,
+// never model- or issue-written. The repository is therefore not attacker
+// choosable, and the mint still fails closed in the sources domain unless the
+// named source's allowlist covers it, so a definition cannot widen the scope of
+// an installation an admin bound to a project.
+func (ae *AgentExecutor) applyDefinitionGitCredential(ctx context.Context, runID string, req *ExecuteRequest, permissions map[string]string) bool {
+	if ae == nil || ae.sourceCredentials == nil || req == nil {
+		return false
+	}
+	sourceID, repo := definitionCredentialTarget(req.AgentDefinition)
+	if sourceID == "" || repo == "" {
+		return false
+	}
+	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, sourceID, repo, permissions)
+	if err != nil {
+		// Never log the token; the error text comes from the minter and omits it.
+		ae.log.Warn("failed to mint project git credential; provisioning without a source credential",
+			slog.String("run_id", runID),
+			slog.String("project_id", req.ProjectID),
+			slog.String("source_id", sourceID),
+			slog.String("repo", repo),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	if req.EnvVars == nil {
+		req.EnvVars = map[string]string{}
+	}
+	req.EnvVars["GH_TOKEN"] = token
+	ae.log.Info("minted project git credential for run",
+		slog.String("run_id", runID),
+		slog.String("project_id", req.ProjectID),
+		slog.String("source_id", sourceID),
+		slog.String("repo", repo),
+	)
+	return true
+}
+
+// definitionCredentialTarget resolves the (source, repository) pair an agent
+// definition pins for its own sandbox credential. It returns empty strings when
+// the definition declares no credential source, which is the default, so an
+// unconfigured definition keeps today's behaviour.
+//
+// Only a RepoSourceFixed definition yields a repository. A task_context source
+// takes its repository from run metadata, which is model- and user-writable, and
+// a credential whose repository the model can choose is the thing this identity
+// exists to prevent.
+func definitionCredentialTarget(def *AgentDefinition) (sourceID, repo string) {
+	if def == nil || len(def.SandboxConfig) == 0 {
+		return "", ""
+	}
+	cfg, err := sandbox.ParseAgentSandboxConfig(def.SandboxConfig)
+	if err != nil || cfg == nil {
+		return "", ""
+	}
+	sourceID = strings.TrimSpace(cfg.GitCredentialSourceID)
+	if sourceID == "" {
+		return "", ""
+	}
+	if cfg.RepoSource == nil || cfg.RepoSource.Type != sandbox.RepoSourceFixed {
+		return "", ""
+	}
+	repo, ok := sandbox.GitHubRepoFromURL(cfg.RepoSource.URL)
+	if !ok {
+		return "", ""
+	}
+	return sourceID, repo
+}
+
 // applyReadOnlyGitCredential mints a contents:read installation token for a
 // credential-denying run. The target is the run's verified source subject — the
 // dispatcher-written run column that names both the source and the repository
-// the run was dispatched for.
+// the run was dispatched for — or, when the run has none, the source and
+// repository its agent definition pins in admin-written sandbox config (see
+// applyDefinitionGitCredential).
 //
-// A run with no verified subject gets no read credential and provisions a
-// credential-free clone instead: a public repository still works, and a private
-// one now fails the run with an explicit message naming the missing read
-// credential rather than coming up as an empty workspace (see
-// provisionWorkspace).
+// A run with neither gets no read credential and provisions a credential-free
+// clone instead: a public repository still works, and a private one now fails
+// the run with an explicit message naming the missing read credential rather
+// than coming up as an empty workspace (see provisionWorkspace).
 //
 // A caller-supplied GH_TOKEN is not preserved here. provisionWorkspace strips
 // every git-token env key before this call for a credential-denying run — a
@@ -3298,6 +3386,12 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 // hold write credentials.
 func (ae *AgentExecutor) applyReadOnlyGitCredential(ctx context.Context, runID string, run *AgentRun, req *ExecuteRequest) bool {
 	sourceID, repo := readOnlyCredentialTarget(run, req)
+	if sourceID == "" || repo == "" {
+		// A run with no verified subject may still have a target its definition
+		// pins in admin-written config (see applyDefinitionGitCredential). The
+		// repository still has to be allowlisted by the named source.
+		sourceID, repo = definitionCredentialTarget(req.AgentDefinition)
+	}
 	if sourceID == "" || repo == "" {
 		ae.log.Debug("no read-only source git credential available; provisioning a credential-free clone",
 			slog.String("run_id", runID),
@@ -3342,9 +3436,9 @@ func (ae *AgentExecutor) applyReadOnlyGitCredential(ctx context.Context, runID s
 // metadata mint a read token for a different repository the project's
 // installation can reach. The invocation credential ref is not consulted
 // either: it names a source but never a repository, so without a verified
-// subject there is no target. A run with no verified subject gets no read
-// credential and provisions a credential-free clone (see
-// applyReadOnlyGitCredential).
+// subject this function has no target; the caller then falls back to the pair
+// the agent definition pins in admin-written config, or provisions a
+// credential-free clone (see applyReadOnlyGitCredential).
 func readOnlyCredentialTarget(run *AgentRun, req *ExecuteRequest) (sourceID, repo string) {
 	// The run row is the authority when there is one; req.SourceSubject is the
 	// dispatcher-written column copied onto the request by ExecuteWithRun/Resume.
