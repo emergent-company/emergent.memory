@@ -506,7 +506,7 @@ templ SkillDetailPage(skill *Skill, files []SkillFileMeta, filesErr error, loadE
 			@skillContentBlock(skill)
 			@skillFilesSection(skill.ID, files, filesErr)
 			if skill.InstalledFromSource() {
-				@skillProvenanceSection(skill, files)
+				@skillProvenanceSection(skill, files, filesErr)
 			}
 			@skillEditForm(skill)
 			@skillDeleteSection(skill)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -189,7 +190,10 @@ func TestComposeSkillImportSource(t *testing.T) {
 		{"shorthand with path", "github:anthropics/skills#skills/pdf", "v1.2.0", "github:anthropics/skills@v1.2.0#skills/pdf"},
 		{"unprefixed shorthand", "anthropics/skills", "main", "anthropics/skills@main"},
 		{"source already names a ref", "github:anthropics/skills@v1.0.0", "v1.2.0", "github:anthropics/skills@v1.0.0"},
-		{"tree URL is not rewritten", "https://github.com/a/b/tree/main/x", "v1.2.0", "https://github.com/a/b/tree/main/x"},
+		{"bare GitHub URL takes the ref", "https://github.com/anthropics/skills", "v1.2.0", "https://github.com/anthropics/skills/tree/v1.2.0"},
+		{"bare GitHub URL with a slash ref falls back to the shorthand", "https://github.com/anthropics/skills", "feature/v2", "github:anthropics/skills@feature/v2"},
+		{"bare GitHub URL with a trailing slash", "https://github.com/anthropics/skills/", "v1.2.0", "https://github.com/anthropics/skills/tree/v1.2.0"},
+		{"tree URL names its own ref", "https://github.com/a/b/tree/main/x", "v1.2.0", "https://github.com/a/b/tree/main/x"},
 		{"archive URL is not rewritten", "https://example.com/skill.tar.gz", "v1.2.0", "https://example.com/skill.tar.gz"},
 		{"no ref", "github:a/b", "", "github:a/b"},
 		{"no source", "", "v1", ""},
@@ -201,6 +205,51 @@ func TestComposeSkillImportSource(t *testing.T) {
 				t.Errorf("compose(%q, %q) = %q, want %q", tc.source, tc.ref, got, tc.want)
 			}
 		})
+	}
+}
+
+// skillImportSessionCookie signs a session cookie value for the given subject,
+// so the tests exercise the token binding against a real signed session.
+func skillImportSessionCookie(t *testing.T, subject string) string {
+	t.Helper()
+	claims := testSessionClaims()
+	claims.Sub = subject
+	val, err := issueSession("test-secret", claims, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cookieHeader(sessionCookieName, val)
+}
+
+// TestSkillImportRefOnGitHubURLRoundTrips pins the ref field on a bare GitHub
+// URL: it reaches the plan (folded into /tree/<ref>), and the confirm sends
+// exactly the string the plan used — so a moved ref is refused against the
+// commit the plan resolved, not against a different source.
+func TestSkillImportRefOnGitHubURLRoundTrips(t *testing.T) {
+	f := &fakeMemory{}
+	_, e := skillInstallServer(f)
+
+	planRec := skillImportRequest(e, http.MethodPost, "/skills/install",
+		"source="+url.QueryEscape("https://github.com/anthropics/skills")+"&ref=v1.2.0",
+		map[string]string{"HX-Request": "true", "HX-Target": "#" + skillImportReviewRegionID})
+	if planRec.Code != http.StatusOK {
+		t.Fatalf("plan status = %d, body %s", planRec.Code, planRec.Body.String())
+	}
+	const want = "https://github.com/anthropics/skills/tree/v1.2.0"
+	if got := f.skillImportPlans[0].Source; got != want {
+		t.Fatalf("plan source = %q, want the ref folded into the URL %q", got, want)
+	}
+	if body := planRec.Body.String(); !strings.Contains(body, `name="source" value="`+want+`"`) {
+		t.Errorf("the confirm does not carry the source the plan used; body %s", body)
+	}
+
+	confirmRec := skillImportRequest(e, http.MethodPost, "/skills/install/confirm",
+		"source="+url.QueryEscape(want)+"&commit=abc123&select=pdf", nil)
+	if confirmRec.Code != http.StatusSeeOther {
+		t.Fatalf("confirm status = %d, body %s", confirmRec.Code, confirmRec.Body.String())
+	}
+	if got := f.skillImportInstalls[0].Source; got != want {
+		t.Errorf("confirm source = %q, want the plan's %q", got, want)
 	}
 }
 
@@ -468,11 +517,16 @@ func TestSkillImportTokenStaysOutOfPageAndURL(t *testing.T) {
 	const token = "ghp_supersecret"
 	f := &fakeMemory{}
 	_, e := skillInstallServer(f)
+	session := skillImportSessionCookie(t, "sub-a")
 
 	// Plan with a token.
 	planRec := skillImportRequest(e, http.MethodPost, "/skills/install",
 		"source=github:a/b&token="+token,
-		map[string]string{"HX-Request": "true", "HX-Target": "#" + skillImportReviewRegionID})
+		map[string]string{
+			"Cookie":     session,
+			"HX-Request": "true",
+			"HX-Target":  "#" + skillImportReviewRegionID,
+		})
 	if planRec.Code != http.StatusOK {
 		t.Fatalf("plan status = %d", planRec.Code)
 	}
@@ -494,18 +548,16 @@ func TestSkillImportTokenStaysOutOfPageAndURL(t *testing.T) {
 	}
 
 	// The review page must not echo it back either.
-	pageRec := skillImportRequest(e, http.MethodGet, "/skills/install?source=github:a/b", "", nil)
+	pageRec := skillImportRequest(e, http.MethodGet, "/skills/install?source=github:a/b", "",
+		map[string]string{"Cookie": session})
 	if strings.Contains(pageRec.Body.String(), token) {
 		t.Error("the install page echoed the held token")
 	}
 
 	// Confirm: the cookie carries it, and the redirect does not.
-	confirmReq := httptest.NewRequest(http.MethodPost, "/skills/install/confirm",
-		strings.NewReader("source=github:a/b&commit=abc123&select=pdf"))
-	confirmReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	confirmReq.Header.Set("Cookie", cookieHeader(skillImportTokenCookieName, ck.Value))
-	confirmRec := httptest.NewRecorder()
-	e.ServeHTTP(confirmRec, confirmReq)
+	confirmRec := skillImportRequest(e, http.MethodPost, "/skills/install/confirm",
+		"source=github:a/b&commit=abc123&select=pdf",
+		map[string]string{"Cookie": session + "; " + cookieHeader(skillImportTokenCookieName, ck.Value)})
 	if confirmRec.Code != http.StatusSeeOther {
 		t.Fatalf("confirm status = %d, body %s", confirmRec.Code, confirmRec.Body.String())
 	}
@@ -517,6 +569,84 @@ func TestSkillImportTokenStaysOutOfPageAndURL(t *testing.T) {
 	}
 	if ck := findCookie(confirmRec, skillImportTokenCookieName); ck == nil || ck.MaxAge >= 0 {
 		t.Error("a successful install did not clear the held token")
+	}
+}
+
+// TestSkillImportTokenIsBoundToAccount pins the subject half of the token
+// binding: a cookie signed for one account is absent — and dropped — for
+// another account or a session-less request, so a shared browser profile cannot
+// turn user A's GitHub token into user B's install credential.
+func TestSkillImportTokenIsBoundToAccount(t *testing.T) {
+	const token = "ghp_account_a"
+	f := &fakeMemory{}
+	_, e := skillInstallServer(f)
+
+	planRec := skillImportRequest(e, http.MethodPost, "/skills/install",
+		"source=github:a/b&token="+token,
+		map[string]string{"Cookie": skillImportSessionCookie(t, "sub-a")})
+	ck := findCookie(planRec, skillImportTokenCookieName)
+	if ck == nil {
+		t.Fatal("no token cookie for the account that typed the token")
+	}
+	held := cookieHeader(skillImportTokenCookieName, ck.Value)
+
+	// The install page for another account must not report a held token, and
+	// must drop the cookie.
+	pageRec := skillImportRequest(e, http.MethodGet, "/skills/install?source=github:a/b", "",
+		map[string]string{"Cookie": skillImportSessionCookie(t, "sub-b") + "; " + held})
+	if strings.Contains(pageRec.Body.String(), "A GitHub token from this review is held") {
+		t.Error("another account's install page reported a held token")
+	}
+	if ck := findCookie(pageRec, skillImportTokenCookieName); ck == nil || ck.MaxAge >= 0 {
+		t.Error("a token signed for another account was not dropped")
+	}
+
+	// The confirm for another account carries no token.
+	confirmRec := skillImportRequest(e, http.MethodPost, "/skills/install/confirm",
+		"source=github:a/b&commit=abc123&select=pdf",
+		map[string]string{"Cookie": skillImportSessionCookie(t, "sub-b") + "; " + held})
+	if confirmRec.Code != http.StatusSeeOther {
+		t.Fatalf("confirm status = %d, body %s", confirmRec.Code, confirmRec.Body.String())
+	}
+	if got := f.skillImportInstalls[0].Token; got != "" {
+		t.Errorf("another account's confirm carried %q, want no token", got)
+	}
+
+	// Neither can a session-less request, which has no subject to match.
+	sessionless := skillImportRequest(e, http.MethodPost, "/skills/install/confirm",
+		"source=github:a/b&commit=abc123&select=pdf",
+		map[string]string{"Cookie": held})
+	if sessionless.Code != http.StatusSeeOther {
+		t.Fatalf("session-less confirm status = %d, body %s", sessionless.Code, sessionless.Body.String())
+	}
+	if got := f.skillImportInstalls[1].Token; got != "" {
+		t.Errorf("session-less confirm carried %q, want no token", got)
+	}
+}
+
+// TestSkillImportTokenInAPIKeyModeRoundTrips says the binding does not break a
+// deployment with no signed-in user: a token parked by a request with no
+// subject is read back by a request with no subject (the single-user API-key
+// mode), while the other-account cases above are refused.
+func TestSkillImportTokenInAPIKeyModeRoundTrips(t *testing.T) {
+	const token = "ghp_api_key_mode"
+	f := &fakeMemory{}
+	_, e := skillInstallServer(f)
+
+	planRec := skillImportRequest(e, http.MethodPost, "/skills/install",
+		"source=github:a/b&token="+token, nil)
+	ck := findCookie(planRec, skillImportTokenCookieName)
+	if ck == nil {
+		t.Fatal("no token cookie in API-key mode")
+	}
+	confirmRec := skillImportRequest(e, http.MethodPost, "/skills/install/confirm",
+		"source=github:a/b&commit=abc123&select=pdf",
+		map[string]string{"Cookie": cookieHeader(skillImportTokenCookieName, ck.Value)})
+	if confirmRec.Code != http.StatusSeeOther {
+		t.Fatalf("confirm status = %d, body %s", confirmRec.Code, confirmRec.Body.String())
+	}
+	if got := f.skillImportInstalls[0].Token; got != token {
+		t.Errorf("API-key-mode confirm token = %q, want %q", got, token)
 	}
 }
 
@@ -613,6 +743,34 @@ func TestSkillProvenanceWithoutCommit(t *testing.T) {
 	}
 	if !strings.Contains(html, "Archive") {
 		t.Error("an archive's provenance did not name the source kind")
+	}
+}
+
+// TestSkillProvenanceReadFailedSaysUnknown pins the third state of the sandbox
+// line: when the file list could not be read, the page must not claim nothing
+// runs code — that is a false assurance produced by the missing signal itself.
+func TestSkillProvenanceReadFailedSaysUnknown(t *testing.T) {
+	sk := &Skill{
+		ID: "s1", Name: "pdf", Scope: "org",
+		Metadata: &SkillMetadata{Source: "github", OriginID: "github:a/b", OriginCommit: "abc123"},
+	}
+	html := renderHTML(t, SkillDetailPage(sk, nil, errors.New("files unavailable"), nil, "", nil))
+	for _, want := range []string{
+		"Sandbox requirement",
+		"could not be read",
+		"unknown",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("failed file read missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		"nothing in this skill runs code",
+		"No executable files",
+	} {
+		if strings.Contains(html, unwanted) {
+			t.Errorf("failed file read claimed %q", unwanted)
+		}
 	}
 }
 

@@ -73,7 +73,7 @@ templ skillImportSourceForm(d skillInstallPageData) {
 			@form.FormControl("skill-import-source", "Source", form.LabelAbove, "github:owner/repo[@ref][#path], https://github.com/owner/repo[/tree/<ref>[/<path>]], or an HTTPS .zip or .tar.gz URL on an allowed host.", "", nil) {
 				<input id="skill-import-source" name="source" type="text" required maxlength="2048" placeholder="github:anthropics/skills#skills/pdf" value={ d.Source } class="input w-full font-mono" autocomplete="off"/>
 			}
-			@form.FormControl("skill-import-ref", "Ref (optional)", form.LabelAbove, "A branch, tag or commit for the github:owner/repo shorthand — a tree URL already names its ref.", "", nil) {
+			@form.FormControl("skill-import-ref", "Ref (optional)", form.LabelAbove, "A branch, tag or commit. It fills the github:owner/repo shorthand's @ref or a bare https://github.com/owner/repo URL's /tree/<ref>; a source that already names its ref keeps it.", "", nil) {
 				<input id="skill-import-ref" name="ref" type="text" maxlength="255" placeholder="v1.2.0" value={ d.Ref } class="input w-full font-mono" autocomplete="off"/>
 			}
 			@form.FormControl("skill-import-token", "GitHub token (optional)", form.LabelAbove, "Only needed for a private repository. It is sent to memory, is never stored with the skill, and is never shown back to you or placed in a URL.", "", nil) {
@@ -349,7 +349,11 @@ templ skillImportInstallForm(d skillInstallPageData) {
 // It renders only for a skill an import installed — a hand-written skill has no
 // origin at all, and an empty provenance table would read as "unknown source"
 // rather than "no source". The caller gates on Skill.InstalledFromSource.
-templ skillProvenanceSection(s *Skill, files []SkillFileMeta) {
+//
+// filesErr is the Files panel's failure, and it reaches the sandbox line: a
+// read that failed says the executable status is unknown rather than claiming
+// nothing runs code.
+templ skillProvenanceSection(s *Skill, files []SkillFileMeta, filesErr error) {
 	{{ m := s.Metadata }}
 	@ui.Section("Provenance", ui.SectionProps{
 		Margin:    "mb-6",
@@ -384,7 +388,7 @@ templ skillProvenanceSection(s *Skill, files []SkillFileMeta) {
 			}
 			<div class="sm:col-span-2">
 				<dt class="text-muted text-xs">Sandbox requirement</dt>
-				<dd class="text-xs" data-testid="skill-provenance-sandbox">{ skillProvenanceSandbox(files) }</dd>
+				<dd class="text-xs" data-testid="skill-provenance-sandbox">{ skillProvenanceSandbox(files, filesErr) }</dd>
 			</div>
 		</dl>
 	}

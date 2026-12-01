@@ -44,6 +44,15 @@ const (
 	skillImportTokenTTL = 15 * time.Minute
 )
 
+// skillImportReason is a person-facing sentence carried as an error. It is not
+// an errors.New literal because these are copy: they are capitalised and end
+// with a full stop, which is right for a sentence rendered in an alert and
+// wrong for a Go error string (staticcheck ST1005). The carrier is the type, so
+// the copy does not have to be abbreviated to please the linter.
+type skillImportReason string
+
+func (r skillImportReason) Error() string { return string(r) }
+
 // Source machine codes this surface has its own copy for. The server's message
 // is already actionable, but a code is the stable thing to branch on — the
 // message text is not a contract — and these are the refusals a person can act
@@ -83,15 +92,28 @@ func skillImportErrorMessage(err error) string {
 // composeSkillImportSource folds the optional ref field into the source string,
 // because memory's contract is one source string with the ref inside it.
 //
-// Only the github:owner/repo[@ref][#path] shorthand has an @ref slot, so the
-// field is applied only there: a GitHub tree URL already names its ref in its
-// path, and an archive or index URL has no revision at all. A source that
-// already carries an @ref wins — the field is a fallback, never an override.
+// Two spellings leave a slot for it: the github:owner/repo[@ref][#path]
+// shorthand's @ref, and a bare https://github.com/owner/repo URL's
+// /tree/<ref>. Nothing else does — a tree URL that already carries /tree/<ref>
+// names its ref, and an archive or index URL has no revision at all — so a
+// source that already names a ref wins; the field is a fallback, never an
+// override.
+//
+// A ref that is not one path segment (a release branch, say) cannot go in a
+// tree URL: memory splits that path into ref then path, so the ref would end at
+// its first slash. Those fold into the shorthand instead, which carries the
+// whole ref.
 func composeSkillImportSource(source, ref string) string {
 	source = strings.TrimSpace(source)
 	ref = strings.TrimSpace(ref)
 	if source == "" || ref == "" {
 		return source
+	}
+	if owner, repo, ok := bareGitHubRepo(source); ok {
+		if !strings.Contains(ref, "/") {
+			return "https://github.com/" + owner + "/" + repo + "/tree/" + url.PathEscape(ref)
+		}
+		return "github:" + owner + "/" + repo + "@" + ref
 	}
 	body, pathPart, hasPath := source, "", false
 	if before, after, ok := strings.Cut(source, "#"); ok {
@@ -101,7 +123,8 @@ func composeSkillImportSource(source, ref string) string {
 	if rest, ok := strings.CutPrefix(body, "github:"); ok {
 		prefix, body = "github:", rest
 	}
-	// A URL is never rewritten, and a source that names its own ref wins.
+	// A source that names its own ref wins, and an archive or index URL has no
+	// revision at all.
 	if strings.Contains(body, "@") || strings.Contains(body, "://") {
 		return source
 	}
@@ -112,35 +135,93 @@ func composeSkillImportSource(source, ref string) string {
 	return out
 }
 
+// bareGitHubRepo reports whether source is the GitHub tree form naming only
+// owner/repo — the one URL shape that leaves the ref unset, and so the one the
+// ref field can fill. The test mirrors memory's parseSourceURL: https, the
+// github.com host (no port), no credentials, no query or fragment, and exactly
+// two non-empty path segments.
+func bareGitHubRepo(source string) (owner, repo string, ok bool) {
+	u, err := url.Parse(source)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") ||
+		!strings.EqualFold(u.Host, "github.com") || u.User != nil {
+		return "", "", false
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", "", false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
 // --- held token ---
 
+// skillImportSubject is the account a held token is bound to. The auth
+// middleware puts the signed-in session's claims in the request context; a
+// request that reached the handler without it still carries the same signed
+// session cookie, so that is verified instead. "" means there is no account,
+// and a token is then not parked at all: a credential nobody is bound to could
+// be picked up by whoever loads the page next.
+func (s *Server) skillImportSubject(c echo.Context) string {
+	if sc, ok := sessionContextFrom(c.Request().Context()); ok && sc.Sub != "" {
+		return sc.Sub
+	}
+	if sc, err := s.currentSession(c); err == nil {
+		return sc.Sub
+	}
+	return ""
+}
+
 // skillImportToken returns the token a review is holding, or "" when there is
-// none (or when it does not verify).
+// none, when it does not verify, or when it was signed for another account.
+//
+// The value is the account subject plus the token, HMAC'd with SessionSecret.
+// Binding the subject is what stops user A's GitHub token from being used by
+// user B's plan on a shared browser profile: the signature alone proves the
+// cookie is ours, not whose it is.
 func (s *Server) skillImportToken(c echo.Context) string {
+	if s.cfg.SessionSecret == "" {
+		return ""
+	}
 	ck, err := c.Cookie(skillImportTokenCookieName)
-	if err != nil || ck.Value == "" || s.cfg.SessionSecret == "" {
+	if err != nil || ck.Value == "" {
 		return ""
 	}
 	payload, err := verifyCookieValue(s.cfg.SessionSecret, ck.Value)
 	if err != nil {
 		return ""
 	}
-	return string(payload)
+	boundSubject, token, ok := strings.Cut(string(payload), "\x00")
+	if !ok || token == "" || boundSubject != s.skillImportSubject(c) {
+		// Signed for another account (or for none, when this request has one):
+		// treat it as absent and drop it, so a stale credential cannot be reused
+		// by the next person.
+		s.clearSkillImportToken(c)
+		return ""
+	}
+	return token
 }
 
 // setSkillImportToken parks a token for the confirm step. The cookie is signed
 // (not encrypted), which is the same carrier the session cookie already uses
 // for a refresh token: it is unreadable from page scripts (HttpOnly), bound to
-// this browser, and short-lived. With no SessionSecret (an API-key deployment
-// with no browser session) there is nothing to sign with, so no cookie is set
-// and the confirm simply carries no token.
+// this browser and this account, and short-lived. With no SessionSecret (an
+// API-key deployment with no browser session) there is nothing to sign with, so
+// no cookie is set and the confirm simply carries no token.
+//
+// The bound subject is the request's, and is empty in an API-key deployment —
+// where there is no per-user identity to cross, so an empty binding is the
+// correct one rather than a way round the check.
 func (s *Server) setSkillImportToken(c echo.Context, token string) {
 	if token == "" || s.cfg.SessionSecret == "" {
 		return
 	}
+	subject := s.skillImportSubject(c)
 	writeSessionCookieHeader(c, &http.Cookie{
 		Name:  skillImportTokenCookieName,
-		Value: signCookieValue(s.cfg.SessionSecret, []byte(token)),
+		Value: signCookieValue(s.cfg.SessionSecret, []byte(subject+"\x00"+token)),
 		// Path "/" rather than "/skills/install": the app may be mounted under a
 		// project or org scope base, and a cookie path the browser does not
 		// match would silently drop the token at the confirm.
@@ -206,9 +287,9 @@ func (s *Server) uiPlanSkillImport(c echo.Context) error {
 		Ref:       ref,
 		HeldToken: s.skillImportToken(c) != "",
 	}
-	switch {
-	case source == "":
-		d.PlanErr = errors.New("Enter a source: github:owner/repo[@ref][#path], a GitHub tree URL, or an HTTPS archive URL on an allowed host.")
+	switch source {
+	case "":
+		d.PlanErr = skillImportReason("Enter a source: github:owner/repo[@ref][#path], a GitHub tree URL, or an HTTPS archive URL on an allowed host.")
 	default:
 		plan, err := s.memory.PlanSkillImport(ctx, SkillImportRequest{Source: composed, Token: token})
 		if err != nil {
@@ -245,7 +326,7 @@ func (s *Server) uiInstallSkillConfirm(c echo.Context) error {
 	source := strings.TrimSpace(c.FormValue("source"))
 	commit := strings.TrimSpace(c.FormValue("commit"))
 	if source == "" {
-		return redirectWithError(c, "/skills/install", errors.New("Choose a source to install."))
+		return redirectWithError(c, "/skills/install", skillImportReason("Choose a source to install."))
 	}
 	selectNames := c.Request().PostForm["select"]
 	token := s.skillImportToken(c)
@@ -407,7 +488,15 @@ func skillImportInstallLabel(plan *SkillImportPlan) string {
 // skillProvenanceSandbox states whether the installed bundle carries
 // executables, and where they run. It reads the stored file modes rather than a
 // recorded flag, so it stays true after a re-import.
-func skillProvenanceSandbox(files []SkillFileMeta) string {
+//
+// A failed file read is its own state and must never fall through to the
+// "nothing runs code" sentence: that is a false assurance about executable
+// content, produced by the very signal that was missing. Say the read failed
+// and that the executable status is unknown.
+func skillProvenanceSandbox(files []SkillFileMeta, filesErr error) string {
+	if filesErr != nil {
+		return "The file list could not be read, so whether this skill runs code is unknown. Reload the page to check again."
+	}
 	count := 0
 	for _, f := range files {
 		if f.Executable() {
