@@ -1,0 +1,314 @@
+name: schemaorg
+# Engineering vocabulary: the parameters a design must satisfy, the values those
+# parameters take, the systems and parts they constrain, and the ways those parts
+# fail. schema.org has the value shapes (PropertyValueSpecification,
+# QuantitativeValue, EngineSpecification, Observation); System, Component,
+# Process and FailureMode are catalogue extensions because schema.org only
+# models the physical product, not the assembly or the failure.
+objectTypeSchemas:
+- name: PropertyValueSpecification
+  label: Design Parameter
+  description: A named design, operating or boundary parameter of a system or component — a setpoint, constraint, requirement or specification the design must satisfy.
+  category: engineering
+  parent: Intangible
+  labels:
+  - design parameter
+  - operating parameter
+  - operating condition
+  - boundary condition
+  - technical specification
+  - performance specification
+  - specification
+  - requirement
+  - canonical parameter
+  ui:
+    icon: lucide--settings
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: Parameter name, e.g. 'hot-side operating temperature'.
+    description:
+      type: string
+      description: What the parameter constrains and why it matters.
+    parameter_kind:
+      type: string
+      title: Parameter kind
+      description: The role the parameter plays.
+      enum:
+      - design
+      - operating
+      - boundary
+      - performance
+      - requirement
+    target_value:
+      type: string
+      title: Target value
+      description: Specified value or range, with unit, e.g. '800-900 °C'.
+    tolerance:
+      type: string
+      title: Tolerance
+      description: Permitted deviation from the target, with unit.
+  required:
+  - name
+- name: QuantitativeValue
+  label: Quantitative Value
+  description: A numeric value with a unit and optional range — the shape a measured or specified quantity takes.
+  category: engineering
+  parent: StructuredValue
+  labels:
+  - quantitative value
+  - numeric value
+  - measured value
+  - setpoint value
+  - value range
+  ui:
+    icon: lucide--hash
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: What the value describes.
+    description:
+      type: string
+      description: Context for the value.
+    value:
+      type: number
+      description: The numeric magnitude.
+    unit:
+      type: string
+      title: Unit
+      description: Unit of measure.
+    min_value:
+      type: number
+      title: Minimum
+      description: Lower bound of the acceptable range, if any.
+    max_value:
+      type: number
+      title: Maximum
+      description: Upper bound of the acceptable range, if any.
+  required:
+  - name
+  - value
+- name: EngineSpecification
+  label: Engine Specification
+  description: The specification of an engine or thermodynamic cycle — its type, working fluid, temperatures, pressures and rated output.
+  category: engineering
+  parent: StructuredValue
+  labels:
+  - engine specification
+  - thermal specification
+  - thermodynamic cycle
+  - heat engine type
+  - cycle specification
+  ui:
+    icon: lucide--cog
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Engine or cycle name.
+    description:
+      type: string
+      description: What the machine does and in which configuration.
+    engine_type:
+      type: string
+      title: Engine type
+      description: Kind of engine or cycle, e.g. 'Stirling', 'organic Rankine', 'heat pump'.
+    working_fluid:
+      type: string
+      title: Working fluid
+      description: Fluid the cycle runs on.
+    rated_power:
+      type: string
+      title: Rated power
+      description: Nominal output with unit, e.g. '120 kW'.
+  required:
+  - name
+- name: Observation
+  label: Measurement
+  description: A measured or observed value — a metric reading, test result or data point — taken on a system, component or product.
+  category: engineering
+  parent: Intangible
+  labels:
+  - measurement
+  - metric
+  - performance metric
+  - technical metric
+  - data point
+  - test result
+  - reading
+  ui:
+    icon: lucide--eye
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: What was measured, e.g. 'round-trip efficiency'.
+    description:
+      type: string
+      description: Method, apparatus and conditions of the measurement.
+    metric:
+      type: string
+      title: Metric
+      description: The measured property.
+    value:
+      type: number
+      description: The measured magnitude.
+    unit:
+      type: string
+      title: Unit
+      description: Unit of measure.
+    observed_at:
+      type: date
+      title: Observed at
+      description: When the measurement was taken (YYYY-MM-DD).
+  required:
+  - name
+- name: System
+  label: System
+  description: An engineered assembly of components that together perform a function — an energy storage plant, a heat-exchanger loop or a control system.
+  category: engineering
+  parent: Thing
+  labels:
+  - system
+  - technology system
+  - energy system
+  - hardware system
+  - subsystem
+  ui:
+    icon: lucide--server
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: System name.
+    description:
+      type: string
+      description: Function, boundary and operating context.
+    system_type:
+      type: string
+      title: System type
+      description: Kind of system, e.g. 'thermal storage', 'power block', 'control'.
+    status:
+      type: string
+      title: Status
+      description: Lifecycle stage of the system.
+      enum:
+      - concept
+      - design
+      - built
+      - operating
+      - decommissioned
+    capacity:
+      type: string
+      title: Capacity
+      description: Nominal capacity with unit, e.g. '5 MWh' or '1.2 MW'.
+  required:
+  - name
+- name: Component
+  label: Component
+  description: A part, module or sub-assembly that forms part of a larger system.
+  category: engineering
+  parent: Product
+  labels:
+  - component
+  - part
+  - module
+  - hardware component
+  - technology component
+  - component module
+  ui:
+    icon: lucide--box
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Component name.
+    description:
+      type: string
+      description: What the part does inside the system.
+    component_type:
+      type: string
+      title: Component type
+      description: Kind of part, e.g. 'heat exchanger', 'pump', 'valve', 'sensor'.
+    manufacturer:
+      type: string
+      title: Manufacturer
+      description: Manufacturer name.
+    model:
+      type: string
+      title: Model
+      description: Model name or number.
+  required:
+  - name
+- name: Process
+  label: Process
+  description: An industrial, chemical, manufacturing or thermochemical process — a sequence of steps that transforms inputs into outputs.
+  category: engineering
+  parent: Thing
+  labels:
+  - process
+  - industrial process
+  - chemical process
+  - manufacturing process
+  - thermochemical process
+  - process step
+  ui:
+    icon: lucide--git-branch
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Process name.
+    description:
+      type: string
+      description: Inputs, outputs and the transformation performed.
+    process_type:
+      type: string
+      title: Process type
+      description: Kind of process, e.g. 'calcination', 'charging', 'synthesis'.
+    operating_temperature:
+      type: string
+      title: Operating temperature
+      description: Characteristic temperature with unit.
+  required:
+  - name
+- name: FailureMode
+  label: Failure Mode
+  description: A way a system or component can fail and the mechanism behind it — corrosion, fatigue, thermal runaway or leakage.
+  category: engineering
+  parent: Thing
+  labels:
+  - failure mode
+  - risk
+  - technical risk
+  - degradation mode
+  ui:
+    icon: lucide--alert-triangle
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: Failure mode name.
+    description:
+      type: string
+      description: Mechanism, triggers and observable symptoms.
+    severity:
+      type: string
+      title: Severity
+      description: Assessed severity.
+      enum:
+      - low
+      - medium
+      - high
+      - critical
+    mechanism:
+      type: string
+      title: Mechanism
+      description: Physical or chemical mechanism, e.g. 'chloride stress corrosion'.
+    mitigation:
+      type: string
+      description: Known mitigation or inspection strategy.
+  required:
+  - name

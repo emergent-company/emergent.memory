@@ -295,9 +295,9 @@ type ObjectTypeSchema struct {
 	// itself. It is the type's own declaration, not the resolved union.
 	Required []string `json:"required,omitempty"`
 	// Projected marks a type that exists only to make a descendant's ancestor
-	// chain resolvable (design D3, D5). The compiled-types path marks it; a
-	// pack-declared type is never projected. Populated from the registry once
-	// migration 00329 lands; always false in the dark phase.
+	// chain resolvable (design D3, D5). The compiled-types read sets it from the
+	// project's live projected registry rows (migration 00330); a pack-declared
+	// type is never projected, and a requested type stays unmarked.
 	Projected bool `json:"projected,omitempty"`
 	// Ancestors is the resolved ancestor chain, nearest-first, ending at the
 	// reserved root (or at a parent the project does not define). It is
@@ -577,22 +577,34 @@ type MergePreviewResult struct {
 	RequiresMerge bool                   `json:"requiresMerge"`
 }
 
-// ShadowedType describes a type the incoming pack declares but does not own,
-// installed without a merge confirmation (action "skip"). The registry row keeps
-// naming the pack that owns the type, but the read paths (compiled types, graph
-// validation) apply the newest assignment last-wins, so the newly installed pack
-// is the effective definition. Reporting it lets a caller see that
-// GET /api/schemas and the compiled view name different packs (#338).
+// ShadowedType describes a type the incoming pack declares but did not write
+// over, installed without a merge confirmation (action "skip"). The read paths
+// (compiled types, graph validation) apply the newest assignment last-wins, so
+// the newly installed pack is the effective definition.
+//
+// When the registry row belongs to a pack in the same registry scope, the
+// install re-points the row at the incoming pack so the registry names the
+// owner of the definition in force (#1589); RegistryOwnerMoved says so and the
+// fields below describe the handover. When it does not — a project-authored row
+// (no schema_id) or a cross-scope same-name fork, which #338 keeps out of the
+// registry without an explicit merge — the row keeps its owner and the report
+// records the remaining divergence.
 type ShadowedType struct {
 	TypeName string `json:"type_name"`
-	// RegistryOwnerPack is the pack the registry row still points at. Empty when
-	// the row's schema_id is NULL or dangles.
+	// RegistryOwnerPack is the pack the registry row pointed at before this
+	// install. Empty when the row's schema_id is NULL or dangles. After a move it
+	// is the previous owner, recorded in the type's version history.
 	RegistryOwnerPack     string `json:"registry_owner_pack,omitempty"`
 	RegistryOwnerSchemaID string `json:"registry_owner_schema_id,omitempty"`
 	// ShadowingPack is the pack just assigned, whose declaration wins in the
 	// last-wins read ordering.
 	ShadowingPack     string `json:"shadowing_pack"`
 	ShadowingSchemaID string `json:"shadowing_schema_id"`
+	// RegistryOwnerMoved is true when the install re-pointed the registry row's
+	// schema_id at ShadowingSchemaID (bumping the type's version so the previous
+	// owner stays in its history), making the registry name the pack whose
+	// declaration the read paths resolve.
+	RegistryOwnerMoved bool `json:"registry_owner_moved,omitempty"`
 }
 
 // AssignPackResult is the response from AssignPack / dry-run.
@@ -608,10 +620,12 @@ type AssignPackResult struct {
 	InstalledTypes []string `json:"installed_types"`
 	// SkippedTypes are type names that already existed and were not merged.
 	SkippedTypes []string `json:"skipped_types,omitempty"`
-	// ShadowedTypes details each skipped cross-pack type: the registry still
-	// names the old owner while the read paths resolve the type from this newer
-	// assignment (#338). Only populated when the type is owned by another pack
-	// and merge was not confirmed.
+	// ShadowedTypes details each skipped cross-pack type: the registry named the
+	// old owner while the read paths resolve the type from this newer assignment
+	// (#338). A same-scope owner is moved to this pack, so the two agree (#1589);
+	// a project-authored row and a cross-scope fork keep their owner and report
+	// the divergence. Only populated when the type is owned by another pack and
+	// merge was not confirmed.
 	ShadowedTypes []ShadowedType `json:"shadowed_types,omitempty"`
 	// MergedTypes are type names owned by another pack whose schemas were
 	// additively extended.

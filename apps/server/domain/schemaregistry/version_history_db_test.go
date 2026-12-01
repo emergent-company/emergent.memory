@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
@@ -111,4 +112,47 @@ func (s *TypeVersionHistorySuite) TestHistoryOfARetiredTypeIsReadableUnderTheArc
 	_, err = repo.GetTypeVersionHistory(s.Ctx, s.ProjectID, "Gadget")
 	s.Require().Error(err)
 	s.Contains(err.Error(), "type not found")
+}
+
+// TestVersionHistoryReportsTheParentEdgeInForce is #1649: the version trigger
+// copies parent_type into kb.project_object_schema_registry_versions whenever a
+// re-parent bumps a version, so the history read must return it. Without it a
+// client can see that a type's version changed but not the supertype each
+// snapshot was written under, which makes a re-parent unexplainable through the
+// API.
+func TestVersionHistoryReportsTheParentEdgeInForce(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Version History Parent")
+	seedRegistryRow(t, ctx, db, projectID, "CreativeWork", "Thing", `{"type":"object"}`)
+	seedRegistryRow(t, ctx, db, projectID, "Person", "Thing", `{"type":"object"}`)
+	seedRegistryRow(t, ctx, db, projectID, "Movie", "CreativeWork", `{"type":"object"}`)
+
+	repo := newRegistryRepository(t, db)
+	_, err := repo.UpdateType(ctx, projectID, "Movie", &schemaregistry.UpdateTypeRequest{
+		Parent: stringPtr("Person"),
+	})
+	require.NoError(t, err)
+
+	history, err := repo.GetTypeVersionHistory(ctx, projectID, "Movie")
+	require.NoError(t, err)
+	require.Equal(t, 2, history.CurrentVersion)
+	require.Len(t, history.Versions, 2)
+
+	// Newest first: the re-parent's snapshot is Person, the one before it is
+	// CreativeWork. Each version explains the edge in force at that version,
+	// not the live edge.
+	require.Equal(t, 2, history.Versions[0].SchemaVersion)
+	require.NotNil(t, history.Versions[0].ParentType)
+	require.Equal(t, "Person", *history.Versions[0].ParentType)
+	require.Equal(t, 1, history.Versions[1].SchemaVersion)
+	require.NotNil(t, history.Versions[1].ParentType)
+	require.Equal(t, "CreativeWork", *history.Versions[1].ParentType)
+
+	// A direct child of the reserved root reports the root (or null for a row
+	// written before the hierarchy column existed), never an invented parent.
+	seedRegistryRow(t, ctx, db, projectID, "Recipe", nil, `{"type":"object"}`)
+	rootHistory, err := repo.GetTypeVersionHistory(ctx, projectID, "Recipe")
+	require.NoError(t, err)
+	require.Len(t, rootHistory.Versions, 1)
+	require.Nil(t, rootHistory.Versions[0].ParentType)
 }

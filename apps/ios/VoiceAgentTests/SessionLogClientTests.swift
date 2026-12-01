@@ -138,13 +138,14 @@ struct SessionLogClientTests {
 
     @Test func decodesDetailPendingApprovalsAndRecords() throws {
         let json = #"""
-        {"room":"conv-1","agent_definition_id":"agent-a","title":"Greeting",
+        {"room":"conv-1","conversation_id":"conv-1","agent_definition_id":"agent-a","title":"Greeting",
          "pending_approvals":[{"questionId":"q1","tool":"search","input":{"query":"x","limit":3}}],
          "records":[{"kind":"turn","role":"user","text":"hello"},
                     {"kind":"tools_executed","calls":[{"name":"search","args":{"query":"x"}}],"outputs":["ok"]}]}
         """#
         let detail = try JSONDecoder().decode(SessionDetail.self, from: Data(json.utf8))
         #expect(detail.room == "conv-1")
+        #expect(detail.conversationID == "conv-1")
         #expect(detail.agentDefinitionID == "agent-a")
         #expect(detail.title == "Greeting")
         #expect(detail.pendingApprovals.count == 1)
@@ -157,11 +158,13 @@ struct SessionLogClientTests {
     }
 
     @Test func decodesDetailToleratingAbsentPendingApprovals() throws {
-        let json = #"{"room":"conv-1","records":[]}"#
+        let json = #"{"room":"run-1","records":[]}"#
         let detail = try JSONDecoder().decode(SessionDetail.self, from: Data(json.utf8))
         #expect(detail.pendingApprovals.isEmpty)
         #expect(detail.records.isEmpty)
         #expect(detail.agentDefinitionID == nil)
+        // A run-backed room has no conversation, so no plan key either.
+        #expect(detail.conversationID == nil)
     }
 }
 
@@ -306,6 +309,23 @@ private nonisolated func requestBodyData(_ request: URLRequest) -> Data? {
         #expect(seen[1].path == "/api/conversations/conv-1/unarchive")
         #expect(seen[2].method == "DELETE")
         #expect(seen[2].path == "/api/conversations/conv-1")
+    }
+
+    @Test func renameConversationPatchesTheConversationWithItsTitle() async throws {
+        let recorder = RequestRecorder()
+        let client = makeClient(recorder: recorder)
+        defer { SessionLogStubProtocol.handler = nil }
+
+        try await client.renameConversation(id: "conv-1", title: "New title")
+
+        let seen = try #require(recorder.requests.first)
+        #expect(seen.method == "PATCH")
+        #expect(seen.path == "/api/conversations/conv-1")
+        let body = try #require(recorder.bodies.first ?? nil)
+        let json = try #require(
+            try JSONSerialization.jsonObject(with: body) as? [String: String]
+        )
+        #expect(json["title"] == "New title")
     }
 
     /// The URL is derived from the token endpoint, but a session-log failure

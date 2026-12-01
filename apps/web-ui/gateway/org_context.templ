@@ -52,6 +52,30 @@ func projectDeletableCount(projects []ProjectRef) int {
 	return n
 }
 
+// projectActive returns the org projects still in normal use (not scheduled for
+// purge), preserving input order. These are the rows of the main projects table.
+func projectActive(projects []ProjectRef) []ProjectRef {
+	out := make([]ProjectRef, 0, len(projects))
+	for _, p := range projects {
+		if !p.PendingDeletion() {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// projectPending returns the org projects awaiting purge, preserving input
+// order. These render in their own table below the active projects table.
+func projectPending(projects []ProjectRef) []ProjectRef {
+	out := make([]ProjectRef, 0, len(projects))
+	for _, p := range projects {
+		if p.PendingDeletion() {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // projectDeletionScheduledLabel renders a grounded, nil-safe label for a
 // pending project's scheduled purge time: relative inside the next 24h ("in
 // 58m"), else an absolute "Jan 2, 15:04" stamp. Returns "" when Memory gives
@@ -336,19 +360,32 @@ templ OrgLandingPage(data orgPageData) {
 					})
 				}
 			} else {
+				{{ activeProjects := projectActive(data.Projects) }}
+				{{ pendingProjects := projectPending(data.Projects) }}
 				if pendingCount > 0 {
 					@projectsPendingRefreshNote(data.Org.ID, pendingCount)
 				}
 				@ui.Section("Projects", ui.SectionProps{Margin: "mb-6", BodyClass: "memory-density-flush"}) {
 					@components.TableCard(nil) {
-						if data.IsOrgAdmin {
+						if data.IsOrgAdmin && len(activeProjects) > 0 {
 							<form method="post" action="/projects/delete" x-data="{ count: 0 }">
 								<input type="hidden" name="orgId" value={ data.Org.ID }/>
 								@orgProjectsToolbar(deletableCount)
-								@orgProjectsTable(data.Projects, true, data.CanTransfer)
+								@orgProjectsTable(activeProjects, true, data.CanTransfer)
 							</form>
+						} else if len(activeProjects) > 0 {
+							@orgProjectsTable(activeProjects, false, false)
 						} else {
-							@orgProjectsTable(data.Projects, false, false)
+							// Nothing active to select or open — every project is
+							// already on its way out and renders in the table below.
+							@orgProjectsToolbar(0)
+						}
+					}
+				}
+				if len(pendingProjects) > 0 {
+					@ui.Section("Scheduled for deletion", ui.SectionProps{Margin: "mb-6", BodyClass: "memory-density-flush"}) {
+						@components.TableCard(nil) {
+							@orgPendingProjectsTable(pendingProjects, data.IsOrgAdmin)
 						}
 					}
 				}
@@ -404,13 +441,14 @@ templ orgProjectsToolbar(deletableCount int) {
 	</div>
 }
 
-// orgProjectsTable is the org-landing projects table. isAdmin gates the
-// select-checkbox column, the bulk toolbar's select-all cell, and the per-row
-// actions menu (Open / Rename / Transfer / Delete / Cancel deletion);
-// canTransfer gates the Transfer row action specifically. A plain member sees a
-// read-only, single-column table whose rows are still openable.
+// orgProjectsTable is the org-landing projects table for projects still in
+// normal use. Projects already scheduled for purge render in
+// orgPendingProjectsTable, in their own table below this one. isAdmin gates the
+// select-checkbox column, the select-all header cell, and the per-row actions
+// menu (Open / Rename / Transfer / Delete); canTransfer gates the Transfer row
+// action specifically. A plain member sees a read-only, single-column table
+// whose rows are still openable.
 templ orgProjectsTable(projects []ProjectRef, isAdmin, canTransfer bool) {
-	{{ deletableCount := projectDeletableCount(projects) }}
 	{{ stackStyle := "--h1:'Project';--h2:''"
 	if isAdmin {
 		stackStyle = "--h1:'';--h2:'Project';--h3:''"
@@ -420,16 +458,12 @@ templ orgProjectsTable(projects []ProjectRef, isAdmin, canTransfer bool) {
 			@table.TableHeadRow() {
 				if isAdmin {
 					<th class="w-10 text-xs font-semibold text-muted-strong uppercase">
-						if deletableCount > 0 {
-							<input
-								type="checkbox"
-								class="checkbox checkbox-sm"
-								aria-label="Select all projects"
-								@change="($el.form.querySelectorAll('input[name=projectId]').forEach(cb => cb.checked = $el.checked), count = $el.checked ? $el.form.querySelectorAll('input[name=projectId]').length : 0)"
-							/>
-						} else {
-							<span class="sr-only">No projects can be selected</span>
-						}
+						<input
+							type="checkbox"
+							class="checkbox checkbox-sm"
+							aria-label="Select all projects"
+							@change="($el.form.querySelectorAll('input[name=projectId]').forEach(cb => cb.checked = $el.checked), count = $el.checked ? $el.form.querySelectorAll('input[name=projectId]').length : 0)"
+						/>
 					</th>
 				}
 				@table.TableHeadCell("Project")
@@ -440,76 +474,146 @@ templ orgProjectsTable(projects []ProjectRef, isAdmin, canTransfer bool) {
 		}
 		@table.TableBody() {
 			for _, p := range projects {
-				// Non-pending rows are whole-row clickable:
-				// data-activate-url lets the page script POST
-				// /projects/activate from a click anywhere that is
-				// not one of the row's own controls. Pending rows
-				// carry no target and no pointer affordance — they
-				// cannot be opened.
+				// Non-pending rows are whole-row clickable: data-activate-url lets
+				// the page script POST /projects/activate from a click anywhere
+				// that is not one of the row's own controls.
 				<tr
 					id={ p.ID }
-					if !p.PendingDeletion() {
-						class="cursor-pointer transition-colors hover:bg-base-200"
-						data-activate-url={ templ.URL("/projects/activate?projectId=" + p.ID) }
-					}
+					class="cursor-pointer transition-colors hover:bg-base-200"
+					data-activate-url={ templ.URL("/projects/activate?projectId=" + p.ID) }
 				>
 					if isAdmin {
 						@table.TableCell("w-10", nil) {
-							if p.PendingDeletion() {
-								// Pending projects are never selectable for
-								// deletion, so they carry no named checkbox —
-								// the select-all query and the bulk count never
-								// see them.
-								<input
-									type="checkbox"
-									class="checkbox checkbox-sm"
-									disabled
-									title="Scheduled for deletion"
-									aria-label={ p.Name + " is scheduled for deletion and cannot be selected" }
-								/>
-							} else {
-								<input
-									type="checkbox"
-									name="projectId"
-									value={ p.ID }
-									data-project-name={ p.Name }
-									class="checkbox checkbox-sm"
-									aria-label={ "Select " + p.Name }
-									@change="count += $el.checked ? 1 : -1"
-								/>
-							}
+							<input
+								type="checkbox"
+								name="projectId"
+								value={ p.ID }
+								data-project-name={ p.Name }
+								class="checkbox checkbox-sm"
+								aria-label={ "Select " + p.Name }
+								@change="count += $el.checked ? 1 : -1"
+							/>
 						}
 					}
 					@table.TableCell("", nil) {
+						<button
+							type="button"
+							class="truncate text-left text-sm font-medium hover:text-primary hover:underline"
+							title={ "Open " + p.Name }
+							hx-post={ templ.URL("/projects/activate?projectId=" + p.ID) }
+						>{ p.Name }</button>
+					}
+					if isAdmin {
+						@table.TableCell("text-right", nil) {
+							@ui.Popover(ui.PopoverRootProps{}) {
+								@ui.PopoverTrigger(ui.PopoverTriggerProps{
+									Class: "btn btn-ghost btn-sm btn-square",
+									Attrs: templ.Attributes{
+										"aria-haspopup": "menu",
+										"aria-expanded": "false",
+										"aria-label":    "Actions for " + p.Name,
+									},
+								}) {
+									@ui.IconSpan("lucide--ellipsis-vertical", "size-5")
+								}
+								@ui.PopoverContent(ui.PopoverContentProps{
+									Placement: ui.PopoverBottomEnd,
+									Offset:    4,
+									Exclusive: true,
+									Class:     "w-44",
+									Attrs:     templ.Attributes{"role": "menu"},
+								}) {
+									<ul class="menu menu-sm p-1">
+										<li>
+											<button type="button" class="flex items-center gap-2 text-sm" hx-post={ templ.URL("/projects/activate?projectId=" + p.ID) }>
+												<span class="iconify size-4 lucide--folder-open"></span>
+												Open
+											</button>
+										</li>
+										<li>
+											<button
+												type="button"
+												class="flex items-center gap-2 text-sm"
+												data-project-id={ p.ID }
+												data-project-name={ p.Name }
+												onclick="openRenameProjectDialog(this)"
+											>
+												<span class="iconify size-4 lucide--pencil"></span>
+												Rename
+											</button>
+										</li>
+										if canTransfer {
+											<li>
+												<button
+													type="button"
+													class="flex items-center gap-2 text-sm"
+													data-project-id={ p.ID }
+													data-project-name={ p.Name }
+													onclick="openTransferProjectDialog(this)"
+												>
+													<span class="iconify size-4 lucide--arrow-right-left"></span>
+													Transfer
+												</button>
+											</li>
+										}
+										<li>
+											<button
+												type="button"
+												class="flex items-center gap-2 text-sm text-error"
+												data-delete-project-id={ p.ID }
+												data-delete-project-name={ p.Name }
+												onclick="openProjectDeleteDialog(this)"
+											>
+												<span class="iconify size-4 lucide--trash-2"></span>
+												Delete
+											</button>
+										</li>
+									</ul>
+								}
+							}
+						}
+					}
+				</tr>
+			}
+		}
+	}
+}
+
+// orgPendingProjectsTable is the org-landing table for projects already
+// scheduled for purge. It sits below the active projects table and outside the
+// bulk-delete form: a pending project cannot be selected, opened or
+// transferred — the only meaningful action is to cancel its deletion before the
+// purge runs. isAdmin gates the per-row actions menu.
+templ orgPendingProjectsTable(projects []ProjectRef, isAdmin bool) {
+	@table.TableWithProps(table.TableProps{Bordered: false, WrapperClass: "stacked-table", Attrs: templ.Attributes{"style": "--h1:'Project';--h2:''"}}) {
+		@table.TableHead() {
+			@table.TableHeadRow() {
+				@table.TableHeadCell("Project")
+				if isAdmin {
+					<th class="text-xs font-semibold text-muted-strong uppercase text-right"></th>
+				}
+			}
+		}
+		@table.TableBody() {
+			for _, p := range projects {
+				<tr id={ p.ID }>
+					@table.TableCell("", nil) {
 						<div class="min-w-0">
 							<div class="flex flex-wrap items-center gap-2">
-								if p.PendingDeletion() {
-									<span class="truncate text-sm font-medium">{ p.Name }</span>
-								} else {
-									<button
-										type="button"
-										class="truncate text-left text-sm font-medium hover:text-primary hover:underline"
-										title={ "Open " + p.Name }
-										hx-post={ templ.URL("/projects/activate?projectId=" + p.ID) }
-									>{ p.Name }</button>
-								}
-								if p.PendingDeletion() {
-									@ui.Badge(ui.BadgeProps{
-										Label:   "Scheduled for deletion",
-										Variant: ui.BadgeWarning,
-										Size:    ui.BadgeSizeXS,
-										Icon:    "lucide--clock",
-									})
-								}
+								<span class="truncate text-sm font-medium">{ p.Name }</span>
+								@ui.Badge(ui.BadgeProps{
+									Label:   "Scheduled for deletion",
+									Variant: ui.BadgeWarning,
+									Size:    ui.BadgeSizeXS,
+									Icon:    "lucide--clock",
+								})
 							</div>
-							if p.PendingDeletion() {
-								{{ when := projectDeletionScheduledLabel(p) }}
-								@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "mt-0.5", Attrs: templ.Attributes{"title": "This project will be permanently removed after the scheduled time. You can cancel the deletion until then."}}) {
-									if when != "" {
-										Permanently removed after { when } — you can still cancel.
-									} else {
-										Permanently removed soon — you can still cancel.
-									}
+							{{ when := projectDeletionScheduledLabel(p) }}
+							@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "mt-0.5", Attrs: templ.Attributes{"title": "This project will be permanently removed after the scheduled time. You can cancel the deletion until then."}}) {
+								if when != "" {
+									Permanently removed after { when } — you can still cancel.
+								} else {
+									Permanently removed soon — you can still cancel.
 								}
 							}
 						</div>
@@ -535,75 +639,24 @@ templ orgProjectsTable(projects []ProjectRef, isAdmin, canTransfer bool) {
 									Attrs:     templ.Attributes{"role": "menu"},
 								}) {
 									<ul class="menu menu-sm p-1">
-										if p.PendingDeletion() {
-											// A pending project cannot be opened or
-											// transferred — it is on its way out. The
-											// only meaningful action is to cancel the
-											// deletion before the purge runs.
-											<li>
-												<button
-													type="button"
-													class="flex items-center gap-2 text-sm"
-													data-delete-project-id={ p.ID }
-													data-delete-project-name={ p.Name }
-													onclick="cancelProjectDeletion(this)"
-												>
-													<span data-busy-idle class="inline-flex items-center gap-2">
-														<span class="iconify size-4 lucide--undo-2"></span>
-														Cancel deletion
-													</span>
-													<span data-busy-active hidden class="inline-flex items-center gap-2">
-														<span class="loading loading-spinner loading-xs"></span>
-														Cancelling…
-													</span>
-												</button>
-											</li>
-										} else {
-											<li>
-												<button type="button" class="flex items-center gap-2 text-sm" hx-post={ templ.URL("/projects/activate?projectId=" + p.ID) }>
-													<span class="iconify size-4 lucide--folder-open"></span>
-													Open
-												</button>
-											</li>
-											<li>
-												<button
-													type="button"
-													class="flex items-center gap-2 text-sm"
-													data-project-id={ p.ID }
-													data-project-name={ p.Name }
-													onclick="openRenameProjectDialog(this)"
-												>
-													<span class="iconify size-4 lucide--pencil"></span>
-													Rename
-												</button>
-											</li>
-											if canTransfer {
-												<li>
-													<button
-														type="button"
-														class="flex items-center gap-2 text-sm"
-														data-project-id={ p.ID }
-														data-project-name={ p.Name }
-														onclick="openTransferProjectDialog(this)"
-													>
-														<span class="iconify size-4 lucide--arrow-right-left"></span>
-														Transfer
-													</button>
-												</li>
-											}
-											<li>
-												<button
-													type="button"
-													class="flex items-center gap-2 text-sm text-error"
-													data-delete-project-id={ p.ID }
-													data-delete-project-name={ p.Name }
-													onclick="openProjectDeleteDialog(this)"
-												>
-													<span class="iconify size-4 lucide--trash-2"></span>
-													Delete
-												</button>
-											</li>
-										}
+										<li>
+											<button
+												type="button"
+												class="flex items-center gap-2 text-sm"
+												data-delete-project-id={ p.ID }
+												data-delete-project-name={ p.Name }
+												onclick="cancelProjectDeletion(this)"
+											>
+												<span data-busy-idle class="inline-flex items-center gap-2">
+													<span class="iconify size-4 lucide--undo-2"></span>
+													Cancel deletion
+												</span>
+												<span data-busy-active hidden class="inline-flex items-center gap-2">
+													<span class="loading loading-spinner loading-xs"></span>
+													Cancelling…
+												</span>
+											</button>
+										</li>
 									</ul>
 								}
 							}

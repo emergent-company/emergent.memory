@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // RepoSourceType defines how a workspace obtains its repository content.
@@ -87,6 +89,17 @@ type AgentSandboxConfig struct {
 	// plaintext token on new writes. Only the allowlisted name
 	// (GitTokenSecretRefEnv) may be referenced (issue #1844).
 	GitTokenSecretRef string `json:"git_token_secret_ref,omitempty"`
+
+	// GitCredentialSourceID names one of the project's github_app data sources.
+	// A run with no verified source subject of its own — manual, scheduled,
+	// chat — is minted a short-lived, per-repository installation token from
+	// that source instead of reading the deployment-global PAT. It is a
+	// reference to admin-written config, not a credential: the id alone cannot
+	// select a repository. The repository comes only from a fixed repo_source
+	// (see GitHubRepoSlug), and the mint re-validates project ownership and the
+	// source's repository allowlist. A broken binding degrades to
+	// GitTokenSecretRef rather than failing the run (#1680).
+	GitCredentialSourceID string `json:"git_credential_source_id,omitempty"`
 
 	// GitToken is a legacy plaintext git token backfilled out of env_vars by
 	// migration 00244. It is retained only so pre-existing rows keep cloning until
@@ -286,6 +299,12 @@ func mapStringValue(m map[string]any, key string) string {
 //     value, so a placeholder round-trip never erases a stored credential (#1883).
 //   - A newly-supplied plaintext git token (GH_TOKEN / GITHUB_TOKEN) is rejected:
 //     new git credentials must use git_token_secret_ref (#1844).
+//   - git_credential_source_id must be a source UUID (or empty), repo_source must
+//     satisfy the same rules as Validate() — a known type, "fixed" exactly when a
+//     url is set — and, when a credential source is configured, the fixed url
+//     must name a GitHub owner/name repository. Without this a typo is stored and
+//     the run silently falls back to the deployment-global PAT (#1696).
+//   - git_token_secret_ref must name the allowlisted server secret (#1696).
 //
 // incoming is mutated in place; existing is read-only and may be nil (create
 // paths). A full-replace write that omits env_vars clears any stored env vars.
@@ -307,6 +326,77 @@ func NormalizeSandboxConfigForWrite(incoming, existing map[string]any) []string 
 		delete(incoming, "git_token")
 	} else {
 		delete(incoming, "git_token")
+	}
+
+	// A credential source is an id, not a name, so a typo must fail the write rather
+	// than persist and surface later as a run that silently falls back to the
+	// deployment-global PAT. Validate() states that rule, but only the
+	// PUT …/sandbox-config handler calls it: definition create/update,
+	// SetAgentOverride and blueprint apply all persist through this funnel, so the
+	// check belongs here too.
+	if raw, ok := incoming["git_credential_source_id"]; ok {
+		s, isString := raw.(string)
+		value := strings.TrimSpace(s)
+		switch {
+		case raw == nil || (isString && value == ""):
+			// Empty clears the field rather than storing an empty string.
+			delete(incoming, "git_credential_source_id")
+		default:
+			// A non-string is not coerced: it is a malformed write like any other.
+			if id, err := uuid.Parse(value); err != nil || id == uuid.Nil {
+				errs = append(errs, "git_credential_source_id must be a source UUID (or empty)")
+				// Defense in depth: never persist a value the caller was told to fix.
+				delete(incoming, "git_credential_source_id")
+			} else {
+				incoming["git_credential_source_id"] = value
+			}
+		}
+	}
+
+	// repo_source is load-bearing for the configured git credential (#1685):
+	// configuredCredentialTarget only mints when repo_source.type is "fixed" and
+	// its url reduces to a GitHub owner/name slug, and provisioning only checks
+	// out a url when the type is "fixed". Validate() states those rules, but only
+	// the PUT …/sandbox-config handler calls it; the other four writers persist
+	// through this funnel, so a malformed source would otherwise be stored and the
+	// run would silently provision with the deployment-global PAT (#1696).
+	if raw, ok := incoming["repo_source"]; ok {
+		src, isObject := raw.(map[string]any)
+		switch {
+		case raw == nil:
+			// An explicit null clears the field rather than storing null.
+			delete(incoming, "repo_source")
+		case !isObject:
+			errs = append(errs, "repo_source must be an object")
+			delete(incoming, "repo_source")
+		default:
+			if sourceErrs := normalizeRepoSourceForWrite(src, incoming); len(sourceErrs) > 0 {
+				errs = append(errs, sourceErrs...)
+				// Defense in depth: a caller that ignores errs must not persist a
+				// source it was told to fix. An absent source provisions no
+				// checkout, which is visible; the rejected source would instead
+				// run on the deployment credential with no signal to the operator.
+				delete(incoming, "repo_source")
+			}
+		}
+	}
+
+	// git_token_secret_ref names a server-side secret resolved at provision time.
+	// ResolveGitTokenSecretRef refuses anything but the allowlisted name, so a
+	// malformed reference is stored and then provisions with no git token.
+	// Validate() states the rule; enforce it on every write path here too (#1696).
+	if raw, ok := incoming["git_token_secret_ref"]; ok {
+		s, isString := raw.(string)
+		value := strings.TrimSpace(s)
+		switch {
+		case raw == nil || (isString && value == ""):
+			delete(incoming, "git_token_secret_ref")
+		case !isString || !IsValidGitTokenSecretRef(value):
+			errs = append(errs, fmt.Sprintf("git_token_secret_ref must be %q (or empty)", GitTokenSecretRefEnv))
+			delete(incoming, "git_token_secret_ref")
+		default:
+			incoming["git_token_secret_ref"] = value
+		}
 	}
 
 	// Secret env vars. Only normalized when the incoming map carries an env_vars
@@ -349,6 +439,83 @@ func NormalizeSandboxConfigForWrite(incoming, existing map[string]any) []string 
 		}
 	}
 
+	return errs
+}
+
+// normalizeRepoSourceForWrite trims a raw repo_source object and validates it
+// against the same typed rules as Validate(), plus the credential pairing rule:
+// when the config carries a git_credential_source_id, the fixed url must reduce
+// to a GitHub owner/name slug — otherwise the mint is skipped and the run
+// silently uses the deployment-global PAT (#1696).
+func normalizeRepoSourceForWrite(src, config map[string]any) []string {
+	var errs []string
+	rs := &RepoSourceConfig{}
+
+	if raw, ok := src["type"]; ok {
+		if s, isString := raw.(string); isString {
+			rs.Type = RepoSourceType(strings.TrimSpace(s))
+			src["type"] = string(rs.Type)
+		} else if raw == nil {
+			src["type"] = ""
+		} else {
+			// A non-string is not coerced: it is a malformed write like any other.
+			errs = append(errs, fmt.Sprintf("invalid repo_source.type: %v (valid: task_context, fixed, none)", raw))
+		}
+	}
+	if raw, ok := src["url"]; ok {
+		if s, isString := raw.(string); isString {
+			rs.URL = strings.TrimSpace(s)
+			src["url"] = rs.URL
+		} else if raw == nil {
+			src["url"] = ""
+		} else {
+			errs = append(errs, "repo_source.url must be a string")
+		}
+	}
+	if len(errs) > 0 {
+		return errs
+	}
+
+	errs = append(errs, rs.validate()...)
+	if len(errs) > 0 {
+		return errs
+	}
+	if mapStringValue(config, "git_credential_source_id") != "" &&
+		rs.Type == RepoSourceFixed && GitHubRepoSlug(rs.URL) == "" {
+		errs = append(errs, fmt.Sprintf(
+			"repo_source.url must name a GitHub repository (owner/name) when git_credential_source_id is set: %q", rs.URL))
+	}
+	return errs
+}
+
+// validate reports the typed-config errors for a repo source. Validate (the
+// typed contract) and NormalizeSandboxConfigForWrite (the map-level write
+// funnel) share it so the two rules cannot drift (#1696).
+func (r *RepoSourceConfig) validate() []string {
+	if r == nil {
+		return nil
+	}
+	var errs []string
+	validType := false
+	for _, vt := range ValidRepoSourceTypes {
+		if r.Type == vt {
+			validType = true
+			break
+		}
+	}
+	if !validType {
+		errs = append(errs, fmt.Sprintf("invalid repo_source.type: %q (valid: task_context, fixed, none)", r.Type))
+	}
+
+	// Fixed type requires a URL
+	if r.Type == RepoSourceFixed && r.URL == "" {
+		errs = append(errs, "repo_source.url is required when type is 'fixed'")
+	}
+
+	// Non-fixed types should not have a URL
+	if r.Type != RepoSourceFixed && r.URL != "" {
+		errs = append(errs, fmt.Sprintf("repo_source.url should not be set when type is %q", r.Type))
+	}
 	return errs
 }
 
@@ -414,28 +581,7 @@ func (c *AgentSandboxConfig) Validate() []string {
 	}
 
 	// Validate repo source
-	if c.RepoSource != nil {
-		validType := false
-		for _, vt := range ValidRepoSourceTypes {
-			if c.RepoSource.Type == vt {
-				validType = true
-				break
-			}
-		}
-		if !validType {
-			errs = append(errs, fmt.Sprintf("invalid repo_source.type: %q (valid: task_context, fixed, none)", c.RepoSource.Type))
-		}
-
-		// Fixed type requires a URL
-		if c.RepoSource.Type == RepoSourceFixed && c.RepoSource.URL == "" {
-			errs = append(errs, "repo_source.url is required when type is 'fixed'")
-		}
-
-		// Non-fixed types should not have a URL
-		if c.RepoSource.Type != RepoSourceFixed && c.RepoSource.URL != "" {
-			errs = append(errs, fmt.Sprintf("repo_source.url should not be set when type is %q", c.RepoSource.Type))
-		}
-	}
+	errs = append(errs, c.RepoSource.validate()...)
 
 	// Warn about reserved env var keys (not an error — system keys always win at merge time)
 	reservedKeys := []string{"MEMORY_ACCOUNT_API_KEY", "MEMORY_API_KEY", "MEMORY_PROJECT_ID", "MEMORY_SERVER_URL", "MEMORY_API_URL"}
@@ -449,6 +595,16 @@ func (c *AgentSandboxConfig) Validate() []string {
 	// other value is treated as an arbitrary-env read attempt and rejected.
 	if c.GitTokenSecretRef != "" && !IsValidGitTokenSecretRef(c.GitTokenSecretRef) {
 		errs = append(errs, fmt.Sprintf("git_token_secret_ref must be %q (or empty)", GitTokenSecretRefEnv))
+	}
+
+	// A credential source is an id, not a name: require a UUID so a typo is a
+	// save-time error rather than a run that silently falls back to the global
+	// PAT. Ownership is re-validated at mint time (the source must belong to the
+	// run's project and allow the configured repository).
+	if c.GitCredentialSourceID != "" {
+		if id, err := uuid.Parse(strings.TrimSpace(c.GitCredentialSourceID)); err != nil || id == uuid.Nil {
+			errs = append(errs, "git_credential_source_id must be a source UUID (or empty)")
+		}
 	}
 
 	// Validate resource limits
@@ -608,6 +764,39 @@ func ResolveRepoSource(cfg *AgentSandboxConfig, taskCtx *TaskContext) (string, s
 	default:
 		return "", "", false
 	}
+}
+
+// GitHubRepoSlug reduces a GitHub repository URL to the owner/repo coordinate a
+// GitHub App installation token is scoped to. It accepts the HTTPS and SSH forms
+// a fixed repo_source may carry. Anything it cannot confidently reduce to two
+// path segments on github.com returns "": a credential must never be minted for
+// a repository the caller did not name exactly.
+func GitHubRepoSlug(repoURL string) string {
+	u := strings.TrimSpace(repoURL)
+	switch {
+	case strings.HasPrefix(u, "git@github.com:"):
+		u = strings.TrimPrefix(u, "git@github.com:")
+	case strings.HasPrefix(u, "ssh://git@github.com/"):
+		u = strings.TrimPrefix(u, "ssh://git@github.com/")
+	case strings.HasPrefix(u, "https://github.com/"):
+		u = strings.TrimPrefix(u, "https://github.com/")
+	case strings.HasPrefix(u, "http://github.com/"):
+		u = strings.TrimPrefix(u, "http://github.com/")
+	default:
+		return ""
+	}
+	u = strings.TrimSuffix(u, "/")
+	u = strings.TrimSuffix(u, ".git")
+	if u == "" || strings.ContainsAny(u, "?#") {
+		return ""
+	}
+	// modelref:allow splits a GitHub repository URL path, not a routed model
+	// name; the guard's modelref canonicalisation does not apply.
+	owner, repo, ok := strings.Cut(u, "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return ""
+	}
+	return owner + "/" + repo
 }
 
 // firecrackerVariants lists known Firecracker rootfs variant names.

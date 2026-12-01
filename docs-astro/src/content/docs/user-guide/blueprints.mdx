@@ -22,7 +22,7 @@ setup across projects or teams.
 |---|---|---|
 | **Schema packs** (`packs`) | Object types and relationship types | Created if absent; **always assigned** to the applying project |
 | **Agent definitions** (`agents`) | Runtime agents (prompt, model, tools) | Create-or-update by name |
-| **Skills** (`skills`) | Markdown skill files (agentskills.io format) | Create-or-update by name, global scope |
+| **Skills** (`skills`) | A skill directory: `SKILL.md` (agentskills.io) plus optional `scripts/`, `references/` and `assets/` files | Create-or-update by name, global scope; the whole bundle is stored, and a re-apply replaces it |
 | **Seed** (`seed`) | Graph objects and relationships | Idempotent — keyed objects upsert; objects without a `key` are skipped |
 
 A blueprint may carry any subset. Of the built-ins, `operator` ships only an
@@ -266,6 +266,8 @@ my-blueprint/
     deal-desk.yaml
   skills/
     deal-review/SKILL.md          # agentskills.io: frontmatter + Markdown body
+    deal-review/references/faq.md  # optional files, stored with the skill
+    deal-review/scripts/verify.sh  # 0755 files are stored executable
   seed/
     objects/Company.jsonl
     relationships/works_at.jsonl
@@ -307,6 +309,13 @@ Apply is **not atomic**: packs, agents, and skills fail fast and seed data is
 best-effort (counted in the result). Every step is idempotent, so a failed apply
 can be retried after fixing the manifest and will converge — the application
 (provenance) is recorded only after all steps succeed.
+
+A blueprint skill is a directory, and it is read with the same walker the CLI's
+`memory skills import --from-dir` uses: `name` must equal the directory name, a
+symbolic link or an unusual mode bit fails the apply, and the per-file and
+per-bundle caps apply. Every file beside `SKILL.md` is stored, and a re-apply
+replaces the bundle, so a file removed from the blueprint is removed from the
+skill.
 
 Built-in packs are shared: every project that applies the same built-in blueprint
 is assigned the same global `source=builtin` pack. `user` and `import` blueprints

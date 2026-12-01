@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -108,7 +108,7 @@ func NewHandler(svc *Service, cfg *config.Config) *Handler {
 }
 
 // getUserID extracts and parses the user ID from the auth user context.
-func getUserID(c echo.Context) (*uuid.UUID, error) {
+func getUserID(c *echo.Context) (*uuid.UUID, error) {
 	user := auth.GetUser(c)
 	if user == nil || user.ID == "" {
 		return nil, nil
@@ -141,7 +141,7 @@ func skipTotalFromQuery(v string) bool {
 // (created|updated) require one of them. "any" is accepted alone because it is
 // the actor filter's default no-op value and clients send it unconditionally;
 // the stamp filters treat an absent provenance as "updated".
-func parseActorProvenance(c echo.Context, params *ListParams) error {
+func parseActorProvenance(c *echo.Context, params *ListParams) error {
 	if actorType := c.QueryParam("actor_type"); actorType != "" {
 		if !validActorType(actorType) {
 			return apperror.NewBadRequest("invalid actor_type: must be one of 'user', 'agent', 'system'")
@@ -176,7 +176,7 @@ func parseActorProvenance(c echo.Context, params *ListParams) error {
 // count endpoints. Relationships have no actor filter, so the narrowing modes
 // require a write-stamp filter to act on; "any" alone is a no-op there, matching
 // the object endpoints.
-func parseRelationshipProvenance(c echo.Context, params *RelationshipListParams) error {
+func parseRelationshipProvenance(c *echo.Context, params *RelationshipListParams) error {
 	provenance := c.QueryParam("provenance")
 	if provenance == "" {
 		return nil
@@ -197,7 +197,7 @@ func parseRelationshipProvenance(c echo.Context, params *RelationshipListParams)
 // allowDataClass is false for the relationship endpoints, which record no data
 // class. A data_class filter there is rejected rather than dropped: silently
 // ignoring it would return rows outside what the caller asked for.
-func parseWriteStampFilters(c echo.Context, allowDataClass bool) (WriteStampFilters, error) {
+func parseWriteStampFilters(c *echo.Context, allowDataClass bool) (WriteStampFilters, error) {
 	var f WriteStampFilters
 
 	if s := c.QueryParam("run_id"); s != "" {
@@ -272,7 +272,7 @@ func parseWriteStampFilters(c echo.Context, allowDataClass bool) (WriteStampFilt
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/search [get]
 // @Security     bearerAuth
-func (h *Handler) ListObjects(c echo.Context) error {
+func (h *Handler) ListObjects(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -475,7 +475,7 @@ func (h *Handler) ListObjects(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/count [get]
 // @Security     bearerAuth
-func (h *Handler) CountObjects(c echo.Context) error {
+func (h *Handler) CountObjects(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -600,7 +600,7 @@ func (h *Handler) CountObjects(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetObject(c echo.Context) error {
+func (h *Handler) GetObject(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return apperror.ErrBadRequest.WithMessage("invalid project_id")
@@ -637,7 +637,7 @@ func (h *Handler) GetObject(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects [post]
 // @Security     bearerAuth
-func (h *Handler) CreateObject(c echo.Context) error {
+func (h *Handler) CreateObject(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -682,7 +682,7 @@ func (h *Handler) CreateObject(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/validate [post]
 // @Security     bearerAuth
-func (h *Handler) ValidateObject(c echo.Context) error {
+func (h *Handler) ValidateObject(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -720,7 +720,7 @@ func (h *Handler) ValidateObject(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/upsert [put]
 // @Security     bearerAuth
-func (h *Handler) UpsertObject(c echo.Context) error {
+func (h *Handler) UpsertObject(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -768,7 +768,7 @@ func (h *Handler) UpsertObject(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/{id}/move [post]
 // @Security     bearerAuth
-func (h *Handler) MoveObject(c echo.Context) error {
+func (h *Handler) MoveObject(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -809,7 +809,7 @@ func (h *Handler) MoveObject(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) PatchObject(c echo.Context) error {
+func (h *Handler) PatchObject(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -849,7 +849,7 @@ func (h *Handler) PatchObject(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteObject(c echo.Context) error {
+func (h *Handler) DeleteObject(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -899,7 +899,7 @@ func (h *Handler) DeleteObject(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/{id}/restore [post]
 // @Security     bearerAuth
-func (h *Handler) RestoreObject(c echo.Context) error {
+func (h *Handler) RestoreObject(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -920,6 +920,42 @@ func (h *Handler) RestoreObject(c echo.Context) error {
 	return c.JSON(http.StatusOK, result)
 }
 
+// ReclassifyObject moves an `_unclassified` root-typed object to the type its
+// marker proposes, once that type is installed in the project's schema.
+// @Summary      Reclassify an unclassified object
+// @Description  Retype a `thing`-fallback object to the type recorded under its `_unclassified` marker, once that type is installed. Writes a new object version; refuses when the object carries no marker, the proposed type is not installed, or the target identity already exists.
+// @Tags         graph
+// @Produce      json
+// @Param        id path string true "Object ID (physical or canonical UUID)"
+// @Param        X-Project-ID header string true "Project ID"
+// @Success      200 {object} GraphObject
+// @Failure      400 {object} apperror.Error "Invalid ID or the object's properties do not satisfy the target type"
+// @Failure      404 {object} apperror.Error "Object not found"
+// @Failure      409 {object} apperror.Error "Object is not unclassified, the proposed type is not installed, or the target identity already exists"
+// @Failure      401 {object} apperror.Error "Unauthorized"
+// @Router       /api/graph/objects/{id}/reclassify [post]
+// @Security     bearerAuth
+func (h *Handler) ReclassifyObject(c *echo.Context) error {
+
+	projectID, err := auth.GetProjectUUID(c)
+	if err != nil {
+		return apperror.NewBadRequest("invalid project_id")
+	}
+
+	id, err := parsePathID(c.Param("id"))
+	if err != nil {
+		return err
+	}
+
+	actorID, _ := getUserID(c)
+	result, err := h.svc.ReclassifyObject(c.Request().Context(), projectID, id, actorID)
+	if err != nil {
+		return err
+	}
+
+	return c.JSON(http.StatusOK, result)
+}
+
 // GetObjectHistory returns version history for a graph object.
 // @Summary      Get object version history
 // @Description  Retrieve all versions of a graph object ordered by creation time
@@ -933,7 +969,7 @@ func (h *Handler) RestoreObject(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/{id}/history [get]
 // @Security     bearerAuth
-func (h *Handler) GetObjectHistory(c echo.Context) error {
+func (h *Handler) GetObjectHistory(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -968,7 +1004,7 @@ func (h *Handler) GetObjectHistory(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/{id}/edges [get]
 // @Security     bearerAuth
-func (h *Handler) GetObjectEdges(c echo.Context) error {
+func (h *Handler) GetObjectEdges(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1029,7 +1065,7 @@ func (h *Handler) GetObjectEdges(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships/count [get]
 // @Security     bearerAuth
-func (h *Handler) CountRelationships(c echo.Context) error {
+func (h *Handler) CountRelationships(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1110,7 +1146,7 @@ func (h *Handler) CountRelationships(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships/search [get]
 // @Security     bearerAuth
-func (h *Handler) ListRelationships(c echo.Context) error {
+func (h *Handler) ListRelationships(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1199,7 +1235,7 @@ func (h *Handler) ListRelationships(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetRelationship(c echo.Context) error {
+func (h *Handler) GetRelationship(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1235,7 +1271,7 @@ func (h *Handler) GetRelationship(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships [post]
 // @Security     bearerAuth
-func (h *Handler) CreateRelationship(c echo.Context) error {
+func (h *Handler) CreateRelationship(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1284,7 +1320,7 @@ func (h *Handler) CreateRelationship(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships/upsert [put]
 // @Security     bearerAuth
-func (h *Handler) UpsertRelationship(c echo.Context) error {
+func (h *Handler) UpsertRelationship(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1335,7 +1371,7 @@ func (h *Handler) UpsertRelationship(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) PatchRelationship(c echo.Context) error {
+func (h *Handler) PatchRelationship(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1375,7 +1411,7 @@ func (h *Handler) PatchRelationship(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteRelationship(c echo.Context) error {
+func (h *Handler) DeleteRelationship(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1424,7 +1460,7 @@ func (h *Handler) DeleteRelationship(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships/{id}/restore [post]
 // @Security     bearerAuth
-func (h *Handler) RestoreRelationship(c echo.Context) error {
+func (h *Handler) RestoreRelationship(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1458,7 +1494,7 @@ func (h *Handler) RestoreRelationship(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships/{id}/history [get]
 // @Security     bearerAuth
-func (h *Handler) GetRelationshipHistory(c echo.Context) error {
+func (h *Handler) GetRelationshipHistory(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1500,7 +1536,7 @@ func (h *Handler) GetRelationshipHistory(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/fts [get]
 // @Security     bearerAuth
-func (h *Handler) FTSSearch(c echo.Context) error {
+func (h *Handler) FTSSearch(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1571,7 +1607,7 @@ func (h *Handler) FTSSearch(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/vector-search [post]
 // @Security     bearerAuth
-func (h *Handler) VectorSearch(c echo.Context) error {
+func (h *Handler) VectorSearch(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1610,7 +1646,7 @@ func (h *Handler) VectorSearch(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Missing graph:search:debug scope"
 // @Router       /api/graph/search [post]
 // @Security     bearerAuth
-func (h *Handler) HybridSearch(c echo.Context) error {
+func (h *Handler) HybridSearch(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID, err := auth.GetProjectUUID(c)
@@ -1681,7 +1717,7 @@ func (h *Handler) HybridSearch(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/tags [get]
 // @Security     bearerAuth
-func (h *Handler) GetTags(c echo.Context) error {
+func (h *Handler) GetTags(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1724,7 +1760,7 @@ func (h *Handler) GetTags(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/bulk-update-status [post]
 // @Security     bearerAuth
-func (h *Handler) BulkUpdateStatus(c echo.Context) error {
+func (h *Handler) BulkUpdateStatus(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1766,7 +1802,7 @@ func (h *Handler) BulkUpdateStatus(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/search-with-neighbors [post]
 // @Security     bearerAuth
-func (h *Handler) SearchWithNeighbors(c echo.Context) error {
+func (h *Handler) SearchWithNeighbors(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1814,7 +1850,7 @@ func (h *Handler) SearchWithNeighbors(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/{id}/similar [get]
 // @Security     bearerAuth
-func (h *Handler) GetSimilarObjects(c echo.Context) error {
+func (h *Handler) GetSimilarObjects(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1898,7 +1934,7 @@ func (h *Handler) GetSimilarObjects(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/expand [post]
 // @Security     bearerAuth
-func (h *Handler) ExpandGraph(c echo.Context) error {
+func (h *Handler) ExpandGraph(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1943,7 +1979,7 @@ func (h *Handler) ExpandGraph(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/traverse [post]
 // @Security     bearerAuth
-func (h *Handler) TraverseGraph(c echo.Context) error {
+func (h *Handler) TraverseGraph(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -1985,7 +2021,7 @@ func (h *Handler) TraverseGraph(c echo.Context) error {
 // @Failure      400 {object} apperror.Error "Invalid project"
 // @Router       /api/graph/extraction-backlog [get]
 // @Security     bearerAuth
-func (h *Handler) ExtractionBacklog(c echo.Context) error {
+func (h *Handler) ExtractionBacklog(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return apperror.ErrBadRequest.WithMessage("invalid project_id")
@@ -2010,7 +2046,7 @@ func (h *Handler) ExtractionBacklog(c echo.Context) error {
 // @Failure      400 {object} apperror.Error "Invalid request"
 // @Router       /api/graph/extraction-backlog/merge [post]
 // @Security     bearerAuth
-func (h *Handler) MergeExtractionBacklog(c echo.Context) error {
+func (h *Handler) MergeExtractionBacklog(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return apperror.ErrBadRequest.WithMessage("invalid project_id")
@@ -2046,7 +2082,7 @@ func (h *Handler) MergeExtractionBacklog(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/branches/{targetBranchId}/merge [post]
 // @Security     bearerAuth
-func (h *Handler) MergeBranch(c echo.Context) error {
+func (h *Handler) MergeBranch(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2073,7 +2109,14 @@ func (h *Handler) MergeBranch(c echo.Context) error {
 		return apperror.ErrBadRequest.WithMessage("source_branch_id is required")
 	}
 
-	result, err := h.svc.MergeBranch(c.Request().Context(), projectID, targetBranchID, &req)
+	// A merge versions the objects it applies, so the write-policy guard needs
+	// the acting user: the request context carries no actor stamp of its own
+	// (#1701).
+	ctx := c.Request().Context()
+	if actorID, _ := getUserID(c); actorID != nil {
+		ctx = auth.WithActor(ctx, ActorUser, actorID)
+	}
+	result, err := h.svc.MergeBranch(ctx, projectID, targetBranchID, &req)
 	if err != nil {
 		return err
 	}
@@ -2094,7 +2137,7 @@ func (h *Handler) MergeBranch(c echo.Context) error {
 // @Param        branchId path string true "Source branch ID"
 // @Success      200 {object} MergeReadinessResponse
 // @Router       /api/graph/branches/{branchId}/merge-readiness [get]
-func (h *Handler) MergeReadiness(c echo.Context) error {
+func (h *Handler) MergeReadiness(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2130,7 +2173,7 @@ func (h *Handler) MergeReadiness(c echo.Context) error {
 // @Param        target query string false "Target branch ID or 'main' (default 'main')"
 // @Success      200 {object} BranchMergeResponse
 // @Router       /api/graph/branches/{branchId}/compare [get]
-func (h *Handler) CompareBranches(c echo.Context) error {
+func (h *Handler) CompareBranches(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2181,7 +2224,7 @@ func (h *Handler) CompareBranches(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/analytics/most-accessed [get]
 // @Security     bearerAuth
-func (h *Handler) GetMostAccessed(c echo.Context) error {
+func (h *Handler) GetMostAccessed(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2223,7 +2266,7 @@ func (h *Handler) GetMostAccessed(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/analytics/unused [get]
 // @Security     bearerAuth
-func (h *Handler) GetUnused(c echo.Context) error {
+func (h *Handler) GetUnused(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2269,7 +2312,7 @@ func (h *Handler) GetUnused(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/bulk [post]
 // @Security     bearerAuth
-func (h *Handler) BulkCreateObjects(c echo.Context) error {
+func (h *Handler) BulkCreateObjects(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2310,7 +2353,7 @@ func (h *Handler) BulkCreateObjects(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/bulk-update [post]
 // @Security     bearerAuth
-func (h *Handler) BulkUpdateObjects(c echo.Context) error {
+func (h *Handler) BulkUpdateObjects(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2351,7 +2394,7 @@ func (h *Handler) BulkUpdateObjects(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships/bulk [post]
 // @Security     bearerAuth
-func (h *Handler) BulkCreateRelationships(c echo.Context) error {
+func (h *Handler) BulkCreateRelationships(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2392,7 +2435,7 @@ func (h *Handler) BulkCreateRelationships(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/bulk-upsert [post]
 // @Security     bearerAuth
-func (h *Handler) BulkUpsertObjects(c echo.Context) error {
+func (h *Handler) BulkUpsertObjects(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2433,7 +2476,7 @@ func (h *Handler) BulkUpsertObjects(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/relationships/bulk-upsert [post]
 // @Security     bearerAuth
-func (h *Handler) BulkUpsertRelationships(c echo.Context) error {
+func (h *Handler) BulkUpsertRelationships(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2474,7 +2517,7 @@ func (h *Handler) BulkUpsertRelationships(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/subgraph [post]
 // @Security     bearerAuth
-func (h *Handler) CreateSubgraph(c echo.Context) error {
+func (h *Handler) CreateSubgraph(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2521,7 +2564,7 @@ func (h *Handler) CreateSubgraph(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Branch name already exists"
 // @Router       /api/graph/branches/{id}/fork [post]
 // @Security     bearerAuth
-func (h *Handler) ForkBranch(c echo.Context) error {
+func (h *Handler) ForkBranch(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2573,7 +2616,7 @@ func (h *Handler) ForkBranch(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/graph/objects/bulk-action [post]
 // @Security     bearerAuth
-func (h *Handler) BulkAction(c echo.Context) error {
+func (h *Handler) BulkAction(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2611,7 +2654,7 @@ func (h *Handler) BulkAction(c echo.Context) error {
 // @Param        chunks     query bool   false "Also re-enqueue the project's document chunks, which have no other bulk re-embed path (default: false)"
 // @Success      200 {object} ReindexEmbeddingsResponse
 // @Router       /api/graph/reindex-embeddings [post]
-func (h *Handler) ReindexEmbeddings(c echo.Context) error {
+func (h *Handler) ReindexEmbeddings(c *echo.Context) error {
 
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
@@ -2648,7 +2691,7 @@ func (h *Handler) ReindexEmbeddings(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Replayed generation or an ownership conflict"
 // @Router       /api/graph/changesets [post]
 // @Security     bearerAuth
-func (h *Handler) ApplyChangeset(c echo.Context) error {
+func (h *Handler) ApplyChangeset(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return apperror.NewBadRequest("invalid project_id")
@@ -2684,7 +2727,7 @@ func (h *Handler) ApplyChangeset(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Source not found in this project"
 // @Router       /api/graph/sources/{id}/outcomes [get]
 // @Security     bearerAuth
-func (h *Handler) ListSourceOutcomes(c echo.Context) error {
+func (h *Handler) ListSourceOutcomes(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return apperror.NewBadRequest("invalid project_id")
@@ -2724,7 +2767,7 @@ func (h *Handler) ListSourceOutcomes(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Object not found"
 // @Router       /api/graph/objects/{id}/contributions [get]
 // @Security     bearerAuth
-func (h *Handler) GetObjectContributions(c echo.Context) error {
+func (h *Handler) GetObjectContributions(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return apperror.NewBadRequest("invalid project_id")

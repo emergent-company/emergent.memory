@@ -3,10 +3,13 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -250,5 +253,76 @@ func TestClientListCheckSuiteRuns(t *testing.T) {
 	}
 	if len(runs) != 2 || runs[0].Name != "build" || runs[0].Conclusion != "failure" {
 		t.Fatalf("runs = %#v", runs)
+	}
+}
+
+// TestClientCompletesSupersededCheckRuns pins #1534: publishing a new check run
+// for a head must complete any older run of the same name still in_progress,
+// with the recorded superseded reason, and leave the new run alone.
+func TestClientCompletesSupersededCheckRuns(t *testing.T) {
+	var mu sync.Mutex
+	statuses := map[int64]string{3: "in_progress", 4: "completed", 7: "in_progress"}
+	patches := map[int64]map[string]any{}
+	var listQuery url.Values
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/check-runs":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":7}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/commits/head-sha/check-runs":
+			mu.Lock()
+			listQuery = r.URL.Query()
+			runs := make([]map[string]any, 0, len(statuses))
+			for id, status := range statuses {
+				runs = append(runs, map[string]any{"id": id, "name": "reviewed", "status": status})
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/check-runs/"):
+			var id int64
+			_, _ = fmt.Sscanf(r.URL.Path, "/repos/owner/repo/check-runs/%d", &id)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			patches[id] = body
+			statuses[id] = "completed"
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	c := NewClient(server.URL, "ghs_test", server.Client())
+	if err := c.CreateCheck(context.Background(), "owner/repo", "head-sha", "reviewed", "in_progress", "", "reviewed: pending", "waiting"); err != nil {
+		t.Fatalf("CreateCheck: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(patches) != 1 {
+		t.Fatalf("patched runs = %#v, want only the stale run", patches)
+	}
+	stale, ok := patches[3]
+	if !ok {
+		t.Fatalf("patched runs = %#v, want stale run 3", patches)
+	}
+	if stale["status"] != "completed" || stale["conclusion"] != "neutral" {
+		t.Fatalf("superseded body = %#v, want completed/neutral", stale)
+	}
+	out, _ := stale["output"].(map[string]any)
+	if out["title"] != supersededCheckTitle || out["summary"] != supersededCheckSummary {
+		t.Fatalf("superseded output = %#v, want the recorded reason", stale["output"])
+	}
+	if _, ok := patches[7]; ok {
+		t.Fatal("the run just published must not be completed by its own sweep")
+	}
+	if _, ok := patches[4]; ok {
+		t.Fatal("an already completed run must not be patched")
+	}
+	if listQuery.Get("check_name") != "reviewed" || listQuery.Get("status") != "in_progress" || listQuery.Get("filter") != "all" {
+		t.Fatalf("list query = %q, want check_name=reviewed&status=in_progress&filter=all", listQuery.Encode())
 	}
 }

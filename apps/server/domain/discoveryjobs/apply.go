@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/extraction"
 	"github.com/emergent-company/emergent.memory/domain/pipeline"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
@@ -61,6 +63,45 @@ func gateApplyTypes(pol pipeline.Policy, types []DiscoveredType) (accepted []str
 		}
 	}
 	return accepted, decisions
+}
+
+// projectTypeCount reports how many of the accepted type names the shipped
+// catalogue does not already declare, which is what discovery.max_total_types
+// budgets. Catalogue types are baseline vocabulary, so counting them would make
+// the budget decay with every catalogue batch: at the default 200 with a
+// 192-type catalogue only eight types of headroom were left, and once the
+// catalogue passed 200 a full-catalogue accept was refused no matter what the
+// policy said, because the validate cap held the field at the same 200 (#1546).
+// Only types the run would install beyond the catalogue consume the budget.
+//
+// Names are folded as the rest of the catalogue consumers fold them (the
+// registry's type-name uniqueness is case-insensitive), so a discovered
+// spelling that differs only in case from a catalogue type is still baseline.
+// A service with no loaded catalogue (tests, or a build where the embedded
+// dataset failed to load) falls back to counting every accepted type, the
+// pre-#1546 behaviour.
+func projectTypeCount(cat *catalog.Catalog, accepted []string) int {
+	if cat == nil || len(cat.Types) == 0 {
+		return len(accepted)
+	}
+	declared := make(map[string]struct{}, len(cat.Types))
+	for _, t := range cat.Types {
+		declared[strings.ToLower(strings.TrimSpace(t.Name))] = struct{}{}
+	}
+	n := 0
+	for _, name := range accepted {
+		if _, ok := declared[strings.ToLower(strings.TrimSpace(name))]; !ok {
+			n++
+		}
+	}
+	return n
+}
+
+// exceedsTypeBudget reports whether the accepted types would take the project
+// past its discovery.max_total_types budget, counting only types the shipped
+// catalogue does not declare. See projectTypeCount.
+func exceedsTypeBudget(cat *catalog.Catalog, accepted []string, budget int) bool {
+	return projectTypeCount(cat, accepted) > budget
 }
 
 // validTypeName rejects discovered type names that would be unsafe to promote
@@ -147,6 +188,12 @@ func (s *Service) maybeAutoApply(ctx context.Context, projectID, jobID, schemaID
 	}
 	isExtend := installed != nil
 
+	// newTypes is the requested set minus what the project already holds. It
+	// deliberately never includes the catalogue ancestors the apply projects: a
+	// projected ancestor is a structural row that makes a requested type's
+	// declared parent resolvable, not a new concept, and its addition is bounded
+	// by the catalogue's depth (design D13). Counting it would charge a run twice
+	// for one type and decline a run that is well inside the budget.
 	newTypes := make([]string, 0, len(accepted))
 	for _, name := range accepted {
 		if !registered[name] {
@@ -158,7 +205,12 @@ func (s *Service) maybeAutoApply(ctx context.Context, projectID, jobID, schemaID
 	case isExtend && len(newTypes) > pol.Apply.MaxNewTypesPerRun:
 		decline("too many new types in one run")
 		return
-	case len(accepted) > pol.Discovery.MaxTotalTypes:
+	// max_total_types bounds the types a run would install that the shipped
+	// catalogue does not declare, not the accepted set: a catalogue type is
+	// baseline vocabulary every project may carry, so counting it would make the
+	// budget decay with every catalogue batch (#1546). The projected ancestors are
+	// written after this gate and are counted by neither budget.
+	case exceedsTypeBudget(s.catalog, accepted, pol.Discovery.MaxTotalTypes):
 		decline("would exceed max_total_types")
 		return
 	}

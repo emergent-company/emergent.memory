@@ -6,14 +6,14 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
 
 // requestBaseURL derives the public base URL (scheme://host) from a request.
-func requestBaseURL(c echo.Context) string {
+func requestBaseURL(c *echo.Context) string {
 	scheme := "https"
 	if c.Request().TLS == nil && c.Request().Header.Get("X-Forwarded-Proto") == "" {
 		scheme = "http"
@@ -39,7 +39,7 @@ func requestBaseURL(c echo.Context) string {
 // @Failure      422 {object} apperror.Error "Invalid allowlist or email address"
 // @Router       /api/projects/{projectId}/mcp/shares [post]
 // @Security     bearerAuth
-func (h *Handler) HandleCreateShareInstance(c echo.Context) error {
+func (h *Handler) HandleCreateShareInstance(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -105,7 +105,7 @@ func (h *Handler) recordShareRecipients(ctx context.Context, projectID, userID, 
 }
 
 // HandleListShareInstances handles GET /api/projects/:projectId/mcp/shares.
-func (h *Handler) HandleListShareInstances(c echo.Context) error {
+func (h *Handler) HandleListShareInstances(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -119,7 +119,7 @@ func (h *Handler) HandleListShareInstances(c echo.Context) error {
 }
 
 // HandleGetShareInstance handles GET /api/projects/:projectId/mcp/shares/:id.
-func (h *Handler) HandleGetShareInstance(c echo.Context) error {
+func (h *Handler) HandleGetShareInstance(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	id := c.Param("id")
@@ -134,7 +134,7 @@ func (h *Handler) HandleGetShareInstance(c echo.Context) error {
 }
 
 // HandleUpdateShareInstance handles PATCH /api/projects/:projectId/mcp/shares/:id.
-func (h *Handler) HandleUpdateShareInstance(c echo.Context) error {
+func (h *Handler) HandleUpdateShareInstance(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	id := c.Param("id")
@@ -155,7 +155,7 @@ func (h *Handler) HandleUpdateShareInstance(c echo.Context) error {
 }
 
 // HandleRevokeShareInstance handles DELETE /api/projects/:projectId/mcp/shares/:id.
-func (h *Handler) HandleRevokeShareInstance(c echo.Context) error {
+func (h *Handler) HandleRevokeShareInstance(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	id := c.Param("id")
@@ -184,7 +184,7 @@ func (h *Handler) HandleRevokeShareInstance(c echo.Context) error {
 // @Failure      422 {object} apperror.Error "Invalid email address"
 // @Router       /api/projects/{projectId}/mcp/shares/{id}/rotate [post]
 // @Security     bearerAuth
-func (h *Handler) HandleRotateShareInstance(c echo.Context) error {
+func (h *Handler) HandleRotateShareInstance(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	id := c.Param("id")
@@ -235,7 +235,7 @@ func (h *Handler) HandleRotateShareInstance(c echo.Context) error {
 // @Failure      422 {object} apperror.Error "Invalid email address, or the key is not recoverable"
 // @Router       /api/projects/{projectId}/mcp/shares/{id}/invite [post]
 // @Security     bearerAuth
-func (h *Handler) HandleInviteShareInstance(c echo.Context) error {
+func (h *Handler) HandleInviteShareInstance(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	id := c.Param("id")
@@ -288,7 +288,7 @@ func (h *Handler) HandleInviteShareInstance(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Project admin required"
 // @Router       /api/projects/{projectId}/mcp/tools [get]
 // @Security     bearerAuth
-func (h *Handler) HandleListToolCatalog(c echo.Context) error {
+func (h *Handler) HandleListToolCatalog(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	if projectID == "" {

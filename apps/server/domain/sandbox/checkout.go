@@ -77,10 +77,7 @@ func (cs *CheckoutService) CloneRepository(ctx context.Context, provider Provide
 			}
 		}
 
-		cmd := fmt.Sprintf("git clone --depth 1 %q %q 2>&1", cloneURL, destPath)
-		if branch != "" && !isSHA(branch) {
-			cmd = fmt.Sprintf("git clone --depth 1 --branch %q %q %q 2>&1", branch, cloneURL, destPath)
-		}
+		cmd := gitCloneCommand(cloneURL, branch, destPath)
 
 		result, err := provider.Exec(ctx, providerID, &ExecRequest{
 			Command:   cmd,
@@ -105,7 +102,7 @@ func (cs *CheckoutService) CloneRepository(ctx context.Context, provider Provide
 			})
 
 			checkoutResult, err := provider.Exec(ctx, providerID, &ExecRequest{
-				Command:   fmt.Sprintf("git checkout %q 2>&1", branch),
+				Command:   gitCheckoutRefCommand(branch),
 				Workdir:   destPath,
 				TimeoutMs: 30000,
 			})
@@ -362,10 +359,7 @@ func (cs *CheckoutService) configureGitIdentity(ctx context.Context, provider Pr
 		cs.log.Debug("using default git identity (no GitHub App configured)")
 	}
 
-	cmd := fmt.Sprintf(
-		`git config user.name %q && git config user.email %q`,
-		name, email,
-	)
+	cmd := gitConfigureIdentityCommand(name, email)
 	_, execErr := provider.Exec(ctx, providerID, &ExecRequest{
 		Command: cmd,
 		Workdir: "/workspace",
@@ -458,4 +452,30 @@ var shaPattern = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
 
 func isSHA(s string) bool {
 	return shaPattern.MatchString(s)
+}
+
+// gitCloneCommand builds the clone invocation for CloneRepository. cloneURL,
+// branch and destPath can carry caller- or importer-chosen data (a fork URL, a
+// template branch), so each is a single-quoted POSIX word: %q still expands
+// $(…), backticks and $VAR inside its double quotes.
+func gitCloneCommand(cloneURL, branch, destPath string) string {
+	if branch != "" && !isSHA(branch) {
+		return fmt.Sprintf("git clone --depth 1 --branch %s %s %s 2>&1",
+			shellQuoteArg(branch), shellQuoteArg(cloneURL), shellQuoteArg(destPath))
+	}
+	return fmt.Sprintf("git clone --depth 1 %s %s 2>&1",
+		shellQuoteArg(cloneURL), shellQuoteArg(destPath))
+}
+
+// gitCheckoutRefCommand builds the SHA checkout for CloneRepository.
+func gitCheckoutRefCommand(ref string) string {
+	return fmt.Sprintf("git checkout %s 2>&1", shellQuoteArg(ref))
+}
+
+// gitConfigureIdentityCommand builds the git identity setup. name/email come from
+// the GitHub App or the stored bot identity, neither of which is trusted as
+// shell syntax.
+func gitConfigureIdentityCommand(name, email string) string {
+	return fmt.Sprintf("git config user.name %s && git config user.email %s",
+		shellQuoteArg(name), shellQuoteArg(email))
 }

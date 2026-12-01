@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -189,6 +190,78 @@ func RegisterGovernorModeWatcherLifecycle(lc fx.Lifecycle, gov *governor.Governo
 	})
 }
 
+// RegisterSchemaParitySweepLifecycle runs the schema parity sweep once, shortly
+// after startup.
+//
+// The sweep is log-only and deliberately cannot affect serving: OnStart starts
+// it in a goroutine and returns immediately, so it is not bounded by fx's
+// 15-second startup timeout and cannot fail startup. A divergence — the
+// extraction view and the compiled view disagreeing for a project — is a
+// read-path inconsistency to investigate, not a reason to refuse traffic. The
+// assertion that refuses to serve on a broken tree is the startup type-tree
+// reconciliation, which is a different check and stays as it is.
+//
+// The hook lives on the extraction module because that is where the provider
+// and the comparison live, and because this is the "worker startup" the change
+// names: it runs once per server process, before the HTTP server is listening,
+// but off the startup path.
+//
+// The goroutine also recovers a panic that escapes the sweep for the same
+// reason: a panic on any goroutine takes the whole process down, and this check
+// must never be able to. A panic inside one project's check is recovered by the
+// sweep's own worker instead, so it makes that project unverified and the rest
+// of the sweep still runs; only a panic on the launching goroutine's own work
+// (listing or aggregating) ends the sweep. Either way the panic is logged with
+// SchemaParityAlertMarker rather than crashing a serving process.
+func RegisterSchemaParitySweepLifecycle(lc fx.Lifecycle, db bun.IDB, log *slog.Logger) {
+	// The sweep outlives OnStart, so its cancel is kept for OnStop: a server
+	// shutting down must stop the sweep instead of letting it query a closed
+	// pool. The mutex is belt-and-braces for the shared field; fx runs a hook's
+	// OnStart to completion before its OnStop.
+	var (
+		mu     sync.Mutex
+		cancel context.CancelFunc
+	)
+	lc.Append(fx.Hook{
+		OnStart: func(ctx context.Context) error {
+			sweepCtx, cancelSweep := context.WithTimeout(context.Background(), schemaParitySweepTimeout)
+			mu.Lock()
+			cancel = cancelSweep
+			mu.Unlock()
+			go func() {
+				defer cancelSweep()
+				// The contract is "log-only, cannot hurt the server", and a panic
+				// in any goroutine takes the process down. Swallow one here and
+				// log it with the same alert marker, so a bug in the check is
+				// reported like a divergence instead of crashing a serving
+				// process. This is the last line of defence for work on this
+				// goroutine; the per-project workers recover their own panics.
+				// The sweep ends; it is not retried.
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						if log != nil {
+							log.Error("schema parity sweep panicked; sweep ended",
+								slog.String("alert", SchemaParityAlertMarker),
+								slog.Any("panic", recovered))
+						}
+					}
+				}()
+				RunSchemaParitySweep(sweepCtx, db, log)
+			}()
+			return nil
+		},
+		OnStop: func(ctx context.Context) error {
+			mu.Lock()
+			cancelSweep := cancel
+			mu.Unlock()
+			if cancelSweep != nil {
+				cancelSweep()
+			}
+			return nil
+		},
+	})
+}
+
 // governorWatchInterval is how often the watcher polls the governor's mode.
 const governorWatchInterval = 5 * time.Second
 
@@ -258,6 +331,7 @@ var Module = fx.Module("extraction",
 		RegisterEmbeddingSweepWorkerLifecycle,
 		RegisterBranchSweepWorkerLifecycle,
 		RegisterGovernorModeWatcherLifecycle,
+		RegisterSchemaParitySweepLifecycle,
 		wireConflictReconciler,
 		wireMergeJudge,
 	),
@@ -543,10 +617,24 @@ func provideDocumentParsingJobsService(db bun.IDB, log *slog.Logger, cfg *Extrac
 // document auto-extract paths (issue #1555). The scheduler's stale-job task
 // supplies the "stuck" threshold the retry guard shares with the sweep, so a
 // live run is never requeued out from under its worker.
-func provideObjectExtractionJobsService(db bun.IDB, log *slog.Logger, cfg *ExtractionConfig, modelCfg *modelconfig.Service, staleTask *scheduler.StaleJobCleanupTask) *ObjectExtractionJobsService {
+func provideObjectExtractionJobsService(
+	db bun.IDB,
+	log *slog.Logger,
+	cfg *ExtractionConfig,
+	modelCfg *modelconfig.Service,
+	staleTask *scheduler.StaleJobCleanupTask,
+	graphSvc *graph.Service,
+	schemaProvider *MemorySchemaProvider,
+) *ObjectExtractionJobsService {
 	return NewObjectExtractionJobsService(db, log, cfg.ObjectExtraction).
 		WithGenerativeModelResolver(modelCfg).
-		WithStaleMinutesResolver(staleTask.GetStaleMinutes)
+		WithStaleMinutesResolver(staleTask.GetStaleMinutes).
+		// The quarantine accept action (#1587) writes through the graph service
+		// so the payload is validated against the type's effective schema and a
+		// version row is recorded, and reads the same effective schema the
+		// extraction allowlist used to decide whether the proposed type is now
+		// installed.
+		WithQuarantineAccept(graphSvc, schemaProvider)
 }
 
 // provideMemorySchemaProvider creates template pack schema provider with fx

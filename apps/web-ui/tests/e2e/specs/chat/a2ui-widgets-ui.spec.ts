@@ -8,7 +8,7 @@ import { APPROVAL_DECISIONS } from '../../helpers/approval-controls';
 //
 // An agent streams declarative cards to the client as a single `ui` SSE event
 // (server `pkg/sse` UIEvent → gateway rewriteChatStream passthrough → chat.js
-// renderUI → chat-components.js renderA2UISurface). In production the nine
+// renderUI → chat-components.js renderA2UISurface). In production the eight
 // catalog cards are emitted by a model, so a real turn cannot reliably exercise
 // every card — the same reason agent-proposal-card.spec.ts skips on model
 // deviation. This spec instead intercepts POST /api/chat and fulfils it with a
@@ -29,11 +29,15 @@ const SENTINEL = {
   proposal: 'A2UI_PROPOSAL_SENTINEL',
   approval: 'A2UI_APPROVAL_SENTINEL',
   question: 'A2UI_QUESTION_SENTINEL',
+  questionChoice: 'A2UI_QUESTION_CHOICE_SENTINEL',
+  questionMulti: 'A2UI_QUESTION_MULTI_SENTINEL',
+  questionText: 'A2UI_QUESTION_TEXT_SENTINEL',
+  questionBool: 'A2UI_QUESTION_BOOL_SENTINEL',
+  questionDefault: 'A2UI_QUESTION_DEFAULT_SENTINEL',
   code: 'A2UI_CODE_SENTINEL',
   entityType: 'A2UI_ENTITY_TYPE_SENTINEL',
   entityProp: 'A2UI_ENTITY_PROP_SENTINEL',
   entityRel: 'A2UI_ENTITY_REL_SENTINEL',
-  form: 'Structured input requested',
   todo: 'A2UI_TODO_SENTINEL',
   todoDone: 'A2UI_TODO_DONE_SENTINEL',
   result: 'A2UI_RESULT_SENTINEL',
@@ -68,7 +72,6 @@ const COMPONENTS_SECOND = [
     properties: { name: SENTINEL.entityProp },
     relationships: [{ relation: 'knows', target: SENTINEL.entityRel }],
   },
-  { id: 'object-form-1', component: 'object-form', fields: [{ name: 'title', type: 'string' }] },
   {
     id: 'todo-1',
     component: 'todo',
@@ -99,6 +102,50 @@ const UI_MESSAGES = [
 // the appended cards before the assertions run.
 const SSE_BODY = `data: ${JSON.stringify({ type: 'ui', surfaceId: SURFACE_ID, messages: UI_MESSAGES })}\n\n`;
 
+// One question per advertised interactionType (#1705). The regular surface above
+// only ever sends options, which is why a text/multi/bool question used to
+// render as a card with no control and still pass this lane.
+const QUESTION_SHAPES_FIRST = [
+  {
+    id: 'question-choice',
+    component: 'question',
+    prompt: SENTINEL.questionChoice,
+    interactionType: 'choice',
+    options: [
+      { label: 'Alpha', value: 'alpha' },
+      { label: 'Beta', value: 'beta' },
+    ],
+  },
+  {
+    id: 'question-multi',
+    component: 'question',
+    prompt: SENTINEL.questionMulti,
+    interactionType: 'multi',
+    options: [
+      { label: 'One', value: 'one' },
+      { label: 'Two', value: 'two' },
+    ],
+  },
+  { id: 'question-text', component: 'question', prompt: SENTINEL.questionText, interactionType: 'text' },
+  { id: 'question-bool', component: 'question', prompt: SENTINEL.questionBool, interactionType: 'bool' },
+];
+
+// A prompt-only question (no interactionType, no options) must still be
+// answerable: it defaults to a free-text field.
+const QUESTION_SHAPES_SECOND = [
+  { id: 'question-default', component: 'question', prompt: SENTINEL.questionDefault },
+];
+
+const QUESTION_SHAPES_SSE_BODY = `data: ${JSON.stringify({
+  type: 'ui',
+  surfaceId: SURFACE_ID,
+  messages: [
+    { createSurface: { surfaceId: SURFACE_ID, catalogId: CATALOG_ID } },
+    { updateComponents: { surfaceId: SURFACE_ID, components: QUESTION_SHAPES_FIRST } },
+    { updateComponents: { surfaceId: SURFACE_ID, components: QUESTION_SHAPES_SECOND } },
+  ],
+})}\n\n`;
+
 // Every A2UI card is `chat chat-start memory-rise > card > card-body`
 // (chat-components.js a2uiShell). The assistant bubble in the same stream uses
 // `.chat-bubble`, not `.card-body`, so this stays a2ui-only for this turn.
@@ -121,7 +168,11 @@ async function createAgent(page: Page, name: string): Promise<string> {
 // renderSurfaces seeds an agent, opens /chat, and answers the next turn with an
 // intercepted SSE stream carrying the canned A2UI surface. Returns the agent
 // id for cleanup.
-async function renderSurfaces(page: Page, agentName: string): Promise<string> {
+async function renderSurfaces(
+  page: Page,
+  agentName: string,
+  sseBody: string = SSE_BODY,
+): Promise<string> {
   const agentId = await createAgent(page, agentName);
 
   // Capture the action CustomEvent the card buttons dispatch.
@@ -138,7 +189,7 @@ async function renderSurfaces(page: Page, agentName: string): Promise<string> {
     route.fulfill({
       status: 200,
       headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' },
-      body: SSE_BODY,
+      body: sseBody,
     }),
   );
 
@@ -158,8 +209,8 @@ test.describe('A2UI surface cards', () => {
   test('renders every catalog card and the unknown-component fallback', async ({ page }) => {
     const agentId = await renderSurfaces(page, `E2E A2UI Catalog ${Date.now()}`);
     try {
-      // 9 catalog components + 1 unknown → exactly 10 cards.
-      await expect(page.locator(CARD_BODIES)).toHaveCount(10, { timeout: 15_000 });
+      // 8 catalog components + 1 unknown → exactly 9 cards.
+      await expect(page.locator(CARD_BODIES)).toHaveCount(9, { timeout: 15_000 });
 
       // A UI-only turn must not leave an empty assistant text bubble — the only
       // agent bubbles this turn are the A2UI cards, which render no `.chat-bubble`.
@@ -213,11 +264,6 @@ test.describe('A2UI surface cards', () => {
       await expect(entity.getByText(SENTINEL.entityProp)).toBeVisible();
       await expect(entity.getByText('Relationships')).toBeVisible();
       await expect(entity.getByText(SENTINEL.entityRel)).toBeVisible();
-
-      // object-form — header + not-implemented placeholder (read-only renderer)
-      const form = card(page, SENTINEL.form);
-      await expect(form).toHaveCount(1);
-      await expect(form.getByText(SENTINEL.form)).toBeVisible();
 
       // todo — two read-only checkboxes reflecting done state
       const todo = card(page, SENTINEL.todo);
@@ -298,6 +344,56 @@ test.describe('A2UI surface cards', () => {
         surfaceId: SURFACE_ID,
         action: { componentId: 'question-1', response: 'yes' },
       });
+    } finally {
+      await page.request.delete(`/api/agents/${agentId}`).catch(() => {});
+    }
+  });
+
+  // #1705: every interactionType the catalog advertises gets the control the
+  // canonical question card uses. A shape that drew nothing was still a "card"
+  // to the assertions above, because they only ever sent `options`.
+  test('renders a control for every question interactionType', async ({ page }) => {
+    const agentId = await renderSurfaces(
+      page,
+      `E2E A2UI Question Shapes ${Date.now()}`,
+      QUESTION_SHAPES_SSE_BODY,
+    );
+    try {
+      await expect(page.locator(CARD_BODIES)).toHaveCount(5, { timeout: 15_000 });
+
+      // choice → option rows that answer directly.
+      const choice = card(page, SENTINEL.questionChoice);
+      await expect(choice).toHaveCount(1);
+      await expect(choice.getByRole('button', { name: 'Alpha' })).toBeVisible();
+      await expect(choice.getByRole('button', { name: 'Beta' })).toBeVisible();
+
+      // multi → checkbox rows plus a Submit held disabled until one is picked.
+      const multi = card(page, SENTINEL.questionMulti);
+      await expect(multi).toHaveCount(1);
+      await expect(multi.getByRole('checkbox')).toHaveCount(2);
+      const multiSubmit = multi.getByTestId('chat-question-submit');
+      await expect(multiSubmit).toBeDisabled();
+      await multi.getByRole('checkbox', { name: 'One' }).click();
+      await expect(multiSubmit).toBeEnabled();
+
+      // text → a field plus a Submit disabled while empty.
+      const text = card(page, SENTINEL.questionText);
+      await expect(text).toHaveCount(1);
+      await expect(text.getByTestId('chat-question-input')).toBeVisible();
+      await expect(text.getByTestId('chat-question-submit')).toBeDisabled();
+
+      // bool → a Yes/No pair.
+      const bool = card(page, SENTINEL.questionBool);
+      await expect(bool).toHaveCount(1);
+      await expect(bool.getByRole('button', { name: 'Yes' })).toBeVisible();
+      await expect(bool.getByRole('button', { name: 'No' })).toBeVisible();
+
+      // prompt-only → free text, never an unanswerable card.
+      const fallback = card(page, SENTINEL.questionDefault);
+      await expect(fallback).toHaveCount(1);
+      await expect(fallback.getByTestId('chat-question-input')).toBeVisible();
+
+      await expect(page.locator('#chat-messages span.text-error')).toHaveCount(0);
     } finally {
       await page.request.delete(`/api/agents/${agentId}`).catch(() => {});
     }

@@ -60,8 +60,7 @@ func TestMergeEnrichmentE2E(t *testing.T) {
 func (s *MergeEnrichmentE2ESuite) SetupSuite() {
 	s.ctx = context.Background()
 	testutil.LoadEnvFiles()
-	db, err := testutil.SetupTestDB(s.ctx, "merge_e2e")
-	s.Require().NoError(err, "setup test db")
+	db := testutil.SetupTestDBOrFail(s.T(), s.ctx, "merge_e2e")
 	s.testDB = db
 	s.authToken = "e2e-test-user"
 }

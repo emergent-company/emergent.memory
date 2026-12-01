@@ -11,9 +11,10 @@ on:
     branches: [master, main]
     paths:
       - 'apps/cli/**'
-      # apps/cli/go.mod carries a `replace` to the local SDK module; rebuild the
-      # dev channel when the linked SDK changes too.
+      # apps/cli/go.mod carries `replace` directives to the local SDK and shared
+      # bundle modules; rebuild the dev channel when either linked module changes.
       - 'apps/server/pkg/sdk/**'
+      - 'apps/server/pkg/skillbundle/**'
       - '.github/workflows/cli-dev.yml'
       - 'scripts/gen-manifest.sh'
 

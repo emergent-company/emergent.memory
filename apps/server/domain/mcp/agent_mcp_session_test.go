@@ -575,7 +575,7 @@ func TestAgentEndpointSessionEndToEnd(t *testing.T) {
 
 	// 1. tools/list shows exactly the fixed five-tool catalog.
 	c, rec := agentEndpointRequest(t, "tools/list", nil, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	tools := listedToolNames(t, rec)
 	assert.ElementsMatch(t, []string{
 		agentCallToolName, agentStartSessionToolName, agentContinueSessionToolName,
@@ -585,19 +585,19 @@ func TestAgentEndpointSessionEndToEnd(t *testing.T) {
 
 	// 2. call_agent returns the bare text reply (no envelope).
 	c, rec = agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentCallToolName, Arguments: map[string]any{"message": "ping"}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	assert.Equal(t, "agent says hi", toolCallText(t, rec))
 
 	// 3. start_session then continue_session share context (one ADK session key).
 	c, rec = agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentStartSessionToolName, Arguments: map[string]any{"message": "turn one"}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	startEnv := toolCallEnvelope(t, rec)
 	require.True(t, startEnv["ok"].(bool))
 	ref := startEnv["data"].(map[string]any)["session_id"].(string)
 	require.NotEmpty(t, ref)
 
 	c, rec = agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentContinueSessionToolName, Arguments: map[string]any{"session_id": ref, "message": "turn two"}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	contEnv := toolCallEnvelope(t, rec)
 	require.True(t, contEnv["ok"].(bool))
 	assert.Equal(t, ref, contEnv["data"].(map[string]any)["session_id"])
@@ -607,13 +607,13 @@ func TestAgentEndpointSessionEndToEnd(t *testing.T) {
 
 	// 4. get_session / list_sessions reflect the session.
 	c, rec = agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentGetSessionToolName, Arguments: map[string]any{"session_id": ref}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	getEnv := toolCallEnvelope(t, rec)
 	require.True(t, getEnv["ok"].(bool))
 	assert.Equal(t, float64(2), getEnv["data"].(map[string]any)["turn_count"])
 
 	c, rec = agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentListSessionsToolName, Arguments: map[string]any{}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	listEnv := toolCallEnvelope(t, rec)
 	require.True(t, listEnv["ok"].(bool))
 	sessions := listEnv["data"].(map[string]any)["sessions"].([]any)
@@ -623,7 +623,7 @@ func TestAgentEndpointSessionEndToEnd(t *testing.T) {
 	// 5. revoking the key rejects it at the endpoint.
 	require.NoError(t, f.keys.RevokeKey(context.Background(), "key-1", time.Now().UTC()))
 	c, rec = agentEndpointRequest(t, "tools/list", nil, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	assert.Equal(t, 403, rec.Code)
 }
 

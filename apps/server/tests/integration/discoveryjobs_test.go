@@ -71,10 +71,7 @@ func TestDiscoveryJobsSuite(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func (s *DiscoveryJobsTestSuite) SetupSuite() {
-	testDB, err := testutil.SetupTestDB(s.T().Context(), "discoveryjobs")
-	if err != nil {
-		s.T().Skipf("test DB unavailable: %v", err)
-	}
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.T().Context(), "discoveryjobs")
 	s.testDB = testDB
 	s.authToken = "e2e-test-user"
 }
@@ -832,8 +829,7 @@ func TestFinalizeDiscovery_EnrichMode(t *testing.T) {
 	skipDiscoveryEnrich(t)
 	ctx := context.Background()
 
-	testDB, err := testutil.SetupTestDB(ctx, "discenrich")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "discenrich")
 	defer testDB.Close()
 
 	require.NoError(t, testutil.SetupTestFixtures(ctx, testDB.DB))
@@ -936,8 +932,7 @@ func TestFinalizeDiscovery_CreateRichMode(t *testing.T) {
 	skipDiscoveryEnrich(t)
 	ctx := context.Background()
 
-	testDB, err := testutil.SetupTestDB(ctx, "disccreaterich")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "disccreaterich")
 	defer testDB.Close()
 
 	require.NoError(t, testutil.SetupTestFixtures(ctx, testDB.DB))
@@ -1104,15 +1099,14 @@ func TestRememberEnrichPolicy(t *testing.T) {
 	skipDiscoveryEnrich(t)
 	ctx := context.Background()
 
-	testDB, err := testutil.SetupTestDB(ctx, "remenrich")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "remenrich")
 	defer testDB.Close()
 
 	require.NoError(t, testutil.SetupTestFixtures(ctx, testDB.DB))
 
 	orgID := uuid.New().String()
 	projectID := uuid.New().String()
-	err = testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
+	err := testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
 	require.NoError(t, err)
 
 	svr := testutil.NewTestServerWithLLM(testDB)
@@ -1204,15 +1198,14 @@ func TestRememberAskPolicy_PausesForConfirmation(t *testing.T) {
 	skipDiscoveryEnrich(t)
 	ctx := context.Background()
 
-	testDB, err := testutil.SetupTestDB(ctx, "remask")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "remask")
 	defer testDB.Close()
 
 	require.NoError(t, testutil.SetupTestFixtures(ctx, testDB.DB))
 
 	orgID := uuid.New().String()
 	projectID := uuid.New().String()
-	err = testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
+	err := testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
 	require.NoError(t, err)
 
 	svr := testutil.NewTestServerWithLLM(testDB)
@@ -1277,15 +1270,14 @@ func TestForgetAskStrategy_PausesForConfirmation(t *testing.T) {
 	skipDiscoveryEnrich(t)
 	ctx := context.Background()
 
-	testDB, err := testutil.SetupTestDB(ctx, "frgask")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "frgask")
 	defer testDB.Close()
 
 	require.NoError(t, testutil.SetupTestFixtures(ctx, testDB.DB))
 
 	orgID := uuid.New().String()
 	projectID := uuid.New().String()
-	err = testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
+	err := testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
 	require.NoError(t, err)
 
 	// Seed a graph object to forget.
@@ -1799,15 +1791,14 @@ func TestReExtractionComparison(t *testing.T) {
 	skipDiscoveryEnrich(t)
 	ctx := context.Background()
 
-	testDB, err := testutil.SetupTestDB(ctx, "reextract")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "reextract")
 	defer testDB.Close()
 
 	require.NoError(t, testutil.SetupTestFixtures(ctx, testDB.DB))
 
 	orgID := uuid.New().String()
 	projectID := uuid.New().String()
-	err = testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
+	err := testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
 	require.NoError(t, err)
 
 	svr := testutil.NewTestServerWithLLM(testDB)
@@ -1937,15 +1928,14 @@ func TestReExtractionFriends(t *testing.T) {
 	skipDiscoveryEnrich(t)
 	ctx := context.Background()
 
-	testDB, err := testutil.SetupTestDB(ctx, "friendsrex")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "friendsrex")
 	defer testDB.Close()
 
 	require.NoError(t, testutil.SetupTestFixtures(ctx, testDB.DB))
 
 	orgID := uuid.New().String()
 	projectID := uuid.New().String()
-	err = testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
+	err := testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
 	require.NoError(t, err)
 
 	svr := testutil.NewTestServerWithLLM(testDB)
@@ -2063,15 +2053,14 @@ func TestReExtractionFriendsE02(t *testing.T) {
 	skipDiscoveryEnrich(t)
 	ctx := context.Background()
 
-	testDB, err := testutil.SetupTestDB(ctx, "friendse02")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "friendse02")
 	defer testDB.Close()
 
 	require.NoError(t, testutil.SetupTestFixtures(ctx, testDB.DB))
 
 	orgID := uuid.New().String()
 	projectID := uuid.New().String()
-	err = testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
+	err := testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
 	require.NoError(t, err)
 
 	svr := testutil.NewTestServerWithLLM(testDB)
@@ -2274,14 +2263,13 @@ func TestReExtractionFriendsE03(t *testing.T) {
 	skipDiscoveryEnrich(t)
 	ctx := context.Background()
 
-	testDB, err := testutil.SetupTestDB(ctx, "friendse05")
-	require.NoError(t, err)
+	testDB := testutil.SetupTestDBOrFail(t, ctx, "friendse05")
 	defer testDB.Close()
 
 	require.NoError(t, testutil.SetupTestFixtures(ctx, testDB.DB))
 	orgID := uuid.New().String()
 	projectID := uuid.New().String()
-	err = testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
+	err := testutil.SetupFullTestProject(ctx, testDB.DB, orgID, projectID)
 	require.NoError(t, err)
 	svr := testutil.NewTestServerWithLLM(testDB)
 	client := testutil.NewHTTPClient(svr.Echo)

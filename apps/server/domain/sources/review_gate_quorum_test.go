@@ -134,6 +134,12 @@ func TestReviewGateStatusRequiresQuorum(t *testing.T) {
 func TestPublishReviewGateGreensASatisfiedQuorum(t *testing.T) {
 	newServer := func(body *map[string]any) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Publishing a reviewed check first sweeps any older in_progress run
+			// for the same head (#1534); this fake has none.
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs") {
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0, "check_runs": []any{}})
+				return
+			}
 			require.Equal(t, "/repos/acme/repo/check-runs", r.URL.Path)
 			require.NoError(t, json.NewDecoder(r.Body).Decode(body))
 			w.WriteHeader(http.StatusCreated)

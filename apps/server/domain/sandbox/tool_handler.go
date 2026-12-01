@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -18,7 +18,7 @@ const (
 
 // getWorkspaceAndProvider validates the workspace ID, checks status, and returns the workspace + provider.
 // It also updates last_used_at asynchronously.
-func (h *Handler) getWorkspaceAndProvider(c echo.Context) (*WorkspaceResponse, Provider, error) {
+func (h *Handler) getWorkspaceAndProvider(c *echo.Context) (*WorkspaceResponse, Provider, error) {
 	user := auth.GetUser(c)
 	if user == nil {
 		return nil, nil, apperror.ErrUnauthorized
@@ -72,7 +72,7 @@ func (h *Handler) getWorkspaceAndProvider(c echo.Context) (*WorkspaceResponse, P
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/{id}/bash [post]
 // @Security     bearerAuth
-func (h *Handler) BashTool(c echo.Context) error {
+func (h *Handler) BashTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -133,7 +133,7 @@ func (h *Handler) BashTool(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "File not found"
 // @Router       /api/v1/agent/sandboxes/{id}/read [post]
 // @Security     bearerAuth
-func (h *Handler) ReadTool(c echo.Context) error {
+func (h *Handler) ReadTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -181,7 +181,7 @@ func (h *Handler) ReadTool(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/{id}/write [post]
 // @Security     bearerAuth
-func (h *Handler) WriteTool(c echo.Context) error {
+func (h *Handler) WriteTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -223,7 +223,7 @@ func (h *Handler) WriteTool(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "File not found"
 // @Router       /api/v1/agent/sandboxes/{id}/edit [post]
 // @Security     bearerAuth
-func (h *Handler) EditTool(c echo.Context) error {
+func (h *Handler) EditTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -244,7 +244,7 @@ func (h *Handler) EditTool(c echo.Context) error {
 
 	// Read the current file content (without line numbers)
 	readResult, err := provider.Exec(ctx, ws.ProviderWorkspaceID, &ExecRequest{
-		Command: fmt.Sprintf("cat %q", req.FilePath),
+		Command: editReadCommand(req.FilePath),
 	})
 	if err != nil {
 		return apperror.NewInternal("failed to read file for editing", err)
@@ -319,7 +319,7 @@ func (h *Handler) EditTool(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/{id}/glob [post]
 // @Security     bearerAuth
-func (h *Handler) GlobTool(c echo.Context) error {
+func (h *Handler) GlobTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -366,7 +366,7 @@ func (h *Handler) GlobTool(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/{id}/grep [post]
 // @Security     bearerAuth
-func (h *Handler) GrepTool(c echo.Context) error {
+func (h *Handler) GrepTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -385,15 +385,7 @@ func (h *Handler) GrepTool(c echo.Context) error {
 		searchPath = workspaceDir
 	}
 
-	// Build grep command
-	// Use grep -rn for recursive search with line numbers
-	// Use -E for extended regex support
-	cmd := fmt.Sprintf("grep -rnE %q %q", req.Pattern, searchPath)
-	if req.Include != "" {
-		cmd = fmt.Sprintf("grep -rnE --include=%q %q %q", req.Include, req.Pattern, searchPath)
-	}
-	// Limit output to prevent overwhelming results
-	cmd += " 2>/dev/null || true"
+	cmd := grepToolCommand(req.Pattern, req.Include, searchPath)
 
 	result, err := provider.Exec(c.Request().Context(), ws.ProviderWorkspaceID, &ExecRequest{
 		Command:   cmd,
@@ -462,7 +454,7 @@ func parseGrepOutput(output string) []GrepMatch {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/agent/sandboxes/{id}/git [post]
 // @Security     bearerAuth
-func (h *Handler) GitTool(c echo.Context) error {
+func (h *Handler) GitTool(c *echo.Context) error {
 	ws, provider, err := h.getWorkspaceAndProvider(c)
 	if err != nil {
 		return err
@@ -490,15 +482,7 @@ func (h *Handler) GitTool(c echo.Context) error {
 			return apperror.NewBadRequest("message is required for commit action")
 		}
 		// Stage specified files or all changes
-		if len(req.Files) > 0 {
-			fileArgs := make([]string, len(req.Files))
-			for i, f := range req.Files {
-				fileArgs[i] = fmt.Sprintf("%q", f)
-			}
-			cmd = fmt.Sprintf("git add %s && git commit -m %q", strings.Join(fileArgs, " "), req.Message)
-		} else {
-			cmd = fmt.Sprintf("git add -A && git commit -m %q", req.Message)
-		}
+		cmd = gitCommitToolCommand(req.Message, req.Files)
 	case "push":
 		// Push uses server-managed credentials via checkout service
 		if h.checkoutSvc != nil {
@@ -525,7 +509,7 @@ func (h *Handler) GitTool(c echo.Context) error {
 		if req.Branch == "" {
 			return apperror.NewBadRequest("branch is required for checkout action")
 		}
-		cmd = fmt.Sprintf("git checkout -b %q 2>/dev/null || git checkout %q", req.Branch, req.Branch)
+		cmd = gitCheckoutToolCommand(req.Branch)
 	default:
 		return apperror.NewBadRequest(
 			fmt.Sprintf("unsupported git action: %s (supported: status, diff, commit, push, pull, checkout)", req.Action),
@@ -573,4 +557,48 @@ func sanitizeGitOutput(output string) string {
 		sanitized = append(sanitized, line)
 	}
 	return strings.Join(sanitized, "\n")
+}
+
+// editReadCommand builds the command EditTool uses to read the file it edits.
+// The path is caller-supplied (any stored or agent-provided path), so it is
+// single-quoted: Go's %q leaves $(…), `…` and $VAR expanding inside the word.
+func editReadCommand(filePath string) string {
+	return "cat " + shellQuoteArg(filePath)
+}
+
+// grepToolCommand builds the recursive grep used by GrepTool. pattern, include
+// and searchPath all come from the request and are quoted the same way.
+func grepToolCommand(pattern, include, searchPath string) string {
+	var cmd string
+	if include != "" {
+		cmd = fmt.Sprintf("grep -rnE --include=%s %s %s",
+			shellQuoteArg(include), shellQuoteArg(pattern), shellQuoteArg(searchPath))
+	} else {
+		cmd = fmt.Sprintf("grep -rnE %s %s",
+			shellQuoteArg(pattern), shellQuoteArg(searchPath))
+	}
+	// Limit output to prevent overwhelming results; grep exits 1 on no match.
+	return cmd + " 2>/dev/null || true"
+}
+
+// gitCommitToolCommand builds the staging + commit command used by GitTool.
+// The commit message and every staged file name are caller-supplied and are
+// quoted as single POSIX words.
+func gitCommitToolCommand(message string, files []string) string {
+	if len(files) > 0 {
+		quoted := make([]string, len(files))
+		for i, f := range files {
+			quoted[i] = shellQuoteArg(f)
+		}
+		return fmt.Sprintf("git add %s && git commit -m %s",
+			strings.Join(quoted, " "), shellQuoteArg(message))
+	}
+	return fmt.Sprintf("git add -A && git commit -m %s", shellQuoteArg(message))
+}
+
+// gitCheckoutToolCommand builds the create-or-switch branch command used by
+// GitTool. A branch name is caller-supplied and must stay one literal word.
+func gitCheckoutToolCommand(branch string) string {
+	q := shellQuoteArg(branch)
+	return fmt.Sprintf("git checkout -b %s 2>/dev/null || git checkout %s", q, q)
 }

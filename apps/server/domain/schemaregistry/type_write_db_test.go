@@ -9,6 +9,7 @@ package schemaregistry_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"go.uber.org/fx"
 
 	"github.com/emergent-company/emergent.memory/domain/schemaregistry"
+	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/internal/testutil"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -48,6 +50,17 @@ func projectedFlag(t *testing.T, ctx context.Context, db bun.IDB, projectID, typ
 		WHERE project_id = ? AND type_name = ? AND superseded_at IS NULL
 	`, projectID, typeName).Scan(ctx, &projected))
 	return projected
+}
+
+func enabledFlag(t *testing.T, ctx context.Context, db bun.IDB, projectID, typeName string) bool {
+	t.Helper()
+	var enabled bool
+	require.NoError(t, db.NewRaw(`
+		SELECT enabled
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = ? AND superseded_at IS NULL
+	`, projectID, typeName).Scan(ctx, &enabled))
+	return enabled
 }
 
 // TestCreateTypeChildOfInstalledType is the ordinary case: a parent the project
@@ -95,7 +108,7 @@ func TestCreateTypeProjectsCatalogueParent(t *testing.T) {
 	require.Equal(t, "Thing", parentOfType(t, ctx, db, projectID, "CreativeWork"),
 		"the projected ancestor carries its catalogue parent")
 	require.True(t, projectedFlag(t, ctx, db, projectID, "CreativeWork"),
-		"a projected ancestor is marked as such so extraction does not offer it")
+		"a projected ancestor is marked as such so the compiled view serves it as a projection")
 	require.False(t, projectedFlag(t, ctx, db, projectID, "Movie"),
 		"the type actually requested is not projected")
 
@@ -439,4 +452,80 @@ func TestCreateTypeRefusesAPaddedName(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "Gadget", entry.TypeName)
+}
+
+// TestCreateTypeRefusesReservedRootAtTheRepository is #1555's second layer. The
+// handler refuses a root create before the repository is reached, so the
+// repository has to refuse on its own: an internal path, a test or a future MCP
+// write calling it directly must not store the root row that tree_delete.go
+// refuses to remove and that the compiled types would present as installed. The
+// exemption #1528 keeps — a project that already holds a pre-#1515 root row still
+// re-installs — belongs to the pack install, not to a create: a create names it
+// and would materialise it again.
+func TestCreateTypeRefusesReservedRootAtTheRepository(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Write Reserved Root")
+	repo := newRegistryRepository(t, db)
+
+	for _, name := range []string{"Thing", "thing", "THING"} {
+		_, err := repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+			TypeName:   name,
+			JSONSchema: emptyTypeSchema(),
+		})
+		require.Error(t, err, "create %q must be refused", name)
+		appErr, ok := errors.AsType[*apperror.Error](err)
+		require.True(t, ok, "expected *apperror.Error, got %T: %v", err, err)
+		require.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
+		require.Contains(t, appErr.Message, "reserved root")
+		require.Contains(t, appErr.Message, "implicit")
+		require.Contains(t, appErr.Message, "declares nothing")
+	}
+	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Thing"),
+		"no refused create may write a root row")
+
+	// A normal create whose parent is the root is the supported shape: the root
+	// resolves as a parent without a row of its own (design D3).
+	entry, err := repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+		TypeName:   "Movie",
+		Parent:     stringPtr(schemas.RootTypeName),
+		JSONSchema: emptyTypeSchema(),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, entry.ParentType)
+	require.Equal(t, schemas.RootTypeName, *entry.ParentType)
+	require.Equal(t, schemas.RootTypeName, parentOfType(t, ctx, db, projectID, "Movie"))
+	require.Equal(t, 0, liveTypeCount(t, ctx, db, projectID, "Thing"),
+		"the accepted child must not project a root row")
+}
+
+// TestCreateTypeStoresADisabledTypeAsDisabled is #1650: `enabled: false` on a
+// create is a documented request field, but the insert sent no `enabled` column
+// (bun drops a zero value that carries a `default` tag), so the column default
+// `true` applied and a type the operator created switched off was immediately
+// offered by the registry reads and compiled into type pickers. This create is
+// the fixture the compiled view's disabled-authored-type test builds.
+func TestCreateTypeStoresADisabledTypeAsDisabled(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Write Disabled Create")
+	repo := newRegistryRepository(t, db)
+
+	disabled := false
+	entry, err := repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+		TypeName:   "SwitchedOff",
+		JSONSchema: emptyTypeSchema(),
+		Enabled:    &disabled,
+	})
+	require.NoError(t, err)
+	require.False(t, entry.Enabled, "the create response reports the requested state")
+	require.False(t, enabledFlag(t, ctx, db, projectID, "SwitchedOff"),
+		"a create with enabled:false must store the row disabled, not fall back to the column default")
+
+	// An omitted enabled still takes the documented default: true.
+	entry, err = repo.CreateType(ctx, projectID, testutil.AdminUser.ID, &schemaregistry.CreateTypeRequest{
+		TypeName:   "SwitchedOn",
+		JSONSchema: emptyTypeSchema(),
+	})
+	require.NoError(t, err)
+	require.True(t, entry.Enabled)
+	require.True(t, enabledFlag(t, ctx, db, projectID, "SwitchedOn"))
 }

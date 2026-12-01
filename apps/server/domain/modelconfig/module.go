@@ -3,7 +3,7 @@ package modelconfig
 import (
 	"log/slog"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 	"go.uber.org/fx"
 

@@ -7,7 +7,7 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // pgError extracts a *pgconn.PgError from anywhere in the error chain.
@@ -50,8 +50,8 @@ func pgErrorMessage(pgErr *pgconn.PgError) string {
 // HTTPErrorHandler returns an Echo error handler that formats errors in a standard JSON format.
 // This is the canonical error handler used by both production and test servers.
 func HTTPErrorHandler(log *slog.Logger) echo.HTTPErrorHandler {
-	return func(err error, c echo.Context) {
-		if c.Response().Committed {
+	return func(c *echo.Context, err error) {
+		if r, _ := echo.UnwrapResponse(c.Response()); r != nil && r.Committed {
 			return
 		}
 
@@ -100,35 +100,40 @@ func HTTPErrorHandler(log *slog.Logger) echo.HTTPErrorHandler {
 					slog.String("table", pgErr.TableName),
 				)
 			}
-		} else if he, ok := err.(*echo.HTTPError); ok {
-			// Handle Echo HTTP errors
-			code = he.Code
-
-			// Check if the message is a structured error map (e.g., from RequireScopes)
-			if msgMap, ok := he.Message.(map[string]any); ok {
-				if errInner, ok := msgMap["error"].(map[string]any); ok {
-					// Copy all fields from the inner error object
-					for k, v := range errInner {
-						errorObj[k] = v
-					}
+		} else if structured, ok := errors.AsType[*StructuredHTTPError](err); ok {
+			// Structured bodies (ToEchoError, the auth middleware) carry the
+			// whole envelope under "error"; copy its fields verbatim.
+			code = structured.HTTPStatus
+			if errInner, ok := structured.Body["error"].(map[string]any); ok {
+				for k, v := range errInner {
+					errorObj[k] = v
 				}
-			} else if msg, ok := he.Message.(string); ok {
-				errorObj["message"] = msg
-				// Map HTTP status to error code
-				switch code {
-				case http.StatusUnauthorized:
-					errorObj["code"] = "unauthorized"
-				case http.StatusForbidden:
-					errorObj["code"] = "forbidden"
-				case http.StatusNotFound:
-					errorObj["code"] = "not_found"
-				case http.StatusBadRequest:
-					errorObj["code"] = "bad_request"
-				case http.StatusConflict:
-					errorObj["code"] = "conflict"
-				case http.StatusUnprocessableEntity:
-					errorObj["code"] = "validation_error"
-				}
+			}
+		} else if status := echo.StatusCode(err); status != 0 {
+			// Plain echo HTTP errors, and in v5 the predefined errors too:
+			// echo.ErrNotFound &c. are sentinels implementing HTTPStatusCoder,
+			// not *echo.HTTPError, so echo.StatusCode is the only check that
+			// matches both.
+			code = status
+			msg := http.StatusText(code)
+			if he, ok := errors.AsType[*echo.HTTPError](err); ok && he.Message != "" {
+				msg = he.Message
+			}
+			errorObj["message"] = msg
+			// Map HTTP status to error code
+			switch code {
+			case http.StatusUnauthorized:
+				errorObj["code"] = "unauthorized"
+			case http.StatusForbidden:
+				errorObj["code"] = "forbidden"
+			case http.StatusNotFound:
+				errorObj["code"] = "not_found"
+			case http.StatusBadRequest:
+				errorObj["code"] = "bad_request"
+			case http.StatusConflict:
+				errorObj["code"] = "conflict"
+			case http.StatusUnprocessableEntity:
+				errorObj["code"] = "validation_error"
 			}
 		}
 

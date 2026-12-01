@@ -289,77 +289,77 @@ extension ChatUIComponent: Decodable {
     }
 }
 
-/// The four A2UI envelopes. A message carries at most one; unknown members are
-/// ignored so newer envelope kinds degrade safely.
-struct ChatUIMessage: Equatable, Decodable {
-    let createSurface: ChatUICreateSurface?
-    let updateComponents: ChatUIUpdateComponents?
-    let updateDataModel: ChatUIUpdateDataModel?
-    let deleteSurface: ChatUIDeleteSurface?
-}
+// MARK: - Question shape mapping
 
-struct ChatUICreateSurface: Equatable, Decodable {
-    let surfaceId: String
-    let catalogId: String?
-}
+/// The interaction shapes the A2UI catalog advertises for `question`.
+private let a2uiQuestionInteractionTypes: Set<String> = ["text", "choice", "multi", "bool"]
 
-struct ChatUIUpdateComponents: Equatable, Decodable {
-    let surfaceId: String
-    let components: [ChatUIComponent]
-}
+extension ChatUIComponent {
+    /// Maps an A2UI `question` onto the request the native card renders. The
+    /// catalog advertises interactionType text|choice|multi|bool; each maps onto
+    /// the controls ``QuestionCardView`` already draws — a free-text field,
+    /// option rows, multi-select checkboxes, and Yes/No — so the A2UI path reuses
+    /// the native card instead of growing a second implementation (issue #1705).
+    ///
+    /// An omitted interactionType defaults the same way the server's validator
+    /// does: options mean single choice, no options means free text. Both are
+    /// answerable, so a card is never drawn with no control.
+    func questionRequest(submittedResponse: ChatUIPropValue?) -> QuestionRequest {
+        var options = questionOptions
+        var raw = text("interactionType") ?? ""
+        if !a2uiQuestionInteractionTypes.contains(raw) {
+            raw = options.isEmpty ? "text" : "choice"
+        }
 
-struct ChatUIUpdateDataModel: Equatable, Decodable {
-    let surfaceId: String
-    let path: String?
-    let value: ChatUIPropValue?
-}
+        var interactionType: QuestionInteractionType
+        switch raw {
+        case "multi":
+            interactionType = .multiSelect
+        case "text":
+            interactionType = .freeText
+        case "bool":
+            interactionType = .buttons
+            options = [
+                ChatQuestionOption(label: String(localized: "chat.question.yes"), value: "yes", description: nil),
+                ChatQuestionOption(label: String(localized: "chat.question.no"), value: "no", description: nil),
+            ]
+        default:
+            interactionType = .buttons
+        }
 
-struct ChatUIDeleteSurface: Equatable, Decodable {
-    let surfaceId: String
-}
+        // A choice/multi shape with nothing to pick from has no answerable
+        // control; ask for free text instead of drawing an empty card.
+        if interactionType != .freeText, options.isEmpty {
+            interactionType = .freeText
+        }
 
-/// A `ui` event: one surface update carrying catalog-validated A2UI messages.
-struct ChatUISurfaceEvent: Equatable, Decodable {
-    let surfaceId: String
-    let messages: [ChatUIMessage]
-}
-
-// MARK: - Client → server surface action
-
-/// A user action on a surface component, sent back to the worker. Mirrors the
-/// web renderer's `{ componentId, response }` action payload.
-struct ChatUIAction: Equatable, Encodable {
-    let componentId: String
-    let response: ChatUIPropValue
-
-    init(componentId: String, response: ChatUIPropValue) {
-        self.componentId = componentId
-        self.response = response
+        return QuestionRequest(
+            questionId: id,
+            question: text("prompt") ?? "",
+            interactionType: interactionType,
+            options: options,
+            placeholder: nil,
+            maxLength: nil,
+            submittedAnswer: submittedResponse?.displayText
+        )
     }
 
-    init(componentId: String, response: String) {
-        self.init(componentId: componentId, response: .string(response))
-    }
-}
-
-// MARK: - Accumulated surface state (store)
-
-/// A live A2UI surface: components merged from `updateComponents` in arrival
-/// order, plus the actions the user already submitted (rendered answered).
-struct ChatUISurface: Identifiable, Equatable {
-    let id: String
-    var catalogId: String?
-    var components: [ChatUIComponent]
-    var submittedActions: [String: ChatUIPropValue]
-
-    init(id: String, catalogId: String?, components: [ChatUIComponent] = [], submittedActions: [String: ChatUIPropValue] = [:]) {
-        self.id = id
-        self.catalogId = catalogId
-        self.components = components
-        self.submittedActions = submittedActions
-    }
-
-    var hasContent: Bool {
-        !components.isEmpty
+    /// `options` as native options; a bare string is both label and value, an
+    /// object may carry label/value/description (the shapes the web card reads).
+    private var questionOptions: [ChatQuestionOption] {
+        guard case let .array(items)? = value("options") else { return [] }
+        return items.map { item in
+            guard case let .object(object) = item else {
+                let label = item.displayText
+                return ChatQuestionOption(label: label, value: label, description: nil)
+            }
+            let value = (object["value"] ?? object["label"])?.displayText ?? ""
+            let label = (object["label"] ?? object["value"])?.displayText ?? ""
+            return ChatQuestionOption(
+                label: label,
+                value: value,
+                description: object["description"]?.displayText
+            )
+        }
     }
 }

@@ -26,19 +26,39 @@ type AvailableSchemaItem struct {
 // CompiledType is one object or relationship type in the merged compiled view
 // (GET /api/schemas/projects/:pid/compiled-types).
 type CompiledType struct {
-	Name            string          `json:"name"`
-	Label           string          `json:"label"`
-	Description     string          `json:"description"`
-	Properties      json.RawMessage `json:"properties,omitempty"`
-	UI              json.RawMessage `json:"ui,omitempty"` // optional type-level ui block ({"icon":...,"color":...})
-	SourceType      string          `json:"sourceType,omitempty"`
-	TargetType      string          `json:"targetType,omitempty"`
-	SchemaID        string          `json:"schemaId,omitempty"`
-	SchemaName      string          `json:"schemaName,omitempty"`
-	SchemaVersion   string          `json:"schemaVersion,omitempty"`
-	Shadowed        bool            `json:"shadowed,omitempty"`
-	BoardEnabled    bool            `json:"boardEnabled,omitempty"`
-	AllowedStatuses []string        `json:"allowedStatuses,omitempty"`
+	Name        string `json:"name"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	// Properties is the type's own declaration, exactly as its pack wrote it.
+	Properties json.RawMessage `json:"properties,omitempty"`
+	// ResolvedProperties is the effective property set: the declaration merged
+	// over every ancestor, ending at the reserved root the pack no longer
+	// declares. The object write validates against this set (design D9), so a
+	// form that must be able to satisfy a required entry reads it. Empty when
+	// the server sends none (an older server, or a fixture that declares no
+	// tree), in which case Properties is the whole answer.
+	ResolvedProperties json.RawMessage `json:"resolvedProperties,omitempty"`
+	UI                 json.RawMessage `json:"ui,omitempty"` // optional type-level ui block ({"icon":...,"color":...})
+	SourceType         string          `json:"sourceType,omitempty"`
+	TargetType         string          `json:"targetType,omitempty"`
+	SchemaID           string          `json:"schemaId,omitempty"`
+	SchemaName         string          `json:"schemaName,omitempty"`
+	SchemaVersion      string          `json:"schemaVersion,omitempty"`
+	Shadowed           bool            `json:"shadowed,omitempty"`
+	BoardEnabled       bool            `json:"boardEnabled,omitempty"`
+	AllowedStatuses    []string        `json:"allowedStatuses,omitempty"`
+	// Parent is the type's single declared supertype (schema.org subClassOf).
+	// Empty means "child of the reserved root". It is the pack's declaration,
+	// not a resolved edge.
+	Parent string `json:"parent,omitempty"`
+	// Projected marks an ancestor the server materialised only to make a
+	// descendant's chain resolvable. Such a type is not installed and has no
+	// pack of its own.
+	Projected bool `json:"projected,omitempty"`
+	// Ancestors is the resolved ancestor chain, nearest-first and ending at the
+	// reserved root (or at a parent the project does not define). The terminal
+	// element is how the tree header names the root without spelling it.
+	Ancestors []string `json:"ancestors,omitempty"`
 }
 
 // CompiledSchemaTypes is the merged object + relationship types across active
@@ -51,17 +71,21 @@ type CompiledSchemaTypes struct {
 func (m *MemoryClient) GetCompiledTypes(ctx context.Context) (*CompiledSchemaTypes, error) {
 	var wire struct {
 		ObjectTypes []struct {
-			Name            string          `json:"name"`
-			Label           string          `json:"label"`
-			Description     string          `json:"description"`
-			Properties      json.RawMessage `json:"properties"`
-			UI              json.RawMessage `json:"ui"`
-			SchemaID        string          `json:"schemaId"`
-			SchemaName      string          `json:"schemaName"`
-			SchemaVersion   string          `json:"schemaVersion"`
-			Shadowed        bool            `json:"shadowed"`
-			BoardEnabled    bool            `json:"boardEnabled"`
-			AllowedStatuses []string        `json:"allowedStatuses"`
+			Name               string          `json:"name"`
+			Label              string          `json:"label"`
+			Description        string          `json:"description"`
+			Properties         json.RawMessage `json:"properties"`
+			ResolvedProperties json.RawMessage `json:"resolvedProperties"`
+			UI                 json.RawMessage `json:"ui"`
+			SchemaID           string          `json:"schemaId"`
+			SchemaName         string          `json:"schemaName"`
+			SchemaVersion      string          `json:"schemaVersion"`
+			Shadowed           bool            `json:"shadowed"`
+			BoardEnabled       bool            `json:"boardEnabled"`
+			AllowedStatuses    []string        `json:"allowedStatuses"`
+			Parent             string          `json:"parent"`
+			Projected          bool            `json:"projected"`
+			Ancestors          []string        `json:"ancestors"`
 		} `json:"objectTypes"`
 		RelationshipTypes []struct {
 			Name          string `json:"name"`
@@ -84,17 +108,21 @@ func (m *MemoryClient) GetCompiledTypes(ctx context.Context) (*CompiledSchemaTyp
 	}
 	for _, w := range wire.ObjectTypes {
 		out.ObjectTypes = append(out.ObjectTypes, CompiledType{
-			Name:            w.Name,
-			Label:           w.Label,
-			Description:     w.Description,
-			Properties:      w.Properties,
-			UI:              w.UI,
-			SchemaID:        w.SchemaID,
-			SchemaName:      w.SchemaName,
-			SchemaVersion:   w.SchemaVersion,
-			Shadowed:        w.Shadowed,
-			BoardEnabled:    w.BoardEnabled,
-			AllowedStatuses: w.AllowedStatuses,
+			Name:               w.Name,
+			Label:              w.Label,
+			Description:        w.Description,
+			Properties:         w.Properties,
+			ResolvedProperties: w.ResolvedProperties,
+			UI:                 w.UI,
+			SchemaID:           w.SchemaID,
+			SchemaName:         w.SchemaName,
+			SchemaVersion:      w.SchemaVersion,
+			Shadowed:           w.Shadowed,
+			BoardEnabled:       w.BoardEnabled,
+			AllowedStatuses:    w.AllowedStatuses,
+			Parent:             w.Parent,
+			Projected:          w.Projected,
+			Ancestors:          w.Ancestors,
 		})
 	}
 	for _, w := range wire.RelationshipTypes {

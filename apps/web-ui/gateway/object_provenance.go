@@ -79,16 +79,16 @@ type objectVersionProvenance struct {
 func objectProvenanceOf(v GraphObject, identities []objectActorOption, orderers map[string]string) objectVersionProvenance {
 	var p objectVersionProvenance
 	if v.ActorType != "" {
-		// The actor type is a closed set (user | agent | system). An unknown
-		// value means a newer server than this gateway: claim nothing rather
-		// than leaking the raw value into the row.
+		// The actor type is a closed set (user | agent | system | source). An
+		// unknown value means a newer server than this gateway: claim nothing
+		// rather than leaking the raw value into the row.
 		p.ActorKind = normalizeObjectActorType(v.ActorType)
 		switch p.ActorKind {
 		case "system":
 			// Background work has no actor id; the pair's label helper would read
 			// the missing id as "Any actor" (a filter concept, not a writer).
 			p.Actor = "System"
-		case "agent", "user":
+		case "agent", "user", "source":
 			// A recorded type with no id is still an attribution: name the type.
 			// The pair's label helper reads an empty id as "Any actor" (a filter
 			// concept, not a writer), so it is bypassed for that case.
@@ -166,6 +166,11 @@ func actorProvenanceTitle(actorType, actorID string) string {
 		return "Recorded actor: agent " + actorID
 	case "system":
 		return "Recorded actor: system (background work such as extraction or indexing)"
+	case "source":
+		if actorID == "" {
+			return "Recorded actor: source"
+		}
+		return "Recorded actor: source " + actorID
 	default:
 		return ""
 	}

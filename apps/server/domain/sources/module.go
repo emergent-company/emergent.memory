@@ -94,6 +94,13 @@ func (a *discoveryStarterAdapter) AutoDiscoveryEnabled(ctx context.Context, proj
 	return a.svc.AutoDiscoveryEnabled(ctx, projectID)
 }
 
+// PipelineMode reports the project's knowledge-pipeline mode, read through the
+// discovery domain so a project on mode off never has discovery enqueued after
+// a source sync (#1584).
+func (a *discoveryStarterAdapter) PipelineMode(ctx context.Context, projectID uuid.UUID) (string, error) {
+	return a.svc.PipelineMode(ctx, projectID)
+}
+
 // NewDiscoveryStarter provides DiscoveryStarter backed by the discovery module.
 func NewDiscoveryStarter(svc *discoveryjobs.Service) DiscoveryStarter {
 	return &discoveryStarterAdapter{svc: svc}
@@ -150,7 +157,7 @@ var SourceEventsModule = fx.Module("source-events",
 		NewSchemaProvisioner,
 		NewReviewGateService,
 	),
-	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener),
+	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireWorkIssueClaimer, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireAgentDisabledSkipListener),
 )
 
 // WireSourceCredentialMinter lets the executor mint a source-scoped GitHub App
@@ -180,6 +187,16 @@ func WireWorkBudgetParkListener(r *agents.Repository, d *SourceEventDispatcher) 
 	}
 }
 
+// WireAgentDisabledSkipListener releases the source state a run held when its
+// agent was disabled before the run could execute. Without it the claim stays
+// pending (every later delivery is suppressed as a duplicate) and the required
+// `reviewed` check stays in_progress for ever (#1699).
+func WireAgentDisabledSkipListener(r *agents.Repository, d *SourceEventDispatcher) {
+	if r != nil && d != nil {
+		r.AddAgentDisabledSkipListener(d.OnAgentDisabledSkip)
+	}
+}
+
 // WireSourceReviewGates installs the server-owned review aggregation service.
 func WireSourceReviewGates(d *SourceEventDispatcher, g *ReviewGateService) {
 	if d != nil && g != nil {
@@ -187,9 +204,25 @@ func WireSourceReviewGates(d *SourceEventDispatcher, g *ReviewGateService) {
 	}
 }
 
+// WireWorkIssueClaimer gives the two fresh-dispatch paths the live GitHub issue
+// claim: the trigger service (a board move into a lane the work rule picks up)
+// and the reconciler (a ready item whose event dispatch was interrupted).
+// Without it an issue a run owns can stay free on GitHub for the life of the
+// work whenever the run did not start at ingest (issue #1729).
+func WireWorkIssueClaimer(ts *agents.TriggerService, rc *agents.WorkReconciler, d *SourceEventDispatcher) {
+	if ts != nil && d != nil {
+		ts.SetWorkIssueClaimer(d)
+	}
+	if rc != nil && d != nil {
+		rc.SetWorkIssueClaimer(d)
+	}
+}
+
 // WireWorkInvocationResolver lets the board re-resolve a source trigger's
 // invocation from its server-owned row instead of trusting graph properties.
-func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconciler, wa *agents.WorkActionService, r *SourceTriggerInvocationResolver) {
+// The worker pool needs it too: a requeued item is a fresh dispatch decision, so
+// its budget and credential come from the configuration in force now.
+func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconciler, wa *agents.WorkActionService, pool *agents.WorkerPool, r *SourceTriggerInvocationResolver) {
 	if ts != nil && r != nil {
 		ts.SetWorkInvocationResolver(r)
 	}
@@ -198,6 +231,9 @@ func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconc
 	}
 	if wa != nil && r != nil {
 		wa.SetWorkInvocationResolver(r)
+	}
+	if pool != nil && r != nil {
+		pool.SetWorkInvocationResolver(r)
 	}
 }
 

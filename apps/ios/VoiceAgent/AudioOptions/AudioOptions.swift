@@ -36,20 +36,17 @@ final class AudioOptions {
     /// The last error from applying the selection, if any.
     private(set) var applyError: Swift.Error?
 
-    @ObservationIgnored private let localMedia: LocalMediaModel
+    @ObservationIgnored private let tracks: any MicrophoneTrackApplying
     @ObservationIgnored private var cancellable: AnyCancellable?
 
-    init(localMedia: LocalMediaModel) {
-        self.localMedia = localMedia
+    init(tracks: any MicrophoneTrackApplying) {
+        self.tracks = tracks
         // Apply the stored selection whenever a new microphone track appears,
         // e.g. when pre-connect audio starts capturing.
-        cancellable = localMedia.$microphoneTrack
-            .map { $0 as? LocalAudioTrack }
-            .removeDuplicates { $0 === $1 }
-            .compactMap(\.self)
-            .sink { [weak self] track in
+        cancellable = tracks.microphoneTrackChanges
+            .sink { [weak self] _ in
                 guard let self, voiceProcessingMode != .automatic else { return }
-                apply(to: track)
+                applyToCurrentTrack()
             }
     }
 
@@ -79,17 +76,26 @@ final class AudioOptions {
     }
 
     /// Applies the given mode to the local microphone.
-    /// Without a track the selection is stored and applied on the next publish.
-    func apply(_ mode: VoiceProcessingMode) {
+    ///
+    /// Without a track the selection is stored and applied on the next publish,
+    /// which is not a failure.
+    ///
+    /// Returns whether the selection took effect, so the options sheet can stay
+    /// open on failure: dismissing it would hide the only feedback the user
+    /// gets about the rejected mode.
+    @discardableResult
+    func apply(_ mode: VoiceProcessingMode) -> Bool {
         voiceProcessingMode = mode
         applyError = nil
-        guard let track = localMedia.microphoneTrack as? LocalAudioTrack else { return }
-        apply(to: track)
+        guard tracks.hasMicrophoneTrack else { return true }
+        applyToCurrentTrack()
+        return applyError == nil
     }
 
-    private func apply(to track: LocalAudioTrack) {
+    /// Applies the stored selection to the live track, recording any failure.
+    private func applyToCurrentTrack() {
         do {
-            try track.setAudioProcessingOptions(processingOptions)
+            try tracks.applyAudioProcessingOptions(processingOptions)
             applyError = nil
         } catch {
             applyError = error

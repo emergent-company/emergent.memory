@@ -148,9 +148,14 @@ type agentDefinitionJSON struct {
 	DispatchMode   string                    `json:"dispatchMode"`
 	ACPConfig      *agentDefinitionACPJSON   `json:"acpConfig"`
 	Config         map[string]any            `json:"config"`
-	UIConfig       json.RawMessage           `json:"uiConfig"`
-	CreatedAt      time.Time                 `json:"createdAt"`
-	UpdatedAt      time.Time                 `json:"updatedAt"`
+	// ObjectTypesNeedsMigration is memory's read-only signal that Config["objectTypes"]
+	// still names the reserved root. A bool keeps its Go zero value (false) like
+	// the other bools here, so the key is always present and a script can tell a
+	// migrated definition from a legacy one.
+	ObjectTypesNeedsMigration bool            `json:"objectTypesNeedsMigration"`
+	UIConfig                  json.RawMessage `json:"uiConfig"`
+	CreatedAt                 time.Time       `json:"createdAt"`
+	UpdatedAt                 time.Time       `json:"updatedAt"`
 }
 
 // agentDefinitionModelJSON is the fixed shape of the nested `model` object.
@@ -188,24 +193,25 @@ type agentDefinitionSummaryJSON struct {
 
 func newAgentDefinitionJSON(d agentdefinitions.AgentDefinition) agentDefinitionJSON {
 	out := agentDefinitionJSON{
-		ID:             d.ID,
-		ProductID:      d.ProductID,
-		ProjectID:      d.ProjectID,
-		Name:           d.Name,
-		Description:    d.Description,
-		SystemPrompt:   d.SystemPrompt,
-		Tools:          stringSliceOrEmpty(d.Tools),
-		Skills:         stringSliceOrEmpty(d.Skills),
-		AutoLoadSkills: d.AutoLoadSkills,
-		IsDefault:      d.IsDefault,
-		MaxSteps:       d.MaxSteps,
-		DefaultTimeout: d.DefaultTimeout,
-		Visibility:     d.Visibility,
-		DispatchMode:   d.DispatchMode,
-		Config:         d.Config,
-		UIConfig:       d.UIConfig,
-		CreatedAt:      d.CreatedAt,
-		UpdatedAt:      d.UpdatedAt,
+		ID:                        d.ID,
+		ProductID:                 d.ProductID,
+		ProjectID:                 d.ProjectID,
+		Name:                      d.Name,
+		Description:               d.Description,
+		SystemPrompt:              d.SystemPrompt,
+		Tools:                     stringSliceOrEmpty(d.Tools),
+		Skills:                    stringSliceOrEmpty(d.Skills),
+		AutoLoadSkills:            d.AutoLoadSkills,
+		IsDefault:                 d.IsDefault,
+		MaxSteps:                  d.MaxSteps,
+		DefaultTimeout:            d.DefaultTimeout,
+		Visibility:                d.Visibility,
+		DispatchMode:              d.DispatchMode,
+		Config:                    d.Config,
+		ObjectTypesNeedsMigration: d.ObjectTypesNeedsMigration,
+		UIConfig:                  d.UIConfig,
+		CreatedAt:                 d.CreatedAt,
+		UpdatedAt:                 d.UpdatedAt,
 	}
 	if d.Model != nil {
 		out.Model = &agentDefinitionModelJSON{
@@ -391,66 +397,84 @@ func runGetAgentDef(cmd *cobra.Command, args []string) error {
 	if getAgentDefJSONOutput {
 		return printAgentDefinitionJSON(cmd.OutOrStdout(), d)
 	}
-	fmt.Printf("Agent Definition: %s\n", d.Name)
-	fmt.Printf("  ID:              %s\n", d.ID)
-	fmt.Printf("  Project ID:      %s\n", d.ProjectID)
-	fmt.Printf("  Visibility:      %s\n", d.Visibility)
-	fmt.Printf("  Default:         %v\n", d.IsDefault)
+	printAgentDefinitionHuman(cmd.OutOrStdout(), d)
+	return nil
+}
+
+// printAgentDefinitionHuman writes the human-readable `agent-definitions get`
+// view. The server-computed ObjectTypesNeedsMigration flag is reported as a
+// named state next to the identity fields, so a legacy row is actionable
+// without the reader spotting a name inside the raw Config dump below. The
+// dump itself is unchanged: Config is the stored payload, and the flag is
+// derived from it, not a replacement for it.
+func printAgentDefinitionHuman(w io.Writer, d agentdefinitions.AgentDefinition) {
+	_, _ = fmt.Fprintf(w, "Agent Definition: %s\n", d.Name)
+	_, _ = fmt.Fprintf(w, "  ID:              %s\n", d.ID)
+	_, _ = fmt.Fprintf(w, "  Project ID:      %s\n", d.ProjectID)
+	_, _ = fmt.Fprintf(w, "  Visibility:      %s\n", d.Visibility)
+	_, _ = fmt.Fprintf(w, "  Default:         %v\n", d.IsDefault)
+	if d.ObjectTypesNeedsMigration {
+		// The CLI cannot rewrite Config: `agent-definitions update` exposes no
+		// object-types or config flag (see init()), so the line names the web UI
+		// page that owns the control rather than telling the reader to run a
+		// command that cannot carry this value. Work → Settings → Agent defaults
+		// is where the picker renders; the legacy /agents/:id/settings/graph
+		// subpage 308-redirects there.
+		_, _ = fmt.Fprintf(w, "  Object Types:    needs migration (stored objectTypes names the reserved root; fix it in the web UI under Work → Settings → Agent defaults)\n")
+	}
 	if d.Description != nil && *d.Description != "" {
-		fmt.Printf("  Description:     %s\n", *d.Description)
+		_, _ = fmt.Fprintf(w, "  Description:     %s\n", *d.Description)
 	}
 	if d.SystemPrompt != nil && *d.SystemPrompt != "" {
 		prompt := *d.SystemPrompt
 		if len(prompt) > 200 {
 			prompt = prompt[:200] + "..."
 		}
-		fmt.Printf("  System Prompt:   %s\n", prompt)
+		_, _ = fmt.Fprintf(w, "  System Prompt:   %s\n", prompt)
 	}
 	if d.Model != nil {
-		fmt.Printf("  Model:\n")
+		_, _ = fmt.Fprintf(w, "  Model:\n")
 		if d.Model.Name != "" {
-			fmt.Printf("    Name:          %s\n", d.Model.Name)
+			_, _ = fmt.Fprintf(w, "    Name:          %s\n", d.Model.Name)
 		}
 		if d.Model.Temperature != nil {
-			fmt.Printf("    Temperature:   %.2f\n", *d.Model.Temperature)
+			_, _ = fmt.Fprintf(w, "    Temperature:   %.2f\n", *d.Model.Temperature)
 		}
 		if d.Model.MaxTokens != nil {
-			fmt.Printf("    Max Tokens:    %d\n", *d.Model.MaxTokens)
+			_, _ = fmt.Fprintf(w, "    Max Tokens:    %d\n", *d.Model.MaxTokens)
 		}
 	}
 	if len(d.Tools) > 0 {
-		fmt.Printf("  Tools:           %s\n", strings.Join(d.Tools, ", "))
+		_, _ = fmt.Fprintf(w, "  Tools:           %s\n", strings.Join(d.Tools, ", "))
 	}
 	if len(d.Skills) > 0 {
-		fmt.Printf("  Skills:          %s\n", strings.Join(d.Skills, ", "))
+		_, _ = fmt.Fprintf(w, "  Skills:          %s\n", strings.Join(d.Skills, ", "))
 	}
 	if d.MaxSteps != nil {
-		fmt.Printf("  Max Steps:       %d\n", *d.MaxSteps)
+		_, _ = fmt.Fprintf(w, "  Max Steps:       %d\n", *d.MaxSteps)
 	}
 	if d.DefaultTimeout != nil {
-		fmt.Printf("  Default Timeout: %d\n", *d.DefaultTimeout)
+		_, _ = fmt.Fprintf(w, "  Default Timeout: %d\n", *d.DefaultTimeout)
 	}
 	if d.ACPConfig != nil {
-		fmt.Printf("  ACP Config:\n")
+		_, _ = fmt.Fprintf(w, "  ACP Config:\n")
 		if d.ACPConfig.DisplayName != "" {
-			fmt.Printf("    Display Name:  %s\n", d.ACPConfig.DisplayName)
+			_, _ = fmt.Fprintf(w, "    Display Name:  %s\n", d.ACPConfig.DisplayName)
 		}
 		if d.ACPConfig.Description != "" {
-			fmt.Printf("    Description:   %s\n", d.ACPConfig.Description)
+			_, _ = fmt.Fprintf(w, "    Description:   %s\n", d.ACPConfig.Description)
 		}
 		if len(d.ACPConfig.Capabilities) > 0 {
-			fmt.Printf("    Capabilities:  %s\n", strings.Join(d.ACPConfig.Capabilities, ", "))
+			_, _ = fmt.Fprintf(w, "    Capabilities:  %s\n", strings.Join(d.ACPConfig.Capabilities, ", "))
 		}
 	}
-	fmt.Printf("  Created At:      %s\n", fmtTime(d.CreatedAt))
-	fmt.Printf("  Updated At:      %s\n", fmtTime(d.UpdatedAt))
+	_, _ = fmt.Fprintf(w, "  Created At:      %s\n", fmtTime(d.CreatedAt))
+	_, _ = fmt.Fprintf(w, "  Updated At:      %s\n", fmtTime(d.UpdatedAt))
 
 	if len(d.Config) > 0 {
 		configJSON, _ := json.MarshalIndent(d.Config, "  ", "  ")
-		fmt.Printf("  Config:          %s\n", string(configJSON))
+		_, _ = fmt.Fprintf(w, "  Config:          %s\n", string(configJSON))
 	}
-
-	return nil
 }
 
 func runCreateAgentDef(cmd *cobra.Command, args []string) error {

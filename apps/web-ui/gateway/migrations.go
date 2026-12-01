@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -394,7 +393,8 @@ func (s *Server) uiMigrate(c echo.Context) error {
 	action := c.FormValue("action") // "preview" | "execute"
 	ctx := c.Request().Context()
 	if from == "" || to == "" {
-		return c.Redirect(http.StatusSeeOther, "/blueprints/migrations?migrateErr="+url.QueryEscape("from and to schema ids are required"))
+		redirectAfterMutation(c, "/blueprints/migrations?migrateErr="+url.QueryEscape("from and to schema ids are required"))
+		return nil
 	}
 	switch action {
 	case "execute":
@@ -405,11 +405,13 @@ func (s *Server) uiMigrate(c echo.Context) error {
 		} else {
 			q.Set("migrateMsg", fmt.Sprintf("Migrated %d objects (%d failed)", res.ObjectsMigrated, res.ObjectsFailed))
 		}
-		return c.Redirect(http.StatusSeeOther, "/blueprints/migrations?"+q.Encode())
+		redirectAfterMutation(c, "/blueprints/migrations?"+q.Encode())
+		return nil
 	default:
 		res, err := s.memory.PreviewMigration(ctx, from, to)
 		if err != nil {
-			return c.Redirect(http.StatusSeeOther, "/blueprints/migrations?migrateErr="+url.QueryEscape(err.Error()))
+			redirectAfterMutation(c, "/blueprints/migrations?migrateErr="+url.QueryEscape(err.Error()))
+			return nil
 		}
 		// Render the page directly so the plan stays visible, with the same
 		// history/validation state as uiMigrations and the submitted from/to.
@@ -433,11 +435,14 @@ func (s *Server) uiMigrate(c echo.Context) error {
 func (s *Server) uiRollbackMigration(c echo.Context) error {
 	toVersion := c.FormValue("toVersion")
 	if toVersion == "" {
-		return c.Redirect(http.StatusSeeOther, "/blueprints/migrations?migrateErr="+url.QueryEscape("to_version is required"))
+		redirectAfterMutation(c, "/blueprints/migrations?migrateErr="+url.QueryEscape("to_version is required"))
+		return nil
 	}
 	res, err := s.memory.RollbackMigration(c.Request().Context(), toVersion)
 	if err != nil {
-		return c.Redirect(http.StatusSeeOther, "/blueprints/migrations?migrateErr="+url.QueryEscape(err.Error()))
+		redirectAfterMutation(c, "/blueprints/migrations?migrateErr="+url.QueryEscape(err.Error()))
+		return nil
 	}
-	return c.Redirect(http.StatusSeeOther, "/blueprints/migrations?migrateMsg="+url.QueryEscape(fmt.Sprintf("Rolled back to %s: %d objects restored", toVersion, res.ObjectsRestored)))
+	redirectAfterMutation(c, "/blueprints/migrations?migrateMsg="+url.QueryEscape(fmt.Sprintf("Rolled back to %s: %d objects restored", toVersion, res.ObjectsRestored)))
+	return nil
 }

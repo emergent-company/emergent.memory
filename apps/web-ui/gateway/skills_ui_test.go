@@ -592,6 +592,37 @@ func TestRenderSkillProposalsPanel(t *testing.T) {
 	}
 }
 
+// TestRenderSkillInstallProposal pins the install plan a reviewer sees: the
+// provenance, the staged file list with sizes, an executable called out, and the
+// same approve/reject controls as any other proposal.
+func TestRenderSkillInstallProposal(t *testing.T) {
+	html := renderHTML(t, skillProposalsPanel([]SkillCaptureProposal{{
+		ID: "p9", Kind: "install", Name: "deploy-checklist", AgentName: "diane",
+		Description: "Steps to run before deploying a service", Status: "pending",
+		SourceRef: "https://example.com/skills/deploy-checklist",
+		Evidence:  "the run is stuck on a deploy",
+		Files: []SkillCaptureFile{
+			{Path: "scripts/deploy.sh", Size: 1200, Mode: 493, Executable: true},
+			{Path: "references/api.md", Size: 42, Mode: 420},
+		},
+	}}, nil, newSkillProposalQuery("", "")))
+	for _, want := range []string{
+		"Install", "deploy-checklist", "https://example.com/skills/deploy-checklist",
+		"scripts/deploy.sh", "1.2 KiB", "executable",
+		"references/api.md", "42 B",
+		"Approve", `action="/skills/proposals/p9/approve"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("install proposal panel missing %q", want)
+		}
+	}
+	// An install has no capture confidence; showing "0% confidence" would be
+	// noise that reads like a judgement of the proposal.
+	if strings.Contains(html, "0% confidence") {
+		t.Error("install proposal should not render a capture confidence")
+	}
+}
+
 func TestRenderSkillDetailPage(t *testing.T) {
 	sk := &Skill{
 		ID:           "s1",
@@ -603,7 +634,11 @@ func TestRenderSkillDetailPage(t *testing.T) {
 		Metadata:     &SkillMetadata{Source: "github", License: "MIT", Version: "1.0.0"},
 		UpdatedAt:    "2026-08-26T11:00:00Z",
 	}
-	html := renderHTML(t, SkillDetailPage(sk, nil, "", nil))
+	files := []SkillFileMeta{
+		{Path: "scripts/run.sh", Size: 1536, Mode: 0o755, SHA256: "abc"},
+		{Path: "references/api.md", Size: 512, Mode: 0o644, SHA256: "def"},
+	}
+	html := renderHTML(t, SkillDetailPage(sk, files, nil, nil, "", nil))
 	for _, want := range []string{
 		"summarize-email", "Condenses threads",
 		"You summarize email threads.", "Read every message.",
@@ -612,18 +647,26 @@ func TestRenderSkillDetailPage(t *testing.T) {
 		"can't be changed", "Save changes",
 		`action="/skills/s1/delete"`, "Delete skill?",
 		`href="/skills"`, "Skills", "breadcrumbs text-sm",
+		// Files panel: rows, sizes, a download and the preview wiring.
+		"Files", "scripts/run.sh", "references/api.md", "1.5 KiB", "512 B", "exec",
+		`href="/skills/s1/files/scripts/run.sh"`, `download="scripts/run.sh"`,
+		`hx-get="/skills/s1/file-preview/scripts/run.sh"`,
+		`hx-target="#skill-file-preview"`, `hx-swap="outerHTML"`,
+		`hx-indicator="#skill-file-preview-loading"`,
+		`id="skill-file-preview"`, `data-testid="skill-file-preview"`, `aria-live="polite"`,
+		"Preview", "Download",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("detail page missing %q", want)
 		}
 	}
 
-	htmlErr := renderHTML(t, SkillDetailPage(nil, errTest, "", nil))
+	htmlErr := renderHTML(t, SkillDetailPage(nil, nil, nil, errTest, "", nil))
 	if !strings.Contains(htmlErr, "Skill unavailable") {
 		t.Error("error state missing")
 	}
 
-	htmlFlash := renderHTML(t, SkillDetailPage(sk, nil, "Skill updated.", nil))
+	htmlFlash := renderHTML(t, SkillDetailPage(sk, files, nil, nil, "Skill updated.", nil))
 	if !strings.Contains(htmlFlash, "Skill updated.") {
 		t.Error("flash message missing")
 	}

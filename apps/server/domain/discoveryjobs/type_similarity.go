@@ -120,6 +120,18 @@ func (s *Service) taxonomyCategory(name string) (string, bool) {
 // types when the classifier is confident they are the same concept. It only
 // runs for types the spelling resolver does not already cover, and is a no-op
 // when no TypeSimilarity is injected or there is nothing to compare against.
+//
+// The rename records the name the run proposed on DiscoveredType.ProposedName, so
+// the reconcile that follows can report a redefinition under both spellings. The
+// match itself is a candidate for reuse, not a merge of definitions: whether the
+// proposal's definition is compatible with the registered type's declaration is
+// decided by reconcileDiscoveredSchema against that declaration (task 5.4).
+//
+// It takes the registered type NAMES, not their rows: the classifier prompt has
+// never carried a parent hint, and handing it definitions for a comparison it
+// does not make would silently change model input (and therefore what merges)
+// for the discovery run and for manual finalize. The parent edge is discovered
+// by the reconcile and the catalogue pass, not by this classifier.
 func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []DiscoveredType, registered []string, current *DiscoveredSchemaSnapshot) []DiscoveredType {
 	if s.typeSimilarity == nil || len(types) == 0 {
 		return types
@@ -192,6 +204,7 @@ func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []Dis
 			out = append(out, t)
 			continue
 		}
+		t.ProposedName = t.TypeName
 		t.TypeName = match
 		// Adopt the full canonical schema when the match is a built-in taxonomy
 		// type, so the well-described properties/tags replace the ad-hoc
@@ -326,7 +339,9 @@ func promptParent(parent string) string {
 
 // registeredTypesFromNames adapts a bare name list to the entry shape, for the
 // semantic merge, which compares names and never the tree. The parent is left
-// empty on purpose: that path has no parent edge to offer.
+// empty on purpose: that path has no parent edge to offer, and the classifier
+// prompt it renders must stay byte-identical to what it rendered before
+// definitions were threaded through the reconcile (task 5.4).
 func registeredTypesFromNames(names []string) []RegisteredType {
 	out := make([]RegisteredType, 0, len(names))
 	for _, name := range names {

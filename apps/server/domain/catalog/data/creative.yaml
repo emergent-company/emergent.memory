@@ -113,6 +113,7 @@ objectTypeSchemas:
   labels:
   - dataset
   - data_set
+  - data
   ui:
     icon: tabler--database
     color: '#14B8A6'
@@ -794,5 +795,1545 @@ objectTypeSchemas:
       type: string
       title: Author
       description: Author of the underlying book.
+  required:
+  - name
+- name: DigitalDocument
+  label: Digital Document
+  description: An electronic file or document, such as a PDF, office file or note.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - electronic document
+  - digital file
+  ui:
+    icon: tabler--file-text
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The document's name or filename.
+    file_format:
+      type: string
+      title: File format
+      description: Format of the file, e.g. PDF or DOCX.
+    url:
+      type: url
+      description: Where the document can be opened.
+  required:
+  - name
+- name: Collection
+  label: Collection
+  description: A collection of items, such as creative works or products.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - collection of items
+  - compilation
+  ui:
+    icon: lucide--layers
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The collection's name.
+    description:
+      type: string
+      description: What the collection gathers.
+    collection_size:
+      type: integer
+      title: Items
+      description: Number of items in the collection.
+      minimum: 0
+  required:
+  - name
+- name: Message
+  label: Message
+  description: A single message from a sender to one or more organizations or people.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - email message
+  - chat message
+  ui:
+    icon: lucide--mail
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      title: Subject
+      description: Short subject or name of the message.
+    text:
+      type: string
+      description: The message body.
+    sender_name:
+      type: string
+      title: Sender
+      description: Name of the person or organization that sent the message.
+  required:
+  - name
+- name: Conversation
+  label: Conversation
+  description: One or more messages between organizations or people on a particular topic.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - chat
+  - dialogue
+  ui:
+    icon: tabler--message-star
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      title: Topic
+      description: Subject or title of the conversation.
+    message_count:
+      type: integer
+      title: Messages
+      description: Number of messages in the conversation.
+      minimum: 0
+  required:
+  - name
+- name: Quotation
+  label: Quotation
+  description: A quotation attributable to a real-world author, extracted from a work or an event.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - quote
+  - citation
+  ui:
+    icon: tabler--article
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      title: Short form
+      description: Short form of the quotation, if it has one.
+    text:
+      type: string
+      description: The quoted text.
+    author_name:
+      type: string
+      title: Author
+      description: Person or character the quotation is attributed to.
+  required:
+  - name
+- name: Manuscript
+  label: Manuscript
+  description: A book, document or piece of music written by hand rather than typed or printed.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - handwritten draft
+  - unpublished manuscript
+  ui:
+    icon: lucide--pen
+    color: '#78716C'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the manuscript.
+    date_created:
+      type: date
+      title: Created
+      description: Approximate date of writing (YYYY-MM-DD).
+    page_count:
+      type: integer
+      title: Pages
+      description: Number of pages.
+      minimum: 0
+  required:
+  - name
+- name: Thesis
+  label: Thesis
+  description: A thesis or dissertation submitted in support of an academic degree or professional qualification.
+  category: knowledge
+  parent: CreativeWork
+  labels:
+  - dissertation
+  - doctoral thesis
+  ui:
+    icon: tabler--school
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the thesis or dissertation.
+    degree:
+      type: string
+      description: Degree sought, e.g. PhD or MSc.
+    institution_name:
+      type: string
+      title: Institution
+      description: Institution the thesis was submitted to.
+  required:
+  - name
+- name: Statement
+  label: Statement
+  description: A statement about something, for example a fun or interesting fact.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - fact
+  ui:
+    icon: lucide--info
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      title: Short form
+      description: Short form of the statement.
+    text:
+      type: string
+      description: The text of the statement.
+  required:
+  - name
+- name: Photograph
+  label: Photograph
+  description: 'A photograph: an image captured by a camera.'
+  category: creative
+  parent: CreativeWork
+  labels:
+  - photographic print
+  ui:
+    icon: tabler--photo
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title or caption of the photograph.
+    date_taken:
+      type: date
+      title: Taken
+      description: Date the photograph was taken (YYYY-MM-DD).
+    photographer_name:
+      type: string
+      title: Photographer
+      description: Name of the photographer.
+  required:
+  - name
+- name: Map
+  label: Map
+  description: 'A map: a diagrammatic representation of an area or of a set of data.'
+  category: creative
+  parent: CreativeWork
+  labels:
+  - atlas
+  - cartographic map
+  ui:
+    icon: tabler--map
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the map.
+    map_type:
+      type: string
+      title: Map type
+      description: Kind of map, e.g. political, topographic or thematic.
+    url:
+      type: url
+      description: Where the map can be viewed.
+  required:
+  - name
+- name: Play
+  label: Play
+  description: 'A play: literature in dialogue, usually intended for theatrical performance rather than just reading.'
+  category: creative
+  parent: CreativeWork
+  labels:
+  - drama
+  - theatrical play
+  ui:
+    icon: tabler--article
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the play.
+    author_name:
+      type: string
+      title: Playwright
+      description: Name of the playwright.
+    date_created:
+      type: date
+      title: Written
+      description: Approximate date the play was written (YYYY-MM-DD).
+  required:
+  - name
+- name: MusicComposition
+  label: Music Composition
+  description: 'A musical composition: an original piece of music, with or without lyrics.'
+  category: creative
+  parent: CreativeWork
+  labels:
+  - musical composition
+  - music score
+  ui:
+    icon: tabler--music
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the composition.
+    composer_name:
+      type: string
+      title: Composer
+      description: Name of the composer.
+    musical_key:
+      type: string
+      title: Key
+      description: Key the composition is written in.
+  required:
+  - name
+- name: DefinedTermSet
+  label: Defined Term Set
+  description: A set of defined terms, such as a glossary, dictionary or classification scheme.
+  category: knowledge
+  parent: CreativeWork
+  labels:
+  - glossary
+  - vocabulary
+  ui:
+    icon: tabler--category
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Name of the term set, e.g. a glossary title.
+    about:
+      type: string
+      description: What the term set classifies or describes.
+    term_count:
+      type: integer
+      title: Terms
+      description: Number of terms defined.
+      minimum: 0
+  required:
+  - name
+- name: LearningResource
+  label: Learning Resource
+  description: A creative work with an explicit orientation towards learning, education or skill acquisition.
+  category: knowledge
+  parent: CreativeWork
+  labels:
+  - course material
+  - training material
+  ui:
+    icon: lucide--book-open
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the learning resource.
+    learning_resource_type:
+      type: string
+      title: Resource type
+      description: Kind of resource, e.g. lecture, exercise or assessment.
+    educational_level:
+      type: string
+      title: Level
+      description: Level the resource targets, e.g. beginner or undergraduate.
+  required:
+  - name
+- name: Claim
+  label: Claim
+  description: A specific, factually oriented claim that could be the subject of a fact check.
+  category: knowledge
+  parent: CreativeWork
+  labels:
+  - factual claim
+  - allegation
+  ui:
+    icon: lucide--check-circle
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      title: Short form
+      description: Short form of the claim.
+    text:
+      type: string
+      description: The text of the claim.
+    claim_interpreter:
+      type: string
+      title: Interpreter
+      description: Person or organization that interprets the claim.
+  required:
+  - name
+- name: Recommendation
+  label: Recommendation
+  description: A review that recommends something as the best option or best course of action.
+  category: creative
+  parent: Review
+  labels:
+  - recommended option
+  - advice
+  ui:
+    icon: lucide--star
+    color: '#EAB308'
+  properties:
+    name:
+      type: string
+      title: Short form
+      description: Short form of the recommendation.
+    review_body:
+      type: string
+      title: Recommendation
+      description: The recommendation text.
+    category:
+      type: string
+      description: Category the recommendation falls into.
+  required:
+  - name
+- name: Poster
+  label: Poster
+  description: A large printed placard or announcement posted to advertise or publicize something.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - placard
+  - wall poster
+  ui:
+    icon: lucide--image
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title or headline on the poster.
+    date_published:
+      type: date
+      title: Posted
+      description: Date the poster was printed or posted (YYYY-MM-DD).
+    url:
+      type: url
+      description: Where the poster can be seen.
+  required:
+  - name
+- name: Sculpture
+  label: Sculpture
+  description: A piece of sculpture.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - statue
+  - carving
+  ui:
+    icon: tabler--palette
+    color: '#A16207'
+  properties:
+    name:
+      type: string
+      title: Title
+      description: Title of the sculpture.
+    medium:
+      type: string
+      description: Material, e.g. bronze, marble or wood.
+    artist_name:
+      type: string
+      title: Artist
+      description: Name of the sculptor.
+  required:
+  - name
+- name: NoteDigitalDocument
+  label: Note Digital Document
+  description: A digital file containing a note, primarily for the author's own use.
+  category: creative
+  parent: DigitalDocument
+  labels:
+  - note
+  - note document
+  - note file
+  ui:
+    icon: tabler--file-text
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: The note's name or filename.
+    text:
+      type: string
+      description: Body of the note.
+    url:
+      type: url
+      description: Where the note can be opened.
+  required:
+  - name
+- name: PresentationDigitalDocument
+  label: Presentation Digital Document
+  description: A digital file containing slides or used for a presentation.
+  category: creative
+  parent: DigitalDocument
+  labels:
+  - presentation
+  - slide deck
+  - slides
+  ui:
+    icon: tabler--app-window
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: The presentation's name or filename.
+    slide_count:
+      type: integer
+      title: Slides
+      description: Number of slides in the deck.
+      minimum: 0
+    url:
+      type: url
+      description: Where the presentation can be opened.
+  required:
+  - name
+- name: SpreadsheetDigitalDocument
+  label: Spreadsheet Digital Document
+  description: A digital document holding tabular data in a spreadsheet file.
+  category: creative
+  parent: DigitalDocument
+  labels:
+  - spreadsheet
+  - spreadsheet file
+  - spreadsheet document
+  ui:
+    icon: tabler--category
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: The spreadsheet's name or filename.
+    file_format:
+      type: string
+      title: File format
+      description: Format of the file, e.g. XLSX or CSV.
+    url:
+      type: url
+      description: Where the spreadsheet can be opened.
+  required:
+  - name
+- name: TextDigitalDocument
+  label: Text Digital Document
+  description: A digital file composed primarily of text.
+  category: creative
+  parent: DigitalDocument
+  labels:
+  - text document
+  - word document
+  - text file
+  ui:
+    icon: tabler--file-text
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: The document's name or filename.
+    text:
+      type: string
+      description: Body text of the document.
+    url:
+      type: url
+      description: Where the document can be opened.
+  required:
+  - name
+- name: OpinionNewsArticle
+  label: Opinion News Article
+  description: A news article that primarily expresses opinion rather than reporting news and events.
+  category: media
+  parent: NewsArticle
+  labels:
+  - opinion piece
+  - op-ed
+  - opinion article
+  ui:
+    icon: tabler--article
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      description: Title or short name for the article.
+    headline:
+      type: string
+      description: Article headline.
+    article_body:
+      type: string
+      title: Body
+      description: Article text or summary.
+    author_name:
+      type: string
+      title: Author
+      description: Byline author name.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+  required:
+  - name
+- name: ReportageNewsArticle
+  label: Reportage News Article
+  description: A news article produced by journalistic reporting conventions, where facts are observed or verified by the author.
+  category: media
+  parent: NewsArticle
+  labels:
+  - news report
+  - reportage
+  - news reporting
+  ui:
+    icon: tabler--article
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      description: Title or short name for the article.
+    headline:
+      type: string
+      description: Article headline.
+    article_body:
+      type: string
+      title: Body
+      description: Article text or summary.
+    author_name:
+      type: string
+      title: Author
+      description: Byline author name.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    news_outlet:
+      type: string
+      title: News outlet
+      description: Publication or broadcaster that ran the story.
+  required:
+  - name
+- name: AnalysisNewsArticle
+  label: Analysis News Article
+  description: A news article that, while based on factual reporting, adds the author's expertise, interpretation and conclusions.
+  category: media
+  parent: NewsArticle
+  labels:
+  - analysis article
+  - news analysis
+  - analysis piece
+  ui:
+    icon: tabler--article
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      description: Title or short name for the article.
+    headline:
+      type: string
+      description: Article headline.
+    article_body:
+      type: string
+      title: Body
+      description: Article text or summary.
+    author_name:
+      type: string
+      title: Author
+      description: Byline author name.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+  required:
+  - name
+- name: BackgroundNewsArticle
+  label: Background News Article
+  description: A news article giving historical context, definition and detail on a topic, often called an explainer or backgrounder.
+  category: media
+  parent: NewsArticle
+  labels:
+  - background article
+  - explainer
+  - backgrounder
+  ui:
+    icon: tabler--article
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      description: Title or short name for the article.
+    headline:
+      type: string
+      description: Article headline.
+    article_body:
+      type: string
+      title: Body
+      description: Article text or summary.
+    author_name:
+      type: string
+      title: Author
+      description: Byline author name.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    topic:
+      type: string
+      description: Subject the backgrounder explains.
+  required:
+  - name
+- name: AdvertiserContentArticle
+  label: Advertiser Content Article
+  description: An article that an external entity paid to place or produce to its specifications, such as an advertorial or sponsored content.
+  category: creative
+  parent: Article
+  labels:
+  - advertorial
+  - sponsored content
+  - native advertising
+  - paid content
+  ui:
+    icon: tabler--tag
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Title or short name for the article.
+    headline:
+      type: string
+      description: Article headline.
+    article_body:
+      type: string
+      title: Body
+      description: Article text or summary.
+    author_name:
+      type: string
+      title: Author
+      description: Byline author or sponsoring brand.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    sponsor_name:
+      type: string
+      title: Sponsor
+      description: Advertiser that paid for the content.
+  required:
+  - name
+- name: SatiricalArticle
+  label: Satirical Article
+  description: An article whose content is primarily satirical and unlikely to be literally true.
+  category: creative
+  parent: Article
+  labels:
+  - satire
+  - satirical article
+  - parody article
+  ui:
+    icon: tabler--article
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Title or short name for the article.
+    headline:
+      type: string
+      description: Article headline.
+    article_body:
+      type: string
+      title: Body
+      description: Article text or summary.
+    author_name:
+      type: string
+      title: Author
+      description: Byline author name.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+  required:
+  - name
+- name: SocialMediaPosting
+  label: Social Media Posting
+  description: A post to a social media platform, including a microblog update or a shared link.
+  category: creative
+  parent: Article
+  labels:
+  - social post
+  - social media post
+  - tweet
+  - status update
+  ui:
+    icon: tabler--message-star
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: Short title for the post.
+    text:
+      type: string
+      description: Text of the post.
+    author_name:
+      type: string
+      title: Author
+      description: Name of the account that posted.
+    date_published:
+      type: date
+      title: Posted
+      description: Date the post was published (YYYY-MM-DD).
+    url:
+      type: url
+      description: Link to the post.
+    platform:
+      type: string
+      title: Platform
+      description: Social platform the post appeared on.
+  required:
+  - name
+- name: LiveBlogPosting
+  label: Live Blog Posting
+  description: A blog posting that gives rolling textual coverage of an ongoing event through continuous updates.
+  category: media
+  parent: BlogPosting
+  labels:
+  - live blog
+  - liveblog
+  - live update
+  ui:
+    icon: tabler--article
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: Title or short name for the live blog.
+    headline:
+      type: string
+      description: Post headline.
+    article_body:
+      type: string
+      title: Body
+      description: Rolling coverage text or its latest update.
+    author_name:
+      type: string
+      title: Author
+      description: Byline author name.
+    date_published:
+      type: date
+      title: Started
+      description: When the live coverage began (YYYY-MM-DD).
+    url:
+      type: url
+      description: Post URL.
+  required:
+  - name
+- name: CriticReview
+  label: Critic Review
+  description: A review written or published by a source recognized for its reviewing activities, such as a critic or a review column.
+  category: commerce
+  parent: Review
+  labels:
+  - critic review
+  - professional review
+  ui:
+    icon: tabler--star-half
+    color: '#EAB308'
+  properties:
+    name:
+      type: string
+      description: Short title for the review.
+    review_body:
+      type: string
+      title: Review
+      description: Review text or summary.
+    review_rating:
+      type: integer
+      title: Rating
+      description: Numeric rating, typically 1-5.
+      minimum: 1
+      maximum: 10
+    author_name:
+      type: string
+      title: Critic
+      description: Reviewer name.
+    item_name:
+      type: string
+      title: Item reviewed
+      description: Name of the reviewed item.
+    publication_name:
+      type: string
+      title: Published in
+      description: Outlet that published the review.
+  required:
+  - name
+- name: UserReview
+  label: User Review
+  description: A review written by an end user such as a consumer, purchaser or attendee.
+  category: commerce
+  parent: Review
+  labels:
+  - user review
+  - customer review
+  - consumer review
+  ui:
+    icon: tabler--message-star
+    color: '#EAB308'
+  properties:
+    name:
+      type: string
+      description: Short title for the review.
+    review_body:
+      type: string
+      title: Review
+      description: Review text or summary.
+    review_rating:
+      type: integer
+      title: Rating
+      description: Numeric rating, typically 1-5.
+      minimum: 1
+      maximum: 10
+    author_name:
+      type: string
+      title: Reviewer
+      description: Reviewer name.
+    item_name:
+      type: string
+      title: Item reviewed
+      description: Name of the reviewed item.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+  required:
+  - name
+- name: MediaReview
+  label: Media Review
+  description: A review dedicated to evaluating media content, typically in the context of fact-checking and misinformation.
+  category: commerce
+  parent: Review
+  labels:
+  - media review
+  - media criticism
+  ui:
+    icon: tabler--star-half
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: Short title for the review.
+    review_body:
+      type: string
+      title: Review
+      description: Review text or summary.
+    review_rating:
+      type: integer
+      title: Rating
+      description: Numeric rating, typically 1-5.
+      minimum: 1
+      maximum: 10
+    author_name:
+      type: string
+      title: Reviewer
+      description: Reviewer name.
+    item_name:
+      type: string
+      title: Media reviewed
+      description: Name of the media item reviewed.
+  required:
+  - name
+- name: ClaimReview
+  label: Claim Review
+  description: A fact-checking review of a claim made or reported in some creative work.
+  category: commerce
+  parent: Review
+  labels:
+  - fact check
+  - claim review
+  - fact-checking review
+  ui:
+    icon: tabler--list-check
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: Short title for the fact check.
+    review_body:
+      type: string
+      title: Fact check
+      description: Explanation of the verdict.
+    review_rating:
+      type: integer
+      title: Rating
+      description: Numeric rating of the claim, typically 1-5.
+      minimum: 1
+      maximum: 10
+    author_name:
+      type: string
+      title: Fact checker
+      description: Reviewer or fact-checking organization name.
+    claim_reviewed:
+      type: string
+      title: Claim reviewed
+      description: The claim that was fact-checked.
+  required:
+  - name
+- name: HowToStep
+  label: How To Step
+  description: A step in the instructions for how to achieve a result, holding one direction or tip.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - how-to step
+  - how to step
+  - instruction step
+  ui:
+    icon: tabler--list-check
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Short title of the step.
+    text:
+      type: string
+      description: Instruction text for the step.
+    step_number:
+      type: integer
+      title: Step number
+      description: Position of the step in the sequence.
+      minimum: 1
+    url:
+      type: url
+      description: Anchor or URL for the step.
+  required:
+  - name
+- name: HowToSection
+  label: How To Section
+  description: A sub-grouping of steps within the instructions for how to achieve a result.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - how-to section
+  - how to section
+  ui:
+    icon: tabler--list-check
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Title of the section.
+    text:
+      type: string
+      description: What the section covers.
+    url:
+      type: url
+      description: Anchor or URL for the section.
+  required:
+  - name
+- name: HowToTip
+  label: How To Tip
+  description: An explanation in a how-to that offers supplementary information about a technique or preference.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - how-to tip
+  - how to tip
+  - helpful tip
+  ui:
+    icon: tabler--star-half
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Short title of the tip.
+    text:
+      type: string
+      description: The tip itself.
+  required:
+  - name
+- name: HowToDirection
+  label: How To Direction
+  description: A direction indicating a single action to take in the instructions for how to achieve a result.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - how-to direction
+  - how to direction
+  - instruction direction
+  ui:
+    icon: tabler--list-check
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Short title of the direction.
+    text:
+      type: string
+      description: The action to take.
+  required:
+  - name
+
+- name: DataCatalog
+  label: Data Catalog
+  description: A collection of datasets published together, with the metadata needed to find and reuse them.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - data catalog
+  - dataset catalog
+  - data collection
+  ui:
+    icon: tabler--database
+    color: '#14B8A6'
+  properties:
+    name:
+      type: string
+      description: Catalog name.
+    description:
+      type: string
+      description: What the catalog covers and who publishes it.
+    url:
+      type: url
+      description: Where the catalog is published.
+    dataset:
+      type: string
+      title: Datasets
+      description: Datasets or dataset identifiers the catalog lists.
+    publisher:
+      type: string
+      description: Organization that publishes the catalog.
+  required:
+  - name
+- name: DataFeed
+  label: Data Feed
+  description: A single feed that carries structured information about one or more entities or topics.
+  category: knowledge
+  parent: Dataset
+  labels:
+  - data feed
+  - feed
+  - syndication feed
+  ui:
+    icon: tabler--list-check
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Feed name.
+    description:
+      type: string
+      description: What the feed carries and how often it is refreshed.
+    url:
+      type: url
+      description: Endpoint the feed is fetched from.
+    format:
+      type: string
+      title: Format
+      description: Serialisation the feed is published in.
+      enum:
+      - rss
+      - atom
+      - json
+      - csv
+      - xml
+  required:
+  - name
+- name: CompleteDataFeed
+  label: Complete Data Feed
+  description: A data feed whose standard representation includes content for every item currently in it.
+  category: knowledge
+  parent: DataFeed
+  labels:
+  - complete data feed
+  - complete feed
+  - paged feed
+  ui:
+    icon: tabler--list-check
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: Feed name.
+    url:
+      type: url
+      description: Endpoint the feed is fetched from.
+    description:
+      type: string
+      description: What the feed carries and how complete it is.
+  required:
+  - name
+- name: CategoryCodeSet
+  label: Category Code Set
+  description: A set of category code values that classify items within a scheme.
+  category: knowledge
+  parent: DefinedTermSet
+  labels:
+  - category code set
+  - category codes
+  - code list
+  ui:
+    icon: tabler--category
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Name of the code set.
+    description:
+      type: string
+      description: What the codes classify and which scheme defines them.
+    code_count:
+      type: integer
+      title: Code count
+      description: Number of codes in the set.
+      minimum: 0
+    url:
+      type: url
+      description: Where the code set is published.
+  required:
+  - name
+- name: ArchiveComponent
+  label: Archive Component
+  description: An item or collection held by an archive, described by the archive that holds it and where it sits.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - archive component
+  - archival item
+  - archive item
+  ui:
+    icon: tabler--file-text
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Title of the archived item.
+    description:
+      type: string
+      description: What the item is and what it documents.
+    holding_archive:
+      type: string
+      title: Holding archive
+      description: Archive or repository that holds the item.
+    item_location:
+      type: string
+      title: Item location
+      description: Shelf mark, box or folder that locates it in the archive.
+    url:
+      type: url
+      description: Catalogue record for the item.
+  required:
+  - name
+- name: HyperToc
+  label: HyperToc
+  description: A hypertext table of contents for a complex media object such as a long video or audio recording.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - hyper toc
+  - hypertext table of contents
+  - interactive toc
+  ui:
+    icon: tabler--list-check
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Table-of-contents title.
+    description:
+      type: string
+      description: What the table of contents indexes.
+    associated_media:
+      type: string
+      title: Associated media
+      description: Media object the entries point into.
+    toc_entry:
+      type: string
+      title: Entries
+      description: Entries of the table of contents, in order.
+  required:
+  - name
+- name: HyperTocEntry
+  label: HyperToc Entry
+  description: One entry of a hypertext table of contents, pointing at a section of the media it indexes.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - toc entry
+  - table of contents entry
+  - hyper toc entry
+  ui:
+    icon: tabler--list-check
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Entry label.
+    associated_media:
+      type: string
+      title: Associated media
+      description: Media object the entry points into.
+    start_offset:
+      type: string
+      title: Start offset
+      description: Where in the media the section begins, as a timestamp or a fragment.
+    end_offset:
+      type: string
+      title: End offset
+      description: Where in the media the section ends.
+  required:
+  - name
+- name: MathSolver
+  label: Math Solver
+  description: A solver that answers a subset of mathematical problems, optionally showing its working.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - math solver
+  - equation solver
+  - maths solver
+  ui:
+    icon: lucide--puzzle
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: Solver name.
+    description:
+      type: string
+      description: Which problems the solver handles and how it presents the answer.
+    math_expression:
+      type: string
+      title: Math expression
+      description: Expression the solver evaluates, in a machine-readable mathematical form.
+    url:
+      type: url
+      description: Where the solver is reached.
+  required:
+  - name
+- name: Quiz
+  label: Quiz
+  description: A test of knowledge, skills or abilities drawn from a set of questions.
+  category: knowledge
+  parent: LearningResource
+  labels:
+  - knowledge test
+  - quiz sheet
+  ui:
+    icon: tabler--list-check
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: Quiz title.
+    description:
+      type: string
+      description: What the quiz assesses.
+    question_count:
+      type: integer
+      title: Question count
+      description: Number of questions in the quiz.
+      minimum: 0
+    educational_level:
+      type: string
+      title: Educational level
+      description: Level the quiz is written for.
+  required:
+  - name
+- name: Syllabus
+  label: Syllabus
+  description: A syllabus describing the material a course or course section covers.
+  category: knowledge
+  parent: LearningResource
+  labels:
+  - course outline
+  - course syllabus
+  - course description
+  ui:
+    icon: lucide--book-open
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Syllabus title.
+    description:
+      type: string
+      description: Material the syllabus covers.
+    time_required:
+      type: string
+      title: Time required
+      description: Effort the section is expected to take, e.g. '3 weeks'.
+    url:
+      type: url
+      description: Where the syllabus is published.
+  required:
+  - name
+- name: Credential
+  label: Credential
+  description: A certificate that verifies a person's or an organization's identity, qualification or authorisation.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - certificate of achievement
+  - qualification
+  - authorisation
+  ui:
+    icon: tabler--id-badge
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Credential name.
+    description:
+      type: string
+      description: What the credential attests and who may hold it.
+    credential_category:
+      type: string
+      title: Credential category
+      description: Kind of credential, e.g. a licence, a degree or a badge.
+    recognized_by:
+      type: string
+      title: Recognized by
+      description: Body that recognises or issues the credential.
+    valid_from:
+      type: date
+      title: Valid from
+      description: Start of the validity period (YYYY-MM-DD).
+    valid_until:
+      type: date
+      title: Valid until
+      description: End of the validity period (YYYY-MM-DD).
+  required:
+  - name
+- name: EducationalOccupationalCredential
+  label: Educational or Occupational Credential
+  description: A diploma, degree, certification, qualification or badge awarded for meeting defined requirements.
+  category: creative
+  parent: Credential
+  labels:
+  - educational credential
+  - diploma
+  - degree
+  - occupational credential
+  ui:
+    icon: tabler--school
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: Name of the credential awarded.
+    description:
+      type: string
+      description: Requirements the holder had to meet.
+    educational_level:
+      type: string
+      title: Educational level
+      description: Level the credential sits at, e.g. a secondary diploma or a master's degree.
+    competency_required:
+      type: string
+      title: Competency required
+      description: Competency or skill the credential certifies.
+    recognized_by:
+      type: string
+      title: Recognized by
+      description: Institution or body that awards it.
+  required:
+  - name
+- name: AskPublicNewsArticle
+  label: Ask Public News Article
+  description: A news article that issues an open call to the public for information on a subject under reporting.
+  category: media
+  parent: NewsArticle
+  labels:
+  - public call article
+  - call for information
+  - call for evidence
+  ui:
+    icon: tabler--article
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Article title.
+    headline:
+      type: string
+      description: Headline as published.
+    article_body:
+      type: string
+      title: Body
+      description: Body of the article and what it asks for.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    url:
+      type: url
+      description: Where the article is published.
+  required:
+  - name
+- name: MedicalScholarlyArticle
+  label: Medical Scholarly Article
+  description: A peer-reviewed scholarly article reporting research in the medical domain.
+  category: creative
+  parent: ScholarlyArticle
+  labels:
+  - medical paper
+  - medical scholarly article
+  - clinical paper
+  ui:
+    icon: tabler--stethoscope
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Article title.
+    headline:
+      type: string
+      description: Headline as published.
+    article_body:
+      type: string
+      title: Body
+      description: Body of the article.
+    publication_type:
+      type: string
+      title: Publication type
+      description: Kind of medical publication, e.g. a trial report or a review.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+  required:
+  - name
+- name: ReviewNewsArticle
+  label: Review News Article
+  description: A news article carrying a professional critic's assessment of a service, product, performance or work.
+  category: commerce
+  parent: CriticReview
+  labels:
+  - review article
+  - critic news article
+  - review news piece
+  ui:
+    icon: tabler--message-star
+    color: '#EAB308'
+  properties:
+    name:
+      type: string
+      description: Article title.
+    review_body:
+      type: string
+      title: Review
+      description: Review text or summary.
+    review_rating:
+      type: integer
+      title: Rating
+      description: Numeric rating, typically 1-5.
+      minimum: 1
+      maximum: 10
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    url:
+      type: url
+      description: Where the article is published.
   required:
   - name

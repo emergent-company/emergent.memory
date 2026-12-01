@@ -34,8 +34,7 @@ func (s *ObjectExtractionJobsTestSuite) SetupSuite() {
 	s.log = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
 	// Create isolated test database with NestJS migrations
-	testDB, err := testutil.SetupTestDB(s.ctx, "object_extraction_jobs")
-	s.Require().NoError(err, "Failed to setup test database")
+	testDB := testutil.SetupTestDBOrFail(s.T(), s.ctx, "object_extraction_jobs")
 	s.testDB = testDB
 
 	// Create the object extraction jobs service

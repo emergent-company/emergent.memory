@@ -15,17 +15,22 @@ struct ArchiveFailure: Error {}
 final class FakeSessionLogClient: SessionLogFetching {
     var sessionsResult: Result<[SessionSummary], Error>
     let timelineResult: Result<[SessionRecord], Error>
+    /// The conversation the fake's detail reports the room resolved to (nil for
+    /// a run-backed room, like the live server).
+    var detailConversationID: String?
     /// Ids whose archive must fail, so partial-failure tests can pin rollback.
     var archiveFailures: Set<String> = []
     /// When false the fake returns `sessionsResult` verbatim, simulating a list
     /// refresh that lands before the server has caught up with an archive.
     var respectsArchiveFilter = true
     private(set) var listCallCount = 0
+    private(set) var detailCallCount = 0
     private(set) var timelineCallCount = 0
     private(set) var listAgentIDs: [String?] = []
     private(set) var listIncludeArchived: [Bool] = []
     private(set) var archivedIDs: [String] = []
     private(set) var unarchivedIDs: [String] = []
+    private(set) var renamedIDs: [String] = []
     private(set) var deletedIDs: [String] = []
 
     init(
@@ -46,7 +51,12 @@ final class FakeSessionLogClient: SessionLogFetching {
     }
 
     func detail(room: String) async throws -> SessionDetail {
-        try SessionDetail(room: room, records: timelineResult.get())
+        detailCallCount += 1
+        return try SessionDetail(
+            room: room,
+            conversationID: detailConversationID,
+            records: timelineResult.get()
+        )
     }
 
     func timeline(room _: String) async throws -> [SessionRecord] {
@@ -64,6 +74,10 @@ final class FakeSessionLogClient: SessionLogFetching {
     func unarchiveConversation(id: String) async throws {
         unarchivedIDs.append(id)
         archivedIDs.removeAll { $0 == id }
+    }
+
+    func renameConversation(id: String, title: String) async throws {
+        renamedIDs.append("\(id)=\(title)")
     }
 
     func deleteConversation(id: String) async throws {
@@ -124,6 +138,7 @@ struct SessionsStoreTests {
             from: Data(#"{"kind":"turn","role":"user","text":"hello"}"#.utf8)
         )
         let fake = FakeSessionLogClient(timeline: .success([record]))
+        fake.detailConversationID = "conv-1"
         let store = SessionDetailStore(client: fake)
 
         await store.load(room: "r1")
@@ -131,7 +146,23 @@ struct SessionsStoreTests {
         #expect(store.loadState == .loaded)
         #expect(store.records.count == 1)
         #expect(store.failureMessage == nil)
-        #expect(fake.timelineCallCount == 1)
+        #expect(fake.detailCallCount == 1)
+    }
+
+    /// The recorded detail keys its plan card by the conversation the server
+    /// resolved, not by the room: a run-backed room has no conversation, so the
+    /// store reports nil and the card draws nothing (`emergent.memory#1739`).
+    @Test func detailLoadCarriesTheConversationThatKeysThePlan() async {
+        let fake = FakeSessionLogClient()
+        fake.detailConversationID = "conv-1"
+        let store = SessionDetailStore(client: fake)
+        await store.load(room: "conv-1")
+        #expect(store.conversationID == "conv-1")
+
+        let runRoom = FakeSessionLogClient()
+        let runStore = SessionDetailStore(client: runRoom)
+        await runStore.load(room: "run-1")
+        #expect(runStore.conversationID == nil)
     }
 
     @Test func detailLoadFailureIsEmptyTimelineNotError() async {
@@ -145,6 +176,7 @@ struct SessionsStoreTests {
         // hard error: still `.loaded`, with the failure text carried aside.
         #expect(store.loadState == .loaded)
         #expect(store.records.isEmpty)
+        #expect(store.conversationID == nil)
         #expect(store.failureMessage != nil)
     }
 
@@ -175,6 +207,34 @@ struct SessionsStoreTests {
         #expect(fake.listAgentIDs == ["agent-a", "agent-a", "agent-a", "agent-a"])
         #expect(fake.listIncludeArchived == [true, true, true, true])
         #expect(store.includeArchived == true)
+    }
+
+    @Test func renameSendsTheTrimmedTitleAndReloads() async {
+        let fake = FakeSessionLogClient(sessions: .success([summary("r1")]))
+        let store = SessionsStore(client: fake)
+        await store.load(agentID: "agent-a", includeArchived: true)
+
+        let renamed = await store.rename(id: "conv-1", title: "  Planning notes  ")
+
+        #expect(renamed)
+        #expect(fake.renamedIDs == ["conv-1=Planning notes"])
+        // One initial load + one reload, preserving the agent filter and
+        // archived visibility like the other lifecycle actions.
+        #expect(fake.listCallCount == 2)
+        #expect(fake.listAgentIDs == ["agent-a", "agent-a"])
+        #expect(fake.listIncludeArchived == [true, true])
+    }
+
+    @Test func renameOfABlankTitleIsANoOp() async {
+        let fake = FakeSessionLogClient(sessions: .success([summary("r1")]))
+        let store = SessionsStore(client: fake)
+        await store.load()
+
+        let renamed = await store.rename(id: "conv-1", title: "   ")
+
+        #expect(renamed == false)
+        #expect(fake.renamedIDs.isEmpty)
+        #expect(fake.listCallCount == 1)
     }
 
     @Test func setIncludeArchivedIsUsedByNextLoad() async {

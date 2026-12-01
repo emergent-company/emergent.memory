@@ -1398,6 +1398,8 @@ Table "kb"."extraction_quarantine" {
   "status" text [not null, default: 'open']
   "created_at" timestamptz [not null, default: `now()`]
   "resolved_at" timestamptz
+  "object_id" uuid [note: 'Graph object a retained payload was persisted as (the `thing` fallback); NULL when the payload was not written. Soft reference, not an FK: the object may live only on a branch']
+  "resolved_object_id" uuid [note: 'Graph object produced by accepting this row; NULL for an open or dismissed row. Soft reference, not an FK: the row keeps its accepted state if the object is later deleted']
 
   Indexes {
     (project_id, status, created_at) [name: "idx_extraction_quarantine_project_status"]
@@ -2735,6 +2737,17 @@ Table "kb"."settings" {
   "updated_at" timestamptz [not null, default: `now()`]
 }
 
+Table "kb"."skill_files" {
+  "skill_id" uuid [pk]
+  "path" text [pk, note: 'Path relative to the skill directory (e.g. scripts/run.sh); never SKILL.md.']
+  "content" bytea [not null]
+  "size" integer [not null]
+  "mode" integer [not null, default: 420, note: 'Normalised POSIX mode: 420 (0644) or 493 (0755).']
+  "sha256" text [not null, note: 'Lowercase hex SHA-256 of content, computed server-side.']
+  "created_at" timestamptz [not null, default: `now()`]
+}
+// kb.skill_files: Supporting files of a skill bundle; the SKILL.md body stays in kb.skills.content.
+
 Table "kb"."skill_proposals" {
   "id" uuid [pk, default: `gen_random_uuid()`]
   "project_id" uuid [not null]
@@ -2760,6 +2773,8 @@ Table "kb"."skill_proposals" {
   "created_at" timestamptz [not null, default: `now()`]
   "applied_at" timestamptz
   "claimed_at" timestamptz
+  "source_ref" text [not null, default: '', note: 'Where an install proposal\'s bundle came from (URL, repo, catalog ref). Provenance only; never fetched at approval.']
+  "files" jsonb [not null, default: '[]', note: 'Staged bundle for an install proposal: [{path, mode, size, sha256, content_base64}]. Approval writes exactly these bytes.']
 
   Indexes {
     (agent_id, created_at) [name: "idx_skill_proposals_agent"]
@@ -3056,6 +3071,23 @@ Table "kb"."source_workflows" {
   }
 }
 
+Table "kb"."source_write_principals" {
+  "id" uuid [pk, default: `uuid_generate_v4()`]
+  "project_id" uuid [not null]
+  "source_id" uuid [not null]
+  "principal_kind" text [not null]
+  "principal_id" uuid
+  "principal_role" text
+  "capability" text [not null, default: 'write']
+  "created_at" timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (project_id, source_id) [name: "idx_source_write_principals_project"]
+    (source_id, principal_kind, capability, `COALESCE(principal_id, '00000000-0000-0000-0000-000000000000'::uuid)`, `COALESCE(principal_role, ''::text)`) [name: "uq_source_write_principals", unique]
+  }
+}
+// kb.source_write_principals: Additional writers allowed on the objects a source owns under write_policy = exclusive (#1701). Work state (status/assignee) is never gated by this list.
+
 Table "kb"."sources" {
   "id" uuid [pk, default: `uuid_generate_v4()`]
   "project_id" uuid [not null]
@@ -3080,6 +3112,7 @@ Table "kb"."sources" {
   "mcp_slug" text
   "app_id" uuid
   "external_account_id" text
+  "write_policy" text [not null, default: 'shared', note: 'Whether the objects this source owns are editable by other writers: shared (pre-#1701, any writer versions them) or exclusive (only this source\'s changeset and the principals in kb.source_write_principals may change them; other content writes are refused with 409 source_owned). Work state (status, assignee) is never gated']
 
   Indexes {
     (app_id, external_account_id) [name: "idx_sources_app_account"]
@@ -3408,6 +3441,7 @@ Ref: "kb"."schema_studio_messages"."session_id" > "kb"."schema_studio_sessions".
 Ref: "kb"."schema_studio_sessions"."project_id" > "kb"."projects"."id"
 Ref: "kb"."schema_studio_sessions"."pack_id" > "kb"."graph_schemas"."id"
 Ref: "kb"."sessions"."project_id" > "kb"."projects"."id"
+Ref: "kb"."skill_files"."skill_id" > "kb"."skills"."id"
 Ref: "kb"."skill_proposals"."base_skill_id" > "kb"."skills"."id"
 Ref: "kb"."skill_proposals"."project_id" > "kb"."projects"."id"
 Ref: "kb"."skill_proposals"."review_id" > "kb"."skill_reviews"."id"
@@ -3434,6 +3468,7 @@ Ref: "kb"."source_triggers"."agent_id" > "kb"."agents"."id"
 Ref: "kb"."source_triggers"."project_id" > "kb"."projects"."id"
 Ref: "kb"."source_workflows".("source_id", "project_id") > "kb"."sources".("id", "project_id")
 Ref: "kb"."source_workflows"."project_id" > "kb"."projects"."id"
+Ref: "kb"."source_write_principals"."source_id" > "kb"."sources"."id"
 Ref: "kb"."sources"."app_id" > "kb"."source_apps"."id"
 Ref: "kb"."sources"."credential_id" > "kb"."source_credentials"."id"
 Ref: "kb"."sources"."oauth_app_id" > "kb"."oauth_client_configs"."id"

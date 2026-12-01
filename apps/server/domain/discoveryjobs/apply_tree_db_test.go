@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/blueprints"
+	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/pipeline"
 	"github.com/emergent-company/emergent.memory/internal/testdb"
 )
@@ -45,6 +47,15 @@ func newTreeHarness(t *testing.T, suffix string) *treeHarness {
 	h.repo = NewRepository(h.db, quietLogger())
 	h.reader = &fakePolicyReader{pol: pipeline.DefaultPolicy(pipeline.ModeAuto)}
 	h.svc = &Service{repo: h.repo, log: quietLogger(), policyReader: h.reader}
+
+	// The auto-apply gate budgets max_total_types against the accepted types the
+	// shipped catalogue does not declare, and a service with no catalogue falls
+	// back to counting every accepted type (the pre-#1548 behaviour). Production
+	// wires the catalogue in wireTaxonomy, so wire it here too: a test must run the
+	// gate that runs in production, not its fallback.
+	cat, err := catalog.Load()
+	require.NoError(t, err)
+	h.svc.catalog = cat
 	return h
 }
 
@@ -274,4 +285,64 @@ func TestMaybeAutoApplyResolvesACaseVariantParent(t *testing.T) {
 	person, ok := rows["person"]
 	require.True(t, ok)
 	require.False(t, person.Projected, "an existing project type is not turned into a projected ancestor")
+}
+
+// TestMaybeAutoApplyPlacesAnUnrelatedTypeUnderTheRoot is plan task 5.3's "a type
+// with no relationship to anything" branch, asserted at the level discovery
+// works at rather than at either end of it.
+//
+// The pre-write half was pinned only as "Parent stays empty" on a hand-built
+// slice (catalog_shape_test.go:128, :152) and the install half only on a
+// hand-built pack (TestMaybeAutoApplyMaterialisesAcceptedTypes). What neither
+// covered is the joined chain: a name the shipped catalogue does not declare,
+// discovered bare, written into the pack by the real reconcile, and installed by
+// the real auto-apply — with no catalogued ancestor invented for it on the way.
+func TestMaybeAutoApplyPlacesAnUnrelatedTypeUnderTheRoot(t *testing.T) {
+	h := newTreeHarness(t, "autoapply_unrelated_root")
+
+	// The reconcile stage runs against the taxonomy production ships, so "the
+	// catalogue has no edge for this name" is proved against the real vocabulary
+	// rather than by an empty taxonomy turning the stage into a no-op.
+	defs, err := blueprints.ListBuiltinObjectTypes()
+	require.NoError(t, err)
+	taxonomy := make([]ExistingType, 0, len(defs))
+	for _, d := range defs {
+		taxonomy = append(taxonomy, ExistingType{Name: d.Name, Parent: d.Parent, Tags: d.Labels})
+	}
+	svc := &Service{log: quietLogger()}
+	svc.SetTaxonomy(taxonomy, nil)
+
+	// A name no catalogue batch declares — asserted, not assumed: if a later batch
+	// adds it, this test must fail here rather than silently start exercising the
+	// catalogued-parent branch.
+	const name = "Zorblax"
+	for _, tx := range taxonomy {
+		require.NotEqual(t, name, tx.Name, "the fixture name must not be a catalogue type")
+	}
+
+	built := svc.reconcileDiscoveredSchema(nil, nil, []DiscoveredType{{
+		TypeName:   name,
+		Properties: map[string]any{"mass": map[string]any{"type": "number"}},
+	}}, nil)
+	definition, ok := built.ObjectTypeSchemas[name].(map[string]any)
+	require.True(t, ok, "the reconciled pack must hold the type: %+v", schemaKeys(built.ObjectTypeSchemas))
+	require.NotContains(t, definition, "parent",
+		"a type with no catalogue edge declares no parent, so install owes it the root default")
+
+	// Install: the same auto-apply a completed discovery job runs.
+	packID := h.pendingPack(t, built.ObjectTypeSchemas)
+	h.apply(t, packID, name)
+
+	require.Equal(t, 1, h.reader.bumped, "an applied pack must bump the schema generation once")
+	require.Equal(t, 1, h.assignmentCount(t, packID), "the pack must be installed")
+
+	rows := h.registryRows(t)
+	require.Len(t, rows, 1, "a type with no catalogue parent must project no ancestor")
+	row, ok := rows[name]
+	require.True(t, ok, "the unrelated type must be materialised")
+	require.NotNil(t, row.ParentType)
+	require.Equal(t, "Thing", *row.ParentType,
+		"a type with no relationship to anything is a child of the reserved root")
+	require.False(t, row.Projected, "nothing was projected for it")
+	require.Equal(t, "template", row.Source)
 }

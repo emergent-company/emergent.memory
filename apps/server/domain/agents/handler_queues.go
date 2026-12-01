@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -115,7 +115,7 @@ func toAgentQueueDTO(q *AgentQueue) *AgentQueueDTO {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/projects/{projectId}/agent-queues [get]
 // @Security     bearerAuth
-func (h *Handler) ListQueues(c echo.Context) error {
+func (h *Handler) ListQueues(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.NewBadRequest("projectId is required")
@@ -148,7 +148,7 @@ func (h *Handler) ListQueues(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Queue already exists"
 // @Router       /api/projects/{projectId}/agent-queues [post]
 // @Security     bearerAuth
-func (h *Handler) CreateQueue(c echo.Context) error {
+func (h *Handler) CreateQueue(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.NewBadRequest("projectId is required")
@@ -214,7 +214,7 @@ func (h *Handler) CreateQueue(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Queue not found"
 // @Router       /api/projects/{projectId}/agent-queues/{name} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateQueue(c echo.Context) error {
+func (h *Handler) UpdateQueue(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	name := c.Param("name")
 	if projectID == "" || name == "" {
@@ -270,7 +270,7 @@ func (h *Handler) UpdateQueue(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Queue has jobs in flight"
 // @Router       /api/projects/{projectId}/agent-queues/{name} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteQueue(c echo.Context) error {
+func (h *Handler) DeleteQueue(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	name := c.Param("name")
 	if projectID == "" || name == "" {
@@ -305,7 +305,7 @@ func (h *Handler) DeleteQueue(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Queue or agent not found"
 // @Router       /api/projects/{projectId}/agent-queues/{name}/enqueue [post]
 // @Security     bearerAuth
-func (h *Handler) EnqueueWorkItem(c echo.Context) error {
+func (h *Handler) EnqueueWorkItem(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	name := c.Param("name")

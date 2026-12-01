@@ -253,7 +253,7 @@ func (p *WorkerPool) finishWorkRun(ctx context.Context, log *slog.Logger, job *A
 			return
 		}
 		// success without a terminator → protocol violation (bounded retry, else block).
-		p.protocolViolation(ctx, log, job, agent, agentDef, canonicalID, projectID, subjectType)
+		p.protocolViolation(ctx, log, job, run, agent, agentDef, canonicalID, projectID, subjectType)
 		return
 	}
 
@@ -353,12 +353,51 @@ func failureMessage(execErr error, result *ExecuteResult) string {
 // protocolViolation handles a run that ended success without a terminator: it
 // is a bounded retry against the item budget, otherwise the item is blocked as
 // a protocol violation.
-func (p *WorkerPool) protocolViolation(ctx context.Context, log *slog.Logger, job *AgentRunJob, agent *Agent, agentDef *AgentDefinition, canonicalID, projectID, subjectType string) {
+//
+// A run that produced no artifact at all is a different outcome. The item could
+// not be worked as dispatched (a review whose diff GitHub will not return, an
+// unreviewable head), which says nothing about the agent's health. Counting it
+// against the breaker is what let two unreviewable pull requests disable the
+// repository's only review agent for ever (issue #1699). Such a run is recorded
+// as no_artifact, retried on the item budget, and never touches the breaker.
+func (p *WorkerPool) protocolViolation(ctx context.Context, log *slog.Logger, job *AgentRunJob, run *AgentRun, agent *Agent, agentDef *AgentDefinition, canonicalID, projectID, subjectType string) {
 	if err := p.repo.CompleteJob(ctx, job.ID, job.RunID); err != nil {
 		log.Warn("failed to complete job for protocol violation", slog.String("error", err.Error()))
 	}
+	hasArtifact, err := p.repo.RunHasArtifact(ctx, run.ID)
+	if err != nil {
+		// Failing closed (count the failure) preserves the old behaviour when
+		// the artifact record cannot be read; it is not evidence of an artifact.
+		log.Warn("failed to inspect run artifacts; counting the protocol violation against the agent",
+			slog.String("run_id", run.ID), slog.String("error", err.Error()))
+		hasArtifact = true
+	}
+	reason := "run ended without a work terminator"
+	if !protocolViolationTripsBreaker(hasArtifact) {
+		if clsErr := p.repo.SetRunFailureClass(ctx, run.ID, FailureClassNoArtifact); clsErr != nil {
+			log.Warn("failed to record no_artifact outcome", slog.String("run_id", run.ID), slog.String("error", clsErr.Error()))
+		}
+		reason = "run produced no artifact: no file write, no commit and no review verdict. Split the work so it can be performed in one run"
+		log.Warn("work run produced no artifact; item-level retry without touching the agent breaker",
+			slog.String("canonical_id", canonicalID),
+			slog.String("run_id", run.ID),
+		)
+		p.retryOrBlock(ctx, log, agent, agentDef, canonicalID, projectID, subjectType, reason, FailureClassProtocol)
+		return
+	}
 	p.handleFailure(ctx, log, agent)
-	p.retryOrBlock(ctx, log, agent, agentDef, canonicalID, projectID, subjectType, "run ended without a work terminator", FailureClassProtocol)
+	p.retryOrBlock(ctx, log, agent, agentDef, canonicalID, projectID, subjectType, reason, FailureClassProtocol)
+}
+
+// protocolViolationTripsBreaker reports whether a run that ended success
+// without a work terminator counts against the agent's consecutive-failure
+// breaker. A run that produced an artifact got far enough to be judged on its
+// protocol handling; a run that produced nothing is an item-level outcome (the
+// subject could not be worked) and must not disable the agent. Two PRs whose
+// diffs GitHub would not return were enough to take the review agent down for
+// the whole repository (issue #1699).
+func protocolViolationTripsBreaker(hasArtifact bool) bool {
+	return hasArtifact
 }
 
 // retryableFailure: item → ready + re-enqueue with backoff; budget +1.
@@ -507,12 +546,22 @@ func (p *WorkerPool) reenqueueWork(ctx context.Context, log *slog.Logger, agent 
 	if agentDef != nil && head != nil {
 		trigger = agentDef.MatchWorkTrigger(head.Type, head.Status)
 	}
-	inv := workRunInvocation(ctx, nil, projectID, head, trigger, agentDef)
+	inv := workRunInvocation(ctx, p.workInvocation, projectID, head, trigger, agentDef)
 	sourceTriggerID := workSourceTriggerID(head)
 	if prev, perr := p.repo.FindLatestRunForSubject(ctx, canonicalID); perr == nil && prev != nil && prev.AgentID == agent.ID {
-		if prev.RunInvocation != nil {
-			inv = withReviewStepBudget(prev.RunInvocation, head, agentDef)
-		}
+		// The retry runs under the configuration in force now; the previous
+		// snapshot only supplies what the fresh resolution could not resolve,
+		// and never its step budget (#1719). A review lane keeps its previous
+		// budget as a floor so a cleared changed-file count cannot re-size it
+		// down (see requeueInvocation).
+		reviewLane := subjectType == ReviewLaneObjectType || (head != nil && head.Type == ReviewLaneObjectType)
+		inv = requeueInvocation(inv, prev.RunInvocation, reviewLane)
+		// The audit pointer keeps the trigger the item was dispatched under:
+		// prev.SourceTriggerID is server-written, while the head's
+		// `source_trigger_id` property is project-writable and may now name a
+		// different, or deleted, row. The invocation above is re-resolved from
+		// the live trigger, so the two differ when the item was moved;
+		// run_invocation is the record of what actually ran.
 		if prev.SourceTriggerID != nil {
 			sourceTriggerID = prev.SourceTriggerID
 		}

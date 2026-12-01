@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/tracing"
@@ -258,8 +258,6 @@ func newTracesEcho(t *testing.T, testDB *testutil.TestDB) (*testutil.HTTPClient,
 	h := tracing.NewHandler(&cfg, dbc)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	tracing.RegisterRoutes(e, h, am)
 

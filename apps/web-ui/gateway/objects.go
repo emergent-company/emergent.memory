@@ -231,7 +231,7 @@ func effectiveObjectProvenance(provenance, actorType string) string {
 
 // objectActorTypes lists the actor types the server's provenance filter accepts,
 // in display order.
-var objectActorTypes = []string{"user", "agent", "system"}
+var objectActorTypes = []string{"user", "agent", "system", "source"}
 
 // normalizeObjectActorType keeps a raw `actor_type` value only when the server
 // accepts it; anything else (empty or unknown) becomes "any actor".
@@ -251,6 +251,8 @@ func actorTypeLabel(actorType string) string {
 		return "Agent"
 	case "system":
 		return "System"
+	case "source":
+		return "Source"
 	default:
 		return "Any actor"
 	}
@@ -665,7 +667,7 @@ func (s *Server) uiObjectsStatsPartial(c echo.Context) error {
 		progressErr error
 	)
 	var g errgroup.Group
-	g.Go(func() error { count, countErr = s.memory.CountObjects(ctx, branchID); return nil })
+	g.Go(func() error { count, countErr = s.memory.CountObjects(ctx, branchID, ""); return nil })
 	g.Go(func() error { progress, progressErr = s.memory.GetEmbeddingProgress(ctx); return nil })
 	_ = g.Wait()
 	captureError(countErr)
@@ -1870,6 +1872,19 @@ func objectPropertyType(defs []objectPropertyDef, name string) string {
 	return ""
 }
 
+// hasPropertyDef reports whether the schema declares the named property. It is
+// a presence test rather than objectPropertyType's non-empty answer, because an
+// empty type is a legitimate declaration (string/unrecognised) and cannot be
+// told apart from "unknown" by that helper.
+func hasPropertyDef(defs []objectPropertyDef, name string) bool {
+	for _, d := range defs {
+		if d.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // objectPropertyItemType returns an array property's declared element type
 // (`items.type`), or "" when the property is unknown or its schema declares no
 // element schema. A declared type is a contract the server enforces, so a chip
@@ -1893,13 +1908,47 @@ func objectPropertyItemType(defs []objectPropertyDef, name string) string {
 // status field and the preview panel title already resolve that way). Returns
 // nil when the type is unknown or has no parseable properties.
 func compiledTypePropertyDefs(objectTypes []CompiledType, typeName string) []objectPropertyDef {
-	var props json.RawMessage
+	return propertyDefsFromSchema(compiledTypeProperties(objectTypes, typeName))
+}
+
+// effectiveTypePropertyDefs is compiledTypePropertyDefs over the type's
+// effective property set: its own declaration merged over every ancestor,
+// ending at the reserved root (resolvedProperties). The create write validates
+// against that set (design D9), so a create form driven by declarations alone
+// cannot offer an input for a required entry the type inherits — a catalogue
+// type inherits the root's `required: [name]` and `CreativeWork`'s, `Offer`'s
+// own `price` reaches `AggregateOffer`, so those creates were refused with
+// "missing required field" on a form that showed no such field. A server that
+// sends no resolved set falls back to the declarations, which is what an older
+// server and a fixture with no tree carry.
+func effectiveTypePropertyDefs(objectTypes []CompiledType, typeName string) []objectPropertyDef {
+	for _, t := range visibleCompiledTypes(objectTypes) {
+		if t.Name != typeName {
+			continue
+		}
+		if len(t.ResolvedProperties) > 0 {
+			return propertyDefsFromSchema(t.ResolvedProperties)
+		}
+		return propertyDefsFromSchema(t.Properties)
+	}
+	return nil
+}
+
+// compiledTypeProperties returns the raw schema the named visible type carries,
+// or nil when the type is unknown.
+func compiledTypeProperties(objectTypes []CompiledType, typeName string) json.RawMessage {
 	for _, t := range visibleCompiledTypes(objectTypes) {
 		if t.Name == typeName {
-			props = t.Properties
-			break
+			return t.Properties
 		}
 	}
+	return nil
+}
+
+// propertyDefsFromSchema decodes one type's property object into the form's
+// property definitions. Returns nil when the raw schema is empty or not a JSON
+// object.
+func propertyDefsFromSchema(props json.RawMessage) []objectPropertyDef {
 	if len(props) == 0 {
 		return nil
 	}
@@ -2017,7 +2066,7 @@ func (s *Server) uiObjectNew(c echo.Context) error {
 		objectTypes = visibleCompiledTypes(compiled.ObjectTypes)
 	}
 	selectedType := c.QueryParam("type")
-	propDefs := compiledTypePropertyDefs(objectTypes, selectedType)
+	propDefs := effectiveTypePropertyDefs(objectTypes, selectedType)
 	return s.page(c, pageTitle("New object"), ObjectCreatePage(objectTypes, propDefs, objectCreateForm{Type: selectedType}, s.objectLabelSuggestions(ctx), nil, objectStatusControlFor(objectTypes, selectedType)))
 }
 
@@ -2083,7 +2132,7 @@ func (s *Server) uiObjectCreate(c echo.Context) error {
 
 	render := func(errMsg string) error {
 		form.Error = errMsg
-		return s.page(c, pageTitle("New object"), ObjectCreatePage(objectTypes, compiledTypePropertyDefs(objectTypes, form.Type), form, suggestions, nil, objectStatusControlFor(objectTypes, form.Type)))
+		return s.page(c, pageTitle("New object"), ObjectCreatePage(objectTypes, effectiveTypePropertyDefs(objectTypes, form.Type), form, suggestions, nil, objectStatusControlFor(objectTypes, form.Type)))
 	}
 
 	if form.Type == "" {
@@ -2102,7 +2151,7 @@ func (s *Server) uiObjectCreate(c echo.Context) error {
 	}
 	req.Labels = form.Labels
 	props := map[string]any{}
-	defs := compiledTypePropertyDefs(objectTypes, form.Type)
+	defs := effectiveTypePropertyDefs(objectTypes, form.Type)
 	for name, vals := range form.Props {
 		switch objectPropertyType(defs, name) {
 		case "object":
@@ -2178,6 +2227,21 @@ func (s *Server) uiObjectCreate(c echo.Context) error {
 	}
 	if len(props) > 0 {
 		req.Properties = props
+	}
+	// The name is a first-class field (req.Name) and, for every catalogue type,
+	// also a schema property: the reserved root declares `name` required, and
+	// the effective set the create write validates against carries it. A user
+	// who fills only the first-class Name field submits no prop_name (an empty
+	// value is dropped above), so the write would be refused with "missing
+	// required field: name" on a save the form marked complete. Mirror it, the
+	// way the CLI does (apps/cli/internal/cmd/graph.go:782-790: "the property is
+	// kept as a mirror for schema-typed properties, never as the title source"),
+	// and never overwrite a value the user typed into the property field.
+	if form.Name != "" && hasPropertyDef(defs, "name") {
+		if _, submitted := props["name"]; !submitted {
+			props["name"] = form.Name
+			req.Properties = props
+		}
 	}
 
 	created, err := s.memory.CreateObject(ctx, req)
@@ -2839,6 +2903,59 @@ func dataClassChip(class string) (label string, variant ui.BadgeIntent, badgeIco
 	default:
 		return "", ui.BadgeGhost, "", ""
 	}
+}
+
+// objectMirroredFromSource reports whether the server marks this record as
+// mirrored from a connected data source: a source/adopted data class, or the
+// external-reference identity a source sync stamps into the properties. Such a
+// record is overwritten by its next sync unless a field is pinned as a local
+// edit (#1750).
+func objectMirroredFromSource(obj GraphObject) bool {
+	if obj.DataClass == "source" || obj.DataClass == "adopted" {
+		return true
+	}
+	_, hasSource := obj.Properties["source_id"]
+	_, hasExternal := obj.Properties["external_id"]
+	return hasSource && hasExternal
+}
+
+// objectLocalEditPins returns the fields pinned on a mirrored object: the title
+// (rendered as "title") and its property names, sorted. The server stores them
+// under the reserved properties key "_local_edits"; an absent or malformed
+// record yields no pins rather than an error.
+func objectLocalEditPins(obj GraphObject) []string {
+	raw, ok := obj.Properties["_local_edits"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	var pins []string
+	if title, ok := raw["title"].(bool); ok && title {
+		pins = append(pins, "title")
+	}
+	switch list := raw["properties"].(type) {
+	case []any:
+		for _, item := range list {
+			if s, ok := item.(string); ok && s != "" {
+				pins = append(pins, s)
+			}
+		}
+	case []string:
+		pins = append(pins, list...)
+	}
+	sort.Strings(pins)
+	return pins
+}
+
+// objectLocalEditNote is the mirrored-record note shown above the edit form: it
+// states what an edit does (pin the field) and, when fields are already pinned,
+// which ones. The answer has to be visible where the edit is made, not only in
+// the server's provenance metadata.
+func objectLocalEditNote(pins []string) string {
+	note := "This record is mirrored from a data source. Fields you edit here are pinned as local edits, so the next sync will not overwrite them."
+	if len(pins) > 0 {
+		note += " Pinned: " + strings.Join(pins, ", ") + "."
+	}
+	return note
 }
 
 // credentialKindLabel names the credential a write used: the API token, the

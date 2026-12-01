@@ -34,14 +34,16 @@ type ApplyOptions struct {
 	// an object type name already registered in the project. Without it, apply
 	// blocks with 409 before materializing anything.
 	MergeTypeConflicts bool `json:"mergeTypeConflicts,omitempty"`
-	// SkillProvenance stamps provenance on skills CREATED by this apply. It is
-	// used by the marketplace install path (source=marketplace, source_url =
-	// <issuer>/listings/<slug>). Existing skills keep their stored provenance.
+	// SkillProvenance stamps provenance on skills CREATED by this apply. The
+	// marketplace install path supplies an explicit override (source=marketplace,
+	// source_url = <issuer>/listings/<slug>); when nil, a server-side apply
+	// defaults to source=blueprint, matching the CLI applier. Existing skills
+	// keep their stored provenance.
 	SkillProvenance *SkillProvenance `json:"-"`
 }
 
-// SkillProvenance carries the marketplace provenance written onto created
-// skills.
+// SkillProvenance carries the provenance written onto skills created by an
+// apply (source plus, for marketplace installs, the listing URL).
 type SkillProvenance struct {
 	Source    string
 	SourceURL string
@@ -177,7 +179,7 @@ func (s *Service) Apply(ctx context.Context, blueprintID, projectID, userID stri
 	}
 
 	// Skills: create-or-update by name (global scope: project_id NULL, org_id NULL).
-	result.Skills, err = s.applySkills(ctx, manifest.Skills, opts.SkillProvenance)
+	result.Skills, err = s.applySkills(ctx, manifest.Skills, skillProvenanceOrDefault(opts.SkillProvenance))
 	if err != nil {
 		return nil, err
 	}
@@ -753,10 +755,26 @@ func (s *Service) applyAgents(ctx context.Context, projectID, blueprintID, bpNam
 	return counts, nil
 }
 
+// skillProvenanceOrDefault returns the provenance to stamp on skills created by
+// an apply. An explicit override (the marketplace install path) wins; otherwise
+// the apply is itself the provenance, so a server-side blueprint apply stamps
+// source=blueprint exactly as the CLI applier does. Without this default the
+// created skills carried no metadata.source at all.
+func skillProvenanceOrDefault(p *SkillProvenance) *SkillProvenance {
+	if p != nil {
+		return p
+	}
+	return &SkillProvenance{Source: skills.SourceBlueprint}
+}
+
 // applySkills creates or updates global skills by name (project_id NULL,
 // org_id NULL). Both paths run the exported skills validation (name pattern,
 // non-empty description/content, content size cap). Updates preserve
 // provenance metadata unless the manifest explicitly provides new metadata.
+//
+// The skill row and its file bundle are written in one transaction. The
+// manifest's directory tree is authoritative for the bundle: re-applying a
+// blueprint whose skill lost a file deletes that file.
 func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifest, provenance *SkillProvenance) (ApplyCounts, error) {
 	var counts ApplyCounts
 	existing, err := s.skillsRepo.FindAll(ctx, nil, nil)
@@ -770,9 +788,11 @@ func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifes
 
 	maxContentSize := s.skillsRepo.MaxContentSize()
 	for _, sm := range skillManifests {
-		md := toSkillMetadata(sm.Metadata)
-
 		if cur := byName[sm.Name]; cur != nil {
+			// Merge onto what is stored, not onto an empty record: a manifest
+			// that names a license must not erase the install provenance the
+			// marketplace path stamped, and an absent field means "unchanged".
+			md := mergeSkillMetadata(cur.Metadata, sm)
 			dto := &skills.UpdateSkillDTO{
 				Description: &sm.Description,
 				Content:     &sm.Content,
@@ -783,13 +803,21 @@ func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifes
 			if err := skills.ValidateUpdateSkill(*dto, maxContentSize); err != nil {
 				return counts, err
 			}
-			if _, err := s.skillsRepo.Update(ctx, cur.ID, dto); err != nil {
+			files, replace := SkillFiles(sm.Files)
+			var err error
+			if replace {
+				_, err = s.skillsRepo.UpdateWithFiles(ctx, cur.ID, dto, files)
+			} else {
+				_, err = s.skillsRepo.Update(ctx, cur.ID, dto)
+			}
+			if err != nil {
 				return counts, err
 			}
 			counts.Updated++
 			continue
 		}
 
+		md := mergeSkillMetadata(nil, sm)
 		if err := skills.ValidateCreateSkill(skills.CreateSkillDTO{
 			Name:        sm.Name,
 			Description: sm.Description,
@@ -815,7 +843,8 @@ func (s *Service) applySkills(ctx context.Context, skillManifests []SkillManifes
 			Metadata:    md,
 			// nil ProjectID/OrgID = global scope
 		}
-		if err := s.skillsRepo.Create(ctx, skill); err != nil {
+		files, _ := SkillFiles(sm.Files)
+		if err := s.skillsRepo.CreateWithFiles(ctx, skill, files); err != nil {
 			return counts, err
 		}
 		counts.Created++
@@ -1383,14 +1412,42 @@ func agentUIConfig(ui *AgentUIManifest) json.RawMessage {
 	return raw
 }
 
-// toSkillMetadata converts manifest metadata (opaque map) into a typed
-// skills.SkillMetadata. Returns nil when the manifest provides no metadata so
-// updates preserve existing provenance fields.
-func toSkillMetadata(m map[string]any) *skills.SkillMetadata {
-	if len(m) == 0 {
+// mergeSkillMetadata overlays a manifest's metadata onto a base record. On
+// update the base is the skill's stored metadata, so every field the manifest
+// does not name keeps its value: re-applying a blueprint must not erase
+// provenance it never set (source, source_url, origin_id, pinned, the lifecycle
+// state the curator maintains). On create the base is nil.
+//
+// Only the keys the manifest actually carries are overlaid — the frontmatter
+// `metadata:` map plus the optional license / compatibility / allowed-tools
+// fields. The opaque map is decoded through JSON into the typed record, so a
+// nested or sequence value survives an import that does not understand it and
+// an unknown key is ignored rather than fatal. Returns nil when the manifest
+// describes nothing, which leaves an update's stored metadata untouched.
+func mergeSkillMetadata(base *skills.SkillMetadata, sm SkillManifest) *skills.SkillMetadata {
+	merged := map[string]any{}
+	if base != nil {
+		// base is our own record, so this round trip cannot fail on content.
+		if raw, err := json.Marshal(base); err == nil {
+			_ = json.Unmarshal(raw, &merged)
+		}
+	}
+	for k, v := range sm.Metadata {
+		merged[k] = v
+	}
+	if sm.License != "" {
+		merged["license"] = sm.License
+	}
+	if sm.Compatibility != "" {
+		merged["compatibility"] = sm.Compatibility
+	}
+	if len(sm.AllowedTools) > 0 {
+		merged["allowed_tools"] = append([]string(nil), sm.AllowedTools...)
+	}
+	if len(merged) == 0 {
 		return nil
 	}
-	raw, err := json.Marshal(m)
+	raw, err := json.Marshal(merged)
 	if err != nil {
 		return nil
 	}

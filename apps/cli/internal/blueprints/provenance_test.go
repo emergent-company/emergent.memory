@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ func (noopAuth) Refresh(ctx context.Context) error  { return nil }
 type blueprintSkillTestServer struct {
 	creates []sdkskills.CreateSkillRequest
 	updates []sdkskills.UpdateSkillRequest
+	puts    []sdkskills.PutSkillFilesRequest
 	posts   int
 	patches int
 }
@@ -67,6 +69,18 @@ func newBlueprintSkillTestServer(t *testing.T) (*httptest.Server, *blueprintSkil
 				content = *req.Content
 			}
 			writeBlueprintSkillJSON(w, http.StatusOK, "deploy", desc, content, req.Metadata)
+		case http.MethodPut:
+			if !strings.HasSuffix(r.URL.Path, "/files") {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			var req sdkskills.PutSkillFilesRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			s.puts = append(s.puts, req)
+			writeBlueprintSkillJSON(w, http.StatusOK, "deploy", "", "", nil)
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}

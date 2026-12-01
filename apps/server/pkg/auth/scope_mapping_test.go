@@ -20,11 +20,17 @@ type fakeIntrospector struct {
 	introResult *IntrospectionResult
 	introErr    error
 
+	// introCalls counts Introspect invocations. It lets a test prove a request
+	// was served from the DB introspection cache instead of re-consulting the
+	// identity provider.
+	introCalls int
+
 	userInfo    *UserInfoResult
 	userInfoErr error
 }
 
 func (f *fakeIntrospector) Introspect(ctx context.Context, token string) (*IntrospectionResult, error) {
+	f.introCalls++
 	return f.introResult, f.introErr
 }
 

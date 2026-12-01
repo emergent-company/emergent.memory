@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
+	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 	"github.com/emergent-company/emergent.memory/pkg/typeretirement"
@@ -174,14 +176,75 @@ func (p *MemorySchemaProvider) WithEmbeddingService(svc EmbeddingService) *Memor
 // (see schemas.SupersedeAssignments). A read that filtered active alone kept
 // merging the superseded version's object types alongside the new one, so this
 // query filters both liveness signals.
+//
+// The ORDER BY is the precedence half (design D10). Both this read and
+// GetCompiledTypesByProject merge contributions last-wins over the same
+// assignment order, and without it "last" was whatever the database happened to
+// return — so the two paths could name different winners for a type two packs
+// declare, and the extraction allowlist disagreed with the compiled view about
+// which definition a name has. installed_at, created_at, id is
+// GetCompiledTypesByProject's order exactly (schemas/repository.go), not a
+// second rule.
+//
+// The merged declarations are then resolved through schemas.ResolveTypeSet, the
+// same resolution the compiled read fills its Ancestors/ResolvedProperties from,
+// so an offered type carries its inherited properties and nobody down this path
+// re-derives the walk. The resolver's definition universe is every name the
+// active assignments declare, unfiltered by customizations.disabledTypes: a
+// disabled ancestor still contributes its properties to a child while never
+// being offered itself (design D10).
+//
+// The project's type registry `enabled` flag is the other half of that rule and
+// applies to the offered set the same way a per-assignment disabledTypes does
+// (#1586): a live registry row with enabled = false removes its declared name
+// from what extraction is offered, folded case like the registry's uniqueness
+// index. The definition universe still holds the name, so a disabled ancestor
+// keeps contributing its properties to its children — exactly the rule
+// disabledTypes keeps. A declared name with no live registry row is still
+// offered: the registry is a per-project overlay on the pack's declarations, not
+// a precondition for them.
+//
+// Both enable/disable filters are offered-set filters only. The parity gate opts
+// out of them (schemaReadOptions.includeDisabled) because the compiled read does
+// not model enablement at all; see that type.
 func (p *MemorySchemaProvider) GetProjectSchemas(
 	ctx context.Context,
 	projectID string,
 ) (*ExtractionSchemas, error) {
-	objectSchemas := make(map[string]agents.ObjectSchema)
-	relationshipSchemas := make(map[string]agents.RelationshipSchema)
+	return p.getProjectSchemas(ctx, projectID, schemaReadOptions{})
+}
 
-	// Get all active memory schema assignments for this project
+// schemaReadOptions are the internal knobs of the extraction read. The public
+// GetProjectSchemas uses the zero value, so every caller that serves extraction
+// keeps the enable/disable rule below. The parity gate is the one caller that
+// sets includeDisabled.
+type schemaReadOptions struct {
+	// includeDisabled keeps a name the enable/disable axis would otherwise
+	// withhold from the offered set: a per-assignment customizations
+	// enabledTypes/disabledTypes entry, or a live registry row with
+	// enabled = false.
+	//
+	// The parity gate sets it because enablement is an extraction-offer concern
+	// (design D10) that the compiled read does not model for a pack-declared type:
+	// schemas.Repository.GetCompiledTypesByProject never reads customizations, and
+	// a pack declaration carries no enabled field, so a project that legitimately
+	// turned a type off would otherwise be reported as an offered-set divergence
+	// on every CLI run and every startup sweep. (The authored-row enabled flag is
+	// the exception: both reads filter it identically, so a switched-off authored
+	// type is offered by neither and needs no exemption.)
+	//
+	// Ignoring the axis is not the same as removing the type from the
+	// comparison: a disabled type is still compared on its parent, ancestors and
+	// effective properties, so a real divergence on it still fails. Exempting the
+	// offered-set entry alone would hide exactly that.
+	includeDisabled bool
+}
+
+func (p *MemorySchemaProvider) getProjectSchemas(
+	ctx context.Context,
+	projectID string,
+	opts schemaReadOptions,
+) (*ExtractionSchemas, error) {
 	var assignments []ProjectMemorySchema
 	err := p.db.NewSelect().
 		Model(&assignments).
@@ -189,19 +252,123 @@ func (p *MemorySchemaProvider) GetProjectSchemas(
 		Where("ptp.project_id = ?", projectID).
 		Where("ptp.active = true").
 		Where("ptp.removed_at IS NULL").
+		Order("ptp.installed_at ASC").
+		Order("ptp.created_at ASC").
+		Order("ptp.id ASC").
 		Scan(ctx)
 
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return &ExtractionSchemas{
-				ObjectSchemas:       objectSchemas,
-				RelationshipSchemas: relationshipSchemas,
-			}, nil
-		}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("query project memory schemas: %w", err)
 	}
 
-	// Merge all schemas from all assigned schemas
+	declared, offered, relationshipSchemas := mergeSchemaAssignments(assignments, opts)
+
+	// A type authored in the project's own registry has no pack to declare it, so
+	// the assignment merge above never sees it. Union those rows into both views
+	// before the retirement filter and the tree resolution, so a custom type is
+	// offered to extraction and its parent edge is walked by the same resolver
+	// the pack declarations use (#1588).
+	authored, err := p.projectAuthoredTypes(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	mergeProjectAuthoredTypes(authored, declared, offered)
+
+	// A projected registry row is not a declaration either, but it is a real
+	// definition with a real parent edge: a child whose only ancestor is a
+	// projection must inherit that ancestor's properties, exactly as the
+	// compiled read resolves it (schemas.Repository.addProjectedAncestors).
+	// Union those rows into the definition universe only — never the offered
+	// set — before the retirement filter and the tree resolution, so a retired
+	// projection is dropped the same way and a child's Ancestors walk through
+	// it (task 6.2, design D5).
+	projected, err := p.projectedAncestorTypes(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	mergeProjectedAncestorTypes(projected, declared)
+
+	// A retired type is still declared by the pack that contributes it:
+	// retirement archives the registry row and leaves the pack's JSON alone. The
+	// extraction and validation reads below take those declarations at face
+	// value, so the declared names a retirement still hides are removed here
+	// before the model can be offered a type the project stopped offering (#1327).
+	// The definition universe is filtered too, not just the offered set: the
+	// compiled read filters retired types before it resolves its tree
+	// (dropRetiredObjectTypes), so keeping one here would let it contribute
+	// properties the compiled view does not resolve.
+	hidden, err := typeretirement.HiddenNames(ctx, p.db, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("read retired type names: %w", err)
+	}
+	for typeName := range declared {
+		if _, retired := hidden[strings.ToLower(typeName)]; retired {
+			delete(declared, typeName)
+		}
+	}
+	for typeName := range offered {
+		if _, retired := hidden[strings.ToLower(typeName)]; retired {
+			delete(offered, typeName)
+		}
+	}
+
+	// A type's registry `enabled` flag is the toggle an operator flips on the
+	// type itself, and the Schema page hides a disabled row (the list defaults
+	// to enabled_only). Before #1586 it stopped there: the offered set came from
+	// the packs alone, so a disabled type disappeared from the list while
+	// extraction kept emitting it. The offered set honours the flag here, so
+	// "off" means the same thing on both surfaces. Like a per-assignment
+	// disabledTypes entry this filters the offer, not the definition universe: a
+	// disabled ancestor still contributes its properties to its children.
+	if !opts.includeDisabled {
+		disabled, err := p.disabledRegistryTypeNames(ctx, projectID)
+		if err != nil {
+			return nil, fmt.Errorf("read disabled type names: %w", err)
+		}
+		dropDisabledOfferedTypeNames(offered, disabled)
+	}
+
+	objectSchemas := resolveOfferedSchemas(p.log, projectID, declared, offered)
+
+	p.log.Info("loaded project schemas",
+		slog.String("project_id", projectID),
+		slog.Int("memory_schemas", len(assignments)),
+		slog.Int("object_types", len(objectSchemas)),
+		slog.Int("relationship_types", len(relationshipSchemas)))
+
+	return &ExtractionSchemas{
+		ObjectSchemas:       objectSchemas,
+		RelationshipSchemas: relationshipSchemas,
+	}, nil
+}
+
+// mergeSchemaAssignments folds the project's live assignments, in precedence
+// order, into two views of the object types:
+//
+//   - declared is the definition universe: every name an active assignment
+//     declares, with the last assignment's definition winning. Overrides are
+//     applied here because they are part of that assignment's definition.
+//   - offered is the set of names the assignments contribute after each
+//     assignment's own enabled/disabled filter — the union of the filtered
+//     contributions, which is the rule customizations.disabledTypes keeps (a
+//     name one assignment disables is still offered when another contributes
+//     it). Precedence still decides the definition.
+//
+// Relationship types carry no inheritance, so they are merged under the same
+// per-assignment filter in one pass.
+//
+// opts.includeDisabled skips the per-assignment filter, so every declared name
+// is also offered. That is the parity read's view: it compares against a
+// compiled read that never reads customizations (see schemaReadOptions).
+func mergeSchemaAssignments(assignments []ProjectMemorySchema, opts schemaReadOptions) (
+	declared map[string]agents.ObjectSchema,
+	offered map[string]struct{},
+	relationshipSchemas map[string]agents.RelationshipSchema,
+) {
+	declared = make(map[string]agents.ObjectSchema)
+	offered = make(map[string]struct{})
+	relationshipSchemas = make(map[string]agents.RelationshipSchema)
+
 	for _, assignment := range assignments {
 		if assignment.MemorySchema == nil {
 			continue
@@ -224,73 +391,340 @@ func (p *MemorySchemaProvider) GetProjectSchemas(
 			schemaOverrides = assignment.Customizations.SchemaOverrides
 		}
 
-		// Merge object type schemas
+		// Merge object type declarations. A name is always declared (the
+		// definition universe ignores the per-assignment filter); it is offered
+		// only by an assignment that contributes it.
 		objSchemas := parseObjectTypeSchemas(schema.ObjectTypeSchemas)
 		for typeName, objSchema := range objSchemas {
-			// Skip disabled types
-			if disabledTypes[typeName] {
-				continue
-			}
-			// If enabledTypes is set, only include those types
-			if len(enabledTypes) > 0 && !enabledTypes[typeName] {
-				continue
-			}
-
-			// Apply schema overrides if present
 			if overrides, ok := schemaOverrides[typeName]; ok {
 				objSchema = applySchemaOverrides(objSchema, overrides)
 			}
+			declared[typeName] = objSchema
 
-			objectSchemas[typeName] = objSchema
+			if !opts.includeDisabled {
+				if disabledTypes[typeName] {
+					continue
+				}
+				if len(enabledTypes) > 0 && !enabledTypes[typeName] {
+					continue
+				}
+			}
+			offered[typeName] = struct{}{}
 		}
 
 		// Merge relationship type schemas
 		relSchemas := parseRelationshipTypeSchemas(schema.RelationshipTypeSchemas)
 		for typeName, relSchema := range relSchemas {
-			// Skip disabled types
-			if disabledTypes[typeName] {
-				continue
-			}
-			// If enabledTypes is set, only include those types
-			if len(enabledTypes) > 0 && !enabledTypes[typeName] {
-				continue
+			if !opts.includeDisabled {
+				// Skip disabled types
+				if disabledTypes[typeName] {
+					continue
+				}
+				// If enabledTypes is set, only include those types
+				if len(enabledTypes) > 0 && !enabledTypes[typeName] {
+					continue
+				}
 			}
 
 			relationshipSchemas[typeName] = relSchema
 		}
-
-		p.log.Debug("merged memory schema",
-			slog.String("schema_name", schema.Name),
-			slog.String("schema_version", schema.Version),
-			slog.Int("object_types", len(objSchemas)),
-			slog.Int("relationship_types", len(relSchemas)))
 	}
 
-	// A retired type is still declared by the pack that contributes it:
-	// retirement archives the registry row and leaves the pack's JSON alone. The
-	// extraction and validation reads below take those declarations at face
-	// value, so the declared names a retirement still hides are removed here
-	// before the model can be offered a type the project stopped offering (#1327).
-	hidden, err := typeretirement.HiddenNames(ctx, p.db, projectID)
+	return declared, offered, relationshipSchemas
+}
+
+// projectAuthoredType is one live registry definition the project holds without
+// a pack declaration in the assignment set: a project-authored row (source
+// 'custom', no schema_id, projected false) or a projected ancestor row
+// (projected true). The HTTP registry create path writes the first shape
+// (schemaregistry.Repository.CreateType) and the tree writers project the
+// second, so both carry a JSON Schema object in json_schema and their parent
+// edge in the parent_type column the tree resolver walks.
+type projectAuthoredType struct {
+	TypeName   string          `bun:"type_name"`
+	ParentType *string         `bun:"parent_type"`
+	JSONSchema json.RawMessage `bun:"json_schema"`
+}
+
+// projectAuthoredTypes reads the project's live project-authored types.
+//
+// A row is live when it is unretired (superseded_at IS NULL) and enabled, and it
+// is a declaration only when it is not a projection: a projected row exists so a
+// descendant's ancestor chain resolves and is never offered (design D5, task
+// 6.2). A pack-contributed row (schema_id set) is not read here — the assigned
+// pack declares it and mergeSchemaAssignments already has it.
+func (p *MemorySchemaProvider) projectAuthoredTypes(ctx context.Context, projectID string) ([]projectAuthoredType, error) {
+	var rows []projectAuthoredType
+	_, err := p.db.NewRaw(`
+		SELECT type_name, parent_type, json_schema
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ?
+		  AND source = 'custom'
+		  AND schema_id IS NULL
+		  AND superseded_at IS NULL
+		  AND enabled = true
+		  AND projected = false
+		ORDER BY type_name ASC
+	`, projectID).Exec(ctx, &rows)
 	if err != nil {
-		return nil, fmt.Errorf("read retired type names: %w", err)
+		return nil, fmt.Errorf("query project-authored types: %w", err)
 	}
-	for typeName := range objectSchemas {
-		if _, retired := hidden[strings.ToLower(typeName)]; retired {
-			delete(objectSchemas, typeName)
+	return rows, nil
+}
+
+// projectedAncestorTypes reads the project's live projected registry rows.
+//
+// A projected row exists only so a descendant's ancestor chain resolves (design
+// D5, task 6.2): it is never offered, but its definition and parent edge are
+// real and a declared child inherits them. This is the same set
+// schemas.Repository.addProjectedAncestors reads for the compiled view, and the
+// predicates are deliberately identical (projected = true, superseded_at IS
+// NULL, no source filter, no enabled filter) so the two read paths resolve the
+// tree over the same universe. In particular `enabled` is NOT filtered: the
+// definition universe keeps a disabled name and only the offer is withheld
+// (#1586), and the compiled read does the same.
+func (p *MemorySchemaProvider) projectedAncestorTypes(ctx context.Context, projectID string) ([]projectAuthoredType, error) {
+	var rows []projectAuthoredType
+	_, err := p.db.NewRaw(`
+		SELECT type_name, parent_type, json_schema
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ?
+		  AND projected = true
+		  AND superseded_at IS NULL
+		ORDER BY type_name ASC
+	`, projectID).Exec(ctx, &rows)
+	if err != nil {
+		return nil, fmt.Errorf("query projected ancestor types: %w", err)
+	}
+	return rows, nil
+}
+
+// mergeProjectedAncestorTypes unions the live projected rows into the declared
+// universe only — never the offered set.
+//
+// A projected name is not a declaration: it exists so a descendant's chain
+// resolves, and extraction must not offer it (design D5, task 6.2). Its
+// definition and parent edge do enter the resolver's universe, which is what
+// lets a child of a projected-only ancestor inherit that ancestor's properties
+// instead of resolving to a bare name. The compiled read makes the same split
+// in schemas.Repository.addProjectedAncestors, so the two read paths agree.
+//
+// A name the project already declares — a pack declaration or a project-authored
+// row — is left to that declaration: the compiled read skips a projected row for
+// a declared name so the pack's definition answers for it (design D5/D10).
+// Matching is case-insensitive because the registry's uniqueness folds case.
+func mergeProjectedAncestorTypes(
+	rows []projectAuthoredType,
+	declared map[string]agents.ObjectSchema,
+) {
+	claimed := make(map[string]bool, len(declared))
+	for typeName := range declared {
+		claimed[strings.ToLower(typeName)] = true
+	}
+	for _, row := range rows {
+		typeName := strings.TrimSpace(row.TypeName)
+		if typeName == "" {
+			continue
+		}
+		folded := strings.ToLower(typeName)
+		if claimed[folded] {
+			continue
+		}
+		declared[typeName] = projectAuthoredObjectSchema(typeName, row.ParentType, row.JSONSchema)
+		claimed[folded] = true
+	}
+}
+
+// mergeProjectAuthoredTypes unions the project-authored rows into the declared
+// universe and the offered set.
+//
+// A name an assigned pack already declares is left to the pack: the compiled
+// read gives the pack's definition for that name (a registry row never shadows a
+// pack declaration), and the extraction allowlist must name the same definition
+// the compiled view does (design D10). Matching is case-insensitive because the
+// registry's uniqueness folds case, the same rule the compiled read uses when it
+// decides whether a projected copy is shadowed.
+func mergeProjectAuthoredTypes(
+	rows []projectAuthoredType,
+	declared map[string]agents.ObjectSchema,
+	offered map[string]struct{},
+) {
+	claimed := make(map[string]bool, len(declared))
+	for typeName := range declared {
+		claimed[strings.ToLower(typeName)] = true
+	}
+	for _, row := range rows {
+		typeName := strings.TrimSpace(row.TypeName)
+		if typeName == "" {
+			continue
+		}
+		folded := strings.ToLower(typeName)
+		if claimed[folded] {
+			continue
+		}
+		declared[typeName] = projectAuthoredObjectSchema(typeName, row.ParentType, row.JSONSchema)
+		offered[typeName] = struct{}{}
+		claimed[folded] = true
+	}
+}
+
+// projectAuthoredObjectSchema converts one project-authored registry row to the
+// definition extraction carries. The registry stores the type's JSON Schema
+// object (properties and required at the top level) and its parent edge in the
+// parent_type column, so the conversion is the same one parseObjectTypeSchemas
+// makes for a pack declaration, plus the column edge.
+func projectAuthoredObjectSchema(typeName string, parentType *string, raw json.RawMessage) agents.ObjectSchema {
+	schema := agents.ObjectSchema{Name: typeName}
+	if parentType != nil {
+		schema.Parent = strings.TrimSpace(*parentType)
+	}
+	if len(raw) == 0 {
+		return schema
+	}
+	// A definition the tree cannot read is not a tree question: the write-time
+	// validator treats such a type as declaring no properties, and so does this
+	// read rather than failing extraction for the project.
+	var def struct {
+		Description string                    `json:"description"`
+		Properties  map[string]map[string]any `json:"properties"`
+		Required    []string                  `json:"required"`
+	}
+	if err := json.Unmarshal(raw, &def); err != nil {
+		return schema
+	}
+	schema.Description = def.Description
+	schema.Required = def.Required
+	if len(def.Properties) > 0 {
+		schema.Properties = make(map[string]agents.PropertyDef, len(def.Properties))
+		for propName, propMap := range def.Properties {
+			propDef := agents.PropertyDefFromMap(propMap)
+			if dv, ok := propMap["default"]; ok {
+				propDef.Default = dv
+			}
+			schema.Properties[propName] = propDef
 		}
 	}
+	return schema
+}
 
-	p.log.Info("loaded project schemas",
-		slog.String("project_id", projectID),
-		slog.Int("memory_schemas", len(assignments)),
-		slog.Int("object_types", len(objectSchemas)),
-		slog.Int("relationship_types", len(relationshipSchemas)))
+// resolveOfferedSchemas turns the declared universe into the schemas extraction
+// is offered: parent, ancestors and effective (inherited) properties come from
+// the shared resolver, and only the offered names are returned.
+//
+// The reserved root is resolved over — a stale pack declaration of it still
+// contributes its properties to its children — and then dropped from the
+// offered set, the same post-resolution split the compiled read makes
+// (schemas.Repository.GetCompiledTypesByProject). It is implicit, declares
+// nothing a caller may name, and a write that carries it is refused, so it must
+// never be offered as an extractable type.
+//
+// A tree the resolver refuses does not fail the read. The compiled read makes
+// the same choice (schemas.Repository.applyTypeTree logs and leaves the derived
+// fields unset) so a legacy project whose pack declares a chain the write gates
+// would refuse keeps extracting against its own declarations instead of losing
+// extraction entirely.
+func resolveOfferedSchemas(
+	log *slog.Logger,
+	projectID string,
+	declared map[string]agents.ObjectSchema,
+	offered map[string]struct{},
+) map[string]agents.ObjectSchema {
+	objectSchemas := make(map[string]agents.ObjectSchema, len(offered))
+	if len(offered) == 0 {
+		return objectSchemas
+	}
 
-	return &ExtractionSchemas{
-		ObjectSchemas:       objectSchemas,
-		RelationshipSchemas: relationshipSchemas,
-	}, nil
+	names := make([]string, 0, len(declared))
+	for typeName := range declared {
+		names = append(names, typeName)
+	}
+	// The resolver walks parents, not declaration order, and the merge is
+	// child-first regardless; sorting only makes the input reproducible.
+	sort.Strings(names)
+
+	types := make([]schemas.ObjectTypeSchema, 0, len(names))
+	for _, typeName := range names {
+		objSchema := declared[typeName]
+		props, err := marshalPropertyDefs(objSchema.Properties)
+		if err != nil {
+			log.Warn("failed to encode object type properties for resolution",
+				slog.String("project_id", projectID),
+				slog.String("type", typeName),
+				logger.Error(err))
+			continue
+		}
+		types = append(types, schemas.ObjectTypeSchema{
+			Name:       typeName,
+			Parent:     objSchema.Parent,
+			Properties: props,
+			Required:   objSchema.Required,
+		})
+	}
+
+	resolved, err := schemas.ResolveTypeSet(types)
+	if err != nil {
+		log.Warn("failed to resolve project type tree; offering declared properties only",
+			slog.String("project_id", projectID),
+			logger.Error(err))
+		resolved = nil
+	}
+
+	for typeName := range offered {
+		objSchema, ok := declared[typeName]
+		if !ok {
+			continue
+		}
+		// The reserved root stays in the resolution universe above — a stale
+		// pack declaration of it still contributes properties to its children —
+		// but it is never offered as an extractable type. A pack installed
+		// before #1515 still declares it (a stored pack is not rewritten, and
+		// the write-time guard only refuses new declarations), and the compiled
+		// read drops it after resolving for the same reason. Matching is the
+		// exact reserved spelling modulo surrounding space, case NOT folded:
+		// a project type spelled differently only in case is a type of its own
+		// (design D3/D8) and stays.
+		if strings.TrimSpace(typeName) == schemas.RootTypeName {
+			continue
+		}
+		if eff, ok := resolved[typeName]; ok {
+			objSchema.Parent = strings.TrimSpace(objSchema.Parent)
+			objSchema.Ancestors = eff.Ancestors
+			objSchema.Properties = propertyDefsFromRaw(eff.Properties)
+			objSchema.Required = eff.Required
+		}
+		objectSchemas[typeName] = objSchema
+	}
+	return objectSchemas
+}
+
+// marshalPropertyDefs encodes decoded property definitions back to the JSON
+// declarations the tree resolver merges. agents.PropertyDef models every field
+// PropertyDefFromMap reads (type, description, default, items, bounds, format,
+// enum), so the round trip is lossless for the declarations this package keeps.
+func marshalPropertyDefs(props map[string]agents.PropertyDef) (json.RawMessage, error) {
+	if len(props) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(props)
+}
+
+// propertyDefsFromRaw decodes the resolver's effective property declarations.
+// A declaration that does not decode is skipped rather than failing the read:
+// the input came from marshalling PropertyDef values, so a decode failure is a
+// code fault, not a project's data.
+func propertyDefsFromRaw(raw map[string]json.RawMessage) map[string]agents.PropertyDef {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]agents.PropertyDef, len(raw))
+	for name, def := range raw {
+		var decoded agents.PropertyDef
+		if err := json.Unmarshal(def, &decoded); err != nil {
+			continue
+		}
+		out[name] = decoded
+	}
+	return out
 }
 
 // GetInstalledSchemaSummaries returns lightweight summaries of installed schema packs
@@ -418,6 +852,54 @@ func (p *MemorySchemaProvider) GetInstalledSchemaSummaries(
 		summaries = append(summaries, summary)
 	}
 	return summaries, nil
+}
+
+// disabledRegistryTypeNames returns the declared type names whose live
+// kb.project_object_schema_registry row is disabled, keyed by folded
+// (lower-case) spelling. It is the read behind the registry `enabled` flag
+// gating the extraction offered set (#1586).
+//
+// Only live rows count (superseded_at IS NULL): retirement archives the row and
+// also stamps enabled = false, and a retired name is already handled by the
+// retirement filter — reading the archived row here as well would keep hiding a
+// name the project has since declared live again.
+//
+// Matching folds case because the registry's uniqueness index does
+// (uq_object_schema_registry_project_type_lower, lower(type_name)): a row written
+// as `Widget` disables a pack declaration spelled `widget`, which is the same
+// type as far as every write and list read is concerned.
+func (p *MemorySchemaProvider) disabledRegistryTypeNames(ctx context.Context, projectID string) (map[string]struct{}, error) {
+	var rows []struct {
+		TypeName string `bun:"type_name"`
+	}
+	_, err := p.db.NewRaw(`
+		SELECT DISTINCT type_name
+		FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND enabled = false AND superseded_at IS NULL
+	`, projectID).Exec(ctx, &rows)
+	if err != nil {
+		return nil, fmt.Errorf("query disabled registry type names: %w", err)
+	}
+	disabled := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		disabled[strings.ToLower(r.TypeName)] = struct{}{}
+	}
+	return disabled, nil
+}
+
+// dropDisabledOfferedTypeNames removes the offered type names present in
+// disabled, both keyed by folded spelling on the disabled side. It is the offered-set half of the registry
+// `enabled` rule; the definition universe is deliberately left alone (see
+// GetProjectSchemas).
+func dropDisabledOfferedTypeNames(offered, disabled map[string]struct{}) {
+	if len(disabled) == 0 {
+		return
+	}
+	for typeName := range offered {
+		if _, off := disabled[strings.ToLower(typeName)]; off {
+			delete(offered, typeName)
+		}
+	}
 }
 
 // registryTypeNames returns the object type names registered for a schema pack in
@@ -583,6 +1065,14 @@ func parseObjectTypeSchemas(raw json.RawMessage) map[string]agents.ObjectSchema 
 
 		if desc, ok := schemaMap["description"].(string); ok {
 			schema.Description = desc
+		}
+
+		// The parent is the edge the type tree is resolved over. It is a pack
+		// declaration (D10: the pack JSON stays the definition payload), so this
+		// read has to carry it or the extraction set cannot resolve a type's
+		// ancestors while the compiled view does.
+		if parent, ok := schemaMap["parent"].(string); ok {
+			schema.Parent = strings.TrimSpace(parent)
 		}
 
 		if props, ok := schemaMap["properties"].(map[string]any); ok {

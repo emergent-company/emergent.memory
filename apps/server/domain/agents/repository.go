@@ -68,6 +68,14 @@ type Repository struct {
 	workBudgetParkMu        sync.RWMutex
 	workBudgetParkListeners []WorkBudgetParkListener
 
+	// agentDisabledSkipListeners are invoked when a queued run is skipped
+	// because its agent was disabled. They release the source-event claim the
+	// run held and resolve any head-bound check instead of leaving the claim
+	// pending and the check in_progress for ever (issue #1699). Registered once
+	// at construction by the sources module; nil-safe.
+	agentDisabledSkipMu        sync.RWMutex
+	agentDisabledSkipListeners []AgentDisabledSkipListener
+
 	// instanceID identifies the process executing runs (see
 	// SetRunRecoveryIdentity); runLeaseTTL is the liveness lease it renews.
 	instanceID  string
@@ -2282,6 +2290,7 @@ func (r *Repository) EnsureCliAssistantAgent(ctx context.Context, projectID stri
 		// Skills — read/write
 		"skill-list",
 		"skill-get",
+		"skill-file-get",
 		"skill-create",
 		"skill-update",
 		"skill-patch",
@@ -4873,12 +4882,19 @@ func (r *Repository) DisableAgent(ctx context.Context, agentID string, reason st
 	return nil
 }
 
-// EnableAgent sets enabled=true and clears disabled_reason for the given agent.
+// EnableAgent sets enabled=true, clears disabled_reason and resets the
+// consecutive-failure counter for the given agent.
+//
+// Clearing only the reason left the counter at the threshold, so the very
+// first failure after a re-enable tripped the breaker again: the documented
+// recovery path (enable the agent) never actually recovered it, and an
+// operator had to write kb.agents by hand (issue #1699).
 func (r *Repository) EnableAgent(ctx context.Context, agentID string) error {
 	_, err := r.db.NewUpdate().
 		TableExpr("kb.agents").
 		Set("enabled = true").
 		Set("disabled_reason = NULL").
+		Set("consecutive_failures = 0").
 		Where("id = ?", agentID).
 		Exec(ctx)
 	if err != nil {

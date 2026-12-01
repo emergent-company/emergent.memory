@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
@@ -49,7 +49,7 @@ func newGateHandler(db bun.IDB, embeddingCtl EmbeddingControlHandler) *Handler {
 // gateContext builds an echo context for a tools/call request carrying the given
 // bearer token and injects the auth user into the request context so
 // IsSuperadminCaller can resolve it.
-func gateContext(user *auth.AuthUser, token string) (echo.Context, *httptest.ResponseRecorder) {
+func gateContext(user *auth.AuthUser, token string) (*echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/", nil)
 	req.Header.Set("X-API-Key", token)

@@ -203,6 +203,9 @@ func main() {
 	// irreversible one; the client confirms before calling it.
 	api.POST("/conversations/:id/archive", s.archiveConversation)
 	api.POST("/conversations/:id/unarchive", s.unarchiveConversation)
+	// Rename (title) is the fourth conversation action and the only PATCH.
+	// Device-reachable: see deviceSurfacePath in auth.go (#1723).
+	api.PATCH("/conversations/:id", s.renameConversation)
 	api.DELETE("/conversations/:id", s.deleteConversation)
 	api.GET("/runs/:runId/history", s.getRunHistory)
 	api.GET("/runs/:runId/events", s.runEvents)
@@ -595,6 +598,8 @@ func main() {
 	e.GET("/skills", s.uiSkills)
 	e.GET("/skills/new", s.uiNewSkill)
 	e.GET("/skills/:id", s.uiSkill)
+	e.GET("/skills/:id/files/*", s.uiSkillFile)
+	e.GET("/skills/:id/file-preview/*", s.uiSkillFilePreview)
 	e.POST("/skills", s.uiCreateSkill)
 	e.POST("/skills/proposals/:id/approve", s.uiApproveSkillCaptureProposal)
 	e.POST("/skills/proposals/:id/reject", s.uiRejectSkillCaptureProposal)

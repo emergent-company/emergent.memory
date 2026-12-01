@@ -1,0 +1,273 @@
+name: schemaorg
+# Compliance vocabulary. schema.org has Certification and Legislation as
+# CreativeWork subtypes; Standard is a catalogue extension, because the standard
+# a product is assessed against is the thing engineers cite and it is not a
+# piece of legislation.
+objectTypeSchemas:
+- name: Certification
+  label: Certification
+  description: An official statement, issued by an independent body, that a product, service, person or organization meets a standard.
+  category: compliance
+  parent: CreativeWork
+  labels:
+  - certification
+  - certificate
+  - conformity assessment
+  - compliance certificate
+  ui:
+    icon: lucide--shield-check
+    color: '#15803D'
+  properties:
+    name:
+      type: string
+      description: Certification name.
+    description:
+      type: string
+      description: What is certified and against which standard.
+    certifying_body:
+      type: string
+      title: Certifying body
+      description: Organization that issued the certification.
+    standard:
+      type: string
+      title: Standard
+      description: Standard or scheme the subject was assessed against.
+    valid_from:
+      type: date
+      title: Valid from
+      description: Start of the validity period (YYYY-MM-DD).
+    valid_until:
+      type: date
+      title: Valid until
+      description: End of the validity period (YYYY-MM-DD).
+    status:
+      type: string
+      title: Status
+      description: Current standing of the certification.
+      enum:
+      - active
+      - suspended
+      - expired
+      - withdrawn
+  required:
+  - name
+- name: Legislation
+  label: Legislation
+  description: A law, regulation or other legally binding instrument — including the regulatory regime a system or product must comply with.
+  category: compliance
+  parent: CreativeWork
+  labels:
+  - legislation
+  - regulation
+  - legal instrument
+  - policy instrument
+  - regulatory regime
+  - law
+  ui:
+    icon: tabler--building-bank
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Short title of the instrument.
+    description:
+      type: string
+      description: What it requires and whom it binds.
+    jurisdiction:
+      type: string
+      title: Jurisdiction
+      description: Country, region or supranational body that enacted it.
+    instrument_type:
+      type: string
+      title: Instrument type
+      description: Kind of legal instrument.
+      enum:
+      - act
+      - regulation
+      - directive
+      - ordinance
+      - treaty
+    effective_date:
+      type: date
+      title: Effective date
+      description: When it took effect (YYYY-MM-DD).
+  required:
+  - name
+- name: Standard
+  label: Standard
+  description: A technical or regulatory standard a product, process or system is assessed against — an ISO, IEC, national or industry standard.
+  category: compliance
+  parent: CreativeWork
+  labels:
+  - standard
+  - technical standard
+  - compliance standard
+  - regulatory standard
+  - standard category
+  ui:
+    icon: lucide--book-open
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Standard name and number, e.g. 'ISO 9001'.
+    description:
+      type: string
+      description: Scope of the standard and what it governs.
+    issuing_body:
+      type: string
+      title: Issuing body
+      description: Organization that publishes the standard.
+    reference:
+      type: string
+      title: Reference
+      description: Clause or section reference, when citing one.
+  required:
+  - name
+
+- name: DeclarationOfConformity
+  label: Declaration of Conformity
+  description: A formal document in which a manufacturer declares that a product meets named regulatory requirements.
+  category: compliance
+  parent: Certification
+  labels:
+  - declaration of conformity
+  - conformity declaration
+  - doc certificate
+  ui:
+    icon: lucide--shield-check
+    color: '#15803D'
+  properties:
+    name:
+      type: string
+      description: Document title and reference.
+    description:
+      type: string
+      description: What is declared conformant and against which requirements.
+    standard:
+      type: string
+      title: Standard
+      description: Regulation or standard the declaration cites.
+    certifying_body:
+      type: string
+      title: Declaring manufacturer
+      description: Manufacturer that issues the declaration.
+    valid_from:
+      type: date
+      title: Issued
+      description: When the declaration was issued (YYYY-MM-DD).
+    status:
+      type: string
+      title: Status
+      description: Current standing of the declaration.
+      enum:
+      - active
+      - superseded
+      - withdrawn
+  required:
+  - name
+- name: DigitalProductPassport
+  label: Digital Product Passport
+  description: A record of a product's lifecycle, material composition, sustainability and compliance information.
+  category: compliance
+  parent: Certification
+  labels:
+  - digital product passport
+  - product passport
+  - dpp record
+  ui:
+    icon: tabler--receipt
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Passport identifier.
+    description:
+      type: string
+      description: What the passport records about the product.
+    standard:
+      type: string
+      title: Standard
+      description: Scheme the passport is issued under.
+    url:
+      type: url
+      description: Where the passport record is hosted.
+    valid_until:
+      type: date
+      title: Valid until
+      description: When the record must next be reissued (YYYY-MM-DD).
+  required:
+  - name
+- name: EnvironmentalProductDeclaration
+  label: Environmental Product Declaration
+  description: A declaration that quantifies the environmental impact of a product over its life cycle.
+  category: compliance
+  parent: Certification
+  labels:
+  - environmental product declaration
+  - epd
+  - life cycle declaration
+  ui:
+    icon: tabler--trademark
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: Declaration title and registration number.
+    description:
+      type: string
+      description: Impact categories the declaration reports.
+    standard:
+      type: string
+      title: Standard
+      description: Programme or standard the declaration follows.
+    certifying_body:
+      type: string
+      title: Programme operator
+      description: Body that verifies and registers the declaration.
+    valid_until:
+      type: date
+      title: Valid until
+      description: End of the validity period (YYYY-MM-DD).
+    url:
+      type: url
+      description: Where the declaration is published.
+  required:
+  - name
+- name: LegislationObject
+  label: Legislation Object
+  description: A specific file or object that carries the text of a piece of legislation, such as a signed PDF.
+  category: compliance
+  parent: Legislation
+  labels:
+  - legislation document
+  - legislation file
+  - statute document
+  ui:
+    icon: tabler--building-bank
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Name of the file or object.
+    description:
+      type: string
+      description: Which version of the legislation the file carries.
+    legislation_legal_value:
+      type: string
+      title: Legal value
+      description: Legal effect of this version, e.g. an authentic, a consolidated or an informational copy.
+    format:
+      type: string
+      title: Format
+      description: Serialisation of the document.
+      enum:
+      - pdf
+      - html
+      - xml
+      - docx
+    url:
+      type: url
+      description: Where the document is published.
+  required:
+  - name

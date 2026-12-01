@@ -250,7 +250,9 @@ func TestExecuteGetSkill_NameResolution(t *testing.T) {
 	memberID := seedMember(t, db, orgID)
 
 	t.Run("resolves project-scoped skill by name", func(t *testing.T) {
-		res, err := svc.executeGetSkill(ctx, projectID, map[string]any{"skill_id": name})
+		// The read is authorized in the caller's function (mcp-authz pairing), so
+		// the call carries the authenticated member a real MCP invocation has.
+		res, err := svc.executeGetSkill(memberCtx(memberID), projectID, map[string]any{"skill_id": name})
 		text := toolResultText(t, res, err)
 		var dto map[string]any
 		require.NoError(t, json.Unmarshal([]byte(text), &dto))
@@ -325,7 +327,7 @@ func TestExecuteCreateSkill_AgentProvenanceIsProjectScoped(t *testing.T) {
 
 func TestSkillsToolScopeFiltering(t *testing.T) {
 	defs := skillsToolDefinitions()
-	require.Len(t, defs, 6)
+	require.Len(t, defs, 7)
 
 	t.Run("skills:write implies skills:read", func(t *testing.T) {
 		expanded := expandScopesSet([]string{"skills:write"})
@@ -336,13 +338,18 @@ func TestSkillsToolScopeFiltering(t *testing.T) {
 	t.Run("read scope exposes only read tools", func(t *testing.T) {
 		filtered := FilterToolsForScopes(defs, []string{"skills:read"})
 		names := toolNames(filtered)
-		assert.ElementsMatch(t, []string{"skill-list", "skill-get"}, names)
+		assert.ElementsMatch(t, []string{"skill-list", "skill-get", "skill-file-get"}, names)
 	})
 
 	t.Run("write scope exposes all skill tools", func(t *testing.T) {
 		filtered := FilterToolsForScopes(defs, []string{"skills:write"})
 		names := toolNames(filtered)
-		assert.ElementsMatch(t, []string{"skill-list", "skill-get", "skill-create", "skill-update", "skill-patch", "skill-delete"}, names)
+		assert.ElementsMatch(t, []string{"skill-list", "skill-get", "skill-file-get", "skill-create", "skill-update", "skill-patch", "skill-delete"}, names)
+	})
+
+	t.Run("no skills:read hides the file read", func(t *testing.T) {
+		filtered := FilterToolsForScopes(defs, []string{"graph:read"})
+		assert.NotContains(t, toolNames(filtered), "skill-file-get")
 	})
 
 	t.Run("no scope exposes nothing", func(t *testing.T) {
@@ -471,5 +478,98 @@ func TestExecuteSkillTools_CrossProjectScoped(t *testing.T) {
 		var dto map[string]any
 		require.NoError(t, json.Unmarshal([]byte(text), &dto))
 		assert.Equal(t, "global", dto["scope"])
+	})
+}
+
+// TestExecuteGetSkill_IncludesFileList pins that skill-get reports the bundle's
+// file metadata (so the caller can ask skill-file-get for one) without inlining
+// any file bytes.
+func TestExecuteGetSkill_IncludesFileList(t *testing.T) {
+	db := connectTestDB(t)
+	repo := skills.NewRepository(db, slog.Default())
+	svc := &Service{skillsRepo: repo, db: db, log: slog.Default()}
+	ctx := context.Background()
+
+	orgID, projectID := seedProject(t, db)
+	sk := &skills.Skill{Name: uniqueName("bundle"), Description: "d", Content: "body", ProjectID: &projectID}
+	require.NoError(t, repo.Create(ctx, sk))
+	_, err := repo.ReplaceFiles(ctx, sk.ID, []skills.SkillFile{
+		{Path: "references/api.md", Content: []byte("# secret-api-body\n"), Mode: skills.FileModeData},
+	})
+	require.NoError(t, err)
+
+	ctx = memberCtx(seedMember(t, db, orgID))
+
+	res, err := svc.executeGetSkill(ctx, projectID, map[string]any{"skill_id": sk.ID.String()})
+	text := toolResultText(t, res, err)
+
+	var dto struct {
+		Files []struct {
+			Path string `json:"path"`
+			Size int    `json:"size"`
+		} `json:"files"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(text), &dto))
+	require.Len(t, dto.Files, 1)
+	assert.Equal(t, "references/api.md", dto.Files[0].Path)
+	assert.Equal(t, len("# secret-api-body\n"), dto.Files[0].Size)
+	assert.NotContains(t, text, "secret-api-body", "the DTO carries file metadata, never bytes")
+}
+
+// TestExecuteGetSkillFile covers the sandbox-less text read: text comes back,
+// binary is reported by path and size, and a missing path is an error.
+func TestExecuteGetSkillFile(t *testing.T) {
+	db := connectTestDB(t)
+	repo := skills.NewRepository(db, slog.Default())
+	svc := &Service{skillsRepo: repo, db: db, log: slog.Default()}
+
+	orgID, projectID := seedProject(t, db)
+	sk := &skills.Skill{Name: uniqueName("bundle"), Description: "d", Content: "body", ProjectID: &projectID}
+	require.NoError(t, repo.Create(context.Background(), sk))
+	_, err := repo.ReplaceFiles(context.Background(), sk.ID, []skills.SkillFile{
+		{Path: "references/api.md", Content: []byte("# API\n"), Mode: skills.FileModeData},
+		{Path: "assets/blob.bin", Content: []byte{0xff, 0xfe, 0x00}, Mode: skills.FileModeData},
+	})
+	require.NoError(t, err)
+
+	ctx := memberCtx(seedMember(t, db, orgID))
+
+	t.Run("text is returned", func(t *testing.T) {
+		res, err := svc.executeGetSkillFile(ctx, projectID, map[string]any{
+			"skill_id": sk.ID.String(), "path": "references/api.md",
+		})
+		text := toolResultText(t, res, err)
+		var got skills.TextFileRead
+		require.NoError(t, json.Unmarshal([]byte(text), &got))
+		assert.Equal(t, "references/api.md", got.Path)
+		assert.Equal(t, "# API\n", got.Content)
+		assert.False(t, got.Binary)
+		assert.False(t, got.Truncated)
+	})
+
+	t.Run("binary is refused as text", func(t *testing.T) {
+		res, err := svc.executeGetSkillFile(ctx, projectID, map[string]any{
+			"skill_id": sk.ID.String(), "path": "assets/blob.bin",
+		})
+		text := toolResultText(t, res, err)
+		var got skills.TextFileRead
+		require.NoError(t, json.Unmarshal([]byte(text), &got))
+		assert.True(t, got.Binary)
+		assert.Empty(t, got.Content)
+		assert.Equal(t, 3, got.Size)
+	})
+
+	t.Run("unknown path errors rather than returning empty text", func(t *testing.T) {
+		_, err := svc.executeGetSkillFile(ctx, projectID, map[string]any{
+			"skill_id": sk.ID.String(), "path": "missing.txt",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not found")
+	})
+
+	t.Run("a missing path argument is a validation error", func(t *testing.T) {
+		_, err := svc.executeGetSkillFile(ctx, projectID, map[string]any{"skill_id": sk.ID.String()})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "'path' is required")
 	})
 }

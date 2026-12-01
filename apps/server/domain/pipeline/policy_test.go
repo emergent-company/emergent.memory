@@ -44,6 +44,38 @@ func TestDefaultPolicyByMode(t *testing.T) {
 	}
 }
 
+// TestDefaultPolicyMaxTotalTypesIs200 is plan task 4.5's policy half. The
+// default is a pin, not a change: the field shipped at 40 when the policy was
+// introduced (b0348b0d, #1095) and became 200 in 6c6b7d8c3 (#1260), the
+// schema-registry reconciliation that also ships the stored-40->200 lift for a
+// project that saved a policy before it (task 2.7). The validate cap has been 200
+// since the field existed.
+//
+// The budget it bounds counts only types the shipped catalogue does not declare
+// (#1548), so the default no longer has to grow with the catalogue: catalogue
+// types are baseline vocabulary and consume nothing, which retired the headroom
+// argument the earlier rule carried. This pins the default and the validate cap
+// at the same 200, so a project cannot store a budget larger than the default.
+//
+// Mutation that fails it: restore the old default (suggest() MaxTotalTypes 200 ->
+// 40) and every preset reads 40.
+func TestDefaultPolicyMaxTotalTypesIs200(t *testing.T) {
+	for _, mode := range []string{ModeOff, ModeSuggest, ModeAuto} {
+		got := DefaultPolicy(mode).Discovery.MaxTotalTypes
+		if got != 200 {
+			t.Fatalf("%s preset discovery.max_total_types = %d, want 200 (the validate cap, and what #1260 raised the default to)", mode, got)
+		}
+	}
+
+	// The default is also the validate cap, so a project cannot store a larger
+	// budget than the default can express.
+	over := DefaultPolicy(ModeAuto)
+	over.Discovery.MaxTotalTypes = 201
+	if err := Validate(over); err == nil {
+		t.Fatal("a max_total_types above the validate cap of 200 must be refused")
+	}
+}
+
 func TestValidate(t *testing.T) {
 	good := DefaultPolicy(ModeAuto)
 	if err := Validate(good); err != nil {
@@ -264,18 +296,48 @@ func TestUnknownTypeFallbackResolution(t *testing.T) {
 	}
 }
 
-// TestUnknownTypeFallbackPresetsUnset pins that no mode preset sets the new key:
-// the resolver must reach the legacy flag on every preset, so the auto preset's
-// switch to `thing` is a deliberate later change, not a side effect of this one.
-func TestUnknownTypeFallbackPresetsUnset(t *testing.T) {
-	for _, mode := range []string{ModeOff, ModeSuggest, ModeAuto} {
-		pol := DefaultPolicy(mode)
-		if pol.Extract.UnknownTypeFallback != "" {
-			t.Fatalf("%s preset must leave unknown_type_fallback unset, got %q", mode, pol.Extract.UnknownTypeFallback)
-		}
-		if got := pol.Extract.ResolveUnknownTypeFallback(pol.Apply); got != UnknownTypeQuarantine {
-			t.Fatalf("%s preset must resolve to quarantine (the pre-field behaviour), got %q", mode, got)
-		}
+// TestUnknownTypeFallbackPresets pins the per-mode unknown-type preset (task
+// 8.7): auto persists an unknown type under the root (`thing`) because it runs
+// unattended, while suggest and off keep quarantine, the behaviour every project
+// had before the fallback existed.
+//
+// The suggest/off half asserts the *resolved* value with the key unset, not an
+// explicit field. Setting it explicitly would make the legacy
+// Apply.QuarantineUnknownTypes flag inert for every preset-derived policy (an
+// explicit value always wins), turning a project's later
+// `quarantine_unknown_types = false` into a no-op — a precedence change that
+// outlives this task — and would add the key to the wire form of every stored
+// suggest policy, which TestUnknownTypeFallbackJSON pins as absent. The auto
+// preset is the opposite case: it must state `thing` so a flag change cannot
+// silently re-point it, and it is the only mode whose preset differs from the
+// legacy answer.
+func TestUnknownTypeFallbackPresets(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		stored   string
+		resolved string
+	}{
+		{ModeAuto, UnknownTypeThing, UnknownTypeThing},
+		{ModeSuggest, "", UnknownTypeQuarantine},
+		{ModeOff, "", UnknownTypeQuarantine},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			pol := DefaultPolicy(tc.mode)
+			if pol.Extract.UnknownTypeFallback != tc.stored {
+				t.Fatalf("%s preset unknown_type_fallback = %q, want %q", tc.mode, pol.Extract.UnknownTypeFallback, tc.stored)
+			}
+			if got := pol.Extract.ResolveUnknownTypeFallback(pol.Apply); got != tc.resolved {
+				t.Fatalf("%s preset must resolve to %q, got %q", tc.mode, tc.resolved, got)
+			}
+		})
+	}
+
+	// The auto preset is self-describing: it survives a flipped legacy flag,
+	// which is the whole point of setting it explicitly.
+	auto := DefaultPolicy(ModeAuto)
+	auto.Apply.QuarantineUnknownTypes = false
+	if got := auto.Extract.ResolveUnknownTypeFallback(auto.Apply); got != UnknownTypeThing {
+		t.Fatalf("auto preset must keep thing when the legacy flag is off, got %q", got)
 	}
 }
 

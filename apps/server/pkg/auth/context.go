@@ -10,7 +10,7 @@ import (
 
 // Context keys for storing auth data in standard context.Context.
 // These allow downstream service layers to access auth information
-// without requiring an echo.Context dependency.
+// without requiring an *echo.Context dependency.
 type (
 	userCtxKey       struct{}
 	projectIDCtxKey  struct{}
@@ -56,7 +56,7 @@ func UserFromContext(ctx context.Context) *AuthUser {
 // RequireUser returns the authenticated user embedded in ctx, or
 // ErrUnauthorized when no user is present or the user ID is empty. It is the
 // error-returning counterpart to MustGetUser for authorization checks that run
-// in the service layer (which receives a context.Context, not an echo.Context).
+// in the service layer (which receives a context.Context, not an *echo.Context).
 // Callers that need a domain-specific message should re-wrap the returned error.
 func RequireUser(ctx context.Context) (*AuthUser, error) {
 	user := UserFromContext(ctx)

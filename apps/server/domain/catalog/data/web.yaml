@@ -46,3 +46,602 @@ objectTypeSchemas:
       description: Site URL.
   required:
   - name
+- name: AboutPage
+  label: About Page
+  description: A web page that describes an organization, person or site.
+  category: web
+  parent: WebPage
+  labels:
+  - about page
+  - about us page
+  ui:
+    icon: tabler--browser
+    color: '#3B82F6'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    description:
+      type: string
+      description: What the page covers.
+  required:
+  - name
+- name: ContactPage
+  label: Contact Page
+  description: A web page giving contact details for an organization or person.
+  category: web
+  parent: WebPage
+  labels:
+  - contact page
+  - contact us page
+  ui:
+    icon: tabler--app-window
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    contact_email:
+      type: string
+      title: Contact email
+      description: Email address published on the page.
+  required:
+  - name
+- name: FAQPage
+  label: FAQ Page
+  description: A web page presenting one or more sets of frequently asked questions.
+  category: web
+  parent: WebPage
+  labels:
+  - faq page
+  - frequently asked questions
+  ui:
+    icon: tabler--app-window
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    description:
+      type: string
+      description: Topics the questions cover.
+  required:
+  - name
+- name: ItemPage
+  label: Item Page
+  description: A web page devoted to a single item such as a particular product or hotel.
+  category: web
+  parent: WebPage
+  labels:
+  - item page
+  - product detail page
+  - detail page
+  ui:
+    icon: tabler--browser
+    color: '#3B82F6'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    item_name:
+      type: string
+      title: Item
+      description: The item the page is about.
+  required:
+  - name
+- name: ProfilePage
+  label: Profile Page
+  description: A web page presenting a profile of a person or organization.
+  category: web
+  parent: WebPage
+  labels:
+  - profile page
+  - user profile
+  ui:
+    icon: tabler--user
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    person_name:
+      type: string
+      title: Profile subject
+      description: Person or organization the profile describes.
+  required:
+  - name
+- name: QAPage
+  label: QA Page
+  description: A web page focused on a specific question and its answers.
+  category: web
+  parent: WebPage
+  labels:
+  - qa page
+  - question and answer page
+  ui:
+    icon: tabler--message-star
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    topic:
+      type: string
+      description: Subject the questions ask about.
+  required:
+  - name
+- name: SearchResultsPage
+  label: Search Results Page
+  description: A web page listing the results of a search query.
+  category: web
+  parent: WebPage
+  labels:
+  - search results page
+  - results page
+  - search page
+  ui:
+    icon: tabler--browser
+    color: '#3B82F6'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    query:
+      type: string
+      description: The search query the page answers.
+  required:
+  - name
+- name: WebPageElement
+  label: Web Page Element
+  description: A part of a web page, such as a table, a navigation menu or a section.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - web page element
+  - page element
+  - html element
+  ui:
+    icon: tabler--app-window
+    color: '#3B82F6'
+  properties:
+    name:
+      type: string
+      description: Element name or role.
+    css_selector:
+      type: string
+      title: CSS selector
+      description: Selector that locates the element on the page.
+    xpath:
+      type: string
+      description: XPath expression that locates the element.
+  required:
+  - name
+- name: SiteNavigationElement
+  label: Site Navigation Element
+  description: The navigation menu or link list of a web page.
+  category: creative
+  parent: WebPageElement
+  labels:
+  - navigation element
+  - nav menu
+  - site navigation
+  ui:
+    icon: tabler--browser
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: Navigation label.
+    url:
+      type: url
+      description: Link target of the navigation entry.
+  required:
+  - name
+- name: Table
+  label: Table
+  description: A table on a web page.
+  category: creative
+  parent: WebPageElement
+  labels:
+  - table element
+  - data table
+  - html table
+  ui:
+    icon: tabler--category
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: Table title or caption.
+    description:
+      type: string
+      description: What the table lists.
+  required:
+  - name
+- name: WPAdBlock
+  label: WP Ad Block
+  description: An advertising section of a web page.
+  category: creative
+  parent: WebPageElement
+  labels:
+  - ad block
+  - advertising section
+  - ad unit
+  ui:
+    icon: tabler--tag
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: Ad block name.
+    description:
+      type: string
+      description: What the block advertises.
+  required:
+  - name
+- name: WPFooter
+  label: WP Footer
+  description: The footer section of a web page.
+  category: creative
+  parent: WebPageElement
+  labels:
+  - page footer
+  - footer section
+  ui:
+    icon: tabler--browser
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: Footer name.
+    description:
+      type: string
+      description: What the footer contains.
+  required:
+  - name
+- name: WPHeader
+  label: WP Header
+  description: The header section of a web page.
+  category: creative
+  parent: WebPageElement
+  labels:
+  - page header
+  - header section
+  ui:
+    icon: tabler--browser
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Header name.
+    description:
+      type: string
+      description: What the header contains.
+  required:
+  - name
+- name: WPSideBar
+  label: WP Sidebar
+  description: A sidebar section of a web page.
+  category: creative
+  parent: WebPageElement
+  labels:
+  - sidebar
+  - side bar
+  - sidebar section
+  ui:
+    icon: tabler--browser
+    color: '#78716C'
+  properties:
+    name:
+      type: string
+      description: Sidebar name.
+    description:
+      type: string
+      description: What the sidebar contains.
+  required:
+  - name
+- name: WebContent
+  label: Web Content
+  description: Content published on the web, covering pages, sites and their parts.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - web content
+  - online content
+  ui:
+    icon: tabler--browser
+    color: '#3B82F6'
+  properties:
+    name:
+      type: string
+      description: Content name or title.
+    url:
+      type: url
+      description: Where the content is published.
+    description:
+      type: string
+      description: What the content covers.
+  required:
+  - name
+- name: HealthTopicContent
+  label: Health Topic Content
+  description: Web content about an aspect of a health topic such as a condition or a treatment.
+  category: creative
+  parent: WebContent
+  labels:
+  - health content
+  - health article
+  - health topic content
+  ui:
+    icon: tabler--stethoscope
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: Content title.
+    url:
+      type: url
+      description: Where the content is published.
+    health_aspect:
+      type: string
+      title: Health aspect
+      description: The aspect of the health topic the content addresses.
+  required:
+  - name
+- name: CheckoutPage
+  label: Checkout Page
+  description: A web page where a customer completes an order.
+  category: web
+  parent: WebPage
+  labels:
+  - checkout page
+  - checkout
+  ui:
+    icon: tabler--shopping-cart
+    color: '#16A34A'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    description:
+      type: string
+      description: What the checkout covers.
+  required:
+  - name
+- name: CollectionPage
+  label: Collection Page
+  description: A web page that lists several items of the same kind.
+  category: web
+  parent: WebPage
+  labels:
+  - collection page
+  - listing page
+  ui:
+    icon: tabler--list-check
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    description:
+      type: string
+      description: What the page collects.
+  required:
+  - name
+- name: MedicalWebPage
+  label: Medical Web Page
+  description: A web page that provides medical information.
+  category: web
+  parent: WebPage
+  labels:
+  - medical web page
+  - medical page
+  ui:
+    icon: tabler--stethoscope
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    medical_aspect:
+      type: string
+      title: Medical aspect
+      description: The medical topic the page covers.
+    audience:
+      type: string
+      description: Who the page is written for.
+  required:
+  - name
+- name: RealEstateListing
+  label: Real Estate Listing
+  description: A listing that describes one or more real-estate offers to lease or sell a property.
+  category: web
+  parent: WebPage
+  labels:
+  - real estate listing
+  - property listing
+  - home listing
+  ui:
+    icon: tabler--building
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Listing title.
+    url:
+      type: url
+      description: Where the listing is published.
+    date_posted:
+      type: date
+      title: Date posted
+      description: Date the listing was published (YYYY-MM-DD).
+    lease_length:
+      type: string
+      title: Lease length
+      description: Term of the lease the listing offers.
+  required:
+  - name
+- name: MediaGallery
+  label: Media Gallery
+  description: A web page that collects media such as images, videos and other multimedia.
+  category: web
+  parent: CollectionPage
+  labels:
+  - media gallery
+  - gallery page
+  ui:
+    icon: tabler--photo
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    description:
+      type: string
+      description: What the gallery collects.
+  required:
+  - name
+- name: ImageGallery
+  label: Image Gallery
+  description: A web page that collects images.
+  category: web
+  parent: MediaGallery
+  labels:
+  - image gallery
+  - photo gallery
+  ui:
+    icon: tabler--photo
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    image_count:
+      type: integer
+      title: Image count
+      description: Number of images in the gallery.
+      minimum: 0
+  required:
+  - name
+- name: VideoGallery
+  label: Video Gallery
+  description: A web page that collects videos.
+  category: web
+  parent: MediaGallery
+  labels:
+  - video gallery
+  ui:
+    icon: tabler--video
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      description: Page name or title.
+    url:
+      type: url
+      description: Page URL.
+    video_count:
+      type: integer
+      title: Video count
+      description: Number of videos in the gallery.
+      minimum: 0
+  required:
+  - name
+- name: SpecialAnnouncement
+  label: Special Announcement
+  description: A date-stamped public information update with contextual links and structured data.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - special announcement
+  - public announcement
+  - urgent notice
+  ui:
+    icon: lucide--bell
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: Announcement title.
+    text:
+      type: string
+      description: The announcement text.
+    date_posted:
+      type: date
+      title: Date posted
+      description: Date the announcement was issued (YYYY-MM-DD).
+    category:
+      type: string
+      description: The kind of announcement, e.g. a public health notice.
+    url:
+      type: url
+      description: Link to the full announcement.
+  required:
+  - name
+- name: CorrectionComment
+  label: Correction Comment
+  description: A comment that corrects a creative work.
+  category: knowledge
+  parent: Comment
+  labels:
+  - correction
+  - correction comment
+  - erratum
+  ui:
+    icon: lucide--edit
+    color: '#0EA5E9'
+  properties:
+    text:
+      type: string
+      description: The correction text.
+    author_name:
+      type: string
+      title: Author
+      description: Name of the person who wrote the correction.
+    date_created:
+      type: date
+      title: Created
+      description: Date written (YYYY-MM-DD).
+    upvote_count:
+      type: integer
+      title: Upvotes
+      description: Number of upvotes or likes.
+      minimum: 0
+  required:
+  - text

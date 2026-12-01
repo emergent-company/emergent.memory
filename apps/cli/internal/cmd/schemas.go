@@ -600,9 +600,14 @@ var schemasInstallCmd = &cobra.Command{
 				}
 			}
 			if len(result.ShadowedTypes) > 0 {
-				_, _ = fmt.Fprintf(out, "\nCross-pack shadows — registry owner keeps the type, reads use this pack (%d):\n", len(result.ShadowedTypes))
+				_, _ = fmt.Fprintf(out, "\nCross-pack shadows — the newest declaration is the effective one (%d):\n", len(result.ShadowedTypes))
 				for _, s := range result.ShadowedTypes {
-					_, _ = fmt.Fprintf(out, "  ! %s: registry owner %s, effective definition from %s\n",
+					if s.RegistryOwnerMoved {
+						_, _ = fmt.Fprintf(out, "  ! %s: registry owner moves from %s to %s\n",
+							s.TypeName, shadowedOwner(s), s.ShadowingPack)
+						continue
+					}
+					_, _ = fmt.Fprintf(out, "  ! %s: registry owner %s, effective definition from %s (pass --merge to take it over)\n",
 						s.TypeName, shadowedOwner(s), s.ShadowingPack)
 				}
 			}
@@ -651,6 +656,11 @@ var schemasInstallCmd = &cobra.Command{
 		if len(result.ShadowedTypes) > 0 {
 			_, _ = fmt.Fprintf(out, "  Shadowed types  (%d):\n", len(result.ShadowedTypes))
 			for _, s := range result.ShadowedTypes {
+				if s.RegistryOwnerMoved {
+					_, _ = fmt.Fprintf(out, "    %s: registry owner moved from %s to %s\n",
+						s.TypeName, shadowedOwner(s), s.ShadowingPack)
+					continue
+				}
 				_, _ = fmt.Fprintf(out, "    %s: registry owner %s, effective definition from %s\n",
 					s.TypeName, shadowedOwner(s), s.ShadowingPack)
 			}

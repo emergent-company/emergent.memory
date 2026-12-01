@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"sync/atomic"
 	"testing"
 )
 
@@ -422,5 +424,131 @@ func TestValidateURLAllowlistCannotOpenMetadata(t *testing.T) {
 				t.Fatal("metadata address must be rejected under every policy")
 			}
 		})
+	}
+}
+
+// TestHostAllowed pins the exported matcher to the rules Policy.AllowedHosts
+// applies: exact host, "*." subdomain wildcard, never the bare domain, never a
+// partial suffix — and case-insensitive on both sides with surrounding space
+// tolerated, because an operator writes the value in a comma-separated env var.
+func TestHostAllowed(t *testing.T) {
+	allowed := []string{"artifacts.example.com", "*.cdn.example.com", "  Spaced.Example.com  ", "", "   "}
+
+	yes := []string{"artifacts.example.com", "ARTIFACTS.Example.COM", "spaced.example.com", "a.cdn.example.com"}
+	for _, host := range yes {
+		if !HostAllowed(host, allowed) {
+			t.Errorf("HostAllowed(%q) = false, want true", host)
+		}
+	}
+
+	// A wildcard covers subdomains of its suffix, never the bare domain and
+	// never a host that merely contains the suffix somewhere before its end.
+	no := []string{
+		"cdn.example.com",
+		"example.com",
+		"evil-artifacts.example.com",
+		"artifacts.example.com.evil.test",
+		"cdn.example.com.attacker.test",
+	}
+	for _, host := range no {
+		if HostAllowed(host, allowed) {
+			t.Errorf("HostAllowed(%q) = true, want false", host)
+		}
+	}
+
+	if HostAllowed("anything.example.com", nil) {
+		t.Error("an empty allowlist must allow no host")
+	}
+}
+
+// TestNewClientWithTransportInstallsGuard proves the transport seam added for
+// callers that need their own transport (a test certificate) does not weaken the
+// guard: the dial-time check runs on the clone, and the redirect policy is the
+// shared one. The base transport's dialer must never be reached for a blocked
+// literal address.
+func TestNewClientWithTransportInstallsGuard(t *testing.T) {
+	var baseDials atomic.Int32
+	base := &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			baseDials.Add(1)
+			return nil, errors.New("base dialer must not be reached")
+		},
+	}
+
+	c := NewClientWithTransport("http://169.254.169.254/latest/meta-data/", DefaultPolicy(), base)
+	if c.CheckRedirect == nil {
+		t.Fatal("redirect policy must be installed on the client")
+	}
+	if _, ok := c.Transport.(*http.Transport); !ok {
+		t.Fatalf("Transport = %T, want *http.Transport", c.Transport)
+	}
+
+	resp, err := c.Get("http://169.254.169.254/latest/meta-data/")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("a blocked literal address must be refused before the socket opens")
+	}
+	if baseDials.Load() != 0 {
+		t.Errorf("base dialer called %d times for a blocked address, want 0", baseDials.Load())
+	}
+
+	// A nil base is exactly NewClient.
+	if NewClientWithTransport("https://example.com/", DefaultPolicy(), nil).Transport == nil {
+		t.Fatal("transport must never be nil")
+	}
+}
+
+// TestNewClientWithTransportInjectedProxyCannotHideDestination pins the proxy
+// contract of the transport seam. The decision to install the dial guard is made
+// from the clone that will actually dial, so an injected base transport whose
+// Proxy hook returns a local proxy address cannot interpose a hop the guard would
+// mistake for the destination: the hook is dropped, and the guard still
+// classifies and dials the target itself.
+func TestNewClientWithTransportInjectedProxyCannotHideDestination(t *testing.T) {
+	var dialed atomic.Value
+
+	base := &http.Transport{
+		// A proxy hook pointing at local space: if it were kept, the dial would
+		// go to 127.0.0.1:9 and the guard would never see the destination.
+		Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: "127.0.0.1:9"}),
+		DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
+			dialed.Store(address)
+			return nil, errors.New("recording dialer: no connection opened")
+		},
+	}
+
+	const target = "http://93.184.216.34/hop"
+	c := NewClientWithTransport(target, DefaultPolicy(), base)
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport = %T, want *http.Transport", c.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Fatal("an injected Proxy hook must be dropped from the clone: with it set the guard sees the proxy hop, not the destination")
+	}
+	if tr.DialContext == nil {
+		t.Fatal("the dial guard must be installed on an injected transport")
+	}
+
+	// The request fails in the recording dialer, but the address it was handed
+	// proves the guard saw the destination, not the injected proxy.
+	if resp, err := c.Get(target); err == nil {
+		resp.Body.Close()
+		t.Fatal("the recording dialer always fails, so the request must fail")
+	}
+	const wantAddr = "93.184.216.34:80"
+	if got, _ := dialed.Load().(string); got != wantAddr {
+		t.Fatalf("dialer was handed %q, want the destination %q (the injected proxy must not be used)", got, wantAddr)
+	}
+
+	// The same injected transport still cannot reach a blocked destination: the
+	// guard refuses it without consulting the proxy and without dialling it.
+	blocked := NewClientWithTransport("http://169.254.169.254/latest/meta-data/", DefaultPolicy(), base)
+	if resp, err := blocked.Get("http://169.254.169.254/latest/meta-data/"); err == nil {
+		resp.Body.Close()
+		t.Fatal("a blocked destination must be refused even with an injected proxy")
+	}
+	if got, _ := dialed.Load().(string); got == "127.0.0.1:9" {
+		t.Fatal("the injected proxy address must never be dialled")
 	}
 }

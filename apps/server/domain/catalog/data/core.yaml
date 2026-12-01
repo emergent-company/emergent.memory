@@ -279,7 +279,7 @@ objectTypeSchemas:
   - position
   - title
   ui:
-    icon: tabler--user-star
+    icon: tabler--id-badge
     color: '#8B5CF6'
   properties:
     name:
@@ -356,7 +356,7 @@ objectTypeSchemas:
   - device
   - machine
   ui:
-    icon: tabler--cpu
+    icon: lucide--monitor
     color: '#64748B'
   properties:
     name:
@@ -376,5 +376,136 @@ objectTypeSchemas:
     url:
       type: url
       description: Product or specification URL.
+  required:
+  - name
+# Batch-8 structural roots. schema.org puts the abstract, non-physical half of
+# the tree under Intangible, and the chemical half under BioChemEntity. The
+# catalogue shipped without either, so Role, Grant and Service are anchored at
+# Thing; they stay there, because re-parenting a shipped type is a data
+# migration, not a batch edit. These roots exist so the engineering and energy
+# types hang where schema.org puts them.
+- name: Intangible
+  label: Intangible
+  description: 'An abstract or measurable concept that is not a physical object — a specification, a quantity, an observation, a right or a service.
+'
+  category: knowledge
+  parent: Thing
+  labels:
+  - intangible
+  - abstract entity
+  - non-physical concept
+  ui:
+    icon: lucide--sparkles
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: Short name of the concept.
+    description:
+      type: string
+      description: What the concept is and how it relates to the content.
+  required:
+  - name
+- name: StructuredValue
+  label: Structured Value
+  description: 'A value that is itself a group of named component values, such as a quantity with a unit or a specification with several settings.
+'
+  category: knowledge
+  parent: Intangible
+  labels:
+  - structured value
+  - composite value
+  ui:
+    icon: lucide--database
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: What the composite value represents.
+    description:
+      type: string
+      description: How the component values combine.
+  required:
+  - name
+- name: Quantity
+  label: Quantity
+  description: 'A measured amount of a physical or abstract property, stated as a number with a unit of measure — an amount of energy, a mass, a duration or a distance.
+'
+  category: knowledge
+  parent: Intangible
+  labels:
+  - quantity
+  - amount
+  - magnitude
+  ui:
+    icon: lucide--hash
+    color: '#78716C'
+  properties:
+    name:
+      type: string
+      description: What the quantity measures.
+    description:
+      type: string
+      description: Where the value comes from and what it is used for.
+    value:
+      type: number
+      description: Numeric magnitude.
+    unit:
+      type: string
+      title: Unit
+      description: Unit of measure, e.g. 'MWh', 'kg' or 'h'.
+  required:
+  - name
+- name: BioChemEntity
+  label: Biochemical Entity
+  description: 'A biological or chemical entity — a molecule, compound, mixture or sample — studied or used as a material rather than sold as a product.
+'
+  category: knowledge
+  parent: Thing
+  labels:
+  - biochemical entity
+  - biomolecule
+  - biological entity
+  ui:
+    icon: lucide--puzzle
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: Name of the entity.
+    description:
+      type: string
+      description: Composition and role.
+  required:
+  - name
+- name: ResearchProject
+  label: Research Project
+  description: 'A project whose goal is research or development rather than delivery — an R&D programme, study or funded research effort.
+'
+  category: work
+  parent: Project
+  labels:
+  - research project
+  - research programme
+  - research program
+  - research study
+  ui:
+    icon: tabler--list-check
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: Name of the research project.
+    description:
+      type: string
+      description: Research question, scope and intended contribution.
+    research_field:
+      type: string
+      title: Research field
+      description: Discipline or topic the project investigates.
+    funder:
+      type: string
+      title: Funder
+      description: Organization or programme funding the work.
   required:
   - name

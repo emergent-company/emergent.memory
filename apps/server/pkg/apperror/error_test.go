@@ -3,6 +3,7 @@ package apperror
 import (
 	"errors"
 	"fmt"
+	"github.com/labstack/echo/v5"
 	"net/http"
 	"testing"
 )
@@ -147,19 +148,17 @@ func TestErrorToEchoError(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := tt.err.ToEchoError()
-			if got.Code != tt.wantStatus {
-				t.Errorf("ToEchoError().Code = %d, want %d", got.Code, tt.wantStatus)
+			if got.HTTPStatus != tt.wantStatus {
+				t.Errorf("ToEchoError().HTTPStatus = %d, want %d", got.HTTPStatus, tt.wantStatus)
+			}
+			if status := echo.StatusCode(got); status != tt.wantStatus {
+				t.Errorf("echo.StatusCode(ToEchoError()) = %d, want %d", status, tt.wantStatus)
 			}
 
-			// Verify the message structure contains the error body
-			msg, ok := got.Message.(map[string]any)
+			// Verify the body structure contains the error envelope
+			errBody, ok := got.Body["error"].(map[string]any)
 			if !ok {
-				t.Fatal("ToEchoError().Message is not a map[string]any")
-			}
-
-			errBody, ok := msg["error"].(map[string]any)
-			if !ok {
-				t.Fatal("ToEchoError().Message['error'] is not a map[string]any")
+				t.Fatal("ToEchoError().Body['error'] is not a map[string]any")
 			}
 
 			if errBody["code"] != tt.wantCode {

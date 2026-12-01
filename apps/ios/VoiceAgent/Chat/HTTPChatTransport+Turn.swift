@@ -21,6 +21,10 @@ extension HTTPChatTransport {
         /// The user message that opened the turn; `nil` for a surface action,
         /// which has no typed text to anchor to.
         let anchorMessageID: String?
+        /// The text that opened the turn (empty for a surface action), kept so a
+        /// failed turn can hand the draft back to the composer instead of losing
+        /// it.
+        let userText: String
         var text = ""
         var started = false
         /// A decoded frame arrived: the gateway accepted the turn, so a run
@@ -64,6 +68,22 @@ extension HTTPChatTransport {
         }
     }
 
+    /// A turn that failed outright and cannot be recovered by waiting for the
+    /// record: the request was refused or never left the device, or the stream
+    /// reported the run failed (`serverFailed`). Carries the draft so the view
+    /// can restore it to the composer, and the message so the failure card can
+    /// say why.
+    ///
+    /// Recoverable drops (``interruptedTurn``/``unansweredTurn``) do not raise
+    /// one: those turns are still running server-side and only need the wait.
+    struct FailedTurn: Equatable, Sendable {
+        /// The text the user sent; empty for a surface action, which has no
+        /// draft to restore.
+        let messageText: String
+        /// The failure message the card shows and "Copy details" writes.
+        let errorMessage: String
+    }
+
     /// What a stop asked for and what came of it.
     ///
     /// ``cancelled`` is only ever returned for the gateway's explicit
@@ -96,6 +116,31 @@ extension HTTPChatTransport {
             return
         }
         apply(event, state: &state, transcript: transcript, activity: activity)
+    }
+
+    /// Records why a streamed turn failed, deciding whether the view can wait for
+    /// a record or must treat it as an outright failure.
+    ///
+    /// A `serverFailed` frame already reported the run's failure and raised the
+    /// card, so a stream error after it must not reclassify the turn as a
+    /// recoverable drop. Text on screen means the run got going and is still
+    /// running server-side — an interrupted drop the view waits on; nothing on
+    /// screen means the request was refused or never left the device — an
+    /// outright failure the card reports with Retry and Copy.
+    func recordStreamFailure(_ message: String, state: TurnState) {
+        errorMessage = message
+        guard !state.serverFailed else { return }
+        if !state.text.isEmpty {
+            interruptedTurn = InterruptedTurn(
+                liveMessageID: state.assistantMessageID,
+                partialText: state.text,
+                // Remembered so settling this drop does not clear a banner a
+                // later turn raised over the same slot.
+                failureMessage: message
+            )
+        } else {
+            failedTurn = FailedTurn(messageText: state.userText, errorMessage: message)
+        }
     }
 
     /// A turn that ended without any reply this client could show, and the

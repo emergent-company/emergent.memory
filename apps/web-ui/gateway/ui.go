@@ -1568,6 +1568,22 @@ const (
 	agentVisibilityInternalNote    = "Internal agents don't appear in the agents list. You can still open this one from its direct link, and other agents can still call it."
 )
 
+// agentObjectTypesMigrationNotice explains the legacy reserved-root object
+// allowlist on the form that rewrites the scope (Work settings → Agent
+// defaults), where the control actually renders: /agents/:id/settings/graph
+// 308-redirects there. The stored Config["objectTypes"] still names the
+// reserved root; memory's check is exact-spelling, so a case variant is a
+// project type and is not flagged. Saving the exact root is refused, so the
+// definition is unrestricted until the person saves the scope they want (or
+// none, to stay unrestricted).
+//
+// Only the stored list is legacy. The compiled view the picker renders from
+// drops the reserved root (#1571, dropReservedRootObjectType), and this page
+// loads it through GetCompiledTypes, so the root cannot appear as a checkbox
+// and the copy must not claim it does. The remaining work is the rewrite on
+// save; nothing here can be "unchecked".
+const agentObjectTypesMigrationNotice = "This agent's stored object types still include Thing, the reserved root. Thing means every object type, so the agent is currently unrestricted on the object axis, and Thing can no longer be saved as a selection: the picker below no longer offers it. Saving this page rewrites the stored object types from the boxes below — leave them all unchecked to keep the agent unrestricted, or select the types it should be limited to."
+
 // agentVisibilityNormalize maps a stored or submitted visibility to one of the
 // three valid levels, defaulting empty/missing to project (the server default).
 // It returns false for anything else, so callers never forward garbage.
@@ -2023,6 +2039,8 @@ func proposalKindLabel(kind string) string {
 		return "Patch"
 	case "delete":
 		return "Delete"
+	case "install":
+		return "Install"
 	default:
 		return kind
 	}
@@ -2038,6 +2056,8 @@ func proposalKindIntent(kind string) ui.BadgeIntent {
 		return ui.BadgeInfo
 	case "delete":
 		return ui.BadgeError
+	case "install":
+		return ui.BadgeWarning
 	default:
 		return ui.BadgeGhost
 	}
@@ -2294,12 +2314,14 @@ func (s *Server) uiSkills(c echo.Context) error {
 }
 
 // uiSkill renders one skill: scope + provenance badges, the full content, the
-// edit form (description + content only — name is immutable), and a delete
-// button with a confirm dialog. ?updated=1 / ?err=1 surface PRG feedback from
-// the update flow.
+// read-only Files panel, the edit form (description + content only — name is
+// immutable), and a delete button with a confirm dialog. The files listing is a
+// separate read, so a failure there degrades the panel instead of the page.
+// ?updated=1 / ?err=1 surface PRG feedback from the update flow.
 func (s *Server) uiSkill(c echo.Context) error {
+	ctx := c.Request().Context()
 	id := c.Param("id")
-	skill, err := s.memory.GetSkill(c.Request().Context(), id)
+	skill, err := s.memory.GetSkill(ctx, id)
 	var flashMsg string
 	flashErr := flashError(c)
 	if c.QueryParam("updated") != "" {
@@ -2309,9 +2331,15 @@ func (s *Server) uiSkill(c echo.Context) error {
 		flashMsg = "Skill restored."
 	}
 	if err != nil {
-		return s.page(c, pageTitle("Skill"), SkillDetailPage(nil, userFacingError(err), "", nil))
+		return s.page(c, pageTitle("Skill"), SkillDetailPage(nil, nil, nil, userFacingError(err), "", nil))
 	}
-	return s.page(c, pageTitle(skill.Name), SkillDetailPage(skill, nil, flashMsg, flashErr))
+	files, filesErr := s.memory.ListSkillFiles(ctx, id)
+	var filesLoadErr error
+	if filesErr != nil {
+		captureError(filesErr)
+		filesLoadErr = userFacingError(filesErr)
+	}
+	return s.page(c, pageTitle(skill.Name), SkillDetailPage(skill, files, filesLoadErr, nil, flashMsg, flashErr))
 }
 
 // uiNewSkill renders the create form page. ?err=1 surfaces PRG feedback from
@@ -2332,7 +2360,8 @@ func (s *Server) uiCreateSkill(c echo.Context) error {
 	if _, err := s.memory.CreateSkill(ctx, name, description, content); err != nil {
 		return redirectWithError(c, "/skills/new", err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills?created=1")
+	redirectAfterMutation(c, "/skills?created=1")
+	return nil
 }
 
 // uiUpdateSkill handles the edit form on the detail page (PRG). Only
@@ -2345,7 +2374,8 @@ func (s *Server) uiUpdateSkill(c echo.Context) error {
 	if _, err := s.memory.UpdateSkill(ctx, id, description, content); err != nil {
 		return redirectWithError(c, "/skills/"+url.PathEscape(id), err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills/"+url.PathEscape(id)+"?updated=1")
+	redirectAfterMutation(c, "/skills/"+url.PathEscape(id)+"?updated=1")
+	return nil
 }
 
 // uiDeleteSkill handles the delete confirm form on the detail page (PRG).
@@ -2354,7 +2384,8 @@ func (s *Server) uiDeleteSkill(c echo.Context) error {
 	if err := s.memory.DeleteSkill(c.Request().Context(), id); err != nil {
 		return redirectWithError(c, "/skills", err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills?deleted=1")
+	redirectAfterMutation(c, "/skills?deleted=1")
+	return nil
 }
 
 // uiRestoreSkill un-archives a skill the curator aged out (PRG). Memory changes
@@ -2367,7 +2398,8 @@ func (s *Server) uiRestoreSkill(c echo.Context) error {
 	if _, err := s.memory.RestoreSkill(c.Request().Context(), id, pin); err != nil {
 		return redirectWithError(c, "/skills/"+url.PathEscape(id), err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills/"+url.PathEscape(id)+"?restored=1")
+	redirectAfterMutation(c, "/skills/"+url.PathEscape(id)+"?restored=1")
+	return nil
 }
 
 // uiApproveSkillCaptureProposal applies a staged proposal and returns to the review
@@ -2380,7 +2412,8 @@ func (s *Server) uiApproveSkillCaptureProposal(c echo.Context) error {
 	if err := s.memory.ApproveSkillCaptureProposal(c.Request().Context(), id); err != nil {
 		return redirectWithError(c, "/skills", err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills?proposalApproved=1")
+	redirectAfterMutation(c, "/skills?proposalApproved=1")
+	return nil
 }
 
 // uiRejectSkillCaptureProposal rejects a staged proposal without writing to the skill
@@ -2390,5 +2423,6 @@ func (s *Server) uiRejectSkillCaptureProposal(c echo.Context) error {
 	if err := s.memory.RejectSkillCaptureProposal(c.Request().Context(), id); err != nil {
 		return redirectWithError(c, "/skills", err)
 	}
-	return c.Redirect(http.StatusSeeOther, "/skills?proposalRejected=1")
+	redirectAfterMutation(c, "/skills?proposalRejected=1")
+	return nil
 }

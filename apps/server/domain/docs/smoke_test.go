@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -144,8 +144,7 @@ func assertGetDocumentNotFound(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/docs/:slug")
-	c.SetParamNames("slug")
-	c.SetParamValues("does-not-exist")
+	c.SetPathValues(echo.PathValues{{Name: "slug", Value: "does-not-exist"}})
 
 	err := h.GetDocument(c)
 	if err == nil {
@@ -206,7 +205,7 @@ func TestRegisterRoutes(t *testing.T) {
 	RegisterRoutes(e, h, discardLogger())
 
 	got := map[string]bool{}
-	for _, r := range e.Routes() {
+	for _, r := range e.Router().Routes() {
 		got[r.Method+" "+r.Path] = true
 	}
 

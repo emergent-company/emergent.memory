@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/labstack/echo/v5"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -426,8 +427,7 @@ func TestHandler_PreviewBlueprintUpdates(t *testing.T) {
 	h := NewHandler(svc)
 	c, rec := newAuthzCtx(t, http.MethodPost, "/api/blueprints/"+name+"/updates/preview", nil,
 		&auth.AuthUser{ID: uuid.NewString(), ProjectID: projectID})
-	c.SetParamNames("name")
-	c.SetParamValues(name)
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: name}})
 
 	require.NoError(t, h.PreviewBlueprintUpdates(c))
 	require.Equal(t, http.StatusOK, rec.Code)

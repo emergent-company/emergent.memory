@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -8,7 +9,7 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/superadmin"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -48,16 +49,16 @@ func NewHandler(repo *Repository, log *slog.Logger, superadmin *superadmin.Repos
 // @Failure      401 {object} apperror.Error
 // @Router       /api/skills [get]
 // @Security     bearerAuth
-func (h *Handler) ListGlobalSkills(c echo.Context) error {
+func (h *Handler) ListGlobalSkills(c *echo.Context) error {
 
 	skills, err := h.repo.FindAll(c.Request().Context(), nil, nil)
 	if err != nil {
 		return err
 	}
 
-	dtos := make([]*SkillDTO, 0, len(skills))
-	for _, s := range skills {
-		dtos = append(dtos, s.ToDTO())
+	dtos, err := h.withFiles(c.Request().Context(), skills)
+	if err != nil {
+		return err
 	}
 	return c.JSON(http.StatusOK, ListSkillsResponse{Data: dtos})
 }
@@ -76,7 +77,7 @@ func (h *Handler) ListGlobalSkills(c echo.Context) error {
 // @Failure      409 {object} apperror.Error
 // @Router       /api/skills [post]
 // @Security     bearerAuth
-func (h *Handler) CreateGlobalSkill(c echo.Context) error {
+func (h *Handler) CreateGlobalSkill(c *echo.Context) error {
 	if err := h.requireSuperadminFull(c); err != nil {
 		return err
 	}
@@ -117,7 +118,7 @@ func (h *Handler) CreateGlobalSkill(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/skills/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetSkill(c echo.Context) error {
+func (h *Handler) GetSkill(c *echo.Context) error {
 
 	id, err := parseSkillID(c)
 	if err != nil {
@@ -133,7 +134,11 @@ func (h *Handler) GetSkill(c echo.Context) error {
 		return err
 	}
 
-	return c.JSON(http.StatusOK, skill.ToDTO())
+	dto, err := h.skillWithFiles(c.Request().Context(), skill)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, dto)
 }
 
 // UpdateGlobalSkill handles PATCH /api/skills/:id
@@ -151,7 +156,7 @@ func (h *Handler) GetSkill(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/skills/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateGlobalSkill(c echo.Context) error {
+func (h *Handler) UpdateGlobalSkill(c *echo.Context) error {
 	if err := h.requireSuperadminFull(c); err != nil {
 		return err
 	}
@@ -160,7 +165,7 @@ func (h *Handler) UpdateGlobalSkill(c echo.Context) error {
 
 // UpdateSkill implements the shared partial-update logic for org- and
 // project-scoped skill endpoints.
-func (h *Handler) UpdateSkill(c echo.Context) error {
+func (h *Handler) UpdateSkill(c *echo.Context) error {
 
 	id, err := parseSkillID(c)
 	if err != nil {
@@ -180,7 +185,11 @@ func (h *Handler) UpdateSkill(c echo.Context) error {
 		return err
 	}
 
-	return c.JSON(http.StatusOK, skill.ToDTO())
+	out, err := h.skillWithFiles(c.Request().Context(), skill)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, out)
 }
 
 // DeleteGlobalSkill handles DELETE /api/skills/:id
@@ -196,7 +205,7 @@ func (h *Handler) UpdateSkill(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/skills/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteGlobalSkill(c echo.Context) error {
+func (h *Handler) DeleteGlobalSkill(c *echo.Context) error {
 	if err := h.requireSuperadminFull(c); err != nil {
 		return err
 	}
@@ -205,7 +214,7 @@ func (h *Handler) DeleteGlobalSkill(c echo.Context) error {
 
 // DeleteSkill implements the shared delete logic for org- and project-scoped
 // skill endpoints.
-func (h *Handler) DeleteSkill(c echo.Context) error {
+func (h *Handler) DeleteSkill(c *echo.Context) error {
 
 	id, err := parseSkillID(c)
 	if err != nil {
@@ -232,7 +241,7 @@ func (h *Handler) DeleteSkill(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Router       /api/orgs/{orgId}/skills [get]
 // @Security     bearerAuth
-func (h *Handler) ListOrgSkills(c echo.Context) error {
+func (h *Handler) ListOrgSkills(c *echo.Context) error {
 
 	orgID := c.Param("orgId")
 	if orgID == "" {
@@ -248,9 +257,9 @@ func (h *Handler) ListOrgSkills(c echo.Context) error {
 		return err
 	}
 
-	dtos := make([]*SkillDTO, 0, len(skills))
-	for _, s := range skills {
-		dtos = append(dtos, s.ToDTO())
+	dtos, err := h.withFiles(c.Request().Context(), skills)
+	if err != nil {
+		return err
 	}
 	return c.JSON(http.StatusOK, ListSkillsResponse{Data: dtos})
 }
@@ -269,7 +278,7 @@ func (h *Handler) ListOrgSkills(c echo.Context) error {
 // @Failure      409 {object} apperror.Error
 // @Router       /api/orgs/{orgId}/skills [post]
 // @Security     bearerAuth
-func (h *Handler) CreateOrgSkill(c echo.Context) error {
+func (h *Handler) CreateOrgSkill(c *echo.Context) error {
 
 	orgID := c.Param("orgId")
 	if orgID == "" {
@@ -319,7 +328,7 @@ func (h *Handler) CreateOrgSkill(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/orgs/{orgId}/skills/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateOrgSkill(c echo.Context) error {
+func (h *Handler) UpdateOrgSkill(c *echo.Context) error {
 	orgID := c.Param("orgId")
 	if err := h.requireOrgMember(c, orgID); err != nil {
 		return err
@@ -343,7 +352,7 @@ func (h *Handler) UpdateOrgSkill(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/orgs/{orgId}/skills/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteOrgSkill(c echo.Context) error {
+func (h *Handler) DeleteOrgSkill(c *echo.Context) error {
 	orgID := c.Param("orgId")
 	if err := h.requireOrgMember(c, orgID); err != nil {
 		return err
@@ -368,7 +377,7 @@ func (h *Handler) DeleteOrgSkill(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Router       /api/projects/{projectId}/skills [get]
 // @Security     bearerAuth
-func (h *Handler) ListProjectSkills(c echo.Context) error {
+func (h *Handler) ListProjectSkills(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -395,9 +404,9 @@ func (h *Handler) ListProjectSkills(c echo.Context) error {
 		return err
 	}
 
-	dtos := make([]*SkillDTO, 0, len(skills))
-	for _, s := range skills {
-		dtos = append(dtos, s.ToDTO())
+	dtos, err := h.withFiles(c.Request().Context(), skills)
+	if err != nil {
+		return err
 	}
 	return c.JSON(http.StatusOK, ListSkillsResponse{Data: dtos})
 }
@@ -416,7 +425,7 @@ func (h *Handler) ListProjectSkills(c echo.Context) error {
 // @Failure      409 {object} apperror.Error
 // @Router       /api/projects/{projectId}/skills [post]
 // @Security     bearerAuth
-func (h *Handler) CreateProjectSkill(c echo.Context) error {
+func (h *Handler) CreateProjectSkill(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -466,7 +475,7 @@ func (h *Handler) CreateProjectSkill(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/projects/{projectId}/skills/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateProjectSkill(c echo.Context) error {
+func (h *Handler) UpdateProjectSkill(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if _, err := h.requireProjectMember(c, projectID); err != nil {
 		return err
@@ -493,7 +502,7 @@ func (h *Handler) UpdateProjectSkill(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/projects/{projectId}/skills/{id}/restore [post]
 // @Security     bearerAuth
-func (h *Handler) RestoreProjectSkill(c echo.Context) error {
+func (h *Handler) RestoreProjectSkill(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if _, err := h.requireProjectMember(c, projectID); err != nil {
 		return err
@@ -511,7 +520,11 @@ func (h *Handler) RestoreProjectSkill(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, restored.ToDTO())
+	out, err := h.skillWithFiles(c.Request().Context(), restored)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, out)
 }
 
 // DeleteProjectSkill handles DELETE /api/projects/:projectId/skills/:id
@@ -527,7 +540,7 @@ func (h *Handler) RestoreProjectSkill(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/projects/{projectId}/skills/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteProjectSkill(c echo.Context) error {
+func (h *Handler) DeleteProjectSkill(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if _, err := h.requireProjectMember(c, projectID); err != nil {
 		return err
@@ -540,11 +553,39 @@ func (h *Handler) DeleteProjectSkill(c echo.Context) error {
 
 // --- Helpers ---
 
+// withFiles attaches each skill's file metadata to a page in one query. The
+// bytes stay behind the per-file read surface: a list response carries paths,
+// sizes, modes and hashes only.
+func (h *Handler) withFiles(ctx context.Context, list []*Skill) ([]*SkillDTO, error) {
+	ids := make([]uuid.UUID, len(list))
+	for i, s := range list {
+		ids[i] = s.ID
+	}
+	byID, err := h.repo.FilesBySkillIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	dtos := make([]*SkillDTO, 0, len(list))
+	for _, s := range list {
+		dtos = append(dtos, s.ToDTO().WithFiles(byID[s.ID]))
+	}
+	return dtos, nil
+}
+
+// skillWithFiles attaches one skill's file metadata for a single-skill response.
+func (h *Handler) skillWithFiles(ctx context.Context, s *Skill) (*SkillDTO, error) {
+	byID, err := h.repo.FilesBySkillIDs(ctx, []uuid.UUID{s.ID})
+	if err != nil {
+		return nil, err
+	}
+	return s.ToDTO().WithFiles(byID[s.ID]), nil
+}
+
 // requireOrgMember asserts the authenticated caller is a member of orgID.
 // Returns 401 when no authenticated user is present, 403 when the caller is not
 // a member. The caller's org is derived from real membership (issue #849), never
 // from the :orgId path parameter.
-func (h *Handler) requireOrgMember(c echo.Context, orgID string) error {
+func (h *Handler) requireOrgMember(c *echo.Context, orgID string) error {
 	ctx := c.Request().Context()
 	user, err := auth.RequireUser(ctx)
 	if err != nil {
@@ -566,7 +607,7 @@ func (h *Handler) requireOrgMember(c echo.Context, orgID string) error {
 // up server-side (issue #849/#850), so a project addressed by a foreign caller
 // can never self-satisfy the check. It returns the resolved owning org so
 // callers (e.g. ListProjectSkills) can reuse it without a second lookup.
-func (h *Handler) requireProjectMember(c echo.Context, projectID string) (string, error) {
+func (h *Handler) requireProjectMember(c *echo.Context, projectID string) (string, error) {
 	ctx := c.Request().Context()
 	user, err := auth.RequireUser(ctx)
 	if err != nil {
@@ -589,7 +630,7 @@ func (h *Handler) requireProjectMember(c echo.Context, projectID string) (string
 // requireOrgSkill asserts the skill addressed by :id belongs to orgID. It
 // returns 404 when the skill does not exist OR belongs to a different org, so
 // the response does not leak the existence of a cross-tenant skill (issue #849).
-func (h *Handler) requireOrgSkill(c echo.Context, orgID string) (*Skill, error) {
+func (h *Handler) requireOrgSkill(c *echo.Context, orgID string) (*Skill, error) {
 	id, err := parseSkillID(c)
 	if err != nil {
 		return nil, err
@@ -607,7 +648,7 @@ func (h *Handler) requireOrgSkill(c echo.Context, orgID string) (*Skill, error) 
 // requireProjectSkill asserts the skill addressed by :id belongs to projectID.
 // It returns 404 when the skill does not exist OR belongs to a different
 // project, mirroring requireOrgSkill's existence-oracle avoidance.
-func (h *Handler) requireProjectSkill(c echo.Context, projectID string) (*Skill, error) {
+func (h *Handler) requireProjectSkill(c *echo.Context, projectID string) (*Skill, error) {
 	id, err := parseSkillID(c)
 	if err != nil {
 		return nil, err
@@ -626,7 +667,7 @@ func (h *Handler) requireProjectSkill(c echo.Context, projectID string) (*Skill,
 // an active superadmin_full grant. A nil superadmin module (feature disabled)
 // fails closed: the absence of the dependency is not permission, so the request
 // is denied rather than let through.
-func (h *Handler) requireSuperadminFull(c echo.Context) error {
+func (h *Handler) requireSuperadminFull(c *echo.Context) error {
 	if h.superadmin == nil {
 		return apperror.ErrForbidden
 	}
@@ -642,7 +683,7 @@ func (h *Handler) requireSuperadminFull(c echo.Context) error {
 }
 
 // parseSkillID extracts and parses the :id path parameter.
-func parseSkillID(c echo.Context) (uuid.UUID, error) {
+func parseSkillID(c *echo.Context) (uuid.UUID, error) {
 	idStr := c.Param("id")
 	if idStr == "" {
 		return uuid.Nil, apperror.ErrBadRequest.WithMessage("id is required")

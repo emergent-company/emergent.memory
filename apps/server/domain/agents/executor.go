@@ -851,6 +851,24 @@ type ExecuteRequest struct {
 	// project context onto an agent that does not want it (issue #1694).
 	ProjectInfo string
 
+	// SkillLayout is set by the executor itself, once, after the workspace is
+	// provisioned and before the first model call: it records where each matched
+	// skill's files were written (see skills.Materialize). It is nil when the run
+	// has no workspace, matched no skill with files, or materialisation failed —
+	// in every one of those cases the catalog names no path and file reads go
+	// through the store. Callers never set it.
+	SkillLayout *skills.SkillLayout
+
+	// SkillNeedsSandbox names the matched skills whose stored file set contains
+	// an executable, for a run that has NO workspace: their scripts cannot run
+	// here, so the <available_skills> block, the skill tool's description and
+	// the skill tool's result all say so. It is computed once per run by
+	// runPipeline from one file-metadata read (skills.SkillsNeedingSandbox) and
+	// is nil whenever the run has a workspace, where the scripts do run. Keeping
+	// it on the request is what makes the two catalog builders — built at two
+	// points of one runPipeline — agree about a skill. Callers never set it.
+	SkillNeedsSandbox map[string]bool
+
 	// UserID is the authenticated user who initiated this run (empty for system/background runs).
 	// Passed to ask_user tool so notifications target the correct user.
 	UserID string
@@ -1011,6 +1029,11 @@ type AgentExecutor struct {
 	// can add the foreground capture policy block. Nil makes capture appear off.
 	projectCapture ProjectCaptureConfigReader
 
+	// skillInstallStager stages an agent-initiated skill install for human
+	// approval. Nil disables the propose_skill_install tool (unit tests and a
+	// process built without the skills module).
+	skillInstallStager skills.SkillInstallStager
+
 	// now is the clock used to stamp the current date and time into each run's
 	// first user message (issue #330). Nil means time.Now. It is a field so
 	// tests can freeze it; runPipeline reads it exactly once per run.
@@ -1064,6 +1087,13 @@ func (ae *AgentExecutor) SetSkillCaptureHook(h SkillCaptureHook) { ae.skillCaptu
 // SetProjectCaptureConfigReader installs the project policy reader.
 func (ae *AgentExecutor) SetProjectCaptureConfigReader(r ProjectCaptureConfigReader) {
 	ae.projectCapture = r
+}
+
+// SetSkillInstallStager installs the optional agent-initiated skill install
+// stager. An install never writes a skill: the stager validates the proposed
+// bundle and stages it for human approval.
+func (ae *AgentExecutor) SetSkillInstallStager(s skills.SkillInstallStager) {
+	ae.skillInstallStager = s
 }
 
 // userCancelReason is the terminal reason recorded when a run is stopped by an
@@ -1806,6 +1836,10 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		}, nil
 	}
 
+	// Materialise the run's matched skills into the workspace before the first
+	// model call. Non-fatal by design: a failure degrades to store-backed reads.
+	ae.materializeSkills(ctx, run, &req, wsResult)
+
 	// Build and run the pipeline
 	result, err := ae.runPipeline(ctx, run, req, maxSteps, 0, startTime, wsResult, nil)
 	if err != nil {
@@ -2057,6 +2091,11 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 	if run.InterruptedAt != nil {
 		initialSteps = int(run.StepCount)
 	}
+
+	// Materialise again on resume rather than trusting what the paused run left:
+	// the workspace may be the same one, and Materialize rewrites each skill
+	// directory from the stored bundle so a half-written tree cannot survive.
+	ae.materializeSkills(ctx, run, &req, wsResult)
 
 	result, err := ae.runPipeline(ctx, run, req, maxSteps, initialSteps, startTime, wsResult, nil)
 	if err != nil {
@@ -2578,6 +2617,10 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 			req.UserMessage = ""
 		}
 	}
+
+	// Materialise the resumed run's matched skills into its workspace (which may
+	// be a borrowed one) before the pipeline continues. Non-fatal, as in Execute.
+	ae.materializeSkills(ctx, newRun, &req, wsResult)
 
 	// Build and run the pipeline with accumulated step count
 	result, err := ae.runPipeline(ctx, newRun, req, maxSteps, priorRun.StepCount, startTime, wsResult, nil)
@@ -3226,8 +3269,17 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 				slog.String("source_id", req.SourceSubject.SourceID),
 				slog.String("repo", req.SourceSubject.Repo),
 			)
+			return false
 		}
-		return false
+		// No verified subject of its own: a manual, scheduled or chat run falls
+		// back to the definition's admin-configured project credential. Both
+		// halves — the source id and the repository — come from the stored
+		// config, so nothing the model or a trigger body can write selects a
+		// credential (#1680).
+		return ae.applyConfiguredGitCredential(ctx, runID, req, map[string]string{
+			PermissionContents:     "write",
+			PermissionPullRequests: "write",
+		})
 	}
 	subject := req.SourceSubject
 	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, subject.SourceID, subject.Repo, map[string]string{
@@ -3277,6 +3329,12 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 // hold write credentials.
 func (ae *AgentExecutor) applyReadOnlyGitCredential(ctx context.Context, runID string, run *AgentRun, req *ExecuteRequest) bool {
 	sourceID, repo := readOnlyCredentialTarget(run, req)
+	if sourceID == "" || repo == "" {
+		// A verified subject always wins. Only when the run has none may the
+		// admin-configured project credential supply the same target, and it is
+		// downscoped to contents:read like every credential-denying run.
+		sourceID, repo = configuredCredentialTarget(req.AgentDefinition)
+	}
 	if sourceID == "" || repo == "" {
 		ae.log.Debug("no read-only source git credential available; provisioning a credential-free clone",
 			slog.String("run_id", runID),
@@ -3334,6 +3392,69 @@ func readOnlyCredentialTarget(run *AgentRun, req *ExecuteRequest) (sourceID, rep
 		return strings.TrimSpace(req.SourceSubject.SourceID), strings.TrimSpace(req.SourceSubject.Repo)
 	}
 	return "", ""
+}
+
+// configuredCredentialTarget resolves the admin-configured project credential
+// target for a run with no verified source subject: the source id from
+// sandbox_config.git_credential_source_id and the repository from a *fixed*
+// repo_source only. A task_context repo_source is deliberately not consulted —
+// its URL comes from model/user-writable trigger metadata, which must never
+// select which repository a credential is minted for. Either half missing
+// yields ("", ""), which makes the caller fall back to the deployment credential.
+func configuredCredentialTarget(def *AgentDefinition) (sourceID, repo string) {
+	if def == nil || len(def.SandboxConfig) == 0 {
+		return "", ""
+	}
+	cfg, err := sandbox.ParseAgentSandboxConfig(def.SandboxConfig)
+	if err != nil || cfg == nil {
+		return "", ""
+	}
+	sourceID = strings.TrimSpace(cfg.GitCredentialSourceID)
+	if sourceID == "" || cfg.RepoSource == nil || cfg.RepoSource.Type != sandbox.RepoSourceFixed {
+		return "", ""
+	}
+	return sourceID, sandbox.GitHubRepoSlug(cfg.RepoSource.URL)
+}
+
+// applyConfiguredGitCredential mints a short-lived installation token from the
+// definition's admin-configured project source and exposes it to this run's
+// sandbox environment. The minter re-validates that the source belongs to the
+// project and allows the repository, so a stale or foreign source id fails
+// closed.
+//
+// It is best-effort: a broken App binding logs and returns false, leaving
+// provisioning to resolve the deployment credential (git_token_secret_ref →
+// SANDBOX_GIT_TOKEN) exactly as before. The token is never logged.
+func (ae *AgentExecutor) applyConfiguredGitCredential(ctx context.Context, runID string, req *ExecuteRequest, permissions map[string]string) bool {
+	if ae == nil || ae.sourceCredentials == nil || req == nil {
+		return false
+	}
+	sourceID, repo := configuredCredentialTarget(req.AgentDefinition)
+	if sourceID == "" || repo == "" {
+		return false
+	}
+	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, sourceID, repo, permissions)
+	if err != nil {
+		ae.log.Warn("failed to mint project git credential; falling back to the deployment credential",
+			slog.String("run_id", runID),
+			slog.String("project_id", req.ProjectID),
+			slog.String("source_id", sourceID),
+			slog.String("repo", repo),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	if req.EnvVars == nil {
+		req.EnvVars = map[string]string{}
+	}
+	req.EnvVars["GH_TOKEN"] = token
+	ae.log.Info("minted project git credential for run",
+		slog.String("run_id", runID),
+		slog.String("project_id", req.ProjectID),
+		slog.String("source_id", sourceID),
+		slog.String("repo", repo),
+	)
+	return true
 }
 
 // verifiedSourceSubject reports whether a source subject carries the complete,
@@ -3701,6 +3822,13 @@ func (ae *AgentExecutor) runPipeline(
 	// happened to carry — a resume or re-wake must never upgrade trust.
 	req.TrustedInternal = run.TrustedInternal
 
+	// Which of this run's skills cannot run their scripts is decided ONCE, here,
+	// before either catalog builder: the skill tool's description (built from
+	// the tool resolution below) and the system instruction (built by
+	// resolveInstruction) would otherwise each read the file map, and a skill
+	// that changed between the two reads would be advertised two ways.
+	req.SkillNeedsSandbox = ae.resolveSkillNeedsSandbox(ctx, req, wsResult)
+
 	// Expose the parent stream's subagent emitter to tools that dispatch child
 	// runs (trigger_agent), so their lifecycle can be projected onto the same
 	// chat stream as spawned children.
@@ -4004,6 +4132,20 @@ func (ae *AgentExecutor) runPipeline(
 	} else if skillTool != nil {
 		resolvedTools = append(resolvedTools, skillTool)
 		ae.log.Info("skill tool added to agent pipeline",
+			slog.String("run_id", run.ID),
+		)
+	}
+
+	// Add the agent-initiated skill install tool when the definition opts in.
+	// It stages a proposal; it never writes a skill.
+	if installTool, installErr := ae.buildSkillInstallTool(run, req); installErr != nil {
+		ae.log.Warn("failed to build skill install tool, continuing without it",
+			slog.String("run_id", run.ID),
+			slog.String("error", installErr.Error()),
+		)
+	} else if installTool != nil {
+		resolvedTools = append(resolvedTools, installTool)
+		ae.log.Info("skill install tool added to agent pipeline",
 			slog.String("run_id", run.ID),
 		)
 	}
@@ -5967,9 +6109,13 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 		}
 	}
 
-	// Use the skills field when present; fall back to wildcard for legacy "skill" in tools.
+	// The declared list narrows the tool's skill set; auto-load merges in the
+	// agent's own "{slug}." skills. Only the legacy case — neither skills nor
+	// auto-load declared — falls back to wildcard, which is what "skill" in the
+	// tools list meant before the skills field existed. Selection itself is
+	// shared with the prompt and the materialiser (skills.SelectForAgent).
 	skillNames := req.AgentDefinition.Skills
-	if len(skillNames) == 0 {
+	if len(skillNames) == 0 && !req.AgentDefinition.AutoLoadSkills {
 		skillNames = []string{"*"}
 	}
 
@@ -5983,9 +6129,52 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 		AgentName:        agentName,
 		AgentDescription: agentDesc,
 		Skills:           skillNames,
+		AutoLoadSkills:   req.AgentDefinition.AutoLoadSkills,
+		Layout:           req.SkillLayout,
+		// The run's one file-map read: nil for a run with a workspace, otherwise
+		// the skills whose scripts cannot run here (see runPipeline).
+		NeedsSandbox: req.SkillNeedsSandbox,
 	}
 
 	return skills.BuildSkillTool(ctx, deps)
+}
+
+// buildSkillInstallTool constructs the propose_skill_install tool when the agent
+// definition opts in by naming it in Tools. Returns (nil, nil) otherwise.
+//
+// The tool is deliberately opt-in and separate from the skill read tool: a run
+// that can load skills does not automatically get to ask for new executable
+// code, and the install it proposes is inert until a human approves it.
+func (ae *AgentExecutor) buildSkillInstallTool(run *AgentRun, req ExecuteRequest) (tool.Tool, error) {
+	if req.AgentDefinition == nil || ae.skillInstallStager == nil {
+		return nil, nil
+	}
+	optedIn := false
+	for _, name := range req.AgentDefinition.Tools {
+		if name == "propose_skill_install" {
+			optedIn = true
+			break
+		}
+	}
+	if !optedIn {
+		return nil, nil
+	}
+
+	deps := skills.SkillInstallToolDeps{
+		Stager:    ae.skillInstallStager,
+		ProjectID: req.ProjectID,
+		AgentName: req.AgentDefinition.Name,
+		Logger:    ae.log,
+	}
+	if ae.actorAgentID(req) != nil {
+		deps.AgentID = ae.actorAgentID(req)
+	}
+	if run != nil && run.ID != "" {
+		if id, err := uuid.Parse(run.ID); err == nil {
+			deps.AgentRunID = &id
+		}
+	}
+	return skills.BuildSkillInstallTool(deps)
 }
 
 // resolveAgentID returns the agent ID for the run record.
@@ -6588,39 +6777,15 @@ func (ae *AgentExecutor) buildSkillsSystemPrompt(req ExecuteRequest) string {
 		return ""
 	}
 
-	// Build the set of matched skills.
-	// Explicit "*" means all; otherwise merge explicit names + auto-prefix matches.
-	declared := req.AgentDefinition.Skills
-	isWildcard := len(declared) == 1 && declared[0] == "*"
-	var matched []*skills.Skill
-	if isWildcard {
-		matched = all
-	} else {
-		seen := make(map[string]struct{})
-		// Explicit names first (they take precedence for deduplication).
-		nameSet := make(map[string]struct{}, len(declared))
-		for _, n := range declared {
-			nameSet[n] = struct{}{}
-		}
-		for _, s := range all {
-			if _, ok := nameSet[s.Name]; ok {
-				matched = append(matched, s)
-				seen[s.Name] = struct{}{}
-			}
-		}
-		// Auto-load: prefix match — any skill named "{agentSlug}.{anything}".
-		// The prefix is slugified so names with spaces/uppercase still match the
-		// learned-skill writer (see skills.AgentSkillPrefix).
-		if hasAutoLoad && req.AgentDefinition.Name != "" {
-			prefix := skills.AgentSkillPrefix(req.AgentDefinition.Name)
-			for _, s := range all {
-				if _, already := seen[s.Name]; !already && strings.HasPrefix(s.Name, prefix) {
-					matched = append(matched, s)
-					seen[s.Name] = struct{}{}
-				}
-			}
-		}
-	}
+	// Build the set of matched skills. The declared/auto-load rule lives in
+	// skills.SelectForAgent so the prompt, the skill tool and the workspace
+	// materialiser share one implementation.
+	matched := skills.SelectForAgent(
+		req.AgentDefinition.Skills,
+		req.AgentDefinition.AutoLoadSkills,
+		req.AgentDefinition.Name,
+		all,
+	)
 	if len(matched) == 0 {
 		return ""
 	}
@@ -6633,6 +6798,14 @@ func (ae *AgentExecutor) buildSkillsSystemPrompt(req ExecuteRequest) string {
 	b.WriteString("<available_skills>\n")
 	for _, s := range matched {
 		fmt.Fprintf(&b, "  - %s: %s\n", s.Name, s.Description)
+		if dir := req.SkillLayout.PathFor(s.Name); dir != "" {
+			fmt.Fprintf(&b, "    supporting files are on disk at %s: %s\n", dir, req.SkillLayout.FileList(s.Name, 20))
+		}
+		// The same note, in the same words, as this run's skill tool
+		// description carries: both read req.SkillNeedsSandbox.
+		if req.SkillNeedsSandbox[s.Name] {
+			fmt.Fprintf(&b, "    scripts: %s\n", skills.SandboxUnavailableNote)
+		}
 	}
 	b.WriteString("</available_skills>\n\n")
 	b.WriteString("Only proceed without loading a skill if genuinely none are relevant to the task.")

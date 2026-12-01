@@ -482,11 +482,22 @@ func (r *WorkStatusReaper) release(ctx context.Context, h *graph.WorkObjectHead)
 // WorkReconciler enqueues ready board-enabled objects that have no live run.
 type WorkReconciler struct {
 	workMaintenance
+	// workClaim claims the live GitHub issue a source-dispatched item references
+	// when the reconciler starts its run (issue #1729). Nil keeps the legacy
+	// no-claim path.
+	workClaim WorkIssueClaimer
 }
 
-// NewWorkReconciler creates a reconciler.
+// SetWorkInvocationResolver installs the source-trigger invocation resolver.
 func (rc *WorkReconciler) SetWorkInvocationResolver(r WorkInvocationResolver) {
 	rc.workInvocation = r
+}
+
+// SetWorkIssueClaimer installs the run-start issue claimer. The reconciler is a
+// fresh-dispatch path too: an item whose event dispatch was interrupted has no
+// claim, so the run it starts here must claim it.
+func (rc *WorkReconciler) SetWorkIssueClaimer(c WorkIssueClaimer) {
+	rc.workClaim = c
 }
 
 func NewWorkReconciler(repo *Repository, log *slog.Logger, interval time.Duration) *WorkReconciler {
@@ -661,6 +672,14 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 		if def != nil {
 			trigger = def.MatchWorkTrigger(h.Type, h.Status)
 		}
+		// The rule picks this item up at this status, so this is a fresh dispatch
+		// and the moment its live GitHub issue is claimed (issue #1729). A peer's
+		// claim stops this agent's run; a degraded claim write does not
+		// (issue #1438).
+		claimDegraded, mayStart := claimWorkIssue(ctx, rc.workClaim, rc.workInvocation, rc.log, h.ProjectID, h.Type, agent.Name, h)
+		if !mayStart {
+			continue
+		}
 		inv := workRunInvocation(ctx, rc.workInvocation, h.ProjectID, h, trigger, def)
 		opts := CreateRunQueuedOptions{
 			SubjectObjectID:   &canonicalID,
@@ -673,6 +692,9 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 			// reconciler scans both ready and trigger statuses, and the claim must
 			// CAS from whatever status the object is stranded in.
 			TriggerMetadata: workTriggerMetadata(h),
+		}
+		if claimDegraded != "" {
+			opts.TriggerMetadata["claim_degraded"] = claimDegraded
 		}
 		if inv != nil {
 			opts.Priority = inv.Priority

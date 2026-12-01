@@ -759,8 +759,11 @@ func (s *Service) executeCreateSchema(ctx context.Context, projectID string, arg
 		return nil, err
 	}
 
-	// Create schema
+	// Create schema. adoptedTypes collects the requested spellings whose live
+	// row was a structural projection the transaction adopted, so the result can
+	// say which types the pack now defines rather than merely derives.
 	var schemaID string
+	var adoptedTypes []string
 	err = s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if err := database.SetRLSContext(ctx, tx, projectID); err != nil {
 			return err
@@ -775,7 +778,7 @@ func (s *Service) executeCreateSchema(ctx context.Context, projectID string, arg
 		if err != nil {
 			return err
 		}
-		preparedTypes, _, err := registry.PrepareTypeBatch(ctx, tx, projectID, typeWrites)
+		batch, err := registry.PrepareTypeBatch(ctx, tx, projectID, typeWrites)
 		if err != nil {
 			return err
 		}
@@ -798,11 +801,42 @@ func (s *Service) executeCreateSchema(ctx context.Context, projectID string, arg
 		// with no declared parent was defaulted to the reserved root, which is
 		// where the read path would have shown it anyway; a declared parent is
 		// stored, and a catalogue ancestor was projected above it.
-		for _, prepared := range preparedTypes {
+		//
+		// A name the project holds only as a structural projection is adopted:
+		// the projection row is rewritten with this pack's definition, the
+		// projected marker is cleared and the stored parent edge is kept (D14).
+		// The registry holds one live row per folded name, so inserting a second
+		// row is impossible; before this rule the tool refused the pack instead.
+		adoptedWrites := make(map[string]bool, len(batch.Adopted))
+		for _, adoptedName := range batch.Adopted {
+			adoptedWrites[strings.ToLower(adoptedName)] = true
+		}
+		for _, prepared := range batch.Writes {
 			ot, _ := objTypeSchemasMap[prepared.Name].(map[string]any)
 			typeSchemaJSON, mErr := json.Marshal(ot)
 			if mErr != nil {
 				return fmt.Errorf("marshal object type %s: %w", prepared.Name, mErr)
+			}
+			if adoptedWrites[strings.ToLower(prepared.Name)] {
+				res, err := tx.NewRaw(`
+					UPDATE kb.project_object_schema_registry
+					SET schema_id = ?, source = 'custom', json_schema = ?::jsonb,
+					    projected = false, enabled = true, updated_at = now()
+					WHERE project_id = ? AND lower(type_name) = lower(?)
+					  AND projected AND superseded_at IS NULL
+				`, schemaID, string(typeSchemaJSON), projectUUID, prepared.Name).Exec(ctx)
+				if err != nil {
+					return fmt.Errorf("adopt projected object type %s: %w", prepared.Name, err)
+				}
+				n, rowsErr := res.RowsAffected()
+				if rowsErr != nil {
+					return fmt.Errorf("adopt projected object type %s: %w", prepared.Name, rowsErr)
+				}
+				if n != 1 {
+					return fmt.Errorf("adopt projected object type %s: expected to rewrite one projected row, rewrote %d", prepared.Name, n)
+				}
+				adoptedTypes = append(adoptedTypes, prepared.Name)
+				continue
 			}
 			var parent any
 			if prepared.Parent != "" {
@@ -838,8 +872,12 @@ func (s *Service) executeCreateSchema(ctx context.Context, projectID string, arg
 		return nil, err
 	}
 
+	text := fmt.Sprintf("Schema \"%s\" created successfully with ID: %s", name, schemaID)
+	if len(adoptedTypes) > 0 {
+		text += fmt.Sprintf(" Adopted the projected object type(s): %s.", strings.Join(adoptedTypes, ", "))
+	}
 	return &ToolResult{
-		Content: []ContentBlock{{Type: "text", Text: fmt.Sprintf("Schema \"%s\" created successfully with ID: %s", name, schemaID)}},
+		Content: []ContentBlock{{Type: "text", Text: text}},
 	}, nil
 }
 

@@ -3,6 +3,7 @@ package sources
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -123,7 +124,7 @@ func TestGitHubAppPackProvenanceAndPresentation(t *testing.T) {
 	if pack == nil {
 		t.Fatal("github app provider declares no pack")
 	}
-	if pack.Name != "github-app-workflow" || pack.Version != "1.6.0" {
+	if pack.Name != "github-app-workflow" || pack.Version != "1.7.0" {
 		t.Errorf("pack identity = %s@%s", pack.Name, pack.Version)
 	}
 	if pack.Source != "provider:github_app" {
@@ -156,6 +157,52 @@ func TestGitHubAppPackProvenanceAndPresentation(t *testing.T) {
 			}
 		}
 	}
+	// The issue type enters the board in the `backlog` lane and the pickup lane
+	// is `ready`: ingest must not land an issue in the lane the agent's rule
+	// triggers on, and the lane after backlog must be the one a human moves it
+	// into. Ingest's gate is covered by the dispatcher tests.
+	issue := issueTypeDef(pack)
+	if issue == nil {
+		t.Fatal("github_app pack declares no GitHubIssue type")
+	}
+	if issue.InitialStatus != GitHubIssueInitialStatus {
+		t.Errorf("GitHubIssue initialStatus = %q, want %q", issue.InitialStatus, GitHubIssueInitialStatus)
+	}
+	if !slices.Contains(issue.AllowedStatuses, GitHubIssueInitialStatus) {
+		t.Errorf("GitHubIssue allowedStatuses = %v, want %q declared", issue.AllowedStatuses, GitHubIssueInitialStatus)
+	}
+	if !slices.Contains(issue.AllowedStatuses, GitHubIssueReadyStatus) {
+		t.Errorf("GitHubIssue allowedStatuses = %v, want the %q pickup lane declared", issue.AllowedStatuses, GitHubIssueReadyStatus)
+	}
+	// The index below is only safe once both lanes are known to be declared, and
+	// the checks above are non-fatal: fail here rather than panic on a short list.
+	if len(issue.AllowedStatuses) < 2 {
+		t.Fatalf("GitHubIssue allowedStatuses = %v, want %q then %q declared",
+			issue.AllowedStatuses, GitHubIssueInitialStatus, GitHubIssueReadyStatus)
+	}
+	if lane := issue.AllowedStatuses[1]; lane != GitHubIssueReadyStatus {
+		t.Errorf("GitHubIssue lane after backlog = %q, want %q", lane, GitHubIssueReadyStatus)
+	}
+	// The review lane keeps entering in `ready`: a reviewer lane is minted by the
+	// dispatcher for work that is already approved, not by a human board move.
+	for _, def := range pack.ObjectTypes {
+		if def.Name == "GitHubReviewLane" && def.InitialStatus != "ready" {
+			t.Errorf("GitHubReviewLane initialStatus = %q, want ready", def.InitialStatus)
+		}
+	}
+}
+
+// issueTypeDef returns the pack's GitHubIssue declaration, or nil.
+func issueTypeDef(pack *ObjectTypePack) *ObjectTypeDefinition {
+	if pack == nil {
+		return nil
+	}
+	for i := range pack.ObjectTypes {
+		if pack.ObjectTypes[i].Name == "GitHubIssue" {
+			return &pack.ObjectTypes[i]
+		}
+	}
+	return nil
 }
 
 func TestGitHubAppProviderNormalizeAssigneeLogin(t *testing.T) {

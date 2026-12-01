@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -56,7 +56,7 @@ type ApplyRequest struct {
 // @Failure      502 {object} apperror.Error "Market is unreachable"
 // @Router       /api/market/installs/resolve [post]
 // @Security     bearerAuth
-func (h *Handler) Resolve(c echo.Context) error {
+func (h *Handler) Resolve(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("project context required (X-Project-ID header or API token)")
@@ -93,7 +93,7 @@ func (h *Handler) Resolve(c echo.Context) error {
 // @Failure      502 {object} apperror.Error "Market is unreachable"
 // @Router       /api/market/installs/apply [post]
 // @Security     bearerAuth
-func (h *Handler) Apply(c echo.Context) error {
+func (h *Handler) Apply(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	var req ApplyRequest
 	if err := c.Bind(&req); err != nil {

@@ -1,7 +1,7 @@
 package discoveryjobs
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
@@ -18,6 +18,9 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	readGroup.Use(authMiddleware.RequireAPITokenScopes("discovery:read"))
 	readGroup.GET("/:jobId", h.GetJobStatus)
 	readGroup.GET("/projects/:projectId", h.ListJobs)
+	// The review page's read: a pending pack's install preview, proved against
+	// the project's live tree and answered without writing anything.
+	readGroup.GET("/packs/:packId/review", h.ReviewPack)
 
 	// Write operations - require discovery:write scope
 	writeGroup := g.Group("")

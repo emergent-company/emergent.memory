@@ -1,0 +1,154 @@
+name: schemaorg
+# Energy, chemistry and materials. schema.org models these as data-ish types
+# (Quantity, BioChemEntity, the material property's range); the catalogue
+# anchors them as graph types because a project needs to name the heat duty,
+# the working fluid and the storage medium it is actually about.
+objectTypeSchemas:
+- name: Energy
+  label: Energy
+  description: An amount of energy — thermal, electrical, chemical or mechanical — stated with a unit, e.g. '120 MWh' or '3.5 GJ'.
+  category: energy
+  parent: Quantity
+  labels:
+  - energy
+  - energy amount
+  - energy content
+  - thermal energy
+  - heat content
+  ui:
+    icon: lucide--zap
+    color: '#EAB308'
+  properties:
+    name:
+      type: string
+      description: Short name for the amount, e.g. 'annual heat delivered'.
+    description:
+      type: string
+      description: What the amount measures and where it comes from.
+    # Magnitude and unit come from Quantity; Energy only names the form measured.
+    energy_kind:
+      type: string
+      title: Energy kind
+      description: The form of energy being measured.
+      enum:
+      - thermal
+      - electrical
+      - chemical
+      - mechanical
+      - potential
+  required:
+  - name
+- name: ChemicalSubstance
+  label: Chemical Substance
+  description: A chemical substance, compound, mixture or working fluid — identified by composition and behaviour rather than by the product it is sold as.
+  category: energy
+  parent: BioChemEntity
+  labels:
+  - chemical substance
+  - chemical compound
+  - compound
+  - working fluid
+  - heat transfer fluid
+  - alloy
+  ui:
+    icon: tabler--pill
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: The substance's name, e.g. 'molten salt' or 'water/glycol 30%'.
+    description:
+      type: string
+      description: Composition, role and relevant behaviour.
+    chemical_formula:
+      type: string
+      title: Chemical formula
+      description: Molecular or empirical formula, when one applies.
+    phase:
+      type: string
+      title: Phase
+      description: Phase at the operating condition.
+      enum:
+      - solid
+      - liquid
+      - gas
+      - supercritical
+    safety_note:
+      type: string
+      title: Safety note
+      description: Hazard, handling or environmental note, e.g. 'corrosive when molten'.
+  required:
+  - name
+- name: Material
+  label: Material
+  description: A material used to build or operate something — a storage medium, refractory, coating or insulation — described by its properties rather than by a product listing.
+  category: energy
+  parent: Product
+  labels:
+  - material
+  - storage medium
+  - medium
+  - refractory
+  - coating
+  - insulation
+  ui:
+    icon: lucide--layers
+    color: '#A16207'
+  properties:
+    name:
+      type: string
+      description: Material name, e.g. 'alumina refractory brick'.
+    description:
+      type: string
+      description: Composition and where it is used.
+    material_class:
+      type: string
+      title: Material class
+      description: Broad family, e.g. ceramic, metal, polymer, mineral or composite.
+    max_service_temperature:
+      type: string
+      title: Max service temperature
+      description: Highest sustained temperature the material tolerates, with unit.
+  required:
+  - name
+- name: EnergyCarrier
+  label: Energy Carrier
+  description: A substance or product that carries energy for storage or transport — a fuel, feedstock, hydrogen, heat-transfer medium or electricity as a traded product.
+  category: energy
+  parent: Product
+  labels:
+  - energy carrier
+  - fuel
+  - feedstock
+  # Discovery emits this compound name; without it the "or" token scores against
+  # LoanOrCredit and the type resolves to a finance concept.
+  - fuel or feedstock
+  - fuel product
+  - fuel grade
+  - energy source
+  ui:
+    icon: tabler--package
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: Carrier name, e.g. 'green hydrogen' or 'wood pellets'.
+    description:
+      type: string
+      description: Source, grade and intended use.
+    carrier_type:
+      type: string
+      title: Carrier type
+      description: The kind of carrier.
+      enum:
+      - fuel
+      - feedstock
+      - electricity
+      - heat
+      - hydrogen
+    energy_density:
+      type: string
+      title: Energy density
+      description: Energy per unit mass or volume, with unit.
+  required:
+  - name

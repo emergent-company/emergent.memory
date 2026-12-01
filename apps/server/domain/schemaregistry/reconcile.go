@@ -30,13 +30,14 @@ package schemaregistry
 // cannot interleave. That function is the only place the key may be spelled; a
 // second inline copy is how a lock stops being the same lock (#1345).
 //
-// The one-time policy lift also lives here (task 2.7): the shipped catalogue far
-// exceeds the old 40-type default and discovery's `max_total_types` default rises
-// to the validate cap, so a project that stored the old default 40 is lifted to
-// 200. Any other stored value is a deliberate setting and is left alone. A stored
-// 40 cannot be told apart from the old default — the row does not record whether
-// it was written or inherited — so it is lifted; a project that wants 40 sets
-// another cap.
+// The one-time policy lift also lives here (task 2.7): 40 was discovery's
+// `max_total_types` default before the hierarchy landed and 200 replaced it, so a
+// project that stored the old default 40 is lifted to 200. Any other stored value
+// is a deliberate setting and is left alone. A stored 40 cannot be told apart from
+// the old default — the row does not record whether it was written or inherited —
+// so it is lifted; a project that wants 40 sets another cap. The budget itself
+// counts only types beyond the shipped catalogue, so the lift no longer carries
+// the argument that the catalogue outgrows the number (#1546).
 
 import (
 	"context"
@@ -61,9 +62,9 @@ const (
 	// hierarchy landed. A stored value of exactly this is the old default rather
 	// than a deliberate choice, so the reconciliation lifts it.
 	legacyMaxTotalTypes = 40
-	// raisedMaxTotalTypes is the current validate cap, and the lifted value: the
-	// shipped catalogue alone is far past 40 types, so a 40-type ceiling would
-	// decline the auto-apply path for a project converging onto a large part of it.
+	// raisedMaxTotalTypes is the default that replaced 40, and the value the lift
+	// writes. It is not sized against the shipped catalogue: the budget counts
+	// only types beyond the catalogue, so catalogue growth cannot outgrow it.
 	raisedMaxTotalTypes = 200
 )
 
@@ -118,6 +119,12 @@ type TreeReconcileResult struct {
 	ProjectID string
 	// ParentsSet counts rows whose parent this run filled in.
 	ParentsSet int
+	// AdoptedRoots lists the rows this run parented to the reserved root because
+	// the project holds no catalogue entry to place them under. The names are
+	// reported, not just counted: adopting a tenant-defined type under the root
+	// changes its effective property set, and the design asks the run to say
+	// which types it did that to.
+	AdoptedRoots []string
 	// ParentsRepaired counts parent edges this run had to rewrite because they
 	// did not resolve: a parent whose row was deleted (the child is adopted by
 	// the root), or a root row that declared one (cleared).
@@ -129,22 +136,47 @@ type TreeReconcileResult struct {
 	// DefinitionsMerged lists rows that gained catalogue-declared properties
 	// (a Thing row adopting the catalogue Thing definition).
 	DefinitionsMerged []string
+	// CaseMatches lists live rows whose spelling differs from the catalogue's
+	// for the same folded name (`person` where the catalogue spells `Person`),
+	// one sentence each. The migration cannot report these -- the catalogue is
+	// embedded in Go, not in the database -- so the reconciliation, which can
+	// read it, does. The row keeps its spelling and every object keeps its
+	// type: the unique index is satisfied, and canonicalising a live name is an
+	// operator decision, not something a startup pass may do.
+	CaseMatches []string
 	// RootMergeError is set when the catalogue root definition could not be
 	// merged into the project's root row. It is reported and skipped, never
 	// fatal: the tree is valid without it, and one project's definition must not
 	// stop every project's server from starting.
 	RootMergeError string
 	// PolicyLifted reports that a stored discovery.max_total_types of 40 became
-	// 200.
+	// the current default, 200.
 	PolicyLifted bool
 	// PolicyLiftError is set when a stored policy could not be parsed. The tree
 	// is still reconciled and proved; the policy is left as it was and reported.
 	PolicyLiftError string
+	// ReservedRootRowsRemoved lists the ids of live registry rows this run
+	// deleted because they were the reserved root an install materialised
+	// between #1433 and #1515 (task 2.14). The root is implicit (design D3), so
+	// such a row is not a type and every reader that enumerates the registry must
+	// stop seeing it.
+	ReservedRootRowsRemoved []string
+	// ReservedRootPacksRefreshed lists the ids of stored packs this run rewrote
+	// so they stop declaring the reserved root. The declaration outlives the row
+	// on every reader that takes pack JSON at face value — the extraction
+	// allowlist parses assigned packs directly, and the pack editor's
+	// full-definition read returns the stored declarations — so the row is never
+	// removed without it. The set is not catalogue-scoped: `source = 'template'`
+	// is the mark of every AssignPackWithTypes install, and no pack name is
+	// checked, so a user-authored pack that declared the root is refreshed too.
+	ReservedRootPacksRefreshed []string
 }
 
 // Changed reports whether the run wrote anything.
 func (r *TreeReconcileResult) Changed() bool {
-	return r != nil && (r.ParentsSet > 0 || r.ParentsRepaired > 0 || len(r.Projected) > 0 || len(r.DefinitionsMerged) > 0 || r.PolicyLifted)
+	return r != nil && (r.ParentsSet > 0 || r.ParentsRepaired > 0 || len(r.Projected) > 0 ||
+		len(r.DefinitionsMerged) > 0 || r.PolicyLifted ||
+		len(r.ReservedRootRowsRemoved) > 0 || len(r.ReservedRootPacksRefreshed) > 0)
 }
 
 // TreeReconcileReport is the per-project result of a reconciliation run.
@@ -201,11 +233,54 @@ func (r *TreeReconcileReport) PoliciesLifted() int {
 	return n
 }
 
+// ReservedRootRowsRemoved totals the legacy reserved root registry rows deleted
+// across projects (task 2.14).
+func (r *TreeReconcileReport) ReservedRootRowsRemoved() int {
+	n := 0
+	for _, p := range r.Projects {
+		n += len(p.ReservedRootRowsRemoved)
+	}
+	return n
+}
+
+// ReservedRootPacksRefreshed totals the stored packs rewritten to stop declaring
+// the reserved root across projects (task 2.14).
+func (r *TreeReconcileReport) ReservedRootPacksRefreshed() int {
+	n := 0
+	for _, p := range r.Projects {
+		n += len(p.ReservedRootPacksRefreshed)
+	}
+	return n
+}
+
+// CaseMatchCount totals the live rows whose spelling differs from the
+// catalogue's only in case across projects.
+func (r *TreeReconcileReport) CaseMatchCount() int {
+	n := 0
+	for _, p := range r.Projects {
+		n += len(p.CaseMatches)
+	}
+	return n
+}
+
+// AdoptedRootCount totals the rows adopted by the reserved root across projects.
+func (r *TreeReconcileReport) AdoptedRootCount() int {
+	n := 0
+	for _, p := range r.Projects {
+		n += len(p.AdoptedRoots)
+	}
+	return n
+}
+
 // TreeReconciler backfills the parent edge and proves each project's tree.
 type TreeReconciler struct {
 	db        bun.IDB
 	catalogue Catalogue
 	byFolded  map[string]catalogType
+	// log is used by the pack writer the catalogue-root backfill refreshes a
+	// stored pack through (task 2.14). The pass's own reporting goes through
+	// TreeReconcileResult and the caller's logger, never through this one.
+	log *slog.Logger
 }
 
 // catalogType is the reconciler's view of one shipped catalogue type.
@@ -223,6 +298,7 @@ func NewTreeReconciler(db bun.IDB, catalogue Catalogue) *TreeReconciler {
 		db:        db,
 		catalogue: catalogue,
 		byFolded:  make(map[string]catalogType, len(catalogue.Spelling)),
+		log:       slog.Default(),
 	}
 	for folded, spelling := range catalogue.Spelling {
 		r.byFolded[folded] = catalogType{
@@ -331,11 +407,24 @@ func (r *TreeReconciler) reconcileOne(ctx context.Context, projectID string) (*T
 	}
 	sort.Strings(result.Projected)
 	sort.Strings(result.DefinitionsMerged)
+	sort.Strings(result.AdoptedRoots)
+	sort.Strings(result.CaseMatches)
 	sort.Strings(result.RepairedParents)
+	sort.Strings(result.ReservedRootRowsRemoved)
+	sort.Strings(result.ReservedRootPacksRefreshed)
 	return result, nil
 }
 
 func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID string, result *TreeReconcileResult) error {
+	// Converge the synthetic root an install wrote before #1515 before the tree
+	// is read (task 2.14). The row is not a type (design D3), so it must not be
+	// validated, re-blessed with a definition merge or offered by any read of the
+	// tree this pass proves. Doing it here — inside the project's transaction,
+	// under the tree lock, before loadLiveTreeRows — is what makes the declared
+	// pack, the removed row and the bumped generation one state.
+	if err := r.backfillReservedRoot(ctx, tx, projectID, result); err != nil {
+		return err
+	}
 	rows, err := loadLiveTreeRows(ctx, tx, projectID)
 	if err != nil {
 		return err
@@ -351,6 +440,9 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 
 	for i := range rows {
 		row := &rows[i]
+		if match, ok := r.caseMatch(*row); ok {
+			result.CaseMatches = append(result.CaseMatches, match)
+		}
 		declared := row.parent()
 		if row.TypeName == catalog.RootTypeName {
 			// The reserved root is implicit and has no parent. A root row that
@@ -464,9 +556,28 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 		}
 		if changed {
 			result.ParentsSet++
+			if parent == catalog.RootTypeName {
+				result.AdoptedRoots = append(result.AdoptedRoots, row.TypeName)
+			}
 		}
 	}
 	return r.liftPolicy(ctx, tx, projectID, result)
+}
+
+// caseMatch reports a live row whose spelling differs from the catalogue's for
+// the same folded name (`person` beside catalogue `Person`), as the sentence an
+// operator reads. It is not a failure and the row is never renamed: the unique
+// index is satisfied and nothing is broken yet. Reporting it is the half the
+// migration cannot do -- SQL cannot read the embedded catalogue, which lives in
+// Go -- so the reconciliation, which can, is where the finding comes from
+// (#1664).
+func (r *TreeReconciler) caseMatch(row treeRow) (string, bool) {
+	ct, ok := r.byFolded[row.Folded]
+	if !ok || ct.spelling == row.TypeName {
+		return "", false
+	}
+	return fmt.Sprintf("%s: stored spelling differs from catalogue %q only in case; left unchanged",
+		row.TypeName, ct.spelling), true
 }
 
 // liveType resolves name to the spelling the project uses for it. A name is
@@ -865,6 +976,7 @@ const startupReconcileTimeout = 10 * time.Minute
 func RegisterTreeReconcile(db bun.IDB, catalogue Catalogue, log *slog.Logger) error {
 	log = log.With(logger.Scope("schemaregistry.tree_reconcile"))
 	reconciler := NewTreeReconciler(db, catalogue)
+	reconciler.log = log
 	ctx, cancel := context.WithTimeout(context.Background(), startupReconcileTimeout)
 	defer cancel()
 	report, err := reconciler.ReconcileAll(ctx)
@@ -883,8 +995,36 @@ func RegisterTreeReconcile(db bun.IDB, catalogue Catalogue, log *slog.Logger) er
 		"parents_repaired", report.ParentsRepaired(),
 		"projected", report.ProjectedCount(),
 		"policies_lifted", report.PoliciesLifted(),
+		"reserved_root_rows_removed", report.ReservedRootRowsRemoved(),
+		"reserved_root_packs_refreshed", report.ReservedRootPacksRefreshed(),
+		"adopted_roots", report.AdoptedRootCount(),
+		"case_matches", report.CaseMatchCount(),
 	)
 	for _, project := range report.Projects {
+		// A case-only spelling difference is reported by name on every boot: it
+		// is the one finding the migration could not raise, and it stays true
+		// until an operator decides to canonicalise the spelling.
+		if len(project.AdoptedRoots) > 0 {
+			log.Info("object types adopted by the reserved root",
+				"project", project.ProjectID, "types", project.AdoptedRoots)
+		}
+		for _, match := range project.CaseMatches {
+			log.Info("object-type spelling differs from the catalogue only in case; left unchanged",
+				"project", project.ProjectID, "finding", match)
+		}
+		if project.PolicyLifted {
+			log.Info("lifted the legacy discovery.max_total_types default",
+				"project", project.ProjectID, "from", legacyMaxTotalTypes, "to", raisedMaxTotalTypes)
+		}
+		// The backfill changed the project's type set, so the ids are logged by
+		// name: an operator reading the boot log can tell which project
+		// converged and which pack was rewritten, without a query.
+		if len(project.ReservedRootRowsRemoved) > 0 || len(project.ReservedRootPacksRefreshed) > 0 {
+			log.Info("converged the legacy reserved root state",
+				"project", project.ProjectID,
+				"rows_removed", project.ReservedRootRowsRemoved,
+				"packs_refreshed", project.ReservedRootPacksRefreshed)
+		}
 		if project.PolicyLiftError != "" {
 			log.Warn("stored pipeline policy was left alone by the max_total_types lift",
 				"project", project.ProjectID, "error", project.PolicyLiftError)

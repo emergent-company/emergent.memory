@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -635,8 +635,7 @@ func TestListSourceOutcomesRoute(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c := e.NewContext(req, rec)
 		c.Set(string(auth.UserContextKey), user)
-		c.SetParamNames("id")
-		c.SetParamValues(sourceID.String())
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: sourceID.String()}})
 		if err := h.ListSourceOutcomes(c); err != nil {
 			switch e := err.(type) {
 			case *apperror.Error:

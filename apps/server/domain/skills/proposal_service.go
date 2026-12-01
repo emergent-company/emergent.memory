@@ -33,6 +33,7 @@ type ProposalService struct {
 	repo     *Repository
 	log      *slog.Logger
 	resolver ProposalResolver
+	notifier ProposalNotifier
 }
 
 // NewProposalService creates the proposal applier.
@@ -42,6 +43,11 @@ func NewProposalService(repo *Repository, log *slog.Logger) *ProposalService {
 
 // SetResolver installs the optional staged-proposal notification resolver.
 func (s *ProposalService) SetResolver(r ProposalResolver) { s.resolver = r }
+
+// SetNotifier installs the optional inbox notifier raised when an install
+// proposal is staged. Without it the row is still reviewable from the API; it
+// just does not raise the project's action-required item.
+func (s *ProposalService) SetNotifier(n ProposalNotifier) { s.notifier = n }
 
 // resolveProposal clears the staged-proposal notification after a decision. A
 // failed resolve is logged, never returned: the decision has already committed,
@@ -80,6 +86,9 @@ func (s *ProposalService) List(ctx context.Context, projectID uuid.UUID, status 
 			}
 			lint := LintSkill(p.Name, p.Description, content, s.repo.MaxContentSize())
 			scan := ScanSkill(p.Name, content)
+			if p.Kind == ProposalKindInstall {
+				scan = ScanProposalBundle(p.Name, content, p.Files)
+			}
 			p.Findings = append(lint.Findings, scan.Findings...)
 		}
 	}
@@ -118,7 +127,11 @@ func (s *ProposalService) Approve(ctx context.Context, projectID, proposalID, ac
 		if err != nil {
 			return nil, err
 		}
-		if scan := ScanSkill(p.Name, content); !scan.Passed() {
+		scan := ScanSkill(p.Name, content)
+		if p.Kind == ProposalKindInstall {
+			scan = ScanProposalBundle(p.Name, content, p.Files)
+		}
+		if !scan.Passed() {
 			return nil, apperror.ErrValidation.WithMessage("proposal failed the security scan: " + scan.Findings[0].Message)
 		}
 	}
@@ -184,6 +197,12 @@ func (s *ProposalService) apply(ctx context.Context, p *SkillProposal, actorID *
 		applied, err = s.applyPatch(ctx, p, auto)
 	case ProposalKindDelete:
 		err = s.applyDelete(ctx, p, auto)
+	case ProposalKindInstall:
+		if auto {
+			err = apperror.NewForbidden("an install is never auto-applied; a human must approve it")
+			break
+		}
+		applied, err = s.applyInstall(ctx, p)
 	default:
 		err = apperror.ErrValidation.WithMessage("unknown proposal kind: " + p.Kind)
 	}

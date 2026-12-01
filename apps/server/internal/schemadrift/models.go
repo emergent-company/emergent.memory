@@ -107,6 +107,7 @@ var models = []any{
 	(*graph.ProvenanceContribution)(nil),
 	(*graph.SourceGeneration)(nil),
 	(*graph.SourceGrant)(nil),
+	(*graph.SourceWritePrincipal)(nil),
 	(*graph.SourceOutcome)(nil),
 	(*graph.SynthesisLineage)(nil),
 
@@ -203,6 +204,7 @@ var models = []any{
 
 	// domain/skills
 	(*skills.Skill)(nil),
+	(*skills.SkillFile)(nil),
 	(*skills.SkillReview)(nil),
 	(*skills.SkillProposal)(nil),
 	(*skills.SkillUsage)(nil),

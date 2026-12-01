@@ -102,13 +102,47 @@
   and left unchanged, rather than either stopping the server.
   `emergent-type-tree` reports a project's tree without writing, and reconciles
   it on demand with `-apply`.
-- Discovery's `max_total_types` default is raised from 40 to 200, so a project
-  converging onto a large part of the 71-type shipped catalogue is no longer
-  declined by the auto-apply gate. The startup reconciliation lifts a project
-  that stores exactly the old default 40; any other stored value is a deliberate
-  setting and is left alone.
+- Discovery's `max_total_types` default is raised from 40 to 200. The budget
+  counts only object types beyond the shipped catalogue (see Fixed), so a project
+  converging onto a large part of it is no longer declined by the auto-apply
+  gate. The startup reconciliation lifts a project that stores exactly the old
+  default 40; any other stored value is a deliberate setting and is left alone.
 
 ### Fixed
+
+- A project that installed a pack declaring the reserved root before the root
+  stopped being declared keeps neither half of that state any more: the startup
+  reconciliation (and `emergent-type-tree -apply`) now rewrites the stored pack so
+  it no longer declares `Thing`, through the ordinary pack update, and deletes the
+  registry row the install materialised from it — `source = 'template'`,
+  `projected = false`, no parent, owned by that pack. The pass is shape-scoped,
+  not catalogue-scoped: `source = 'template'` is what every pack install writes,
+  and no pack name is checked, so any pack that declared the reserved root is
+  converged the same way — including one a user authored rather than the shipped
+  catalogue. The schema generation is bumped so the compiled caches and the type
+  resolver invalidate, and every id the run changed is reported in the boot log
+  and by the command. The root is implicit in every project, so that row is not a
+  type: leaving it in place kept it in the schema-registry list, discovery's
+  existing-type list and the MCP type lists even though the compiled view already
+  hid it. A row that did not come from an install — a `custom` root row, or a
+  project type spelled in another case — is left alone, and a second run changes
+  nothing.
+
+  The deletion is hard and unversioned: the row's `registry_versions` history is
+  removed with it (`ON DELETE CASCADE`), and any edit a project made to that row
+  through the API — the one non-synthetic content it can hold — is discarded with
+  it rather than archived, because a row for the reserved root is a defect rather
+  than a type (the root resolves without a row).
+
+- Discovery's `max_total_types` no longer decays with the shipped catalogue.
+  The gate compared the whole accepted set against the budget, so catalogue
+  batches ate the headroom: at the default 200 and a 192-type catalogue only
+  eight types were left, and once the catalogue passed 200 a run accepting a
+  full catalogue would be declined with no value admitted by the validate cap
+  (also 200). Catalogue types are baseline vocabulary and now do not count; the
+  budget bounds the object types a project adds beyond the catalogue, so a
+  full-catalogue accept is admitted whatever the catalogue's size and the
+  default no longer has to track it. #1546
 
 - A catalogue type's compiled definition inherits the reserved root's
   declarations again. #1515 stopped the catalogue install declaring the root,
@@ -134,8 +168,20 @@
   root, but the pack it assigns now declares only the types below it, so no
   registry row is written for the root — it stays implicit and out of the
   compiled types, the extraction allowlist, discovery's existing-type list and
-  the Schema page (design D3). A request naming only the root declares nothing
-  and is refused with a message saying so.
+  the Schema page (design D3). A request that names the root is refused wherever
+  it appears in the list — alone or beside another type — with one message
+  saying why the root cannot be installed and that the whole request installs
+  nothing, so the `Thing` the caller supplied is never silently dropped from the
+  response (`{"Thing","Movie"}` used to answer `200` with `Movie` installed and
+  no report of the ignored `Thing`). A spelling that differs from the root only
+  in case is refused the same way on this path, where it can only mean the root
+  or a name the catalogue does not declare. The exemption is the set the install
+  derives from what the project already holds, so a project still carrying a
+  root row written before this change can re-install; a request that names the
+  root itself, including a client echoing its installed set back as a `replace`,
+  is refused like any other caller. A requested name the project has retired is
+  still omitted from the report without a field of its own (#1557); that
+  predates this change and is unchanged.
 
 - Retiring a type a schema pack contributes now stops it being offered, and a
   pack re-install no longer resurrects it. Retirement keeps the definition
@@ -179,6 +225,43 @@
   to NULL), and a row that declares itself as its parent — reachable from a
   request spelling the root in another case — is adopted under `Thing`; each is
   reported as a repair.
+
+### Changed
+
+- A GitHub issue no longer starts coding work when it is ingested. The
+  `github-app-workflow` pack (now 1.7.0) declares a `backlog` lane as the
+  `GitHubIssue` initial status, and under the default work rule a new issue
+  lands there unassigned with nothing written to GitHub. Work starts when a human
+  moves the item out of Backlog into a lane the bound agent's work rule triggers
+  on — for the shipped `coding` agent, `ready` — or assigns it, which stays a
+  start signal for every definition. A reopen of an item a human closed lands it
+  back in Backlog unassigned, so it takes a fresh move — unless the agent's rule
+  triggers on `backlog` (the opt-in below), where the reopen is an arrival and
+  starts a run as it comes. The delivery still stamps the
+  `source_trigger_id` and `dispatched_by` provenance, because the reconciler's
+  unassigned-backfill guard skips an issue carrying neither an assignee nor a
+  provable trigger row, and the board move needs the lane to route to; mirrored
+  labels keep arriving with every webhook payload, so a peer's claim still reaches
+  the board and blocks the start through the agents-side foreign-claim guard,
+  without a GitHub read on an issue nobody has started.
+
+  The claim on GitHub follows the run, not the ingest (#1729): the dispatch that
+  starts a run claims the live issue — configured responsible assignee,
+  `status: in-progress` and `manager: memory-coding` labels, receipt comment —
+  and refuses to start if a peer lane holds it, so a start from the board still
+  shows up on GitHub. An issue that only waits in Backlog stays free, and an
+  item a bulk backfill created without a proven source trigger is never claimed.
+  Backfilled issues are unchanged — they stay in `ready`, unassigned, and idle
+  until a human assigns them — as are the `GitHubReviewLane` lanes.
+
+  The gate is the rule itself, not a new switch: an agent whose `GitHubIssue`
+  rule triggers on `backlog` (or a legacy `triggerStatuses` naming it) keeps the
+  old auto-start-on-ingest behaviour, and on ingest a definition that cannot be
+  read starts nothing rather than guessing. The agents side asks the same
+  question before it dispatches a freshly created issue, so a rules-based and a
+  legacy definition agree on what a landing lane means. A project picks up the
+  new lane on its next issue delivery, since the provider pack is reconciled in
+  place; no migration and no rule edit are required.
 
 ### Upgrade notes — run before the next release
 

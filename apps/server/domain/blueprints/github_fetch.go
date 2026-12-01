@@ -1,9 +1,6 @@
 package blueprints
 
 import (
-	"archive/tar"
-	"bufio"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,39 +9,24 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
-	"regexp"
 	"strings"
-	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/emergent-company/emergent.memory/domain/schemas"
+	"github.com/emergent-company/emergent.memory/domain/skills"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
+	"github.com/emergent-company/emergent.memory/pkg/githubfetch"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
 
-// GitHub blueprint import limits. These bound the resources a single import can
-// consume: the compressed download, the total uncompressed bytes, and the number
-// of archive entries. Exceeding any of them aborts the import with 413.
-const (
-	maxArchiveBytes    int64 = 50 << 20  // 50 MiB compressed tarball
-	maxExtractedBytes  int64 = 200 << 20 // 200 MiB total uncompressed
-	maxArchiveFiles          = 20000
-	githubFetchTimeout       = 60 * time.Second
-
-	githubHost   = "github.com"
-	codeloadHost = "codeload.github.com"
-)
-
-// codeloadBaseURL is the only origin the server is allowed to download a
-// repository tarball from.
-const codeloadBaseURL = "https://codeload.github.com"
+// githubHost is the only host a blueprint source URL may name. The tarball
+// fetch itself lives in pkg/githubfetch, which owns the codeload allowlist.
+const githubHost = "github.com"
 
 // manifestFileNames are the optional repo-root manifest descriptors. When one
 // is present it is parsed directly as a BlueprintManifest (plus optional
@@ -52,14 +34,6 @@ const codeloadBaseURL = "https://codeload.github.com"
 // used by `memory blueprints` (schemas|packs/, agents/, skills/, seed/) is
 // loaded.
 var manifestFileNames = []string{"blueprint.json", "blueprint.yaml", "blueprint.yml"}
-
-// orgRepoRe constrains GitHub org and repo path segments. Ref characters are
-// validated separately (they may contain '/', e.g. refs/tags/v1).
-var orgRepoRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-
-// refRe constrains a git ref used in the codeload path so it cannot smuggle
-// path separators, traversal, query or fragment delimiters.
-var refRe = regexp.MustCompile(`^[A-Za-z0-9._/+-]+$`)
 
 // ImportGitHubRequest is the request body for POST /api/blueprints/import.
 // Token is optional and is only ever used as an outbound Authorization header;
@@ -94,56 +68,6 @@ type BlueprintPreview struct {
 	// TypeConflicts is populated when the preview runs in project scope: the
 	// object-type collisions an apply would hit, with property-level detail.
 	TypeConflicts []schemas.MergePreviewConflict `json:"typeConflicts,omitempty"`
-}
-
-// GitHubFetcher downloads and safely extracts a GitHub repository tarball. All
-// fields are injectable so tests can point the fetch at an httptest server and
-// tighten the limits; production uses newGitHubFetcher.
-type GitHubFetcher struct {
-	client          *http.Client
-	codeloadBaseURL string // e.g. "https://codeload.github.com" (no trailing slash)
-	codeloadHost    string // host of codeloadBaseURL; every request hop must match
-	maxArchiveBytes int64
-	maxExtractBytes int64
-	maxFiles        int
-}
-
-// newGitHubFetcher returns the production fetcher: no redirects to hosts other
-// than codeload.github.com, bounded timeout, and the documented limits.
-func newGitHubFetcher() *GitHubFetcher {
-	f := &GitHubFetcher{
-		codeloadBaseURL: codeloadBaseURL,
-		codeloadHost:    codeloadHost,
-		maxArchiveBytes: maxArchiveBytes,
-		maxExtractBytes: maxExtractedBytes,
-		maxFiles:        maxArchiveFiles,
-	}
-	f.client = f.newClient()
-	return f
-}
-
-// newClient builds the outbound HTTP client with the redirect allowlist policy.
-// Split out so tests can construct a fetcher bound to an httptest origin with
-// the same redirect policy.
-func (f *GitHubFetcher) newClient() *http.Client {
-	return &http.Client{
-		Timeout: githubFetchTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			// Do not blindly follow redirects: every hop must stay on the
-			// allowlisted codeload host over https. A redirect elsewhere is
-			// refused.
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			if !strings.EqualFold(req.URL.Scheme, "https") {
-				return fmt.Errorf("refusing redirect to non-https scheme %q", req.URL.Scheme)
-			}
-			if !strings.EqualFold(req.URL.Host, f.codeloadHost) {
-				return fmt.Errorf("refusing redirect to non-allowlisted host %q", req.URL.Host)
-			}
-			return nil
-		},
-	}
 }
 
 // ──────────────────────────────────────────────
@@ -410,10 +334,10 @@ func (s *Service) fetchAndLoadManifest(ctx context.Context, req *ImportGitHubReq
 
 	fetcher := s.fetcher
 	if fetcher == nil {
-		fetcher = newGitHubFetcher()
+		fetcher = githubfetch.New()
 	}
 
-	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, req.Token)
+	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, req.Token, "")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -483,7 +407,7 @@ func parseGitHubURL(rawURL, refOverride string) (org, repo, ref string, err erro
 	}
 	org = parts[0]
 	repo = strings.TrimSuffix(parts[1], ".git")
-	if !orgRepoRe.MatchString(org) || !orgRepoRe.MatchString(repo) {
+	if !githubfetch.OrgRepoRe.MatchString(org) || !githubfetch.OrgRepoRe.MatchString(repo) {
 		return "", "", "", apperror.NewBadRequest("invalid GitHub URL: malformed org or repo")
 	}
 
@@ -503,7 +427,7 @@ func parseGitHubURL(rawURL, refOverride string) (org, repo, ref string, err erro
 	if ref == "" {
 		ref = "HEAD"
 	}
-	if !refRe.MatchString(ref) || strings.Contains(ref, "..") || strings.HasPrefix(ref, "/") {
+	if !githubfetch.RefRe.MatchString(ref) || strings.Contains(ref, "..") || strings.HasPrefix(ref, "/") {
 		return "", "", "", apperror.NewBadRequest("invalid GitHub URL: malformed ref")
 	}
 	return org, repo, ref, nil
@@ -541,223 +465,14 @@ func validatePublicHost(host string) error {
 }
 
 // ──────────────────────────────────────────────
-// Fetch + extract
+// Canonical tar extraction (marketplace bundles)
 // ──────────────────────────────────────────────
-
-// Fetch downloads the repository tarball for org/repo at ref, extracts it
-// safely underneath a fresh temp directory, and returns the blueprint root
-// (the single top-level directory of the archive, when present) plus a cleanup
-// function. token, when non-empty, is sent as an Authorization header and is
-// never logged.
-func (f *GitHubFetcher) Fetch(ctx context.Context, org, repo, ref, token string) (string, func(), error) {
-	archiveURL := f.codeloadBaseURL + "/" + org + "/" + repo + "/tar.gz/" + ref
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
-	if err != nil {
-		return "", func() {}, apperror.NewInternal("failed to build archive request", err)
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "token "+token)
-	}
-
-	resp, err := f.client.Do(req)
-	if err != nil {
-		return "", func() {}, fetchFailed("failed to download repository archive", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return "", func() {}, fetchFailed("repository or ref not found (private repositories require a token)", nil)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", func() {}, fetchFailed(fmt.Sprintf("unexpected HTTP %d from codeload.github.com", resp.StatusCode), nil)
-	}
-
-	tmpDir, err := os.MkdirTemp("", "memory-blueprints-import-*")
-	if err != nil {
-		return "", func() {}, apperror.NewInternal("failed to create temp directory", err)
-	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
-
-	// Cap the download as it streams to disk so a hostile/oversized tarball
-	// cannot exhaust memory or disk.
-	archiveFile, err := os.CreateTemp(tmpDir, "archive-*.tar.gz")
-	if err != nil {
-		cleanup()
-		return "", func() {}, apperror.NewInternal("failed to create temp archive", err)
-	}
-	archivePath := archiveFile.Name()
-	n, copyErr := io.Copy(archiveFile, io.LimitReader(resp.Body, f.maxArchiveBytes+1))
-	closeErr := archiveFile.Close()
-	if copyErr != nil {
-		cleanup()
-		return "", func() {}, fetchFailed("failed to read repository archive", copyErr)
-	}
-	if closeErr != nil {
-		cleanup()
-		return "", func() {}, apperror.NewInternal("failed to store repository archive", closeErr)
-	}
-	if n > f.maxArchiveBytes {
-		cleanup()
-		return "", func() {}, archiveTooLarge()
-	}
-
-	in, err := os.Open(archivePath)
-	if err != nil {
-		cleanup()
-		return "", func() {}, apperror.NewInternal("failed to open repository archive", err)
-	}
-	defer in.Close()
-
-	extractDir := filepath.Join(tmpDir, "extracted")
-	if err := os.MkdirAll(extractDir, 0o755); err != nil {
-		cleanup()
-		return "", func() {}, apperror.NewInternal("failed to create extraction directory", err)
-	}
-	if err := extractTarGzSafe(in, extractDir, f.maxFiles, f.maxExtractBytes); err != nil {
-		cleanup()
-		return "", func() {}, err
-	}
-
-	root, err := findTopLevelDir(extractDir)
-	if err != nil {
-		cleanup()
-		return "", func() {}, apperror.NewBadRequest("invalid repository archive: no blueprint files")
-	}
-	return root, cleanup, nil
-}
-
-// extractTarGzSafe extracts an archive stream under dest, rejecting path
-// traversal, absolute paths, links and every special entry (devices, fifos),
-// and enforcing entry-count and total-byte caps. PAX metadata headers are
-// skipped, not refused: a real GitHub tarball opens with one. It accepts
-// gzip-compressed and plain tar streams (the GitHub tarball is gzipped; a
-// marketplace canonical bundle may be either).
-func extractTarGzSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) error {
-	return extractArchiveSafe(r, dest, maxFiles, maxBytes)
-}
 
 // ExtractCanonicalTar extracts a marketplace canonical tar (gzipped or plain)
 // with the same traversal/link/special-entry and size limits as a GitHub import.
 // The caller owns dest and is responsible for removing it.
 func ExtractCanonicalTar(r io.Reader, dest string) error {
-	return extractArchiveSafe(r, dest, maxArchiveFiles, maxExtractedBytes)
-}
-
-func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) error {
-	br := bufio.NewReader(r)
-	var stream io.Reader = br
-	if magic, err := br.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
-		gz, err := gzip.NewReader(br)
-		if err != nil {
-			return apperror.NewBadRequest("invalid archive: not a gzip stream")
-		}
-		defer gz.Close()
-		stream = gz
-	}
-
-	tr := tar.NewReader(stream)
-	entries := 0
-	var total int64
-
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return apperror.NewBadRequest("invalid archive: corrupt tar")
-		}
-
-		// A PAX metadata header is not a file. GitHub's codeload tarballs open
-		// with a global one — a `pax_global_header` entry carrying the commit id
-		// — and archive/tar hands it back from Next() like any other entry, so a
-		// strict type switch refused every real GitHub import as a "non-regular
-		// entry". Skipping it before the name checks keeps the file budget for
-		// files and writes nothing: a per-file (TypeXHeader) record is consumed
-		// by archive/tar itself, and this covers both shapes if that changes.
-		// Devices, fifos and every other special entry stay refused below.
-		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
-			continue
-		}
-
-		name := strings.TrimPrefix(filepath.Clean(hdr.Name), string(os.PathSeparator))
-		name = strings.TrimPrefix(name, "./")
-		if name == "" || name == "." {
-			continue
-		}
-		// Reject absolute paths and any traversal outside the extraction root.
-		if filepath.IsAbs(hdr.Name) || !filepath.IsLocal(name) {
-			return apperror.NewBadRequest("unsafe archive: path traversal")
-		}
-		target := filepath.Join(dest, name)
-		if target != dest && !strings.HasPrefix(target, dest+string(os.PathSeparator)) {
-			return apperror.NewBadRequest("unsafe archive: path traversal")
-		}
-
-		entries++
-		if entries > maxFiles {
-			return archiveTooLarge()
-		}
-
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return apperror.NewInternal("failed to create archive directory", err)
-			}
-		case tar.TypeReg, tar.TypeRegA:
-			if hdr.Size < 0 {
-				return apperror.NewBadRequest("unsafe archive: negative entry size")
-			}
-			total += hdr.Size
-			if total > maxBytes {
-				return archiveTooLarge()
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return apperror.NewInternal("failed to create archive parent directory", err)
-			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-			if err != nil {
-				return apperror.NewInternal("failed to create extracted file", err)
-			}
-			if _, err := io.Copy(out, io.LimitReader(tr, hdr.Size)); err != nil { //nolint:gosec
-				_ = out.Close()
-				return apperror.NewInternal("failed to write extracted file", err)
-			}
-			if err := out.Close(); err != nil {
-				return apperror.NewInternal("failed to close extracted file", err)
-			}
-		case tar.TypeSymlink, tar.TypeLink:
-			// No links at all: an escaping symlink/hardlink is the classic
-			// archive-escape vector.
-			return apperror.NewBadRequest("unsafe archive: links are not allowed")
-		default:
-			// Char/block devices, fifos and every other non-regular entry are
-			// refused rather than silently skipped: a canonical bundle is
-			// files and directories only.
-			return apperror.NewBadRequest("unsafe archive: non-regular entries are not allowed")
-		}
-	}
-	return nil
-}
-
-// findTopLevelDir returns the single subdirectory of dir (GitHub tarballs wrap
-// their contents in <repo>-<ref>/), or dir itself when there is not exactly one.
-func findTopLevelDir(dir string) (string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", err
-	}
-	var dirs []string
-	for _, e := range entries {
-		if e.IsDir() {
-			dirs = append(dirs, filepath.Join(dir, e.Name()))
-		}
-	}
-	if len(dirs) == 1 {
-		return dirs[0], nil
-	}
-	return dir, nil
+	return githubfetch.ExtractArchive(r, dest)
 }
 
 // ──────────────────────────────────────────────
@@ -949,7 +664,11 @@ func loadAgentDir(fsys fs.FS, dir string) ([]AgentManifest, error) {
 	return agents, nil
 }
 
-// loadSkillDir parses each <name>/SKILL.md subdirectory under dir.
+// loadSkillDir walks each <name>/ subdirectory under dir with the shared skill
+// bundle walker, so a blueprint skill and a CLI-imported skill are parsed by
+// exactly the same rules: `name` must equal the directory name, symlinks and
+// non-regular entries are rejected, modes are normalised, and the caps apply.
+// A malformed skill fails the import instead of being skipped.
 func loadSkillDir(fsys fs.FS, dir string) ([]SkillManifest, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
@@ -958,26 +677,58 @@ func loadSkillDir(fsys fs.FS, dir string) ([]SkillManifest, error) {
 		}
 		return nil, apperror.NewBadRequest("failed to read skills directory")
 	}
-	var skills []SkillManifest
+	var out []SkillManifest
 	for _, e := range entries {
+		name := e.Name()
+		// A symlinked skill directory is skipped, not followed: the walker
+		// refuses symlinks inside a bundle, and following one here would make
+		// the imported content depend on where the repository was checked out.
+		if e.Type()&fs.ModeSymlink != 0 {
+			slog.Default().Warn("skipping symlinked skill directory",
+				slog.String("skills_dir", dir), slog.String("entry", name))
+			continue
+		}
 		if !e.IsDir() {
 			continue
 		}
-		skillPath := path.Join(dir, e.Name(), "SKILL.md")
-		data, err := fs.ReadFile(fsys, skillPath)
+		// A subdirectory without SKILL.md is not a skill (README directories,
+		// scratch folders). Skip it with a warning rather than failing the whole
+		// blueprint import; a directory that DOES have SKILL.md is validated
+		// strictly by the walker.
+		if _, statErr := fs.Stat(fsys, path.Join(dir, name, skills.SkillDirFile)); statErr != nil {
+			slog.Default().Warn("skipping directory without SKILL.md",
+				slog.String("skills_dir", dir), slog.String("entry", name))
+			continue
+		}
+		bundle, warnings, err := skills.WalkSkillDir(fsys, path.Join(dir, name))
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
+			return nil, apperror.NewValidationf("invalid skill %s: %v", name, err)
+		}
+		for _, w := range warnings {
+			slog.Default().Warn("skill bundle warning", slog.String("skill", e.Name()), slog.String("warning", w))
+		}
+		files := make([]SkillFileManifest, 0, len(bundle.Files))
+		for _, f := range bundle.Files {
+			files = append(files, SkillFileManifest{Path: f.Path, Content: f.Content, Mode: f.Mode})
+		}
+		sm := SkillManifest{
+			Name:          bundle.Frontmatter.Name,
+			Description:   bundle.Frontmatter.Description,
+			Content:       bundle.Body,
+			License:       bundle.Frontmatter.License,
+			Compatibility: bundle.Frontmatter.Compatibility,
+			AllowedTools:  bundle.Frontmatter.AllowedTools,
+			Files:         &files,
+		}
+		if len(bundle.Frontmatter.Metadata) > 0 {
+			sm.Metadata = make(map[string]any, len(bundle.Frontmatter.Metadata))
+			for k, v := range bundle.Frontmatter.Metadata {
+				sm.Metadata[k] = v
 			}
-			return nil, apperror.NewBadRequest("failed to read skill " + e.Name())
 		}
-		sk, err := parseSkillMarkdown(data)
-		if err != nil {
-			return nil, apperror.NewBadRequest("invalid skill " + e.Name() + ": " + err.Error())
-		}
-		skills = append(skills, *sk)
+		out = append(out, sm)
 	}
-	return skills, nil
+	return out, nil
 }
 
 // loadSeedObjects parses every *.jsonl file in dir into SeedObjectRecord values.
@@ -1067,35 +818,6 @@ func decodeManifestFile(p string, data []byte, v any) error {
 	return json.Unmarshal(b, v)
 }
 
-// parseSkillMarkdown splits a SKILL.md file into YAML frontmatter (decoded into
-// a SkillManifest) and the Markdown body (Content).
-func parseSkillMarkdown(data []byte) (*SkillManifest, error) {
-	const delim = "---"
-	trimmed := strings.TrimSpace(string(data))
-	if !strings.HasPrefix(trimmed, delim) {
-		return nil, errors.New("missing YAML frontmatter")
-	}
-	rest := strings.TrimPrefix(trimmed, delim)
-	rest = strings.TrimPrefix(strings.TrimPrefix(rest, "\r"), "\n")
-	closeIdx := strings.Index(rest, "\n"+delim)
-	if closeIdx < 0 {
-		return nil, errors.New("unterminated YAML frontmatter")
-	}
-	front := rest[:closeIdx]
-	body := strings.TrimPrefix(rest[closeIdx+1+len(delim):], "\r")
-	body = strings.TrimPrefix(body, "\n")
-
-	var sk SkillManifest
-	if err := decodeManifestFile("SKILL.md", []byte(front), &sk); err != nil {
-		return nil, err
-	}
-	if sk.Name == "" || sk.Description == "" {
-		return nil, errors.New("skill requires name and description")
-	}
-	sk.Content = body
-	return &sk, nil
-}
-
 // eachJSONLine reads every *.jsonl file in dir and invokes fn for each
 // non-empty line. A missing directory is not an error.
 func eachJSONLine(fsys fs.FS, dir string, fn func([]byte) error) error {
@@ -1125,26 +847,4 @@ func eachJSONLine(fsys fs.FS, dir string, fn func([]byte) error) error {
 		}
 	}
 	return nil
-}
-
-// ──────────────────────────────────────────────
-// Error helpers (status mapping)
-// ──────────────────────────────────────────────
-
-// archiveTooLarge maps archive/extraction limit breaches to HTTP 413.
-func archiveTooLarge() *apperror.Error {
-	return apperror.New(http.StatusRequestEntityTooLarge, "archive_too_large", "blueprint archive exceeds the size limit")
-}
-
-// fetchFailed maps outbound fetch failures (including a redirect off the
-// allowlist) to HTTP 502. Constructed directly (rather than via
-// WithInternal) so call sites do not grow the apperror Style A lint-ratchet
-// count, mirroring apperror.NewDatabase/NewValidation.
-func fetchFailed(message string, err error) *apperror.Error {
-	return &apperror.Error{
-		HTTPStatus: http.StatusBadGateway,
-		Code:       "fetch_failed",
-		Message:    message,
-		Internal:   err,
-	}
 }

@@ -5,6 +5,7 @@ use (
 	./apps/connector.linux
 	./apps/server
 	./apps/server/pkg/sdk
+	./apps/server/pkg/skillbundle
 	./apps/web-ui/gateway
 	./design-system
 	./blueprints/code-memory-blueprint/tools/api-audit

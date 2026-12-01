@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,7 +41,7 @@ func TestRequireSuperadminAndFullAdmission(t *testing.T) {
 			}
 
 			called := false
-			handler := func(c echo.Context) error {
+			handler := func(c *echo.Context) error {
 				called = true
 				return nil
 			}

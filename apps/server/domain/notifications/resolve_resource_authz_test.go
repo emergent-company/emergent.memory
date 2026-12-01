@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
@@ -62,8 +62,6 @@ func newResolveResourceAuthzServer(t *testing.T) (*testdb.TestDB, *echo.Echo) {
 	h := notifications.NewHandler(svc, mw)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	notifications.RegisterRoutes(e, h, mw)
 

@@ -430,3 +430,171 @@ func TestRequiresCredentialedCheckout(t *testing.T) {
 		"build runs keep the historical best-effort clone")
 	assert.False(t, requiresCredentialedCheckout(nil, false))
 }
+
+// A run with no verified source subject of its own (manual, scheduled, chat)
+// uses the definition's admin-configured project credential instead of the
+// deployment-global PAT. Both halves — the source and the repository — come
+// from stored config.
+func TestApplySourceGitCredential_NoSubjectMintsConfiguredProjectCredential(t *testing.T) {
+	minter := &fakeSourceCredentialMinter{}
+	ae := credentialTestExecutor(minter)
+	def := sandboxedDefinition()
+	def.SandboxConfig["git_credential_source_id"] = "11111111-1111-1111-1111-111111111111"
+	def.SandboxConfig["repo_source"] = map[string]any{
+		"type": "fixed",
+		"url":  "https://github.com/acme/repo.git",
+	}
+	req := &ExecuteRequest{ProjectID: "proj-1", AgentDefinition: def}
+
+	require.True(t, ae.applySourceGitCredential(context.Background(), "run-1", nil, req))
+
+	require.Equal(t, 1, minter.calls)
+	assert.Equal(t, "proj-1", minter.projectID)
+	assert.Equal(t, "11111111-1111-1111-1111-111111111111", minter.sourceID)
+	assert.Equal(t, "acme/repo", minter.repo,
+		"only the fixed repo_source names the repository the token is scoped to")
+	assert.Equal(t, map[string]string{"contents": "write", "pull_requests": "write"}, minter.permissions)
+	assert.Equal(t, "ghs_test_token", req.EnvVars["GH_TOKEN"])
+}
+
+// A task_context repo_source takes its URL from model/user-writable trigger
+// metadata, so it must never select the repository a project credential is
+// minted for. The admin-configured source alone is also not a target.
+func TestApplySourceGitCredential_ConfiguredCredentialRequiresFixedRepoSource(t *testing.T) {
+	cases := map[string]map[string]any{
+		"task_context repo source": {
+			"enabled":                  true,
+			"git_credential_source_id": "11111111-1111-1111-1111-111111111111",
+			"repo_source":              map[string]any{"type": "task_context"},
+		},
+		"no repo source": {
+			"enabled":                  true,
+			"git_credential_source_id": "11111111-1111-1111-1111-111111111111",
+		},
+		"no source id": {
+			"enabled":     true,
+			"repo_source": map[string]any{"type": "fixed", "url": "https://github.com/acme/repo"},
+		},
+	}
+	for name, cfg := range cases {
+		t.Run(name, func(t *testing.T) {
+			minter := &fakeSourceCredentialMinter{}
+			ae := credentialTestExecutor(minter)
+			req := &ExecuteRequest{
+				ProjectID:       "proj-1",
+				AgentDefinition: &AgentDefinition{ID: "def-1", SandboxConfig: cfg},
+				TriggerMetadata: map[string]any{"repo": "acme/forged"},
+			}
+
+			require.False(t, ae.applySourceGitCredential(context.Background(), "run-1", nil, req))
+			assert.Zero(t, minter.calls)
+			assert.NotContains(t, req.EnvVars, "GH_TOKEN")
+		})
+	}
+}
+
+// A non-GitHub fixed URL has no owner/repo coordinate to scope an installation
+// token to; it must fall back to the deployment credential rather than minting
+// against a guessed repository.
+func TestApplySourceGitCredential_ConfiguredCredentialIgnoresNonGitHubURL(t *testing.T) {
+	minter := &fakeSourceCredentialMinter{}
+	ae := credentialTestExecutor(minter)
+	def := sandboxedDefinition()
+	def.SandboxConfig["git_credential_source_id"] = "11111111-1111-1111-1111-111111111111"
+	def.SandboxConfig["repo_source"] = map[string]any{
+		"type": "fixed",
+		"url":  "https://gitlab.com/acme/repo.git",
+	}
+	req := &ExecuteRequest{ProjectID: "proj-1", AgentDefinition: def}
+
+	require.False(t, ae.applySourceGitCredential(context.Background(), "run-1", nil, req))
+	assert.Zero(t, minter.calls)
+}
+
+// A verified pull-request subject keeps its narrower explicit-review credential
+// path even when the definition names a project credential.
+func TestApplySourceGitCredential_ConfiguredCredentialDoesNotOverrideVerifiedSubject(t *testing.T) {
+	minter := &fakeSourceCredentialMinter{}
+	ae := credentialTestExecutor(minter)
+	def := sandboxedDefinition()
+	def.SandboxConfig["git_credential_source_id"] = "11111111-1111-1111-1111-111111111111"
+	def.SandboxConfig["repo_source"] = map[string]any{
+		"type": "fixed",
+		"url":  "https://github.com/acme/other",
+	}
+	req := &ExecuteRequest{
+		ProjectID:       "proj-1",
+		AgentDefinition: def,
+		SourceSubject:   &SourceSubject{SourceID: "src-1", Repo: "acme/repo", Kind: "pull_request", PRNumber: 7, HeadSHA: "abc"},
+	}
+
+	require.False(t, ae.applySourceGitCredential(context.Background(), "run-1", nil, req))
+	assert.Zero(t, minter.calls, "a review subject must not be widened to the project credential")
+}
+
+// A credential-denying plan run with no verified subject gets the same
+// admin-configured target, downscoped to contents:read so it can clone a
+// private fixed repository without gaining push.
+func TestApplySourceGitCredential_NoWriteRunMintsConfiguredReadOnlyCredential(t *testing.T) {
+	minter := &fakeSourceCredentialMinter{}
+	ae := credentialTestExecutor(minter)
+	def := sandboxedDefinition()
+	def.SandboxConfig["git_credential_source_id"] = "11111111-1111-1111-1111-111111111111"
+	def.SandboxConfig["repo_source"] = map[string]any{
+		"type": "fixed",
+		"url":  "git@github.com:acme/repo.git",
+	}
+	req := &ExecuteRequest{
+		ProjectID:          "proj-1",
+		AgentDefinition:    def,
+		NoWriteCredentials: true,
+		Profile:            ProfilePlanID,
+	}
+
+	require.True(t, ae.applySourceGitCredential(context.Background(), "run-1", nil, req))
+	require.Equal(t, 1, minter.calls)
+	assert.Equal(t, "11111111-1111-1111-1111-111111111111", minter.sourceID)
+	assert.Equal(t, "acme/repo", minter.repo)
+	assert.Equal(t, map[string]string{"contents": "read"}, minter.permissions)
+	assert.Equal(t, "ghs_test_token", req.EnvVars["GH_TOKEN"])
+}
+
+// A broken App binding (mint error) degrades to the deployment credential
+// instead of failing the run: the mint is best-effort and leaves no token.
+func TestApplySourceGitCredential_ConfiguredCredentialMintErrorFallsBack(t *testing.T) {
+	minter := &fakeSourceCredentialMinter{err: errors.New("installation deleted")}
+	ae := credentialTestExecutor(minter)
+	def := sandboxedDefinition()
+	def.SandboxConfig["git_credential_source_id"] = "11111111-1111-1111-1111-111111111111"
+	def.SandboxConfig["repo_source"] = map[string]any{
+		"type": "fixed",
+		"url":  "https://github.com/acme/repo",
+	}
+	req := &ExecuteRequest{ProjectID: "proj-1", AgentDefinition: def}
+
+	require.NotPanics(t, func() {
+		require.False(t, ae.applySourceGitCredential(context.Background(), "run-1", nil, req))
+	})
+	assert.Equal(t, 1, minter.calls)
+	assert.NotContains(t, req.EnvVars, "GH_TOKEN",
+		"a failed project mint must let provisioning resolve the deployment credential")
+}
+
+func TestConfiguredCredentialTarget(t *testing.T) {
+	sourceID, repo := configuredCredentialTarget(nil)
+	assert.Empty(t, sourceID)
+	assert.Empty(t, repo)
+	sourceID, repo = configuredCredentialTarget(&AgentDefinition{})
+	assert.Empty(t, sourceID)
+	assert.Empty(t, repo)
+
+	def := sandboxedDefinition()
+	def.SandboxConfig["git_credential_source_id"] = " 11111111-1111-1111-1111-111111111111 "
+	def.SandboxConfig["repo_source"] = map[string]any{
+		"type": "fixed",
+		"url":  "https://github.com/acme/repo/",
+	}
+	sourceID, repo = configuredCredentialTarget(def)
+	assert.Equal(t, "11111111-1111-1111-1111-111111111111", sourceID)
+	assert.Equal(t, "acme/repo", repo)
+}

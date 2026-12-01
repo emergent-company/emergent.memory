@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -136,8 +136,7 @@ func TestGetRegistryServerHandlerNotFound(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/admin/mcp-registry/servers/io.github.github%2Fdoes-not-exist", nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("name")
-	c.SetParamValues("io.github.github/does-not-exist")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "io.github.github/does-not-exist"}})
 
 	err = h.GetRegistryServer(c)
 	appErr, ok := errors.AsType[*apperror.Error](err)

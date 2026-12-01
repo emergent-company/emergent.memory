@@ -27,8 +27,8 @@ type CatalogInstallResult struct {
 	// the ancestor closure: in additive mode the caller's request unioned with
 	// the types this catalog pack already provided; with replace the request is
 	// authoritative, so the requested set. Excluded either way: the ancestors the
-	// projection added, every name the registry refused to write (a type another
-	// pack owns, or a declaration the project retired), and the reserved root.
+	// projection added, every name the registry refused to write (reported under
+	// Refused), and the reserved root.
 	// The root is implicit in every project and the install writes no row for it
 	// (design D3), so reporting it here would present a reserved name as an
 	// installed type.
@@ -60,8 +60,22 @@ type CatalogInstallResult struct {
 	// call the same idea projected_types, and theirs is empty for a catalogue
 	// install because the pack declares the ancestors.
 	ProjectedTypes []string `json:"projectedTypes,omitempty"`
-	Unknown        []string `json:"unknown,omitempty"`
-	Problems       []string `json:"problems,omitempty"`
+	// Refused are the names the registry's plan refused to write, so they have
+	// no row from this install and appear under neither Types nor
+	// ProjectedTypes. A requested name lands here when the project has retired
+	// that declaration: the install still succeeds for the rest of the request
+	// and reports the retired name instead of silently subtracting it from
+	// Types. A projected ancestor lands here when another pack already provides
+	// it (the registry skips it, and ShadowedTypes details that skip). Each name
+	// is reported once, in the order the registry's plan surfaced it, so it is
+	// deterministic but not catalogue declaration order. The reserved root is
+	// never here: the pack does not declare it (design D3), so the registry never
+	// refuses it — a request naming only the root is refused as a request before
+	// the projection runs (task 4.9). Unknown is the different case of a name the
+	// catalogue does not declare at all; a retired catalogue type is not unknown.
+	Refused  []string `json:"refused,omitempty"`
+	Unknown  []string `json:"unknown,omitempty"`
+	Problems []string `json:"problems,omitempty"`
 }
 
 // CatalogTypeConflict names a requested catalog type whose name another pack
@@ -112,6 +126,23 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 		catalogTypes[t.Name] = true
 	}
 
+	// The reserved root is refused as a requested name wherever it appears, not
+	// only when it is the only one (design D3): naming it installs nothing, so a
+	// request that names it beside a real type used to install the other type
+	// and silently drop the root from the response.
+	//
+	// This reads the caller's names, never the union the install derives below.
+	// An additive install unions in what the catalog pack already holds, and a
+	// project installed in the #1433–#1515 window still holds a root row (and a
+	// root declaration in its stored pack) that the catalogue wrote; the
+	// reconciliation pass's catalogue-root backfill converges that project, and
+	// this path is not what runs it. Exempting the derived set is what keeps such
+	// a project re-installable, while a client that echoes its installed set back
+	// as a replace request names the root itself and is refused like any caller.
+	if named := catalogRequestedReservedRoot(requested); len(named) > 0 {
+		return nil, apperror.NewBadRequest(catalogReservedRootMessage(named))
+	}
+
 	compiled, err := s.schemasSvc.GetCompiledTypes(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -155,9 +186,13 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 
 	manifest := catalogPack(proj, opts)
 	if len(manifest.ObjectTypes) == 0 {
-		// The projection resolved to the reserved root alone. The root is
-		// implicit in every project (design D3): there is no row to install, so
-		// a request that names only it declares nothing.
+		// The projection collapsed to the reserved root alone. That can no longer
+		// be a root the caller named — that refusal runs above, before the union
+		// — so this is the derived root: a project whose catalog pack holds
+		// nothing but the stale pre-#1515 root row, asked for a name the catalog
+		// does not know. There is no row to install and no type to declare, so
+		// the request would only rewrite the pack to empty. The root stays
+		// implicit (design D3); a caller that named it got the refusal above.
 		return nil, apperror.NewBadRequest(fmt.Sprintf(
 			"the catalog projection names only the reserved root %q, which is implicit and has no row to install; name at least one type below it",
 			catalog.RootTypeName))
@@ -180,7 +215,8 @@ func (s *Service) InstallCatalog(ctx context.Context, projectID, userID string, 
 	// declares the ancestors (#1433), so reporting it would drop the ancestors
 	// the caller can see in the pack. What the registry refused to write — a
 	// name another pack owns, or a declaration the project retired — has no row
-	// from this install and is reported under neither list.
+	// from this install: it is reported under Refused, never Types or
+	// ProjectedTypes.
 	var merged []string
 	if assign != nil {
 		merged = assign.MergedTypes
@@ -222,6 +258,14 @@ func catalogPack(p catalog.Projection, opts CatalogPackOptions) PackManifest {
 // withoutReservedRoot returns the projection's types minus the reserved root,
 // which is implicit in every project and never a pack declaration (design D3).
 // The caller's slice is not mutated.
+//
+// It is still load-bearing now that a request may not name the root: an
+// additive install projects the union of the request and what the catalog pack
+// already holds, and a project installed in the #1433–#1515 window holds a root
+// declaration in its stored pack, so the root can enter the projection from the
+// derived side. Dropping it there is what re-declares no root row for such a
+// project; the reconciliation pass's backfill removes the stored declaration
+// (object-type-hierarchy task 2.14).
 func withoutReservedRoot(types []catalog.Type) []catalog.Type {
 	out := make([]catalog.Type, 0, len(types))
 	for _, t := range types {
@@ -323,6 +367,68 @@ func catalogExtendUnknown(extend, requested []string) []string {
 	return out
 }
 
+// catalogRequestedReservedRoot returns the caller-supplied spellings that name
+// the reserved root, deduplicated by folded spelling and in request order.
+//
+// The match folds case. That is not wider than the registry: every gate that
+// refuses the root in a type declaration folds too — a create
+// (schemas.ValidateCreateTypeName), a pack declaration
+// (reservedRootDeclarationProblems) and a pack install
+// (refuseReservedRootInstall). Two matchers stay exact on purpose, and neither is
+// a type-declaration gate: the reconciler matches a stored row's spelling, so a
+// pre-existing row spelled `THING` is an ordinary type; and an agent's
+// `objectTypes` allowlist refuses only the exact spelling, because a case variant
+// there may name a live project type adopted by the root
+// (agents.ValidateObjectTypesAllowlist). On this path a spelling that differs
+// from the root only in case can only be one of two things — the caller meant the
+// root, which must be refused, or the name is not a catalogue type at all, which
+// the projection would report under `unknown` and install nothing for. So one
+// clear refusal loses nothing that would have installed, and it is better than
+// answering a caller who meant the root with "unknown type". The one behaviour
+// this widens is a mixed request: `{"thing","Movie"}` changes from 200 with
+// `unknown=["thing"]` to 400.
+//
+// It is deliberately a function over the request alone. The install derives a
+// larger set from the projection and from what the project already holds, and
+// that set may legitimately contain the root: a project installed between #1433
+// and #1515 still carries the root row and the stored pack declaration that
+// window wrote, and the reconciliation pass's backfill converges it (task 2.14)
+// rather than this path. Only a name the caller supplied is a reason to refuse.
+func catalogRequestedReservedRoot(requested []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(requested))
+	for _, name := range requested {
+		trimmed := strings.TrimSpace(name)
+		if !strings.EqualFold(trimmed, catalog.RootTypeName) {
+			continue
+		}
+		folded := strings.ToLower(trimmed)
+		if seen[folded] {
+			continue
+		}
+		seen[folded] = true
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+// catalogReservedRootMessage is the one explanation for every request that
+// names the reserved root, whether it names it alone or beside other types.
+// Both shapes get byte-identical text on purpose: the refusal is about the
+// caller's names, not about how many of them the projection would have kept, so
+// a client that sends the root beside another type learns the same rule and the
+// same consequence as one that sends the root alone — the whole request installs
+// nothing, which is what stops the silent drop #1515 left behind.
+func catalogReservedRootMessage(named []string) string {
+	quoted := make([]string, 0, len(named))
+	for _, name := range named {
+		quoted = append(quoted, fmt.Sprintf("%q", name))
+	}
+	return fmt.Sprintf(
+		"requested types name the reserved root %s: the root is implicit and declares nothing — it resolves as a parent and as a terminal ancestor without a registry row, so it cannot be installed, alone or beside other types. The request is refused as a whole, so nothing is installed and no other requested name is silently dropped; remove it from \"types\" and retry",
+		strings.Join(quoted, ", "))
+}
+
 // catalogConflictMessage names every refused type and its owning pack, and the
 // flag that accepts the takeover.
 func catalogConflictMessage(conflicts []CatalogTypeConflict) string {
@@ -408,8 +514,9 @@ func planCatalogUnion(installed, requested []string, replace bool) (union, remov
 // The reserved root is always kept. The pack never declares it (design D3) and
 // the install writes no row for it, so an install can never remove it; a project
 // still carrying the pre-#1515 root row therefore must not report Thing, even
-// though the compiled view the install reads lists it. The root backfill is
-// object-type-hierarchy task 2.14, not this path.
+// though the compiled view the install reads lists it. Converging that row is
+// the reconciliation pass's backfill (object-type-hierarchy task 2.14), not this
+// path.
 func catalogRemovedTypes(raw []string, p catalog.Projection) []string {
 	if len(raw) == 0 {
 		return raw
@@ -446,10 +553,16 @@ func catalogPackConflict(catalogTypes map[string]bool, installed []string) (stri
 // this install, so it is reported under neither Types nor ProjectedTypes.
 //
 // A requested name cannot reach SkippedTypes through InstallCatalog:
-// catalogTypeConflicts refuses such a request with a 400 before the assign. So
-// the skipped path is only reachable for a projected ancestor, and Types'
-// refusal subtraction is proven load-bearing by the retired case in
-// TestDescribeCatalogInstallSeparatesProjectionsAndRefusals.
+// catalogTypeConflicts refuses such a request with a 400 before the assign, so
+// the skipped path is only reachable for a projected ancestor.
+//
+// A requested name the project has RETIRED reaches RetiredTypes and is reported
+// under Refused like every other refusal (see describeCatalogInstall), so it is
+// never silently dropped: it is subtracted from Types and ProjectedTypes and
+// named in the report. Types' refusal subtraction is proven load-bearing by that
+// retired case in TestDescribeCatalogInstallSeparatesProjectionsAndRefusals:
+// before #1559 the name was subtracted from Types with no list of its own, so the
+// caller saw a short Types with no explanation.
 func catalogRefusedTypes(assign *schemas.AssignPackResult) []string {
 	if assign == nil {
 		return nil
@@ -477,7 +590,10 @@ func catalogRefusedTypes(assign *schemas.AssignPackResult) []string {
 
 // describeCatalogInstall builds the install report from the projection.
 // installed is what the catalog pack held before this install, and refused names
-// the types the registry refused to write (see catalogRefusedTypes).
+// the types the registry refused to write (see catalogRefusedTypes). Every refused
+// name is reported under Refused and subtracted from Types and ProjectedTypes, so
+// a caller can see why a name it sent has no row instead of finding it silently
+// dropped.
 //
 // ProjectedTypes is the ancestors this install newly wrote a row for: the
 // projection's added ancestors that are below the reserved root (which has no
@@ -512,7 +628,11 @@ func describeCatalogInstall(packID string, created bool, p catalog.Projection, i
 	}
 	refusedSet := make(map[string]bool, len(refused))
 	for _, name := range refused {
+		if name == "" || refusedSet[name] {
+			continue
+		}
 		refusedSet[name] = true
+		res.Refused = append(res.Refused, name)
 	}
 	held := make(map[string]bool, len(installed))
 	for _, name := range installed {

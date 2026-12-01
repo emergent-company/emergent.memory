@@ -414,6 +414,27 @@ func (r *Repository) AutoDiscoveryEnabled(ctx context.Context, projectID uuid.UU
 	return enabled, nil
 }
 
+// PipelineMode returns the project's stored knowledge-pipeline mode
+// (off | suggest | auto). The sync worker reads it through this domain because
+// mode off is the project switching the pipeline off, and that must suppress
+// the discovery a source sync would otherwise enqueue (#1584).
+func (r *Repository) PipelineMode(ctx context.Context, projectID uuid.UUID) (string, error) {
+	var mode string
+	err := r.db.NewSelect().
+		Table("kb.projects").
+		Column("pipeline_mode").
+		Where("id = ?", projectID).
+		Scan(ctx, &mode)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", apperror.ErrNotFound.WithMessage("project not found")
+		}
+		r.log.Error("failed to read pipeline_mode", logger.Error(err))
+		return "", apperror.ErrInternal.WithInternal(err)
+	}
+	return mode, nil
+}
+
 // CreateTypeCandidate creates a new type candidate
 func (r *Repository) CreateTypeCandidate(ctx context.Context, candidate *DiscoveryTypeCandidate) error {
 	_, err := r.db.NewInsert().Model(candidate).Exec(ctx)
@@ -513,6 +534,12 @@ type DocumentContent struct {
 
 // CreateMemorySchema creates a new memory schema from discovery results
 func (r *Repository) CreateMemorySchema(ctx context.Context, params CreateMemorySchemaParams) (uuid.UUID, error) {
+	return r.createMemorySchema(ctx, r.db, params)
+}
+
+// createMemorySchema writes the pack row through db, so a caller running inside a
+// transaction can insert the pack on the same connection as the rest of its write.
+func (r *Repository) createMemorySchema(ctx context.Context, db bun.IDB, params CreateMemorySchemaParams) (uuid.UUID, error) {
 	type row struct {
 		bun.BaseModel `bun:"table:kb.graph_schemas"`
 
@@ -544,13 +571,66 @@ func (r *Repository) CreateMemorySchema(ctx context.Context, params CreateMemory
 	}
 
 	var packID uuid.UUID
-	err := r.db.NewInsert().
+	err := db.NewInsert().
 		Model(r2).
 		Returning("id").
 		Scan(ctx, &packID)
 	if err != nil {
 		r.log.Error("failed to create memory schema", logger.Error(err))
 		return uuid.Nil, apperror.ErrInternal.WithInternal(err)
+	}
+	return packID, nil
+}
+
+// CreateInstalledMemorySchema creates a pack and installs it into the project in
+// one transaction, after proving the pack's object-type tree.
+//
+// The finalize path installs the pack it just generated, so it is a write path
+// that must run the same tree gate every other pack install runs (design D7): a
+// declared parent the tree cannot resolve, a second root, a cycle, an over-deep
+// chain or an incompatible property override refuses the request instead of
+// writing a pack whose compiled read silently degrades the project's whole
+// hierarchy. The proof, the pack insert and the assignment share one
+// transaction, so a refused or failed install leaves neither a pack row nor an
+// assignment behind and a retry is not blocked by a unique name.
+//
+// A refused tree is returned as a *schemas.TypeTreeRefusal; a read or write
+// failure is returned as the error it is.
+func (r *Repository) CreateInstalledMemorySchema(ctx context.Context, params CreateMemorySchemaParams) (uuid.UUID, error) {
+	if params.ProjectID == nil {
+		return uuid.Nil, apperror.NewBadRequest("project id is required for a schema installed into a project")
+	}
+	declarations, err := packDefinitions(params.ObjectTypeSchemas)
+	if err != nil {
+		return uuid.Nil, err
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		r.log.Error("failed to begin the memory schema transaction", logger.Error(err))
+		return uuid.Nil, apperror.NewInternal("failed to begin the memory schema transaction", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if len(declarations) > 0 {
+		// Validate under the per-project tree lock (ValidatePackTypeTree takes it),
+		// inside the transaction that writes the pack, so the tree proved is the
+		// tree installed and no concurrent registry write can slip between them.
+		if err := schemas.ValidatePackTypeTree(ctx, tx, params.ProjectID.String(), declarations); err != nil {
+			return uuid.Nil, err
+		}
+	}
+
+	packID, err := r.createMemorySchema(ctx, tx, params)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := r.installSchemaToProject(ctx, tx, *params.ProjectID, packID); err != nil {
+		return uuid.Nil, fmt.Errorf("install the generated schema %s: %w", packID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		r.log.Error("failed to commit the installed memory schema", logger.Error(err))
+		return uuid.Nil, apperror.NewInternal("failed to commit the installed memory schema", err)
 	}
 	return packID, nil
 }
@@ -597,16 +677,23 @@ func (r *Repository) RegisteredTypeNames(ctx context.Context, projectID uuid.UUI
 	return names, nil
 }
 
-// RegisteredType is one live registered object type and its parent edge.
+// RegisteredType is one live registered object type, its parent edge, and its
+// declared definition.
 //
 // Parent is the row's stored parent_type, or "" when the row holds none (NULL):
 // a NULL parent means the type sits directly under the reserved root Thing,
 // which is implicit and never a registry row of its own (design D3), so there is
 // nothing to name. A row may also spell the root out, which the prompt drops for
 // the same reason.
+//
+// Definition is the row's declared json_schema — the definition the project
+// reviewed or installed, not the effective set an ancestor contributes. Discovery
+// compares a proposal against it so a same-name proposal is judged against what
+// the project actually declares (task 5.4, design D4).
 type RegisteredType struct {
-	Name   string `bun:"type_name"`
-	Parent string `bun:"parent_type"`
+	Name       string          `bun:"type_name"`
+	Parent     string          `bun:"parent_type"`
+	Definition json.RawMessage `bun:"json_schema"`
 }
 
 // RegisteredTypes returns the project's live registered object types with their
@@ -625,6 +712,7 @@ func (r *Repository) RegisteredTypes(ctx context.Context, projectID uuid.UUID) (
 		// nullable field at every call site; "" is "no parent", exactly as the
 		// NULL means.
 		ColumnExpr("COALESCE(parent_type, '') AS parent_type").
+		Column("json_schema").
 		Where("project_id = ?", projectID).
 		// A retired row keeps its definition history under a `~superseded`
 		// spelling; offering it would tell the model that spelling is a type to
@@ -727,12 +815,43 @@ func (r *Repository) getMemorySchema(ctx context.Context, db bun.IDB, packID uui
 	return pack, nil
 }
 
+// ReviewPackRow reads the pending pack the review page renders: its name, the
+// run that produced it (so its extension candidates can be read) and its
+// declarations. A pack is readable for a project when it owns it or when it is a
+// shared builtin (project_id NULL); another project's pack reads as not found,
+// exactly as if it did not exist for this project.
+func (r *Repository) ReviewPackRow(ctx context.Context, projectID, packID uuid.UUID) (*MemorySchema, error) {
+	pack := &MemorySchema{}
+	err := r.db.NewSelect().
+		Table("kb.graph_schemas").
+		Column("id", "name", "pending_review", "discovery_job_id", "object_type_schemas").
+		Where("id = ?", packID).
+		Where("(project_id = ? OR project_id IS NULL)", projectID).
+		Scan(ctx, pack)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, apperror.NewNotFound("schema pack", packID.String())
+		}
+		r.log.Error("failed to read the schema pack for review", logger.Error(err))
+		return nil, apperror.NewInternal("read the schema pack for review", err)
+	}
+	return pack, nil
+}
+
 // MemorySchema represents a memory schema (subset of fields)
 type MemorySchema struct {
-	ID                      uuid.UUID `bun:"id"`
-	ObjectTypeSchemas       JSONMap   `bun:"object_type_schemas,type:jsonb"`
-	RelationshipTypeSchemas JSONMap   `bun:"relationship_type_schemas,type:jsonb"`
-	UIConfigs               JSONMap   `bun:"ui_configs,type:jsonb"`
+	ID uuid.UUID `bun:"id"`
+	// Name is the pack's display name. The discovery apply path reads packs by
+	// id alone, so it leaves this zero; the review page names the pack it is
+	// reviewing, so its read selects it.
+	Name string `bun:"name"`
+	// DiscoveryJobID is the run whose candidates produced this pack, which is how
+	// the review page finds the extension candidates to report beside it. NULL
+	// for a pack written by anything other than a discovery run.
+	DiscoveryJobID          *uuid.UUID `bun:"discovery_job_id"`
+	ObjectTypeSchemas       JSONMap    `bun:"object_type_schemas,type:jsonb"`
+	RelationshipTypeSchemas JSONMap    `bun:"relationship_type_schemas,type:jsonb"`
+	UIConfigs               JSONMap    `bun:"ui_configs,type:jsonb"`
 	// PendingReview distinguishes the working draft (true) from a pack the
 	// project has applied (false). An applied pack is a record of what was
 	// installed and is never rewritten in place (see requireDraftPack).
@@ -1023,8 +1142,12 @@ func packDefinitions(objectTypeSchemas JSONMap) (map[string]json.RawMessage, err
 // provenance test: only a row discovery owns is refreshed. A held name owned by
 // another path is reported under preserved_types and left untouched, which stops
 // an LLM-derived pack from redefining an admin-curated type by reusing its name.
-// The stored parent_type and projected stay the project's own, because its tree is
-// not the pack's to rewrite (D14).
+// The stored parent_type and projected stay the project's own for a row discovery
+// owns, because its tree is not the pack's to rewrite (D14). The one exception is
+// a name the project holds only as a structural projection — a row discovery does
+// not own — there is no authored declaration to preserve, so a pack that declares
+// it adopts the row: the definition is written, projected is cleared, and
+// parent_type keeps the edge the projection gave it (task 4.8).
 //
 // Ownership is the pointer *and* the definition: a row whose definition no longer
 // matches the declaration of the pack it points at has been edited since the apply
@@ -1058,6 +1181,30 @@ func (r *Repository) materialiseDiscoveredTypes(ctx context.Context, db bun.IDB,
 	for _, t := range plan.Types {
 		if t.Installed {
 			lowered := strings.ToLower(t.Name)
+			if t.Projected && !owned[lowered] {
+				// The project holds this name only as a structural projection
+				// (design D5): a projected row carries no schema_id, so discovery
+				// cannot own it. A pack that declares it is the first explicit
+				// request for the type, so the apply writes the declaration over
+				// the projection and clears the flag (task 4.8). The tree state
+				// stays the project's — the row keeps the parent the projection
+				// gave it (D14) — so this adopts the definition without
+				// re-parenting.
+				uiConfig := "{}"
+				if encoded, declared := discoveredUIConfig(uiConfigs, t.Name); declared {
+					uiConfig = encoded
+				}
+				updated, err := adoptProjectedType(ctx, db, projectID, packID, t.Name, t.Definition, uiConfig)
+				if err != nil {
+					r.log.Error("auto-apply: adopt a projected type",
+						slog.String("type", t.Name), logger.Error(err))
+					return nil, nil, nil, nil, apperror.NewDatabase("adopt a projected type", err)
+				}
+				if updated {
+					refreshed = append(refreshed, t.Name)
+				}
+				continue
+			}
 			if edited[lowered] {
 				// The project changed this definition after discovery wrote it:
 				// an explicit takeover, reported and never overwritten.
@@ -1241,6 +1388,42 @@ func refreshMaterialisedType(ctx context.Context, db bun.IDB, projectID, packID 
 	q = q.Where("(("+changed+") OR schema_id IS DISTINCT FROM ?::uuid)", append(args, packID)...)
 
 	res, err := q.Exec(ctx)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// adoptProjectedType writes a declared type over a structural projection. The
+// row exists only so a descendant's ancestor chain resolves (design D5), so a pack
+// that names it is an explicit request for the type: the row takes the pack's
+// definition, its provenance and cleared flag, and the apply reports it as
+// refreshed (task 4.8).
+//
+// parent_type is deliberately not written: the row's edge is the project's tree
+// state and D14 leaves a re-parent to an explicit registry write. The update is
+// guarded on projected = true, so a concurrent registry write that already
+// adopted the row is never overwritten.
+//
+// schema_version is bumped only when the definition actually changes, the rule
+// refreshMaterialisedType follows — adopting a declaration identical to the
+// catalogue's records no new version.
+func adoptProjectedType(ctx context.Context, db bun.IDB, projectID, packID uuid.UUID, name string, definition json.RawMessage, uiConfig string) (bool, error) {
+	res, err := db.NewRaw(`
+		UPDATE kb.project_object_schema_registry
+		SET schema_id = ?, source = 'template', json_schema = ?::jsonb, ui_config = ?::jsonb,
+		    projected = false, updated_at = now(),
+		    schema_version = CASE
+		        WHEN json_schema IS DISTINCT FROM ?::jsonb THEN schema_version + 1
+		        ELSE schema_version
+		    END
+		WHERE project_id = ? AND lower(type_name) = lower(?) AND superseded_at IS NULL
+		  AND projected = true
+	`, packID, string(definition), uiConfig, string(definition), projectID, name).Exec(ctx)
 	if err != nil {
 		return false, err
 	}

@@ -238,7 +238,11 @@ func TestListFiltersAndFacets(t *testing.T) {
 
 	all := List(cat, ListFilter{})
 	require.Equal(t, len(cat.Types), all.Total)
+	// No limit is the browse surface asking for the whole catalogue: the
+	// vocabulary has grown past any page-sized default, so a capped page here
+	// would silently drop the tail (see #1553).
 	require.Len(t, all.Types, len(cat.Types))
+	require.Equal(t, all.Total, all.Limit)
 	require.NotEmpty(t, all.Categories)
 	require.Equal(t, cat.Version, all.Version)
 
@@ -259,6 +263,23 @@ func TestListFiltersAndFacets(t *testing.T) {
 	require.Equal(t, len(cat.Types), page.Total)
 	require.Len(t, page.Types, 2)
 	require.Equal(t, all.Types[1].Name, page.Types[0].Name)
+
+	// An explicit limit still pages, and the cap bounds it rather than letting
+	// an oversized page bypass the maximum.
+	capped := List(cat, ListFilter{Limit: maxListLimit + 1})
+	require.Equal(t, maxListLimit, capped.Limit)
+	require.Len(t, capped.Types, min(len(cat.Types), maxListLimit))
+}
+
+// TestListWithoutLimitReturnsWholeCatalogue pins the browse contract #1553
+// settled on: the catalogue is reference data, so omitting the limit returns
+// every match instead of a page that drops types once the vocabulary grows.
+func TestListWithoutLimitReturnsWholeCatalogue(t *testing.T) {
+	cat := loadCat(t)
+	all := List(cat, ListFilter{})
+	require.Equal(t, len(cat.Types), all.Total)
+	require.Len(t, all.Types, len(cat.Types))
+	require.Equal(t, all.Total, all.Limit)
 }
 
 func hasSummary(list []Summary, name string) bool {
@@ -332,7 +353,7 @@ relationshipTypeSchemas:
 func TestLoadManifestAndSplitCount(t *testing.T) {
 	cat, err := Load()
 	require.NoError(t, err)
-	require.Equal(t, "1.8.1", cat.Version,
+	require.Equal(t, "1.12.2", cat.Version,
 		"bump data/00-manifest.yaml and this literal together when adding types")
 	require.True(t, hasPair(cat.Relationships, "authored_by", "Movie", "Person"),
 		"ancestry expansion must apply authored_by (CreativeWork) to Movie")
@@ -671,21 +692,64 @@ func TestPlaylistTrackOrdering(t *testing.T) {
 	require.Equal(t, "integer", pos["type"])
 }
 
-// TestSeriesMembershipStaysBounded measures the CreativeWork -> CreativeWorkSeries
-// cross-product instead of assuming it: the generic series edge is the widest
-// declaration added for the batch-4 gaps, and the total must stay well inside
-// maxAncestryPairs.
+// TestSeriesMembershipStaysBounded guards the CreativeWork -> CreativeWorkSeries
+// cross-product, the widest declaration in the catalogue. The count grows by one
+// pair per new CreativeWork descendant per CreativeWorkSeries descendant, so a
+// magic ceiling has to be retuned by every CreativeWork batch — batch 10, batch 14
+// and batch 16 each moved it — and each move taught the next author to raise the
+// number rather than read it.
+//
+// So pin the shape, and pin that both declarations are still there. part_of_series
+// is declared twice — Episode -> TVSeries and CreativeWork -> CreativeWorkSeries —
+// so the pairs must cover *exactly* the CreativeWork and Episode descendants as
+// sources and exactly the CreativeWorkSeries and TVSeries descendants as targets.
+// Containment catches a declaration widened to any other type; the coverage loops
+// catch a declaration that narrowed or disappeared, which no ceiling ever could.
 func TestSeriesMembershipStaysBounded(t *testing.T) {
 	cat := loadCat(t)
-	series := 0
-	for _, r := range cat.Relationships {
-		if r.Name == "part_of_series" {
-			series++
-		}
+	desc := descendants(cat.Types)
+
+	wantSources := make(map[string]bool)
+	for _, name := range desc["CreativeWork"] {
+		wantSources[name] = true
 	}
-	require.NotZero(t, series)
-	t.Logf("part_of_series expanded pairs: %d; catalog total: %d", series, len(cat.Relationships))
-	require.Less(t, series, 500, "part_of_series expanded to %d pairs; the CreativeWork cross-product is wider than expected", series)
+	for _, name := range desc["Episode"] {
+		wantSources[name] = true
+	}
+	wantTargets := make(map[string]bool)
+	for _, name := range desc["CreativeWorkSeries"] {
+		wantTargets[name] = true
+	}
+	for _, name := range desc["TVSeries"] {
+		wantTargets[name] = true
+	}
+
+	sources := make(map[string]bool)
+	targets := make(map[string]bool)
+	for _, r := range cat.Relationships {
+		if r.Name != "part_of_series" {
+			continue
+		}
+		require.Truef(t, wantSources[r.SourceType],
+			"part_of_series source %s is neither a CreativeWork nor an Episode descendant", r.SourceType)
+		require.Truef(t, wantTargets[r.TargetType],
+			"part_of_series target %s is neither a CreativeWorkSeries nor a TVSeries descendant", r.TargetType)
+		sources[r.SourceType] = true
+		targets[r.TargetType] = true
+	}
+
+	// Coverage in both directions. Containment alone would stay green if one of
+	// the two declarations were deleted: the other declaration's pairs are still
+	// in shape. Every ancestor in each set is a source or target of at least one
+	// pair, so a lost declaration shows up as a missing name, not as a green test.
+	for name := range wantSources {
+		require.Truef(t, sources[name], "part_of_series lost its %s source", name)
+	}
+	for name := range wantTargets {
+		require.Truef(t, targets[name], "part_of_series lost its %s target", name)
+	}
+	t.Logf("part_of_series: %d pairs from %d sources x %d targets; catalog total: %d",
+		len(sources)*len(targets), len(sources), len(targets), len(cat.Relationships))
 	require.Less(t, len(cat.Relationships), maxAncestryPairs)
 }
 

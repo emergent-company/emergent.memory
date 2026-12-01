@@ -709,7 +709,7 @@ func (p *GVisorProvider) Exec(ctx context.Context, providerID string, req *ExecR
 func (p *GVisorProvider) ReadFile(ctx context.Context, providerID string, req *FileReadRequest) (*FileReadResult, error) {
 	// Check if path is a directory
 	checkResult, err := p.Exec(ctx, providerID, &ExecRequest{
-		Command: fmt.Sprintf("test -d %q && echo DIR || echo FILE", req.FilePath),
+		Command: fmt.Sprintf("test -d %s && echo DIR || echo FILE", shellQuoteArg(req.FilePath)),
 	})
 	if err != nil {
 		return nil, err
@@ -718,7 +718,7 @@ func (p *GVisorProvider) ReadFile(ctx context.Context, providerID string, req *F
 	if strings.TrimSpace(checkResult.Stdout) == "DIR" {
 		// List directory
 		dirResult, err := p.Exec(ctx, providerID, &ExecRequest{
-			Command: fmt.Sprintf("ls -1F %q 2>/dev/null", req.FilePath),
+			Command: fmt.Sprintf("ls -1F %s 2>/dev/null", shellQuoteArg(req.FilePath)),
 		})
 		if err != nil {
 			return nil, err
@@ -731,7 +731,7 @@ func (p *GVisorProvider) ReadFile(ctx context.Context, providerID string, req *F
 
 	// Check if file exists
 	existsResult, err := p.Exec(ctx, providerID, &ExecRequest{
-		Command: fmt.Sprintf("test -f %q && echo EXISTS || echo NOTFOUND", req.FilePath),
+		Command: fmt.Sprintf("test -f %s && echo EXISTS || echo NOTFOUND", shellQuoteArg(req.FilePath)),
 	})
 	if err != nil {
 		return nil, err
@@ -742,7 +742,7 @@ func (p *GVisorProvider) ReadFile(ctx context.Context, providerID string, req *F
 
 	// Check if binary
 	mimeResult, err := p.Exec(ctx, providerID, &ExecRequest{
-		Command: fmt.Sprintf("file --mime-type -b %q 2>/dev/null || echo unknown", req.FilePath),
+		Command: fmt.Sprintf("file --mime-type -b %s 2>/dev/null || echo unknown", shellQuoteArg(req.FilePath)),
 	})
 	if err != nil {
 		return nil, err
@@ -751,7 +751,7 @@ func (p *GVisorProvider) ReadFile(ctx context.Context, providerID string, req *F
 	if !strings.HasPrefix(mime, "text/") && mime != "application/json" && mime != "application/xml" && !strings.Contains(mime, "empty") && mime != "unknown" {
 		// Binary file — return metadata only
 		sizeResult, err := p.Exec(ctx, providerID, &ExecRequest{
-			Command: fmt.Sprintf("stat -c %%s %q 2>/dev/null || echo 0", req.FilePath),
+			Command: fmt.Sprintf("stat -c %%s %s 2>/dev/null || echo 0", shellQuoteArg(req.FilePath)),
 		})
 		if err != nil {
 			return nil, err
@@ -764,15 +764,15 @@ func (p *GVisorProvider) ReadFile(ctx context.Context, providerID string, req *F
 	}
 
 	// Build read command with offset/limit
-	cmd := fmt.Sprintf("cat -n %q", req.FilePath)
+	cmd := fmt.Sprintf("cat -n %s", shellQuoteArg(req.FilePath))
 	if req.Offset > 0 || req.Limit > 0 {
 		if req.Offset > 0 && req.Limit > 0 {
 			end := req.Offset + req.Limit - 1
-			cmd = fmt.Sprintf("sed -n '%d,%dp' %q | awk '{printf \"%%d: %%s\\n\", NR+%d-1, $0}'", req.Offset, end, req.FilePath, req.Offset)
+			cmd = fmt.Sprintf("sed -n '%d,%dp' %s | awk '{printf \"%%d: %%s\\n\", NR+%d-1, $0}'", req.Offset, end, shellQuoteArg(req.FilePath), req.Offset)
 		} else if req.Offset > 0 {
-			cmd = fmt.Sprintf("tail -n +%d %q | cat -n | awk '{printf \"%%d: %%s\\n\", $1+%d-1, substr($0, index($0,$2))}'", req.Offset, req.FilePath, req.Offset)
+			cmd = fmt.Sprintf("tail -n +%d %s | cat -n | awk '{printf \"%%d: %%s\\n\", $1+%d-1, substr($0, index($0,$2))}'", req.Offset, shellQuoteArg(req.FilePath), req.Offset)
 		} else if req.Limit > 0 {
-			cmd = fmt.Sprintf("head -n %d %q | cat -n", req.Limit, req.FilePath)
+			cmd = fmt.Sprintf("head -n %d %s | cat -n", req.Limit, shellQuoteArg(req.FilePath))
 		}
 	}
 
@@ -783,7 +783,7 @@ func (p *GVisorProvider) ReadFile(ctx context.Context, providerID string, req *F
 
 	// Count total lines
 	wcResult, err := p.Exec(ctx, providerID, &ExecRequest{
-		Command: fmt.Sprintf("wc -l < %q", req.FilePath),
+		Command: fmt.Sprintf("wc -l < %s", shellQuoteArg(req.FilePath)),
 	})
 	if err != nil {
 		return nil, err
@@ -801,7 +801,7 @@ func (p *GVisorProvider) WriteFile(ctx context.Context, providerID string, req *
 	if idx := strings.LastIndex(req.FilePath, "/"); idx > 0 {
 		dir := req.FilePath[:idx]
 		_, err := p.Exec(ctx, providerID, &ExecRequest{
-			Command: fmt.Sprintf("mkdir -p %q", dir),
+			Command: fmt.Sprintf("mkdir -p %s", shellQuoteArg(dir)),
 		})
 		if err != nil {
 			return fmt.Errorf("failed to create parent directories: %w", err)
@@ -811,7 +811,7 @@ func (p *GVisorProvider) WriteFile(ctx context.Context, providerID string, req *
 	// Write file via base64 to handle special characters safely
 	encoded := base64Encode(req.Content)
 	_, err := p.Exec(ctx, providerID, &ExecRequest{
-		Command: fmt.Sprintf("echo %q | base64 -d > %q", encoded, req.FilePath),
+		Command: fmt.Sprintf("echo %s | base64 -d > %s", shellQuoteArg(encoded), shellQuoteArg(req.FilePath)),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to write file: %w", err)
@@ -1095,4 +1095,14 @@ type ContainerInspection struct {
 	StartedAt  string `json:"started_at"`
 	FinishedAt string `json:"finished_at"`
 	Status     string `json:"status"` // "created", "running", "paused", "restarting", "removing", "exited", "dead"
+}
+
+// shellQuoteArg quotes s as a single POSIX-shell word. The provider builds its
+// file commands by interpolation, and Go's %q is not enough: a double-quoted
+// shell word still expands $…, `…` and backslash escapes, so a stored path is
+// executed rather than used. A bundle path may be attacker-influenced (a skill
+// imported from a directory or the marketplace), so the write and read paths
+// are single-quoted.
+func shellQuoteArg(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

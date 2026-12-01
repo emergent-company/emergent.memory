@@ -133,7 +133,7 @@ func TestBulkActionFilterInnerOuterPredicatesAgree(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			q := repo.applyBulkFilterToUpdate(
 				repo.db.NewUpdate().TableExpr("kb.graph_objects").Set("status = ?", "x"),
-				pid, tc.filter, tc.resolvedFilters, nil, 5)
+				pid, tc.filter, tc.resolvedFilters, nil, 5, true)
 			outer, inner := extractInnerOuterWhere(t, q.String())
 			require.NotEmpty(t, outer, "outer predicate set must not be empty")
 			require.NotEmpty(t, inner, "inner predicate set must not be empty")
@@ -160,12 +160,12 @@ func TestBulkActionFilterPredicatesSharedByAllExpansions(t *testing.T) {
 	// Update: render outer + inner via the production helper.
 	upd := repo.applyBulkFilterToUpdate(
 		repo.db.NewUpdate().TableExpr("kb.graph_objects").Set("status = ?", "x"),
-		pid, filter, resolved, nil, 5)
+		pid, filter, resolved, nil, 5, true)
 	outer, inner := extractInnerOuterWhere(t, upd.String())
 
 	// Count query: build exactly as BulkActionByFilter does.
 	countQ := repo.db.NewSelect().TableExpr("kb.graph_objects").ColumnExpr("COUNT(*) AS cnt")
-	countQ = applyPredicates(countQ, bulkFilterPredicates(pid, filter, resolved, nil))
+	countQ = applyPredicates(countQ, bulkFilterPredicates(pid, filter, resolved, nil, true))
 	countSQL := countQ.String()
 	countRegion := countSQL[strings.Index(countSQL, " WHERE ")+len(" WHERE "):]
 	count := splitTopLevelAND(countRegion)
@@ -173,7 +173,7 @@ func TestBulkActionFilterPredicatesSharedByAllExpansions(t *testing.T) {
 	// Hard-delete subselect: build exactly as BulkActionByFilter does.
 	subQ := repo.db.NewSelect().TableExpr("kb.graph_objects").ColumnExpr("id").
 		OrderExpr("created_at ASC, id ASC").Limit(5)
-	subQ = applyPredicates(subQ, bulkFilterPredicates(pid, filter, resolved, nil))
+	subQ = applyPredicates(subQ, bulkFilterPredicates(pid, filter, resolved, nil, true))
 	subSQL := subQ.String()
 	subRegion := subSQL[strings.Index(subSQL, " WHERE ")+len(" WHERE "):]
 	subRegion = subRegion[:strings.Index(subRegion, " ORDER BY ")]
@@ -262,4 +262,53 @@ func TestBulkActionUpdate_LimitCountsExactlyAcceptedRows(t *testing.T) {
 		Scan(ctx, &archived)
 	require.NoError(t, err)
 	assert.Equal(t, expectedTwo, archived, "exactly the 2 oldest matching objects must be archived")
+}
+
+// TestBulkActionStatusKeepsExclusiveSourceRows pins the work-state exemption on
+// the filter-based bulk path: a status update still selects a source-owned row
+// whose owner opted into exclusive writes, while a content action (a property
+// merge) excludes it (#1701).
+func TestBulkActionStatusKeepsExclusiveSourceRows(t *testing.T) {
+	db := openBulkTestDB(t)
+	repo := newBulkTestRepo(t, db)
+	ctx := context.Background()
+
+	pid := uuid.New()
+	seedProject(t, db, pid)
+	sourceID := uuid.New()
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO kb.sources (id, project_id, provider, display_name, write_policy)
+		VALUES (?, ?, 'test-provider', 'exclusive', 'exclusive')`, sourceID, pid)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM kb.graph_objects WHERE project_id = ?", pid)
+		_, _ = db.ExecContext(ctx, "DELETE FROM kb.sources WHERE project_id = ?", pid)
+		_, _ = db.ExecContext(ctx, "DELETE FROM kb.projects WHERE id = ?", pid)
+	})
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	owned, plain := uuid.New(), uuid.New()
+	insertBulkFilterObject(t, db, pid, owned, "T", "ns", []string{"keep"}, `{}`, "open", now)
+	insertBulkFilterObject(t, db, pid, plain, "T", "ns", []string{"keep"}, `{}`, "open", now.Add(time.Second))
+	_, err = db.ExecContext(ctx,
+		`UPDATE kb.graph_objects SET data_class = 'source', owner_source_id = ? WHERE id = ?`, sourceID, owned)
+	require.NoError(t, err)
+
+	matched, affected, err := repo.BulkActionByFilter(ctx, BulkActionParams{
+		ProjectID: pid,
+		Action:    BulkActionUpdateStatus,
+		Value:     "archived",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, matched, "work state is never gated")
+	assert.Equal(t, 2, affected)
+
+	matched, affected, err = repo.BulkActionByFilter(ctx, BulkActionParams{
+		ProjectID:  pid,
+		Action:     BulkActionMergeProperties,
+		Properties: map[string]any{"x": "y"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, matched, "a content action excludes the exclusive source's row")
+	assert.Equal(t, 1, affected)
 }

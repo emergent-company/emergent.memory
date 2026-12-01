@@ -13,8 +13,10 @@ import (
 	"github.com/uptrace/bun"
 
 	domainagents "github.com/emergent-company/emergent.memory/domain/agents"
+	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
 	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/domain/mcp"
+	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 	"github.com/emergent-company/emergent.memory/pkg/branchorigin"
 	"github.com/emergent-company/emergent.memory/pkg/branchscope"
@@ -382,7 +384,7 @@ func (w *ObjectExtractionWorker) countAgentExtractionOutput(ctx context.Context,
 // branch it must write to (also installed in context, so the explicit
 // instruction is belt-and-braces rather than the only guard).
 func buildAgentExtractionMessage(job *ObjectExtractionJob, def *domainagents.AgentDefinition, schemas *ExtractionSchemas, batch, branchRef string) string {
-	objectSchema, _ := json.Marshal(schemas.ObjectSchemas)
+	objectSchema, _ := json.Marshal(promptObjectSchemas(schemas.ObjectSchemas))
 	relationshipSchema, _ := json.Marshal(schemas.RelationshipSchemas)
 
 	var b strings.Builder
@@ -408,4 +410,43 @@ func buildAgentExtractionMessage(job *ObjectExtractionJob, def *domainagents.Age
 	b.WriteString("\n\n## Document text\n")
 	b.WriteString(batch)
 	return b.String()
+}
+
+// promptObjectSchemas is the object-type block the extraction prompt renders.
+//
+// It is the offered set unchanged except that each type's ancestors carry the
+// chain the model is shown (promptAncestors). Copies are built rather than
+// mutating the caller's map: the same set is the strict-type allowlist and is
+// compared with the compiled view by the parity gate, and both need the full
+// resolved chain.
+func promptObjectSchemas(schemas map[string]agents.ObjectSchema) map[string]agents.ObjectSchema {
+	out := make(map[string]agents.ObjectSchema, len(schemas))
+	for name, schema := range schemas {
+		schema.Ancestors = promptAncestors(schema.Ancestors)
+		out[name] = schema
+	}
+	return out
+}
+
+// promptAncestors is the ancestor chain as the extraction prompt shows it:
+// nearest-first, with the reserved root dropped. The reserved spelling is
+// matched exactly, modulo surrounding space — the same rule the schema provider
+// applies when it keeps the root out of the offered set — so a project type that
+// differs only in case stays in the chain (design D3/D8). See
+// agents.ObjectSchema.Ancestors for why the root is not rendered.
+func promptAncestors(ancestors []string) []string {
+	if len(ancestors) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ancestors))
+	for _, ancestor := range ancestors {
+		if strings.TrimSpace(ancestor) == schemas.RootTypeName {
+			continue
+		}
+		out = append(out, ancestor)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

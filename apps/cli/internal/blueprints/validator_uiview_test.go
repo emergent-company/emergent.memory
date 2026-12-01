@@ -146,6 +146,58 @@ func TestValidateUIConfigViewPlan(t *testing.T) {
 	})
 }
 
+// TestValidateUIConfigViewLayout pins offline validation of the object-card
+// layout vocabulary: the three layouts validate clean, while an unknown layout
+// value and an unknown slot key are reported (both degrade to "no view" at
+// render time, which is otherwise silent).
+func TestValidateUIConfigViewLayout(t *testing.T) {
+	withView := func(view map[string]any) blueprints.PackFile {
+		p := validMetadataPack()
+		p.ObjectTypes[0].UI["view"] = view
+		return p
+	}
+
+	for _, tc := range []struct {
+		name string
+		view map[string]any
+	}{
+		{"media", map[string]any{"layout": "media", "subtitle": "role", "inline": []any{"email", "born"}}},
+		{"teaser", map[string]any{"layout": "teaser", "date": "decided_on", "text": "summary"}},
+		{"stat", map[string]any{"layout": "stat", "number": "capacity_mwh", "unit": "capacity_unit", "subtitle": "technology"}},
+	} {
+		t.Run("a "+tc.name+" view validates clean", func(t *testing.T) {
+			report := blueprints.Validate(nil, []blueprints.PackFile{withView(tc.view)}, nil, nil, nil, nil, nil)
+			if len(report.Issues) != 0 {
+				t.Fatalf("expected a %s view to validate clean, got: %v", tc.name, report.Issues)
+			}
+		})
+	}
+
+	t.Run("an unknown layout value is reported", func(t *testing.T) {
+		p := withView(map[string]any{"layout": "carousel"})
+		report := blueprints.Validate(nil, []blueprints.PackFile{p}, nil, nil, nil, nil, nil)
+		if !hasIssue(report.Issues, "ui.view.layout", "must be media, teaser or stat") {
+			t.Fatalf("expected an unknown-layout finding, got: %v", report.Issues)
+		}
+	})
+
+	t.Run("an unknown slot key is reported", func(t *testing.T) {
+		p := withView(map[string]any{"subttle": "role"})
+		report := blueprints.Validate(nil, []blueprints.PackFile{p}, nil, nil, nil, nil, nil)
+		if !hasIssue(report.Issues, "ui.view.subttle", "unknown key") {
+			t.Fatalf("expected an unknown-slot-key finding, got: %v", report.Issues)
+		}
+	})
+
+	t.Run("a non-string slot is reported", func(t *testing.T) {
+		p := withView(map[string]any{"layout": "media", "subtitle": 7})
+		report := blueprints.Validate(nil, []blueprints.PackFile{p}, nil, nil, nil, nil, nil)
+		if !hasIssue(report.Issues, "ui.view.subtitle", "property name") {
+			t.Fatalf("expected a slot-shape finding, got: %v", report.Issues)
+		}
+	})
+}
+
 // TestValidateUIConfigProjectRelationshipTypes pins #667.6: a view may present a
 // relationship type a companion pack installed earlier owns, so the install gate
 // (which reads the project's compiled types) must accept it, while the offline

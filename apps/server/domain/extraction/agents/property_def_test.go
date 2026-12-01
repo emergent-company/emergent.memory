@@ -105,24 +105,53 @@ func TestPropertyDefJSONEnum(t *testing.T) {
 	assert.Equal(t, []any{float64(1), float64(2), float64(3)}, numeric.Enum)
 }
 
-// Non-object items forms are valid JSON Schema that this codebase does not
-// interpret; they must not fail the decode of the property or its type.
+// Non-object items forms are valid JSON Schema (or mean "absent") that this
+// codebase does not interpret; they must not fail the decode of the property or
+// its type, and must leave the element schema nil — exactly as
+// PropertyDefFromMap does. A non-nil zero definition here would marshal as
+// `{"type":""}`, inventing an element schema the declaration never intended and
+// diverging from the extraction read (#1655).
 func TestPropertyDefJSONTolerantItems(t *testing.T) {
 	for _, raw := range []string{
 		`{"type":"array","items":false}`,
 		`{"type":"array","items":[{"type":"string"}]}`,
 		`{"type":"array","items":null}`,
+		`{"type":"array","items":"string"}`,
 	} {
 		var def PropertyDef
 		require.NoError(t, json.Unmarshal([]byte(raw), &def), raw)
 		assert.Equal(t, "array", def.Type, raw)
-		// A non-object items (false, a tuple array) decodes to an empty
-		// definition while null leaves the pointer nil; the invariant that
-		// matters is "declares no element type".
-		if def.Items != nil {
-			assert.Empty(t, def.Items.Type, raw)
-		}
+		assert.Nil(t, def.Items, "%s: a non-object items declares no element type", raw)
 	}
+}
+
+// A legacy declaration that stores a bare scalar items (`"items":"string"`) must
+// canonicalise identically through both decoders: the compiled parity view
+// decodes through UnmarshalJSON, the extraction parity view builds through
+// PropertyDefFromMap, and the gate compares the marshalled forms (#1655).
+func TestPropertyDefDecodersAgreeOnBareScalarItems(t *testing.T) {
+	legacy := map[string]any{
+		"type":        "array",
+		"items":       "string",
+		"description": "One or more THEN clauses. E.g. [the user is authenticated]",
+	}
+
+	fromMap := PropertyDefFromMap(legacy)
+
+	raw, err := json.Marshal(legacy)
+	require.NoError(t, err)
+	var fromJSON PropertyDef
+	require.NoError(t, json.Unmarshal(raw, &fromJSON))
+
+	require.Nil(t, fromMap.Items)
+	require.Nil(t, fromJSON.Items)
+
+	canonicalMap, err := json.Marshal(fromMap)
+	require.NoError(t, err)
+	canonicalJSON, err := json.Marshal(fromJSON)
+	require.NoError(t, err)
+	assert.Equal(t, string(canonicalMap), string(canonicalJSON))
+	assert.NotContains(t, string(canonicalJSON), `"items"`)
 }
 
 func TestPropertyDefPromptTypeLabel(t *testing.T) {

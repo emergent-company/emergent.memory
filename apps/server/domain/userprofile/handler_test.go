@@ -20,7 +20,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
@@ -132,7 +132,7 @@ func newAvatarTestHandler(t *testing.T, repo profileRepo, store avatarStore) *Ha
 	return NewHandler(newTestAvatarService(repo, store))
 }
 
-func newAvatarEchoContext(method string, body io.Reader, contentType string, userID string) (echo.Context, *httptest.ResponseRecorder) {
+func newAvatarEchoContext(method string, body io.Reader, contentType string, userID string) (*echo.Context, *httptest.ResponseRecorder) {
 	req := httptest.NewRequest(method, "/api/user/avatar", body)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)

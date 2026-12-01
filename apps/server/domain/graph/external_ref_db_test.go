@@ -3,7 +3,6 @@ package graph_test
 import (
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/graph"
@@ -25,7 +24,7 @@ func cloneProps(m map[string]any) map[string]any {
 // claimed and transitioned — the canonical ID is the only handle it needs.
 func TestUpsertByExternalRefIsKeylessAndClaimable(t *testing.T) {
 	ctx, svc, db, _, projectID := setupInitialStatusTest(t)
-	sourceID := uuid.New()
+	sourceID := createTestSource(t, ctx, db, projectID, "external mirror")
 	ref := graph.NewExternalRef(sourceID, "acme/repo#7", "")
 
 	firstProps := map[string]any{
@@ -100,7 +99,7 @@ func TestUpsertByExternalRefIsKeylessAndClaimable(t *testing.T) {
 // leaving two claimable lanes for one reviewer.
 func TestExternalRefIdentityIsUniquePerHead(t *testing.T) {
 	ctx, svc, db, _, projectID := setupInitialStatusTest(t)
-	sourceID := uuid.New()
+	sourceID := createTestSource(t, ctx, db, projectID, "external mirror")
 	ref := graph.NewExternalRef(sourceID, "acme/repo#7", "security")
 
 	resp, created, err := svc.CreateOrUpdateByExternalRef(ctx, projectID, &graph.CreateGraphObjectRequest{
@@ -145,7 +144,7 @@ func TestExternalRefIdentityIsUniquePerHead(t *testing.T) {
 // beside it.
 func TestExternalRefRestoresATombstonedHead(t *testing.T) {
 	ctx, svc, db, _, projectID := setupInitialStatusTest(t)
-	sourceID := uuid.New()
+	sourceID := createTestSource(t, ctx, db, projectID, "external mirror")
 	ref := graph.NewExternalRef(sourceID, "acme/repo#8", "")
 
 	first, created, err := svc.CreateOrUpdateByExternalRef(ctx, projectID, &graph.CreateGraphObjectRequest{

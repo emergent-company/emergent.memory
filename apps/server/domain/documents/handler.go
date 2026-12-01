@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/internal/storage"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -130,7 +130,7 @@ func NewHandler(
 // @Failure      401 {object} apperror.Error
 // @Router       /api/documents [get]
 // @Security     bearerAuth
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -242,7 +242,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/documents/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetByID(c echo.Context) error {
+func (h *Handler) GetByID(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -276,7 +276,7 @@ func (h *Handler) GetByID(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/documents/{id}/versions [get]
 // @Security     bearerAuth
-func (h *Handler) GetVersionHistory(c echo.Context) error {
+func (h *Handler) GetVersionHistory(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -310,7 +310,7 @@ func (h *Handler) GetVersionHistory(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Router       /api/documents [post]
 // @Security     bearerAuth
-func (h *Handler) Create(c echo.Context) error {
+func (h *Handler) Create(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -400,7 +400,7 @@ func (h *Handler) processNewDocument(ctx context.Context, projectID, documentID 
 // @Failure      404 {object} apperror.Error
 // @Router       /api/documents/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) Delete(c echo.Context) error {
+func (h *Handler) Delete(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -433,7 +433,7 @@ func (h *Handler) Delete(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Router       /api/documents [delete]
 // @Security     bearerAuth
-func (h *Handler) BulkDelete(c echo.Context) error {
+func (h *Handler) BulkDelete(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -468,7 +468,7 @@ func (h *Handler) BulkDelete(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Router       /api/documents/source-types [get]
 // @Security     bearerAuth
-func (h *Handler) GetSourceTypes(c echo.Context) error {
+func (h *Handler) GetSourceTypes(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -495,7 +495,7 @@ func (h *Handler) GetSourceTypes(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Router       /api/documents/source-counts [get]
 // @Security     bearerAuth
-func (h *Handler) GetSourceCounts(c echo.Context) error {
+func (h *Handler) GetSourceCounts(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -553,7 +553,7 @@ func parsePositiveInt(s string, min, max int) (int, error) {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/documents/{id}/content [get]
 // @Security     bearerAuth
-func (h *Handler) GetContent(c echo.Context) error {
+func (h *Handler) GetContent(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -597,7 +597,7 @@ func (h *Handler) GetContent(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/documents/{id}/deletion-impact [get]
 // @Security     bearerAuth
-func (h *Handler) GetDeletionImpact(c echo.Context) error {
+func (h *Handler) GetDeletionImpact(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -630,7 +630,7 @@ func (h *Handler) GetDeletionImpact(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Router       /api/documents/deletion-impact [post]
 // @Security     bearerAuth
-func (h *Handler) BulkDeletionImpact(c echo.Context) error {
+func (h *Handler) BulkDeletionImpact(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -669,7 +669,7 @@ func (h *Handler) BulkDeletionImpact(c echo.Context) error {
 // @Failure      503 {object} apperror.Error "Storage service unavailable"
 // @Router       /api/documents/{id}/download [get]
 // @Security     bearerAuth
-func (h *Handler) Download(c echo.Context) error {
+func (h *Handler) Download(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -731,7 +731,7 @@ func (h *Handler) Download(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/documents/{id}/extraction-summary [get]
 // @Security     bearerAuth
-func (h *Handler) GetExtractionSummary(c echo.Context) error {
+func (h *Handler) GetExtractionSummary(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -765,7 +765,7 @@ func (h *Handler) GetExtractionSummary(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/documents/{id}/retry-extraction [post]
 // @Security     bearerAuth
-func (h *Handler) RetryExtraction(c echo.Context) error {
+func (h *Handler) RetryExtraction(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {

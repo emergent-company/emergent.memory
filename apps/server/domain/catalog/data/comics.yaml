@@ -1,0 +1,272 @@
+name: schemaorg
+# Graphic and short-form works, kept on one shelf. schema.org puts the comics
+# family on four different branches — ComicStory on CreativeWork, ComicCoverArt
+# under both ComicStory and CoverArt, ComicIssue under PublicationIssue and
+# ComicSeries under Periodical — so this file cannot be one subtree, and it also
+# carries the works that sit beside comics on that shelf: cover art, sequential
+# art, drawing, sheet music and the short story. They share a file because they are
+# read, cited and catalogued together, not because they share a parent.
+objectTypeSchemas:
+- name: ComicStory
+  label: Comic Story
+  description: One indivisible, reprintable unit of a comic, such as an interior story, a cover or backmatter.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - comic
+  - comic story
+  - comic strip
+  ui:
+    icon: lucide--book-open
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: Story title.
+    description:
+      type: string
+      description: What the story is about.
+    penciler:
+      type: string
+      title: Penciler
+      description: Artist who drew the pencils.
+    inker:
+      type: string
+      title: Inker
+      description: Artist who inked the pages.
+    colorist:
+      type: string
+      title: Colorist
+      description: Artist who coloured the pages.
+    letterer:
+      type: string
+      title: Letterer
+      description: Artist who lettered the pages.
+  required:
+  - name
+- name: ComicCoverArt
+  label: Comic Cover Art
+  description: The artwork on the cover of a comic, which is itself a comic story.
+  category: creative
+  parent: ComicStory
+  labels:
+  - comic cover
+  - comic cover art
+  ui:
+    icon: tabler--palette
+    color: '#C2410C'
+  properties:
+    name:
+      type: string
+      description: Cover title or description.
+    description:
+      type: string
+      description: What the cover shows.
+    variant:
+      type: string
+      title: Variant
+      description: Variant label when the issue shipped several covers.
+    url:
+      type: url
+      description: Where the cover image can be seen.
+  required:
+  - name
+- name: ComicIssue
+  label: Comic Issue
+  description: One issue of a comic series, identified by its series name and volume.
+  category: media
+  parent: PublicationIssue
+  labels:
+  - comic issue
+  - comic book issue
+  ui:
+    icon: tabler--article
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Issue title, usually the series name and number.
+    issue_number:
+      type: string
+      title: Issue number
+      description: Number of the issue within its volume.
+    volume_number:
+      type: string
+      title: Volume number
+      description: Volume the issue belongs to.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    variant_cover:
+      type: string
+      title: Variant cover
+      description: Variant cover the issue was shipped with, when it had more than one.
+  required:
+  - name
+- name: ComicSeries
+  label: Comic Series
+  description: A sequential publication of comic stories under one unifying title.
+  category: media
+  parent: Periodical
+  labels:
+  - comic series
+  - comic title
+  ui:
+    icon: tabler--article
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: Series title.
+    description:
+      type: string
+      description: What the series is about and who publishes it.
+    publisher:
+      type: string
+      description: Publisher of the series.
+    start_date:
+      type: date
+      title: Started
+      description: When the series began (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: Ended
+      description: When it ended, if it has (YYYY-MM-DD).
+  required:
+  - name
+- name: CoverArt
+  label: Cover Art
+  description: The artwork on the outer surface of a creative work, such as an album sleeve or a book jacket.
+  category: creative
+  parent: VisualArtwork
+  labels:
+  - cover artwork
+  - album cover
+  ui:
+    icon: tabler--palette
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      description: Cover title or description.
+    description:
+      type: string
+      description: What the cover depicts.
+    artist_name:
+      type: string
+      title: Artist
+      description: Artist who made the cover.
+    url:
+      type: url
+      description: Where the cover image can be seen.
+  required:
+  - name
+- name: SequentialArt
+  label: Sequential Art
+  description: Art that deploys images in a specific order to tell a story or convey information.
+  category: creative
+  parent: Book
+  labels:
+  - bande dessinee
+  - graphic storytelling
+  ui:
+    icon: tabler--palette
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Title of the work.
+    description:
+      type: string
+      description: What it narrates.
+    artist_name:
+      type: string
+      title: Artist
+      description: Artist or collective that made it.
+    url:
+      type: url
+      description: Where it is published.
+  required:
+  - name
+- name: Drawing
+  label: Drawing
+  description: A picture or diagram made with a pencil, pen or crayon rather than with paint.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - sketch
+  - illustration
+  ui:
+    icon: lucide--pen
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      description: Title of the drawing.
+    description:
+      type: string
+      description: What it depicts.
+    artist_name:
+      type: string
+      title: Artist
+      description: Artist who made it.
+    url:
+      type: url
+      description: Where it can be seen.
+  required:
+  - name
+- name: SheetMusic
+  label: Sheet Music
+  description: Printed music, as opposed to performed or recorded music.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - sheet music
+  - printed music
+  ui:
+    icon: tabler--music
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: Title of the piece.
+    description:
+      type: string
+      description: What the edition contains and who arranged it.
+    composer:
+      type: string
+      description: Composer of the piece.
+    url:
+      type: url
+      description: Where the edition is published.
+  required:
+  - name
+- name: ShortStory
+  label: Short Story
+  description: A brief work of narrative prose, usually published on its own or in a collection.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - short story
+  - tale
+  ui:
+    icon: lucide--book
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Story title.
+    description:
+      type: string
+      description: What the story is about.
+    author_name:
+      type: string
+      title: Author
+      description: Name of the author.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+  required:
+  - name

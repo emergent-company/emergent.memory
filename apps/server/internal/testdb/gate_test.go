@@ -103,6 +103,27 @@ func TestApplyRoundTripsEscapedCredentials(t *testing.T) {
 	}
 }
 
+// TestSkipOrFatalSkipsWithoutRequireDB pins the local half of the contract in
+// gate.go: when REQUIRE_DB is unset a missing database skips the test instead of
+// failing it. The DB-backed suites reach this behaviour through
+// SetupTestDBOrFail, which is why a host with no Postgres must report SKIP
+// rather than FAIL (issue #1662).
+func TestSkipOrFatalSkipsWithoutRequireDB(t *testing.T) {
+	t.Setenv(RequireEnv, "")
+
+	continued := false
+	t.Run("missing database", func(t *testing.T) {
+		SkipOrFatal(t, UnavailableMsg, "connection refused")
+		continued = true
+	})
+	if continued {
+		t.Fatal("SkipOrFatal returned instead of skipping the test when REQUIRE_DB is unset")
+	}
+	if t.Failed() {
+		t.Fatal("SkipOrFatal failed the test instead of skipping it")
+	}
+}
+
 func TestURL(t *testing.T) {
 	t.Setenv(URLEnv, "")
 	if _, ok := URL(); ok {

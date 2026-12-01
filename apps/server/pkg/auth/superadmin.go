@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -63,7 +63,7 @@ func IsSuperadminFull(ctx context.Context, db bun.IDB) (bool, error) {
 // core.superadmins via lookupSuperadminRole (the same canonical boundary the
 // superadmin handler-layer gates and superadmin.Repository.IsSuperadminFull
 // rely on), so no caller-supplied value can self-satisfy it.
-func (m *Middleware) requireSuperadminRole(c echo.Context, admit func(role string) bool) error {
+func (m *Middleware) requireSuperadminRole(c *echo.Context, admit func(role string) bool) error {
 	user := GetUser(c)
 	if user == nil {
 		return apperror.ErrUnauthorized
@@ -92,7 +92,7 @@ func (m *Middleware) requireSuperadminRole(c echo.Context, admit func(role strin
 // superadmin", it does not widen readonly to full.
 func (m *Middleware) RequireSuperadmin() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if err := m.requireSuperadminRole(c, func(role string) bool {
 				return role == RoleSuperadminFull || role == RoleSuperadminReadonly
 			}); err != nil {
@@ -109,7 +109,7 @@ func (m *Middleware) RequireSuperadmin() echo.MiddlewareFunc {
 // token (which an org_admin can mint) or a bare admin token.
 func (m *Middleware) RequireSuperadminFull() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if err := m.requireSuperadminRole(c, func(role string) bool {
 				return role == RoleSuperadminFull
 			}); err != nil {

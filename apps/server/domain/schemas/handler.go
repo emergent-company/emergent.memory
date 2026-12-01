@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -26,7 +26,8 @@ func NewHandler(svc *Service) *Handler {
 
 // GetCompiledTypes handles GET /api/schemas/projects/:projectId/compiled-types
 // @Summary      Get compiled types
-// @Description  Returns compiled object and relationship type definitions for a project based on installed schemas
+// @Description  Returns compiled object and relationship type definitions for a project: what its installed schemas declare, its own authored (custom, no-schema) registry types, and the projected ancestor rows that make a declared parent resolvable. A pack declaration wins over a registry row of the same name, matched case-insensitively.
+// @Description  Each object type reports its hierarchy: "parent" is the single supertype it declares (empty means a child of the reserved root Thing), "projected" is true for an ancestor row that exists only to make a descendant's chain resolvable, "ancestors" is the resolved nearest-first chain ending at the root, and "resolvedProperties"/"resolvedRequired" are the effective set merged over that chain. "properties"/"required" stay the type's own declarations.
 // @Tags         schemas
 // @Accept       json
 // @Produce      json
@@ -37,7 +38,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/compiled-types [get]
 // @Security     bearerAuth
-func (h *Handler) GetCompiledTypes(c echo.Context) error {
+func (h *Handler) GetCompiledTypes(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -65,7 +66,7 @@ func (h *Handler) GetCompiledTypes(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/available [get]
 // @Security     bearerAuth
-func (h *Handler) GetAvailablePacks(c echo.Context) error {
+func (h *Handler) GetAvailablePacks(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -100,7 +101,7 @@ func (h *Handler) GetAvailablePacks(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId} [get]
 // @Security     bearerAuth
-func (h *Handler) ListPacks(c echo.Context) error {
+func (h *Handler) ListPacks(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.NewBadRequest("projectId is required")
@@ -166,7 +167,7 @@ func (h *Handler) ListPacks(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/installed [get]
 // @Security     bearerAuth
-func (h *Handler) GetInstalledPacks(c echo.Context) error {
+func (h *Handler) GetInstalledPacks(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -186,6 +187,7 @@ func (h *Handler) GetInstalledPacks(c echo.Context) error {
 // @Description  Assigns a schema to a project, making its types available for use.
 // @Description  When dry_run=true, returns a full conflict/merge preview (HTTP 200) without making changes.
 // @Description  When merge=true, additively merges incoming type schemas into existing registered types.
+// @Description  A declared parent whose ancestors the project does not hold is materialised from the catalogue: those ancestors are reported in "projected_types" and are never one of the pack's declarations. Every type the pack declares is accounted for in exactly one outcome list: "installed_types" (no live row, or only a projected one, so this install wrote the definition), "replaced_types" (already supplied by this same pack and registry scope, so the upgrade replaces its definition), "merged_types" (the name already exists under another owner and this request asked to merge it, so the schema was additively extended), "skipped_types" (the name already exists under another owner and no merge was asked, so the stored definition stands and a same-scope owner is re-pointed at this pack — the divergence is detailed in "shadowed_types"/"conflicts"), or "retired_types" (the project retired the name, so the pack's declaration is filtered and no row is written).
 // @Tags         schemas
 // @Accept       json
 // @Produce      json
@@ -199,7 +201,7 @@ func (h *Handler) GetInstalledPacks(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/assign [post]
 // @Security     bearerAuth
-func (h *Handler) AssignPack(c echo.Context) error {
+func (h *Handler) AssignPack(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -243,13 +245,12 @@ func mergePreviewBindErrorMessage(err error) string {
 	// error so the client-facing message is built from the field name, not from
 	// Echo's "code=400, message=..." rendering.
 	if echoErr, ok := errors.AsType[*echo.HTTPError](err); ok {
-		switch {
-		case echoErr.Internal != nil:
-			err = echoErr.Internal
-		case echoErr.Message != nil:
-			if msg, ok := echoErr.Message.(string); ok {
-				err = errors.New(msg)
-			}
+		// v5 moved the wrapped cause behind Unwrap() and made Message a plain
+		// string, so both cases are reachable here.
+		if inner := echoErr.Unwrap(); inner != nil {
+			err = inner
+		} else if echoErr.Message != "" {
+			err = errors.New(echoErr.Message)
 		}
 	}
 
@@ -280,7 +281,7 @@ func mergePreviewBindErrorMessage(err error) string {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/merge-preview [post]
 // @Security     bearerAuth
-func (h *Handler) PreviewMerge(c echo.Context) error {
+func (h *Handler) PreviewMerge(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.NewBadRequest("projectId is required")
@@ -318,7 +319,7 @@ func (h *Handler) PreviewMerge(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/assignments/{assignmentId} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateAssignment(c echo.Context) error {
+func (h *Handler) UpdateAssignment(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	assignmentID := c.Param("assignmentId")
@@ -353,7 +354,7 @@ func (h *Handler) UpdateAssignment(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/assignments/{assignmentId} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteAssignment(c echo.Context) error {
+func (h *Handler) DeleteAssignment(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	assignmentID := c.Param("assignmentId")
@@ -371,6 +372,7 @@ func (h *Handler) DeleteAssignment(c echo.Context) error {
 // CreatePack handles POST /api/schemas
 // @Summary      Create schema
 // @Description  Creates a new schema in the global registry with object type schemas, relationship schemas, and optional UI/extraction configs
+// @Description  An object type definition may declare a single "parent" supertype; a type that declares none is resolved as a child of the reserved root Thing. A parent the project does not hold is materialised as a projected ancestor when the schema is installed.
 // @Tags         schemas
 // @Accept       json
 // @Produce      json
@@ -381,7 +383,7 @@ func (h *Handler) DeleteAssignment(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas [post]
 // @Security     bearerAuth
-func (h *Handler) CreatePack(c echo.Context) error {
+func (h *Handler) CreatePack(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	// Determine project ID from auth context
@@ -430,7 +432,7 @@ func (h *Handler) CreatePack(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/{packId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetPack(c echo.Context) error {
+func (h *Handler) GetPack(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	packID := c.Param("packId")
@@ -454,6 +456,7 @@ func (h *Handler) GetPack(c echo.Context) error {
 // UpdatePack handles PUT /api/schemas/:packId
 // @Summary      Update schema
 // @Description  Partially updates an existing schema in the global registry
+// @Description  An object type definition may declare a single "parent" supertype, the same as on create; a parent the project does not hold is materialised as a projected ancestor when the schema is re-installed.
 // @Tags         schemas
 // @Accept       json
 // @Produce      json
@@ -466,7 +469,7 @@ func (h *Handler) GetPack(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/{packId} [put]
 // @Security     bearerAuth
-func (h *Handler) UpdatePack(c echo.Context) error {
+func (h *Handler) UpdatePack(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	packID := c.Param("packId")
@@ -506,7 +509,7 @@ func (h *Handler) UpdatePack(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/{packId} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeletePack(c echo.Context) error {
+func (h *Handler) DeletePack(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	packID := c.Param("packId")
@@ -539,7 +542,7 @@ func (h *Handler) DeletePack(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/history [get]
 // @Security     bearerAuth
-func (h *Handler) GetSchemaHistory(c echo.Context) error {
+func (h *Handler) GetSchemaHistory(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -567,7 +570,7 @@ func (h *Handler) GetSchemaHistory(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/pack-claims [get]
 // @Security     bearerAuth
-func (h *Handler) GetPackClaims(c echo.Context) error {
+func (h *Handler) GetPackClaims(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -595,7 +598,7 @@ func (h *Handler) GetPackClaims(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/validate [get]
 // @Security     bearerAuth
-func (h *Handler) ValidateObjects(c echo.Context) error {
+func (h *Handler) ValidateObjects(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -624,7 +627,7 @@ func (h *Handler) ValidateObjects(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/migrate [post]
 // @Security     bearerAuth
-func (h *Handler) MigrateTypes(c echo.Context) error {
+func (h *Handler) MigrateTypes(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -662,7 +665,7 @@ func (h *Handler) MigrateTypes(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/migrate/preview [post]
 // @Security     bearerAuth
-func (h *Handler) PreviewMigration(c echo.Context) error {
+func (h *Handler) PreviewMigration(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -700,7 +703,7 @@ func (h *Handler) PreviewMigration(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/migrate/execute [post]
 // @Security     bearerAuth
-func (h *Handler) ExecuteMigration(c echo.Context) error {
+func (h *Handler) ExecuteMigration(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -744,7 +747,7 @@ func (h *Handler) ExecuteMigration(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/migrate/rollback [post]
 // @Security     bearerAuth
-func (h *Handler) RollbackMigration(c echo.Context) error {
+func (h *Handler) RollbackMigration(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -782,7 +785,7 @@ func (h *Handler) RollbackMigration(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/migrate/commit [post]
 // @Security     bearerAuth
-func (h *Handler) CommitMigrationArchive(c echo.Context) error {
+func (h *Handler) CommitMigrationArchive(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -821,7 +824,7 @@ func (h *Handler) CommitMigrationArchive(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schemas/projects/{projectId}/migration-jobs/{jobId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetMigrationJobStatus(c echo.Context) error {
+func (h *Handler) GetMigrationJobStatus(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -79,9 +78,11 @@ func (s *Server) uiPlatformEmailSettingsSave(c echo.Context) error {
 		SMTPTLS:      strings.TrimSpace(c.FormValue("smtpTls")),
 	}
 	if _, err := s.memory.UpdateInstanceEmailSettings(c.Request().Context(), in); err != nil {
-		return c.Redirect(http.StatusSeeOther, "/settings/platform/email?err="+url.QueryEscape(userFacingError(err).Error()))
+		redirectAfterMutation(c, "/settings/platform/email?err="+url.QueryEscape(userFacingError(err).Error()))
+		return nil
 	}
-	return c.Redirect(http.StatusSeeOther, "/settings/platform/email?updated=1")
+	redirectAfterMutation(c, "/settings/platform/email?updated=1")
+	return nil
 }
 
 // uiPlatformEmailSettingsTest sends a test message with the saved settings.
@@ -92,7 +93,9 @@ func (s *Server) uiPlatformEmailSettingsTest(c echo.Context) error {
 	to := strings.TrimSpace(c.FormValue("to"))
 	err := s.memory.TestInstanceEmail(c.Request().Context(), to)
 	if err != nil {
-		return c.Redirect(http.StatusSeeOther, "/settings/platform/email?testerr="+url.QueryEscape(userFacingError(err).Error()))
+		redirectAfterMutation(c, "/settings/platform/email?testerr="+url.QueryEscape(userFacingError(err).Error()))
+		return nil
 	}
-	return c.Redirect(http.StatusSeeOther, "/settings/platform/email?tested=1")
+	redirectAfterMutation(c, "/settings/platform/email?tested=1")
+	return nil
 }

@@ -9,6 +9,11 @@ go 1.25.0
 // the CLI at /build/cli (see deploy/self-hosted/Dockerfile.server).
 replace github.com/emergent-company/emergent.memory/apps/server/pkg/sdk => ../../apps/server/pkg/sdk
 
+// The bundle rules are shared with the server: `memory skills validate` and
+// `memory skills import` run the same walker the server enforces, from the same
+// module, so the two cannot drift.
+replace github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle => ../../apps/server/pkg/skillbundle
+
 require (
 	github.com/a-h/templ v0.3.1001
 	github.com/atotto/clipboard v0.1.4
@@ -18,6 +23,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.1-0.20250404203927-76690c660834
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/emergent-company/emergent.memory/apps/server/pkg/sdk v0.82.0
+	github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle v0.0.0
 	github.com/fatih/color v1.18.0
 	github.com/go-resty/resty/v2 v2.17.1
 	github.com/joho/godotenv v1.5.1

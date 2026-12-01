@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/internal/testdb"
@@ -53,8 +53,7 @@ func TestEnqueueWorkItemResolvesDefinitionOnlyAgent(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c := e.NewContext(req, rec)
 		c.Set(string(auth.UserContextKey), &auth.AuthUser{ProjectID: projectID})
-		c.SetParamNames("projectId", "name")
-		c.SetParamValues(projectID, DefaultQueueName)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "name", Value: DefaultQueueName}})
 		return rec, h.EnqueueWorkItem(c)
 	}
 

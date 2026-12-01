@@ -27,6 +27,19 @@ import (
 //	      - title: Obligations
 //	        relation: has_obligation   # a bare string is accepted too
 //
+// A type may also declare a `layout` — the device object-card body — plus the
+// per-layout slot keys that each name one property whose value fills a slot:
+//
+//	ui:
+//	  view:
+//	    layout: media        # media | teaser | stat (absent → no card layout)
+//	    subtitle: role       # media/stat: property whose value is the subtitle
+//	    inline: [email, born] # media: the two facts (reuse the inline vocabulary)
+//	    date: decided_on     # teaser: property whose value is the date
+//	    text: summary        # teaser: property whose value is the clamped text
+//	    number: capacity_mwh # stat: property whose value is the number
+//	    unit: capacity_unit  # stat: property whose value is the unit
+//
 // The vocabulary is deliberately closed: no expressions, no templating, no
 // HTML. A view is data written by a schema pack, and the renderer must stay
 // safe for packs it has never seen. Anything the parser does not recognise is
@@ -53,6 +66,21 @@ type typeUIView struct {
 	// trailing group. Defaults to true: a relationship type an author forgot
 	// about must still be visible.
 	More bool
+	// Layout declares the object-card body the device card draws: "media",
+	// "teaser" or "stat". Empty means "no card layout", so a card host falls
+	// back to the flattened entity row.
+	Layout string
+	// Subtitle names the property whose value is the media/stat subtitle.
+	Subtitle string
+	// Date names the property whose value is the teaser's date line.
+	Date string
+	// Text names the property whose value is the teaser's three-line-clamped
+	// text.
+	Text string
+	// Number names the property whose value is the stat's number.
+	Number string
+	// Unit names the property whose value is the stat's unit.
+	Unit string
 }
 
 // typeUISection is one declared relationship group.
@@ -102,6 +130,12 @@ type rawUIView struct {
 	Inline   []string       `json:"inline"`
 	Sections []rawUISection `json:"sections"`
 	More     *bool          `json:"more"`
+	Layout   string         `json:"layout"`
+	Subtitle string         `json:"subtitle"`
+	Date     string         `json:"date"`
+	Text     string         `json:"text"`
+	Number   string         `json:"number"`
+	Unit     string         `json:"unit"`
 }
 
 // rawUISection mirrors one section. Relation accepts a string or a list.
@@ -169,11 +203,22 @@ func parseTypeUIView(raw json.RawMessage) (*typeUIView, error) {
 	if r.More != nil {
 		view.More = *r.More
 	}
+	switch r.Layout {
+	case "", "media", "teaser", "stat":
+		view.Layout = r.Layout
+	default:
+		return nil, fmt.Errorf("ui.view.layout: must be media, teaser or stat")
+	}
 	for _, name := range r.Inline {
 		if name = strings.TrimSpace(name); name != "" {
 			view.Inline = append(view.Inline, name)
 		}
 	}
+	view.Subtitle = strings.TrimSpace(r.Subtitle)
+	view.Date = strings.TrimSpace(r.Date)
+	view.Text = strings.TrimSpace(r.Text)
+	view.Number = strings.TrimSpace(r.Number)
+	view.Unit = strings.TrimSpace(r.Unit)
 	for i, rs := range r.Sections {
 		if len(rs.Relation) == 0 {
 			return nil, fmt.Errorf("ui.view.sections[%d]: relation is required", i)
@@ -197,7 +242,7 @@ func parseTypeUIView(raw json.RawMessage) (*typeUIView, error) {
 			Limit:    rs.Limit,
 		})
 	}
-	if len(view.Sections) == 0 && len(view.Inline) == 0 {
+	if len(view.Sections) == 0 && len(view.Inline) == 0 && view.Layout == "" {
 		return nil, nil
 	}
 	return view, nil

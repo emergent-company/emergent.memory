@@ -78,6 +78,14 @@ func (s *ChatLifecycleSuite) conversationArchived(id string) bool {
 	return archived
 }
 
+// conversationTitle reads the persisted title for a conversation id.
+func (s *ChatLifecycleSuite) conversationTitle(id string) string {
+	var title string
+	err := s.DB().NewRaw(`SELECT title FROM kb.chat_conversations WHERE id = ?::uuid`, id).Scan(s.Ctx, &title)
+	s.Require().NoError(err)
+	return title
+}
+
 // conversationExists reports whether a conversation row is still present, used
 // to prove a blocked delete was a no-op rather than merely absent from a read.
 func (s *ChatLifecycleSuite) conversationExists(id string) bool {
@@ -201,6 +209,40 @@ func (s *ChatLifecycleSuite) TestNonAdminReachesLifecycleRoutes() {
 	s.Require().Equal(http.StatusNotFound, resp.StatusCode,
 		"delete of a foreign private conversation must be 404, got %d: %s",
 		resp.StatusCode, resp.String())
+}
+
+// TestMemberCanRenameConversation covers issue #1723: rename is a member action
+// (chat:use), not an admin one, so the device credential — whose agents:read
+// expands to chat:use — can rename the conversation it is looking at. A
+// chat:use-only caller renames a project-shared conversation (200, title
+// persisted) and still fails closed (404, title untouched) on another user's
+// private conversation.
+func (s *ChatLifecycleSuite) TestMemberCanRenameConversation() {
+	token := "emt_lifecycle_rename"
+	s.Require().NoError(testutil.CreateTestAPIToken(s.Ctx, s.DB(),
+		testutil.AdminUser.ID, token, []string{"chat:use"}, s.ProjectID))
+
+	shared := s.seedSharedConversation(s.userBID)
+	resp := s.Client.PATCH("/api/chat/"+shared,
+		testutil.WithAuth(token), testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{"title": "Renamed from the chats list"}))
+	s.Require().Equal(http.StatusOK, resp.StatusCode,
+		"chat:use-only caller must reach rename (not the admin gate), got %d: %s",
+		resp.StatusCode, resp.String())
+	s.Require().Equal("Renamed from the chats list", s.conversationTitle(shared),
+		"rename must persist the new title")
+
+	// The private conversation of another user stays unreachable: 404 and no
+	// title change, so the predicate is enforced rather than merely hidden.
+	private := s.seedOwnedConversation(s.userBID)
+	resp = s.Client.PATCH("/api/chat/"+private,
+		testutil.WithAuth(token), testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{"title": "hijacked"}))
+	s.Require().Equal(http.StatusNotFound, resp.StatusCode,
+		"renaming a foreign private conversation must be 404, got %d: %s",
+		resp.StatusCode, resp.String())
+	s.Require().Equal("owner-secret", s.conversationTitle(private),
+		"a blocked rename must leave the foreign private title untouched")
 }
 
 // TestNonOwnerMemberSharedConversationLifecycle covers the spec's

@@ -1,6 +1,7 @@
 package blueprints
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -178,6 +179,42 @@ func TestDescribeCatalogInstallSeparatesProjectionsAndRefusals(t *testing.T) {
 	require.Equal(t, []string{"CreativeWork"}, retired.ProjectedTypes)
 }
 
+// TestDescribeCatalogInstallReportsRefusedRequestedNames pins the reporting gap
+// task 4.9 left: a request naming a catalogue type the project retired still
+// installs the rest, and the retired name is reported under Refused instead of
+// being silently subtracted from Types. Unknown keeps its narrower meaning — a
+// name the catalogue does not declare — so a retired catalogue type must not
+// move there. The list is deduplicated and drops empty names, and it reaches the
+// wire as "refused".
+func TestDescribeCatalogInstallReportsRefusedRequestedNames(t *testing.T) {
+	proj := catalog.Projection{
+		Types: []catalog.Type{
+			{Name: "Thing"},
+			{Name: "Movie", Parent: "Thing"},
+			{Name: "RetiredType", Parent: "Thing"},
+		},
+		Projected: []string{"Thing"},
+	}
+
+	res := describeCatalogInstall("pack-1", false, proj, nil, []string{"RetiredType", "RetiredType", ""}, nil)
+
+	require.Equal(t, []string{"Movie"}, res.Types,
+		"the legitimate requested type still installs")
+	require.Equal(t, []string{"RetiredType"}, res.Refused,
+		"the retired name is reported rather than silently dropped from Types")
+	require.Empty(t, res.Unknown,
+		"a catalogue type the project retired is not an unknown catalogue name")
+	require.Empty(t, res.ProjectedTypes,
+		"a refused name has no row from this install, so it was not materialised")
+
+	raw, err := json.Marshal(res)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"refused":["RetiredType"]`,
+		"the refusal reaches the HTTP response under the refused key")
+	require.NotContains(t, string(raw), `"unknown"`,
+		"an empty Unknown stays omitted so the retired name cannot be read as unknown")
+}
+
 func TestCatalogRefusedTypes(t *testing.T) {
 	// The three refusal decisions overlap in practice: ShadowedTypes details a
 	// skip, and an upgrade can both retire and skip the same name. Each name is
@@ -234,6 +271,40 @@ func TestCatalogExtendUnknown(t *testing.T) {
 	require.Equal(t, []string{"Nope"}, catalogExtendUnknown([]string{"Person", "Nope"}, []string{"Person"}))
 	require.Nil(t, catalogExtendUnknown([]string{"Person"}, []string{"Person"}))
 	require.Nil(t, catalogExtendUnknown(nil, []string{"Person"}))
+}
+
+// TestCatalogRequestedReservedRoot pins the selector behind the refusal: only a
+// name the caller passed is a reason to refuse, a case variant is matched as the
+// root by an install-path rule (see catalogRequestedReservedRoot), and a
+// spelling repeated in another case is named once.
+func TestCatalogRequestedReservedRoot(t *testing.T) {
+	require.Equal(t, []string{catalog.RootTypeName}, catalogRequestedReservedRoot([]string{catalog.RootTypeName}))
+	require.Equal(t, []string{catalog.RootTypeName}, catalogRequestedReservedRoot([]string{"Movie", catalog.RootTypeName}))
+	require.Equal(t, []string{catalog.RootTypeName}, catalogRequestedReservedRoot([]string{" Thing ", "THING", "thing"}),
+		"spellings of one name are reported once, in request order, trimmed")
+	require.Equal(t, []string{"THING"}, catalogRequestedReservedRoot([]string{"THING", "Movie", "thing"}),
+		"two spellings of the one refused name are named once, so the message carries the name and not every casing")
+	require.Nil(t, catalogRequestedReservedRoot([]string{"Movie", "Person"}),
+		"a request that never names the root is not the refusal's business")
+	require.Nil(t, catalogRequestedReservedRoot(nil))
+}
+
+// TestCatalogReservedRootMessageIsOneExplanation pins the shape of the text the
+// two failing request shapes in task 4.9 share: it names the root, says why it
+// cannot be installed, and states the consequence (nothing is installed, nothing
+// is silently dropped). The byte-for-byte equality of {"Thing"} and
+// {"Thing","Movie"} is asserted end-to-end in
+// TestInstallCatalogRefusesTheReservedRootWhereverItAppears.
+func TestCatalogReservedRootMessageIsOneExplanation(t *testing.T) {
+	alone := catalogReservedRootMessage([]string{catalog.RootTypeName})
+	require.Contains(t, alone, `"Thing"`)
+	require.Contains(t, alone, "implicit and declares nothing")
+	require.Contains(t, alone, "refused as a whole")
+	require.Contains(t, alone, "no other requested name is silently dropped")
+
+	both := catalogReservedRootMessage([]string{"Thing", "THING"})
+	require.Contains(t, both, `"Thing", "THING"`,
+		"every offending spelling is named, so the caller can find them all")
 }
 
 func TestCatalogConflictMessageNamesTheOwnerAndTheEscapeHatch(t *testing.T) {

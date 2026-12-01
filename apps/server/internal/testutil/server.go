@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 	"go.uber.org/fx"
 	"google.golang.org/adk/v2/session"
@@ -187,7 +187,12 @@ func NewTestServerWithLLM(testDB *TestDB) *TestServer {
 	testGraphCfg.Graph.MaxListLimit = 1000
 	testGraphCfg.Graph.DefaultListLimit = 100
 	graphRepo := graph.NewRepository(db, log, testGraphCfg)
-	graphSchemaProvider := graph.ProvideSchemaProvider(db, log)
+	// Wire the provider the way schemas.Module wires the composed server: over
+	// the effective type set, so a DB test validates a write against the same
+	// inherited properties, bounds, enums and required entries production does.
+	// ProvideSchemaProvider is still the declared-only constructor for unit
+	// tests that deliberately assert a declaration itself.
+	graphSchemaProvider := graph.ProvideSchemaProviderWithResolver(db, log, schemas.NewEffectiveTypeResolver())
 
 	// Wire embedding enqueuer so entity-create triggers async embedding jobs.
 	graphEmbJobsSvc := extraction.NewGraphEmbeddingJobsService(db, log, extraction.DefaultGraphEmbeddingConfig())
@@ -336,8 +341,6 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 
 	// Create Echo instance
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 
 	// Use custom error handler to properly handle apperror.Error types
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
@@ -374,7 +377,7 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 	protected.Use(authMiddleware.RequireAuth())
 
 	// Simple endpoint that returns user info (for testing auth)
-	protected.GET("/me", func(c echo.Context) error {
+	protected.GET("/me", func(c *echo.Context) error {
 		user := auth.GetUser(c)
 		if user == nil {
 			return echo.NewHTTPError(http.StatusUnauthorized, "No user in context")
@@ -393,7 +396,7 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 	scopedGroup := e.Group("/api/test/scoped")
 	scopedGroup.Use(authMiddleware.RequireAuth())
 	scopedGroup.Use(authMiddleware.RequireScopes("documents:read"))
-	scopedGroup.GET("", func(c echo.Context) error {
+	scopedGroup.GET("", func(c *echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]any{"message": "You have documents:read scope"})
 	})
 
@@ -401,7 +404,7 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 	projectGroup := e.Group("/api/test/project")
 	projectGroup.Use(authMiddleware.RequireAuth())
 	projectGroup.Use(authMiddleware.RequireProjectID())
-	projectGroup.GET("", func(c echo.Context) error {
+	projectGroup.GET("", func(c *echo.Context) error {
 		user := auth.GetUser(c)
 		return c.JSON(http.StatusOK, map[string]any{
 			"message":   "Project ID required endpoint",
@@ -475,7 +478,10 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 	testGraphCfg.Graph.MaxListLimit = 1000
 	testGraphCfg.Graph.DefaultListLimit = 100
 	graphRepo := graph.NewRepository(db, log, testGraphCfg)
-	graphSchemaProvider := graph.ProvideSchemaProvider(db, log)
+	// Effective set, matching schemas.Module's wiring (see
+	// NewTestServerWithLLM): a test through this harness must see the same
+	// inherited declarations the composed server enforces.
+	graphSchemaProvider := graph.ProvideSchemaProviderWithResolver(db, log, schemas.NewEffectiveTypeResolver())
 	graphSvc := graph.NewService(graphRepo, log, graphSchemaProvider, graph.ProvideInverseTypeProvider(db, log), embeddingsSvc, nil, nil, nil, nil, nil)
 	graphHandler := graph.NewHandler(graphSvc, testGraphCfg)
 	// A disabled governor keeps admission control out of the test server's hot

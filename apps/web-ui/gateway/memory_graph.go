@@ -318,12 +318,21 @@ func (m *MemoryClient) ListGraphObjectsPage(ctx context.Context, p ObjectListPar
 	return out.Items, out.NextCursor, nil
 }
 
-// CountObjects returns the total number of graph objects, optionally scoped to
-// a branch (GET /api/graph/objects/count).
-func (m *MemoryClient) CountObjects(ctx context.Context, branchID string) (int, error) {
+// CountObjects returns the number of graph objects matching the branch (when
+// set) and object type (when set) filters (GET /api/graph/objects/count). The
+// server has always accepted a type filter; passing it through is what lets a
+// caller count the live objects of one schema type.
+func (m *MemoryClient) CountObjects(ctx context.Context, branchID, typeName string) (int, error) {
 	path := "/api/graph/objects/count"
+	q := url.Values{}
 	if branchID != "" {
-		path += "?branch_id=" + url.QueryEscape(branchID)
+		q.Set("branch_id", branchID)
+	}
+	if typeName != "" {
+		q.Set("type", typeName)
+	}
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
 	}
 	var out struct {
 		Count int `json:"count"`

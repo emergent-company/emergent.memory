@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -49,12 +49,13 @@ func (h *Handler) validateTypeScopeKey(ctx context.Context, projectID, typeName 
 // GetProjectTypes handles GET /api/schema-registry/projects/:projectId
 // @Summary      List project types
 // @Description  Returns all object types registered for a project with optional filtering
+// @Description  Each entry names its immediate "parentType" in the object-type tree (absent for a root) and whether the row is "projected" — one that exists only to make a descendant's ancestor chain resolvable, so it has no pack declaration and is not offered to extraction.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
 // @Param        projectId path string true "Project ID (UUID)"
 // @Param        enabled_only query boolean false "Filter enabled types only (default true)" default(true)
-// @Param        source query string false "Filter by source" Enums(template,custom,discovered,all)
+// @Param        source query string false "Filter by source" Enums(template,custom,discovered,catalog,all)
 // @Param        search query string false "Search in type names"
 // @Param        namespace query string false "Namespace filter: omit for default (null-namespace only), specific value for that namespace, 'all' for all namespaces"
 // @Success      200 {array} SchemaRegistryEntryDTO "List of types"
@@ -63,7 +64,7 @@ func (h *Handler) validateTypeScopeKey(ctx context.Context, projectID, typeName 
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetProjectTypes(c echo.Context) error {
+func (h *Handler) GetProjectTypes(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -97,6 +98,7 @@ func (h *Handler) GetProjectTypes(c echo.Context) error {
 // GetObjectType handles GET /api/schema-registry/projects/:projectId/types/:typeName
 // @Summary      Get object type
 // @Description  Returns a specific object type definition including incoming/outgoing relationships
+// @Description  "parentType" is the type's immediate supertype (absent for a root); "projected" marks a row the registry materialised only so a descendant's ancestor chain resolves.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -109,7 +111,7 @@ func (h *Handler) GetProjectTypes(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/types/{typeName} [get]
 // @Security     bearerAuth
-func (h *Handler) GetObjectType(c echo.Context) error {
+func (h *Handler) GetObjectType(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -138,6 +140,7 @@ func (h *Handler) GetObjectType(c echo.Context) error {
 // GetTypeVersionHistory handles GET /api/schema-registry/projects/:projectId/types/:typeName/versions
 // @Summary      Get object type version history
 // @Description  Returns the persisted version history for a registered object type, newest first. A retired type's history is readable under the archived spelling RetireType returned; its definition read remains a 404.
+// @Description  Each snapshot carries "parentType", the parent edge in force when that version was written — not the live edge — so a re-parent is visible at the version where it happened. A direct child of the reserved root reports the root when its stored edge names it; the field is absent when the snapshot recorded no edge (a row written before the hierarchy column existed).
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -150,7 +153,7 @@ func (h *Handler) GetObjectType(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/types/{typeName}/versions [get]
 // @Security     bearerAuth
-func (h *Handler) GetTypeVersionHistory(c echo.Context) error {
+func (h *Handler) GetTypeVersionHistory(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -189,7 +192,7 @@ func (h *Handler) GetTypeVersionHistory(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/stats [get]
 // @Security     bearerAuth
-func (h *Handler) GetTypeStats(c echo.Context) error {
+func (h *Handler) GetTypeStats(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -210,6 +213,7 @@ func (h *Handler) GetTypeStats(c echo.Context) error {
 // CreateType handles POST /api/schema-registry/projects/:projectId/types
 // @Summary      Register custom type
 // @Description  Registers a new custom object type for a project with JSON schema, UI config, and extraction config
+// @Description  "parent" names the single supertype the type specialises; omitted (or blank) makes it a child of the reserved root Thing, and a name that is a case variant of the root is normalised to it. A parent the project does not hold is resolved against the shipped catalogue and its ancestor chain is materialised as projected rows, which the response reports in "projectedAncestors"; the created type itself carries "parentType" and "projected": false. An invalid edge (a cycle, or a parent the catalogue cannot resolve) is a 400, and so is a type_name that is the reserved root Thing — it is implicit and declares nothing.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -222,7 +226,7 @@ func (h *Handler) GetTypeStats(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/types [post]
 // @Security     bearerAuth
-func (h *Handler) CreateType(c echo.Context) error {
+func (h *Handler) CreateType(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -238,7 +242,11 @@ func (h *Handler) CreateType(c echo.Context) error {
 	if req.TypeName == "" {
 		return apperror.NewBadRequest("type_name is required")
 	}
-	if err := schemas.ValidateTypeName(req.TypeName); err != nil {
+	// The create-time rule refuses a create that names the reserved root (#1555):
+	// the root is implicit and declares nothing, so creating it would write the
+	// root row #1510/#1515 removed from the catalogue path. It stays a bad request
+	// (design D3) and is answered before anything reaches the repository.
+	if err := schemas.ValidateCreateTypeName(req.TypeName); err != nil {
 		return apperror.NewBadRequest(err.Error())
 	}
 	if len(req.JSONSchema) == 0 {
@@ -275,6 +283,7 @@ func (h *Handler) CreateType(c echo.Context) error {
 // UpdateType handles PUT /api/schema-registry/projects/:projectId/types/:typeName
 // @Summary      Update registered type
 // @Description  Updates an existing type in the project schema registry. Bumps schema_version when json_schema changes.
+// @Description  "parent" re-parents the type; an omitted or blank field preserves the stored edge, so an older client cannot empty a tree it does not know about. A re-parent is a version, so it bumps schema_version, and the version history reports the edge each snapshot was written under ("parentType"). A parent the project does not hold is materialised from the catalogue and reported in "projectedAncestors"; an invalid edge (a cycle) is a 400.
 // @Tags         schema-registry
 // @Accept       json
 // @Produce      json
@@ -288,7 +297,7 @@ func (h *Handler) CreateType(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/types/{typeName} [put]
 // @Security     bearerAuth
-func (h *Handler) UpdateType(c echo.Context) error {
+func (h *Handler) UpdateType(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	typeName := c.Param("typeName")
@@ -347,7 +356,7 @@ func (h *Handler) UpdateType(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/types/{typeName} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteType(c echo.Context) error {
+func (h *Handler) DeleteType(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	typeName := c.Param("typeName")
@@ -392,7 +401,7 @@ func (h *Handler) DeleteType(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/types/{typeName}/retire [post]
 // @Security     bearerAuth
-func (h *Handler) RetireType(c echo.Context) error {
+func (h *Handler) RetireType(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	typeName := c.Param("typeName")
@@ -422,7 +431,7 @@ func (h *Handler) RetireType(c echo.Context) error {
 }
 
 // ListRelationshipTypes handles GET /api/schema-registry/projects/:projectId/relationship-types
-func (h *Handler) ListRelationshipTypes(c echo.Context) error {
+func (h *Handler) ListRelationshipTypes(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.NewBadRequest("projectId is required")
@@ -435,7 +444,7 @@ func (h *Handler) ListRelationshipTypes(c echo.Context) error {
 }
 
 // CreateRelationshipType handles POST /api/schema-registry/projects/:projectId/relationship-types
-func (h *Handler) CreateRelationshipType(c echo.Context) error {
+func (h *Handler) CreateRelationshipType(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.NewBadRequest("projectId is required")
@@ -458,7 +467,7 @@ func (h *Handler) CreateRelationshipType(c echo.Context) error {
 }
 
 // UpdateRelationshipType handles PUT /api/schema-registry/projects/:projectId/relationship-types/:name
-func (h *Handler) UpdateRelationshipType(c echo.Context) error {
+func (h *Handler) UpdateRelationshipType(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	name := c.Param("name")
 	if projectID == "" || name == "" {
@@ -480,7 +489,7 @@ func (h *Handler) UpdateRelationshipType(c echo.Context) error {
 }
 
 // DeleteRelationshipType handles DELETE /api/schema-registry/projects/:projectId/relationship-types/:name
-func (h *Handler) DeleteRelationshipType(c echo.Context) error {
+func (h *Handler) DeleteRelationshipType(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	name := c.Param("name")
 	if projectID == "" || name == "" {

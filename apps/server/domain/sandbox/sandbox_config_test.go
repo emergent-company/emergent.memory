@@ -3,9 +3,10 @@ package sandbox
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -553,6 +554,172 @@ func TestNormalizeSandboxConfigForWrite_CarriesForwardLegacyGitToken(t *testing.
 	assert.Equal(t, "ghp_legacy", in["git_token"], "stored legacy token must be carried forward verbatim")
 }
 
+// Validate() states that a malformed credential source is a save-time error, but it
+// is only reached by the PUT …/sandbox-config handler. A definition create/update,
+// an agent override or a blueprint apply persists through this funnel, so an invalid
+// id would otherwise be stored and only fail inside the minter at provision time —
+// the run then degrades to the deployment-global PAT with no signal to the operator
+// who typed it.
+func TestNormalizeSandboxConfigForWrite_RejectsMalformedCredentialSourceID(t *testing.T) {
+	cases := map[string]any{
+		"not a uuid": "not-a-uuid",
+		"nil uuid":   "00000000-0000-0000-0000-000000000000",
+		"number":     42,
+		"object":     map[string]any{"id": "11111111-1111-1111-1111-111111111111"},
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := map[string]any{"git_credential_source_id": value}
+			errs := NormalizeSandboxConfigForWrite(in, nil)
+			require.Len(t, errs, 1)
+			assert.Contains(t, errs[0], "git_credential_source_id must be a source UUID")
+			_, kept := in["git_credential_source_id"]
+			assert.False(t, kept, "a rejected value must not be persisted by a caller that ignores errs")
+		})
+	}
+}
+
+func TestNormalizeSandboxConfigForWrite_KeepsValidCredentialSourceID(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	in := map[string]any{"git_credential_source_id": "  " + id + "  "}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	assert.Equal(t, id, in["git_credential_source_id"], "a valid id is stored normalised")
+}
+
+func TestNormalizeSandboxConfigForWrite_DropsEmptyCredentialSourceID(t *testing.T) {
+	in := map[string]any{"git_credential_source_id": ""}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["git_credential_source_id"]
+	assert.False(t, kept, "an empty value clears the field rather than persisting an empty string")
+}
+
+// Validate() rejects an unknown repo_source type, "fixed" with no url and a url
+// on a non-fixed type, but only the PUT …/sandbox-config handler calls it. The
+// other four writers persist through this funnel, so the rules must hold here too
+// or the malformed source is stored and the run silently provisions with the
+// deployment-global PAT (#1696).
+func TestNormalizeSandboxConfigForWrite_RejectsMalformedRepoSource(t *testing.T) {
+	cases := map[string]struct {
+		raw  any
+		want string
+	}{
+		"unknown type":        {map[string]any{"type": "nonsense"}, `invalid repo_source.type: "nonsense"`},
+		"non-string type":     {map[string]any{"type": 42}, "invalid repo_source.type: 42"},
+		"missing type":        {map[string]any{"url": "https://github.com/acme/repo"}, `invalid repo_source.type: ""`},
+		"fixed without url":   {map[string]any{"type": "fixed"}, "repo_source.url is required when type is 'fixed'"},
+		"url on task_context": {map[string]any{"type": "task_context", "url": "https://github.com/acme/repo"}, `repo_source.url should not be set when type is "task_context"`},
+		"non-string url":      {map[string]any{"type": "fixed", "url": 42}, "repo_source.url must be a string"},
+		"not an object":       {"fixed", "repo_source must be an object"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := map[string]any{"enabled": true, "repo_source": tc.raw}
+			errs := NormalizeSandboxConfigForWrite(in, nil)
+			assert.Contains(t, strings.Join(errs, "; "), tc.want)
+			_, kept := in["repo_source"]
+			assert.False(t, kept, "a rejected source must not be persisted by a caller that ignores errs")
+		})
+	}
+}
+
+func TestNormalizeSandboxConfigForWrite_KeepsAndTrimsValidRepoSource(t *testing.T) {
+	in := map[string]any{
+		"repo_source": map[string]any{"type": " fixed ", "url": "  https://github.com/acme/repo  "},
+	}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	src := in["repo_source"].(map[string]any)
+	assert.Equal(t, "fixed", src["type"], "a padded type must be stored trimmed or provisioning misreads it")
+	assert.Equal(t, "https://github.com/acme/repo", src["url"])
+}
+
+func TestNormalizeSandboxConfigForWrite_DropsNullRepoSource(t *testing.T) {
+	in := map[string]any{"repo_source": nil}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["repo_source"]
+	assert.False(t, kept, "an explicit null clears the field rather than storing null")
+}
+
+// A non-GitHub fixed url is legitimate when no GitHub App credential is bound:
+// the credential only ever scopes a github.com owner/name repository.
+func TestNormalizeSandboxConfigForWrite_KeepsNonGitHubFixedURLWithoutCredential(t *testing.T) {
+	in := map[string]any{
+		"repo_source": map[string]any{"type": "fixed", "url": "https://gitlab.com/acme/repo"},
+	}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["repo_source"]
+	assert.True(t, kept)
+}
+
+// With a git_credential_source_id configured, a fixed url the minter cannot
+// reduce to owner/name is a save-time error: configuredCredentialTarget returns
+// no repository, the run falls back to the deployment-global PAT, and nothing
+// tells the operator who saved the binding.
+func TestNormalizeSandboxConfigForWrite_RejectsRepoURLTheCredentialCannotScope(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	cases := map[string]string{
+		"path beyond owner/name": "https://github.com/acme/repo/tree/dev",
+		"non-GitHub host":        "https://gitlab.com/acme/repo",
+	}
+	for name, url := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := map[string]any{
+				"git_credential_source_id": id,
+				"repo_source":              map[string]any{"type": "fixed", "url": url},
+			}
+			errs := NormalizeSandboxConfigForWrite(in, nil)
+			require.NotEmpty(t, errs)
+			assert.Contains(t, strings.Join(errs, "; "), "repo_source.url must name a GitHub repository")
+			_, kept := in["repo_source"]
+			assert.False(t, kept)
+		})
+	}
+}
+
+func TestNormalizeSandboxConfigForWrite_AcceptsScopeableRepoURLWithCredential(t *testing.T) {
+	in := map[string]any{
+		"git_credential_source_id": "11111111-1111-1111-1111-111111111111",
+		"repo_source":              map[string]any{"type": "fixed", "url": "https://github.com/acme/repo"},
+	}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["repo_source"]
+	assert.True(t, kept)
+}
+
+// Validate() checks that git_token_secret_ref names the allowlisted server
+// secret, but only the PUT handler reaches it. A malformed reference is stored
+// by the other writers and then refused by ResolveGitTokenSecretRef at provision
+// time, so the run provisions with no git token (#1696).
+func TestNormalizeSandboxConfigForWrite_RejectsMalformedGitTokenSecretRef(t *testing.T) {
+	cases := map[string]any{
+		"not allowlisted": "DATABASE_PASSWORD",
+		"legacy env name": "GH_TOKEN",
+		"non-string":      42,
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := map[string]any{"git_token_secret_ref": value}
+			errs := NormalizeSandboxConfigForWrite(in, nil)
+			require.Len(t, errs, 1)
+			assert.Contains(t, errs[0], `git_token_secret_ref must be "SANDBOX_GIT_TOKEN"`)
+			_, kept := in["git_token_secret_ref"]
+			assert.False(t, kept, "a rejected reference must not be persisted by a caller that ignores errs")
+		})
+	}
+}
+
+func TestNormalizeSandboxConfigForWrite_NormalizesGitTokenSecretRef(t *testing.T) {
+	in := map[string]any{"git_token_secret_ref": "  " + GitTokenSecretRefEnv + "  "}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	assert.Equal(t, GitTokenSecretRefEnv, in["git_token_secret_ref"])
+}
+
+func TestNormalizeSandboxConfigForWrite_DropsEmptyGitTokenSecretRef(t *testing.T) {
+	in := map[string]any{"git_token_secret_ref": "   "}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["git_token_secret_ref"]
+	assert.False(t, kept, "an empty value clears the field rather than persisting whitespace")
+}
+
 func TestNormalizeSandboxConfigForWrite_DropsPlaceholderWithNoStored(t *testing.T) {
 	in := map[string]any{"env_vars": map[string]any{"GH_TOKEN": RedactedSecretValue, "FOO": "bar"}}
 	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
@@ -771,11 +938,10 @@ func TestToolRestrictionMiddleware_AllowedTool(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id/bash")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(cfg, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -795,11 +961,10 @@ func TestToolRestrictionMiddleware_DisallowedTool(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id/write")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(cfg, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -816,11 +981,10 @@ func TestToolRestrictionMiddleware_NilConfig(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id/bash")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(nil, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -840,11 +1004,10 @@ func TestToolRestrictionMiddleware_DisabledConfig(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id/write")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(cfg, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -864,11 +1027,10 @@ func TestToolRestrictionMiddleware_EmptyToolsList(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id/bash")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(cfg, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -889,11 +1051,10 @@ func TestToolRestrictionMiddleware_NonToolPath(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(cfg, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -1079,4 +1240,63 @@ func TestOutputProxy(t *testing.T) {
 	errs := (&AgentSandboxConfig{Enabled: true, OutputProxy: "turbo"}).Validate()
 	require.Len(t, errs, 1)
 	assert.Contains(t, errs[0], "invalid output_proxy")
+}
+
+// --- Project git credential source (#1680) ---
+
+func TestValidate_GitCredentialSourceID(t *testing.T) {
+	base := func() *AgentSandboxConfig {
+		return &AgentSandboxConfig{
+			Enabled: true,
+			RepoSource: &RepoSourceConfig{
+				Type: RepoSourceFixed,
+				URL:  "https://github.com/org/repo",
+			},
+		}
+	}
+
+	cfg := base()
+	cfg.GitCredentialSourceID = "11111111-1111-1111-1111-111111111111"
+	assert.Empty(t, cfg.Validate(), "a source UUID is accepted")
+
+	for name, id := range map[string]string{
+		"not a uuid": "my-github-app",
+		"nil uuid":   "00000000-0000-0000-0000-000000000000",
+		"empty (ok)": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := base()
+			cfg.GitCredentialSourceID = id
+			errs := cfg.Validate()
+			if id == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			require.NotEmpty(t, errs)
+			assert.Contains(t, errs[0], "git_credential_source_id")
+		})
+	}
+}
+
+func TestGitHubRepoSlug(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/acme/repo":          "acme/repo",
+		"https://github.com/acme/repo.git":      "acme/repo",
+		"https://github.com/acme/repo/":         "acme/repo",
+		"http://github.com/acme/repo":           "acme/repo",
+		"git@github.com:acme/repo.git":          "acme/repo",
+		"ssh://git@github.com/acme/repo.git":    "acme/repo",
+		" https://github.com/acme/repo ":        "acme/repo",
+		"":                                      "",
+		"https://gitlab.com/acme/repo":          "",
+		"https://github.com/acme":               "",
+		"https://github.com/acme/repo/sub":      "",
+		"https://github.com/acme/repo?tab=read": "",
+		"git@gitlab.com:acme/repo.git":          "",
+	}
+	for in, want := range cases {
+		t.Run(in, func(t *testing.T) {
+			assert.Equal(t, want, GitHubRepoSlug(in))
+		})
+	}
 }

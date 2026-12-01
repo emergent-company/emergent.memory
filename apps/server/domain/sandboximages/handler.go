@@ -3,7 +3,7 @@ package sandboximages
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -28,7 +28,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      401 {object} apperror.Error
 // @Failure      500 {object} apperror.Error
 // @Router       /api/admin/sandbox-images [get]
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -56,7 +56,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Failure      404 {object} apperror.Error
 // @Router       /api/admin/sandbox-images/{id} [get]
-func (h *Handler) Get(c echo.Context) error {
+func (h *Handler) Get(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -90,7 +90,7 @@ func (h *Handler) Get(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Failure      409 {object} apperror.Error
 // @Router       /api/admin/sandbox-images [post]
-func (h *Handler) Create(c echo.Context) error {
+func (h *Handler) Create(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -128,7 +128,7 @@ func (h *Handler) Create(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Failure      404 {object} apperror.Error
 // @Router       /api/admin/sandbox-images/{id} [delete]
-func (h *Handler) Delete(c echo.Context) error {
+func (h *Handler) Delete(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")

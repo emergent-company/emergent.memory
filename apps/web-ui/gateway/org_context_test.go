@@ -300,6 +300,31 @@ func TestUIOrgLanding(t *testing.T) {
 	if !strings.Contains(body, `<tr id="p3">`) {
 		t.Errorf("pending project row must render without clickable affordances, want <tr id=\"p3\">")
 	}
+	// Pending projects render in their own table below the active one, under a
+	// "Scheduled for deletion" section heading.
+	headingIdx := strings.Index(body, `>Scheduled for deletion</h2>`)
+	if headingIdx < 0 {
+		t.Fatalf("org landing missing the pending projects section heading")
+	}
+	pendingIdx := strings.Index(body, `id="p3"`)
+	if pendingIdx < headingIdx {
+		t.Errorf("pending project p3 must render below the pending projects heading (pending at %d, heading at %d)", pendingIdx, headingIdx)
+	}
+	for _, id := range []string{`id="p1"`, `id="p2"`} {
+		if idx := strings.Index(body, id); idx < 0 || idx > headingIdx {
+			t.Errorf("active project %s must render in the table above the pending heading (at %d, heading at %d)", id, idx, headingIdx)
+		}
+	}
+	// The pending row carries no delete checkbox: it is outside the bulk-delete
+	// form and cannot be selected, so no form value names it.
+	for _, want := range []string{`aria-label="Archived is scheduled for deletion and cannot be selected"`, `value="p3"`} {
+		if strings.Contains(body, want) {
+			t.Errorf("pending-deletion row must carry no select checkbox, found %q", want)
+		}
+	}
+	if strings.Contains(body, `aria-label="Select Archived"`) {
+		t.Error("pending-deletion row must not render a named select checkbox")
+	}
 	// org-context sidebar renders, project nav does not. The sentinels are
 	// project-nav-only hrefs: a retired label ("Memory Browser") would pass
 	// vacuously once the string left the codebase entirely.
@@ -316,6 +341,39 @@ func TestUIOrgLanding(t *testing.T) {
 		}
 	}
 }
+
+// TestProjectPartition covers the active/pending split that drives the two org
+// landing tables: input order is preserved and pending projects never leak into
+// the active list (which is the bulk-delete form's checkbox set).
+func TestProjectPartition(t *testing.T) {
+	projects := []ProjectRef{
+		{ID: "a", Name: "Active"},
+		{ID: "b", Name: "Scheduled", DeletionStatus: "pending_deletion"},
+		{ID: "c", Name: "Active2"},
+		{ID: "d", Name: "Scheduled2", DeletionScheduledFor: ptrTime(time.Now())},
+	}
+	active := projectActive(projects)
+	pending := projectPending(projects)
+	if len(active) != 2 || active[0].ID != "a" || active[1].ID != "c" {
+		t.Errorf("projectActive = %v, want [a c]", ids(active))
+	}
+	if len(pending) != 2 || pending[0].ID != "b" || pending[1].ID != "d" {
+		t.Errorf("projectPending = %v, want [b d]", ids(pending))
+	}
+	if len(active)+len(pending) != len(projects) {
+		t.Errorf("partition lost projects: %d active + %d pending != %d", len(active), len(pending), len(projects))
+	}
+}
+
+func ids(ps []ProjectRef) []string {
+	out := make([]string, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, p.ID)
+	}
+	return out
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
 
 // TestUIOrgLandingEmpty covers the empty-org state with the create CTA.
 func TestUIOrgLandingEmpty(t *testing.T) {

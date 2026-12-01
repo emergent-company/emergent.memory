@@ -457,6 +457,85 @@ func TestApplyObjectTypeEditDropsEmptiedUI(t *testing.T) {
 	}
 }
 
+// TestApplyObjectTypeEditParent pins the map-level parent contract the pack
+// write depends on, because the handler-level test can only see the edit struct:
+// a submitted parent sets the key, a submitted empty parent is a clear that
+// deletes the key (the pack merge would otherwise keep the stale edge), and an
+// edit that omits the parent field must leave every stored edge alone — an
+// absent parent_set is not a clear.
+func TestApplyObjectTypeEditParent(t *testing.T) {
+	base := func() []map[string]any {
+		return []map[string]any{
+			{"name": "Employee", "parent": "Person"},
+			{"name": "Team", "parent": "Person"},
+			{"name": "Person"},
+		}
+	}
+	find := func(t *testing.T, types []map[string]any, name string) map[string]any {
+		t.Helper()
+		for _, m := range types {
+			if strAny(m["name"]) == name {
+				return m
+			}
+		}
+		t.Fatalf("type %q missing from %v", name, types)
+		return nil
+	}
+
+	// Set: the submitted parent replaces the stored edge.
+	out := applyObjectTypeEdit(base(), ObjectTypeEdit{Name: "Employee", Parent: "Org", ParentSet: true})
+	if got := strAny(find(t, out, "Employee")["parent"]); got != "Org" {
+		t.Errorf("set: Employee parent = %q, want Org", got)
+	}
+
+	// Clear: an explicit empty parent deletes the key. It must not become an
+	// empty string, which the server would not read as "no declared parent".
+	out = applyObjectTypeEdit(base(), ObjectTypeEdit{Name: "Employee", Parent: "", ParentSet: true})
+	if p, ok := find(t, out, "Employee")["parent"]; ok {
+		t.Errorf("clear: Employee parent still present (%v), want the key deleted", p)
+	}
+
+	// Absent: no parent_set submitted leaves the stored edge and every other
+	// type's edge untouched.
+	out = applyObjectTypeEdit(base(), ObjectTypeEdit{Name: "Employee", Description: "new"})
+	if got := strAny(find(t, out, "Employee")["parent"]); got != "Person" {
+		t.Errorf("absent: Employee parent = %q, want Person preserved", got)
+	}
+	if got := strAny(find(t, out, "Team")["parent"]); got != "Person" {
+		t.Errorf("absent: Team parent = %q, want Person preserved", got)
+	}
+}
+
+// TestObjectTypeMapFromEditCarriesParent pins the new-type (override pack) form:
+// a submitted parent is emitted, and an absent or emptied parent emits no key so
+// the new type hangs at the top level instead of declaring a phantom parent.
+func TestObjectTypeMapFromEditCarriesParent(t *testing.T) {
+	withParent := objectTypeMapFromEdit(ObjectTypeEdit{Name: "Employee", Parent: "Person", ParentSet: true})
+	if got := strAny(withParent["parent"]); got != "Person" {
+		t.Errorf("parent = %q, want Person", got)
+	}
+	for _, edit := range []ObjectTypeEdit{
+		{Name: "Employee"},
+		{Name: "Employee", Parent: "", ParentSet: true},
+	} {
+		if _, ok := objectTypeMapFromEdit(edit)["parent"]; ok {
+			t.Errorf("edit %+v emitted a parent key, want none", edit)
+		}
+	}
+}
+
+// TestCompiledTypeMapCarriesParent pins the derive/blueprint path: the compiled
+// type's declared parent survives into the manifest map, and an unparented type
+// emits no key.
+func TestCompiledTypeMapCarriesParent(t *testing.T) {
+	if got := strAny(compiledTypeMap(CompiledType{Name: "Employee", Parent: "Person"}, false)["parent"]); got != "Person" {
+		t.Errorf("parent = %q, want Person", got)
+	}
+	if _, ok := compiledTypeMap(CompiledType{Name: "Person"}, false)["parent"]; ok {
+		t.Error("an unparented type must emit no parent key")
+	}
+}
+
 // mergePropertyEdits keeps the per-property JSON-Schema keys the schema editor
 // does not render (enum, default, x-embedding-target, …) and applies the
 // editor's own fields on top; the editor's property set is a full replacement,

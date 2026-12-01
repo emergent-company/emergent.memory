@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -50,7 +50,7 @@ func shedGovernorForRoutes(t *testing.T) *governor.Governor {
 // control: a shed governor rejects the request with 429 + Retry-After, and a
 // disabled governor passes it through untouched.
 func TestBulkAdmitWrapsWithGovernor(t *testing.T) {
-	next := func(c echo.Context) error { return c.String(http.StatusOK, "ok") }
+	next := func(c *echo.Context) error { return c.String(http.StatusOK, "ok") }
 
 	// Shed governor rejects bulk work.
 	g := shedGovernorForRoutes(t)

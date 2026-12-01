@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 	"go.uber.org/fx"
 
@@ -64,7 +64,7 @@ func (u *AuthUser) HasScope(scope string) bool {
 }
 
 // GetUser retrieves the authenticated user from the Echo context
-func GetUser(c echo.Context) *AuthUser {
+func GetUser(c *echo.Context) *AuthUser {
 	if user, ok := c.Get(string(UserContextKey)).(*AuthUser); ok {
 		return user
 	}
@@ -73,7 +73,7 @@ func GetUser(c echo.Context) *AuthUser {
 
 // GetProjectID extracts and parses the project ID from the auth user context.
 // Returns ErrUnauthorized if no user, or ErrBadRequest if no project ID.
-func GetProjectID(c echo.Context) (string, error) {
+func GetProjectID(c *echo.Context) (string, error) {
 	user := GetUser(c)
 	if user == nil {
 		return "", apperror.ErrUnauthorized
@@ -262,8 +262,9 @@ func deviceScopesMatchCeiling(scopes []string) bool {
 // deviceSurfaceAllowed reports whether a server request path/method is within
 // the device surface: the voice/read paths the gateway relays on a device
 // credential's behalf (agent picker, chat/session relay, conversation
-// archive/unarchive/delete, memory browsing, and the /api/auth/me introspection
-// the gateway uses to recognise the token). It also admits the device's own
+// archive/unarchive/rename/delete, memory browsing, and the /api/auth/me
+// introspection the gateway uses to recognise the token). It also admits the
+// device's own
 // capture writes: the chat-scoped run cancellation route (issue #81), which is
 // owner-checked in the chat handler, the two remember paths the iOS share
 // extension posts to (one project id, exact tails — see
@@ -344,8 +345,17 @@ func deviceSurfaceAllowed(method, path string) bool {
 		}
 		return deviceProjectQuestionActionPath(path, "respond") ||
 			deviceProjectQuestionActionPath(path, "cancel")
+	case http.MethodPatch:
+		// Renaming a conversation (issue #1723): the gateway's
+		// PATCH /api/conversations/{id} relays exactly this memory shape. The
+		// route is member-scoped (chat:use, which the device credential's
+		// agents:read implies) and the repository enforces the owner-or-shared
+		// predicate, so a device can only rename a conversation it created
+		// (ownerless device conversations are project-shared) or one shared
+		// with it.
+		return deviceConversationItemPath(path)
 	case http.MethodDelete:
-		return deviceConversationDeletePath(path)
+		return deviceConversationItemPath(path)
 	default:
 		return false
 	}
@@ -513,9 +523,12 @@ func deviceConversationLifecyclePath(path, action string) bool {
 	return len(parts) == 2 && parts[0] != "" && parts[1] == action
 }
 
-// deviceConversationDeletePath reports whether path is exactly
-// `/api/chat/{id}`: one non-empty conversation id, nothing deeper.
-func deviceConversationDeletePath(path string) bool {
+// deviceConversationItemPath reports whether path is exactly
+// `/api/chat/{id}`: one non-empty conversation id, nothing deeper. It is the
+// shape shared by the two per-conversation verbs the device surface admits —
+// DELETE (delete) and PATCH (rename) — and deliberately does not match the
+// sub-collection routes (`/api/chat/{id}/messages`, `.../history`).
+func deviceConversationItemPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/chat/")
 	if !ok {
 		return false
@@ -648,7 +661,7 @@ func rejectWebhookTokenOutsideSurface(method, path string, scopes []string) erro
 // RequireAuth returns middleware that requires authentication
 func (m *Middleware) RequireAuth() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			user, err := m.authenticate(c)
 			if err != nil {
 				m.log.Warn("authentication failed", logger.Error(err))
@@ -780,14 +793,14 @@ func (m *Middleware) RequireAuth() echo.MiddlewareFunc {
 // RequireProjectID returns middleware that requires X-Project-ID header
 func (m *Middleware) RequireProjectID() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			user := GetUser(c)
 			if user == nil {
 				return apperror.ErrUnauthorized
 			}
 
 			if user.ProjectID == "" {
-				return echo.NewHTTPError(http.StatusBadRequest, map[string]any{
+				return apperror.NewHTTPError(http.StatusBadRequest, map[string]any{
 					"error": map[string]any{
 						"code":    "bad_request",
 						"message": "x-project-id header required",
@@ -816,7 +829,7 @@ func (m *Middleware) RequireProjectID() echo.MiddlewareFunc {
 // states the token-scope guard only, never a membership guarantee (issue #861).
 func (m *Middleware) RequireProjectTokenScope() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			user := GetUser(c)
 			if user == nil {
 				return apperror.ErrUnauthorized
@@ -841,7 +854,7 @@ func (m *Middleware) RequireProjectTokenScope() echo.MiddlewareFunc {
 
 			// Validate the addressed project matches the token's project
 			if projectID != user.APITokenProjectID {
-				return echo.NewHTTPError(http.StatusForbidden, map[string]any{
+				return apperror.NewHTTPError(http.StatusForbidden, map[string]any{
 					"error": map[string]any{
 						"code":    "forbidden",
 						"message": "API token is scoped to a different project",
@@ -888,7 +901,7 @@ func (m *Middleware) RequireProjectTokenScope() echo.MiddlewareFunc {
 // (normalised from the X-Project-ID header by RequireAuth).
 func (m *Middleware) RequireProjectMember() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			user := GetUser(c)
 			if user == nil {
 				return apperror.ErrUnauthorized
@@ -914,7 +927,7 @@ func (m *Middleware) RequireProjectMember() echo.MiddlewareFunc {
 // other caller must belong to the addressed project's owning organization. This
 // is the shared core of RequireProjectMember (path-param/header sourced project)
 // and AuthorizeProject (handler-level query/body sourced project).
-func (m *Middleware) authorizeProjectMember(c echo.Context, projectID string) error {
+func (m *Middleware) authorizeProjectMember(c *echo.Context, projectID string) error {
 	user := GetUser(c)
 	if user == nil {
 		return apperror.ErrUnauthorized
@@ -973,7 +986,7 @@ func (m *Middleware) authorizeProjectMember(c echo.Context, projectID string) er
 // that disagrees with the authoritative source fails closed (403). Session and
 // account-token callers must then belong to the addressed project's owning org
 // (403), with an unknown project reported as 404 (no existence oracle).
-func (m *Middleware) AuthorizeProject(c echo.Context, projectID string) error {
+func (m *Middleware) AuthorizeProject(c *echo.Context, projectID string) error {
 	user := GetUser(c)
 	if user == nil {
 		return apperror.ErrUnauthorized
@@ -1145,7 +1158,7 @@ func ExpandScopes(scopes []string) map[string]bool {
 // the token explicitly carries the right scope (e.g. projects:read on GET /api/projects).
 func (m *Middleware) RequireAPITokenScopes(scopes ...string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			user := GetUser(c)
 			if user == nil {
 				return apperror.ErrUnauthorized
@@ -1188,7 +1201,7 @@ func (m *Middleware) RequireAPITokenScopes(scopes ...string) echo.MiddlewareFunc
 					deviceWorkItemWritePath(c.Request().Method, c.Request().URL.Path) {
 					return next(c)
 				}
-				return echo.NewHTTPError(http.StatusForbidden, map[string]any{
+				return apperror.NewHTTPError(http.StatusForbidden, map[string]any{
 					"error": map[string]any{
 						"code":    "forbidden",
 						"message": "Insufficient permissions",
@@ -1207,7 +1220,7 @@ func (m *Middleware) RequireAPITokenScopes(scopes ...string) echo.MiddlewareFunc
 // RequireScopes returns middleware that requires specific scopes
 func (m *Middleware) RequireScopes(scopes ...string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			user := GetUser(c)
 			if user == nil {
 				return apperror.ErrUnauthorized
@@ -1224,7 +1237,7 @@ func (m *Middleware) RequireScopes(scopes ...string) echo.MiddlewareFunc {
 			}
 
 			if len(missing) > 0 {
-				return echo.NewHTTPError(http.StatusForbidden, map[string]any{
+				return apperror.NewHTTPError(http.StatusForbidden, map[string]any{
 					"error": map[string]any{
 						"code":    "forbidden",
 						"message": "Insufficient permissions",
@@ -1241,7 +1254,7 @@ func (m *Middleware) RequireScopes(scopes ...string) echo.MiddlewareFunc {
 }
 
 // authenticate extracts and validates the token from the request
-func (m *Middleware) authenticate(c echo.Context) (*AuthUser, error) {
+func (m *Middleware) authenticate(c *echo.Context) (*AuthUser, error) {
 	if m.cfg.Standalone.IsEnabled() {
 		if user := m.checkStandaloneAPIKey(c.Request()); user != nil {
 			return user, nil
@@ -1907,7 +1920,7 @@ func (m *Middleware) introspectToken(ctx context.Context, token string) (*TokenC
 }
 
 // authError returns a formatted authentication error
-func (m *Middleware) authError(c echo.Context, err error) error {
+func (m *Middleware) authError(c *echo.Context, err error) error {
 	status, body := apperror.ToHTTPError(err)
 	return c.JSON(status, body)
 }
@@ -1963,7 +1976,7 @@ func GetAllScopes() []string {
 // It is safe to call without a nil-check on routes protected by the auth middleware
 // (Middleware.RequireAuth / RequireProjectID).
 // Panics if called on a route where auth middleware was not applied and the user is nil.
-func MustGetUser(c echo.Context) *AuthUser {
+func MustGetUser(c *echo.Context) *AuthUser {
 	user := GetUser(c)
 	if user == nil {
 		panic("auth: MustGetUser called on unauthenticated context — ensure RequireAuth/RequireProjectID middleware is applied")
@@ -1972,7 +1985,7 @@ func MustGetUser(c echo.Context) *AuthUser {
 }
 
 // GetProjectUUID extracts and UUID-parses the project ID from the authenticated user on the context.
-func GetProjectUUID(c echo.Context) (uuid.UUID, error) {
+func GetProjectUUID(c *echo.Context) (uuid.UUID, error) {
 	projectID, err := GetProjectID(c)
 	if err != nil {
 		return uuid.UUID{}, err

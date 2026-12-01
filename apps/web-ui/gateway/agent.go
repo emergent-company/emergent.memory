@@ -267,9 +267,14 @@ func (s *Server) uiAgentSettings(c echo.Context) error {
 // Skills / Delegation / MCP sharing). An unknown section is a 404.
 func (s *Server) uiAgentSettingsSection(c echo.Context) error {
 	section := c.Param("section")
-	// Graph and Work moved to the top-level Work section.
+	// Graph and Work moved to the top-level Work section. The agent rides along
+	// as ?agent= so the settings page expands that agent's defaults group, and
+	// the fragment lands the scroll there — the group is a collapsed <details>
+	// otherwise, which hid the legacy-scope notice from the reader sent to fix
+	// it. The group carries id="work-agent-<id>" (work.templ).
 	if section == sectionGraph || section == sectionWork {
-		return c.Redirect(http.StatusPermanentRedirect, "/work/settings?agent="+url.QueryEscape(c.Param("id")))
+		id := c.Param("id")
+		return c.Redirect(http.StatusPermanentRedirect, "/work/settings?agent="+url.QueryEscape(id)+"#work-agent-"+url.PathEscape(id))
 	}
 	if !containsString(agentSettingsSections, section) {
 		return c.NoContent(http.StatusNotFound)
@@ -345,7 +350,8 @@ func (s *Server) applyAgentSettingsSection(c echo.Context, section string, apply
 	if _, err := s.memory.UpdateAgentDefinition(ctx, id, def); err != nil {
 		return redirectWithError(c, agentSettingsSectionPath(id, section), err)
 	}
-	return c.Redirect(http.StatusSeeOther, agentSettingsSectionPath(id, section)+"?updated=1")
+	redirectAfterMutation(c, agentSettingsSectionPath(id, section)+"?updated=1")
+	return nil
 }
 
 // uiAgentUpdateGeneral handles POST /agents/:id/settings/general (and the
@@ -1951,7 +1957,8 @@ func (s *Server) uiAgentSandboxUpdate(c echo.Context) error {
 	if _, err := s.memory.SetAgentSandboxConfig(ctx, id, cfg); err != nil {
 		return redirectWithError(c, redirect, err)
 	}
-	return c.Redirect(http.StatusSeeOther, redirect+"?updated=1")
+	redirectAfterMutation(c, redirect+"?updated=1")
+	return nil
 }
 
 // mergeSandboxForm applies the fields the sandbox form carries onto the stored
@@ -1977,6 +1984,7 @@ func mergeSandboxForm(existing *AgentSandboxConfig, form url.Values) (*AgentSand
 	// A git token is a server-managed secret: the form stores a reference, not
 	// a literal (issue #1844).
 	cfg.GitTokenSecretRef = strings.TrimSpace(form.Get("gitTokenSecretRef"))
+	cfg.GitCredentialSourceID = strings.TrimSpace(form.Get("gitCredentialSourceID"))
 
 	// The selects always submit a concrete value; normalize the defaults back to
 	// the canonical empty form the API stores ("" means structured / off).
@@ -2167,6 +2175,15 @@ func sandboxGitTokenSecretRef(cfg *AgentSandboxConfig) string {
 		return ""
 	}
 	return cfg.GitTokenSecretRef
+}
+
+// sandboxGitCredentialSourceID returns the configured github_app source id used
+// for a project-scoped git credential, or "" when unset.
+func sandboxGitCredentialSourceID(cfg *AgentSandboxConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.GitCredentialSourceID
 }
 
 // sandboxToolEnabled reports whether tool is in the config's tool allowlist

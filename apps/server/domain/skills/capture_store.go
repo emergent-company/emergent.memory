@@ -148,6 +148,11 @@ func (r *Repository) CreateProposal(ctx context.Context, p *SkillProposal) error
 	if p.Source == "" {
 		p.Source = ProposalSourceBackground
 	}
+	// files is NOT NULL: a nil slice would marshal as JSON null and fail the
+	// insert for every non-install proposal, which stages no bundle at all.
+	if p.Files == nil {
+		p.Files = []ProposalFile{}
+	}
 	_, err := r.db.NewInsert().Model(p).Exec(ctx)
 	if err != nil {
 		return apperror.NewInternal("failed to create skill proposal", err)

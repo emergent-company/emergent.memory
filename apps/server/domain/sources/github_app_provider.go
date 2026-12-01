@@ -86,7 +86,7 @@ func (p *githubAppProvider) Catalog() Provider {
 		// The pack this provider installs, so the Schema UI can group it under
 		// Data Sources and link it to the installed apps.
 		SchemaPack:        "github-app-workflow",
-		SchemaPackVersion: "1.6.0",
+		SchemaPackVersion: "1.7.0",
 	}
 }
 
@@ -246,6 +246,16 @@ func appRepoList(v any) []string {
 	return out
 }
 
+// GitHub issue work lanes. A delivery lands a new issue in the initial lane and
+// only a lane the bound agent's work rule triggers on starts a run, so the
+// board's human move — Backlog → Ready — is the start signal. They are the
+// single source of truth shared by the pack declaration, the ingest path and
+// the tests.
+const (
+	GitHubIssueInitialStatus = "backlog"
+	GitHubIssueReadyStatus   = "ready"
+)
+
 // ObjectTypes declares the board item types a GitHub App workflow emits.
 func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 	statusProps := map[string]any{
@@ -269,7 +279,7 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 	}
 	return &ObjectTypePack{
 		Name:          "github-app-workflow",
-		Version:       "1.6.0",
+		Version:       "1.7.0",
 		Description:   "GitHub App issue and pull-request workflow objects.",
 		Source:        "provider:github_app",
 		SkipDiscovery: true,
@@ -283,11 +293,18 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 			},
 			{
 				Name: "GitHubIssue", Label: "GitHub issue",
-				Description:     "One GitHub issue available for manual or automatic coding work.",
-				UI:              map[string]any{"icon": "circle", "color": "#10B981"},
-				BoardEnabled:    true,
-				AllowedStatuses: []string{"ready", "review", "revision", "blocked", "done", "cancelled"},
-				InitialStatus:   "ready",
+				Description:  "One GitHub issue available for manual or automatic coding work.",
+				UI:           map[string]any{"icon": "circle", "color": "#10B981"},
+				BoardEnabled: true,
+				// The board enters in `backlog` and the pickup lane is `ready`: an
+				// ingested issue lands in the backlog lane and nothing runs until a
+				// human moves it into a lane the agent's work rule triggers on. A
+				// rule that names `backlog` restores auto-start on ingest.
+				AllowedStatuses: []string{
+					GitHubIssueInitialStatus, GitHubIssueReadyStatus,
+					"review", "revision", "blocked", "done", "cancelled",
+				},
+				InitialStatus: GitHubIssueInitialStatus,
 				// A property named like one the catalogue root declares must
 				// keep the root's type: every project type inherits from the
 				// root and a child may not narrow an inherited property. A
