@@ -1399,6 +1399,7 @@ Table "kb"."extraction_quarantine" {
   "created_at" timestamptz [not null, default: `now()`]
   "resolved_at" timestamptz
   "object_id" uuid [note: 'Graph object a retained payload was persisted as (the `thing` fallback); NULL when the payload was not written. Soft reference, not an FK: the object may live only on a branch']
+  "resolved_object_id" uuid [note: 'Graph object produced by accepting this row; NULL for an open or dismissed row. Soft reference, not an FK: the row keeps its accepted state if the object is later deleted']
 
   Indexes {
     (project_id, status, created_at) [name: "idx_extraction_quarantine_project_status"]

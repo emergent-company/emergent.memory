@@ -35,6 +35,7 @@ func RegisterAdminRoutes(e *echo.Echo, h *AdminHandler, authMiddleware *auth.Mid
 	projectScoped.POST("/projects/:projectId/backfill", h.Backfill)
 	projectScoped.GET("/projects/:projectId/quarantine", h.ListQuarantine)
 	projectScoped.POST("/projects/:projectId/quarantine/dismiss", h.DismissQuarantine)
+	projectScoped.POST("/projects/:projectId/quarantine/accept", h.AcceptQuarantine)
 
 	// Parsing jobs live in a sibling admin group, not under extraction-jobs:
 	// they are a different queue with a different retry contract, but share
