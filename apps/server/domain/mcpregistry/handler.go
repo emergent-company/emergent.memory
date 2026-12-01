@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/mcp"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -34,7 +34,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error
 // @Router       /api/admin/mcp-servers [get]
 // @Security     bearerAuth
-func (h *Handler) ListServers(c echo.Context) error {
+func (h *Handler) ListServers(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -75,7 +75,7 @@ func (h *Handler) ListServers(c echo.Context) error {
 // @Failure      500 {object} apperror.Error
 // @Router       /api/admin/mcp-servers/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetServer(c echo.Context) error {
+func (h *Handler) GetServer(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -115,7 +115,7 @@ func (h *Handler) GetServer(c echo.Context) error {
 // @Failure      500 {object} apperror.Error
 // @Router       /api/admin/mcp-servers [post]
 // @Security     bearerAuth
-func (h *Handler) CreateServer(c echo.Context) error {
+func (h *Handler) CreateServer(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -146,7 +146,7 @@ func (h *Handler) CreateServer(c echo.Context) error {
 // @Failure      401 {object} apperror.Error
 // @Router       /api/admin/mcp-servers/import [post]
 // @Security     bearerAuth
-func (h *Handler) ImportServers(c echo.Context) error {
+func (h *Handler) ImportServers(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -180,7 +180,7 @@ func (h *Handler) ImportServers(c echo.Context) error {
 // @Failure      500 {object} apperror.Error
 // @Router       /api/admin/mcp-servers/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateServer(c echo.Context) error {
+func (h *Handler) UpdateServer(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -219,7 +219,7 @@ func (h *Handler) UpdateServer(c echo.Context) error {
 // @Failure      500 {object} apperror.Error
 // @Router       /api/admin/mcp-servers/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteServer(c echo.Context) error {
+func (h *Handler) DeleteServer(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -242,7 +242,7 @@ func (h *Handler) DeleteServer(c echo.Context) error {
 }
 
 // ListServerTools handles GET /api/admin/mcp-servers/:id/tools
-func (h *Handler) ListServerTools(c echo.Context) error {
+func (h *Handler) ListServerTools(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	serverID := c.Param("id")
@@ -284,7 +284,7 @@ func (h *Handler) ListServerTools(c echo.Context) error {
 }
 
 // ToggleTool handles PATCH /api/admin/mcp-servers/:id/tools/:toolId
-func (h *Handler) ToggleTool(c echo.Context) error {
+func (h *Handler) ToggleTool(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -361,7 +361,7 @@ type callToolRequest struct {
 // @Failure      502 {object} apperror.Error
 // @Router       /api/admin/mcp-servers/{id}/tools/{toolName}/call [post]
 // @Security     bearerAuth
-func (h *Handler) CallToolOnServer(c echo.Context) error {
+func (h *Handler) CallToolOnServer(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -420,7 +420,7 @@ func (h *Handler) CallToolOnServer(c echo.Context) error {
 // capabilities), and enumerates tools, prompts, and resources based on what
 // the server advertises. Always returns 200 with the inspect result — connection
 // errors are reported in the response body (status: "error"), not as HTTP errors.
-func (h *Handler) InspectServer(c echo.Context) error {
+func (h *Handler) InspectServer(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -467,7 +467,7 @@ type testServerConfigRequest struct {
 // from the stored server's encrypted secrets so an edit-mode test reuses the
 // saved credential. Secrets are never persisted or logged; the result is the
 // same MCPServerInspectDTO envelope as InspectServer.
-func (h *Handler) TestServerConfig(c echo.Context) error {
+func (h *Handler) TestServerConfig(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -497,7 +497,7 @@ func (h *Handler) TestServerConfig(c echo.Context) error {
 //     tools/list to discover tools automatically.
 //   - Manual sync: If the request body contains an array of tool definitions,
 //     syncs those tools directly (useful for testing or when auto-discover fails).
-func (h *Handler) SyncTools(c echo.Context) error {
+func (h *Handler) SyncTools(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -569,7 +569,7 @@ func (h *Handler) SyncTools(c echo.Context) error {
 // ("project", "org", or "global"). Unlike GET /api/admin/mcp-servers this
 // endpoint never surfaces the internal "builtin" MCPServer record — it exposes
 // only the flat tool list.
-func (h *Handler) ListBuiltinTools(c echo.Context) error {
+func (h *Handler) ListBuiltinTools(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -587,7 +587,7 @@ func (h *Handler) ListBuiltinTools(c echo.Context) error {
 //
 // Enables/disables a built-in tool or updates its runtime config for the
 // current project. Accepts the same body as PATCH /api/admin/mcp-servers/:id/tools/:toolId.
-func (h *Handler) UpdateBuiltinTool(c echo.Context) error {
+func (h *Handler) UpdateBuiltinTool(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -628,7 +628,7 @@ func (h *Handler) UpdateBuiltinTool(c echo.Context) error {
 
 // SearchRegistry handles GET /api/admin/mcp-registry/search
 // Query params: q (search query), limit (int), cursor (pagination)
-func (h *Handler) SearchRegistry(c echo.Context) error {
+func (h *Handler) SearchRegistry(c *echo.Context) error {
 
 	query := c.QueryParam("q")
 	limitStr := c.QueryParam("limit")
@@ -654,7 +654,7 @@ func (h *Handler) SearchRegistry(c echo.Context) error {
 
 // GetRegistryServer handles GET /api/admin/mcp-registry/servers/:name
 // The name parameter is the registry server name (URL-encoded, e.g. "io.github.github%2Fgithub-mcp-server").
-func (h *Handler) GetRegistryServer(c echo.Context) error {
+func (h *Handler) GetRegistryServer(c *echo.Context) error {
 
 	raw := c.Param("name")
 	if raw == "" {
@@ -682,7 +682,7 @@ func (h *Handler) GetRegistryServer(c echo.Context) error {
 }
 
 // InstallFromRegistry handles POST /api/admin/mcp-registry/install
-func (h *Handler) InstallFromRegistry(c echo.Context) error {
+func (h *Handler) InstallFromRegistry(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")

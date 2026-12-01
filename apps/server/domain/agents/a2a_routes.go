@@ -6,7 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -115,7 +116,7 @@ func parseTaskActionSuffix(wildcard string) (taskID, action string, ok bool) {
 // resolveTaskAction parses the trailing action suffix from the terminal wildcard
 // and enforces the per-action scope, returning an A2A error on failure so
 // auth/scope rejections stay in the A2A wire format.
-func resolveTaskAction(c echo.Context) (taskID, action string, a2aErr *A2AError) {
+func resolveTaskAction(c *echo.Context) (taskID, action string, a2aErr *A2AError) {
 	taskID, action, ok := parseTaskActionSuffix(c.Param("*"))
 	if !ok {
 		return "", "", NewA2AError(A2ACodeMethodNotAllowed, A2AReasonMethodNotAllowed, "unsupported task action")
@@ -136,7 +137,7 @@ func resolveTaskAction(c echo.Context) (taskID, action string, a2aErr *A2AError)
 }
 
 // DispatchTaskAction handles POST /tasks/{id}:cancel and POST /tasks/{id}:subscribe.
-func (h *A2AHandler) DispatchTaskAction(c echo.Context) error {
+func (h *A2AHandler) DispatchTaskAction(c *echo.Context) error {
 	taskID, action, a2aErr := resolveTaskAction(c)
 	if a2aErr != nil {
 		return writeA2AError(c, a2aErr)
@@ -144,8 +145,8 @@ func (h *A2AHandler) DispatchTaskAction(c echo.Context) error {
 
 	// Expose the extracted task id as the "id" path parameter the concrete
 	// handlers already read.
-	c.SetParamNames("id")
-	c.SetParamValues(taskID)
+	// echo v5 replaces SetParamNames/SetParamValues with SetPathValues.
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: taskID}})
 
 	switch action {
 	case a2aActionCancel:
@@ -172,7 +173,7 @@ func (h *A2AHandler) DispatchTaskAction(c echo.Context) error {
 // Authentication is enforced upstream by a2aStreamingAuthMiddleware (which wraps
 // this dispatcher's route), so a nil user is not this helper's failure mode and
 // is left to that guard.
-func requireA2AScope(c echo.Context, scope string) *A2AError {
+func requireA2AScope(c *echo.Context, scope string) *A2AError {
 	user := auth.GetUser(c)
 	if user != nil && !user.HasScope(scope) {
 		return NewA2AError(A2ACodePermissionDenied, A2AReasonPermissionDenied, "insufficient permissions")
@@ -188,7 +189,7 @@ func requireA2AScope(c echo.Context, scope string) *A2AError {
 // operations. This milestone does not implement push notifications, so every
 // such operation returns the explicit PUSH_NOTIFICATION_NOT_SUPPORTED envelope
 // (HTTP 400) required by the conformance spec rather than a generic 404.
-func (h *A2AHandler) PushNotificationConfigsUnsupported(c echo.Context) error {
+func (h *A2AHandler) PushNotificationConfigsUnsupported(c *echo.Context) error {
 	if _, a2aErr := ResolveA2AVersion(c); a2aErr != nil {
 		return writeA2AError(c, a2aErr)
 	}
@@ -246,15 +247,15 @@ func (w *a2aResponseCapture) Write(b []byte) (int, error) {
 func a2aStreamingAuthMiddleware(authMiddleware *auth.Middleware, scopes ...string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		requireAuth := authMiddleware.RequireAuth()
-		terminal := echo.HandlerFunc(func(echo.Context) error { return nil })
+		terminal := echo.HandlerFunc(func(*echo.Context) error { return nil })
 		var requireScope echo.MiddlewareFunc
 		if len(scopes) > 0 {
 			requireScope = authMiddleware.RequireScopes(scopes...)
 		}
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			capture := newA2AResponseCapture()
-			original := c.Response().Writer
-			c.Response().Writer = capture
+			original := echoresp.Of(c).ResponseWriter
+			echoresp.Of(c).ResponseWriter = capture
 
 			chain := terminal
 			if requireScope != nil {
@@ -262,10 +263,10 @@ func a2aStreamingAuthMiddleware(authMiddleware *auth.Middleware, scopes ...strin
 			}
 			err := requireAuth(chain)(c)
 
-			c.Response().Writer = original
-			c.Response().Status = 0
-			c.Response().Committed = false
-			c.Response().Size = 0
+			echoresp.Of(c).ResponseWriter = original
+			echoresp.Of(c).Status = 0
+			echoresp.Of(c).Committed = false
+			echoresp.Of(c).Size = 0
 
 			if err != nil {
 				return writeA2AError(c, a2aErrorFrom(err))
@@ -281,7 +282,7 @@ func a2aStreamingAuthMiddleware(authMiddleware *auth.Middleware, scopes ...strin
 			// A2AError. Convert it here unless the handler already committed an
 			// SSE body.
 			if err := next(c); err != nil {
-				if c.Response().Committed {
+				if echoresp.Of(c).Committed {
 					return err
 				}
 				return writeA2AError(c, a2aErrorFrom(err))
@@ -298,23 +299,23 @@ func a2aStreamingAuthMiddleware(authMiddleware *auth.Middleware, scopes ...strin
 // so the middleware buffers the response to rewrite it; RequireAPITokenScopes
 // returns an *echo.HTTPError, which is converted from the returned error.
 func a2aErrorEnvelopeMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		if isA2AStreamingPath(c.Request().URL.Path) {
 			return next(c)
 		}
 
 		capture := newA2AResponseCapture()
-		original := c.Response().Writer
-		c.Response().Writer = capture
+		original := echoresp.Of(c).ResponseWriter
+		echoresp.Of(c).ResponseWriter = capture
 
 		err := next(c)
 
 		// Restore the real writer and reset Echo's response state before writing
 		// any replacement body.
-		c.Response().Writer = original
-		c.Response().Status = 0
-		c.Response().Committed = false
-		c.Response().Size = 0
+		echoresp.Of(c).ResponseWriter = original
+		echoresp.Of(c).Status = 0
+		echoresp.Of(c).Committed = false
+		echoresp.Of(c).Size = 0
 
 		if err != nil {
 			return writeA2AError(c, a2aErrorFrom(err))
@@ -354,8 +355,11 @@ func a2aErrorFrom(err error) *A2AError {
 	if appErr, ok := errors.AsType[*apperror.Error](err); ok {
 		return a2aErrorFromStatus(appErr.HTTPStatus)
 	}
-	if he, ok := errors.AsType[*echo.HTTPError](err); ok {
-		return a2aErrorFromStatus(he.Code)
+	// echo.StatusCode covers both *echo.HTTPError and the v5 predefined
+	// errors (echo.ErrNotFound &c.), which are HTTPStatusCoder sentinels
+	// rather than *HTTPError.
+	if status := echo.StatusCode(err); status != 0 {
+		return a2aErrorFromStatus(status)
 	}
 	return a2aErrorFromStatus(http.StatusInternalServerError)
 }

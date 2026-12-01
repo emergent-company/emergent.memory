@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -133,7 +133,7 @@ func newStreamableHTTPHandler(svc *Service, log *slog.Logger, admin bool) *Strea
 
 // HandleUnifiedEndpoint handles both GET and POST requests on the MCP endpoint
 // Implements the Streamable HTTP transport specification
-func (h *StreamableHTTPHandler) HandleUnifiedEndpoint(c echo.Context) error {
+func (h *StreamableHTTPHandler) HandleUnifiedEndpoint(c *echo.Context) error {
 	// Validate and extract protocol version
 	protocolVersion := c.Request().Header.Get("MCP-Protocol-Version")
 	if protocolVersion == "" {
@@ -181,7 +181,7 @@ func (h *StreamableHTTPHandler) HandleUnifiedEndpoint(c echo.Context) error {
 }
 
 // handlePOST handles POST requests (send messages to server)
-func (h *StreamableHTTPHandler) handlePOST(c echo.Context, protocolVersion string) error {
+func (h *StreamableHTTPHandler) handlePOST(c *echo.Context, protocolVersion string) error {
 	user := auth.MustGetUser(c)
 
 	// Check Accept header
@@ -268,7 +268,7 @@ func (h *StreamableHTTPHandler) handlePOST(c echo.Context, protocolVersion strin
 }
 
 // handleGET handles GET requests (open SSE stream for server-initiated messages)
-func (h *StreamableHTTPHandler) handleGET(c echo.Context, protocolVersion string) error {
+func (h *StreamableHTTPHandler) handleGET(c *echo.Context, protocolVersion string) error {
 
 	// Check Accept header
 	acceptHeader := c.Request().Header.Get("Accept")
@@ -304,7 +304,7 @@ func (h *StreamableHTTPHandler) handleGET(c echo.Context, protocolVersion string
 	}
 
 	// Set up SSE stream
-	w := c.Response().Writer
+	w := c.Response()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -416,7 +416,7 @@ func (h *StreamableHTTPHandler) handleGET(c echo.Context, protocolVersion string
 }
 
 // handleDELETE handles DELETE requests (terminate session)
-func (h *StreamableHTTPHandler) handleDELETE(c echo.Context) error {
+func (h *StreamableHTTPHandler) handleDELETE(c *echo.Context) error {
 	sessionID := c.Request().Header.Get("Mcp-Session-Id")
 	if sessionID == "" {
 		return c.JSON(http.StatusBadRequest, map[string]any{
@@ -618,7 +618,7 @@ func (h *StreamableHTTPHandler) getSession(sessionID string) *MCPSession {
 }
 
 // processRequest processes JSON-RPC requests
-func (h *StreamableHTTPHandler) processRequest(c echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
+func (h *StreamableHTTPHandler) processRequest(c *echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
 	switch req.Method {
 	case "initialize":
 		return h.handleInitialize(c, req, session, user)
@@ -648,7 +648,7 @@ func (h *StreamableHTTPHandler) processRequest(c echo.Context, req *Request, ses
 }
 
 // handleInitialize handles initialize method
-func (h *StreamableHTTPHandler) handleInitialize(c echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
+func (h *StreamableHTTPHandler) handleInitialize(c *echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
 	var params InitializeParams
 	if len(req.Params) > 0 {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -752,7 +752,7 @@ func (h *StreamableHTTPHandler) handleInitialize(c echo.Context, req *Request, s
 }
 
 // handleToolsList handles tools/list method
-func (h *StreamableHTTPHandler) handleToolsList(c echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
+func (h *StreamableHTTPHandler) handleToolsList(c *echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
 	if h.admin {
 		return h.handleAdminToolsList(req, session)
 	}
@@ -795,7 +795,7 @@ func (h *StreamableHTTPHandler) handleAdminToolsList(req *Request, session *MCPS
 }
 
 // handleToolsCall handles tools/call method
-func (h *StreamableHTTPHandler) handleToolsCall(c echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
+func (h *StreamableHTTPHandler) handleToolsCall(c *echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
 	if !session.Initialized {
 		return NewErrorResponse(req.ID, ErrCodeInvalidRequest,
 			"Client must call initialize before tools/call",
@@ -912,7 +912,7 @@ func (h *StreamableHTTPHandler) handleToolsCall(c echo.Context, req *Request, se
 
 // handleProjectSessionAction performs `project` action=list or action=use on
 // this session. It returns the JSON-RPC response; the caller always returns it.
-func (h *StreamableHTTPHandler) handleProjectSessionAction(c echo.Context, req *Request, session *MCPSession, user *auth.AuthUser, action string, args map[string]any) *Response {
+func (h *StreamableHTTPHandler) handleProjectSessionAction(c *echo.Context, req *Request, session *MCPSession, user *auth.AuthUser, action string, args map[string]any) *Response {
 	// The service resolves the caller from the standard context (the echo context
 	// carries it for auth.MustGetUser only), so stamp it for the project-list query.
 	ctx := auth.ContextWithUser(c.Request().Context(), user)
@@ -966,7 +966,7 @@ func (h *StreamableHTTPHandler) handleProjectSessionAction(c echo.Context, req *
 // route is already gated on superadmin_full, so the dispatch re-gates fail-closed
 // (ExecuteSuperadminTool resolves the platform grant again) and every call is
 // audited best-effort.
-func (h *StreamableHTTPHandler) handleAdminToolsCall(c echo.Context, req *Request, session *MCPSession, user *auth.AuthUser, params ToolsCallParams) *Response {
+func (h *StreamableHTTPHandler) handleAdminToolsCall(c *echo.Context, req *Request, session *MCPSession, user *auth.AuthUser, params ToolsCallParams) *Response {
 	// Only the operator catalog is served on the admin endpoint. An unknown or
 	// project-scoped tool name is method-not-found (never reveals the catalog).
 	if !h.svc.IsAdminOperatorTool(params.Name) {
@@ -1025,7 +1025,7 @@ func (h *StreamableHTTPHandler) handleAdminToolsCall(c echo.Context, req *Reques
 
 // error when a restricted share instance requests MCP resources/prompts, which
 // are not covered by its allowlists. Resolution failures fail closed.
-func (h *StreamableHTTPHandler) denyInstanceContent(c echo.Context, req *Request, user *auth.AuthUser, kind string) *Response {
+func (h *StreamableHTTPHandler) denyInstanceContent(c *echo.Context, req *Request, user *auth.AuthUser, kind string) *Response {
 	scope, err := h.svc.ResolveInstanceScope(c.Request().Context(), user.APITokenID)
 	if err != nil {
 		return NewErrorResponse(req.ID, ErrCodeInternalError,
@@ -1043,7 +1043,7 @@ func (h *StreamableHTTPHandler) denyInstanceContent(c echo.Context, req *Request
 // client that checks capabilities before calling resources/list (Cloudflare's
 // MCP portal among them) otherwise fails sync against /api/mcp with -32601
 // (issue #1089).
-func (h *StreamableHTTPHandler) handleResourcesList(c echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
+func (h *StreamableHTTPHandler) handleResourcesList(c *echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
 	if !session.Initialized {
 		return NewErrorResponse(req.ID, ErrCodeInvalidRequest,
 			"Client must call initialize before resources/list",
@@ -1060,7 +1060,7 @@ func (h *StreamableHTTPHandler) handleResourcesList(c echo.Context, req *Request
 // handleResourcesRead handles resources/read method. Project context follows the
 // session established at initialize, falling back to the authenticated user's
 // project, exactly like the other session-scoped methods on this transport.
-func (h *StreamableHTTPHandler) handleResourcesRead(c echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
+func (h *StreamableHTTPHandler) handleResourcesRead(c *echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
 	if !session.Initialized {
 		return NewErrorResponse(req.ID, ErrCodeInvalidRequest,
 			"Client must call initialize before resources/read",
@@ -1105,7 +1105,7 @@ func (h *StreamableHTTPHandler) handleResourcesRead(c echo.Context, req *Request
 }
 
 // handlePromptsList handles prompts/list method
-func (h *StreamableHTTPHandler) handlePromptsList(c echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
+func (h *StreamableHTTPHandler) handlePromptsList(c *echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
 	if !session.Initialized {
 		return NewErrorResponse(req.ID, ErrCodeInvalidRequest,
 			"Client must call initialize before prompts/list",
@@ -1120,7 +1120,7 @@ func (h *StreamableHTTPHandler) handlePromptsList(c echo.Context, req *Request, 
 }
 
 // handlePromptsGet handles prompts/get method
-func (h *StreamableHTTPHandler) handlePromptsGet(c echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
+func (h *StreamableHTTPHandler) handlePromptsGet(c *echo.Context, req *Request, session *MCPSession, user *auth.AuthUser) *Response {
 	if !session.Initialized {
 		return NewErrorResponse(req.ID, ErrCodeInvalidRequest,
 			"Client must call initialize before prompts/get",
@@ -1160,7 +1160,7 @@ func (h *StreamableHTTPHandler) handlePromptsGet(c echo.Context, req *Request, s
 	return NewSuccessResponse(req.ID, result)
 }
 
-func (h *StreamableHTTPHandler) handleNotification(c echo.Context, req *Request, session *MCPSession) {
+func (h *StreamableHTTPHandler) handleNotification(c *echo.Context, req *Request, session *MCPSession) {
 	switch req.Method {
 	case "notifications/initialized":
 		h.markSessionInitialized(session.ID)

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 	"go.uber.org/fx"
 
@@ -156,7 +156,7 @@ func (h *Handler) sendHeartbeats() {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/events/stream [get]
 // @Security     bearerAuth
-func (h *Handler) HandleStream(c echo.Context) error {
+func (h *Handler) HandleStream(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	// Get projectId from query param (required)
@@ -183,7 +183,7 @@ func (h *Handler) HandleStream(c echo.Context) error {
 	connectionID := h.generateConnectionID()
 
 	// Set up SSE headers
-	w := c.Response().Writer
+	w := c.Response()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -290,14 +290,14 @@ func (h *Handler) HandleStream(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/events/stream/account [get]
 // @Security     bearerAuth
-func (h *Handler) HandleUserStream(c echo.Context) error {
+func (h *Handler) HandleUserStream(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	// Generate connection ID
 	connectionID := h.generateConnectionID()
 
 	// Set up SSE headers
-	w := c.Response().Writer
+	w := c.Response()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -401,7 +401,7 @@ func (h *Handler) HandleUserStream(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/events/connections/count [get]
 // @Security     bearerAuth
-func (h *Handler) HandleConnectionsCount(c echo.Context) error {
+func (h *Handler) HandleConnectionsCount(c *echo.Context) error {
 	h.connMu.RLock()
 	count := len(h.connections)
 	h.connMu.RUnlock()

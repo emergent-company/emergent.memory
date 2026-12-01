@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -37,12 +37,15 @@ func newJSONContext(t *testing.T, method, body string, user *auth.AuthUser, para
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames(paramNames...)
-	c.SetParamValues(paramValues...)
+	pv := make(echo.PathValues, 0, len(paramNames))
+	for i, name := range paramNames {
+		pv = append(pv, echo.PathValue{Name: name, Value: paramValues[i]})
+	}
+	c.SetPathValues(pv)
 	if user != nil {
 		c.Set(string(auth.UserContextKey), user)
 	}
-	return &c, rec
+	return c, rec
 }
 
 func adminUser() *auth.AuthUser {
@@ -55,7 +58,7 @@ func TestHandleCreateShareInstanceSuccess(t *testing.T) {
 	h := newTestHandler(store, tok, &fakeAgentDir{})
 
 	c, rec := newJSONContext(t, http.MethodPost, `{"name":"Team A","tools":["entity-search","schema-list"]}`, adminUser(), []string{"projectId"}, []string{"proj-1"})
-	require.NoError(t, h.HandleCreateShareInstance(*c))
+	require.NoError(t, h.HandleCreateShareInstance(c))
 	assert.Equal(t, http.StatusCreated, rec.Code)
 
 	var resp CreateShareInstanceResponse
@@ -68,14 +71,14 @@ func TestHandleCreateShareInstanceSuccess(t *testing.T) {
 func TestHandleCreateShareInstanceForbidden(t *testing.T) {
 	h := newTestHandler(newFakeShareStore(), &fakeTokenSvc{role: "project_user"}, &fakeAgentDir{})
 	c, _ := newJSONContext(t, http.MethodPost, `{"name":"Team A"}`, adminUser(), []string{"projectId"}, []string{"proj-1"})
-	err := h.HandleCreateShareInstance(*c)
+	err := h.HandleCreateShareInstance(c)
 	assertAppError(t, err, 403)
 }
 
 func TestHandleCreateShareInstanceBadBody(t *testing.T) {
 	h := newTestHandler(newFakeShareStore(), &fakeTokenSvc{}, &fakeAgentDir{})
 	c, _ := newJSONContext(t, http.MethodPost, `{not-json`, adminUser(), []string{"projectId"}, []string{"proj-1"})
-	err := h.HandleCreateShareInstance(*c)
+	err := h.HandleCreateShareInstance(c)
 	assertAppError(t, err, 400)
 }
 
@@ -84,28 +87,28 @@ func TestHandleCreateShareInstanceDuplicate(t *testing.T) {
 	store.byID["i1"] = &MCPShareInstance{ID: "i1", ProjectID: "proj-1", Name: "Team A", TokenID: "t0"}
 	h := newTestHandler(store, &fakeTokenSvc{}, &fakeAgentDir{})
 	c, _ := newJSONContext(t, http.MethodPost, `{"name":"Team A"}`, adminUser(), []string{"projectId"}, []string{"proj-1"})
-	err := h.HandleCreateShareInstance(*c)
+	err := h.HandleCreateShareInstance(c)
 	assertAppError(t, err, 409)
 }
 
 func TestHandleCreateShareInstanceMissingTools(t *testing.T) {
 	h := newTestHandler(newFakeShareStore(), &fakeTokenSvc{}, &fakeAgentDir{})
 	c, _ := newJSONContext(t, http.MethodPost, `{"name":"Team A"}`, adminUser(), []string{"projectId"}, []string{"proj-1"})
-	err := h.HandleCreateShareInstance(*c)
+	err := h.HandleCreateShareInstance(c)
 	assertAppError(t, err, 422)
 }
 
 func TestHandleCreateShareInstanceEmptyTools(t *testing.T) {
 	h := newTestHandler(newFakeShareStore(), &fakeTokenSvc{}, &fakeAgentDir{})
 	c, _ := newJSONContext(t, http.MethodPost, `{"name":"Team A","tools":[]}`, adminUser(), []string{"projectId"}, []string{"proj-1"})
-	err := h.HandleCreateShareInstance(*c)
+	err := h.HandleCreateShareInstance(c)
 	assertAppError(t, err, 422)
 }
 
 func TestHandleCreateShareInstanceUnknownTool(t *testing.T) {
 	h := newTestHandler(newFakeShareStore(), &fakeTokenSvc{}, &fakeAgentDir{})
 	c, _ := newJSONContext(t, http.MethodPost, `{"name":"Team A","tools":["no-such-tool"]}`, adminUser(), []string{"projectId"}, []string{"proj-1"})
-	err := h.HandleCreateShareInstance(*c)
+	err := h.HandleCreateShareInstance(c)
 	assertAppError(t, err, 422)
 }
 
@@ -114,7 +117,7 @@ func TestHandleCreateShareInstanceUnknownTool(t *testing.T) {
 func TestHandleCreateShareInstanceAgentsRejected(t *testing.T) {
 	h := newTestHandler(newFakeShareStore(), &fakeTokenSvc{}, &fakeAgentDir{})
 	c, _ := newJSONContext(t, http.MethodPost, `{"name":"Team A","agents":["`+agentA+`"]}`, adminUser(), []string{"projectId"}, []string{"proj-1"})
-	err := h.HandleCreateShareInstance(*c)
+	err := h.HandleCreateShareInstance(c)
 	assertAppError(t, err, 422)
 }
 
@@ -125,7 +128,7 @@ func TestHandleUpdateShareInstanceAgentsRejected(t *testing.T) {
 	store.byID["i1"] = &MCPShareInstance{ID: "i1", ProjectID: "proj-1", Name: "Team A", TokenID: "tok-1", AllowedTools: []string{"entity-search"}}
 	h := newTestHandler(store, &fakeTokenSvc{}, &fakeAgentDir{})
 	c, _ := newJSONContext(t, http.MethodPatch, `{"agents":["`+agentA+`"]}`, adminUser(), []string{"projectId", "id"}, []string{"proj-1", "i1"})
-	err := h.HandleUpdateShareInstance(*c)
+	err := h.HandleUpdateShareInstance(c)
 	assertAppError(t, err, 422)
 	assert.Equal(t, "Team A", store.byID["i1"].Name)
 }
@@ -137,7 +140,7 @@ func TestHandleListAndGetOmitTokenSecret(t *testing.T) {
 	h := newTestHandler(store, &fakeTokenSvc{}, &fakeAgentDir{})
 
 	c, rec := newJSONContext(t, http.MethodGet, "", adminUser(), []string{"projectId"}, []string{"proj-1"})
-	require.NoError(t, h.HandleListShareInstances(*c))
+	require.NoError(t, h.HandleListShareInstances(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "emt_")
 	assert.NotContains(t, rec.Body.String(), `"token"`)
@@ -147,7 +150,7 @@ func TestHandleListAndGetOmitTokenSecret(t *testing.T) {
 	assert.Equal(t, 2, list.Total)
 
 	c2, rec2 := newJSONContext(t, http.MethodGet, "", adminUser(), []string{"projectId", "id"}, []string{"proj-1", "i1"})
-	require.NoError(t, h.HandleGetShareInstance(*c2))
+	require.NoError(t, h.HandleGetShareInstance(c2))
 	assert.Equal(t, http.StatusOK, rec2.Code)
 	assert.NotContains(t, rec2.Body.String(), "emt_")
 }
@@ -155,7 +158,7 @@ func TestHandleListAndGetOmitTokenSecret(t *testing.T) {
 func TestHandleGetNotFound(t *testing.T) {
 	h := newTestHandler(newFakeShareStore(), &fakeTokenSvc{}, &fakeAgentDir{})
 	c, _ := newJSONContext(t, http.MethodGet, "", adminUser(), []string{"projectId", "id"}, []string{"proj-1", "missing"})
-	err := h.HandleGetShareInstance(*c)
+	err := h.HandleGetShareInstance(c)
 	assertAppError(t, err, 404)
 }
 
@@ -166,7 +169,7 @@ func TestHandleUpdateShareInstance(t *testing.T) {
 	h := newTestHandler(store, tok, &fakeAgentDir{})
 
 	c, rec := newJSONContext(t, http.MethodPatch, `{"name":"Team B","tools":["entity-search"]}`, adminUser(), []string{"projectId", "id"}, []string{"proj-1", "i1"})
-	require.NoError(t, h.HandleUpdateShareInstance(*c))
+	require.NoError(t, h.HandleUpdateShareInstance(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "Team B", store.byID["i1"].Name)
 	assert.ElementsMatch(t, []string{"graph:read", "projects:read"}, tok.updateScopes)
@@ -179,7 +182,7 @@ func TestHandleRevokeShareInstance(t *testing.T) {
 	h := newTestHandler(store, tok, &fakeAgentDir{})
 
 	c, rec := newJSONContext(t, http.MethodDelete, "", adminUser(), []string{"projectId", "id"}, []string{"proj-1", "i1"})
-	require.NoError(t, h.HandleRevokeShareInstance(*c))
+	require.NoError(t, h.HandleRevokeShareInstance(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.NotNil(t, store.byID["i1"].RevokedAt)
 }
@@ -191,7 +194,7 @@ func TestHandleRotateShareInstance(t *testing.T) {
 	h := newTestHandler(store, tok, &fakeAgentDir{})
 
 	c, rec := newJSONContext(t, http.MethodPost, "", adminUser(), []string{"projectId", "id"}, []string{"proj-1", "i1"})
-	require.NoError(t, h.HandleRotateShareInstance(*c))
+	require.NoError(t, h.HandleRotateShareInstance(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 	var resp CreateShareInstanceResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -202,7 +205,7 @@ func TestHandleRotateShareInstance(t *testing.T) {
 func TestHandleListToolCatalog(t *testing.T) {
 	h := newTestHandler(newFakeShareStore(), &fakeTokenSvc{}, &fakeAgentDir{})
 	c, rec := newJSONContext(t, http.MethodGet, "", adminUser(), []string{"projectId"}, []string{"proj-1"})
-	require.NoError(t, h.HandleListToolCatalog(*c))
+	require.NoError(t, h.HandleListToolCatalog(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 
 	var resp CatalogResponse
@@ -225,7 +228,7 @@ func TestHandleListToolCatalog(t *testing.T) {
 func TestHandleListToolCatalogForbidden(t *testing.T) {
 	h := newTestHandler(newFakeShareStore(), &fakeTokenSvc{role: "project_user"}, &fakeAgentDir{})
 	c, _ := newJSONContext(t, http.MethodGet, "", adminUser(), []string{"projectId"}, []string{"proj-1"})
-	err := h.HandleListToolCatalog(*c)
+	err := h.HandleListToolCatalog(c)
 	assertAppError(t, err, 403)
 }
 
@@ -433,7 +436,7 @@ func TestShareAdminScopeGuardRejectsShareToken(t *testing.T) {
 	guard := m.RequireAPITokenScopes("admin")
 	e := echo.New()
 
-	newCtx := func(user *auth.AuthUser) echo.Context {
+	newCtx := func(user *auth.AuthUser) *echo.Context {
 		c := e.NewContext(httptest.NewRequest(http.MethodPost, "/api/projects/p/mcp/shares", nil), httptest.NewRecorder())
 		c.Set(string(auth.UserContextKey), user)
 		return c
@@ -445,7 +448,7 @@ func TestShareAdminScopeGuardRejectsShareToken(t *testing.T) {
 			Scopes: []string{"data:read", "schema:read", "agents:read", "projects:read", "chat:use"},
 		}
 		nextCalled := false
-		err := guard(func(echo.Context) error { nextCalled = true; return nil })(newCtx(shareToken))
+		err := guard(func(*echo.Context) error { nextCalled = true; return nil })(newCtx(shareToken))
 		require.Error(t, err)
 		he, ok := err.(*echo.HTTPError)
 		require.True(t, ok, "expected echo.HTTPError, got %T", err)
@@ -456,7 +459,7 @@ func TestShareAdminScopeGuardRejectsShareToken(t *testing.T) {
 	t.Run("admin-scoped token passes", func(t *testing.T) {
 		adminToken := &auth.AuthUser{ID: "u", APITokenID: "tok-admin", Scopes: []string{"admin"}}
 		nextCalled := false
-		err := guard(func(echo.Context) error { nextCalled = true; return nil })(newCtx(adminToken))
+		err := guard(func(*echo.Context) error { nextCalled = true; return nil })(newCtx(adminToken))
 		require.NoError(t, err)
 		assert.True(t, nextCalled)
 	})
@@ -464,7 +467,7 @@ func TestShareAdminScopeGuardRejectsShareToken(t *testing.T) {
 	t.Run("oauth session bypasses token scope check", func(t *testing.T) {
 		session := &auth.AuthUser{ID: "u", APITokenID: ""}
 		nextCalled := false
-		err := guard(func(echo.Context) error { nextCalled = true; return nil })(newCtx(session))
+		err := guard(func(*echo.Context) error { nextCalled = true; return nil })(newCtx(session))
 		require.NoError(t, err)
 		assert.True(t, nextCalled)
 	})

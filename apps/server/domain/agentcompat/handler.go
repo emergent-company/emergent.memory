@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/agents"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -37,7 +37,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      400      {object}  APIError
 // @Failure      401      {object}  APIError
 // @Router       /v1/chat/completions [post]
-func (h *Handler) ChatCompletion(c echo.Context) error {
+func (h *Handler) ChatCompletion(c *echo.Context) error {
 	var req ChatCompletionRequest
 	if err := c.Bind(&req); err != nil {
 		return h.apiError(c, http.StatusBadRequest, "invalid_request_error",
@@ -79,7 +79,7 @@ func (h *Handler) ChatCompletion(c echo.Context) error {
 // @Success      200  {object}  ModelList
 // @Failure      401  {object}  APIError
 // @Router       /v1/models [get]
-func (h *Handler) ListModels(c echo.Context) error {
+func (h *Handler) ListModels(c *echo.Context) error {
 	user := auth.GetUser(c)
 	if user == nil {
 		return h.apiError(c, http.StatusUnauthorized, "authentication_error", "unauthorized")
@@ -94,7 +94,7 @@ func (h *Handler) ListModels(c echo.Context) error {
 
 // ─── Non-streaming response ───────────────────────────────────────────────
 
-func (h *Handler) writeResponse(c echo.Context, result *Result) error {
+func (h *Handler) writeResponse(c *echo.Context, result *Result) error {
 	return c.JSON(http.StatusOK, result.Response)
 }
 
@@ -103,7 +103,7 @@ func (h *Handler) writeResponse(c echo.Context, result *Result) error {
 const ssePrefix = "data: "
 const sseDone = "data: [DONE]\n\n"
 
-func (h *Handler) writeStream(c echo.Context, result *Result, model string, opts *StreamOptions) error {
+func (h *Handler) writeStream(c *echo.Context, result *Result, model string, opts *StreamOptions) error {
 	rw := c.Response()
 	rw.Header().Set(echo.HeaderContentType, "text/event-stream")
 	rw.Header().Set("Cache-Control", "no-cache")
@@ -111,7 +111,7 @@ func (h *Handler) writeStream(c echo.Context, result *Result, model string, opts
 	rw.Header().Set("X-Accel-Buffering", "no") // disable nginx buffering
 	rw.WriteHeader(http.StatusOK)
 
-	flusher, canFlush := rw.Writer.(http.Flusher)
+	flusher, canFlush := rw.(http.Flusher)
 
 	reqCtx := c.Request().Context()
 	chunkID := "chatcmpl-" + shortID()
@@ -375,7 +375,7 @@ func classifyErrorType(err error) string {
 
 // ─── Error helpers ────────────────────────────────────────────────────────
 
-func (h *Handler) apiError(c echo.Context, status int, errType, msg string) error {
+func (h *Handler) apiError(c *echo.Context, status int, errType, msg string) error {
 	return c.JSON(status, APIError{
 		Error: APIErrorDetail{
 			Message: msg,

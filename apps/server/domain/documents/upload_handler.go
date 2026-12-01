@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/internal/storage"
@@ -133,7 +133,7 @@ func (h *UploadHandler) WithAllowedMIMETypes(csv string) *UploadHandler {
 }
 
 // Upload handles POST /api/documents/upload (multipart file upload).
-func (h *UploadHandler) Upload(c echo.Context) error {
+func (h *UploadHandler) Upload(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.ErrBadRequest.WithMessage("x-project-id header required")
@@ -191,7 +191,7 @@ func (h *UploadHandler) Upload(c echo.Context) error {
 
 // UploadBatch handles POST /api/documents/upload/batch (batch multipart file upload).
 // Max 100 files per batch, each max 10 MB. Files are processed concurrently via a worker pool.
-func (h *UploadHandler) UploadBatch(c echo.Context) error {
+func (h *UploadHandler) UploadBatch(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.ErrBadRequest.WithMessage("x-project-id header required")

@@ -4,7 +4,7 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
@@ -21,7 +21,7 @@ type ProjectAutoExtractReader interface {
 // requestedAutoExtractFromQuery returns the explicit autoExtract query parameter
 // as a tri-state: nil when the caller did not specify it. An explicit value
 // (including "false") always overrides the project default.
-func requestedAutoExtractFromQuery(c echo.Context) *bool {
+func requestedAutoExtractFromQuery(c *echo.Context) *bool {
 	if !c.QueryParams().Has("autoExtract") {
 		return nil
 	}
@@ -30,10 +30,10 @@ func requestedAutoExtractFromQuery(c echo.Context) *bool {
 }
 
 // requestedAutoExtractFromForm returns the explicit autoExtract form field as a
-// tri-state: nil when the caller did not specify it. FormParams may return an
+// tri-state: nil when the caller did not specify it. FormValues may return an
 // error; it is ignored and treated as "not specified".
-func requestedAutoExtractFromForm(c echo.Context) *bool {
-	params, _ := c.FormParams()
+func requestedAutoExtractFromForm(c *echo.Context) *bool {
+	params, _ := c.FormValues()
 	if !params.Has("autoExtract") {
 		return nil
 	}

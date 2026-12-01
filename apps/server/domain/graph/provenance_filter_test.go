@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -107,7 +107,7 @@ func TestProvenanceFilterRendersSQL(t *testing.T) {
 // "any" provenance is accepted without an actor and leaves the filter unset,
 // while the narrowing modes still require actor_type.
 func TestParseActorProvenance(t *testing.T) {
-	newCtx := func(query string) (echo.Context, *ListParams) {
+	newCtx := func(query string) (*echo.Context, *ListParams) {
 		e := echo.New()
 		req := httptest.NewRequest(http.MethodGet, query, nil)
 		rec := httptest.NewRecorder()

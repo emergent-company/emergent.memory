@@ -8,11 +8,11 @@ import (
 	"testing"
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // newImportEchoCtx builds an echo context with an authenticated user.
-func newImportEchoCtx(t *testing.T, method, target string, body *bytes.Buffer, contentType string) echo.Context {
+func newImportEchoCtx(t *testing.T, method, target string, body *bytes.Buffer, contentType string) *echo.Context {
 	t.Helper()
 	e := echo.New()
 	var req *http.Request

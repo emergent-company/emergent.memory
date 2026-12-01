@@ -4,14 +4,14 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
 
 // pathOrgID parses the :orgId path parameter as a UUID.
-func (h *Handler) pathOrgID(c echo.Context) (uuid.UUID, error) {
+func (h *Handler) pathOrgID(c *echo.Context) (uuid.UUID, error) {
 	id, err := uuid.Parse(c.Param("orgId"))
 	if err != nil {
 		return uuid.UUID{}, apperror.ErrBadRequest
@@ -20,7 +20,7 @@ func (h *Handler) pathOrgID(c echo.Context) (uuid.UUID, error) {
 }
 
 // pathProjectID parses the :projectId path parameter as a UUID.
-func (h *Handler) pathProjectID(c echo.Context) (uuid.UUID, error) {
+func (h *Handler) pathProjectID(c *echo.Context) (uuid.UUID, error) {
 	id, err := uuid.Parse(c.Param("projectId"))
 	if err != nil {
 		return uuid.UUID{}, apperror.ErrBadRequest
@@ -41,7 +41,7 @@ func (h *Handler) pathProjectID(c echo.Context) (uuid.UUID, error) {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{orgId}/data-source-integrations/oauth-clients [get]
 // @Security     bearerAuth
-func (h *Handler) ListOrgOAuthClients(c echo.Context) error {
+func (h *Handler) ListOrgOAuthClients(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -68,7 +68,7 @@ func (h *Handler) ListOrgOAuthClients(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{orgId}/data-source-integrations/oauth-clients/{providerType} [get]
 // @Security     bearerAuth
-func (h *Handler) GetOrgOAuthClient(c echo.Context) error {
+func (h *Handler) GetOrgOAuthClient(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -97,7 +97,7 @@ func (h *Handler) GetOrgOAuthClient(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{orgId}/data-source-integrations/oauth-clients/{providerType} [put]
 // @Security     bearerAuth
-func (h *Handler) UpsertOrgOAuthClient(c echo.Context) error {
+func (h *Handler) UpsertOrgOAuthClient(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -128,7 +128,7 @@ func (h *Handler) UpsertOrgOAuthClient(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/orgs/{orgId}/data-source-integrations/oauth-clients/{providerType} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteOrgOAuthClient(c echo.Context) error {
+func (h *Handler) DeleteOrgOAuthClient(c *echo.Context) error {
 	orgID, err := h.pathOrgID(c)
 	if err != nil {
 		return err
@@ -153,7 +153,7 @@ func (h *Handler) DeleteOrgOAuthClient(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/data-source-integrations/oauth-clients [get]
 // @Security     bearerAuth
-func (h *Handler) ListProjectOAuthClients(c echo.Context) error {
+func (h *Handler) ListProjectOAuthClients(c *echo.Context) error {
 	projectID, err := h.pathProjectID(c)
 	if err != nil {
 		return err
@@ -180,7 +180,7 @@ func (h *Handler) ListProjectOAuthClients(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/data-source-integrations/oauth-clients/{providerType} [get]
 // @Security     bearerAuth
-func (h *Handler) GetProjectOAuthClient(c echo.Context) error {
+func (h *Handler) GetProjectOAuthClient(c *echo.Context) error {
 	projectID, err := h.pathProjectID(c)
 	if err != nil {
 		return err
@@ -209,7 +209,7 @@ func (h *Handler) GetProjectOAuthClient(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/data-source-integrations/oauth-clients/{providerType} [put]
 // @Security     bearerAuth
-func (h *Handler) UpsertProjectOAuthClient(c echo.Context) error {
+func (h *Handler) UpsertProjectOAuthClient(c *echo.Context) error {
 	projectID, err := h.pathProjectID(c)
 	if err != nil {
 		return err
@@ -240,7 +240,7 @@ func (h *Handler) UpsertProjectOAuthClient(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/data-source-integrations/oauth-clients/{providerType} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteProjectOAuthClient(c echo.Context) error {
+func (h *Handler) DeleteProjectOAuthClient(c *echo.Context) error {
 	projectID, err := h.pathProjectID(c)
 	if err != nil {
 		return err

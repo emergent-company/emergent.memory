@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -35,7 +35,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /search/unified [post]
-func (h *Handler) Search(c echo.Context) error {
+func (h *Handler) Search(c *echo.Context) error {
 	// Get authenticated user
 	user := auth.MustGetUser(c)
 
@@ -120,7 +120,7 @@ func (h *Handler) Search(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 404 {object} apperror.Error
 // @Router /api/search/trace/{traceId} [get]
-func (h *Handler) GetTrace(c echo.Context) error {
+func (h *Handler) GetTrace(c *echo.Context) error {
 	traceIDStr := c.Param("traceId")
 	traceID, err := uuid.Parse(traceIDStr)
 	if err != nil {

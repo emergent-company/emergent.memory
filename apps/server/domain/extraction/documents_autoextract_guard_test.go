@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/documents"
@@ -38,12 +38,10 @@ func TestDocumentCreateAutoExtractSkipsWithoutGenerativeModel(t *testing.T) {
 	handler := documents.NewHandler(docsSvc, nil, nil, noopChunking{}, jobsSvc, nil, log)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	// Inject an authenticated caller scoped to the test project.
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: testutil.AdminUser.ID, ProjectID: projectID})
 			return next(c)
 		}
@@ -76,11 +74,9 @@ func TestDocumentCreateAutoExtractCreatesWithGenerativeModel(t *testing.T) {
 	handler := documents.NewHandler(docsSvc, nil, nil, noopChunking{}, jobsSvc, nil, log)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: testutil.AdminUser.ID, ProjectID: projectID})
 			return next(c)
 		}

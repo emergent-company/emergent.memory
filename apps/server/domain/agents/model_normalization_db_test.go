@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/internal/testdb"
@@ -80,15 +80,18 @@ func TestUpdateDefinition_NormalizesModelName(t *testing.T) {
 // route params and an auth user scoped to projectID, mirroring the webhook test
 // helper. It exists because newEchoContextWithUser hardcodes project "proj-test-id",
 // which does not exist in the DB-backed fixture.
-func newAgentDefWriteContext(method, path, projectID string, paramNames, paramValues []string, body string) echo.Context {
+func newAgentDefWriteContext(method, path, projectID string, paramNames, paramValues []string, body string) *echo.Context {
 	e := echo.New()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	if len(paramNames) > 0 {
-		c.SetParamNames(paramNames...)
-		c.SetParamValues(paramValues...)
+		pv := make(echo.PathValues, 0, len(paramNames))
+		for i, name := range paramNames {
+			pv = append(pv, echo.PathValue{Name: name, Value: paramValues[i]})
+		}
+		c.SetPathValues(pv)
 	}
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-test-id", ProjectID: projectID})
 	return c
@@ -186,8 +189,7 @@ func TestListDefinitions_LegacyStructuredModelSurfacesPrefixed(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/projects/"+projectID+"/agent-definitions", nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectID)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-test-id", ProjectID: projectID})
 
 	require.NoError(t, h.ListDefinitions(c))

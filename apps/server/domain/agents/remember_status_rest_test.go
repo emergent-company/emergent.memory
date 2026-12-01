@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 
@@ -159,13 +159,12 @@ func TestGetRunRememberStatus_MissingParamsReturn400(t *testing.T) {
 
 // newRememberStatusEchoContext builds an authenticated Echo context with
 // projectId/runId path params set, simulating RequireAuth + RequireProjectTokenScope.
-func newRememberStatusEchoContext(projectID, runID string) (echo.Context, *httptest.ResponseRecorder) {
+func newRememberStatusEchoContext(projectID, runID string) (*echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/api/projects/"+projectID+"/agent-runs/"+runID+"/remember-status", nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("projectId", "runId")
-	c.SetParamValues(projectID, runID)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "runId", Value: runID}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-test-id", ProjectID: projectID})
 	return c, rec
 }

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/a2ui"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -27,7 +27,7 @@ func shareBindingFromContext(ctx context.Context) *ShareLinkBinding {
 
 // mustShareBinding extracts the resolved share binding. Panics if the
 // RequireShareLink middleware was not applied (programmer error).
-func mustShareBinding(c echo.Context) *ShareLinkBinding {
+func mustShareBinding(c *echo.Context) *ShareLinkBinding {
 	b := shareBindingFromContext(c.Request().Context())
 	if b == nil {
 		panic("share: mustShareBinding called without RequireShareLink middleware")
@@ -40,7 +40,7 @@ type shareEndUserRefCtxKey struct{}
 
 // verifiedEndUserRef returns the verified end-user ref set by
 // RequireShareIdentity, or "".
-func verifiedEndUserRef(c echo.Context) string {
+func verifiedEndUserRef(c *echo.Context) string {
 	if v, ok := c.Request().Context().Value(shareEndUserRefCtxKey{}).(string); ok {
 		return v
 	}
@@ -107,7 +107,7 @@ func RegisterShareRoutes(e *echo.Echo, h *ShareHandler, authMiddleware *auth.Mid
 // X-Project-ID / X-Org-ID headers.
 func (h *ShareHandler) RequireShareLink() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			user := auth.MustGetUser(c)
 			if user.APITokenID == "" {
 				return apperror.New(http.StatusUnauthorized, "unauthorized", "share token required")
@@ -144,7 +144,7 @@ func (h *ShareHandler) RequireShareLink() echo.MiddlewareFunc {
 // kb.agent_share_end_users. The verified ref is stored in context.
 func (h *ShareHandler) RequireShareIdentity(requireExisting bool) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			binding := mustShareBinding(c)
 
 			ref := c.Request().Header.Get(shareEndUserRefHeader)
@@ -169,7 +169,7 @@ func (h *ShareHandler) RequireShareIdentity(requireExisting bool) echo.Middlewar
 // --- Public share handlers ---
 
 // PublicConfig handles GET /api/share/agent.
-func (h *ShareHandler) PublicConfig(c echo.Context) error {
+func (h *ShareHandler) PublicConfig(c *echo.Context) error {
 	return c.JSON(http.StatusOK, h.svc.PublicConfig(mustShareBinding(c)))
 }
 
@@ -182,7 +182,7 @@ type createShareSessionRequest struct {
 }
 
 // CreateSession handles POST /api/share/agent/sessions.
-func (h *ShareHandler) CreateSession(c echo.Context) error {
+func (h *ShareHandler) CreateSession(c *echo.Context) error {
 	binding := mustShareBinding(c)
 	var req createShareSessionRequest
 	if err := c.Bind(&req); err != nil {
@@ -197,7 +197,7 @@ func (h *ShareHandler) CreateSession(c echo.Context) error {
 }
 
 // ListSessions handles GET /api/share/agent/sessions.
-func (h *ShareHandler) ListSessions(c echo.Context) error {
+func (h *ShareHandler) ListSessions(c *echo.Context) error {
 	binding := mustShareBinding(c)
 	filter := c.QueryParam("filter")
 	if filter == "" {
@@ -211,7 +211,7 @@ func (h *ShareHandler) ListSessions(c echo.Context) error {
 }
 
 // GetSession handles GET /api/share/agent/sessions/:id.
-func (h *ShareHandler) GetSession(c echo.Context) error {
+func (h *ShareHandler) GetSession(c *echo.Context) error {
 	binding := mustShareBinding(c)
 	dto, err := h.svc.GetSession(c.Request().Context(), binding, c.Param("id"), verifiedEndUserRef(c))
 	if err != nil {
@@ -221,7 +221,7 @@ func (h *ShareHandler) GetSession(c echo.Context) error {
 }
 
 // ArchiveSession handles POST /api/share/agent/sessions/:id/archive.
-func (h *ShareHandler) ArchiveSession(c echo.Context) error {
+func (h *ShareHandler) ArchiveSession(c *echo.Context) error {
 	binding := mustShareBinding(c)
 	if err := h.svc.ArchiveSession(c.Request().Context(), binding, c.Param("id"), verifiedEndUserRef(c)); err != nil {
 		return err
@@ -230,7 +230,7 @@ func (h *ShareHandler) ArchiveSession(c echo.Context) error {
 }
 
 // UnarchiveSession handles POST /api/share/agent/sessions/:id/unarchive.
-func (h *ShareHandler) UnarchiveSession(c echo.Context) error {
+func (h *ShareHandler) UnarchiveSession(c *echo.Context) error {
 	binding := mustShareBinding(c)
 	if err := h.svc.UnarchiveSession(c.Request().Context(), binding, c.Param("id"), verifiedEndUserRef(c)); err != nil {
 		return err
@@ -239,7 +239,7 @@ func (h *ShareHandler) UnarchiveSession(c echo.Context) error {
 }
 
 // DeleteSession handles DELETE /api/share/agent/sessions/:id.
-func (h *ShareHandler) DeleteSession(c echo.Context) error {
+func (h *ShareHandler) DeleteSession(c *echo.Context) error {
 	binding := mustShareBinding(c)
 	if err := h.svc.DeleteSession(c.Request().Context(), binding, c.Param("id"), verifiedEndUserRef(c)); err != nil {
 		return err
@@ -287,7 +287,7 @@ func frameShareTurn(req *streamShareRequest) (string, error) {
 }
 
 // Stream handles POST /api/share/agent/stream (SSE).
-func (h *ShareHandler) Stream(c echo.Context) error {
+func (h *ShareHandler) Stream(c *echo.Context) error {
 	binding := mustShareBinding(c)
 
 	var req streamShareRequest
@@ -308,7 +308,7 @@ func (h *ShareHandler) Stream(c echo.Context) error {
 		return apperror.New(http.StatusConflict, "conflict", "session is archived")
 	}
 
-	writer := sse.NewWriter(c.Response().Writer)
+	writer := sse.NewWriter(c.Response())
 	_ = writer.Start()
 
 	// Collect the full response text and any A2UI surfaces emitted during the
@@ -376,7 +376,7 @@ type approveShareRequest struct {
 }
 
 // Approve handles POST /api/share/agent/sessions/:id/approvals/:questionId.
-func (h *ShareHandler) Approve(c echo.Context) error {
+func (h *ShareHandler) Approve(c *echo.Context) error {
 	binding := mustShareBinding(c)
 
 	sessionID := c.Param("id")
@@ -399,7 +399,7 @@ func (h *ShareHandler) Approve(c echo.Context) error {
 }
 
 // CancelQuestion handles POST /api/share/agent/sessions/:id/approvals/:questionId/cancel.
-func (h *ShareHandler) CancelQuestion(c echo.Context) error {
+func (h *ShareHandler) CancelQuestion(c *echo.Context) error {
 	binding := mustShareBinding(c)
 
 	sessionID := c.Param("id")
@@ -417,7 +417,7 @@ func (h *ShareHandler) CancelQuestion(c echo.Context) error {
 // --- Owner management handlers ---
 
 // CreateLink handles POST /api/projects/:projectId/agent-definitions/:id/share-links.
-func (h *ShareHandler) CreateLink(c echo.Context) error {
+func (h *ShareHandler) CreateLink(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	agentDefID := c.Param("id")
@@ -438,7 +438,7 @@ func (h *ShareHandler) CreateLink(c echo.Context) error {
 }
 
 // ListLinks handles GET /api/projects/:projectId/agent-definitions/:id/share-links.
-func (h *ShareHandler) ListLinks(c echo.Context) error {
+func (h *ShareHandler) ListLinks(c *echo.Context) error {
 	dto, err := h.svc.ListLinks(c.Request().Context(), c.Param("projectId"), c.Param("id"))
 	if err != nil {
 		return err
@@ -447,7 +447,7 @@ func (h *ShareHandler) ListLinks(c echo.Context) error {
 }
 
 // GetLink handles GET /api/projects/:projectId/share-links/:linkId.
-func (h *ShareHandler) GetLink(c echo.Context) error {
+func (h *ShareHandler) GetLink(c *echo.Context) error {
 	dto, err := h.svc.GetLink(c.Request().Context(), c.Param("linkId"), c.Param("projectId"))
 	if err != nil {
 		return err
@@ -456,7 +456,7 @@ func (h *ShareHandler) GetLink(c echo.Context) error {
 }
 
 // UpdateLink handles PATCH /api/projects/:projectId/share-links/:linkId.
-func (h *ShareHandler) UpdateLink(c echo.Context) error {
+func (h *ShareHandler) UpdateLink(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	var req struct {
 		Label  string                `json:"label"`
@@ -473,7 +473,7 @@ func (h *ShareHandler) UpdateLink(c echo.Context) error {
 }
 
 // DeleteLink handles DELETE /api/projects/:projectId/share-links/:linkId.
-func (h *ShareHandler) DeleteLink(c echo.Context) error {
+func (h *ShareHandler) DeleteLink(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if err := h.svc.RevokeLink(c.Request().Context(), c.Param("linkId"), c.Param("projectId"), user.ID); err != nil {
 		return err
@@ -482,7 +482,7 @@ func (h *ShareHandler) DeleteLink(c echo.Context) error {
 }
 
 // RotateLink handles POST /api/projects/:projectId/share-links/:linkId/rotate.
-func (h *ShareHandler) RotateLink(c echo.Context) error {
+func (h *ShareHandler) RotateLink(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	dto, err := h.svc.RotateLink(c.Request().Context(), c.Param("linkId"), c.Param("projectId"), user.ID)
 	if err != nil {
@@ -492,7 +492,7 @@ func (h *ShareHandler) RotateLink(c echo.Context) error {
 }
 
 // GetUsage handles GET /api/projects/:projectId/share-links/:linkId/usage.
-func (h *ShareHandler) GetUsage(c echo.Context) error {
+func (h *ShareHandler) GetUsage(c *echo.Context) error {
 	dto, err := h.svc.GetUsage(c.Request().Context(), c.Param("linkId"), c.Param("projectId"), 90)
 	if err != nil {
 		return err
@@ -501,7 +501,7 @@ func (h *ShareHandler) GetUsage(c echo.Context) error {
 }
 
 // RevealLink handles GET /api/projects/:projectId/share-links/:linkId/reveal.
-func (h *ShareHandler) RevealLink(c echo.Context) error {
+func (h *ShareHandler) RevealLink(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	key, err := h.svc.RevealKey(c.Request().Context(), c.Param("linkId"), c.Param("projectId"), user.ID)
 	if err != nil {
@@ -511,7 +511,7 @@ func (h *ShareHandler) RevealLink(c echo.Context) error {
 }
 
 // ListProjectSessions handles GET /api/projects/:projectId/share-sessions.
-func (h *ShareHandler) ListProjectSessions(c echo.Context) error {
+func (h *ShareHandler) ListProjectSessions(c *echo.Context) error {
 	dto, err := h.svc.ListSessionsByProject(c.Request().Context(), c.Param("projectId"), oauthUserID(c))
 	if err != nil {
 		return err
@@ -523,7 +523,7 @@ func (h *ShareHandler) ListProjectSessions(c echo.Context) error {
 // returning the session's plain transcript. Project ownership is enforced in
 // the service (the client-supplied :projectId is never trusted) and, for
 // OAuth sessions, the caller must be a project member.
-func (h *ShareHandler) GetProjectSession(c echo.Context) error {
+func (h *ShareHandler) GetProjectSession(c *echo.Context) error {
 	messages, err := h.svc.GetSessionTranscriptByID(c.Request().Context(), c.Param("projectId"), c.Param("id"), oauthUserID(c))
 	if err != nil {
 		return err
@@ -536,7 +536,7 @@ func (h *ShareHandler) GetProjectSession(c echo.Context) error {
 // enforce project membership for OAuth callers only — API-token callers are
 // already scoped to their project by RequireProjectTokenScope, and their token owner
 // id is not necessarily a project member.
-func oauthUserID(c echo.Context) string {
+func oauthUserID(c *echo.Context) string {
 	user := auth.MustGetUser(c)
 	if user.APITokenID == "" {
 		return user.ID
@@ -548,6 +548,6 @@ func oauthUserID(c echo.Context) string {
 
 // clientIP returns the best-effort client IP (never trust X-Forwarded-For
 // blindly — used only for hashed audit logging).
-func clientIP(c echo.Context) string {
+func clientIP(c *echo.Context) string {
 	return c.RealIP()
 }

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -136,7 +136,7 @@ func (s *Service) ListAgentSessions(ctx context.Context, projectID, userID, endp
 // @Failure      404 {object} apperror.Error "Endpoint not found"
 // @Router       /api/projects/{projectId}/agent-mcp-endpoints/{id}/sessions [get]
 // @Security     bearerAuth
-func (h *Handler) HandleListAgentSessions(c echo.Context) error {
+func (h *Handler) HandleListAgentSessions(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	endpointID := c.Param("id")

@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 	"github.com/uptrace/bun"
 	"go.uber.org/fx"
 
@@ -39,10 +39,11 @@ func NewEcho(p EchoParams) *echo.Echo {
 
 	e := echo.New()
 
-	// Configure Echo
-	e.Debug = cfg.Debug
-	e.HideBanner = true
-	e.HidePort = !cfg.Debug
+	// Configure Echo. v5 has no Debug/HideBanner/HidePort knobs: the startup
+	// banner is gone and error verbosity is decided by our HTTPErrorHandler.
+	// Logger is the app's slog logger so echo's own diagnostics (recovered
+	// panics, response-write errors) land in the same stream.
+	e.Logger = log
 
 	// Client-IP trust is explicit, never echo v4's permissive default (which
 	// trusts loopback/private/link-local peers — GHSA-246p-cpwv-v3jq /
@@ -68,10 +69,10 @@ func NewEcho(p EchoParams) *echo.Echo {
 	e.Use(
 		// CORS - AllowOriginFunc returns the requesting origin to support credentials
 		middleware.CORSWithConfig(middleware.CORSConfig{
-			AllowOriginFunc: func(origin string) (bool, error) {
-				// Allow all origins but return the specific origin (not wildcard)
-				// This is required when AllowCredentials is true
-				return true, nil
+			UnsafeAllowOriginFunc: func(c *echo.Context, origin string) (string, bool, error) {
+				// Allow all origins but echo the specific origin (not wildcard)
+				// This is required when AllowCredentials is true.
+				return origin, true, nil
 			},
 			AllowCredentials: true,
 			AllowMethods:     []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
@@ -83,17 +84,16 @@ func NewEcho(p EchoParams) *echo.Echo {
 
 		// Request logging (skip health endpoints)
 		middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
-			Skipper: func(c echo.Context) bool {
+			Skipper: func(c *echo.Context) bool {
 				path := c.Request().URL.Path
 				return path == "/health" || path == "/healthz" || path == "/ready"
 			},
 			LogURI:       true,
 			LogStatus:    true,
 			LogLatency:   true,
-			LogError:     true,
 			LogMethod:    true,
 			LogRequestID: true,
-			LogValuesFunc: func(c echo.Context, v middleware.RequestLoggerValues) error {
+			LogValuesFunc: func(c *echo.Context, v middleware.RequestLoggerValues) error {
 				attrs := []any{
 					slog.String("method", v.Method),
 					slog.String("uri", v.URI),
@@ -118,16 +118,10 @@ func NewEcho(p EchoParams) *echo.Echo {
 			},
 		}),
 
-		// Recover from panics
-		middleware.RecoverWithConfig(middleware.RecoverConfig{
-			LogErrorFunc: func(c echo.Context, err error, stack []byte) error {
-				log.Error("panic recovered",
-					logger.Error(err),
-					slog.String("stack", string(stack)),
-				)
-				return nil
-			},
-		}),
+		// Recover from panics. v5's RecoverConfig has no LogErrorFunc hook: the
+		// middleware logs the panic (with stack) through e.Logger, which is the
+		// app's slog logger set above, and hands the error to HTTPErrorHandler.
+		middleware.RecoverWithConfig(middleware.RecoverConfig{}),
 	)
 
 	return e
@@ -147,8 +141,11 @@ func NewEcho(p EchoParams) *echo.Echo {
 func StartServer(lc fx.Lifecycle, e *echo.Echo, db *bun.DB, cfg *config.Config, log *slog.Logger) {
 	log = log.With(logger.Scope("server"))
 
+	// echo v5 has no Echo.StartServer/Echo.Shutdown: the Echo value is an
+	// http.Handler, so the server owns its own listener and graceful shutdown.
 	server := &http.Server{
 		Addr:         fmt.Sprintf("%s:%d", cfg.ServerAddress, cfg.ServerPort),
+		Handler:      e,
 		ReadTimeout:  cfg.ReadTimeout,
 		WriteTimeout: cfg.WriteTimeout,
 		IdleTimeout:  cfg.IdleTimeout,
@@ -164,7 +161,7 @@ func StartServer(lc fx.Lifecycle, e *echo.Echo, db *bun.DB, cfg *config.Config, 
 
 			// Start server in goroutine
 			go func() {
-				if err := e.StartServer(server); err != nil && err != http.ErrServerClosed {
+				if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 					log.Error("server error", logger.Error(err))
 				}
 			}()
@@ -178,7 +175,7 @@ func StartServer(lc fx.Lifecycle, e *echo.Echo, db *bun.DB, cfg *config.Config, 
 			shutdownCtx, cancel := context.WithTimeout(ctx, cfg.ShutdownTimeout)
 			defer cancel()
 
-			return e.Shutdown(shutdownCtx)
+			return server.Shutdown(shutdownCtx)
 		},
 	})
 }

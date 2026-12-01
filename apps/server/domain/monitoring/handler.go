@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/extraction"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -45,7 +45,7 @@ func NewHandler(repo *Repository) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/monitoring/extraction-jobs [get]
 // @Security     bearerAuth
-func (h *Handler) ListExtractionJobs(c echo.Context) error {
+func (h *Handler) ListExtractionJobs(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -132,7 +132,7 @@ func (h *Handler) ListExtractionJobs(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/monitoring/extraction-jobs/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetExtractionJobDetail(c echo.Context) error {
+func (h *Handler) GetExtractionJobDetail(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -207,7 +207,7 @@ func (h *Handler) GetExtractionJobDetail(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/monitoring/extraction-jobs/{id}/logs [get]
 // @Security     bearerAuth
-func (h *Handler) GetExtractionJobLogs(c echo.Context) error {
+func (h *Handler) GetExtractionJobLogs(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -279,7 +279,7 @@ func (h *Handler) GetExtractionJobLogs(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/monitoring/extraction-jobs/{id}/llm-calls [get]
 // @Security     bearerAuth
-func (h *Handler) GetExtractionJobLLMCalls(c echo.Context) error {
+func (h *Handler) GetExtractionJobLLMCalls(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {

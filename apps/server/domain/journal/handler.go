@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/branches"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -41,7 +41,7 @@ func NewHandler(svc *Service, branchStore *branches.Store) *Handler {
 // @Failure      500    {object} apperror.Error "Internal server error"
 // @Router       /api/graph/journal [get]
 // @Security     BearerAuth
-func (h *Handler) ListJournal(c echo.Context) error {
+func (h *Handler) ListJournal(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err
@@ -106,7 +106,7 @@ func (h *Handler) ListJournal(c echo.Context) error {
 // @Failure      500     {object} apperror.Error "Internal server error"
 // @Router       /api/graph/journal/notes [post]
 // @Security     BearerAuth
-func (h *Handler) AddNote(c echo.Context) error {
+func (h *Handler) AddNote(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err
@@ -145,7 +145,7 @@ func (h *Handler) AddNote(c echo.Context) error {
 
 // resolveBranchID resolves a branch name or UUID string to a *uuid.UUID.
 // Returns a 400 error if the branch is not found.
-func (h *Handler) resolveBranchID(c echo.Context, projectID string, branchStr string) (*uuid.UUID, error) {
+func (h *Handler) resolveBranchID(c *echo.Context, projectID string, branchStr string) (*uuid.UUID, error) {
 	// Try UUID first.
 	if id, err := uuid.Parse(branchStr); err == nil {
 		return &id, nil

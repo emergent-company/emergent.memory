@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 func TestHTTPErrorHandler_AppError(t *testing.T) {
@@ -22,7 +22,7 @@ func TestHTTPErrorHandler_AppError(t *testing.T) {
 	c := e.NewContext(req, rec)
 
 	appErr := NewBadRequest("invalid input")
-	handler(appErr, c)
+	handler(c, appErr)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("Status = %d, want %d", rec.Code, http.StatusBadRequest)
@@ -53,7 +53,7 @@ func TestHTTPErrorHandler_EchoError(t *testing.T) {
 
 	// Test with Echo HTTP error (string message)
 	echoErr := echo.NewHTTPError(http.StatusNotFound, "resource not found")
-	handler(echoErr, c)
+	handler(c, echoErr)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("Status = %d, want %d", rec.Code, http.StatusNotFound)
@@ -98,7 +98,7 @@ func TestHTTPErrorHandler_EchoError_AllStatusCodes(t *testing.T) {
 			c := e.NewContext(req, rec)
 
 			echoErr := echo.NewHTTPError(tt.status, "test message")
-			handler(echoErr, c)
+			handler(c, echoErr)
 
 			if rec.Code != tt.status {
 				t.Errorf("Status = %d, want %d", rec.Code, tt.status)
@@ -134,8 +134,8 @@ func TestHTTPErrorHandler_StructuredMessage(t *testing.T) {
 			"details": []string{"admin"},
 		},
 	}
-	echoErr := echo.NewHTTPError(http.StatusForbidden, structuredMsg)
-	handler(echoErr, c)
+	echoErr := NewHTTPError(http.StatusForbidden, structuredMsg)
+	handler(c, echoErr)
 
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("Status = %d, want %d", rec.Code, http.StatusForbidden)
@@ -166,7 +166,7 @@ func TestHTTPErrorHandler_InternalError(t *testing.T) {
 
 	// Test with generic error (should be internal server error)
 	genericErr := echo.NewHTTPError(http.StatusInternalServerError, "something went wrong")
-	handler(genericErr, c)
+	handler(c, genericErr)
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("Status = %d, want %d", rec.Code, http.StatusInternalServerError)
@@ -184,7 +184,7 @@ func TestHTTPErrorHandler_HeadRequest(t *testing.T) {
 	c := e.NewContext(req, rec)
 
 	appErr := NewNotFound("resource", "123")
-	handler(appErr, c)
+	handler(c, appErr)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("Status = %d, want %d", rec.Code, http.StatusNotFound)
@@ -213,7 +213,7 @@ func TestHTTPErrorHandler_CommittedResponse(t *testing.T) {
 
 	// Handler should return early without modifying response
 	appErr := NewBadRequest("should not appear")
-	handler(appErr, c)
+	handler(c, appErr)
 
 	// Status should still be OK (not changed to bad request)
 	if rec.Code != http.StatusOK {
@@ -262,7 +262,7 @@ func TestHTTPErrorHandler_WrappedAppError(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c := e.NewContext(req, rec)
 
-			handler(tt.err, c)
+			handler(c, tt.err)
 
 			if rec.Code != tt.wantStatus {
 				t.Errorf("Status = %d, want %d", rec.Code, tt.wantStatus)

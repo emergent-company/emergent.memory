@@ -21,7 +21,7 @@ import (
 	"net"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // EnvVar is the environment variable holding the trusted proxy CIDRs
