@@ -34,6 +34,7 @@ final class SequencedSessionLogClient: SessionLogFetching {
 
     func archiveConversation(id _: String) async throws {}
     func unarchiveConversation(id _: String) async throws {}
+    func renameConversation(id _: String, title _: String) async throws {}
     func deleteConversation(id _: String) async throws {}
     func respondQuestion(questionID _: String, response _: String, message _: String) async throws {}
 }

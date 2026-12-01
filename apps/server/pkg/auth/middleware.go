@@ -262,8 +262,9 @@ func deviceScopesMatchCeiling(scopes []string) bool {
 // deviceSurfaceAllowed reports whether a server request path/method is within
 // the device surface: the voice/read paths the gateway relays on a device
 // credential's behalf (agent picker, chat/session relay, conversation
-// archive/unarchive/delete, memory browsing, and the /api/auth/me introspection
-// the gateway uses to recognise the token). It also admits the device's own
+// archive/unarchive/rename/delete, memory browsing, and the /api/auth/me
+// introspection the gateway uses to recognise the token). It also admits the
+// device's own
 // capture writes: the chat-scoped run cancellation route (issue #81), which is
 // owner-checked in the chat handler, the two remember paths the iOS share
 // extension posts to (one project id, exact tails — see
@@ -344,8 +345,17 @@ func deviceSurfaceAllowed(method, path string) bool {
 		}
 		return deviceProjectQuestionActionPath(path, "respond") ||
 			deviceProjectQuestionActionPath(path, "cancel")
+	case http.MethodPatch:
+		// Renaming a conversation (issue #1723): the gateway's
+		// PATCH /api/conversations/{id} relays exactly this memory shape. The
+		// route is member-scoped (chat:use, which the device credential's
+		// agents:read implies) and the repository enforces the owner-or-shared
+		// predicate, so a device can only rename a conversation it created
+		// (ownerless device conversations are project-shared) or one shared
+		// with it.
+		return deviceConversationItemPath(path)
 	case http.MethodDelete:
-		return deviceConversationDeletePath(path)
+		return deviceConversationItemPath(path)
 	default:
 		return false
 	}
@@ -513,9 +523,12 @@ func deviceConversationLifecyclePath(path, action string) bool {
 	return len(parts) == 2 && parts[0] != "" && parts[1] == action
 }
 
-// deviceConversationDeletePath reports whether path is exactly
-// `/api/chat/{id}`: one non-empty conversation id, nothing deeper.
-func deviceConversationDeletePath(path string) bool {
+// deviceConversationItemPath reports whether path is exactly
+// `/api/chat/{id}`: one non-empty conversation id, nothing deeper. It is the
+// shape shared by the two per-conversation verbs the device surface admits —
+// DELETE (delete) and PATCH (rename) — and deliberately does not match the
+// sub-collection routes (`/api/chat/{id}/messages`, `.../history`).
+func deviceConversationItemPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/chat/")
 	if !ok {
 		return false

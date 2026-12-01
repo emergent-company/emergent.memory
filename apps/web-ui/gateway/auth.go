@@ -726,7 +726,7 @@ func deviceCredentialToken(c echo.Context) string {
 // deviceSurfacePath reports whether a gateway request path/method is within the
 // device surface: room-token mint, agent picker (list/detail), the per-agent
 // object browser, chat relay + its run-cancel route, conversation lifecycle
-// (archive/unarchive/delete), session log/records, memory browsing, the share-
+// (archive/unarchive/rename/delete), session log/records, memory browsing, the share-
 // capture writes (a link/note or a photo/PDF), and the object card's two work
 // writes (status/assignee). A device credential is rejected on everything else
 // (defence in depth over the server's own surface guard).
@@ -793,8 +793,14 @@ func deviceSurfacePath(method, path string) bool {
 		}
 		return deviceQuestionActionPath(path, "respond") ||
 			deviceQuestionActionPath(path, "cancel")
+	case http.MethodPatch:
+		// Renaming a conversation (issue #1723): one non-empty conversation id,
+		// nothing deeper. Memory is the authority — its chat update is
+		// member-scoped (chat:use) and owner-or-shared — so this only bounds the
+		// shape a device credential may reach.
+		return deviceConversationItemPath(path)
 	case http.MethodDelete:
-		return deviceConversationDeletePath(path)
+		return deviceConversationItemPath(path)
 	default:
 		return false
 	}
@@ -888,9 +894,12 @@ func deviceConversationReadPath(path, action string) bool {
 	return deviceConversationLifecyclePath(path, action)
 }
 
-// deviceConversationDeletePath reports whether path is exactly
-// `/api/conversations/{id}`: one non-empty conversation id, nothing deeper.
-func deviceConversationDeletePath(path string) bool {
+// deviceConversationItemPath reports whether path is exactly
+// `/api/conversations/{id}`: one non-empty conversation id, nothing deeper. It
+// is the shape shared by the two per-conversation verbs a device credential may
+// reach — DELETE (delete) and PATCH (rename) — and deliberately does not match
+// the sub-collection routes (`.../history`, `.../events`, `.../todos`).
+func deviceConversationItemPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/conversations/")
 	if !ok {
 		return false

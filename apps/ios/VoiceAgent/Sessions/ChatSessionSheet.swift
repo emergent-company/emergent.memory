@@ -4,11 +4,9 @@ import SwiftUI
 /// timing, room) and the full set of actions. Swipe keeps only archive and
 /// delete; everything else lives here where a mis-swipe cannot reach it.
 ///
-/// Rename is deliberately absent here: `PATCH /api/chat/:id`
-/// (`UpdateConversation`) exists but requires the `chat:admin` scope, which the
-/// device credential does not carry. Tracked as a deferral issue; a
-/// device-scoped rename route would unlock it. Delete is last and red and names
-/// the sub-chat blast radius before its confirmation.
+/// Rename asks the server for a new title (`PATCH /api/conversations/:id`,
+/// relayed to memory's member-scoped `PATCH /api/chat/:id`). Delete is last and
+/// red and names the sub-chat blast radius before its confirmation.
 struct ChatSessionSheet: View {
     let summary: SessionSummary
     let agentName: String
@@ -17,6 +15,8 @@ struct ChatSessionSheet: View {
     let onOpen: () -> Void
     let onArchive: () -> Void
     let onUnarchive: () -> Void
+    /// Applies the typed conversation title.
+    let onRename: (String) -> Void
     let onDelete: () -> Void
 
     @Environment(\.copyBoard) private var copyBoard
@@ -24,6 +24,8 @@ struct ChatSessionSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var isCopying = false
+    @State private var isRenaming = false
+    @State private var renameTitle = ""
 
     private var isArchived: Bool {
         summary.isArchived
@@ -50,6 +52,11 @@ struct ChatSessionSheet: View {
         .padding(.top, 3 * .grid)
         .padding(.bottom, 3 * .grid)
         .background(.bg1)
+        .modifier(ChatSessionRenameAlert(
+            isPresented: $isRenaming,
+            title: $renameTitle,
+            confirm: onRename
+        ))
     }
 
     // MARK: - Header
@@ -158,6 +165,11 @@ struct ChatSessionSheet: View {
                 openOnWeb()
             }
 
+            actionRow(label: "chats.rename", systemImage: "pencil") {
+                renameTitle = displayTitle
+                isRenaming = true
+            }
+
             actionRow(
                 label: isArchived ? "chats.unarchive" : "chats.archive",
                 subtitle: isArchived ? nil : String(localized: "chats.sheet.archive.subtitle"),
@@ -258,5 +270,22 @@ struct ChatSessionSheet: View {
         var components = URLComponents(url: base.appending(path: "chat"), resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "c", value: summary.room)]
         return components?.url
+    }
+}
+
+/// The rename alert, presented over the session sheet. A modifier rather than
+/// an inline `.alert` keeps ``ChatSessionSheet``'s body inside its SwiftLint
+/// type-body budget.
+struct ChatSessionRenameAlert: ViewModifier {
+    @Binding var isPresented: Bool
+    @Binding var title: String
+    let confirm: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert("chats.rename.title", isPresented: $isPresented) {
+            TextField("chats.rename.placeholder", text: $title)
+            Button("chats.rename") { confirm(title) }
+            Button("settings.cancel", role: .cancel) {}
+        }
     }
 }

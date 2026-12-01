@@ -114,6 +114,16 @@ extension ChatsView {
         }
     }
 
+    // MARK: - Rename
+
+    /// Applies the title typed in the session sheet. The store trims it and
+    /// drops a blank one, then reloads the list so the row shows the new title.
+    func rename(_ summary: SessionSummary, to title: String) {
+        Task {
+            await store.rename(id: summary.room, title: title)
+        }
+    }
+
     // MARK: - Lifecycle actions
 
     var deleteDialogBinding: Binding<Bool> {
