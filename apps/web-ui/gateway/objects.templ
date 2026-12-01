@@ -1007,6 +1007,16 @@ templ ObjectDetailPage(data objectDetailShellData, labelSuggestions []string, pr
 					} else if data.HasView {
 						@objectViewEmptySection(data.Obj.ID, data.EdgeCount)
 					}
+					if objectMirroredFromSource(*data.Obj) {
+						{{ pins := objectLocalEditPins(*data.Obj) }}
+						@ui.Alert(ui.AlertProps{
+							Type:    ui.AlertInfo,
+							Style:   ui.AlertStyleOutline,
+							Icon:    "lucide--refresh-cw",
+							Message: objectLocalEditNote(pins),
+							Attrs:   templ.Attributes{"data-testid": "object-local-edit-note"},
+						})
+					}
 					<form class="flex flex-col gap-6" method="post" action={ templ.URL("/objects/" + url.PathEscape(data.Obj.ID)) } hx-disable="find button.memory-save-btn">
 						@objectBuiltinPropertiesCard(data.Obj, labelSuggestions, propDefs)
 						@objectTypePropertiesCard(data.Obj, propDefs, data.TypeLabel)
