@@ -46,6 +46,12 @@ validates API keys directly instead of doing OIDC discovery against
 OIDC locally, run a Zitadel deployment and set `ZITADEL_ISSUER` to a URL it can
 actually reach instead.
 
+The OIDC scope mapping has an opt-in live suite that exercises real RFC 7662
+introspection, the userinfo fallback, and a project-role change against that
+Zitadel. It is skipped by default so CI never depends on a live identity
+provider; see the header of `apps/server/pkg/auth/zitadel_live_test.go` for the
+`ZITADEL_LIVE_*` variables and the `go test` invocation.
+
 Migrate once, then start the server:
 
 ```bash
