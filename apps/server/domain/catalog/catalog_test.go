@@ -692,28 +692,51 @@ func TestPlaylistTrackOrdering(t *testing.T) {
 	require.Equal(t, "integer", pos["type"])
 }
 
-// TestSeriesMembershipStaysBounded measures the CreativeWork -> CreativeWorkSeries
-// cross-product instead of assuming it: the generic series edge is the widest
-// declaration added for the batch-4 gaps, and the total must stay well inside
-// maxAncestryPairs. The bound moved from 500 to 650 when batch 10 added 18
-// CreativeWork descendants (+126 pairs, 445 -> 571), from 650 to 900 when
-// batch 14 added 31 more CreativeWork descendants (measured 571 -> 788: each new
-// subtype contributes one pair per CreativeWorkSeries descendant, so
-// 31 * 7 = +217), and from 900 to 1050 when batch 16 added 18 more (measured
-// 788 -> 914, the same 18 * 7 = +126). At 1050 the guard leaves the measured 914
-// about 15% headroom, so a runaway cross-product trips it before it grows by
-// half again, while an ordinary CreativeWork batch still passes.
+// TestSeriesMembershipStaysBounded guards the CreativeWork -> CreativeWorkSeries
+// cross-product, the widest declaration in the catalogue. The count legitimately
+// grows by one pair per new CreativeWork descendant per CreativeWorkSeries
+// descendant, so a magic ceiling has to be retuned by every CreativeWork batch:
+// batch 10 (+126), batch 14 (+217) and batch 16 (+126) each moved it, and each of
+// those batches taught the next author to raise the number rather than read it.
+//
+// So pin the shape instead. part_of_series is declared twice — Episode -> TVSeries
+// and CreativeWork -> CreativeWorkSeries — so every expanded pair must come from a
+// CreativeWork or an Episode descendant and land on a CreativeWorkSeries or a
+// TVSeries descendant. A declaration widened to any other type trips this
+// immediately, which is what the ceiling was actually protecting, and no batch has
+// to touch a constant again.
 func TestSeriesMembershipStaysBounded(t *testing.T) {
 	cat := loadCat(t)
+	desc := descendants(cat.Types)
+
+	sources := make(map[string]bool)
+	for _, name := range desc["CreativeWork"] {
+		sources[name] = true
+	}
+	for _, name := range desc["Episode"] {
+		sources[name] = true
+	}
+	targets := make(map[string]bool)
+	for _, name := range desc["CreativeWorkSeries"] {
+		targets[name] = true
+	}
+	for _, name := range desc["TVSeries"] {
+		targets[name] = true
+	}
+
 	series := 0
 	for _, r := range cat.Relationships {
-		if r.Name == "part_of_series" {
-			series++
+		if r.Name != "part_of_series" {
+			continue
 		}
+		series++
+		require.Truef(t, sources[r.SourceType],
+			"part_of_series source %s is neither a CreativeWork nor an Episode descendant", r.SourceType)
+		require.Truef(t, targets[r.TargetType],
+			"part_of_series target %s is neither a CreativeWorkSeries nor a TVSeries descendant", r.TargetType)
 	}
 	require.NotZero(t, series)
 	t.Logf("part_of_series expanded pairs: %d; catalog total: %d", series, len(cat.Relationships))
-	require.Less(t, series, 1050, "part_of_series expanded to %d pairs; the CreativeWork cross-product is wider than expected", series)
 	require.Less(t, len(cat.Relationships), maxAncestryPairs)
 }
 

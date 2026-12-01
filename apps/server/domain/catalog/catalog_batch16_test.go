@@ -305,11 +305,13 @@ func TestBatch16IconsRenderable(t *testing.T) {
 // relationship is declared by the batch: every pair below is a consequence of
 // the new types sitting under CreativeWork or WebPage.
 //
-// On this base the batch measured +2,153 pairs (26,343 -> 28,496):
-// content_location +738, in_reply_to +166, part_of_series +126, part_of_site +7,
-// and the remaining seven pairs from the review/author edges. The catalogue total
-// is logged, never asserted, because the next CreativeWork batch lands against
-// the same lines.
+// On this base the batch measured +2,153 pairs (26,343 -> 28,496): authored_by
+// +1,008, content_location +738, in_reply_to +166, part_of_series +126, reviews
+// +108 and part_of_site +7. The review and author edges are the largest part of
+// the batch, not a rounding error: every new CreativeWork is a subject of
+// authored_by and a target of reviews, and those declarations already span the
+// whole subtree. The catalogue total is logged, never asserted, because the next
+// CreativeWork batch lands against the same lines.
 func TestBatch16Relationships(t *testing.T) {
 	cat := loadCat(t)
 	for _, pair := range []struct{ name, source, target string }{
