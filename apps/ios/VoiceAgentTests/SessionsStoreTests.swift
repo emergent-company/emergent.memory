@@ -26,6 +26,7 @@ final class FakeSessionLogClient: SessionLogFetching {
     private(set) var listIncludeArchived: [Bool] = []
     private(set) var archivedIDs: [String] = []
     private(set) var unarchivedIDs: [String] = []
+    private(set) var renamedIDs: [String] = []
     private(set) var deletedIDs: [String] = []
 
     init(
@@ -64,6 +65,10 @@ final class FakeSessionLogClient: SessionLogFetching {
     func unarchiveConversation(id: String) async throws {
         unarchivedIDs.append(id)
         archivedIDs.removeAll { $0 == id }
+    }
+
+    func renameConversation(id: String, title: String) async throws {
+        renamedIDs.append("\(id)=\(title)")
     }
 
     func deleteConversation(id: String) async throws {
@@ -175,6 +180,34 @@ struct SessionsStoreTests {
         #expect(fake.listAgentIDs == ["agent-a", "agent-a", "agent-a", "agent-a"])
         #expect(fake.listIncludeArchived == [true, true, true, true])
         #expect(store.includeArchived == true)
+    }
+
+    @Test func renameSendsTheTrimmedTitleAndReloads() async {
+        let fake = FakeSessionLogClient(sessions: .success([summary("r1")]))
+        let store = SessionsStore(client: fake)
+        await store.load(agentID: "agent-a", includeArchived: true)
+
+        let renamed = await store.rename(id: "conv-1", title: "  Planning notes  ")
+
+        #expect(renamed)
+        #expect(fake.renamedIDs == ["conv-1=Planning notes"])
+        // One initial load + one reload, preserving the agent filter and
+        // archived visibility like the other lifecycle actions.
+        #expect(fake.listCallCount == 2)
+        #expect(fake.listAgentIDs == ["agent-a", "agent-a"])
+        #expect(fake.listIncludeArchived == [true, true])
+    }
+
+    @Test func renameOfABlankTitleIsANoOp() async {
+        let fake = FakeSessionLogClient(sessions: .success([summary("r1")]))
+        let store = SessionsStore(client: fake)
+        await store.load()
+
+        let renamed = await store.rename(id: "conv-1", title: "   ")
+
+        #expect(renamed == false)
+        #expect(fake.renamedIDs.isEmpty)
+        #expect(fake.listCallCount == 1)
     }
 
     @Test func setIncludeArchivedIsUsedByNextLoad() async {

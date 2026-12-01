@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -78,7 +78,7 @@ func NewHandler(log *slog.Logger, cfg *config.Config) *Handler {
 // @Produce      html
 // @Success      200 {string} string "Coverage report HTML"
 // @Router       /coverage [get]
-func (h *Handler) ServeCoverage(c echo.Context) error {
+func (h *Handler) ServeCoverage(c *echo.Context) error {
 	indexPath := filepath.Join(h.coverageDir, "index.html")
 
 	// Check if coverage report exists
@@ -100,7 +100,7 @@ func (h *Handler) ServeCoverage(c echo.Context) error {
 // @Failure      403 {string} string "Access denied (directory traversal attempt)"
 // @Failure      404 {string} string "File not found"
 // @Router       /coverage/{filepath} [get]
-func (h *Handler) ServeCoverageFiles(c echo.Context) error {
+func (h *Handler) ServeCoverageFiles(c *echo.Context) error {
 	// Get the requested file path
 	requestPath := c.Param("*")
 	if requestPath == "" {
@@ -121,7 +121,7 @@ func (h *Handler) ServeCoverageFiles(c echo.Context) error {
 }
 
 // serveCoverageNotFound shows a helpful message when coverage isn't generated
-func (h *Handler) serveCoverageNotFound(c echo.Context) error {
+func (h *Handler) serveCoverageNotFound(c *echo.Context) error {
 	html := `<!DOCTYPE html>
 <html>
 <head>
@@ -168,7 +168,7 @@ func (h *Handler) serveCoverageNotFound(c echo.Context) error {
 // @Produce      html
 // @Success      200 {string} string "Swagger UI HTML"
 // @Router       /docs [get]
-func (h *Handler) ServeDocsIndex(c echo.Context) error {
+func (h *Handler) ServeDocsIndex(c *echo.Context) error {
 	return h.serveSwaggerUI(c)
 }
 
@@ -182,7 +182,7 @@ func (h *Handler) ServeDocsIndex(c echo.Context) error {
 // @Failure      403 {string} string "Access denied (directory traversal attempt)"
 // @Failure      404 {string} string "File not found"
 // @Router       /docs/{filepath} [get]
-func (h *Handler) ServeDocs(c echo.Context) error {
+func (h *Handler) ServeDocs(c *echo.Context) error {
 	requestPath := c.Param("*")
 
 	// Serve index.html for empty path (shouldn't happen with new routes but keep as fallback)
@@ -203,7 +203,7 @@ func (h *Handler) ServeDocs(c echo.Context) error {
 }
 
 // serveSwaggerUI serves the Swagger UI HTML
-func (h *Handler) serveSwaggerUI(c echo.Context) error {
+func (h *Handler) serveSwaggerUI(c *echo.Context) error {
 	html := `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -259,7 +259,7 @@ func (h *Handler) serveSwaggerUI(c echo.Context) error {
 // @Produce      json
 // @Success      200 {object} map[string]interface{} "OpenAPI 3.0 specification"
 // @Router       /openapi.json [get]
-func (h *Handler) ServeOpenAPISpec(c echo.Context) error {
+func (h *Handler) ServeOpenAPISpec(c *echo.Context) error {
 	// Try to serve generated spec from docs directory
 	specPath := filepath.Join(h.docsDir, "swagger.json")
 	if _, err := os.Stat(specPath); err == nil {
@@ -271,7 +271,7 @@ func (h *Handler) ServeOpenAPISpec(c echo.Context) error {
 }
 
 // serveMinimalSpec returns a minimal OpenAPI spec when none is generated
-func (h *Handler) serveMinimalSpec(c echo.Context) error {
+func (h *Handler) serveMinimalSpec(c *echo.Context) error {
 	spec := map[string]any{
 		"openapi": "3.0.3",
 		"info": map[string]any{

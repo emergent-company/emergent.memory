@@ -15,6 +15,11 @@ import SwiftUI
 struct AgentLevelView: View {
     let agentName: String
 
+    /// The level-1 navigation path, threaded through so the Chats sheet can
+    /// push a conversation programmatically (its "Open" action is a button, not
+    /// a link).
+    @Binding var path: [AppRoute]
+
     @Environment(AgentStore.self) private var agentStore
     @Environment(\.dismiss) private var dismiss
 
@@ -80,7 +85,7 @@ struct AgentLevelView: View {
     /// onto the outer navigation stack (the one owned by `AppShellView`); no
     /// nested stack, which would corrupt the outer navigation state.
     private var chatsTab: some View {
-        ChatsView(agentName: agentName, agentID: agent?.id ?? "")
+        ChatsView(agentName: agentName, agentID: agent?.id ?? "", path: $path)
             .onAppear { Log.nav.info("chats tab appear") }
             .tabItem { Label("chats.title", systemImage: "bubble.left.and.bubble.right") }
     }

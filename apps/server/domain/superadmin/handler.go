@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/apitoken"
 	"github.com/emergent-company/emergent.memory/domain/email"
@@ -29,7 +29,7 @@ func NewHandler(repo *Repository, tokenSvc *apitoken.Service, emailSettings *ema
 }
 
 // getPaginationParams extracts pagination params from query string
-func getPaginationParams(c echo.Context) (page, limit int) {
+func getPaginationParams(c *echo.Context) (page, limit int) {
 	page, _ = strconv.Atoi(c.QueryParam("page"))
 	if page < 1 {
 		page = 1
@@ -42,7 +42,7 @@ func getPaginationParams(c echo.Context) (page, limit int) {
 }
 
 // getBoolParam extracts an optional bool query param
-func getBoolParam(c echo.Context, name string) *bool {
+func getBoolParam(c *echo.Context, name string) *bool {
 	val := c.QueryParam(name)
 	if val == "" {
 		return nil
@@ -60,7 +60,7 @@ func getBoolParam(c echo.Context, name string) *bool {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/superadmin/me [get]
 // @Security     bearerAuth
-func (h *Handler) GetMe(c echo.Context) error {
+func (h *Handler) GetMe(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	isSuperadmin, role, err := h.repo.IsSuperadmin(c.Request().Context(), user.ID)
@@ -80,7 +80,7 @@ func (h *Handler) GetMe(c echo.Context) error {
 }
 
 // requireSuperadmin is a helper to check if the user is a superadmin (any role)
-func (h *Handler) requireSuperadmin(c echo.Context) (string, error) {
+func (h *Handler) requireSuperadmin(c *echo.Context) (string, error) {
 	user := auth.GetUser(c)
 	if user == nil {
 		return "", apperror.ErrUnauthorized
@@ -99,7 +99,7 @@ func (h *Handler) requireSuperadmin(c echo.Context) (string, error) {
 }
 
 // requireSuperadminRole is a helper to check if the user has a specific superadmin role
-func (h *Handler) requireSuperadminRole(c echo.Context, requiredRole string) (string, error) {
+func (h *Handler) requireSuperadminRole(c *echo.Context, requiredRole string) (string, error) {
 	user := auth.GetUser(c)
 	if user == nil {
 		return "", apperror.ErrUnauthorized
@@ -135,7 +135,7 @@ func (h *Handler) requireSuperadminRole(c echo.Context, requiredRole string) (st
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/users [get]
 // @Security     bearerAuth
-func (h *Handler) ListUsers(c echo.Context) error {
+func (h *Handler) ListUsers(c *echo.Context) error {
 	if _, err := h.requireSuperadmin(c); err != nil {
 		return err
 	}
@@ -215,7 +215,7 @@ func (h *Handler) ListUsers(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "User not found"
 // @Router       /api/superadmin/users/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteUser(c echo.Context) error {
+func (h *Handler) DeleteUser(c *echo.Context) error {
 	deletedBy, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull)
 	if err != nil {
 		return err
@@ -257,7 +257,7 @@ func (h *Handler) DeleteUser(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/organizations [get]
 // @Security     bearerAuth
-func (h *Handler) ListOrganizations(c echo.Context) error {
+func (h *Handler) ListOrganizations(c *echo.Context) error {
 	if _, err := h.requireSuperadmin(c); err != nil {
 		return err
 	}
@@ -300,7 +300,7 @@ func (h *Handler) ListOrganizations(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Organization not found"
 // @Router       /api/superadmin/organizations/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteOrganization(c echo.Context) error {
+func (h *Handler) DeleteOrganization(c *echo.Context) error {
 	deletedBy, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull)
 	if err != nil {
 		return err
@@ -343,7 +343,7 @@ func (h *Handler) DeleteOrganization(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/projects [get]
 // @Security     bearerAuth
-func (h *Handler) ListProjects(c echo.Context) error {
+func (h *Handler) ListProjects(c *echo.Context) error {
 	if _, err := h.requireSuperadmin(c); err != nil {
 		return err
 	}
@@ -388,7 +388,7 @@ func (h *Handler) ListProjects(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Project not found"
 // @Router       /api/superadmin/projects/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteProject(c echo.Context) error {
+func (h *Handler) DeleteProject(c *echo.Context) error {
 	deletedBy, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull)
 	if err != nil {
 		return err
@@ -429,7 +429,7 @@ func (h *Handler) DeleteProject(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/projects/{id}/members [get]
 // @Security     bearerAuth
-func (h *Handler) ListProjectMembers(c echo.Context) error {
+func (h *Handler) ListProjectMembers(c *echo.Context) error {
 	if _, err := h.requireSuperadmin(c); err != nil {
 		return err
 	}
@@ -479,7 +479,7 @@ func (h *Handler) ListProjectMembers(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin_full)"
 // @Router       /api/superadmin/projects/{id}/members [post]
 // @Security     bearerAuth
-func (h *Handler) AddProjectMember(c echo.Context) error {
+func (h *Handler) AddProjectMember(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}
@@ -520,7 +520,7 @@ func (h *Handler) AddProjectMember(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin_full)"
 // @Router       /api/superadmin/projects/{id}/members/{userId} [delete]
 // @Security     bearerAuth
-func (h *Handler) RemoveProjectMember(c echo.Context) error {
+func (h *Handler) RemoveProjectMember(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}
@@ -557,7 +557,7 @@ func (h *Handler) RemoveProjectMember(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/email-jobs [get]
 // @Security     bearerAuth
-func (h *Handler) ListEmailJobs(c echo.Context) error {
+func (h *Handler) ListEmailJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadmin(c); err != nil {
 		return err
 	}
@@ -613,7 +613,7 @@ func (h *Handler) ListEmailJobs(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Email job not found"
 // @Router       /api/superadmin/email-jobs/{id}/preview-json [get]
 // @Security     bearerAuth
-func (h *Handler) GetEmailJobPreview(c echo.Context) error {
+func (h *Handler) GetEmailJobPreview(c *echo.Context) error {
 	if _, err := h.requireSuperadmin(c); err != nil {
 		return err
 	}
@@ -657,7 +657,7 @@ func (h *Handler) GetEmailJobPreview(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/embedding-jobs [get]
 // @Security     bearerAuth
-func (h *Handler) ListEmbeddingJobs(c echo.Context) error {
+func (h *Handler) ListEmbeddingJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadmin(c); err != nil {
 		return err
 	}
@@ -714,7 +714,7 @@ func (h *Handler) ListEmbeddingJobs(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/embedding-jobs/delete [post]
 // @Security     bearerAuth
-func (h *Handler) DeleteEmbeddingJobs(c echo.Context) error {
+func (h *Handler) DeleteEmbeddingJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}
@@ -758,7 +758,7 @@ func (h *Handler) DeleteEmbeddingJobs(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/embedding-jobs/cleanup-orphans [post]
 // @Security     bearerAuth
-func (h *Handler) CleanupOrphanEmbeddingJobs(c echo.Context) error {
+func (h *Handler) CleanupOrphanEmbeddingJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}
@@ -785,7 +785,7 @@ func (h *Handler) CleanupOrphanEmbeddingJobs(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/embedding-jobs/reset-dead-letter [post]
 // @Security     bearerAuth
-func (h *Handler) ResetDeadLetterEmbeddingJobs(c echo.Context) error {
+func (h *Handler) ResetDeadLetterEmbeddingJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}
@@ -818,7 +818,7 @@ func (h *Handler) ResetDeadLetterEmbeddingJobs(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/extraction-jobs [get]
 // @Security     bearerAuth
-func (h *Handler) ListExtractionJobs(c echo.Context) error {
+func (h *Handler) ListExtractionJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadmin(c); err != nil {
 		return err
 	}
@@ -859,7 +859,7 @@ func (h *Handler) ListExtractionJobs(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/extraction-jobs/delete [post]
 // @Security     bearerAuth
-func (h *Handler) DeleteExtractionJobs(c echo.Context) error {
+func (h *Handler) DeleteExtractionJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}
@@ -897,7 +897,7 @@ func (h *Handler) DeleteExtractionJobs(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/extraction-jobs/cancel [post]
 // @Security     bearerAuth
-func (h *Handler) CancelExtractionJobs(c echo.Context) error {
+func (h *Handler) CancelExtractionJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}
@@ -937,7 +937,7 @@ func (h *Handler) CancelExtractionJobs(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/document-parsing-jobs [get]
 // @Security     bearerAuth
-func (h *Handler) ListDocumentParsingJobs(c echo.Context) error {
+func (h *Handler) ListDocumentParsingJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadmin(c); err != nil {
 		return err
 	}
@@ -977,7 +977,7 @@ func (h *Handler) ListDocumentParsingJobs(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/document-parsing-jobs/delete [post]
 // @Security     bearerAuth
-func (h *Handler) DeleteDocumentParsingJobs(c echo.Context) error {
+func (h *Handler) DeleteDocumentParsingJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}
@@ -1015,7 +1015,7 @@ func (h *Handler) DeleteDocumentParsingJobs(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin)"
 // @Router       /api/superadmin/document-parsing-jobs/retry [post]
 // @Security     bearerAuth
-func (h *Handler) RetryDocumentParsingJobs(c echo.Context) error {
+func (h *Handler) RetryDocumentParsingJobs(c *echo.Context) error {
 	if _, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull); err != nil {
 		return err
 	}
@@ -1053,7 +1053,7 @@ func (h *Handler) RetryDocumentParsingJobs(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden (not superadmin_full)"
 // @Router       /api/superadmin/service-tokens [post]
 // @Security     bearerAuth
-func (h *Handler) CreateServiceToken(c echo.Context) error {
+func (h *Handler) CreateServiceToken(c *echo.Context) error {
 	grantedBy, err := h.requireSuperadminRole(c, auth.RoleSuperadminFull)
 	if err != nil {
 		return err

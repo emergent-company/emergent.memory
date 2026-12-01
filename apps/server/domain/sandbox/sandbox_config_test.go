@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -938,11 +938,10 @@ func TestToolRestrictionMiddleware_AllowedTool(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id/bash")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(cfg, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -962,11 +961,10 @@ func TestToolRestrictionMiddleware_DisallowedTool(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id/write")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(cfg, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -983,11 +981,10 @@ func TestToolRestrictionMiddleware_NilConfig(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id/bash")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(nil, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -1007,11 +1004,10 @@ func TestToolRestrictionMiddleware_DisabledConfig(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id/write")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(cfg, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -1031,11 +1027,10 @@ func TestToolRestrictionMiddleware_EmptyToolsList(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id/bash")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(cfg, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 
@@ -1056,11 +1051,10 @@ func TestToolRestrictionMiddleware_NonToolPath(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/v1/workspaces/:id")
-	c.SetParamNames("id")
-	c.SetParamValues("ws-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "ws-1"}})
 
 	middleware := ToolRestrictionMiddleware(cfg, testLogger())
-	handler := middleware(func(c echo.Context) error {
+	handler := middleware(func(c *echo.Context) error {
 		return c.String(http.StatusOK, "OK")
 	})
 

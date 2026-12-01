@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -23,7 +23,7 @@ import (
 // @Failure 400 {object} apperror.Error
 // @Failure 404 {object} apperror.Error
 // @Router /chunks/{id} [patch]
-func (h *Handler) EditChunk(c echo.Context) error {
+func (h *Handler) EditChunk(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err
@@ -52,7 +52,7 @@ func (h *Handler) EditChunk(c echo.Context) error {
 // @Success 200 {object} ListChunkRevisionsResponse
 // @Failure 404 {object} apperror.Error
 // @Router /chunks/{id}/revisions [get]
-func (h *Handler) ListRevisions(c echo.Context) error {
+func (h *Handler) ListRevisions(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err
@@ -80,7 +80,7 @@ func (h *Handler) ListRevisions(c echo.Context) error {
 // @Failure 400 {object} apperror.Error
 // @Failure 404 {object} apperror.Error
 // @Router /chunks/{id}/revisions/diff [get]
-func (h *Handler) DiffRevisions(c echo.Context) error {
+func (h *Handler) DiffRevisions(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func (h *Handler) DiffRevisions(c echo.Context) error {
 // @Failure 400 {object} apperror.Error
 // @Failure 404 {object} apperror.Error
 // @Router /chunks/{id}/rollback [post]
-func (h *Handler) RollbackChunk(c echo.Context) error {
+func (h *Handler) RollbackChunk(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err

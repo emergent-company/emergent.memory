@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -39,7 +39,7 @@ func disabledExecutor() *AgentExecutor {
 	}
 }
 
-func newStreamContext(method, path string) (echo.Context, *httptest.ResponseRecorder) {
+func newStreamContext(method, path string) (*echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
 	req := httptest.NewRequest(method, path, nil)
 	rec := httptest.NewRecorder()
@@ -393,8 +393,7 @@ func TestTriggerAgent_DisabledReturns503(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "u-1", ProjectID: "proj-test-id"})
-	c.SetParamNames("id")
-	c.SetParamValues("agent-1")
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: "agent-1"}})
 
 	err := h.TriggerAgent(c)
 	require.Error(t, err)

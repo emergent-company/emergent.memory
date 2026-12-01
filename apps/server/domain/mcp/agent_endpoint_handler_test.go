@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -45,7 +45,7 @@ func agentShareUser() *auth.AuthUser {
 func TestAgentEndpointListsFixedFiveTools(t *testing.T) {
 	ep := NewAgentEndpointHandler(agentEndpointService(nil), slog.Default())
 	c, rec := agentEndpointRequest(t, "tools/list", nil, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	var resp Response
@@ -79,7 +79,7 @@ func TestAgentEndpointUnknownToolExecutesNothing(t *testing.T) {
 	handler := &stubAgentHandler{runReply: "unused"}
 	ep := NewAgentEndpointHandler(agentEndpointService(handler), slog.Default())
 	c, rec := agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: "entity-search", Arguments: map[string]any{"message": "hi"}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 
 	var resp Response
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -91,7 +91,7 @@ func TestAgentEndpointUnknownToolExecutesNothing(t *testing.T) {
 func TestAgentEndpointUnknownToolRejected(t *testing.T) {
 	ep := NewAgentEndpointHandler(agentEndpointService(nil), slog.Default())
 	c, rec := agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: "schema-list", Arguments: map[string]any{"message": "hi"}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 
 	var resp Response
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -103,7 +103,7 @@ func TestAgentEndpointMissingMessageRejected(t *testing.T) {
 	handler := &stubAgentHandler{runReply: "unused"}
 	ep := NewAgentEndpointHandler(agentEndpointService(handler), slog.Default())
 	c, rec := agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentCallToolName, Arguments: map[string]any{}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 
 	var resp Response
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -116,7 +116,7 @@ func TestAgentEndpointBlankMessageRejected(t *testing.T) {
 	handler := &stubAgentHandler{runReply: "unused"}
 	ep := NewAgentEndpointHandler(agentEndpointService(handler), slog.Default())
 	c, _ := agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentCallToolName, Arguments: map[string]any{"message": "   "}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	assert.False(t, handler.runCalled)
 }
 
@@ -124,7 +124,7 @@ func TestAgentEndpointCallReturnsReply(t *testing.T) {
 	handler := &stubAgentHandler{runReply: "hello world"}
 	ep := NewAgentEndpointHandler(agentEndpointService(handler), slog.Default())
 	c, rec := agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentCallToolName, Arguments: map[string]any{"message": "ping"}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	var resp Response
@@ -141,7 +141,7 @@ func TestAgentEndpointUnboundCredentialForbidden(t *testing.T) {
 	ep := NewAgentEndpointHandler(agentEndpointService(nil), slog.Default())
 	// Valid user but no share bound to this token.
 	c, rec := agentEndpointRequest(t, "tools/list", nil, "some-other-token")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
@@ -149,7 +149,7 @@ func TestAgentEndpointDifferentAgentForbidden(t *testing.T) {
 	ep := NewAgentEndpointHandler(agentEndpointService(nil), slog.Default())
 	user := &auth.AuthUser{ID: "user-1", ProjectID: "proj-1", APITokenID: "tok-1", Scopes: []string{AgentCallScope}}
 	c, rec := newJSONContext(t, http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, user, []string{"agentId"}, []string{agentB})
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
@@ -157,7 +157,7 @@ func TestAgentEndpointInitialize(t *testing.T) {
 	ep := NewAgentEndpointHandler(agentEndpointService(nil), slog.Default())
 	params := InitializeParams{ProtocolVersion: "2025-11-25", ClientInfo: ClientInfo{Name: "test", Version: "1"}}
 	c, rec := agentEndpointRequest(t, "initialize", params, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 
 	var resp Response
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -169,7 +169,7 @@ func TestAgentEndpointPausedReturnsErrorResult(t *testing.T) {
 	handler := &stubAgentHandler{runErr: &AgentRunError{Kind: AgentRunErrorPaused, Message: "awaiting input", Question: "Which one?"}}
 	ep := NewAgentEndpointHandler(agentEndpointService(handler), slog.Default())
 	c, rec := agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentCallToolName, Arguments: map[string]any{"message": "hi"}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 
 	var resp Response
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -185,7 +185,7 @@ func TestAgentEndpointRunFailureReturnsErrorResult(t *testing.T) {
 	handler := &stubAgentHandler{runErr: &AgentRunError{Kind: AgentRunErrorFailed, Message: "boom"}}
 	ep := NewAgentEndpointHandler(agentEndpointService(handler), slog.Default())
 	c, rec := agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentCallToolName, Arguments: map[string]any{"message": "hi"}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 
 	var resp Response
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -197,7 +197,7 @@ func TestAgentEndpointRunFailureReturnsErrorResult(t *testing.T) {
 func TestAgentEndpointUnknownMethod(t *testing.T) {
 	ep := NewAgentEndpointHandler(agentEndpointService(nil), slog.Default())
 	c, rec := agentEndpointRequest(t, "resources/list", nil, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 
 	var resp Response
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -232,7 +232,7 @@ func TestAgentEndpointTwoCallsAreIndependent(t *testing.T) {
 	ep := NewAgentEndpointHandler(agentEndpointService(handler), slog.Default())
 	for i := 0; i < 2; i++ {
 		c, _ := agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentCallToolName, Arguments: map[string]any{"message": "ping"}}, "tok-1")
-		require.NoError(t, ep.HandleAgentEndpoint(*c))
+		require.NoError(t, ep.HandleAgentEndpoint(c))
 	}
 	assert.Equal(t, 2, handler.runCount, "each call starts a new run")
 }
@@ -241,7 +241,7 @@ func TestAgentEndpointUnavailableAgentReturnsErrorResult(t *testing.T) {
 	handler := &stubAgentHandler{runErr: &AgentRunError{Kind: AgentRunErrorUnavailable, Message: "agent not found"}}
 	ep := NewAgentEndpointHandler(agentEndpointService(handler), slog.Default())
 	c, rec := agentEndpointRequest(t, "tools/call", ToolsCallParams{Name: agentCallToolName, Arguments: map[string]any{"message": "hi"}}, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 
 	var resp Response
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
@@ -260,7 +260,7 @@ func TestAgentEndpointRequiresAgentCallScope(t *testing.T) {
 	ep := NewAgentEndpointHandler(agentEndpointService(&stubAgentHandler{runReply: "nope"}), slog.Default())
 	user := &auth.AuthUser{ID: "user-1", ProjectID: "proj-1", APITokenID: "tok-1", Scopes: []string{"data:read", "agents:read"}}
 	c, rec := newJSONContext(t, http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, user, []string{"agentId"}, []string{agentA})
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
@@ -269,7 +269,7 @@ func TestAgentEndpointRequiresAgentCallScope(t *testing.T) {
 func TestAgentEndpointAcceptsAgentShareToken(t *testing.T) {
 	ep := NewAgentEndpointHandler(agentEndpointService(&stubAgentHandler{runReply: "hi"}), slog.Default())
 	c, rec := agentEndpointRequest(t, "tools/list", nil, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Nil(t, jsonError(rec))
 }
@@ -279,7 +279,7 @@ func TestAgentEndpointAcceptsAgentShareToken(t *testing.T) {
 func TestProjectRPCEndpointRejectsAgentShareToken(t *testing.T) {
 	h := NewHandler(&Service{}, slog.Default(), nil)
 	c, rec := newJSONContext(t, http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, agentShareUser(), nil, nil)
-	require.NoError(t, h.HandleRPC(*c))
+	require.NoError(t, h.HandleRPC(c))
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
@@ -290,7 +290,7 @@ func TestProjectRPCEndpointAllowsNormalToken(t *testing.T) {
 	h := NewHandler(&Service{}, slog.Default(), nil)
 	user := &auth.AuthUser{ID: "user-1", ProjectID: "proj-1", APITokenID: "tok-1", Scopes: []string{"data:read"}}
 	c, rec := newJSONContext(t, http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, user, nil, nil)
-	require.NoError(t, h.HandleRPC(*c))
+	require.NoError(t, h.HandleRPC(c))
 	assert.NotEqual(t, http.StatusForbidden, rec.Code)
 }
 
@@ -299,7 +299,7 @@ func TestProjectRPCEndpointAllowsNormalToken(t *testing.T) {
 func TestStreamableEndpointRejectsAgentShareToken(t *testing.T) {
 	h := NewStreamableHTTPHandler(&Service{}, slog.Default())
 	c, rec := newJSONContext(t, http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, agentShareUser(), nil, nil)
-	require.NoError(t, h.HandleUnifiedEndpoint(*c))
+	require.NoError(t, h.HandleUnifiedEndpoint(c))
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
@@ -309,7 +309,7 @@ func TestSSEMessageRejectsAgentShareToken(t *testing.T) {
 	svc := &Service{}
 	h := NewSSEHandler(svc, NewHandler(svc, slog.Default(), nil), slog.Default())
 	c, _ := newJSONContext(t, http.MethodPost, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, agentShareUser(), []string{"projectId"}, []string{"11111111-1111-1111-1111-111111111111"})
-	err := h.HandleSSEMessage(*c)
+	err := h.HandleSSEMessage(c)
 	assertAppError(t, err, http.StatusForbidden)
 }
 
@@ -319,7 +319,7 @@ func TestSSEConnectRejectsAgentShareToken(t *testing.T) {
 	svc := &Service{}
 	h := NewSSEHandler(svc, NewHandler(svc, slog.Default(), nil), slog.Default())
 	c, _ := newJSONContext(t, http.MethodGet, "", agentShareUser(), []string{"projectId"}, []string{"11111111-1111-1111-1111-111111111111"})
-	err := h.HandleSSEConnect(*c)
+	err := h.HandleSSEConnect(c)
 	assertAppError(t, err, http.StatusForbidden)
 }
 
@@ -347,7 +347,7 @@ func TestAgentEndpointStoreFailureIsNotLeaked(t *testing.T) {
 	ep := NewAgentEndpointHandler(f.svc, slog.Default())
 
 	c, rec := agentEndpointRequest(t, "tools/list", nil, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	require.Equal(t, http.StatusInternalServerError, rec.Code,
 		"a store failure is a server fault, not an authorization refusal")
 
@@ -370,7 +370,7 @@ func TestAgentEndpointRefusalKeepsItsMessage(t *testing.T) {
 	ep := NewAgentEndpointHandler(f.svc, slog.Default())
 
 	c, rec := agentEndpointRequest(t, "tools/list", nil, "tok-1")
-	require.NoError(t, ep.HandleAgentEndpoint(*c))
+	require.NoError(t, ep.HandleAgentEndpoint(c))
 	require.Equal(t, http.StatusForbidden, rec.Code)
 
 	errObj := jsonError(rec)

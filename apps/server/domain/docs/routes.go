@@ -3,7 +3,7 @@ package docs
 import (
 	"log/slog"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 func RegisterRoutes(e *echo.Echo, h *Handler, log *slog.Logger) {

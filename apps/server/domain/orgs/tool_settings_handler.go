@@ -3,7 +3,7 @@ package orgs
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -21,7 +21,7 @@ import (
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/orgs/{orgId}/tool-settings [get]
 // @Security     bearerAuth
-func (h *Handler) handleListOrgToolSettings(c echo.Context) error {
+func (h *Handler) handleListOrgToolSettings(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	orgID := c.Param("orgId")
@@ -50,7 +50,7 @@ func (h *Handler) handleListOrgToolSettings(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/orgs/{orgId}/tool-settings/{toolName} [put]
 // @Security     bearerAuth
-func (h *Handler) handleUpsertOrgToolSetting(c echo.Context) error {
+func (h *Handler) handleUpsertOrgToolSetting(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	orgID := c.Param("orgId")
@@ -83,7 +83,7 @@ func (h *Handler) handleUpsertOrgToolSetting(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/orgs/{orgId}/tool-settings/{toolName} [delete]
 // @Security     bearerAuth
-func (h *Handler) handleDeleteOrgToolSetting(c echo.Context) error {
+func (h *Handler) handleDeleteOrgToolSetting(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	orgID := c.Param("orgId")

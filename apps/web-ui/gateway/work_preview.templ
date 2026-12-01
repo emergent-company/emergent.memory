@@ -126,6 +126,9 @@ templ workPreviewRunRow(row boardRunRow) {
 				<span data-testid="board-run-duration">{ row.Duration }</span>
 			}
 		</div>
+		if row.BudgetNote != "" {
+			<p class="mt-1 text-[10px] text-muted-faint" data-testid="board-run-budget-note">{ row.BudgetNote }</p>
+		}
 		if row.Outcome != "" {
 			@workPreviewRunOutcome(row)
 		}

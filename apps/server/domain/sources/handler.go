@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -31,7 +31,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/providers [get]
 // @Security     bearerAuth
-func (h *Handler) ListProviders(c echo.Context) error {
+func (h *Handler) ListProviders(c *echo.Context) error {
 	return c.JSON(http.StatusOK, h.svc.ListProviders(c.Request().Context()))
 }
 
@@ -48,7 +48,7 @@ func (h *Handler) ListProviders(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/providers/{providerType}/schema [get]
 // @Security     bearerAuth
-func (h *Handler) GetProviderSchema(c echo.Context) error {
+func (h *Handler) GetProviderSchema(c *echo.Context) error {
 	schema, err := h.svc.GetProviderSchema(c.Request().Context(), c.Param("providerType"))
 	if err != nil {
 		return err
@@ -66,7 +66,7 @@ func (h *Handler) GetProviderSchema(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/credentials [get]
 // @Security     bearerAuth
-func (h *Handler) ListCredentials(c echo.Context) error {
+func (h *Handler) ListCredentials(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -90,7 +90,7 @@ func (h *Handler) ListCredentials(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/credentials/saved [get]
 // @Security     bearerAuth
-func (h *Handler) ListSavedCredentials(c echo.Context) error {
+func (h *Handler) ListSavedCredentials(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func (h *Handler) ListSavedCredentials(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/credentials/saved [post]
 // @Security     bearerAuth
-func (h *Handler) CreateSavedCredential(c echo.Context) error {
+func (h *Handler) CreateSavedCredential(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -148,7 +148,7 @@ func (h *Handler) CreateSavedCredential(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/credentials/saved/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateSavedCredential(c echo.Context) error {
+func (h *Handler) UpdateSavedCredential(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -181,7 +181,7 @@ func (h *Handler) UpdateSavedCredential(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/credentials/saved/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteSavedCredential(c echo.Context) error {
+func (h *Handler) DeleteSavedCredential(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -206,7 +206,7 @@ func (h *Handler) DeleteSavedCredential(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/source-types [get]
 // @Security     bearerAuth
-func (h *Handler) ListSourceTypes(c echo.Context) error {
+func (h *Handler) ListSourceTypes(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -231,7 +231,7 @@ func (h *Handler) ListSourceTypes(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/test-config [post]
 // @Security     bearerAuth
-func (h *Handler) TestConfig(c echo.Context) error {
+func (h *Handler) TestConfig(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -260,7 +260,7 @@ func (h *Handler) TestConfig(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id}/test-connection [post]
 // @Security     bearerAuth
-func (h *Handler) TestConnection(c echo.Context) error {
+func (h *Handler) TestConnection(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -291,7 +291,7 @@ func (h *Handler) TestConnection(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id}/resources [get]
 // @Security     bearerAuth
-func (h *Handler) ListResources(c echo.Context) error {
+func (h *Handler) ListResources(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -323,7 +323,7 @@ func (h *Handler) ListResources(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id}/picker-session [get]
 // @Security     bearerAuth
-func (h *Handler) PickerSession(c echo.Context) error {
+func (h *Handler) PickerSession(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -363,7 +363,7 @@ type SaveSyncTargetsRequest struct {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id}/sync-targets [put]
 // @Security     bearerAuth
-func (h *Handler) SaveSyncTargets(c echo.Context) error {
+func (h *Handler) SaveSyncTargets(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -397,7 +397,7 @@ func (h *Handler) SaveSyncTargets(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/resources [post]
 // @Security     bearerAuth
-func (h *Handler) ListProviderResources(c echo.Context) error {
+func (h *Handler) ListProviderResources(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -430,7 +430,7 @@ func (h *Handler) ListProviderResources(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/refs [post]
 // @Security     bearerAuth
-func (h *Handler) ListProviderRefs(c echo.Context) error {
+func (h *Handler) ListProviderRefs(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -459,7 +459,7 @@ func (h *Handler) ListProviderRefs(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations [get]
 // @Security     bearerAuth
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -484,7 +484,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations [post]
 // @Security     bearerAuth
-func (h *Handler) Create(c echo.Context) error {
+func (h *Handler) Create(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -513,7 +513,7 @@ func (h *Handler) Create(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) Get(c echo.Context) error {
+func (h *Handler) Get(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -544,7 +544,7 @@ func (h *Handler) Get(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) Update(c echo.Context) error {
+func (h *Handler) Update(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -576,7 +576,7 @@ func (h *Handler) Update(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) Delete(c echo.Context) error {
+func (h *Handler) Delete(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -594,7 +594,7 @@ func (h *Handler) Delete(c echo.Context) error {
 // projectID resolves the addressed project from the authenticated user
 // (X-Project-ID header or project-bound token), mirroring the header-scoped
 // domains.
-func (h *Handler) projectID(c echo.Context) (uuid.UUID, error) {
+func (h *Handler) projectID(c *echo.Context) (uuid.UUID, error) {
 	projectIDStr, err := auth.GetProjectID(c)
 	if err != nil {
 		return uuid.UUID{}, err
@@ -607,7 +607,7 @@ func (h *Handler) projectID(c echo.Context) (uuid.UUID, error) {
 }
 
 // pathID parses the :id path parameter as a UUID.
-func (h *Handler) pathID(c echo.Context) (uuid.UUID, error) {
+func (h *Handler) pathID(c *echo.Context) (uuid.UUID, error) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		return uuid.UUID{}, apperror.ErrBadRequest
@@ -616,7 +616,7 @@ func (h *Handler) pathID(c echo.Context) (uuid.UUID, error) {
 }
 
 // pathJobID parses the :jobId path parameter as a UUID.
-func (h *Handler) pathJobID(c echo.Context) (uuid.UUID, error) {
+func (h *Handler) pathJobID(c *echo.Context) (uuid.UUID, error) {
 	id, err := uuid.Parse(c.Param("jobId"))
 	if err != nil {
 		return uuid.UUID{}, apperror.ErrBadRequest
@@ -638,7 +638,7 @@ func (h *Handler) pathJobID(c echo.Context) (uuid.UUID, error) {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id}/sync [post]
 // @Security     bearerAuth
-func (h *Handler) TriggerSync(c echo.Context) error {
+func (h *Handler) TriggerSync(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -695,7 +695,7 @@ func syncJobsPage(limitStr, offsetStr string) (limit, offset int) {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id}/sync-jobs [get]
 // @Security     bearerAuth
-func (h *Handler) ListSyncJobs(c echo.Context) error {
+func (h *Handler) ListSyncJobs(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -729,7 +729,7 @@ func (h *Handler) ListSyncJobs(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id}/sync-jobs/latest [get]
 // @Security     bearerAuth
-func (h *Handler) GetLatestSyncJob(c echo.Context) error {
+func (h *Handler) GetLatestSyncJob(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -759,7 +759,7 @@ func (h *Handler) GetLatestSyncJob(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id}/sync-jobs/{jobId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetSyncJob(c echo.Context) error {
+func (h *Handler) GetSyncJob(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -793,7 +793,7 @@ func (h *Handler) GetSyncJob(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/{id}/sync-jobs/{jobId}/cancel [post]
 // @Security     bearerAuth
-func (h *Handler) CancelSyncJob(c echo.Context) error {
+func (h *Handler) CancelSyncJob(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -815,7 +815,7 @@ func (h *Handler) CancelSyncJob(c echo.Context) error {
 
 // PreviewFilter handles POST /api/data-source-integrations/providers/:providerType/filter-preview.
 // It validates an unsaved sync scope and returns the compiled provider query.
-func (h *Handler) PreviewFilter(c echo.Context) error {
+func (h *Handler) PreviewFilter(c *echo.Context) error {
 	var req TestConfigRequest
 	if err := c.Bind(&req); err != nil {
 		return apperror.ErrBadRequest
@@ -828,7 +828,7 @@ func (h *Handler) PreviewFilter(c echo.Context) error {
 }
 
 // PreviewSourceScope handles POST /api/data-source-integrations/:id/scope/preview.
-func (h *Handler) PreviewSourceScope(c echo.Context) error {
+func (h *Handler) PreviewSourceScope(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -849,7 +849,7 @@ func (h *Handler) PreviewSourceScope(c echo.Context) error {
 }
 
 // UpdateSourceScope handles PATCH /api/data-source-integrations/:id/scope.
-func (h *Handler) UpdateSourceScope(c echo.Context) error {
+func (h *Handler) UpdateSourceScope(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err

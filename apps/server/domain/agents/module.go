@@ -84,6 +84,7 @@ var Module = fx.Module("agents",
 		registerTypeTreeReader,
 		registerWorkBudgetParkNotifier,
 		registerSkillCaptureAdapter,
+		registerSkillInstallStager,
 	),
 )
 
@@ -120,6 +121,16 @@ func registerSkillCaptureAdapter(executor *AgentExecutor, capture *skills.Captur
 	}
 	if executor != nil && capture != nil {
 		executor.SetSkillCaptureHook(capture)
+	}
+}
+
+// registerSkillInstallStager installs the skills proposal service as the
+// executor's agent-initiated install stager. Like the capture adapter above it
+// takes the concrete skills service, so the agents and skills modules are wired
+// together; the nil guards keep handler-only tests valid.
+func registerSkillInstallStager(executor *AgentExecutor, proposals *skills.ProposalService) {
+	if executor != nil && proposals != nil {
+		executor.SetSkillInstallStager(proposals)
 	}
 }
 

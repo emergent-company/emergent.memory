@@ -1,7 +1,7 @@
 package backups
 
 import (
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -16,7 +16,7 @@ const orgAdminRole = "org_admin"
 // is derived server-side from kb.organization_memberships (keyed on the
 // authenticated user ID, never a client-supplied org id); only an org_admin of
 // the addressed org passes. It returns the addressed org id on success.
-func (h *Handler) requireOrgAdmin(c echo.Context) (string, error) {
+func (h *Handler) requireOrgAdmin(c *echo.Context) (string, error) {
 	user, err := auth.RequireUser(c.Request().Context())
 	if err != nil {
 		return "", err
@@ -43,7 +43,7 @@ func (h *Handler) requireOrgAdmin(c echo.Context) (string, error) {
 // :projectId can never self-satisfy the check (the #849/#850 class).
 //
 // Returns the addressed project id and its owning org id on success.
-func (h *Handler) requireProjectBackupAuthority(c echo.Context) (projectID, orgID string, err error) {
+func (h *Handler) requireProjectBackupAuthority(c *echo.Context) (projectID, orgID string, err error) {
 	user, aerr := auth.RequireUser(c.Request().Context())
 	if aerr != nil {
 		return "", "", aerr
@@ -85,7 +85,7 @@ func (h *Handler) requireProjectBackupAuthority(c echo.Context) (projectID, orgI
 // caller does not administer — yields a 404, matching the not-found-on-foreign
 // convention (#968/#974), so a caller cannot distinguish "absent" from
 // "not yours".
-func (h *Handler) requireRestoreOwnership(c echo.Context) (*Restore, error) {
+func (h *Handler) requireRestoreOwnership(c *echo.Context) (*Restore, error) {
 	user, err := auth.RequireUser(c.Request().Context())
 	if err != nil {
 		return nil, err

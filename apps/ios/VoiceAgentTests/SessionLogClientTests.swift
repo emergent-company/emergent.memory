@@ -308,6 +308,23 @@ private nonisolated func requestBodyData(_ request: URLRequest) -> Data? {
         #expect(seen[2].path == "/api/conversations/conv-1")
     }
 
+    @Test func renameConversationPatchesTheConversationWithItsTitle() async throws {
+        let recorder = RequestRecorder()
+        let client = makeClient(recorder: recorder)
+        defer { SessionLogStubProtocol.handler = nil }
+
+        try await client.renameConversation(id: "conv-1", title: "New title")
+
+        let seen = try #require(recorder.requests.first)
+        #expect(seen.method == "PATCH")
+        #expect(seen.path == "/api/conversations/conv-1")
+        let body = try #require(recorder.bodies.first ?? nil)
+        let json = try #require(
+            try JSONSerialization.jsonObject(with: body) as? [String: String]
+        )
+        #expect(json["title"] == "New title")
+    }
+
     /// The URL is derived from the token endpoint, but a session-log failure
     /// must name the session log's own host — naming `/api/token` made it read
     /// as a token failure.

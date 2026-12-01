@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
@@ -72,8 +72,7 @@ func callCreateWebhookHook(t *testing.T, h *Handler, projectID, agentID, body st
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/projects/:projectId/agents/:id/hooks")
-	c.SetParamNames("projectId", "id")
-	c.SetParamValues(projectID, agentID)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "id", Value: agentID}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-test-id", ProjectID: projectID})
 
 	if err := h.CreateWebhookHook(c); err != nil {
@@ -152,8 +151,7 @@ func callReceiveWebhook(t *testing.T, h *Handler, hookID, token string) *httptes
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/api/webhooks/agents/:hookId")
-	c.SetParamNames("hookId")
-	c.SetParamValues(hookID)
+	c.SetPathValues(echo.PathValues{{Name: "hookId", Value: hookID}})
 
 	if err := h.ReceiveWebhook(c); err != nil {
 		var appErr *apperror.Error

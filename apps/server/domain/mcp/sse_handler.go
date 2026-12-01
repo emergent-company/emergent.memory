@@ -10,8 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -149,7 +150,7 @@ func authorizeSSESession(projectID string, user *auth.AuthUser, state *sessionIn
 }
 
 // HandleSSEConnect handles GET /mcp/sse/:projectId - SSE connection endpoint
-func (h *SSEHandler) HandleSSEConnect(c echo.Context) error {
+func (h *SSEHandler) HandleSSEConnect(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	// Fail closed: per-agent share credentials are not valid on the project MCP
@@ -167,7 +168,7 @@ func (h *SSEHandler) HandleSSEConnect(c echo.Context) error {
 	sessionID := h.generateSessionID()
 
 	// Set up SSE headers
-	w := c.Response().Writer
+	w := echoresp.Writer(c)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -229,7 +230,7 @@ func (h *SSEHandler) HandleSSEConnect(c echo.Context) error {
 }
 
 // HandleSSEMessage handles POST /mcp/sse/:projectId/message - Send messages to MCP server
-func (h *SSEHandler) HandleSSEMessage(c echo.Context) error {
+func (h *SSEHandler) HandleSSEMessage(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	// Fail closed: per-agent share credentials are not valid on the project MCP
@@ -293,7 +294,7 @@ func (h *SSEHandler) HandleSSEMessage(c echo.Context) error {
 
 // processRequest processes a JSON-RPC request for SSE transport.
 // sessionID is the ?sessionId query param (may be empty for sessionless clients).
-func (h *SSEHandler) processRequest(c echo.Context, req *Request, projectID string, user *auth.AuthUser, sessionID string) *Response {
+func (h *SSEHandler) processRequest(c *echo.Context, req *Request, projectID string, user *auth.AuthUser, sessionID string) *Response {
 	// Look up durable session state (survives SSE reconnects). The copy is taken
 	// under the lock: the initialize and initialized-notification paths below
 	// write these same fields, so reading them from the map after releasing the
@@ -409,7 +410,7 @@ func (h *SSEHandler) handleInitialize(req *Request, projectID string) *Response 
 }
 
 // handleToolsList handles tools/list for SSE transport
-func (h *SSEHandler) handleToolsList(c echo.Context, req *Request, projectID string, user *auth.AuthUser) *Response {
+func (h *SSEHandler) handleToolsList(c *echo.Context, req *Request, projectID string, user *auth.AuthUser) *Response {
 	tools := h.svc.GetToolDefinitionsForProject(c.Request().Context(), projectID)
 	tools = FilterToolsForScopes(tools, user.Scopes)
 	// Hard split: operator tools are never listed on the project endpoint,
@@ -426,7 +427,7 @@ func (h *SSEHandler) handleToolsList(c echo.Context, req *Request, projectID str
 }
 
 // handleToolsCall handles tools/call for SSE transport
-func (h *SSEHandler) handleToolsCall(c echo.Context, req *Request, projectID string, user *auth.AuthUser, clientName string) *Response {
+func (h *SSEHandler) handleToolsCall(c *echo.Context, req *Request, projectID string, user *auth.AuthUser, clientName string) *Response {
 	var params ToolsCallParams
 	if len(req.Params) > 0 {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -507,7 +508,7 @@ func (h *SSEHandler) sendSSEEvent(session *SSESession, event, data string) {
 
 // sendResponseToSession sends a response via SSE (when the caller has an
 // authorized live stream) and always returns it in the HTTP body.
-func (h *SSEHandler) sendResponseToSession(c echo.Context, session *SSESession, resp *Response) error {
+func (h *SSEHandler) sendResponseToSession(c *echo.Context, session *SSESession, resp *Response) error {
 	if session != nil {
 		jsonBytes, _ := json.Marshal(resp)
 		h.sendSSEEvent(session, "message", string(jsonBytes))

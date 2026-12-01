@@ -4,7 +4,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
@@ -16,7 +17,7 @@ func ToolAuditMiddleware(log *slog.Logger) echo.MiddlewareFunc {
 	auditLog := log.With("component", "workspace-tool-audit")
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			start := time.Now()
 
 			// Extract context before handler execution
@@ -32,7 +33,7 @@ func ToolAuditMiddleware(log *slog.Logger) echo.MiddlewareFunc {
 			err := next(c)
 
 			duration := time.Since(start)
-			status := c.Response().Status
+			status := echoresp.Of(c).Status
 
 			// Build audit log entry
 			attrs := []any{

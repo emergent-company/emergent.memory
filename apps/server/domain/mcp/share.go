@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/email"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -296,7 +296,7 @@ func buildSnippets(mcpBaseURL, mcpURL, apiKey string) MCPSnippets {
 // @Success      302   "Redirect to claude://install-mcp deep link"
 // @Failure      400   {object} apperror.Error "Missing url parameter"
 // @Router       /api/mcp/install [get]
-func (h *Handler) HandleInstallRedirect(c echo.Context) error {
+func (h *Handler) HandleInstallRedirect(c *echo.Context) error {
 	mcpURL := c.QueryParam("url")
 	if mcpURL == "" {
 		return apperror.New(http.StatusBadRequest, "missing_param", "url parameter is required")
@@ -455,7 +455,7 @@ func (h *Handler) senderDisplayName(ctx context.Context, userID, email string) s
 // @Failure      422 {object} apperror.Error "Invalid email address"
 // @Router       /api/projects/{projectId}/mcp/share [post]
 // @Security     bearerAuth
-func (h *Handler) HandleShareMCPAccess(c echo.Context) error {
+func (h *Handler) HandleShareMCPAccess(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")

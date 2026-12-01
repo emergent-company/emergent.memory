@@ -1275,6 +1275,14 @@ func renderDiffFiles(sha, header string, files []githubapp.CommitFile, selection
 			patch = truncateUTF8(patch, patchBudget)
 			complete = false
 		}
+		if withheld && file.Status == "removed" {
+			// A deletion whose diff no read here can render contributes no body.
+			// Its lines are the base revision, nothing is added, and emitting an
+			// unrenderable patch would spend the budget every other file in the
+			// change needs -- starving them into "truncated" and wedging the head
+			// on files that are perfectly readable.
+			patch = ""
+		}
 		name := sanitizeDiffPath(file.Filename)
 		var b strings.Builder
 		fmt.Fprintf(&b, "--- %s (%s, +%d/-%d)\n%s\n\n", name, file.Status, file.Additions, file.Deletions, patch)
@@ -1282,10 +1290,17 @@ func renderDiffFiles(sha, header string, files []githubapp.CommitFile, selection
 		case withheld && diffContentFree(file):
 			fmt.Fprintf(&b, "… no diff body for %s: a mode-only edit, an empty file, or a binary GitHub cannot diff; there is no content to read\n\n", name)
 		case withheld:
-			// GitHub's patch limit, or a patch too large for this tool. Either way
-			// no read through this tool can show the change, so name the remedy
-			// instead of inviting a loop.
-			fmt.Fprintf(&b, "… patch unavailable for %s (%s, +%d/-%d): GitHub did not return it and no read through this tool can render it; split the change so the patch is returned\n\n", name, file.Status, file.Additions, file.Deletions)
+			// GitHub's patch limit, or a patch too large for this tool. For an
+			// addition or a modification no read through this tool can show the
+			// change, so name the remedy instead of inviting a loop. A deleted file
+			// is different: the lines are the file at the base revision and nothing
+			// was added, so it is reported as a gap rather than given a remedy a
+			// removal cannot satisfy.
+			if file.Status == "removed" {
+				fmt.Fprintf(&b, "… patch unavailable for %s (%s, +%d/-%d): GitHub returned no patch for this deletion. The removed lines are the file at the base revision and no added content is hidden, so it is reported as a gap and does not refuse a verdict\n\n", name, file.Status, file.Additions, file.Deletions)
+			} else {
+				fmt.Fprintf(&b, "… patch unavailable for %s (%s, +%d/-%d): GitHub did not return it and no read through this tool can render it; split the change so the patch is returned\n\n", name, file.Status, file.Additions, file.Deletions)
+			}
 		case !complete && selection != nil:
 			// Re-reading the same file cannot help: it alone exceeds the
 			// payload budget, so say so instead of inviting a loop.
@@ -1629,6 +1644,17 @@ func (h *ReviewToolHandler) requireCompleteDiffRead(ctx context.Context, client 
 			// rename with no content. Reporting it as a gap is honest; blocking on
 			// it would refuse every pull request carrying a chmod (#1037).
 			gaps = append(gaps, file.Filename)
+		case withheldRemoval(file, budget):
+			// A file this change deletes whose diff no read through this tool can
+			// render. The deleted lines are not lost -- they are the file at the pull
+			// request's base revision -- and a removal adds no content to inspect, so
+			// approving it is not "approving a source change nobody saw". Reporting it
+			// as a gap names the file and its +0/-N instead. Without this case the
+			// fail-closed branch below made every deletion above GitHub's patch cutoff
+			// permanently unapprovable: a removal always reports deletions > 0, so it
+			// can never satisfy diffContentFree, and no re-read can make the patch
+			// appear (#1037 follow-up, product #1725).
+			gaps = append(gaps, file.Filename)
 		case patchWithheld(file) || !diffPatchRenderable(file, budget):
 			// Content exists -- GitHub omitted the patch for a diff over its limit,
 			// or the patch alone exceeds this tool's result budget -- and no read
@@ -1667,6 +1693,17 @@ func diffContentFree(file githubapp.CommitFile) bool {
 	return patchWithheld(file) && file.Additions == 0 && file.Deletions == 0
 }
 
+// withheldRemoval reports a file the change deletes whose diff no read through
+// this tool can render: GitHub withheld the patch because the deletion exceeds
+// its per-file patch limit, or the patch alone exceeds this tool's result
+// budget. Unlike a withheld addition or modification, nothing here is
+// unreadable in principle -- the deleted lines are the file at the pull
+// request's base revision -- and a removal adds no content to review, so it is a
+// reported gap rather than a hard block (#1037 follow-up).
+func withheldRemoval(file githubapp.CommitFile, wholeBudget int) bool {
+	return file.Status == "removed" && (patchWithheld(file) || !diffPatchRenderable(file, wholeBudget))
+}
+
 // diffHeaderReserve is the header this tool always renders before the first
 // patch: the commit sha / pull request line, the bounded title or commit
 // message, and the listing-cap warning. A single-file selection still pays it.
@@ -1688,7 +1725,7 @@ func withDiffGaps(summary string, gaps []string) string {
 	if len(gaps) == 0 {
 		return summary
 	}
-	return fmt.Sprintf("%s\n\nNot reviewable: %s (GitHub returned no content for these files -- a mode-only edit, an empty file, or a binary it cannot diff -- so there is nothing to read)", summary, summarizedNames(gaps))
+	return fmt.Sprintf("%s\n\nNot reviewable: %s (GitHub returned no diff text for these files -- a mode-only edit, an empty file, a binary it cannot diff, or a file this change deletes -- so no added lines were available to read)", summary, summarizedNames(gaps))
 }
 
 func (h *ReviewToolHandler) reviewerIdentity(ctx context.Context, projectID string) (string, string) {

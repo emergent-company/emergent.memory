@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
@@ -81,7 +81,7 @@ func NewHandler(cfg *config.Config, db bun.IDB) *Handler {
 // @Failure      503 {object} map[string]any "Tracing not enabled"
 // @Router       /api/traces [get]
 // @Router       /api/traces/search [get]
-func (h *Handler) Search(c echo.Context) error {
+func (h *Handler) Search(c *echo.Context) error {
 	if h.tempoBaseURL == "" {
 		return errTracingDisabled
 	}
@@ -141,7 +141,7 @@ func (h *Handler) Search(c echo.Context) error {
 // @Failure      404 {object} map[string]any "Trace not found"
 // @Failure      503 {object} map[string]any "Tracing not enabled"
 // @Router       /api/traces/{id} [get]
-func (h *Handler) GetTrace(c echo.Context) error {
+func (h *Handler) GetTrace(c *echo.Context) error {
 	if h.tempoBaseURL == "" {
 		return errTracingDisabled
 	}
@@ -442,7 +442,7 @@ func truncateErrorBody(body []byte) string {
 // tempoGet performs a GET against Tempo and returns the raw response. It
 // mirrors proxy's request-building and error handling. The caller must close
 // the returned response body.
-func (h *Handler) tempoGet(c echo.Context, path string) (*http.Response, error) {
+func (h *Handler) tempoGet(c *echo.Context, path string) (*http.Response, error) {
 	target := h.tempoBaseURL + path
 
 	req, err := http.NewRequestWithContext(c.Request().Context(), http.MethodGet, target, nil)
@@ -461,7 +461,7 @@ func (h *Handler) tempoGet(c echo.Context, path string) (*http.Response, error) 
 }
 
 // proxy forwards the request to Tempo and streams the response back.
-func (h *Handler) proxy(c echo.Context, path string, params url.Values) error {
+func (h *Handler) proxy(c *echo.Context, path string, params url.Values) error {
 	target := path
 	if len(params) > 0 {
 		target += "?" + params.Encode()

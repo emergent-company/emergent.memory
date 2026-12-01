@@ -293,11 +293,11 @@ registered kind degraded to a summary-only card). A fetch interceptor tees the
 regression can no longer masquerade as a skip.
 
 A2UI surface cards: `specs/chat/a2ui-widgets-ui.spec.ts` renders the A2UI
-(v0.9.1) nine-card catalog end-to-end in the browser without an LLM. It
+(v0.9.1) eight-card catalog end-to-end in the browser without an LLM. It
 intercepts `POST /api/chat` and fulfils it with a canned SSE `ui` event carrying
-all nine catalog components plus an unknown one, then asserts each card's DOM
-(`proposal`/`approval`/`question`/`code`/`entity`/`object-form`/`todo`/`result`/
-`sources`), the unknown-component summary fallback, and that a card action emits
+all eight catalog components plus an unknown one, then asserts each card's DOM
+(`proposal`/`approval`/`question`/`code`/`entity`/`todo`/`result`/`sources`),
+the unknown-component summary fallback, and that a card action emits
 the `a2ui:action` CustomEvent carrying the `surfaceId` and the
 `{componentId, response}` action — for both the proposal/approval action row
 (`a2uiActions`) and the question-option path (`a2uiQuestion`). The approval card's

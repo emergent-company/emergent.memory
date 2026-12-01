@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -238,7 +238,7 @@ type WorkItemDetailDTO struct {
 // @Failure      404 {object} apperror.Error "Not found"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetWorkItem(c echo.Context) error {
+func (h *Handler) GetWorkItem(c *echo.Context) error {
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
 		return err
@@ -306,7 +306,7 @@ func (h *Handler) GetWorkItem(c echo.Context) error {
 // @Success      200 {object} APIResponse[[]WorkItemDTO] "Work items"
 // @Router       /api/projects/{projectId}/work-items [get]
 // @Security     bearerAuth
-func (h *Handler) ListWorkItems(c echo.Context) error {
+func (h *Handler) ListWorkItems(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.NewBadRequest("projectId is required")
@@ -351,7 +351,7 @@ func (h *Handler) ListWorkItems(c echo.Context) error {
 
 // writeWorkItems renders the work-item DTO list shared by every selector on
 // GET /work-items.
-func (h *Handler) writeWorkItems(c echo.Context, items []*graph.WorkItem, includeProperties bool) error {
+func (h *Handler) writeWorkItems(c *echo.Context, items []*graph.WorkItem, includeProperties bool) error {
 	out := make([]*WorkItemDTO, 0, len(items))
 	for _, it := range items {
 		out = append(out, toWorkItemDTO(it, includeProperties))
@@ -374,7 +374,7 @@ func toWorkItemHeadDTO(h *graph.WorkObjectHead) *WorkItemHeadDTO {
 	}
 }
 
-func (h *Handler) workActionParams(c echo.Context) (projectID, canonicalID string, err error) {
+func (h *Handler) workActionParams(c *echo.Context) (projectID, canonicalID string, err error) {
 	projectID = c.Param("projectId")
 	canonicalID = c.Param("canonicalId")
 	if projectID == "" || canonicalID == "" {
@@ -394,7 +394,7 @@ func (h *Handler) workActionParams(c echo.Context) (projectID, canonicalID strin
 // @Success      200 {object} APIResponse[[]AgentRunDTO] "Board runs"
 // @Router       /api/projects/{projectId}/work-items/runs [get]
 // @Security     bearerAuth
-func (h *Handler) ListBoardRuns(c echo.Context) error {
+func (h *Handler) ListBoardRuns(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.NewBadRequest("projectId is required")
@@ -430,7 +430,7 @@ func (h *Handler) ListBoardRuns(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Not in review"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId}/approve [post]
 // @Security     bearerAuth
-func (h *Handler) ApproveWorkItem(c echo.Context) error {
+func (h *Handler) ApproveWorkItem(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
@@ -458,7 +458,7 @@ func (h *Handler) ApproveWorkItem(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Not in review"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId}/request-changes [post]
 // @Security     bearerAuth
-func (h *Handler) RequestChangesWorkItem(c echo.Context) error {
+func (h *Handler) RequestChangesWorkItem(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
@@ -495,7 +495,7 @@ func (h *Handler) RequestChangesWorkItem(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Not found"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId}/comments [post]
 // @Security     bearerAuth
-func (h *Handler) AddWorkItemComment(c echo.Context) error {
+func (h *Handler) AddWorkItemComment(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
@@ -525,7 +525,7 @@ func (h *Handler) AddWorkItemComment(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Not blocked"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId}/retry [post]
 // @Security     bearerAuth
-func (h *Handler) RetryWorkItem(c echo.Context) error {
+func (h *Handler) RetryWorkItem(c *echo.Context) error {
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
 		return err
@@ -553,7 +553,7 @@ func (h *Handler) RetryWorkItem(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Not continuable, or project over cap"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId}/continue [post]
 // @Security     bearerAuth
-func (h *Handler) ContinueWorkItem(c echo.Context) error {
+func (h *Handler) ContinueWorkItem(c *echo.Context) error {
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
 		return err
@@ -581,7 +581,7 @@ func (h *Handler) ContinueWorkItem(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Not blocked"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId}/unblock [post]
 // @Security     bearerAuth
-func (h *Handler) UnblockWorkItem(c echo.Context) error {
+func (h *Handler) UnblockWorkItem(c *echo.Context) error {
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
 		return err
@@ -615,7 +615,7 @@ func (h *Handler) UnblockWorkItem(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Not blocked"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId}/clear-block [post]
 // @Security     bearerAuth
-func (h *Handler) ClearWorkItemBlock(c echo.Context) error {
+func (h *Handler) ClearWorkItemBlock(c *echo.Context) error {
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
 		return err
@@ -643,7 +643,7 @@ func (h *Handler) ClearWorkItemBlock(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Not found"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId}/reassign [post]
 // @Security     bearerAuth
-func (h *Handler) ReassignWorkItem(c echo.Context) error {
+func (h *Handler) ReassignWorkItem(c *echo.Context) error {
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
 		return err
@@ -677,7 +677,7 @@ func (h *Handler) ReassignWorkItem(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Conflict"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId}/status [post]
 // @Security     bearerAuth
-func (h *Handler) UpdateWorkItemStatus(c echo.Context) error {
+func (h *Handler) UpdateWorkItemStatus(c *echo.Context) error {
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
 		return err
@@ -706,7 +706,7 @@ func (h *Handler) UpdateWorkItemStatus(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "Already done"
 // @Router       /api/projects/{projectId}/work-items/{canonicalId}/cancel [post]
 // @Security     bearerAuth
-func (h *Handler) CancelWorkItem(c echo.Context) error {
+func (h *Handler) CancelWorkItem(c *echo.Context) error {
 	projectID, canonicalID, err := h.workActionParams(c)
 	if err != nil {
 		return err

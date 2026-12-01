@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -35,8 +35,7 @@ func TestTestProvider_NetworkDisabled_ReturnsBadRequest(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/providers/deepseek/test", nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("provider")
-	c.SetParamValues(string(provider.ProviderDeepSeek))
+	c.SetPathValues(echo.PathValues{{Name: "provider", Value: string(provider.ProviderDeepSeek)}})
 
 	err := h.TestProvider(c)
 	require.Error(t, err)

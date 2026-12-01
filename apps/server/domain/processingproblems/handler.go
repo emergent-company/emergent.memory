@@ -3,7 +3,7 @@ package processingproblems
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -30,7 +30,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      403 {object} apperror.Error
 // @Router       /api/projects/{projectId}/processing-problems [get]
 // @Security     bearerAuth
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.NewBadRequest("project id required")

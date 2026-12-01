@@ -13,8 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/chat/citations"
 	"github.com/emergent-company/emergent.memory/domain/mcp"
@@ -289,7 +290,7 @@ func mapExecutorError(err error) *apperror.Error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agents [get]
 // @Security     bearerAuth
-func (h *Handler) ListAgents(c echo.Context) error {
+func (h *Handler) ListAgents(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	// Prefer URL :projectId param (project-scoped routes), fall back to header
@@ -330,7 +331,7 @@ func (h *Handler) ListAgents(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agents/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetAgent(c echo.Context) error {
+func (h *Handler) GetAgent(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -394,7 +395,7 @@ func (h *Handler) GetAgent(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agents/{id}/runs [get]
 // @Security     bearerAuth
-func (h *Handler) GetAgentRuns(c echo.Context) error {
+func (h *Handler) GetAgentRuns(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -450,7 +451,7 @@ func (h *Handler) GetAgentRuns(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agents [post]
 // @Security     bearerAuth
-func (h *Handler) CreateAgent(c echo.Context) error {
+func (h *Handler) CreateAgent(c *echo.Context) error {
 
 	var dto CreateAgentDTO
 	if err := c.Bind(&dto); err != nil {
@@ -569,7 +570,7 @@ func (h *Handler) CreateAgent(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agents/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateAgent(c echo.Context) error {
+func (h *Handler) UpdateAgent(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -605,8 +606,12 @@ func (h *Handler) UpdateAgent(c echo.Context) error {
 	if dto.Enabled != nil {
 		agent.Enabled = *dto.Enabled
 		// Clearing disabled_reason when re-enabling so the agent can run again.
+		// The consecutive-failure counter is cleared with it: left at the
+		// threshold, the first failure after a re-enable disables the agent
+		// again, making the documented recovery path a no-op (issue #1699).
 		if *dto.Enabled {
 			agent.DisabledReason = nil
+			agent.ConsecutiveFailures = 0
 		}
 	}
 	if dto.CronSchedule != nil {
@@ -694,7 +699,7 @@ func (h *Handler) UpdateAgent(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/agents/{id}/enable [post]
 // @Security     bearerAuth
-func (h *Handler) EnableAgent(c echo.Context) error {
+func (h *Handler) EnableAgent(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -746,7 +751,7 @@ func (h *Handler) EnableAgent(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agents/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteAgent(c echo.Context) error {
+func (h *Handler) DeleteAgent(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -797,7 +802,7 @@ func (h *Handler) DeleteAgent(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agents/{id}/trigger [post]
 // @Security     bearerAuth
-func (h *Handler) TriggerAgent(c echo.Context) error {
+func (h *Handler) TriggerAgent(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -975,7 +980,7 @@ func (h *Handler) TriggerAgent(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agents/{id}/runs/{runId}/cancel [post]
 // @Security     bearerAuth
-func (h *Handler) CancelRun(c echo.Context) error {
+func (h *Handler) CancelRun(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	agentID := c.Param("id")
@@ -1072,7 +1077,7 @@ func (h *Handler) CancelRun(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agents/{id}/pending-events [get]
 // @Security     bearerAuth
-func (h *Handler) GetPendingEvents(c echo.Context) error {
+func (h *Handler) GetPendingEvents(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -1145,7 +1150,7 @@ func (h *Handler) GetPendingEvents(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agents/{id}/batch-trigger [post]
 // @Security     bearerAuth
-func (h *Handler) BatchTrigger(c echo.Context) error {
+func (h *Handler) BatchTrigger(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -1244,7 +1249,7 @@ func (h *Handler) BatchTrigger(c echo.Context) error {
 // --- Admin Webhook Hook Handlers ---
 
 // CreateWebhookHook handles POST /api/admin/agents/:id/hooks
-func (h *Handler) CreateWebhookHook(c echo.Context) error {
+func (h *Handler) CreateWebhookHook(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -1308,7 +1313,7 @@ func (h *Handler) CreateWebhookHook(c echo.Context) error {
 }
 
 // ListWebhookHooks handles GET /api/admin/agents/:id/hooks
-func (h *Handler) ListWebhookHooks(c echo.Context) error {
+func (h *Handler) ListWebhookHooks(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -1342,7 +1347,7 @@ func (h *Handler) ListWebhookHooks(c echo.Context) error {
 }
 
 // DeleteWebhookHook handles DELETE /api/admin/agents/:id/hooks/:hookId
-func (h *Handler) DeleteWebhookHook(c echo.Context) error {
+func (h *Handler) DeleteWebhookHook(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	agentID := c.Param("id")
@@ -1377,7 +1382,7 @@ func (h *Handler) DeleteWebhookHook(c echo.Context) error {
 // --- Public Webhook Receiver ---
 
 // ReceiveWebhook handles POST /api/webhooks/agents/:hookId
-func (h *Handler) ReceiveWebhook(c echo.Context) error {
+func (h *Handler) ReceiveWebhook(c *echo.Context) error {
 	hookID := c.Param("hookId")
 	if hookID == "" {
 		return apperror.NewBadRequest("hookId is required")
@@ -1554,7 +1559,7 @@ func (h *Handler) ReceiveWebhook(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/agent-definitions [get]
 // @Security     bearerAuth
-func (h *Handler) ListDefinitions(c echo.Context) error {
+func (h *Handler) ListDefinitions(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	// Prefer URL :projectId param (project-scoped routes), fall back to header
@@ -1610,7 +1615,7 @@ func (h *Handler) ListDefinitions(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/agent-definitions/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetDefinition(c echo.Context) error {
+func (h *Handler) GetDefinition(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -1696,7 +1701,7 @@ func (h *Handler) toDefinitionDTO(ctx context.Context, def *AgentDefinition) *Ag
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/admin/builtin-tool-groups [get]
 // @Security     bearerAuth
-func (h *Handler) ListBuiltinToolGroups(c echo.Context) error {
+func (h *Handler) ListBuiltinToolGroups(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.NewBadRequest("X-Project-ID header is required")
@@ -1832,7 +1837,7 @@ func (h *Handler) syncDefinitionWorkTriggers(ctx context.Context, def *AgentDefi
 }
 
 // CreateDefinition handles POST /api/projects/:projectId/agent-definitions
-func (h *Handler) CreateDefinition(c echo.Context) error {
+func (h *Handler) CreateDefinition(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	// Prefer URL :projectId param (project-scoped routes), fall back to header
@@ -1996,7 +2001,7 @@ func (h *Handler) CreateDefinition(c echo.Context) error {
 }
 
 // UpdateDefinition handles PATCH /api/projects/:projectId/agent-definitions/:id
-func (h *Handler) UpdateDefinition(c echo.Context) error {
+func (h *Handler) UpdateDefinition(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -2154,7 +2159,7 @@ func (h *Handler) UpdateDefinition(c echo.Context) error {
 }
 
 // DeleteDefinition handles DELETE /api/projects/:projectId/agent-definitions/:id
-func (h *Handler) DeleteDefinition(c echo.Context) error {
+func (h *Handler) DeleteDefinition(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -2220,7 +2225,7 @@ func parseRunIDs(raw string) []string {
 }
 
 // ListProjectRuns handles GET /api/projects/:projectId/agent-runs
-func (h *Handler) ListProjectRuns(c echo.Context) error {
+func (h *Handler) ListProjectRuns(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -2299,7 +2304,7 @@ func (h *Handler) ListProjectRuns(c echo.Context) error {
 }
 
 // GetProjectRun handles GET /api/projects/:projectId/agent-runs/:runId
-func (h *Handler) GetProjectRun(c echo.Context) error {
+func (h *Handler) GetProjectRun(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -2340,7 +2345,7 @@ func (h *Handler) GetProjectRun(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/agent-runs/{runId}/remember-status [get]
 // @Security     bearerAuth
-func (h *Handler) GetRunRememberStatus(c echo.Context) error {
+func (h *Handler) GetRunRememberStatus(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -2381,7 +2386,7 @@ func (h *Handler) GetRunRememberStatus(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/runs/{runId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetRunByID(c echo.Context) error {
+func (h *Handler) GetRunByID(c *echo.Context) error {
 
 	runID := c.Param("runId")
 	if runID == "" {
@@ -2404,7 +2409,7 @@ func (h *Handler) GetRunByID(c echo.Context) error {
 }
 
 // GetRunMessages handles GET /api/projects/:projectId/agent-runs/:runId/messages
-func (h *Handler) GetRunMessages(c echo.Context) error {
+func (h *Handler) GetRunMessages(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -2476,7 +2481,7 @@ func (h *Handler) GetRunMessages(c echo.Context) error {
 }
 
 // GetRunToolCalls handles GET /api/projects/:projectId/agent-runs/:runId/tool-calls
-func (h *Handler) GetRunToolCalls(c echo.Context) error {
+func (h *Handler) GetRunToolCalls(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -2512,7 +2517,7 @@ func (h *Handler) GetRunToolCalls(c echo.Context) error {
 
 // GetProjectRunFull handles GET /api/projects/:projectId/agent-runs/:runId/full
 // Returns run + messages + toolCalls + parentRun in a single response (issue #192).
-func (h *Handler) GetProjectRunFull(c echo.Context) error {
+func (h *Handler) GetProjectRunFull(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -2615,7 +2620,7 @@ func annotateRunMessageCitations(msgDTOs []*AgentRunMessageDTO, messages []*Agen
 
 // GetProjectRunStats handles GET /api/projects/:projectId/agent-runs/stats
 // Returns aggregate analytics computed server-side (issue #193).
-func (h *Handler) GetProjectRunStats(c echo.Context) error {
+func (h *Handler) GetProjectRunStats(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -2751,7 +2756,7 @@ func (h *Handler) GetProjectRunStats(c echo.Context) error {
 
 // GetProjectRunSessionStats handles GET /api/projects/:projectId/agent-runs/stats/sessions
 // Returns session-level analytics grouped by trigger metadata (issue #194).
-func (h *Handler) GetProjectRunSessionStats(c echo.Context) error {
+func (h *Handler) GetProjectRunSessionStats(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -2838,7 +2843,7 @@ func (h *Handler) GetProjectRunSessionStats(c echo.Context) error {
 // GetRunSteps handles GET /api/projects/:projectId/agent-runs/:runId/steps
 // It returns a per-step trace of the run, grouping messages and tool calls by
 // step number so callers can inspect each LLM invocation turn.
-func (h *Handler) GetRunSteps(c echo.Context) error {
+func (h *Handler) GetRunSteps(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -2913,7 +2918,7 @@ func (h *Handler) GetRunSteps(c echo.Context) error {
 // GetRunStepsStream handles GET /api/v1/runs/:runId/steps
 // It returns run messages and tool calls as newline-delimited JSON (NDJSON).
 // This allows flow-server's LogStreamer to stream agent run output.
-func (h *Handler) GetRunStepsStream(c echo.Context) error {
+func (h *Handler) GetRunStepsStream(c *echo.Context) error {
 
 	runID := c.Param("runId")
 	if runID == "" {
@@ -2949,7 +2954,9 @@ func (h *Handler) GetRunStepsStream(c echo.Context) error {
 		if _, err := c.Response().Write([]byte("\n")); err != nil {
 			return err
 		}
-		c.Response().Flush()
+		// echo v5 exposed Response() as an http.ResponseWriter; flush via
+		// ResponseController instead of the removed *echo.Response.Flush accessor.
+		_ = http.NewResponseController(c.Response()).Flush()
 	}
 
 	return nil
@@ -2979,7 +2986,7 @@ func (h *Handler) GetRunStepsStream(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/runs/{runId}/logs [get]
 // @Security     bearerAuth
-func (h *Handler) GetRunLogs(c echo.Context) error {
+func (h *Handler) GetRunLogs(c *echo.Context) error {
 
 	runID := c.Param("runId")
 	if runID == "" {
@@ -3009,7 +3016,7 @@ func (h *Handler) GetRunLogs(c echo.Context) error {
 		c.Response().Header().Set("X-Content-Type-Options", "nosniff")
 		c.Response().WriteHeader(http.StatusOK)
 
-		flusher, canFlush := c.Response().Writer.(http.Flusher)
+		flusher, canFlush := echoresp.Writer(c).(http.Flusher)
 		for _, entry := range entries {
 			var line string
 			switch entry.Kind {
@@ -3037,7 +3044,7 @@ func (h *Handler) GetRunLogs(c echo.Context) error {
 					entry.CreatedAt.Format("15:04:05"), entry.ToolName, entry.Status)
 			}
 			if line != "" {
-				_, _ = fmt.Fprint(c.Response().Writer, line)
+				_, _ = fmt.Fprint(c.Response(), line)
 				if canFlush {
 					flusher.Flush()
 				}
@@ -3047,7 +3054,7 @@ func (h *Handler) GetRunLogs(c echo.Context) error {
 	}
 
 	// SSE mode (default)
-	writer := sse.NewWriter(c.Response().Writer)
+	writer := sse.NewWriter(echoresp.Writer(c))
 	if err := writer.Start(); err != nil {
 		return apperror.NewInternal("SSE streaming not supported", err)
 	}
@@ -3086,7 +3093,7 @@ func (h *Handler) GetRunLogs(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/agent/sessions/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetSession(c echo.Context) error {
+func (h *Handler) GetSession(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -3126,7 +3133,7 @@ func (h *Handler) GetSession(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agent-definitions/{id}/sandbox-config [get]
 // @Security     bearerAuth
-func (h *Handler) GetSandboxConfig(c echo.Context) error {
+func (h *Handler) GetSandboxConfig(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -3177,7 +3184,7 @@ func (h *Handler) GetSandboxConfig(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/admin/agent-definitions/{id}/sandbox-config [put]
 // @Security     bearerAuth
-func (h *Handler) UpdateSandboxConfig(c echo.Context) error {
+func (h *Handler) UpdateSandboxConfig(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	id := c.Param("id")
@@ -3267,7 +3274,7 @@ func (h *Handler) UpdateSandboxConfig(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/agent-questions/{questionId}/respond [post]
 // @Security     bearerAuth
-func (h *Handler) HandleRespondToQuestion(c echo.Context) error {
+func (h *Handler) HandleRespondToQuestion(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -3780,7 +3787,7 @@ func (h *Handler) resumeQuestionRun(ctx context.Context, p RespondParams, run *A
 // HandleCancelQuestion handles POST /api/projects/:projectId/agent-questions/:questionId/cancel
 // Revokes a pending tool-policy confirmation: the question is marked cancelled,
 // the run resumes with the call treated as not taken, and the decision is audited.
-func (h *Handler) HandleCancelQuestion(c echo.Context) error {
+func (h *Handler) HandleCancelQuestion(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -3826,7 +3833,7 @@ func (h *Handler) HandleCancelQuestion(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/agent-runs/{runId}/questions [get]
 // @Security     bearerAuth
-func (h *Handler) HandleListQuestionsByRun(c echo.Context) error {
+func (h *Handler) HandleListQuestionsByRun(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -3874,7 +3881,7 @@ func (h *Handler) HandleListQuestionsByRun(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/agent-questions [get]
 // @Security     bearerAuth
-func (h *Handler) HandleListQuestionsByProject(c echo.Context) error {
+func (h *Handler) HandleListQuestionsByProject(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -3920,7 +3927,7 @@ func (h *Handler) HandleListQuestionsByProject(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/agent-approvals [get]
 // @Security     bearerAuth
-func (h *Handler) HandleListToolApprovals(c echo.Context) error {
+func (h *Handler) HandleListToolApprovals(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -3946,7 +3953,7 @@ func (h *Handler) HandleListToolApprovals(c echo.Context) error {
 }
 
 // GetADKSessions handles GET /api/projects/:projectId/adk-sessions
-func (h *Handler) GetADKSessions(c echo.Context) error {
+func (h *Handler) GetADKSessions(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.NewBadRequest("project ID is required")
@@ -3981,7 +3988,7 @@ func (h *Handler) GetADKSessions(c echo.Context) error {
 }
 
 // GetADKSessionByID handles GET /api/projects/:projectId/adk-sessions/:sessionId
-func (h *Handler) GetADKSessionByID(c echo.Context) error {
+func (h *Handler) GetADKSessionByID(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	sessionID := c.Param("sessionId")
 	if projectID == "" || sessionID == "" {
@@ -4040,7 +4047,7 @@ func strPtr(s string) *string {
 // --- Agent Override Handlers ---
 
 // ListAgentOverrides handles GET /api/projects/:projectId/agent-definitions/overrides
-func (h *Handler) ListAgentOverrides(c echo.Context) error {
+func (h *Handler) ListAgentOverrides(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -4080,7 +4087,7 @@ func (h *Handler) ListAgentOverrides(c echo.Context) error {
 }
 
 // GetAgentOverride handles GET /api/projects/:projectId/agent-definitions/overrides/:agentName
-func (h *Handler) GetAgentOverride(c echo.Context) error {
+func (h *Handler) GetAgentOverride(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -4115,7 +4122,7 @@ func (h *Handler) GetAgentOverride(c echo.Context) error {
 }
 
 // SetAgentOverride handles PUT /api/projects/:projectId/agent-definitions/overrides/:agentName
-func (h *Handler) SetAgentOverride(c echo.Context) error {
+func (h *Handler) SetAgentOverride(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -4171,7 +4178,7 @@ func (h *Handler) SetAgentOverride(c echo.Context) error {
 }
 
 // DeleteAgentOverride handles DELETE /api/projects/:projectId/agent-definitions/overrides/:agentName
-func (h *Handler) DeleteAgentOverride(c echo.Context) error {
+func (h *Handler) DeleteAgentOverride(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -4207,7 +4214,7 @@ func (h *Handler) DeleteAgentOverride(c echo.Context) error {
 // --- Generic Project Settings Handlers (key/value config) ---
 
 // GetProjectSetting handles GET /api/projects/:projectId/settings/:category/:key
-func (h *Handler) GetProjectSetting(c echo.Context) error {
+func (h *Handler) GetProjectSetting(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -4245,7 +4252,7 @@ func (h *Handler) GetProjectSetting(c echo.Context) error {
 }
 
 // SetProjectSetting handles PUT /api/projects/:projectId/settings/:category/:key
-func (h *Handler) SetProjectSetting(c echo.Context) error {
+func (h *Handler) SetProjectSetting(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	if projectID == "" {
@@ -4284,7 +4291,7 @@ func (h *Handler) SetProjectSetting(c echo.Context) error {
 }
 
 // DeleteProjectSetting handles DELETE /api/projects/:projectId/settings/:category/:key
-func (h *Handler) DeleteProjectSetting(c echo.Context) error {
+func (h *Handler) DeleteProjectSetting(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	projectID := c.Param("projectId")
 	if projectID == "" {

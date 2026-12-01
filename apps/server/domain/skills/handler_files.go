@@ -6,7 +6,7 @@ import (
 	"path"
 	"strconv"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -25,7 +25,7 @@ import (
 // @Failure      404 {object} apperror.Error
 // @Router       /api/skills/{id}/files [get]
 // @Security     bearerAuth
-func (h *Handler) ListGlobalSkillFiles(c echo.Context) error {
+func (h *Handler) ListGlobalSkillFiles(c *echo.Context) error {
 	skill, err := h.authorizedSkill(c)
 	if err != nil {
 		return err
@@ -46,7 +46,7 @@ func (h *Handler) ListGlobalSkillFiles(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/skills/{id}/files/{path} [get]
 // @Security     bearerAuth
-func (h *Handler) DownloadGlobalSkillFile(c echo.Context) error {
+func (h *Handler) DownloadGlobalSkillFile(c *echo.Context) error {
 	skill, err := h.authorizedSkill(c)
 	if err != nil {
 		return err
@@ -69,7 +69,7 @@ func (h *Handler) DownloadGlobalSkillFile(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/skills/{id}/files [put]
 // @Security     bearerAuth
-func (h *Handler) PutGlobalSkillFiles(c echo.Context) error {
+func (h *Handler) PutGlobalSkillFiles(c *echo.Context) error {
 	if err := h.requireSuperadminFull(c); err != nil {
 		return err
 	}
@@ -95,7 +95,7 @@ func (h *Handler) PutGlobalSkillFiles(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/orgs/{orgId}/skills/{id}/files [get]
 // @Security     bearerAuth
-func (h *Handler) ListOrgSkillFiles(c echo.Context) error {
+func (h *Handler) ListOrgSkillFiles(c *echo.Context) error {
 	skill, err := h.requireOrgSkillOfPath(c)
 	if err != nil {
 		return err
@@ -117,7 +117,7 @@ func (h *Handler) ListOrgSkillFiles(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/orgs/{orgId}/skills/{id}/files/{path} [get]
 // @Security     bearerAuth
-func (h *Handler) DownloadOrgSkillFile(c echo.Context) error {
+func (h *Handler) DownloadOrgSkillFile(c *echo.Context) error {
 	skill, err := h.requireOrgSkillOfPath(c)
 	if err != nil {
 		return err
@@ -140,7 +140,7 @@ func (h *Handler) DownloadOrgSkillFile(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/orgs/{orgId}/skills/{id}/files [put]
 // @Security     bearerAuth
-func (h *Handler) PutOrgSkillFiles(c echo.Context) error {
+func (h *Handler) PutOrgSkillFiles(c *echo.Context) error {
 	skill, err := h.requireOrgSkillOfPath(c)
 	if err != nil {
 		return err
@@ -163,7 +163,7 @@ func (h *Handler) PutOrgSkillFiles(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/projects/{projectId}/skills/{id}/files [get]
 // @Security     bearerAuth
-func (h *Handler) ListProjectSkillFiles(c echo.Context) error {
+func (h *Handler) ListProjectSkillFiles(c *echo.Context) error {
 	skill, err := h.requireProjectSkillOfPath(c)
 	if err != nil {
 		return err
@@ -185,7 +185,7 @@ func (h *Handler) ListProjectSkillFiles(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/projects/{projectId}/skills/{id}/files/{path} [get]
 // @Security     bearerAuth
-func (h *Handler) DownloadProjectSkillFile(c echo.Context) error {
+func (h *Handler) DownloadProjectSkillFile(c *echo.Context) error {
 	skill, err := h.requireProjectSkillOfPath(c)
 	if err != nil {
 		return err
@@ -208,7 +208,7 @@ func (h *Handler) DownloadProjectSkillFile(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/projects/{projectId}/skills/{id}/files [put]
 // @Security     bearerAuth
-func (h *Handler) PutProjectSkillFiles(c echo.Context) error {
+func (h *Handler) PutProjectSkillFiles(c *echo.Context) error {
 	skill, err := h.requireProjectSkillOfPath(c)
 	if err != nil {
 		return err
@@ -220,7 +220,7 @@ func (h *Handler) PutProjectSkillFiles(c echo.Context) error {
 
 // authorizedSkill resolves :id and enforces tier-based read authority. It is the
 // global-group counterpart of requireOrgSkillOfPath / requireProjectSkillOfPath.
-func (h *Handler) authorizedSkill(c echo.Context) (*Skill, error) {
+func (h *Handler) authorizedSkill(c *echo.Context) (*Skill, error) {
 	skill, err := h.skillByID(c)
 	if err != nil {
 		return nil, err
@@ -233,7 +233,7 @@ func (h *Handler) authorizedSkill(c echo.Context) (*Skill, error) {
 
 // skillByID resolves :id with no authority check; callers apply the gate that
 // matches their route group.
-func (h *Handler) skillByID(c echo.Context) (*Skill, error) {
+func (h *Handler) skillByID(c *echo.Context) (*Skill, error) {
 	id, err := parseSkillID(c)
 	if err != nil {
 		return nil, err
@@ -243,7 +243,7 @@ func (h *Handler) skillByID(c echo.Context) (*Skill, error) {
 
 // requireOrgSkillOfPath applies the org-group gate: membership of :orgId, then
 // that the addressed skill belongs to that org.
-func (h *Handler) requireOrgSkillOfPath(c echo.Context) (*Skill, error) {
+func (h *Handler) requireOrgSkillOfPath(c *echo.Context) (*Skill, error) {
 	orgID := c.Param("orgId")
 	if err := h.requireOrgMember(c, orgID); err != nil {
 		return nil, err
@@ -253,7 +253,7 @@ func (h *Handler) requireOrgSkillOfPath(c echo.Context) (*Skill, error) {
 
 // requireProjectSkillOfPath applies the project-group gate: membership of the
 // org owning :projectId, then that the addressed skill belongs to the project.
-func (h *Handler) requireProjectSkillOfPath(c echo.Context) (*Skill, error) {
+func (h *Handler) requireProjectSkillOfPath(c *echo.Context) (*Skill, error) {
 	projectID := c.Param("projectId")
 	if _, err := h.requireProjectMember(c, projectID); err != nil {
 		return nil, err
@@ -262,7 +262,7 @@ func (h *Handler) requireProjectSkillOfPath(c echo.Context) (*Skill, error) {
 }
 
 // listSkillFiles returns the metadata of a skill's stored files, never bytes.
-func (h *Handler) listSkillFiles(c echo.Context, skill *Skill) error {
+func (h *Handler) listSkillFiles(c *echo.Context, skill *Skill) error {
 	files, err := h.repo.ListFiles(c.Request().Context(), skill.ID)
 	if err != nil {
 		return err
@@ -273,7 +273,7 @@ func (h *Handler) listSkillFiles(c echo.Context, skill *Skill) error {
 // downloadSkillFile returns one stored file raw. The content type is sniffed
 // from the bytes rather than trusted from the stored path, and the response is
 // always an attachment so a stored HTML file cannot execute in the API origin.
-func (h *Handler) downloadSkillFile(c echo.Context, skill *Skill) error {
+func (h *Handler) downloadSkillFile(c *echo.Context, skill *Skill) error {
 	filePath := c.Param("*")
 	file, err := h.repo.GetFile(c.Request().Context(), skill.ID, filePath)
 	if err != nil {
@@ -290,7 +290,7 @@ func (h *Handler) downloadSkillFile(c echo.Context, skill *Skill) error {
 // putSkillFiles replaces a skill's whole file set. The body is the complete new
 // set: a file absent from it is deleted, which is what makes a removal durable.
 // An explicit empty array clears the bundle.
-func (h *Handler) putSkillFiles(c echo.Context, skill *Skill) error {
+func (h *Handler) putSkillFiles(c *echo.Context, skill *Skill) error {
 	var dto PutSkillFilesDTO
 	if err := c.Bind(&dto); err != nil {
 		return apperror.NewBadRequest("invalid request body")
