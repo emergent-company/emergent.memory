@@ -42,9 +42,7 @@ final class MemorySessionController: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
 
-    /// What the voice bar says about a dropped or recovering room, resolved
-    /// from the LiveKit room by `syncVoiceConnection()` (`internal` so that
-    /// extension can write it).
+    /// What the voice bar says about a dropped or recovering room.
     @Published var voiceConnection: VoiceConnectionState = .live
 
     /// The Memory conversation id learned from a worker `conversation` event
@@ -227,7 +225,10 @@ final class MemorySessionController: ObservableObject {
             .sink { [weak self] _ in
                 self?.scheduleTranscriptScan()
                 self?.scheduleMessageTrace()
-                self?.syncVoiceConnection()
+                // The phase setter is private to this file, so the idle transition lives here.
+                if self?.syncVoiceConnection() == .dropped, self?.phase == .connected {
+                    self?.phase = .idle
+                }
             }
             .store(in: &cancellables)
     }
