@@ -317,15 +317,14 @@ func TestComponentRoundTrip(t *testing.T) {
 func TestValidateCatalogProps(t *testing.T) {
 	// Every catalog id, carrying only the props the catalog declares required.
 	valid := map[string]map[string]any{
-		"proposal":    {"kind": "change", "summary": "rename the field"},
-		"approval":    {"tool": "graph_delete_object"},
-		"question":    {"prompt": "Which branch?"},
-		"code":        {"code": "func main() {}"},
-		"entity":      {"type": "Company"},
-		"object-form": {"fields": []any{map[string]any{"name": "title", "type": "string"}}},
-		"todo":        {"items": []any{"write the test", map[string]any{"label": "ship it", "done": false}}},
-		"result":      {"rows": []any{map[string]any{"label": "count", "value": 3}}},
-		"sources":     {"items": []any{map[string]any{"id": "11111111-1111-1111-1111-111111111111", "type": "Company", "label": "Acme"}}},
+		"proposal": {"kind": "change", "summary": "rename the field"},
+		"approval": {"tool": "graph_delete_object"},
+		"question": {"prompt": "Which branch?"},
+		"code":     {"code": "func main() {}"},
+		"entity":   {"type": "Company"},
+		"todo":     {"items": []any{"write the test", map[string]any{"label": "ship it", "done": false}}},
+		"result":   {"rows": []any{map[string]any{"label": "count", "value": 3}}},
+		"sources":  {"items": []any{map[string]any{"id": "11111111-1111-1111-1111-111111111111", "type": "Company", "label": "Acme"}}},
 	}
 
 	for id, props := range valid {
@@ -433,6 +432,36 @@ func TestValidateHostLimits(t *testing.T) {
 	err = Validate(msgs)
 	if err == nil || !strings.Contains(err.Error(), "one surface only") {
 		t.Fatalf("Validate() = %v, want a one-surface error", err)
+	}
+}
+
+// TestObjectFormWithdrawn pins #1708: `object-form` advertised schema-driven
+// data entry, but the protocol declares no channel a submitted field set could
+// post back and neither host drew inputs, so a model was told it could ask for
+// something the owner could never answer. It must stay out of the catalog until
+// a response channel and a renderer exist; a model that wants structured input
+// asks a question instead.
+func TestObjectFormWithdrawn(t *testing.T) {
+	if BasicCatalog.Contains("object-form") {
+		t.Fatal("BasicCatalog offers object-form; it has no response channel or host renderer (#1708)")
+	}
+	inst := BasicCatalog.Instruction()
+	if strings.Contains(inst, "object-form") {
+		t.Errorf("Instruction() names the withdrawn object-form component:\n%s", inst)
+	}
+	// A surface that still emits it is repaired as an unknown component rather
+	// than silently dropped.
+	msgs := []Message{{UpdateComponents: &UpdateComponents{
+		SurfaceID:  "s1",
+		Components: []Component{{ID: "f1", Component: "object-form", Props: map[string]any{"fields": []any{}}}},
+	}}}
+	if err := Validate(msgs); err == nil || !strings.Contains(err.Error(), `unknown component "object-form"`) {
+		t.Fatalf("Validate() = %v, want an unknown-component issue for object-form", err)
+	}
+	// The prompt must steer structured input to the question card, which does
+	// declare a response channel.
+	if !strings.Contains(inst, "`question`") {
+		t.Errorf("Instruction() does not steer structured input to the question component: %s", inst)
 	}
 }
 

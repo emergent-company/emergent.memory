@@ -257,13 +257,12 @@ var BasicCatalog = Catalog{
 		},
 		Purpose: "preview a graph object",
 	},
-	"object-form": {
-		Required: []string{"fields"},
-		Props: map[string]PropSpec{
-			"fields": {Type: PropObjectList, MaxItems: 100},
-		},
-		Purpose: "schema-driven data entry",
-	},
+	// `object-form` is deliberately absent (#1708): it advertised
+	// "schema-driven data entry", but the protocol declares no channel a
+	// submitted field set could post back and no host drew inputs (web showed a
+	// "not implemented" placeholder, iOS drew read-only rows). A model that
+	// wants structured input asks a `question` instead. Re-add it only together
+	// with a response channel and a renderer that can submit it.
 	"todo": {
 		Required: []string{"items"},
 		Props: map[string]PropSpec{
@@ -328,7 +327,8 @@ func (c Catalog) Instruction() string {
 	b.WriteString(CatalogID)
 	b.WriteString("\"}}, then add components with {\"updateComponents\":{\"surfaceId\":\"s1\",\"components\":[{\"id\":\"root\",\"component\":\"result\",\"rows\":[]}]}}. ")
 	b.WriteString("You may also patch a surface's data model with {\"updateDataModel\":{\"surfaceId\":\"s1\",\"path\":\"/x\",\"value\":0}} or tear a surface down with {\"deleteSurface\":{\"surfaceId\":\"s1\"}}. ")
-	b.WriteString("Use a card only when the content is genuinely structured — a decision the user must make, a code block or diff, a task list, a table of results, a form, a graph-object preview, or a list of sources. ")
+	b.WriteString("Use a card only when the content is genuinely structured — a decision the user must make, a code block or diff, a task list, a table of results, a graph-object preview, or a list of sources. ")
+	b.WriteString("There is no form component: to collect structured input from the user, ask a `question` card and set interactionType to text, choice, multi, or bool. ")
 	b.WriteString("Otherwise answer in prose; do not wrap ordinary prose in a card.")
 	if catalog := c.renderCatalog(); catalog != "" {
 		b.WriteString("\n\nComponents:\n")

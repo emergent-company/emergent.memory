@@ -8,7 +8,7 @@ import { APPROVAL_DECISIONS } from '../../helpers/approval-controls';
 //
 // An agent streams declarative cards to the client as a single `ui` SSE event
 // (server `pkg/sse` UIEvent → gateway rewriteChatStream passthrough → chat.js
-// renderUI → chat-components.js renderA2UISurface). In production the nine
+// renderUI → chat-components.js renderA2UISurface). In production the eight
 // catalog cards are emitted by a model, so a real turn cannot reliably exercise
 // every card — the same reason agent-proposal-card.spec.ts skips on model
 // deviation. This spec instead intercepts POST /api/chat and fulfils it with a
@@ -33,7 +33,6 @@ const SENTINEL = {
   entityType: 'A2UI_ENTITY_TYPE_SENTINEL',
   entityProp: 'A2UI_ENTITY_PROP_SENTINEL',
   entityRel: 'A2UI_ENTITY_REL_SENTINEL',
-  form: 'Structured input requested',
   todo: 'A2UI_TODO_SENTINEL',
   todoDone: 'A2UI_TODO_DONE_SENTINEL',
   result: 'A2UI_RESULT_SENTINEL',
@@ -68,7 +67,6 @@ const COMPONENTS_SECOND = [
     properties: { name: SENTINEL.entityProp },
     relationships: [{ relation: 'knows', target: SENTINEL.entityRel }],
   },
-  { id: 'object-form-1', component: 'object-form', fields: [{ name: 'title', type: 'string' }] },
   {
     id: 'todo-1',
     component: 'todo',
@@ -158,8 +156,8 @@ test.describe('A2UI surface cards', () => {
   test('renders every catalog card and the unknown-component fallback', async ({ page }) => {
     const agentId = await renderSurfaces(page, `E2E A2UI Catalog ${Date.now()}`);
     try {
-      // 9 catalog components + 1 unknown → exactly 10 cards.
-      await expect(page.locator(CARD_BODIES)).toHaveCount(10, { timeout: 15_000 });
+      // 8 catalog components + 1 unknown → exactly 9 cards.
+      await expect(page.locator(CARD_BODIES)).toHaveCount(9, { timeout: 15_000 });
 
       // A UI-only turn must not leave an empty assistant text bubble — the only
       // agent bubbles this turn are the A2UI cards, which render no `.chat-bubble`.
@@ -213,11 +211,6 @@ test.describe('A2UI surface cards', () => {
       await expect(entity.getByText(SENTINEL.entityProp)).toBeVisible();
       await expect(entity.getByText('Relationships')).toBeVisible();
       await expect(entity.getByText(SENTINEL.entityRel)).toBeVisible();
-
-      // object-form — header + not-implemented placeholder (read-only renderer)
-      const form = card(page, SENTINEL.form);
-      await expect(form).toHaveCount(1);
-      await expect(form.getByText(SENTINEL.form)).toBeVisible();
 
       // todo — two read-only checkboxes reflecting done state
       const todo = card(page, SENTINEL.todo);
