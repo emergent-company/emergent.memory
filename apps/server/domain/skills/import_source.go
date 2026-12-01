@@ -689,7 +689,20 @@ type ResolvedSource struct {
 	// Candidates is one entry per skill directory, sorted by path. The first is
 	// the requested root when the root is itself a skill.
 	Candidates []SourceCandidate
+	// Warnings are caveats a plan built from this resolution must show beside
+	// its candidates. Today there is exactly one: the compressed archive size is
+	// the only extraction cap this resolution cannot predict (see
+	// InstallCapsCaveat), so a confirm can still answer 413 after a clean plan.
+	Warnings []string
 }
+
+// InstallCapsCaveat is the one extraction cap a resolution cannot predict. The
+// entry count and the total uncompressed bytes are computed from the tree the
+// resolution already reads, but the compressed tarball size is only known once
+// the install downloads it. A plan that lists a skill without this caveat
+// promises an install that can still be refused with 413 archive_too_large.
+const InstallCapsCaveat = "the compressed archive size is not known until the install downloads it, " +
+	"so an install can still be refused with 413 archive_too_large even when this plan lists the skill"
 
 // SourceResolverConfig configures a SourceResolver.
 type SourceResolverConfig struct {
@@ -705,19 +718,37 @@ type SourceResolverConfig struct {
 	// default transport. Tests inject the httptest server's client here; nothing
 	// in the request policy can be widened by it.
 	HTTPClient *http.Client
+	// MaxArchiveFiles caps the archive entry count a resolved source may have
+	// before the resolution refuses it. pkg/githubfetch would refuse the install's
+	// tarball at the same count, so the prediction uses its limit by default.
+	// Zero means githubfetch.MaxArchiveFiles; a test tightens it.
+	MaxArchiveFiles int
+	// MaxExtractedBytes caps the total uncompressed bytes a resolved source may
+	// have before the resolution refuses it. Zero means
+	// githubfetch.MaxExtractedBytes; a test tightens it.
+	MaxExtractedBytes int64
 }
 
 // SourceResolver parses sources and resolves the GitHub form. It holds no
 // credential: the caller's token travels per call and is never stored.
 type SourceResolver struct {
-	cfg SourceResolverConfig
+	cfg      SourceResolverConfig
+	maxFiles int
+	maxBytes int64
 }
 
 // NewSourceResolver builds a resolver. There is nothing to validate: an empty
 // API base URL means the public GitHub API and an empty policy means no
-// non-GitHub host is allowed.
+// non-GitHub host is allowed. An empty cap means the production fetch cap, so
+// the prediction matches what the install enforces unless a test tightens it.
 func NewSourceResolver(cfg SourceResolverConfig) *SourceResolver {
-	return &SourceResolver{cfg: cfg}
+	if cfg.MaxArchiveFiles == 0 {
+		cfg.MaxArchiveFiles = githubfetch.MaxArchiveFiles
+	}
+	if cfg.MaxExtractedBytes == 0 {
+		cfg.MaxExtractedBytes = githubfetch.MaxExtractedBytes
+	}
+	return &SourceResolver{cfg: cfg, maxFiles: cfg.MaxArchiveFiles, maxBytes: cfg.MaxExtractedBytes}
 }
 
 // Parse parses raw under the resolver's host policy.
@@ -772,7 +803,69 @@ func (r *SourceResolver) ResolveGitHub(ctx context.Context, src Source, token st
 	if err != nil {
 		return ResolvedSource{}, err
 	}
-	return ResolvedSource{Source: src, Commit: commit, Candidates: candidates}, nil
+	if err := r.predictExtractionCaps(src, commit, entries, candidates); err != nil {
+		return ResolvedSource{}, err
+	}
+	return ResolvedSource{
+		Source:     src,
+		Commit:     commit,
+		Candidates: candidates,
+		// The compressed size is the one cap the tree cannot answer.
+		Warnings: []string{InstallCapsCaveat},
+	}, nil
+}
+
+// predictExtractionCaps refuses a resolved source that the install's extraction
+// would refuse, so a plan cannot report a skill as installable and then fail at
+// confirm with 413. Two of the three caps in pkg/githubfetch are computable from
+// the tree the resolution already holds — the entry count and the total
+// uncompressed bytes — and this refuses on exactly those two, using the same 413
+// archive_too_large classification the fetch answers with. The third, the
+// compressed tarball size, is not knowable until the archive is downloaded and is
+// reported as InstallCapsCaveat instead.
+//
+// The classification is 413, not 422: these are the transport/extraction caps,
+// not a bundle rule from pkg/skillbundle (which is 422). An install that hits one
+// answers 413, so a plan that used 422 would tell a caller to fix a bundle that is
+// not the problem.
+//
+// One total is checked per candidate: the install extracts only the subtree it
+// was asked for (Fetcher.Fetch's repoPath), so entries outside the candidate do
+// not count against its caps. The refusal names the skill, because that is the
+// one thing the caller can change.
+func (r *SourceResolver) predictExtractionCaps(src Source, commit string, entries []github.TreeEntry, candidates []SourceCandidate) error {
+	for _, candidate := range candidates {
+		var count int
+		var bytes int64
+		for _, entry := range entries {
+			if !inSubtree(entry.Path, candidate.Path) {
+				continue
+			}
+			count++
+			if entry.Type == "blob" && entry.Size > 0 {
+				bytes += entry.Size
+			}
+		}
+		if count > r.maxFiles {
+			return githubfetch.ArchiveTooLargef(
+				"skill %q in %s at %s has %d entries, over the %d-entry extraction cap; "+
+					"the install would be refused, so a smaller skill directory must be named",
+				candidate.Name, src.Describe(), commit, count, r.maxFiles)
+		}
+		if bytes > r.maxBytes {
+			return githubfetch.ArchiveTooLargef(
+				"skill %q in %s at %s is %d bytes uncompressed, over the %d-byte extraction cap; "+
+					"the install would be refused, so a smaller skill directory must be named",
+				candidate.Name, src.Describe(), commit, bytes, r.maxBytes)
+		}
+	}
+	return nil
+}
+
+// inSubtree reports whether path is dir itself or lies below it; the empty dir is
+// the whole tree.
+func inSubtree(path, dir string) bool {
+	return dir == "" || path == dir || strings.HasPrefix(path, dir+"/")
 }
 
 // client builds the GitHub client for one call. An empty token is accepted only
