@@ -283,11 +283,22 @@ func NewClient(rawURL string, pol Policy) *http.Client {
 // NewClientWithTransport is NewClient with an explicit base transport: it is
 // cloned (never used as-is) and the policy's dial-time guard is installed on the
 // clone, so a caller that needs its own transport settings — a test
-// certificate, a proxy, a connection pool — gets the same guard instead of
+// certificate, a connection pool — gets the same guard instead of
 // re-deriving one. A nil base means a clone of http.DefaultTransport, which is
 // exactly NewClient. The pre-flight ValidateURL check and the redirect policy
 // are unchanged by this seam: an injected transport cannot reach a blocked
 // address and cannot widen the redirect rule.
+//
+// Proxy contract: whether the dial guard is installed is decided from the clone
+// that will actually dial, never from a separate reading of the environment. An
+// injected base transport's Proxy hook is dropped from the clone and the guard
+// is always installed, because a proxy makes destination-level blocking
+// impossible: the dial would go to the proxy and the guard would classify the
+// proxy hop, never the target. A caller that needs egress-proxy support uses
+// NewClient (nil base), whose clone keeps http.ProxyFromEnvironment and skips
+// the guard for a target the environment routes through a proxy — the
+// documented trade-off in which pre-flight validation is the only guard on that
+// path.
 //
 // TLS trust comes from TLSClientConfig, which the clone keeps: a caller that
 // needs a test certificate sets it there. A base transport's own TLS dial hooks
@@ -295,6 +306,7 @@ func NewClient(rawURL string, pol Policy) *http.Client {
 // prefers them over DialContext for an https connection — keeping them would let
 // an injected transport dial straight past the guard.
 func NewClientWithTransport(rawURL string, pol Policy, base *http.Transport) *http.Client {
+	injected := base != nil
 	if base == nil {
 		d, ok := http.DefaultTransport.(*http.Transport)
 		if !ok {
@@ -316,8 +328,19 @@ func NewClientWithTransport(rawURL string, pol Policy, base *http.Transport) *ht
 	tr.DialTLSContext = nil
 	tr.DialTLS = nil
 
+	// An injected Proxy hook is dropped for the same reason: while it is set the
+	// clone would dial whatever the hook returns rather than the destination the
+	// caller asked for, so the guard would never see the target address.
+	if injected {
+		tr.Proxy = nil
+	}
+
 	if req, err := http.NewRequest(http.MethodGet, rawURL, nil); err == nil {
-		if proxy, perr := http.ProxyFromEnvironment(req); perr == nil && proxy == nil {
+		// Ask the clone, not the environment: after an injected Proxy is dropped
+		// tr.Proxy is nil and the guard must be installed. Only the
+		// http.DefaultTransport clone keeps http.ProxyFromEnvironment, whose
+		// answer for this target alone decides whether a proxy hop is in play.
+		if proxy, perr := proxyForRequest(tr, req); perr == nil && proxy == nil {
 			// GuardedDialContext supplies its own net.Dialer when the base has no
 			// DialContext, so the guard is installed whether or not it does.
 			tr.DialContext = GuardedDialContext(tr.DialContext, pol)
@@ -328,6 +351,18 @@ func NewClientWithTransport(rawURL string, pol Policy, base *http.Transport) *ht
 		Transport:     tr,
 		CheckRedirect: redirectPolicy(pol),
 	}
+}
+
+// proxyForRequest reports the proxy tr's own Proxy hook selects for req, or nil
+// when the transport does not proxy at all. It is the seam's single proxy
+// decision: asking the cloned transport keeps an injected Proxy hook from hiding
+// the destination from the dial guard, instead of consulting the process
+// environment as a second, unrelated source of truth.
+func proxyForRequest(tr *http.Transport, req *http.Request) (*url.URL, error) {
+	if tr.Proxy == nil {
+		return nil, nil
+	}
+	return tr.Proxy(req)
 }
 
 // NewProbeClient returns the same SSRF-guarded client as NewClient. It exists
