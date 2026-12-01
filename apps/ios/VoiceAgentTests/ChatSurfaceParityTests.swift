@@ -125,3 +125,87 @@ struct ChatUISurfaceTests {
         #expect(inner?["response"] as? String == "accept")
     }
 }
+
+// MARK: - Question interaction shapes (#1705)
+
+/// Pins the A2UI `question` → native card mapping. The catalog advertises an
+/// `interactionType` of text|choice|multi|bool; each must reach the control
+/// ``QuestionCardView`` draws, and a question with no usable shape must degrade
+/// to free text rather than an unanswerable card.
+struct A2UIQuestionShapeTests {
+    private func component(
+        interactionType: String?,
+        options: ChatUIPropValue? = nil
+    ) -> ChatUIComponent {
+        var props: [String: ChatUIPropValue] = ["prompt": .string("PROMPT")]
+        if let interactionType {
+            props["interactionType"] = .string(interactionType)
+        }
+        if let options {
+            props["options"] = options
+        }
+        return ChatUIComponent(id: "q1", component: "question", props: props)
+    }
+
+    @Test func textQuestionMapsToFreeTextField() {
+        let request = component(interactionType: "text").questionRequest(submittedResponse: nil)
+        #expect(request.interactionType == .freeText)
+        #expect(request.options.isEmpty)
+        #expect(request.question == "PROMPT")
+    }
+
+    @Test func choiceQuestionMapsToOptionRows() {
+        let request = component(
+            interactionType: "choice",
+            options: .array([
+                .object(["label": .string("Alpha"), "value": .string("alpha")]),
+                .string("beta"),
+            ])
+        ).questionRequest(submittedResponse: nil)
+        #expect(request.interactionType == .buttons)
+        #expect(request.options.map(\.value) == ["alpha", "beta"])
+        #expect(request.options.first?.label == "Alpha")
+    }
+
+    @Test func multiQuestionMapsToMultiSelect() {
+        let request = component(
+            interactionType: "multi",
+            options: .array([
+                .object(["label": .string("One"), "value": .string("one")]),
+                .object(["label": .string("Two"), "value": .string("two")]),
+            ])
+        ).questionRequest(submittedResponse: nil)
+        #expect(request.interactionType == .multiSelect)
+        #expect(request.options.map(\.value) == ["one", "two"])
+    }
+
+    @Test func boolQuestionMapsToYesNo() {
+        let request = component(interactionType: "bool").questionRequest(submittedResponse: nil)
+        #expect(request.interactionType == .buttons)
+        #expect(request.options.map(\.value) == ["yes", "no"])
+    }
+
+    @Test func omittedInteractionTypeUsesOptionsOrFreeText() {
+        let withOptions = component(
+            interactionType: nil,
+            options: .array([.string("a")])
+        ).questionRequest(submittedResponse: nil)
+        #expect(withOptions.interactionType == .buttons)
+        #expect(withOptions.options.map(\.value) == ["a"])
+
+        let promptOnly = component(interactionType: nil).questionRequest(submittedResponse: nil)
+        #expect(promptOnly.interactionType == .freeText)
+    }
+
+    @Test func choiceWithoutOptionsDegradesToFreeText() {
+        let request = component(interactionType: "choice").questionRequest(submittedResponse: nil)
+        #expect(request.interactionType == .freeText)
+    }
+
+    @Test func submittedResponseRendersAnsweredState() {
+        let request = component(interactionType: "text")
+            .questionRequest(submittedResponse: .string("release/2.0"))
+        #expect(request.submittedAnswer == "release/2.0")
+        #expect(request.isAnswered)
+    }
+}

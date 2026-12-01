@@ -2102,11 +2102,13 @@
 
   // a2uiQuestion renders an A2UI question component with the same card skeleton,
   // hook classes and data-testids as the canonical chat question card
-  // (chat-stream.js renderQuestion). Options answer directly on click — the A2UI
-  // surface has no two-step select/submit — so the option rows reuse the
-  // canonical option hook classes and the chat-question-option testid, while the
-  // submit button/footer are omitted. Choices dispatch an `a2ui:action`
-  // CustomEvent.
+  // (chat-stream.js renderQuestion), and draws every interactionType the catalog
+  // advertises: choice = option rows that answer on click, multi = checkbox rows
+  // with a Submit, text = a field with a Submit, bool = a Yes/No pair (#1705).
+  // An omitted interactionType defaults to choice when options are present and
+  // free text otherwise; a choice/multi surface with no options degrades to a
+  // text field rather than an unanswerable card. Controls dispatch an
+  // `a2ui:action` CustomEvent.
   function a2uiQuestion(comp, surfaceId, canDecide) {
     var shell = a2uiShell();
     shell.card.className =
@@ -2114,63 +2116,207 @@
     shell.card.setAttribute("data-testid", "chat-question-card");
     shell.card.setAttribute("data-question-id", surfaceId || "");
 
+    var prompt = (comp.prompt != null && comp.prompt !== "") ? String(comp.prompt) : "Question";
     var body = document.createElement("div");
     body.className = "memory-question__body q-body memory-md text-base leading-snug break-words";
-    body.textContent = (comp.prompt != null && comp.prompt !== "") ? comp.prompt : "Question";
+    body.textContent = prompt;
     shell.body.appendChild(body);
 
-    // Read-only when the host disables end-user decisions: no option rows, no
-    // decision controls — the prompt stays visible (mirrors chat-stream.js).
+    // Read-only when the host disables end-user decisions: no controls — the
+    // prompt stays visible (mirrors chat-stream.js).
     if (!canDecide) {
       shell.body.appendChild(a2uiApprovalsDisabledNote());
       return shell.wrap;
     }
 
-    var options = comp.options;
-    if (Array.isArray(options) && options.length) {
-      var optsEl = document.createElement("div");
-      optsEl.className = "memory-question__options q-options flex flex-col gap-2";
-      for (var i = 0; i < options.length; i++) {
-        (function (opt) {
-          var isObj = opt && typeof opt === "object";
-          var value = isObj ? (opt.value != null ? opt.value : opt.label) : opt;
-          var label = isObj ? (opt.label != null ? opt.label : opt.value) : opt;
-          var description = isObj ? opt.description : null;
+    var options = Array.isArray(comp.options) ? comp.options : [];
+    var interactionType = typeof comp.interactionType === "string" ? comp.interactionType : "";
+    if (["text", "choice", "multi", "bool"].indexOf(interactionType) < 0) {
+      interactionType = options.length ? "choice" : "text";
+    }
+    if ((interactionType === "choice" || interactionType === "multi") && !options.length) {
+      // The validator rejects this shape, but a hand-written or older surface
+      // still gets an answerable control instead of an empty card.
+      interactionType = "text";
+    }
 
-          var row = document.createElement("button");
-          row.type = "button";
-          row.className =
-            "memory-question__option flex w-full items-start gap-3 rounded-field border px-3 py-2.5 text-left transition-colors duration-150 cursor-pointer border-base-300/70 bg-base-100 hover:bg-base-200/50";
-          row.setAttribute("data-testid", "chat-question-option");
-          row.setAttribute("data-option-value", value == null ? "" : String(value));
-
-          var ind = document.createElement("span");
-          ind.className = "memory-question__indicator mt-0.5 flex shrink-0 items-center justify-center border-2 border-base-content/30 size-4.5 rounded-full";
-          row.appendChild(ind);
-
-          var textWrap = document.createElement("span");
-          textWrap.className = "flex min-w-0 grow flex-col";
-          var lab = document.createElement("span");
-          lab.className = "memory-question__label text-sm leading-snug font-medium";
-          lab.textContent = label == null ? "" : String(label);
-          textWrap.appendChild(lab);
-          if (description) {
-            var desc = document.createElement("span");
-            desc.className = "memory-question__description mt-0.5 text-xs leading-snug text-muted";
-            desc.textContent = String(description);
-            textWrap.appendChild(desc);
-          }
-          row.appendChild(textWrap);
-
-          row.addEventListener("click", function () {
-            a2uiEmit(row, surfaceId, { componentId: comp.id, response: value });
-          });
-          optsEl.appendChild(row);
-        })(options[i]);
-      }
-      shell.body.appendChild(optsEl);
+    if (interactionType === "text") {
+      a2uiQuestionText(shell.body, surfaceId, comp.id, prompt);
+    } else if (interactionType === "bool") {
+      a2uiQuestionOptions(shell.body, surfaceId, comp.id, [
+        { label: "Yes", value: "yes" },
+        { label: "No", value: "no" },
+      ], false);
+    } else {
+      a2uiQuestionOptions(shell.body, surfaceId, comp.id, options, interactionType === "multi");
     }
     return shell.wrap;
+  }
+
+  // a2uiQuestionText draws the free-text shape: an input plus a Submit enabled
+  // only while the field is non-empty (same control set as chat-stream.js).
+  function a2uiQuestionText(container, surfaceId, componentId, prompt) {
+    var input = document.createElement("input");
+    input.type = "text";
+    input.className = "input w-full";
+    input.setAttribute("data-testid", "chat-question-input");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("aria-label", prompt || "Answer");
+
+    var footer = document.createElement("div");
+    footer.className = "memory-question__footer flex items-center justify-end gap-2 pt-1";
+    var submit = document.createElement("button");
+    submit.type = "button";
+    submit.className = "memory-question__submit q-submit btn btn-primary btn-sm min-w-28";
+    submit.setAttribute("data-testid", "chat-question-submit");
+    submit.textContent = "Submit";
+    submit.disabled = true;
+    footer.appendChild(submit);
+
+    function answer() {
+      return input.value.trim();
+    }
+    function refresh() {
+      submit.disabled = answer().length === 0;
+    }
+    function send() {
+      var value = answer();
+      if (!value) return;
+      a2uiEmit(input, surfaceId, { componentId: componentId, response: value });
+    }
+    input.addEventListener("input", refresh);
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        send();
+      }
+    });
+    submit.addEventListener("click", send);
+
+    container.appendChild(input);
+    container.appendChild(footer);
+  }
+
+  // a2uiQuestionOptions draws option rows. A single-choice row answers on click;
+  // a multi row toggles and answers through the Submit below it (the canonical
+  // question card's two-step shape), preserving option order in its response.
+  function a2uiQuestionOptions(container, surfaceId, componentId, options, multi) {
+    var optsEl = document.createElement("div");
+    optsEl.className = "memory-question__options q-options flex flex-col gap-2";
+    var normalized = [];
+    var selected = [];
+    var rows = [];
+
+    function rowClass(isSelected) {
+      var c =
+        "memory-question__option flex w-full items-start gap-3 rounded-field border px-3 py-2.5 text-left transition-colors duration-150 cursor-pointer border-base-300/70 bg-base-100";
+      return isSelected
+        ? c + " border-primary bg-primary/5 ring-1 ring-primary/40 hover:bg-primary/10"
+        : c + " hover:bg-base-200/50";
+    }
+
+    function indicatorClass(isSelected) {
+      var c =
+        "memory-question__indicator q-ind mt-0.5 flex shrink-0 items-center justify-center border-2 transition-colors duration-150 " +
+        (multi ? "size-4.5 rounded-selector" : "size-4.5 rounded-full");
+      return isSelected ? c + " border-primary bg-primary" : c + " border-base-content/30";
+    }
+
+    function paint(index) {
+      var row = rows[index];
+      if (!row) return;
+      row.className = rowClass(selected[index]);
+      if (multi) row.setAttribute("aria-checked", selected[index] ? "true" : "false");
+      var ind = row.querySelector(".q-ind");
+      ind.className = indicatorClass(selected[index]);
+      ind.textContent = "";
+      if (selected[index]) {
+        var dot = document.createElement("span");
+        dot.className = "size-2 rounded-full bg-primary-content";
+        ind.appendChild(dot);
+      }
+    }
+
+    for (var i = 0; i < options.length; i++) {
+      (function (index, opt) {
+        var isObj = opt && typeof opt === "object";
+        var value = isObj ? (opt.value != null ? opt.value : opt.label) : opt;
+        var label = isObj ? (opt.label != null ? opt.label : opt.value) : opt;
+        var description = isObj ? opt.description : null;
+        normalized.push(value);
+        selected.push(false);
+
+        var row = document.createElement("button");
+        row.type = "button";
+        if (multi) {
+          row.setAttribute("role", "checkbox");
+          row.setAttribute("aria-checked", "false");
+        }
+        row.className = rowClass(false);
+        row.setAttribute("data-testid", "chat-question-option");
+        row.setAttribute("data-option-value", value == null ? "" : String(value));
+
+        var ind = document.createElement("span");
+        ind.className = indicatorClass(false);
+        row.appendChild(ind);
+
+        var textWrap = document.createElement("span");
+        textWrap.className = "flex min-w-0 grow flex-col";
+        var lab = document.createElement("span");
+        lab.className = "memory-question__label text-sm leading-snug font-medium";
+        lab.textContent = label == null ? "" : String(label);
+        textWrap.appendChild(lab);
+        if (description) {
+          var desc = document.createElement("span");
+          desc.className = "memory-question__description mt-0.5 text-xs leading-snug text-muted";
+          desc.textContent = String(description);
+          textWrap.appendChild(desc);
+        }
+        row.appendChild(textWrap);
+
+        row.addEventListener("click", function () {
+          if (!multi) {
+            a2uiEmit(row, surfaceId, { componentId: componentId, response: value });
+            return;
+          }
+          selected[index] = !selected[index];
+          paint(index);
+          submit.disabled = !anySelected();
+        });
+        rows.push(row);
+        optsEl.appendChild(row);
+      })(i, options[i]);
+    }
+
+    function anySelected() {
+      for (var j = 0; j < selected.length; j++) {
+        if (selected[j]) return true;
+      }
+      return false;
+    }
+
+    var submit = document.createElement("button");
+    submit.type = "button";
+    submit.className = "memory-question__submit q-submit btn btn-primary btn-sm min-w-28";
+    submit.setAttribute("data-testid", "chat-question-submit");
+    submit.textContent = "Submit";
+    submit.disabled = true;
+    submit.addEventListener("click", function () {
+      if (!multi || !anySelected()) return;
+      var values = [];
+      for (var j = 0; j < normalized.length; j++) {
+        if (selected[j]) values.push(normalized[j]);
+      }
+      a2uiEmit(submit, surfaceId, { componentId: componentId, response: values });
+    });
+
+    container.appendChild(optsEl);
+    if (multi) {
+      var footer = document.createElement("div");
+      footer.className = "memory-question__footer flex items-center justify-end gap-2 pt-1";
+      footer.appendChild(submit);
+      container.appendChild(footer);
+    }
   }
 
   function a2uiCode(comp, surfaceId) {

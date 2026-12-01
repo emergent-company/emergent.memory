@@ -202,12 +202,34 @@ type ComponentSpec struct {
 	Props    map[string]PropSpec // declared props and their types; undeclared props stay open
 	Required []string            // prop names a valid component must carry
 	Purpose  string              // one-line purpose, for prompt emission
+	// Check applies catalog rules the flat prop table cannot express — a
+	// condition between two props, e.g. a question's interactionType and
+	// options. It runs after the required/type checks and returns one problem
+	// per violated rule, scoped to the prop the model must repair.
+	Check func(comp Component) []PropProblem
+}
+
+// PropProblem is one catalog-specific rule a component violated, addressed to
+// the prop a repair turn must change.
+type PropProblem struct {
+	Prop   string
+	Detail string
 }
 
 // Catalog maps a known component id to its spec. It is the single source of
 // truth for which components an agent may emit: the validator checks membership
 // and the prompt instruction is rendered from the same map.
 type Catalog map[string]ComponentSpec
+
+// Question interaction shapes the `question` component advertises. Each one is
+// drawn by every renderer: a free-text field, single-choice option rows,
+// multi-select checkboxes with a Submit, or a Yes/No pair.
+const (
+	QuestionText   = "text"
+	QuestionChoice = "choice"
+	QuestionMulti  = "multi"
+	QuestionBool   = "bool"
+)
 
 // BasicCatalog is the built-in catalog of first-class card components. A
 // component may carry additional props beyond these; only declared props are
@@ -234,10 +256,11 @@ var BasicCatalog = Catalog{
 		Required: []string{"prompt"},
 		Props: map[string]PropSpec{
 			"prompt":          {Type: PropString, MaxLen: 4000},
-			"interactionType": {Type: PropEnum, Enum: []string{"text", "choice", "multi", "bool"}},
+			"interactionType": {Type: PropEnum, Enum: []string{QuestionText, QuestionChoice, QuestionMulti, QuestionBool}},
 			"options":         {Type: PropAnyList, MaxItems: 50},
 		},
-		Purpose: "collect a structured answer from the user, where the host enables it",
+		Check:   questionCheck,
+		Purpose: "ask the user a question: text = free-text field, choice = option rows, multi = checkboxes, bool = yes/no (choice/multi require options)",
 	},
 	"code": {
 		Required: []string{"code"},
@@ -285,6 +308,46 @@ var BasicCatalog = Catalog{
 		},
 		Purpose: "list the sources behind an answer",
 	},
+}
+
+// QuestionInteractionType resolves the shape a `question` component asks for.
+// An absent interactionType keeps older surfaces working: options mean an
+// option list, no options means a free-text field. Both defaults are
+// answerable, so an omitted enum never produces a card with no control.
+func QuestionInteractionType(props map[string]any) string {
+	if raw, ok := props["interactionType"].(string); ok && raw != "" {
+		return raw
+	}
+	if options, ok := asList(props["options"]); ok && len(options) > 0 {
+		return QuestionChoice
+	}
+	return QuestionText
+}
+
+// questionCheck rejects a question whose interactionType asks for a shape the
+// renderers cannot draw: choice and multi need option rows, so a question with
+// neither options nor a free-text/bool shape is unanswerable. A wrong-typed
+// `options` prop is left to the type table so the model gets one problem, not
+// two.
+func questionCheck(comp Component) []PropProblem {
+	interactionType := QuestionInteractionType(comp.Props)
+	if interactionType != QuestionChoice && interactionType != QuestionMulti {
+		return nil
+	}
+	raw, present := comp.Props["options"]
+	options, isList := asList(raw)
+	if present && !isList {
+		return nil
+	}
+	if len(options) > 0 {
+		return nil
+	}
+	return []PropProblem{{
+		Prop: "options",
+		Detail: fmt.Sprintf(
+			"interactionType %q requires a non-empty \"options\" array; the card would have nothing to answer with (use %q for a free-text answer)",
+			interactionType, QuestionText),
+	}}
 }
 
 // Contains reports whether id is a known component in the catalog.
@@ -585,6 +648,17 @@ func validateComponentProps(idx int, comp Component, spec ComponentSpec) Issues 
 				Kind:      comp.Component,
 				Prop:      name,
 				Detail:    detail,
+			})
+		}
+	}
+	if spec.Check != nil {
+		for _, problem := range spec.Check(comp) {
+			issues = append(issues, Issue{
+				Message:   idx,
+				Component: comp.ID,
+				Kind:      comp.Component,
+				Prop:      problem.Prop,
+				Detail:    problem.Detail,
 			})
 		}
 	}

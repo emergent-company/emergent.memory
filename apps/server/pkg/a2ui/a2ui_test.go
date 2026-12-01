@@ -409,6 +409,96 @@ func TestValidateCatalogProps(t *testing.T) {
 	}
 }
 
+// TestValidateQuestionInteractionTypes pins the rule that a question must name a
+// shape some renderer can actually draw (issue #1705). The four shapes are the
+// ones both the iOS card and the web card implement; choice/multi without
+// options have nothing to answer with, so they are rejected. A question with
+// only a prompt stays valid — the renderers default it to a free-text field —
+// and an omitted interactionType with options defaults to single choice.
+func TestValidateQuestionInteractionTypes(t *testing.T) {
+	valid := []struct {
+		name  string
+		props map[string]any
+		want  string
+	}{
+		{"text", map[string]any{"prompt": "q", "interactionType": "text"}, QuestionText},
+		{"bool", map[string]any{"prompt": "q", "interactionType": "bool"}, QuestionBool},
+		{"choice with options", map[string]any{
+			"prompt":          "q",
+			"interactionType": "choice",
+			"options":         []any{map[string]any{"label": "A", "value": "a"}},
+		}, QuestionChoice},
+		{"multi with options", map[string]any{
+			"prompt":          "q",
+			"interactionType": "multi",
+			"options":         []any{"a", "b"},
+		}, QuestionMulti},
+		{"omitted with options defaults to choice", map[string]any{
+			"prompt":  "q",
+			"options": []any{"a"},
+		}, QuestionChoice},
+		{"omitted with no options defaults to text", map[string]any{"prompt": "q"}, QuestionText},
+	}
+	for _, tt := range valid {
+		t.Run("valid/"+tt.name, func(t *testing.T) {
+			msgs := questionMessages(tt.props)
+			if err := Validate(msgs); err != nil {
+				t.Fatalf("Validate() = %v, want nil", err)
+			}
+			if got := QuestionInteractionType(tt.props); got != tt.want {
+				t.Errorf("QuestionInteractionType() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name  string
+		props map[string]any
+	}{
+		{"choice without options", map[string]any{"prompt": "q", "interactionType": "choice"}},
+		{"choice with empty options", map[string]any{"prompt": "q", "interactionType": "choice", "options": []any{}}},
+		{"multi without options", map[string]any{"prompt": "q", "interactionType": "multi"}},
+	}
+	for _, tt := range invalid {
+		t.Run("invalid/"+tt.name, func(t *testing.T) {
+			err := Validate(questionMessages(tt.props))
+			if err == nil {
+				t.Fatalf("Validate() = nil, want an unanswerable-question error")
+			}
+			if !strings.Contains(err.Error(), `requires a non-empty "options" array`) {
+				t.Fatalf("error = %q, want it to name the options requirement", err.Error())
+			}
+		})
+	}
+
+	// A wrong-typed options array is reported once, by the prop type table; the
+	// semantic check must not pile a second, confusing issue on top.
+	err := Validate(questionMessages(map[string]any{
+		"prompt":          "q",
+		"interactionType": "choice",
+		"options":         "a",
+	}))
+	if err == nil {
+		t.Fatal("Validate() = nil, want a type error")
+	}
+	if !strings.Contains(err.Error(), "expected array, got string") {
+		t.Fatalf("error = %q, want the array type error", err.Error())
+	}
+	if strings.Contains(err.Error(), "requires a non-empty") {
+		t.Fatalf("error = %q, want only the type error", err.Error())
+	}
+}
+
+func questionMessages(props map[string]any) []Message {
+	return []Message{
+		{CreateSurface: &CreateSurface{SurfaceID: "s1", CatalogID: CatalogID}},
+		{UpdateComponents: &UpdateComponents{
+			SurfaceID:  "s1",
+			Components: []Component{{ID: "c1", Component: "question", Props: props}},
+		}},
+	}
+}
+
 func TestValidateHostLimits(t *testing.T) {
 	// Too many rows is a host-limit rejection, not a renderer degradation.
 	rows := make([]any, MaxListItems+1)
