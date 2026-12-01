@@ -27,6 +27,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/catalog"
 	"github.com/emergent-company/emergent.memory/domain/documents"
 	"github.com/emergent-company/emergent.memory/domain/extraction"
+	"github.com/emergent-company/emergent.memory/domain/mcp"
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -4009,45 +4010,18 @@ func (s *Service) generateColorForType(typeName string) string {
 	return colors[hash%len(colors)]
 }
 
-// mcpDiscoveryFinalizeRequest mirrors mcp.DiscoveryFinalizeRequest without importing mcp.
-type mcpDiscoveryFinalizeRequest struct {
-	JobID          string
-	DocumentID     string
-	ProjectID      string
-	Mode           string
-	PackName       string
-	ExistingPackID string
-	IncludedTypes  []map[string]any
-	IncludedRels   []map[string]any
-}
-
-// mcpDiscoveryBlockedType mirrors mcp.DiscoveryBlockedType: one generated type
-// the finalize refused to install, with the reason it could not be placed.
-type mcpDiscoveryBlockedType struct {
-	TypeName string `json:"type_name"`
-	Reason   string `json:"reason"`
-}
-
-// mcpDiscoveryFinalizeResponse mirrors mcp.DiscoveryFinalizeResponse.
-type mcpDiscoveryFinalizeResponse struct {
-	SchemaID string `json:"schema_id"`
-	Message  string `json:"message"`
-	// BlockedTypes is carried through so the agent that called
-	// finalize-discovery — the caller that asked for the types — can report
-	// which generated names were refused and why, instead of only seeing a
-	// smaller installed count.
-	BlockedTypes []mcpDiscoveryBlockedType `json:"blocked_types,omitempty"`
-}
-
 // blockedTypesForMCP converts the domain's refusal report into the shape the
-// MCP adapter's response marshals.
-func blockedTypesForMCP(blocked []BlockedGeneratedType) []mcpDiscoveryBlockedType {
+// MCP adapter's response marshals. BlockedTypes is carried through so the agent
+// that called finalize-discovery — the caller that asked for the types — can
+// report which generated names were refused and why, instead of only seeing a
+// smaller installed count.
+func blockedTypesForMCP(blocked []BlockedGeneratedType) []mcp.DiscoveryBlockedType {
 	if len(blocked) == 0 {
 		return nil
 	}
-	out := make([]mcpDiscoveryBlockedType, 0, len(blocked))
+	out := make([]mcp.DiscoveryBlockedType, 0, len(blocked))
 	for _, entry := range blocked {
-		out = append(out, mcpDiscoveryBlockedType{TypeName: entry.TypeName, Reason: entry.Reason})
+		out = append(out, mcp.DiscoveryBlockedType{TypeName: entry.TypeName, Reason: entry.Reason})
 	}
 	return out
 }
@@ -4060,7 +4034,7 @@ func (s *Service) FinalizeDiscoveryFromMCP(ctx context.Context, req interface{})
 	if err != nil {
 		return nil, fmt.Errorf("FinalizeDiscoveryFromMCP marshal: %w", err)
 	}
-	var r mcpDiscoveryFinalizeRequest
+	var r mcp.DiscoveryFinalizeRequest
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, fmt.Errorf("FinalizeDiscoveryFromMCP unmarshal: %w", err)
 	}
@@ -4192,7 +4166,7 @@ func (s *Service) FinalizeDiscoveryFromMCP(ctx context.Context, req interface{})
 		}
 	}
 
-	return mcpDiscoveryFinalizeResponse{
+	return mcp.DiscoveryFinalizeResponse{
 		SchemaID:     resp.SchemaID.String(),
 		Message:      resp.Message,
 		BlockedTypes: blockedTypesForMCP(resp.BlockedTypes),
