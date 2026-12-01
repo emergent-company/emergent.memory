@@ -48,10 +48,15 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	g.POST("/:id/archive", h.ArchiveConversation)
 	g.POST("/:id/unarchive", h.UnarchiveConversation)
 
-	// Admin operations - require chat:admin scope
-	adminGroup := g.Group("")
-	adminGroup.Use(authMiddleware.RequireAPITokenScopes("chat:admin"))
-	adminGroup.PATCH("/:id", h.UpdateConversation)
+	// Rename (title) / draft text is a member action too: the service goes
+	// through the same owner-or-shared predicate as every other conversation
+	// accessor (repository.Update), so a caller can only rename a conversation
+	// they own or one that is project-shared. It used to sit in a chat:admin
+	// subgroup, which a device credential never holds, so the iOS Chats list
+	// could not rename a conversation (issue #1723). The device credential's
+	// agents:read expands to chat:use, and the server's device surface guard
+	// admits exactly this id-shaped PATCH (pkg/auth deviceSurfaceAllowed).
+	g.PATCH("/:id", h.UpdateConversation)
 
 	// Message operations
 	g.POST("/:id/messages", h.AddMessage)
