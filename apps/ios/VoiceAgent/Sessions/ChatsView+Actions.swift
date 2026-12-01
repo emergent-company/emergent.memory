@@ -22,8 +22,23 @@ extension ChatsView {
         EmptyStateView(
             title: "chats.empty",
             description: "chats.empty.description",
-            systemImage: "bubble.left.and.bubble.right"
+            systemImage: "bubble.left.and.bubble.right",
+            actionLabel: "chats.empty.allAgents",
+            actionImage: "person.2",
+            action: { path.append(.allAgents) }
         )
+    }
+
+    /// The number of sub-chats that would be archived/deleted with `summary`
+    /// (0 for a leaf row). The session sheet names the blast radius for delete.
+    func childCount(of summary: SessionSummary) -> Int {
+        store.sessions.filter { $0.parentConversationID == summary.room }.count
+    }
+
+    /// Pushes the row's destination programmatically (the session sheet's
+    /// "Open" action, which is a button rather than a navigation link).
+    func open(_ summary: SessionSummary) {
+        path.append(route(for: summary))
     }
 
     func failureView(_ message: String) -> some View {
