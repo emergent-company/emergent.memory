@@ -337,7 +337,7 @@ func (s *Service) fetchAndLoadManifest(ctx context.Context, req *ImportGitHubReq
 		fetcher = githubfetch.New()
 	}
 
-	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, req.Token)
+	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, req.Token, "")
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -156,15 +157,33 @@ func (f *Fetcher) newClient(base *http.Client) *http.Client {
 	return c
 }
 
-// Fetch downloads the repository tarball for org/repo at ref, extracts it
-// safely underneath a fresh temp directory, and returns the root (the single
-// top-level directory of the archive, when present) plus a cleanup function.
+// Fetch downloads the repository tarball for org/repo at ref, extracts the
+// subtree at repoPath underneath a fresh temp directory, and returns that
+// subtree's root plus a cleanup function. repoPath is repository-relative and
+// "" means the whole repository, which returns the archive's single top-level
+// directory (when present) exactly as it always has.
+//
+// Scoping to a subtree is what lets a repository with a symlink anywhere outside
+// the requested path still be imported: entries outside repoPath are ignored
+// rather than refused, so a vendored tree, a `latest -> v2` docs link or a
+// `LICENSE -> ../LICENSE` elsewhere in the repository cannot block installing
+// one skill. Every entry inside repoPath keeps the strict rules — links,
+// non-regular entries, absolute/traversal paths, and the caps are all still
+// enforced there. An unsafe path anywhere is still refused rather than
+// extracted, and the whole-repository caller (repoPath "") sees exactly today's
+// behaviour.
+//
 // token, when non-empty, is sent as an Authorization header and is never
 // logged.
 //
 // The request URL is checked against the allowlisted host before any request is
 // made, so a fetch pointed at any other origin is refused rather than dialled.
-func (f *Fetcher) Fetch(ctx context.Context, org, repo, ref, token string) (string, func(), error) {
+func (f *Fetcher) Fetch(ctx context.Context, org, repo, ref, token, repoPath string) (string, func(), error) {
+	prefix, err := normalizeRepoPrefix(repoPath)
+	if err != nil {
+		return "", func() {}, err
+	}
+
 	archiveURL := f.baseURL + "/" + org + "/" + repo + "/tar.gz/" + ref
 
 	u, err := url.Parse(archiveURL)
@@ -237,7 +256,7 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, ref, token string) (stri
 		cleanup()
 		return "", func() {}, apperror.NewInternal("failed to create extraction directory", err)
 	}
-	if err := extractArchiveSafe(in, extractDir, f.maxFiles, f.maxExtractBytes); err != nil {
+	if err := extractArchiveScoped(in, extractDir, f.maxFiles, f.maxExtractBytes, prefix); err != nil {
 		cleanup()
 		return "", func() {}, err
 	}
@@ -247,7 +266,49 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, ref, token string) (stri
 		cleanup()
 		return "", func() {}, apperror.NewBadRequest("invalid repository archive: no blueprint files")
 	}
+	if prefix != "" {
+		// The requested subtree lives under the archive's wrapper directory
+		// (`<repo>-<ref>/`), so it is the wrapper root plus the prefix. A
+		// prefix with nothing extracted under it is the caller's error, not an
+		// empty install: the archive was read successfully and did not contain
+		// the path the plan named.
+		root = filepath.Join(root, filepath.FromSlash(prefix))
+		if info, statErr := os.Stat(root); statErr != nil || !info.IsDir() {
+			cleanup()
+			return "", func() {}, apperror.NewBadRequest(fmt.Sprintf(
+				"invalid repository archive: no files under %q", prefix))
+		}
+	}
 	return root, cleanup, nil
+}
+
+// normalizeRepoPrefix validates the repository-relative subtree a caller wants
+// extracted. "" (and ".") mean the whole repository. A prefix is a directory
+// path inside the repository, so an absolute path or one with a ".." segment is
+// refused before any request is made rather than resolved.
+func normalizeRepoPrefix(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(p, "/") || filepath.IsAbs(p) {
+		return "", invalidRepoPrefix(p)
+	}
+	cleaned := path.Clean(p)
+	if cleaned == "." {
+		return "", nil
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", invalidRepoPrefix(p)
+	}
+	return cleaned, nil
+}
+
+// invalidRepoPrefix names the path in the refusal, because the caller's own
+// string is the only thing it can act on.
+func invalidRepoPrefix(p string) *apperror.Error {
+	return apperror.NewBadRequest(fmt.Sprintf(
+		"invalid repository path %q: it must be a relative path inside the repository", p))
 }
 
 // ExtractArchive extracts a tar or tar.gz stream under dest with the production
@@ -259,13 +320,31 @@ func ExtractArchive(r io.Reader, dest string) error {
 	return extractArchiveSafe(r, dest, maxArchiveFiles, maxExtractedBytes)
 }
 
-// extractArchiveSafe extracts an archive stream under dest, rejecting path
-// traversal, absolute paths, links and every special entry (devices, fifos),
-// and enforcing entry-count and total-byte caps. PAX metadata headers are
-// skipped, not refused: a real GitHub tarball opens with one. It accepts
-// gzip-compressed and plain tar streams (the GitHub tarball is gzipped; a
-// marketplace canonical bundle may be either).
+// extractArchiveSafe extracts a whole archive stream under dest. It is the
+// whole-repository form of extractArchiveScoped: every entry is in scope.
 func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) error {
+	return extractArchiveScoped(r, dest, maxFiles, maxBytes, "")
+}
+
+// extractArchiveScoped extracts an archive stream under dest, rejecting path
+// traversal, absolute paths, links and every special entry (devices, fifos) in
+// scope, and enforcing entry-count and total-byte caps over what it extracts.
+// prefix is a repository-relative subtree ("" = the whole archive); an entry
+// outside it is ignored, so a link elsewhere in the repository does not block an
+// import that does not name it.
+//
+// Every entry's path is still checked for absolute/traversal names before the
+// scope test: a hostile entry is refused wherever it sits in the archive, not
+// silently skipped because the caller asked for another subtree.
+//
+// A codeload archive wraps every entry in one `<repo>-<ref>/` directory, which a
+// caller's prefix never names, so the scope comparison strips exactly one
+// leading segment (see repoRelativeEntryPath).
+//
+// PAX metadata headers are skipped, not refused: a real GitHub tarball opens
+// with one. It accepts gzip-compressed and plain tar streams (the GitHub tarball
+// is gzipped; a marketplace canonical bundle may be either).
+func extractArchiveScoped(r io.Reader, dest string, maxFiles int, maxBytes int64, prefix string) error {
 	br := bufio.NewReader(r)
 	var stream io.Reader = br
 	if magic, err := br.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
@@ -315,6 +394,12 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 		if !ok {
 			continue
 		}
+		if !withinRepoPrefix(repoRelativeEntryPath(hdr.Name), prefix) {
+			// Out of scope: nothing is written and nothing counts against the
+			// caps. The path checks above still applied, so a traversal or an
+			// absolute name cannot hide out here.
+			continue
+		}
 
 		entries++
 		if entries > maxFiles {
@@ -355,9 +440,9 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 				return apperror.NewInternal("failed to close extracted file", err)
 			}
 		case tar.TypeSymlink, tar.TypeLink:
-			// No links at all: an escaping symlink/hardlink is the classic
-			// archive-escape vector. The refusal names the entry so the caller
-			// can say which path in the archive caused it.
+			// No links at all in scope: an escaping symlink/hardlink is the
+			// classic archive-escape vector. The refusal names the entry so the
+			// caller can say which path in the archive caused it.
 			return unsafeArchiveEntry("link", hdr.Name)
 		default:
 			// Char/block devices, fifos and every other non-regular entry are
@@ -367,6 +452,30 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 		}
 	}
 	return nil
+}
+
+// repoRelativeEntryPath maps one archive entry name to the repository-relative
+// path the scope comparison uses. A codeload tarball wraps every entry in a
+// single `<repo>-<ref>/` directory; a caller's prefix names a path inside that
+// wrapper, so exactly one leading segment is removed. The wrapper's own entry
+// (`repo-HEAD/`, or the bare `repo-HEAD`) maps to "", which is outside every
+// non-empty prefix.
+func repoRelativeEntryPath(rawName string) string {
+	name := filepath.ToSlash(strings.TrimPrefix(filepath.Clean(rawName), string(os.PathSeparator)))
+	name = strings.TrimPrefix(name, "./")
+	if i := strings.IndexByte(name, '/'); i >= 0 {
+		return name[i+1:]
+	}
+	return ""
+}
+
+// withinRepoPrefix reports whether rel is the prefix itself or under it. An
+// empty prefix is the whole repository, so every entry is in scope.
+func withinRepoPrefix(rel, prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	return rel == prefix || strings.HasPrefix(rel, prefix+"/")
 }
 
 // archiveEntryTarget resolves one archive entry name to the path it may be
