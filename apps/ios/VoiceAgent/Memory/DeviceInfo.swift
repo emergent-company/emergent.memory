@@ -139,7 +139,7 @@ struct DeviceInfo: Sendable {
         /// when empty.
         @MainActor
         static func hardwareModelIdentifier(device: UIDevice = .current) -> String {
-            Self.sysctlString("hw.machine") ?? device.model
+            sysctlString("hw.machine") ?? device.model
         }
     #else
         /// Builds the manifest on a platform without UIKit (macOS).
@@ -171,7 +171,7 @@ struct DeviceInfo: Sendable {
         /// Raw hardware identifier via `sysctlbyname("hw.model")`; falls back to
         /// `"Mac"` when the key is absent or empty.
         static func hardwareModelIdentifier() -> String {
-            Self.sysctlString("hw.model") ?? "Mac"
+            sysctlString("hw.model") ?? "Mac"
         }
     #endif
 

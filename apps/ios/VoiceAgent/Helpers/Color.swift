@@ -24,8 +24,8 @@ import SwiftUI
 // unguarded inventory, `adaptive` picks a `UIColor` dynamic provider or an
 // `NSColor` appearance provider, and `rgb` builds the fixed steps in sRGB.
 
-/// The platform's native colour class backing the adaptive ramps: `UIColor`
-/// where UIKit exists (iOS, iPadOS, visionOS) and `NSColor` on macOS.
+// The platform's native colour class backing the adaptive ramps: `UIColor`
+// where UIKit exists (iOS, iPadOS, visionOS) and `NSColor` on macOS.
 #if canImport(UIKit)
     private typealias PlatformColor = UIColor
 #elseif canImport(AppKit)
