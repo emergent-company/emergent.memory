@@ -2190,6 +2190,28 @@
         }
       }
     },
+    "chat.card.sources": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sources"
+          }
+        }
+      }
+    },
+    "chat.card.sources.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No sources."
+          }
+        }
+      }
+    },
     "chat.card.reject": {
       "extractionState": "manual",
       "localizations": {
