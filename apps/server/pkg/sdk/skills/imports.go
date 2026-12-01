@@ -197,7 +197,7 @@ func ErrorCode(err error) string {
 	return ""
 }
 
-// importClientTimeout is the bound an import call runs under, and it is
+// ImportClientTimeout is the bound an import call runs under, and it is
 // deliberately not the SDK client's default. The server bounds one import
 // request at 90 s (ref resolution, the archive fetch, the artifact hops and the
 // store writes) and a well-known archive can legitimately spend most of it, so a
@@ -205,7 +205,12 @@ func ErrorCode(err error) string {
 // into a client-side error the caller sees instead of the plan — or, worse, into
 // a reported failure for an install the server committed. Design D4 fixes 120 s
 // for the client that calls this endpoint: the server's bound plus headroom.
-const importClientTimeout = 120 * time.Second
+//
+// It is exported so the server can pin its own budget against it: the two
+// numbers live in separate Go modules, and nothing else would fail if the
+// server's bound grew past this one. domain/skills asserts
+// importRequestBudget < ImportClientTimeout from a test.
+const ImportClientTimeout = 120 * time.Second
 
 // importClient derives the client an import is sent through: the SDK client's
 // Transport (so a caller's proxy, TLS or tracing setup survives) under this
@@ -226,7 +231,7 @@ func (c *Client) importClient() *http.Client {
 	}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   importClientTimeout,
+		Timeout:   ImportClientTimeout,
 	}
 	// Kept only when the SDK client has one: a nil CheckRedirect is net/http's
 	// own policy, which is what a client with no policy configured expects.
