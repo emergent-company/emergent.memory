@@ -213,6 +213,16 @@ type SetOAuthClientRequest struct {
 	Config       map[string]interface{} `json:"config,omitempty"`
 }
 
+// WritePrincipal is one additional writer allowed to change the objects a source
+// owns under the exclusive write policy (#1701). Kind is "user", "agent", "role"
+// or "project"; PrincipalID carries a user/agent id and Role one of
+// project_admin, project_user or project_viewer.
+type WritePrincipal struct {
+	Kind        string  `json:"kind"`
+	PrincipalID *string `json:"principalId,omitempty"`
+	Role        string  `json:"role,omitempty"`
+}
+
 // Integration represents a data source integration.
 type Integration struct {
 	ID                  string  `json:"id"`
@@ -223,6 +233,12 @@ type Integration struct {
 	SourceType          string  `json:"sourceType"`
 	SyncMode            string  `json:"syncMode"`
 	SyncIntervalMinutes *int    `json:"syncIntervalMinutes,omitempty"`
+	// WritePolicy is shared (the default) or exclusive: exclusive makes the
+	// objects this source owns read-only to every writer but the source itself.
+	WritePolicy string `json:"writePolicy"`
+	// WritePrincipals lists the additional writers allowed under the exclusive
+	// policy. Empty means owner-only.
+	WritePrincipals []WritePrincipal `json:"writePrincipals,omitempty"`
 	// McpSlug is the immutable MCP tool-name segment for a source-backed server.
 	McpSlug *string `json:"mcpSlug,omitempty"`
 	// Config carries the non-secret config values (credential keys stripped) so
@@ -314,6 +330,11 @@ type CreateIntegrationRequest struct {
 	Config              map[string]interface{} `json:"config"`
 	SyncMode            *string                `json:"syncMode,omitempty"`
 	SyncIntervalMinutes *int                   `json:"syncIntervalMinutes,omitempty"`
+	// WritePolicy opts the source into exclusive ownership of its objects.
+	WritePolicy *string `json:"writePolicy,omitempty"`
+	// WritePrincipals lists the additional writers allowed under the exclusive
+	// policy.
+	WritePrincipals []WritePrincipal `json:"writePrincipals,omitempty"`
 	// CredentialID references a project-scoped saved credential instead of
 	// carrying inline credential keys in Config.
 	CredentialID *string `json:"credentialId,omitempty"`
@@ -328,7 +349,12 @@ type UpdateIntegrationRequest struct {
 	Config              map[string]interface{} `json:"config,omitempty"`
 	SyncMode            *string                `json:"syncMode,omitempty"`
 	SyncIntervalMinutes *int                   `json:"syncIntervalMinutes,omitempty"`
-	Enabled             *bool                  `json:"enabled,omitempty"`
+	// WritePolicy switches the source between shared and exclusive ownership.
+	WritePolicy *string `json:"writePolicy,omitempty"`
+	// WritePrincipals replaces the principal list when non-nil; an empty slice
+	// clears it and leaves the owner as the only writer.
+	WritePrincipals *[]WritePrincipal `json:"writePrincipals,omitempty"`
+	Enabled         *bool             `json:"enabled,omitempty"`
 	// CredentialID references a saved credential; an empty string clears the
 	// reference and returns the source to its inline credential blob.
 	CredentialID *string `json:"credentialId,omitempty"`

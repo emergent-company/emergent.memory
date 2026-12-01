@@ -227,7 +227,7 @@ func validProvenance(m string) bool {
 // is rejected at the boundary rather than silently matching nothing.
 func validActorType(t string) bool {
 	switch t {
-	case ActorUser, ActorAgent, ActorSystem:
+	case ActorUser, ActorAgent, ActorSystem, ActorSource:
 		return true
 	default:
 		return false
@@ -4572,12 +4572,17 @@ func (r *Repository) BulkActionByFilter(ctx context.Context, params BulkActionPa
 		return 0, 0, err
 	}
 
+	// Work state is platform-owned, so a status update may still select a
+	// source-owned row whose owner opted into exclusive writes (#1701); every
+	// other action changes source content and excludes those rows.
+	contentWrite := params.Action != BulkActionUpdateStatus
+
 	// Build a base select to count matched objects, reusing the single bulk
 	// filter predicate set so the count query agrees with every action path.
 	countQ := r.db.NewSelect().
 		TableExpr("kb.graph_objects").
 		ColumnExpr("COUNT(*) AS cnt")
-	countQ = applyPredicates(countQ, bulkFilterPredicates(params.ProjectID, params.Filter, resolvedFilters, scopePreds))
+	countQ = applyPredicates(countQ, bulkFilterPredicates(params.ProjectID, params.Filter, resolvedFilters, scopePreds, contentWrite))
 
 	var cntResult struct{ Cnt int }
 	if err := countQ.Scan(ctx, &cntResult); err != nil {
@@ -4596,7 +4601,7 @@ func (r *Repository) BulkActionByFilter(ctx context.Context, params BulkActionPa
 	}
 
 	applyUpdate := func(q *bun.UpdateQuery) *bun.UpdateQuery {
-		return r.applyBulkFilterToUpdate(q, params.ProjectID, params.Filter, resolvedFilters, scopePreds, limit)
+		return r.applyBulkFilterToUpdate(q, params.ProjectID, params.Filter, resolvedFilters, scopePreds, limit, contentWrite)
 	}
 
 	// Execute the action.
@@ -4644,7 +4649,7 @@ func (r *Repository) BulkActionByFilter(ctx context.Context, params BulkActionPa
 			// is applied inside the subselect the LIMIT truncates.
 			OrderExpr("created_at ASC, id ASC").
 			Limit(limit)
-		subQ = applyPredicates(subQ, bulkFilterPredicates(params.ProjectID, params.Filter, resolvedFilters, scopePreds))
+		subQ = applyPredicates(subQ, bulkFilterPredicates(params.ProjectID, params.Filter, resolvedFilters, scopePreds, contentWrite))
 		result, qErr := r.db.NewDelete().
 			TableExpr("kb.graph_objects").
 			Where("id IN (?)", subQ).
@@ -4752,11 +4757,23 @@ func (r *Repository) BulkActionByFilter(ctx context.Context, params BulkActionPa
 // LIMIT must count exactly the rows the update would accept) is structural rather
 // than coincidental. scopePreds carries the run's branch boundary (if any) from
 // the same source, so a scoped run cannot reach rows it cannot read.
-func bulkFilterPredicates(projectID uuid.UUID, filter BulkActionFilter, resolvedFilters []PropertyFilter, scopePreds []bulkFilterPredicate) []bulkFilterPredicate {
+func bulkFilterPredicates(projectID uuid.UUID, filter BulkActionFilter, resolvedFilters []PropertyFilter, scopePreds []bulkFilterPredicate, contentWrite bool) []bulkFilterPredicate {
 	preds := []bulkFilterPredicate{
 		{cond: "project_id = ?", args: []any{projectID}},
 		{cond: "supersedes_id IS NULL"},
 		{cond: "deleted_at IS NULL"},
+	}
+	if contentWrite {
+		// A source-owned object whose owner opted into exclusive writes is not a
+		// content target of a filter-based bulk action (#1701). A filter names no
+		// objects, so there is no per-item result to refuse into: the rows only
+		// the owner or its principals may change are excluded from both the match
+		// count and the write. A status update is excluded from this exclusion —
+		// work state is platform-owned and stays writable.
+		preds = append(preds, bulkFilterPredicate{
+			cond: "NOT (data_class IN (?, ?) AND owner_source_id IN (SELECT id FROM kb.sources WHERE project_id = ? AND write_policy = ?))",
+			args: []any{DataClassSource, DataClassAdopted, projectID, SourceWritePolicyExclusive},
+		})
 	}
 	if len(filter.Types) > 0 {
 		preds = append(preds, bulkFilterPredicate{cond: "type IN (?)", args: []any{bun.In(filter.Types)}})
@@ -4799,8 +4816,8 @@ func (r *Repository) bulkBranchScopePredicates(ctx context.Context, projectID uu
 // cap via `id IN (SELECT id ... ORDER BY created_at ASC, id ASC LIMIT n)`.
 // Callers pass limit already defaulted to 1000 when params.Limit <= 0, so the
 // value here is always a positive cap (Postgres has no UPDATE ... LIMIT).
-func (r *Repository) applyBulkFilterToUpdate(q *bun.UpdateQuery, projectID uuid.UUID, filter BulkActionFilter, resolvedFilters []PropertyFilter, scopePreds []bulkFilterPredicate, limit int) *bun.UpdateQuery {
-	preds := bulkFilterPredicates(projectID, filter, resolvedFilters, scopePreds)
+func (r *Repository) applyBulkFilterToUpdate(q *bun.UpdateQuery, projectID uuid.UUID, filter BulkActionFilter, resolvedFilters []PropertyFilter, scopePreds []bulkFilterPredicate, limit int, contentWrite bool) *bun.UpdateQuery {
+	preds := bulkFilterPredicates(projectID, filter, resolvedFilters, scopePreds, contentWrite)
 	q = applyPredicates(q, preds)
 
 	// Postgres has no UPDATE ... LIMIT, so restrict the target set with a

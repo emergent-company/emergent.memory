@@ -141,8 +141,10 @@ func TestLocalEditTitleSurvivesChangesetSync(t *testing.T) {
 // TestLocalEditSurvivesExternalRefSync is the GitHub-mirror case: the sync is a
 // plain CreateOrUpdateByExternalRef upsert, not a changeset push.
 func TestLocalEditSurvivesExternalRefSync(t *testing.T) {
-	ctx, _, _, svc, projectID := setupProvenanceTest(t)
-	sourceID := uuid.New()
+	ctx, db, _, svc, projectID := setupProvenanceTest(t)
+	// The external-ref upsert stamps source ownership, so the source must exist:
+	// kb.graph_objects.owner_source_id references kb.sources (#1701).
+	sourceID := createTestSource(t, ctx, db, projectID, "local-edit-external")
 	ref := graph.NewExternalRef(sourceID, "acme/repo#7", "")
 	props := map[string]any{"repo": "acme/repo", "pr_number": 7, "body": "source body"}
 
