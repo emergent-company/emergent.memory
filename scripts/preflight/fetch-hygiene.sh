@@ -29,9 +29,10 @@
 # per line) is a SHRINKING list of known-unfixed sites, not a place to park a
 # new one. When a baselined site is fixed the guard fails and names the stale
 # entry, so the list cannot rot: delete the entry in the same PR that fixes the
-# line. The four entries it ships with are the workflow sites of #1158, which
-# need `workflows: write` to change; this gate runs in the required `ci` job
-# (scripts/preflight/all.sh) so the class cannot grow while that lands.
+# line. The file is optional and currently absent: its last entries were the
+# workflow sites of #1158, fixed once a credential with `workflows: write`
+# applied them, and an absent baseline is the empty list. This gate runs in the
+# required `ci` job (scripts/preflight/all.sh) so the class cannot grow.
 #
 # Known blind spot: a refspec on the NEXT logical line is joined before judging,
 # but an array or command substitution (`$flags[@]`) can hide any number of

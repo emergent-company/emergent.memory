@@ -74,7 +74,8 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "${GITHUB_BASE_REF}" 2>/dev/null || true
+            git fetch --no-tags --prune origin \
+              "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}" 2>/dev/null || true
             BASE="origin/${GITHUB_BASE_REF}"
           else
             BASE="${BEFORE}"
