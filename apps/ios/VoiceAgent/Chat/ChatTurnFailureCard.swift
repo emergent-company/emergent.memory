@@ -1,10 +1,10 @@
 import SwiftUI
 
 /// A failed text turn rendered as a card, not a toast: what failed, why, and two
-/// actions — Retry (re-sends the draft now in the composer, the failure restored
-/// it there so edits are kept) and Copy details (the raw error message). Pinned
-/// above the composer rather than in the transcript, so it stays
-/// visible while the reader is scrolled back.
+/// actions — Retry (re-sends the draft the failure restored to the composer, so
+/// edits are kept) and Copy details (the raw error message). Pinned above the
+/// composer rather than in the transcript, so it stays visible while the reader
+/// is scrolled back.
 ///
 /// Only an outright failure gets this card: an interrupted or unanswered turn is
 /// still running server-side and keeps the plain wait banner instead
