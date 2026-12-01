@@ -264,9 +264,9 @@ expect_status 2 "an unknown argument exits 2"
 
 # ---------------------------------------------------------------------------
 # 9. The real tree: the guard's findings must equal its baseline, so CI stays
-#    green while #1158's workflow half is blocked -- and goes red the moment a
-#    new bare-name fetch is added. (Fix a baselined site without deleting its
-#    entry and this fails too, naming the entry; see case 3.)
+#    green while that list is non-empty -- and goes red the moment a new
+#    bare-name fetch is added. (Fix a baselined site without deleting its entry
+#    and this fails too, naming the entry; see case 3.)
 # ---------------------------------------------------------------------------
 out=$(cd "$real_root" && bash "$script" 2>&1)
 status=$?
