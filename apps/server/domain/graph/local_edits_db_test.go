@@ -18,14 +18,20 @@ import (
 // is covered by local_edits_test.go.
 
 // readHeadProperties returns the live head's properties for a canonical object.
+//
+// The destination is a struct with a bun tag rather than a bare map: Bun keys a
+// map destination by column name, so scanning into map[string]any yields
+// {"properties": {...}} and every lookup of an actual property reads nil (#1761).
 func readHeadProperties(t *testing.T, ctx context.Context, db bun.IDB, canonicalID uuid.UUID) map[string]any {
 	t.Helper()
-	props := map[string]any{}
+	var row struct {
+		Properties map[string]any `bun:"properties"`
+	}
 	require.NoError(t, db.NewRaw(
 		`SELECT properties FROM kb.graph_objects WHERE canonical_id = ? AND supersedes_id IS NULL`,
 		canonicalID,
-	).Scan(ctx, &props))
-	return props
+	).Scan(ctx, &row))
+	return row.Properties
 }
 
 // localEditPinNames reads the sorted property names pinned on a head.
