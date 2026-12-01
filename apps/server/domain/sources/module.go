@@ -206,7 +206,9 @@ func WireSourceReviewGates(d *SourceEventDispatcher, g *ReviewGateService) {
 
 // WireWorkInvocationResolver lets the board re-resolve a source trigger's
 // invocation from its server-owned row instead of trusting graph properties.
-func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconciler, wa *agents.WorkActionService, r *SourceTriggerInvocationResolver) {
+// The worker pool needs it too: a requeued item is a fresh dispatch decision, so
+// its budget and credential come from the configuration in force now.
+func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconciler, wa *agents.WorkActionService, pool *agents.WorkerPool, r *SourceTriggerInvocationResolver) {
 	if ts != nil && r != nil {
 		ts.SetWorkInvocationResolver(r)
 	}
@@ -215,6 +217,9 @@ func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconc
 	}
 	if wa != nil && r != nil {
 		wa.SetWorkInvocationResolver(r)
+	}
+	if pool != nil && r != nil {
+		pool.SetWorkInvocationResolver(r)
 	}
 }
 
