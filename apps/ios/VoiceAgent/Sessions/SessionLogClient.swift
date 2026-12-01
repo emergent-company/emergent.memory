@@ -15,6 +15,8 @@ protocol SessionLogFetching: Sendable {
     func archiveConversation(id: String) async throws
     /// Restores an archived conversation.
     func unarchiveConversation(id: String) async throws
+    /// Renames a conversation (its title).
+    func renameConversation(id: String, title: String) async throws
     /// Permanently deletes a conversation.
     func deleteConversation(id: String) async throws
     /// Answers a pending tool approval from a resumed session.
@@ -110,6 +112,16 @@ struct SessionLogClient: SessionLogFetching {
 
     func unarchiveConversation(id: String) async throws {
         try await postConversationAction(id: id, suffix: "unarchive")
+    }
+
+    /// Renames a conversation via `PATCH /api/conversations/:id` (body
+    /// `{"title": …}`). The gateway relays memory's member-scoped update
+    /// (`chat:use`, owner-or-shared), which a device credential reaches because
+    /// its `agents:read` expands to `chat:use` (issue #1723).
+    func renameConversation(id: String, title: String) async throws {
+        let url = try conversationURL(id: id, suffix: nil)
+        let body = try JSONEncoder().encode(RenameConversationBody(title: title))
+        _ = try await send(url: url, method: "PATCH", body: body)
     }
 
     func deleteConversation(id: String) async throws {
@@ -222,8 +234,14 @@ struct SessionLogClient: SessionLogFetching {
         )
     }
 
-    private func send(url: URL, method: String = "GET") async throws -> Data {
-        let request = GatewayHTTP.makeRequest(method: method, url: url, apiKey: config.apiKey)
+    private func send(url: URL, method: String = "GET", body: Data? = nil) async throws -> Data {
+        let request = GatewayHTTP.makeRequest(
+            method: method,
+            url: url,
+            apiKey: config.apiKey,
+            body: body,
+            contentType: body == nil ? nil : "application/json"
+        )
         return try await GatewayHTTP.sendChecked(request, service: service, session: session)
     }
 
@@ -236,5 +254,9 @@ struct SessionLogClient: SessionLogFetching {
     private struct RespondQuestionBody: Encodable {
         let response: String
         let message: String
+    }
+
+    private struct RenameConversationBody: Encodable {
+        let title: String
     }
 }
