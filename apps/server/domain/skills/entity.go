@@ -23,6 +23,9 @@ const (
 	SourceBlueprint   = "blueprint"
 	SourceAgent       = "agent"
 	SourceMarketplace = "marketplace"
+	// SourceInstall marks a skill an agent proposed and a human approved. It is
+	// agent-initiated (CreatedBy is "agent") but not a capture-lesson.
+	SourceInstall = "install"
 )
 
 // Skill represents a row in kb.skills.

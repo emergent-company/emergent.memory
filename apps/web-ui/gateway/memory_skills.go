@@ -210,10 +210,20 @@ type SkillCaptureFinding struct {
 	Message  string `json:"message"`
 }
 
+// SkillCaptureFile is one file of an install proposal's staged bundle. It is
+// metadata only: memory never sends the bytes to the review page.
+type SkillCaptureFile struct {
+	Path       string `json:"path"`
+	Size       int    `json:"size"`
+	Mode       int    `json:"mode"`
+	SHA256     string `json:"sha256"`
+	Executable bool   `json:"executable"`
+}
+
 // SkillCaptureProposal mirrors memory's skills.ProposalDTO: an agent-captured skill
-// change waiting for a human decision. Proposals responses are BARE JSON (a list
-// is {"proposals":[...]}), like the other skills routes and unlike the
-// agent-definition {success,data,error} envelope.
+// change or an agent-initiated install waiting for a human decision. Proposals
+// responses are BARE JSON (a list is {"proposals":[...]}), like the other skills
+// routes and unlike the agent-definition {success,data,error} envelope.
 type SkillCaptureProposal struct {
 	ID          string                `json:"id"`
 	ProjectID   string                `json:"projectId"`
@@ -224,6 +234,8 @@ type SkillCaptureProposal struct {
 	Description string                `json:"description"`
 	Content     string                `json:"content"`
 	BaseSkillID string                `json:"baseSkillId,omitempty"`
+	Files       []SkillCaptureFile    `json:"files,omitempty"`
+	SourceRef   string                `json:"sourceRef,omitempty"`
 	Evidence    string                `json:"evidence,omitempty"`
 	Confidence  float64               `json:"confidence"`
 	Source      string                `json:"source"`

@@ -592,6 +592,32 @@ func TestRenderSkillProposalsPanel(t *testing.T) {
 	}
 }
 
+// TestRenderSkillInstallProposal pins the install plan a reviewer sees: the
+// provenance, the staged file list with sizes, an executable called out, and the
+// same approve/reject controls as any other proposal.
+func TestRenderSkillInstallProposal(t *testing.T) {
+	html := renderHTML(t, skillProposalsPanel([]SkillCaptureProposal{{
+		ID: "p9", Kind: "install", Name: "deploy-checklist", AgentName: "diane",
+		Description: "Steps to run before deploying a service", Status: "pending",
+		SourceRef: "https://example.com/skills/deploy-checklist",
+		Evidence:  "the run is stuck on a deploy",
+		Files: []SkillCaptureFile{
+			{Path: "scripts/deploy.sh", Size: 1200, Mode: 493, Executable: true},
+			{Path: "references/api.md", Size: 42, Mode: 420},
+		},
+	}}, nil, newSkillProposalQuery("", "")))
+	for _, want := range []string{
+		"Install", "deploy-checklist", "https://example.com/skills/deploy-checklist",
+		"scripts/deploy.sh", "1.2 KiB", "executable",
+		"references/api.md", "42 B",
+		"Approve", `action="/skills/proposals/p9/approve"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("install proposal panel missing %q", want)
+		}
+	}
+}
+
 func TestRenderSkillDetailPage(t *testing.T) {
 	sk := &Skill{
 		ID:           "s1",

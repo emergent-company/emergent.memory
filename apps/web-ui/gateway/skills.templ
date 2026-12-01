@@ -178,6 +178,9 @@ templ skillProposalRow(p SkillCaptureProposal) {
 				{ p.Evidence }
 			}
 		}
+		if p.Kind == "install" {
+			@skillProposalInstallPlan(p)
+		}
 		@skillProposalFindings(p.Findings)
 		<div class="flex flex-wrap items-center gap-2">
 			<form method="post" action={ templ.URL("/skills/proposals/" + url.PathEscape(p.ID) + "/approve") }>
@@ -202,6 +205,36 @@ templ skillProposalRow(p SkillCaptureProposal) {
 			</form>
 		</div>
 	}
+}
+
+// skillProposalInstallPlan is the plan an install proposal asks a human to
+// approve: where the agent found the skill and exactly which files would be
+// written, with executables called out. Nothing here is installed yet.
+templ skillProposalInstallPlan(p SkillCaptureProposal) {
+	<div class="flex flex-col gap-1">
+		if p.SourceRef != "" {
+			<div class="text-muted text-xs">
+				source <span class="font-mono">{ p.SourceRef }</span>
+			</div>
+		}
+		if len(p.Files) > 0 {
+			<ul class="flex flex-col gap-1">
+				for _, f := range p.Files {
+					<li class="flex flex-wrap items-center gap-2 text-xs">
+						<span class="font-mono">{ f.Path }</span>
+						<span class="text-muted-faint">{ formatFileSize(f.Size) }</span>
+						if f.Executable {
+							@ui.Badge(ui.BadgeProps{Label: "executable", Variant: ui.BadgeWarning, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS})
+						}
+					</li>
+				}
+			</ul>
+		} else {
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet}) {
+				No supporting files — the body is the whole skill.
+			}
+		}
+	</div>
 }
 
 // skillProposalHistoryRow is one settled proposal (applied, rejected or
@@ -241,6 +274,9 @@ templ skillProposalHistoryRow(p SkillCaptureProposal) {
 			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet}) {
 				{ p.Evidence }
 			}
+		}
+		if p.Kind == "install" {
+			@skillProposalInstallPlan(p)
 		}
 		@skillProposalFindings(p.Findings)
 	}
