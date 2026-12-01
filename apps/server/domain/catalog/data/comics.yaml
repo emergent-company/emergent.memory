@@ -1,10 +1,11 @@
 name: schemaorg
-# Graphic and short-form works. schema.org puts comics on four different branches
-# — ComicStory on CreativeWork, ComicCoverArt under both ComicStory and CoverArt,
-# ComicIssue under PublicationIssue and ComicSeries under Periodical — so this file
-# cannot be one subtree. It exists because the comics family is read, cited and
-# catalogued as a unit: an issue belongs to a series, its cover is a story, and the
-# interior art is sequential art.
+# Graphic and short-form works, kept on one shelf. schema.org puts the comics
+# family on four different branches — ComicStory on CreativeWork, ComicCoverArt
+# under both ComicStory and CoverArt, ComicIssue under PublicationIssue and
+# ComicSeries under Periodical — so this file cannot be one subtree, and it also
+# carries the works that sit beside comics on that shelf: cover art, sequential
+# art, drawing, sheet music and the short story. They share a file because they are
+# read, cited and catalogued together, not because they share a parent.
 objectTypeSchemas:
 - name: ComicStory
   label: Comic Story

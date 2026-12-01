@@ -26,16 +26,20 @@ var batch18Types = []string{
 	"OperatingSystem", "RuntimePlatform",
 }
 
-// batch18Parents pins each new type's anchor as the schema.org class hierarchy
-// gives it. Three classes are multi-parent upstream and are anchored at the more
-// specific branch, which drops the other branch's inherited edges:
+// batch18Parents pins each new type's anchor. Three classes are multi-parent
+// upstream, and none of the three drops a relationship: MediaObject and
+// VisualArtwork are not the endpoint of any relationship declaration, so the
+// anchor changes the projected ancestor chain and nothing else.
 //
 //	AmpStory      -> CreativeWork   (upstream: CreativeWork + MediaObject)
 //	ComicCoverArt -> ComicStory     (upstream: ComicStory + CoverArt)
 //	SequentialArt -> Book           (upstream: Book + VisualArtwork)
 //
-// All three are recorded in docs/plans/schemaorg-catalog-remaining.md, and
-// TestBatch18ProjectionChains proves the dropped branch is not in the ancestry.
+// Each is anchored at the branch that carries the edges: an AMP story is a
+// published document rather than a media file; a cover is a story in the comic's
+// own branch; a collected sequential work is a book, and Book is an endpoint of
+// authored_by and chapter_of while VisualArtwork is not. TestBatch18ProjectionChains
+// pins each chain, so a flattening that kept the dropped parent would fail there.
 //
 // Atlas is not in the batch at all: the word "atlas" is Map's alias, so a type
 // named Atlas would take the generic query away from the installed owner.
@@ -113,8 +117,9 @@ var batch18Aliases = map[string]string{
 
 // TestBatch18TypesAndFacets holds every new type to the browse shape the UI reads
 // and pins the facet counts the batch produces. Category is inherited from the
-// parent in every row, which is why the four clip kinds are media (Clip's
-// category) while the graphic works are creative and the two platforms software.
+// parent in every row: the snapshots, clips, music release and the two comic
+// periodical kinds are media, the graphic and short-form works are creative, and
+// the two platforms software.
 func TestBatch18TypesAndFacets(t *testing.T) {
 	cat := loadCat(t)
 	require.Len(t, batch18Types, 21)
@@ -310,10 +315,12 @@ func TestBatch18IconsRenderable(t *testing.T) {
 // new types sitting under a media object, CreativeWork, Book, PublicationIssue,
 // Periodical or SoftwareApplication.
 //
-// On this base the batch measured +2,618 pairs (26,343 -> 28,961): authored_by
-// +1,176, content_location +861, part_of_series +280, reviews +126, offered_by
-// +106, in_reply_to +42, published_in +16, season_of +4, issue_of +3, and
-// chapter_of, volume_of, part_of_volume and has_track +1 each. The catalogue
+// On pack 1.12.0 (384 types, 28,496 pairs) the batch measures +2,657 pairs
+// (28,496 -> 31,153): authored_by +1,176, content_location +861, part_of_series
+// +298, reviews +126, offered_by +106, in_reply_to +63, published_in +16,
+// season_of +4, issue_of +3, and chapter_of, volume_of, part_of_volume and
+// has_track +1 each. Landing after batch 17 it moves the tip by +2,721, because
+// it then expands over that batch's 20 CreativeWork descendants. The catalogue
 // total is logged, never asserted, because the CreativeWork batches that follow
 // land against the same lines.
 func TestBatch18Relationships(t *testing.T) {
@@ -351,10 +358,11 @@ func TestBatch18Relationships(t *testing.T) {
 			series++
 		}
 	}
-	// 788 before this batch + the batch's measured +280 = 1,068. A floor, not an
-	// equality: the next CreativeWork batch raises it by design, and so does any
-	// batch that lands ahead of this one.
-	require.GreaterOrEqual(t, series, 1068, "part_of_series lost pairs")
+	// 914 on dev before this batch (788 at 1.11.2, +126 from batch 16) plus the
+	// batch's measured +298 = 1,212. A floor, not an equality: the next
+	// CreativeWork batch raises it by design, and so does any batch that lands
+	// ahead of this one.
+	require.GreaterOrEqual(t, series, 1212, "part_of_series lost pairs")
 	t.Logf("catalog total pairs: %d; part_of_series pairs: %d", len(cat.Relationships), series)
 	require.Less(t, len(cat.Relationships), maxAncestryPairs)
 }
