@@ -44,11 +44,14 @@ func (w sandboxSkillWriter) WriteFile(ctx context.Context, path string, content 
 	})
 }
 
-// runHasWorkspace reports whether the run has a usable workspace. It is the
-// same predicate runPipeline uses to add the workspace tools (executor.go:4090)
-// and the workspace instruction (executor.go:4272), so "has a workspace" means
-// one thing in the code. A degraded provisioning attempt is not a workspace: it
-// is recorded as no workspace and the run degrades to store-backed reads.
+// runHasWorkspace reports whether the run has a usable workspace. It mirrors
+// term for term the predicate runPipeline uses to add the workspace tools
+// (executor.go:4090) and the workspace instruction (executor.go:4272), so "has
+// a workspace" means one thing in the code. The Degraded term is belt and
+// braces: provisionWorkspace turns a degraded result into a run failure
+// (executor.go:3607-3612) instead of returning it, so runPipeline never sees
+// one — the term is here because the two call sites carry it, and this must not
+// drift from them.
 func runHasWorkspace(wsResult *sandbox.ProvisioningResult) bool {
 	return wsResult != nil && wsResult.Workspace != nil && !wsResult.Degraded
 }

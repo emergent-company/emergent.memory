@@ -121,22 +121,6 @@ func TestResolveSkillNeedsSandbox_WorkspaceUnmarked(t *testing.T) {
 	assert.Equal(t, 0, repo.filesReads, "a workspace run pays nothing for a mark it never shows")
 }
 
-// TestResolveSkillNeedsSandbox_DegradedWorkspaceHasNoWorkspace pins the
-// predicate: a degraded provisioning attempt is recorded as "no workspace" by
-// runPipeline, so it is marked like one.
-func TestResolveSkillNeedsSandbox_DegradedWorkspaceHasNoWorkspace(t *testing.T) {
-	repo, scripted, _ := sandboxFixture()
-	ae := newTestExecutorWithSkills(repo)
-	ws := &sandbox.ProvisioningResult{
-		Workspace: &sandbox.AgentSandbox{ID: "ws-1"},
-		Degraded:  true,
-	}
-
-	need := ae.resolveSkillNeedsSandbox(context.Background(), sandboxRequest(), ws)
-
-	assert.True(t, need[scripted.Name])
-}
-
 // TestResolveSkillNeedsSandbox_MetadataFreeRow is the delta's "An already-stored
 // scripted skill is covered" scenario: a row installed before provenance
 // existed carries no metadata and is still marked, because the mode lives in

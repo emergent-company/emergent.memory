@@ -199,7 +199,7 @@ func (l *skillLoader) load(ctx context.Context, args map[string]any) map[string]
 
 	filePath, _ := args["path"].(string)
 	if filePath != "" {
-		return readSkillFile(ctx, s, filePath, l.files, l.layout)
+		return readSkillFile(ctx, s, filePath, l.files, l.layout, l.needsSandbox[s.Name])
 	}
 
 	content := fmt.Sprintf("<skill_content name=%q>\n%s\n</skill_content>", s.Name, s.Content)
@@ -224,7 +224,15 @@ func (l *skillLoader) load(ctx context.Context, args map[string]any) map[string]
 // readSkillFile serves one stored file as text. A path the skill does not store
 // is answered with the paths it does store, so the model can correct itself
 // without another catalog read.
-func readSkillFile(ctx context.Context, s *Skill, filePath string, files skillFileRepo, layout *SkillLayout) map[string]any {
+//
+// needsSandbox says this skill's scripts cannot run in this run (no workspace).
+// It only adds the note when the file being served is itself a script: a
+// SKILL.md or a reference document is not executable, so "scripts are
+// unavailable" would be false and pure noise there. Knowing the file is the
+// only way to tell the two apart, which is why the note belongs on this branch
+// at all — a model that just read a skill's deploy script is exactly the model
+// about to try running it.
+func readSkillFile(ctx context.Context, s *Skill, filePath string, files skillFileRepo, layout *SkillLayout, needsSandbox bool) map[string]any {
 	if files == nil {
 		return map[string]any{
 			"error": fmt.Sprintf("skill %q: supporting files are not available in this run", s.Name),
@@ -254,6 +262,11 @@ func readSkillFile(ctx context.Context, s *Skill, filePath string, files skillFi
 	}
 	if dir := layout.PathFor(s.Name); dir != "" {
 		out["files_path"] = dir
+	}
+	// Same condition as every other site — the run has no workspace and this
+	// skill stores a script — plus the file being served is itself executable.
+	if needsSandbox && read.Mode&0o111 != 0 {
+		out["sandbox_note"] = SandboxUnavailableNote
 	}
 	if read.Binary {
 		out["binary"] = true

@@ -151,6 +151,48 @@ func TestSkillTool_SandboxNote(t *testing.T) {
 	assert.Contains(t, content, "# Ingest", "the body is still served")
 }
 
+// TestSkillTool_ReadPathSandboxNote is the branch that serves an actual script:
+// reading a 0755 file from a marked skill in a workspace-less run says the
+// scripts cannot run here. A plain document from the same skill does not — the
+// sentence would be false — and a run with a workspace does not either.
+func TestSkillTool_ReadPathSandboxNote(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("no workspace, executable file", func(t *testing.T) {
+		sk, repo := ingestSkill()
+		loader := loaderFor(repo, []*Skill{sk})
+		loader.needsSandbox = SkillsNeedingSandbox(ctx, repo, []*Skill{sk})
+
+		out := loader.load(ctx, map[string]any{"name": sk.Name, "path": "scripts/run.py"})
+
+		assert.Equal(t, SandboxUnavailableNote, out["sandbox_note"])
+		content, _ := out["content"].(string)
+		assert.Contains(t, content, "print('hi')", "the file text is still served")
+	})
+
+	t.Run("no workspace, plain document", func(t *testing.T) {
+		sk, repo := ingestSkill()
+		loader := loaderFor(repo, []*Skill{sk})
+		loader.needsSandbox = SkillsNeedingSandbox(ctx, repo, []*Skill{sk})
+
+		out := loader.load(ctx, map[string]any{"name": sk.Name, "path": "references/api.md"})
+
+		assert.NotContains(t, out, "sandbox_note",
+			"a 0644 document is not a script; the note would be false")
+	})
+
+	t.Run("with a workspace, executable file", func(t *testing.T) {
+		sk, repo := ingestSkill()
+		loader := loaderFor(repo, []*Skill{sk})
+		// A workspace run leaves the map nil: the script can run there.
+		require.Nil(t, loader.needsSandbox)
+
+		out := loader.load(ctx, map[string]any{"name": sk.Name, "path": "scripts/run.py"})
+
+		assert.NotContains(t, out, "sandbox_note")
+	})
+}
+
 // TestSkillTool_SandboxNote_Absent pins the two cases where the note must not
 // appear: a run with a workspace (nil map) and a body-only skill.
 func TestSkillTool_SandboxNote_Absent(t *testing.T) {
