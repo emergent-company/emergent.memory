@@ -342,7 +342,7 @@ func TestSkillBundle_RoundTripKeepsFilesModesAndHash(t *testing.T) {
 		require.NoError(t, err)
 		resp, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
-		resp.Body.Close()
+		require.NoError(t, resp.Body.Close())
 		require.Equal(t, http.StatusNoContent, resp.StatusCode)
 	}
 	deleteSkill()

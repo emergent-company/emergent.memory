@@ -128,8 +128,7 @@ func TestUserMintableScopesCoverRetiredUmbrellaImplications(t *testing.T) {
 // the test also fails when an entry stops being route-required or becomes
 // mintable, so the list cannot rot.
 var routeScopeExemptions = map[string]string{
-	"chat:admin": "not mintable directly; the mintable agents:write umbrella grants it through ScopeImplies",
-	"org:read":   "internal org-administration scope, deliberately outside the project token vocabulary",
+	"org:read": "internal org-administration scope, deliberately outside the project token vocabulary",
 }
 
 // TestRouteRequiredScopesAreMintable scans the production route registrations
