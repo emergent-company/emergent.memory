@@ -220,6 +220,24 @@ extension ChatSessionView {
         _ = dispatchQueuedText(message)
     }
 
+    /// Re-sends the draft a failed turn restored. Retry is offered only for an
+    /// outright failure (a refused request or a `serverFailed` frame) — those
+    /// have no run to wait for — and only when the turn carried text, so a
+    /// surface-action failure (no draft) is never offered a send that would drop.
+    func retryFailedTurn() {
+        guard let failed = transport.failedTurn, !failed.messageText.isEmpty else { return }
+        sendText(failed.messageText)
+    }
+
+    /// An outright failure restores the draft, so Retry costs no retyping. A
+    /// surface action has no draft (empty text) to hand back, so only a text
+    /// turn writes the composer and refocuses it.
+    func restoreFailedDraft(_ turn: HTTPChatTransport.FailedTurn?) {
+        guard let turn, !turn.messageText.isEmpty else { return }
+        messageText = turn.messageText
+        keyboardFocus = true
+    }
+
     /// Stops the text turn in flight: the working line and spinners stop now,
     /// and the transport aborts the stream and cancels the run on the gateway.
     /// The transport owns the outcome banner, including the honest "no run id"
