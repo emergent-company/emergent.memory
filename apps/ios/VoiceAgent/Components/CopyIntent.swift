@@ -31,6 +31,12 @@ struct CopyIntent: Equatable {
     static func objectID(_ id: String) -> CopyIntent {
         CopyIntent(text: id)
     }
+
+    /// A failure card's "Copy details": the raw error message, not prose the app
+    /// authored around it.
+    static func failureDetails(_ message: String) -> CopyIntent {
+        CopyIntent(text: message)
+    }
 }
 
 extension ChatMessage {

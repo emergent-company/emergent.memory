@@ -368,42 +368,22 @@ func extractZipSafe(path, dest string, maxFiles int, maxBytes int64) error {
 		case mode&(fs.ModeDevice|fs.ModeCharDevice|fs.ModeNamedPipe|fs.ModeSocket|fs.ModeIrregular) != 0:
 			return unsafeArchiveEntry("non-regular entry", zf.Name)
 		case zf.FileInfo().IsDir():
-			if err := checkZipEntryCollision(target, zf.Name, true); err != nil {
+			if err := checkEntryCollision(dest, target, zf.Name, true); err != nil {
 				return err
 			}
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return apperror.NewInternal("failed to create archive directory", err)
 			}
 		default:
+			if err := checkEntryCollision(dest, target, zf.Name, false); err != nil {
+				return err
+			}
 			n, err := extractZipFile(zf, target, maxBytes-total)
 			total += n
 			if err != nil {
 				return err
 			}
 		}
-	}
-	return nil
-}
-
-// checkZipEntryCollision refuses an entry whose target collides with an entry of
-// a different type: a directory where this entry is a file, a file where it is a
-// directory, or an ancestor that is a file. Such an archive is malformed, so the
-// caller gets the bad-archive 400 instead of the 500 the failed syscall would
-// otherwise raise; a hostile archive must not shape a 500. A same-type duplicate
-// is allowed, last extraction wins.
-func checkZipEntryCollision(target, name string, wantDir bool) error {
-	if info, err := os.Stat(filepath.Dir(target)); err == nil && !info.IsDir() {
-		return invalidArchiveCollision(name)
-	}
-	info, err := os.Lstat(target)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return apperror.NewInternal("failed to inspect archive entry", err)
-	}
-	if info.IsDir() != wantDir {
-		return invalidArchiveCollision(name)
 	}
 	return nil
 }
@@ -423,9 +403,6 @@ func extractZipFile(zf *zip.File, target string, budget int64) (int64, error) {
 	}
 	defer rc.Close()
 
-	if err := checkZipEntryCollision(target, zf.Name, false); err != nil {
-		return 0, err
-	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return 0, apperror.NewInternal("failed to create archive parent directory", err)
 	}
