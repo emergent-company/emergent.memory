@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+**Skill import from a source:**
+
+- **`PlanImport` / `ImportSource` on `skills.Client`** — plan an install from a GitHub, archive or well-known discovery source without writing, then apply it. The two entry points differ only in the `confirm` flag, which each sets itself, so a plan cannot be sent as a write. An install carries the plan's `commit`, so a ref that moved between the two calls is a `409` rather than an install the caller never reviewed.
+- **`skills.ImportSkillRequest` and the plan/install response types** — the wire shapes, with `ImportCandidatePlan.Action` (`create` / `replace` / `unchanged`), the per-candidate `Conflict` flag and the file list with size and mode.
+- **`skills.ErrorCode(err)` and the `CodeSource*` / `Import*` constants** — a refusal keeps the API's machine code (`source_invalid_tree`, `source_host_not_allowed`, `source_upstream_error`, …) on `*sdkerrors.Error`, so the CLI and the UI branch on the code instead of parsing a message.
+
 **Schema registry type hierarchy:**
 
 - **`parent` on `CreateTypeRequest` / `UpdateTypeRequest`** — create a type under a parent and re-parent an existing one. The server validates the object-type tree, rejects a cycle or an unresolved parent as a `400`, and projects an uninstalled catalogue parent's ancestor chain. A re-parent writes a new `schema_version` snapshot.
