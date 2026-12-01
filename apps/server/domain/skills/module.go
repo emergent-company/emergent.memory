@@ -37,12 +37,13 @@ var Module = fx.Module("skills",
 	// just has no inbox row to clear.
 	fx.Provide(
 		fx.Annotate(
-			func(repo *Repository, log *slog.Logger, resolver ProposalResolver) *ProposalService {
+			func(repo *Repository, log *slog.Logger, resolver ProposalResolver, notifier ProposalNotifier) *ProposalService {
 				ps := NewProposalService(repo, log)
 				ps.SetResolver(resolver)
+				ps.SetNotifier(notifier)
 				return ps
 			},
-			fx.ParamTags(``, ``, `optional:"true"`),
+			fx.ParamTags(``, ``, `optional:"true"`, `optional:"true"`),
 		),
 	),
 	fx.Provide(NewCurator),
