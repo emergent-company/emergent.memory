@@ -30,7 +30,19 @@ package skills
 //     is the strongest form of "a token SHALL NOT leave the GitHub hosts".
 //   - Class 3 — the location an index advertises — is chosen by the index rather
 //     than the caller, so it is re-checked against the same allowlist before
-//     anything is fetched from it, and an off-allowlist host is refused 422.
+//     anything is fetched from it, and an off-allowlist host is refused 422. The
+//     redirects of this hop are held to the same bound by
+//     outbound.NewAllowlistedClient, which the class-2 archive hop shares: an
+//     index may not bounce the import to a host (or a scheme) the operator did
+//     not allow.
+//
+// One unusable entry does not make an index unusable. Each entry is validated on
+// its own: a bad digest, an unknown `type` or a missing `url` is recorded and the
+// entry skipped, so the rest stays installable, and asking for that id by name
+// answers a 422 with its own defect rather than a 404 claiming the index never
+// listed it. Duplicate usable names and an index with nothing usable left are
+// still refused whole — the first cannot be selected from, the second has
+// nothing to select.
 //
 // The legacy v0.1.0 index ({skills:[{name,description,files:[…]}]}, served from
 // /.well-known/skills/index.json) is refused rather than supported: it is a
@@ -135,12 +147,18 @@ type WellKnownArtifact struct {
 //	                               well-known source; nothing is fetched
 //	404 source_not_found           the index does not list the entry, naming the
 //	                               ids it does list
+//	422 source_entry_invalid       the index lists the named entry, but that entry
+//	                               is not a 0.2.0 entry this server can use; the
+//	                               message names the entry's defect
 //	422 source_host_not_allowed    the entry advertises a host outside the
 //	                               operator allowlist; nothing is fetched from it
 //	502 source_upstream_error      the index could not be read: unreachable, a
 //	                               non-2xx, a refused redirect, oversized, not
 //	                               JSON, the legacy (or another) discovery
-//	                               version, a malformed entry, or duplicate names
+//	                               version, duplicate usable names, or an index
+//	                               with no entry this server can read at all.
+//	                               One unusable entry among usable ones is
+//	                               skipped, not fatal.
 func (r *SourceResolver) ResolveWellKnown(ctx context.Context, src Source) (WellKnownArtifact, error) {
 	if src.Form != FormWellKnown {
 		return WellKnownArtifact{}, sourceInvalid(fmt.Sprintf(
@@ -232,8 +250,25 @@ type wellKnownIndex struct {
 	Schema string `json:"$schema"`
 	// Skills is a pointer so "absent" and "an empty array" stay distinguishable:
 	// an index with no `skills` key is not an index, while one with an empty
-	// array is an index that lists nothing.
+	// array is an index that lists nothing. After parsing it holds only the
+	// entries this server can use (see skipped).
 	Skills *[]wellKnownEntry `json:"skills"`
+	// Skipped is what parseWellKnownIndex refused, entry by entry. It is not
+	// decoded: it records why an id the caller asks for might be listed and
+	// still unusable, so that answer names the defect instead of claiming the
+	// index never carried the id.
+	skipped []skippedIndexEntry
+}
+
+// skippedIndexEntry is one entry parseWellKnownIndex refused: its position in
+// the document, the name it advertised (empty when that is the defect), and the
+// reason. Skipping keeps the rest of the index installable — one typo in a
+// third-party index must not make every other entry a 502 — while an id that
+// names a skipped entry still gets a specific answer.
+type skippedIndexEntry struct {
+	index  int
+	name   string
+	reason error
 }
 
 // wellKnownEntry is one index entry.
@@ -314,19 +349,22 @@ func (r *SourceResolver) fetchWellKnownIndex(ctx context.Context, src Source) (w
 }
 
 // wellKnownClient builds the guarded client for the index hop. Production has no
-// IndexTransport, so this is outbound.NewClient exactly; a test supplies one so
-// its httptest TLS certificate is trusted while the same guard still wraps the
-// dialer and owns the redirect policy. It is never the GitHub hop's client.
+// IndexTransport, so this is outbound's default transport exactly; a test
+// supplies one so its httptest TLS certificate is trusted while the same guard
+// still wraps the dialer and owns the redirect policy. The allowlist condition
+// on a redirect comes from outbound.NewAllowlistedClient — the same helper the
+// archive hop uses — because an index that could bounce the importer to any
+// public host over http would be weaker than the class-2 archive hop it is
+// supposed to match. It is never the GitHub hop's client.
 func (r *SourceResolver) wellKnownClient(rawURL string) *http.Client {
-	if r.cfg.IndexTransport == nil {
-		return outbound.NewClient(rawURL, r.cfg.Policy)
-	}
-	return outbound.NewClientWithTransport(rawURL, r.cfg.Policy, r.cfg.IndexTransport)
+	return outbound.NewAllowlistedClient(rawURL, r.cfg.Policy, r.cfg.IndexTransport, wellKnownIndexTimeout)
 }
 
-// parseWellKnownIndex decodes and validates one index document. Every refusal
-// here is a 502: the document is the upstream's, not the caller's, so a
-// malformed index must not be reported as the caller's bad source.
+// parseWellKnownIndex decodes and validates one index document. A refusal of the
+// document itself is a 502 — it is the upstream's, not the caller's — but a
+// single unusable entry is not a refusal of the document: it is recorded and
+// skipped, so one typo in a third-party index does not make every other entry
+// uninstallable. Only an index with nothing usable left is a 502.
 func parseWellKnownIndex(body []byte, indexURL string) (wellKnownIndex, error) {
 	var index wellKnownIndex
 	if err := json.Unmarshal(body, &index); err != nil {
@@ -356,22 +394,62 @@ func parseWellKnownIndex(body []byte, indexURL string) (wellKnownIndex, error) {
 	}
 
 	seen := make(map[string]struct{}, len(entries))
+	valid := make([]wellKnownEntry, 0, len(entries))
+	skipped := make([]skippedIndexEntry, 0)
 	for i, entry := range entries {
 		if err := validateIndexEntry(entry); err != nil {
-			return wellKnownIndex{}, sourceUpstream(fmt.Sprintf(
-				"entry %d of the discovery index at %s is not a 0.2.0 entry: %v", i, indexURL, err))
+			// One unusable entry does not make the whole index unusable. It is
+			// recorded and skipped: the other entries stay selectable, and a
+			// caller that asks for this id by name gets its own reason
+			// (invalidIndexEntry) rather than a 404 saying the index never
+			// listed it.
+			skipped = append(skipped, skippedIndexEntry{index: i, name: entry.Name, reason: err})
+			continue
 		}
 		if _, dup := seen[entry.Name]; dup {
-			// An index with two entries of one name cannot be selected from
-			// deterministically, so the whole index is refused rather than one of
-			// them being picked silently.
+			// An index with two usable entries of one name cannot be selected
+			// from deterministically, so the whole index is refused rather than
+			// one of them being picked silently. Duplicates are judged among the
+			// usable entries only: a skipped entry is never selected at all.
 			return wellKnownIndex{}, sourceUpstream(fmt.Sprintf(
 				"the discovery index at %s lists entry %q more than once, so the id is ambiguous",
 				indexURL, entry.Name))
 		}
 		seen[entry.Name] = struct{}{}
+		valid = append(valid, entry)
 	}
+	if len(entries) > 0 && len(valid) == 0 {
+		// Every entry is unusable, so the index offers nothing to select. That
+		// is the index's own defect, not a missing id: an index that merely
+		// lists nothing keeps the 404 below.
+		return wellKnownIndex{}, sourceUpstream(fmt.Sprintf(
+			"the discovery index at %s lists %d entries and none of them is a 0.2.0 entry this server can read: %s",
+			indexURL, len(entries), skippedReasons(skipped)))
+	}
+	index.Skills = &valid
+	index.skipped = skipped
 	return index, nil
+}
+
+// skippedReasons renders why entries were skipped, bounded by the same cap that
+// bounds a 404's id list: an index cannot turn a refusal into a copy of itself.
+// Each reason names the entry's position (and name, when it has one) so an
+// operator can find the offending entry in the document.
+func skippedReasons(skipped []skippedIndexEntry) string {
+	named := min(len(skipped), maxNamedIndexIDs)
+	parts := make([]string, 0, named)
+	for _, s := range skipped[:named] {
+		label := fmt.Sprintf("entry %d", s.index)
+		if s.name != "" {
+			label = fmt.Sprintf("entry %d (%q)", s.index, s.name)
+		}
+		parts = append(parts, fmt.Sprintf("%s is unusable: %v", label, s.reason))
+	}
+	reasons := strings.Join(parts, "; ")
+	if len(skipped) > named {
+		reasons += fmt.Sprintf("; and %d more (%d in total)", len(skipped)-named, len(skipped))
+	}
+	return reasons
 }
 
 // looksLikeLegacyIndex reports whether the documented entries are the v0.1.0
@@ -451,9 +529,11 @@ func validateArtifactDigest(digest string) error {
 	return nil
 }
 
-// selectWellKnownEntry returns the entry whose name is the source's id. An id the
-// index does not list is a 404 that names the ids it does list, because the
-// caller's next move is to pick one.
+// selectWellKnownEntry returns the entry whose name is the source's id. An id
+// the index does not list is a 404 that names the ids it does list, because the
+// caller's next move is to pick one. An id the index does list but this server
+// cannot use is a 422 carrying that entry's own defect: the id is not missing,
+// so a 404 would be wrong and would hide the fix.
 func selectWellKnownEntry(index wellKnownIndex, src Source) (wellKnownEntry, error) {
 	entries := *index.Skills
 	for _, entry := range entries {
@@ -461,27 +541,52 @@ func selectWellKnownEntry(index wellKnownIndex, src Source) (wellKnownEntry, err
 			return entry, nil
 		}
 	}
+	for _, skip := range index.skipped {
+		if skip.name != "" && skip.name == src.IndexID {
+			return wellKnownEntry{}, invalidIndexEntry(src, skip)
+		}
+	}
 	names := make([]string, 0, min(len(entries), maxNamedIndexIDs))
 	for _, entry := range entries {
 		names = append(names, entry.Name)
 	}
 	sort.Strings(names)
-	return wellKnownEntry{}, unknownIndexEntry(src, names)
+	return wellKnownEntry{}, unknownIndexEntry(src, names, len(index.skipped))
+}
+
+// invalidIndexEntry is the 422 for an id the index lists but this server cannot
+// use. It names the id and the entry's specific defect — a bad digest, an
+// unknown type, a missing url — so the caller can report it to the index's
+// owner instead of hunting for a typo in their own source string.
+func invalidIndexEntry(src Source, skip skippedIndexEntry) *apperror.Error {
+	return &apperror.Error{
+		HTTPStatus: http.StatusUnprocessableEntity,
+		Code:       CodeSourceEntryInvalid,
+		Message: fmt.Sprintf(
+			"the discovery index at %s lists entry %q, but that entry is not one this server can read: %v",
+			src.IndexURL, src.IndexID, skip.reason),
+		Details: map[string]any{"id": src.IndexID},
+	}
 }
 
 // unknownIndexEntry is the 404 for an id the index does not carry. It names at
 // most maxNamedIndexIDs ids and says how many there are in total, so the message
-// stays bounded whatever the index holds.
-func unknownIndexEntry(src Source, names []string) *apperror.Error {
+// stays bounded whatever the index holds. Entries that were skipped are counted,
+// not named — asking for one by id names it (invalidIndexEntry) — so the caller
+// can tell "not listed" from "listed but unusable".
+func unknownIndexEntry(src Source, names []string, skipped int) *apperror.Error {
 	message := fmt.Sprintf("the discovery index at %s has no entry %q", src.IndexURL, src.IndexID)
 	switch {
 	case len(names) == 0:
-		message += "; it lists no entries"
+		message += "; it lists no entries this server can read"
 	case len(names) > maxNamedIndexIDs:
 		message += "; it lists: " + strings.Join(names[:maxNamedIndexIDs], ", ") +
 			fmt.Sprintf(" … and %d more (%d in total)", len(names)-maxNamedIndexIDs, len(names))
 	default:
 		message += "; it lists: " + strings.Join(names, ", ")
+	}
+	if skipped > 0 {
+		message += fmt.Sprintf("; %d entries were skipped as unreadable", skipped)
 	}
 	return apperror.New(http.StatusNotFound, CodeSourceNotFound, message)
 }

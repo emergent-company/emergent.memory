@@ -182,6 +182,123 @@ func TestResolveWellKnown_RelativeURLResolvesAgainstTheIndexHost(t *testing.T) {
 	assert.Equal(t, stub.server.URL+"/artifact", artifact.URL)
 }
 
+// TestResolveWellKnown_RelativeURLResolvesAgainstTheIndexDirectory pins the exact
+// shape our own publisher emits (agent-skills index PR #1695): an entry url with
+// no leading slash, served next to the index under /.well-known/agent-skills/.
+// Resolution is base-*directory* relative, so "memory-agents/SKILL.md" means
+// /.well-known/agent-skills/memory-agents/SKILL.md.
+//
+// This is a separate case from the "/artifact" one on purpose: that spelling
+// starts at the host root, so it also passes if the implementation is changed to
+// resolve against the host root (a path.Join bug), which would silently serve
+// the wrong path for every index we publish. Mutating resolveIndexEntryURL to
+// resolve against the host root makes this test fail and leaves the other green.
+func TestResolveWellKnown_RelativeURLResolvesAgainstTheIndexDirectory(t *testing.T) {
+	t.Parallel()
+
+	stub := newIndexStub(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, indexJSON(t,
+			entry("memory-agents", string(WellKnownSkillMD), "memory-agents/SKILL.md", digestOf("x"))))
+	})
+	resolver := resolverForIndex(t, stub, policyFor(t, stub))
+	src, err := resolver.Parse(stub.indexURL() + "#memory-agents")
+	require.NoError(t, err)
+
+	artifact, err := resolver.ResolveWellKnown(context.Background(), src)
+	require.NoError(t, err)
+	assert.Equal(t,
+		stub.server.URL+"/.well-known/agent-skills/memory-agents/SKILL.md",
+		artifact.URL,
+		"a bare relative url resolves against the index's own directory, not the host root")
+}
+
+// TestResolveWellKnown_OneBadEntryDoesNotKillTheIndex pins the partial-index
+// rule: an index with one unusable entry stays usable for the rest, and asking
+// for the bad entry answers its own defect (422) rather than a 404 that claims
+// the id was never listed.
+func TestResolveWellKnown_OneBadEntryDoesNotKillTheIndex(t *testing.T) {
+	t.Parallel()
+
+	goodBody := "# pdf\n"
+	body := indexJSON(t,
+		entry("pdf", string(WellKnownSkillMD), "/artifacts/pdf/SKILL.md", digestOf(goodBody)),
+		entry("typo", string(WellKnownSkillMD), "/artifacts/typo/SKILL.md", "sha256:NOT-A-DIGEST"),
+		entry("future", "future-kind", "/artifacts/future/SKILL.md", digestOf("future")),
+	)
+	stub := newIndexStub(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, body)
+	})
+	resolver := resolverForIndex(t, stub, policyFor(t, stub))
+
+	t.Run("the good entry still installs", func(t *testing.T) {
+		src, err := resolver.Parse(stub.indexURL() + "#pdf")
+		require.NoError(t, err)
+
+		artifact, err := resolver.ResolveWellKnown(context.Background(), src)
+		require.NoError(t, err, "one unusable entry must not make the whole index unreadable")
+		assert.Equal(t, "pdf", artifact.Name)
+		assert.Equal(t, stub.server.URL+"/artifacts/pdf/SKILL.md", artifact.URL)
+	})
+
+	t.Run("the bad entry names its own defect", func(t *testing.T) {
+		src, err := resolver.Parse(stub.indexURL() + "#typo")
+		require.NoError(t, err)
+
+		_, err = resolver.ResolveWellKnown(context.Background(), src)
+		appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+		assert.Equal(t, CodeSourceEntryInvalid, appErr.Code)
+		assert.Contains(t, appErr.Message, `"typo"`, "the refusal must name the id the caller asked for")
+		assert.Contains(t, appErr.Message, "malformed digest", "the refusal must name the entry's defect")
+	})
+
+	t.Run("an unknown type names both accepted values", func(t *testing.T) {
+		src, err := resolver.Parse(stub.indexURL() + "#future")
+		require.NoError(t, err)
+
+		_, err = resolver.ResolveWellKnown(context.Background(), src)
+		appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+		assert.Equal(t, CodeSourceEntryInvalid, appErr.Code)
+		assert.Contains(t, appErr.Message, `"future"`)
+		assert.Contains(t, appErr.Message, string(WellKnownSkillMD))
+		assert.Contains(t, appErr.Message, string(WellKnownArchive))
+	})
+
+	t.Run("an unknown id is still a 404 that counts the skipped entries", func(t *testing.T) {
+		src, err := resolver.Parse(stub.indexURL() + "#docx")
+		require.NoError(t, err)
+
+		_, err = resolver.ResolveWellKnown(context.Background(), src)
+		appErr := requireAppError(t, err, http.StatusNotFound)
+		assert.Contains(t, appErr.Message, "pdf", "the ids it can serve are named")
+		assert.NotContains(t, appErr.Message, "typo", "an unusable entry is not advertised as selectable")
+		assert.Contains(t, appErr.Message, "2 entries were skipped as unreadable")
+	})
+}
+
+// TestResolveWellKnown_NoUsableEntryIsUpstream proves the boundary of the skip
+// rule: when every entry is unusable there is nothing to select, so the index
+// itself is the failure — a 502, naming the entries and their defects — while an
+// index that merely lists nothing keeps its 404.
+func TestResolveWellKnown_NoUsableEntryIsUpstream(t *testing.T) {
+	t.Parallel()
+
+	stub := newIndexStub(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, indexJSON(t,
+			entry("pdf", string(WellKnownSkillMD), "/a", "sha256:ABC"),
+			entry("xlsx", "future-kind", "/b", digestOf("b"))))
+	})
+	resolver := resolverForIndex(t, stub, policyFor(t, stub))
+	src, err := resolver.Parse(stub.indexURL() + "#pdf")
+	require.NoError(t, err)
+
+	_, err = resolver.ResolveWellKnown(context.Background(), src)
+	appErr := requireAppError(t, err, http.StatusBadGateway)
+	assert.Equal(t, CodeSourceUpstream, appErr.Code)
+	assert.Contains(t, appErr.Message, "none of them is a 0.2.0 entry")
+	assert.Contains(t, appErr.Message, "malformed digest")
+	assert.Contains(t, appErr.Message, `has type "future-kind"`)
+}
+
 // TestResolveWellKnown_UnknownIDNamesTheIndexIDs proves a missing id is a 404
 // that names what the index does carry, and that a large index does not turn the
 // message into the index.
@@ -290,6 +407,154 @@ func TestResolveWellKnown_RedirectToMetadataIsRefused(t *testing.T) {
 	assert.Equal(t, CodeSourceUpstream, appErr.Code)
 	assert.Contains(t, appErr.Message, "169.254.169.254", "the refusal must name the refused address")
 	assert.Equal(t, 1, stub.callCount(), "the redirect target is refused before its body is read")
+}
+
+// transportVerifyingAs is a clone of the stub's transport that verifies the
+// certificate as "example.com" — the DNS name httptest's test certificate
+// carries alongside 127.0.0.1. It trusts no additional authority and skips no
+// verification: it is the same certificate, checked against a name it actually
+// names, which is what lets a second origin on another loopback address present
+// a distinct hostname to the allowlist check.
+func transportVerifyingAs(t *testing.T, stub *indexStub) *http.Transport {
+	t.Helper()
+	tr, ok := stub.server.Client().Transport.(*http.Transport)
+	require.True(t, ok, "httptest transport = %T, want *http.Transport", stub.server.Client().Transport)
+	clone := tr.Clone()
+	require.NotNil(t, clone.TLSClientConfig)
+	clone.TLSClientConfig = clone.TLSClientConfig.Clone()
+	clone.TLSClientConfig.ServerName = "example.com"
+	return clone
+}
+
+// TestResolveWellKnown_RedirectToAnotherAllowlistedHostIsAllowed is the control
+// for the two refusals below: the redirect wrap is not "no redirects". A hop to
+// a host the operator did name is followed, and the entry it serves resolves —
+// which is what a real index behind a CDN or a renamed origin does.
+func TestResolveWellKnown_RedirectToAnotherAllowlistedHostIsAllowed(t *testing.T) {
+	t.Parallel()
+
+	body := indexJSON(t, entry("pdf", string(WellKnownSkillMD), "/artifacts/pdf/SKILL.md", digestOf("pdf")))
+	second := newIndexStub(t, "127.0.0.2:0", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, body)
+	})
+	first := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, second.indexURL(), http.StatusFound)
+	})
+	// Both hostnames are allowlisted, which is the only reason the hop is legal.
+	policy := outbound.Policy{AllowedHosts: []string{"127.0.0.1", "127.0.0.2"}}
+	resolver := NewSourceResolver(SourceResolverConfig{
+		Policy:         policy,
+		IndexTransport: transportVerifyingAs(t, first),
+	})
+	src, err := resolver.Parse(first.indexURL() + "#pdf")
+	require.NoError(t, err)
+
+	artifact, err := resolver.ResolveWellKnown(context.Background(), src)
+	require.NoError(t, err)
+	// The entry's relative url resolves against the index URL the caller named,
+	// not against wherever a redirect landed: that is the source's own identity.
+	assert.Equal(t, first.server.URL+"/artifacts/pdf/SKILL.md", artifact.URL)
+	assert.Equal(t, 1, first.callCount())
+	assert.Equal(t, 1, second.callCount(), "an allowlisted redirect must be followed")
+}
+
+// TestResolveWellKnown_RedirectOffTheAllowlistIsRefused is the class-3 rule on
+// the redirect: an allowlisted index may not bounce the importer to a public host
+// the operator did not name. The address guard cannot catch this one — the target
+// is ordinary public space — so it is the allowlist condition the shared
+// allowlisted client adds that refuses it.
+func TestResolveWellKnown_RedirectOffTheAllowlistIsRefused(t *testing.T) {
+	t.Parallel()
+
+	t.Run("public host is never dialled", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var dialled []string
+
+		stub := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+			// TEST-NET-3: public documentation space, so the shared address guard
+			// permits it and only the allowlist can refuse the hop.
+			http.Redirect(w, r, "https://203.0.113.9/skill.md", http.StatusFound)
+		})
+		tr, ok := stub.server.Client().Transport.(*http.Transport)
+		require.True(t, ok, "httptest transport = %T, want *http.Transport", stub.server.Client().Transport)
+		tr = tr.Clone()
+		tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			mu.Lock()
+			dialled = append(dialled, address)
+			mu.Unlock()
+			var d net.Dialer
+			return d.DialContext(ctx, network, address)
+		}
+		resolver := NewSourceResolver(SourceResolverConfig{
+			Policy:         policyFor(t, stub),
+			IndexTransport: tr,
+		})
+		src, err := resolver.Parse(stub.indexURL() + "#pdf")
+		require.NoError(t, err)
+
+		_, err = resolver.ResolveWellKnown(context.Background(), src)
+		appErr := requireAppError(t, err, http.StatusBadGateway)
+		assert.Equal(t, CodeSourceUpstream, appErr.Code)
+		assert.Contains(t, appErr.Message, "non-allowlisted host")
+		assert.Contains(t, appErr.Message, "203.0.113.9", "the refusal must name the host it refused")
+
+		mu.Lock()
+		defer mu.Unlock()
+		require.Len(t, dialled, 1, "only the allowlisted first hop may be dialled, got %v", dialled)
+		assert.Contains(t, dialled[0], "127.0.0.1")
+	})
+
+	t.Run("counting origin receives nothing", func(t *testing.T) {
+		t.Parallel()
+		// AllowPrivate relaxes the address guard for the loopback target, so the
+		// allowlist is the *only* thing that can refuse this hop: a counting
+		// origin on its own hostname is therefore the proof that it is the
+		// allowlist doing the refusing, and that the origin was never fetched.
+		other := newIndexStub(t, "127.0.0.2:0", func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("an index may not redirect the importer to a host outside the allowlist")
+			w.WriteHeader(http.StatusOK)
+		})
+		index := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.indexURL(), http.StatusFound)
+		})
+		resolver := NewSourceResolver(SourceResolverConfig{
+			Policy: outbound.Policy{
+				AllowedHosts: []string{"127.0.0.1"},
+				AllowPrivate: true,
+			},
+			IndexTransport: transportVerifyingAs(t, index),
+		})
+		src, err := resolver.Parse(index.indexURL() + "#pdf")
+		require.NoError(t, err)
+
+		_, err = resolver.ResolveWellKnown(context.Background(), src)
+		appErr := requireAppError(t, err, http.StatusBadGateway)
+		assert.Contains(t, appErr.Message, "non-allowlisted host")
+		assert.Contains(t, appErr.Message, "127.0.0.2")
+		assert.Equal(t, 0, other.callCount(), "the non-allowlisted origin must receive no request")
+		assert.Equal(t, 1, index.callCount())
+	})
+}
+
+// TestResolveWellKnown_RedirectToHTTPSchemeIsRefused pins the other half of the
+// class-2/class-3 parity: a hop that stays on the index host but drops to plain
+// http is refused, even though the shared address guard accepts an http URL.
+func TestResolveWellKnown_RedirectToHTTPSchemeIsRefused(t *testing.T) {
+	t.Parallel()
+
+	stub := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+r.Host+wellKnownIndexPath, http.StatusFound)
+	})
+	resolver := resolverForIndex(t, stub, policyFor(t, stub))
+	src, err := resolver.Parse(stub.indexURL() + "#pdf")
+	require.NoError(t, err)
+
+	_, err = resolver.ResolveWellKnown(context.Background(), src)
+	appErr := requireAppError(t, err, http.StatusBadGateway)
+	assert.Equal(t, CodeSourceUpstream, appErr.Code)
+	assert.Contains(t, appErr.Message, "non-https")
+	assert.Equal(t, 1, stub.callCount(), "the cleartext hop is refused before a second request")
 }
 
 // TestResolveWellKnown_InjectedHTTPClientCannotBypassTheGuard pins the rule that

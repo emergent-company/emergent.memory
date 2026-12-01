@@ -49,6 +49,9 @@ import (
 //	                         git submodule, or a symlinked SKILL.md)
 //	422 source_host_not_allowed a discovery index advertises a host outside the
 //	                         operator allowlist (host class 3)
+//	422 source_entry_invalid a discovery index lists the id the caller asked for,
+//	                         but its entry is not one this server can read (a bad
+//	                         digest, an unknown type, a missing url)
 //	422 source_digest_mismatch  an artifact's bytes do not hash to the digest
 //	                         its index entry advertised
 //	502 source_upstream_error any other GitHub failure, including a rate limit,
@@ -74,6 +77,13 @@ const (
 	// a resolved tree *contains*; this is about where the index wants the fetch to
 	// go, and it is a 422 because the index, not the caller's string, is wrong.
 	CodeSourceHostNotAllowed = "source_host_not_allowed"
+	// CodeSourceEntryInvalid is a discovery index entry that the caller named and
+	// this server cannot use — a malformed digest, an unknown type, a missing
+	// url, a name that is not a lookup key. It is a 422, like
+	// source_host_not_allowed: the index, not the caller's string, is wrong, and
+	// the id is not missing, so a 404 would mislead. The message carries the
+	// entry's own defect.
+	CodeSourceEntryInvalid = "source_entry_invalid"
 	// CodeSourceDigestMismatch is an artifact whose bytes do not hash to the
 	// digest its index entry advertised — a 422: the location resolved and
 	// answered, but it served something other than what was advertised.
