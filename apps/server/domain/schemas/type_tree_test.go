@@ -412,6 +412,23 @@ func TestPreparePackTypeTreeClassifiesARefusedDeclaration(t *testing.T) {
 	}
 }
 
+// TestValidatePackTypeTreeClassifiesARefusedDeclaration is the validation-only
+// sibling of the test above: the discovery finalize's gate must make the same
+// refusal decision the apply path makes. The name check runs before any database
+// work, so a nil handle is enough to exercise it.
+func TestValidatePackTypeTreeClassifiesARefusedDeclaration(t *testing.T) {
+	err := ValidatePackTypeTree(context.Background(), nil, "project", map[string]json.RawMessage{
+		" Movie": json.RawMessage(`{"type":"object"}`),
+	})
+	refusal, ok := errors.AsType[*TypeTreeRefusal](err)
+	if !ok {
+		t.Fatalf("error = %v, want *TypeTreeRefusal", err)
+	}
+	if !strings.Contains(refusal.Error(), "whitespace") {
+		t.Fatalf("refusal = %q, want it to name the padding", refusal.Error())
+	}
+}
+
 // TestResolveTypeSetMatchesApplyTypeInheritance pins task 6.1's shared-resolution
 // contract at the pure layer: the extraction schema provider resolves a declared
 // set through ResolveTypeSet, and the compiled read fills its fields through

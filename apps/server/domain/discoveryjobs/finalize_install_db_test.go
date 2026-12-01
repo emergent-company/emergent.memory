@@ -17,9 +17,10 @@ import (
 // installed while the project holds no such install, and the pack row that does
 // exist makes a retry fail on the unique name.
 //
-// The install is made to fail with a trigger on kb.project_schemas: the pack
-// insert itself (kb.graph_schemas) still succeeds, which is exactly the state
-// the bug reports — pack created, install refused, success returned.
+// The install is made to fail with a trigger on kb.project_schemas. The pack
+// insert and the assignment now share one transaction, so the failure must roll
+// the pack row back as well and a retry is not blocked by the unique name that
+// stranded the original bug's caller.
 func TestFinalizeCreateReportsInstallFailure(t *testing.T) {
 	ctx := context.Background()
 	testDB := testdb.SetupTestDBOrFail(t, ctx, "discoveryjobs_finalize_install")
@@ -80,14 +81,14 @@ func TestFinalizeCreateReportsInstallFailure(t *testing.T) {
 	require.Contains(t, err.Error(), "install the generated schema",
 		"the error must name the failed step so the caller knows the pack is not installed")
 
-	// The pack row was written before the install failed: that is why returning
-	// success is wrong, and why the caller needs the error (a retry would hit
-	// the unique-name constraint on the pack that is already there).
+	// The pack insert and the assignment share the transaction the install
+	// failed in, so neither row survives: the caller can retry the same request
+	// instead of tripping over a pack that was created but never installed.
 	var packCount int
 	packCount, err = db.NewSelect().TableExpr("kb.graph_schemas").
 		Where("project_id = ?", projectID).Count(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, packCount, "the pack row outlives the failed install")
+	require.Equal(t, 0, packCount, "a failed install must roll the pack row back")
 
 	var installedCount int
 	installedCount, err = db.NewSelect().TableExpr("kb.project_schemas").

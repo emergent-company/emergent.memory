@@ -256,6 +256,55 @@ func asTreeRefusal(err error) error {
 // q must be a transaction: the tree lock and the reads must cover the caller's
 // insert, and WriteProjectedAncestors writes through q.
 func PreparePackTypeTree(ctx context.Context, q bun.IDB, projectID string, declarations map[string]json.RawMessage) (*PackTypePlan, error) {
+	plan, err := preparePackTypePlan(ctx, q, projectID, declarations)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeProjectedAncestors(ctx, q, projectID, plan); err != nil {
+		return nil, err
+	}
+	out := &PackTypePlan{
+		Types:     make([]PackType, 0, len(plan.parents)),
+		Projected: plan.projectedNames(),
+	}
+	for _, node := range plan.writes {
+		out.Types = append(out.Types, PackType{
+			Name:       node.Name,
+			Parent:     node.Parent,
+			Definition: declarations[node.Name],
+			Installed:  plan.isLive(node.Name),
+			Projected:  plan.isProjected(node.Name),
+		})
+	}
+	return out, nil
+}
+
+// ValidatePackTypeTree is the tree gate for a write path that installs a pack's
+// declarations without writing registry rows of its own: the discovery finalize
+// creates the pack and assigns it to the project, and the compiled read walks the
+// pack's own declarations rather than the registry. It proves exactly what
+// PreparePackTypeTree proves — the same planInstallTypeTree walk the discovery
+// apply and the pack install run (design D7/D10) — and writes nothing, because
+// this caller has no rows to write and must not materialise catalogue ancestors
+// for a pack it does not install into the registry.
+//
+// q must be a transaction: the tree lock and the reads must cover the caller's
+// insert, so a concurrent registry write cannot commit a tree this check did not
+// see.
+//
+// A refused tree is a *TypeTreeRefusal; a read or lock failure is returned as the
+// error it is.
+func ValidatePackTypeTree(ctx context.Context, q bun.IDB, projectID string, declarations map[string]json.RawMessage) error {
+	_, err := preparePackTypePlan(ctx, q, projectID, declarations)
+	return err
+}
+
+// preparePackTypePlan is the validation half PreparePackTypeTree and
+// ValidatePackTypeTree share: it normalises the declarations, takes the
+// per-project tree lock and proves the pack's tree. The caller that installs
+// registry rows writes the plan's projected ancestors; the caller that writes
+// only the pack keeps the plan private.
+func preparePackTypePlan(ctx context.Context, q bun.IDB, projectID string, declarations map[string]json.RawMessage) (*installTreePlan, error) {
 	// Refuse a spelling the row writer cannot store faithfully before taking the
 	// lock: the validator trims a name, so a padded declaration would be validated
 	// as one name and stored under another, and its definition lookup would miss.
@@ -275,23 +324,7 @@ func PreparePackTypeTree(ctx context.Context, q bun.IDB, projectID string, decla
 	if err != nil {
 		return nil, asTreeRefusal(err)
 	}
-	if err := writeProjectedAncestors(ctx, q, projectID, plan); err != nil {
-		return nil, err
-	}
-	out := &PackTypePlan{
-		Types:     make([]PackType, 0, len(plan.parents)),
-		Projected: plan.projectedNames(),
-	}
-	for _, node := range plan.writes {
-		out.Types = append(out.Types, PackType{
-			Name:       node.Name,
-			Parent:     node.Parent,
-			Definition: declarations[node.Name],
-			Installed:  plan.isLive(node.Name),
-			Projected:  plan.isProjected(node.Name),
-		})
-	}
-	return out, nil
+	return plan, nil
 }
 
 // planInstallTypeTree validates the pack's declarations against the project's
