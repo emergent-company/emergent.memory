@@ -1507,11 +1507,12 @@ func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uui
 		lock: func(tx bun.Tx) error {
 			return s.repo.AcquireObjectUpsertLock(ctx, tx, projectID, req.Type, ref.LockKey())
 		},
-		// The record belongs to the source the reference names. A source-owned
-		// HEAD with this owner may be written by it even under the exclusive
-		// policy (#1701): a typed connector's own sync is the source writing its
-		// own object, not a third party.
-		sourceID: &ref.SourceID,
+		// The record belongs to the source the reference names, and the push is
+		// that source writing its own object, not a third party: it may version
+		// an exclusive source-owned HEAD (#1701) and it is the one writer that
+		// leaves fields a person pinned locally alone (#1750).
+		sourceID:   &ref.SourceID,
+		sourcePush: true,
 	})
 }
 
@@ -1524,6 +1525,11 @@ type upsertIdentity struct {
 	// source record (external reference). It lets a source-owned HEAD be written
 	// by its owner; it is nil for a key-based upsert, which names no source.
 	sourceID *string
+	// sourcePush marks an upsert driven by a registered source's sync. Only a
+	// source push applies the local-edit overlay: an ordinary write is the
+	// person editing, so it records pins instead of being held back by them
+	// (#1750).
+	sourcePush bool
 }
 
 // upsertObject is the shared body of the upserts. The identity decides which
@@ -1633,13 +1639,15 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 			restoreName = trimName(*req.Name)
 		}
 		newVersion := &GraphObject{
-			Type:            req.Type,
-			Name:            restoreName,
-			Key:             req.Key,
-			Status:          statusForWrite(validatedProps, req.Status),
-			Assignee:        req.Assignee,
-			Namespace:       existing.Namespace,
-			Properties:      validatedProps,
+			Type:      req.Type,
+			Name:      restoreName,
+			Key:       req.Key,
+			Status:    statusForWrite(validatedProps, req.Status),
+			Assignee:  req.Assignee,
+			Namespace: existing.Namespace,
+			// A restore must not erase what a person pinned while the row was
+			// live; the source's push is still overlaid below.
+			Properties:      carryLocalEdits(existing.Properties, validatedProps),
 			Labels:          req.Labels,
 			DeletedAt:       nil,
 			ActorType:       &actorType,
@@ -1678,6 +1686,19 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 	// not clobber the ones already recorded.
 	newProps = mergeProvenanceProps(existing.Properties, newProps)
 
+	// A source-mirrored record can be overwritten by its next sync, so record
+	// what this write pinned — or, on a source push, leave the pinned fields
+	// alone (#1750). The distinction matters: an ordinary write is the person
+	// editing and records pins; a source push is the one that honours them.
+	if sourceMirrored(existing) {
+		if ident.sourcePush {
+			newProps = preserveLocalEdits(existing.Properties, newProps)
+		} else {
+			newProps = carryLocalEdits(existing.Properties, newProps)
+			newProps = recordLocalPropertyEdits(newProps, changedPropertyKeys(existing.Properties, newProps))
+		}
+	}
+
 	// Check if status changed. properties["status"] is authoritative, so an
 	// upsert that sets it must update the column even when the top-level field
 	// is absent (#2241).
@@ -1715,6 +1736,15 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 		newName = trimName(*req.Name)
 	}
 	nameChanged := !namesEqual(newName, existing.Name)
+	if sourceMirrored(existing) {
+		if ident.sourcePush && titleIsLocallyEdited(existing.Properties) {
+			// The title is pinned: the source's push leaves the person's title.
+			newName = existing.Name
+			nameChanged = false
+		} else if !ident.sourcePush && nameChanged {
+			newProps = recordLocalTitleEdit(newProps)
+		}
+	}
 
 	// Cheap property-change probe. When status and labels are unchanged the
 	// stored ContentHash isolates the properties (it hashes props+status+key+
@@ -2055,6 +2085,19 @@ func (s *Service) Patch(ctx context.Context, projectID, id uuid.UUID, req *Patch
 		resp := current.ToResponse()
 		resp.Properties = s.NormaliseDatePropertyValues(ctx, projectID, resp.Type, resp.Properties)
 		return resp, nil
+	}
+
+	// A person's edit of a source-mirrored record is pinned before the version
+	// is written: the next sync from the owning source leaves these fields
+	// alone instead of silently replacing them (#1750). The change summary above
+	// deliberately omits the pin — it records the content change, not the
+	// bookkeeping that protects it.
+	if sourceMirrored(current) {
+		newProps = recordLocalPropertyEdits(newProps, changedPropertyKeys(current.Properties, newProps))
+		if nameChanged {
+			newProps = recordLocalTitleEdit(newProps)
+		}
+		newVersion.Properties = newProps
 	}
 
 	// Only the assignee changed (no props/status/labels/key) → the stored content
