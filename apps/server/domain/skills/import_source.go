@@ -47,7 +47,15 @@ import (
 //	422 source_no_skill      the subtree resolved but holds no SKILL.md
 //	422 source_invalid_tree  the tree holds a path that cannot be imported (a
 //	                         git submodule, or a symlinked SKILL.md)
-//	502 source_upstream_error any other GitHub failure, including a rate limit
+//	422 source_host_not_allowed a discovery index advertises a host outside the
+//	                         operator allowlist (host class 3)
+//	422 source_entry_invalid a discovery index lists the id the caller asked for,
+//	                         but its entry is not one this server can read (a bad
+//	                         digest, an unknown type, a missing url)
+//	422 source_digest_mismatch  an artifact's bytes do not hash to the digest
+//	                         its index entry advertised
+//	502 source_upstream_error any other GitHub failure, including a rate limit,
+//	                         and a discovery index that cannot be read
 const (
 	// CodeSourceInvalid is the caller's own source string: an unaccepted form,
 	// a malformed owner/repo/ref/path, credentials in a URL, a host outside the
@@ -63,6 +71,23 @@ const (
 	// directory whose SKILL.md is a symbolic link, or a path that is a git
 	// submodule, whose content lives in another repository.
 	CodeSourceInvalidTree = "source_invalid_tree"
+	// CodeSourceHostNotAllowed is an index entry that advertises a host outside
+	// SKILL_IMPORT_ALLOWED_HOSTS (host class 3: a location the index chooses
+	// rather than the caller). It is not source_invalid_tree, which is about what
+	// a resolved tree *contains*; this is about where the index wants the fetch to
+	// go, and it is a 422 because the index, not the caller's string, is wrong.
+	CodeSourceHostNotAllowed = "source_host_not_allowed"
+	// CodeSourceEntryInvalid is a discovery index entry that the caller named and
+	// this server cannot use — a malformed digest, an unknown type, a missing
+	// url, a name that is not a lookup key. It is a 422, like
+	// source_host_not_allowed: the index, not the caller's string, is wrong, and
+	// the id is not missing, so a 404 would mislead. The message carries the
+	// entry's own defect.
+	CodeSourceEntryInvalid = "source_entry_invalid"
+	// CodeSourceDigestMismatch is an artifact whose bytes do not hash to the
+	// digest its index entry advertised — a 422: the location resolved and
+	// answered, but it served something other than what was advertised.
+	CodeSourceDigestMismatch = "source_digest_mismatch"
 	// CodeSourceUpstream is any other upstream failure, including a rate limit,
 	// reported as a 502.
 	CodeSourceUpstream = "source_upstream_error"
@@ -727,6 +752,14 @@ type SourceResolverConfig struct {
 	// have before the resolution refuses it. Zero means
 	// githubfetch.MaxExtractedBytes; a test tightens it.
 	MaxExtractedBytes int64
+	// IndexTransport is the base transport the shared guard wraps for the
+	// well-known index hop (outbound.NewAllowlistedClient), and it is not
+	// HTTPClient: that client is the GitHub API transport and the index hop is
+	// guarded, so using it would let an injected permissive client dial past the
+	// guard. It exists only because a test has to trust an httptest TLS
+	// certificate. Production leaves it nil, which is the shared default
+	// transport exactly; it cannot widen the address or redirect rule.
+	IndexTransport *http.Transport
 }
 
 // SourceResolver parses sources and resolves the GitHub form. It holds no

@@ -340,6 +340,86 @@ func TestFetchArchive_RefusesRedirectOffTheAllowlist(t *testing.T) {
 	assert.Equal(t, int32(1), dialled.Load(), "the redirect target must not be dialled")
 }
 
+// TestFetchArchive_RefusesRedirectToHTTPScheme pins the second half of the
+// allowlisted-hop rule: staying on the allowlisted host is not enough if the hop
+// drops to plain http. The shared address guard accepts an http URL, so this is
+// the wrap's own condition.
+func TestFetchArchive_RefusesRedirectToHTTPScheme(t *testing.T) {
+	t.Parallel()
+
+	first := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://"+r.Host+"/bundle.zip", http.StatusFound)
+	}))
+	t.Cleanup(first.Close)
+
+	f := testArchiveFetcher(t, first, nil)
+	_, _, err := f.Fetch(context.Background(), first.URL+"/bundle.zip")
+	requireAppError(t, err, http.StatusBadGateway)
+	assert.Contains(t, err.Error(), "non-https")
+}
+
+// tlsOriginOn starts a TLS origin bound to addr (empty means 127.0.0.1:0). It is
+// a manual listener because httptest.NewTLSServer always binds 127.0.0.1, and a
+// test that compares two hostnames needs two addresses.
+func tlsOriginOn(t *testing.T, addr string, h http.Handler) *httptest.Server {
+	t.Helper()
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	l, err := net.Listen("tcp", addr)
+	require.NoError(t, err)
+	srv := httptest.NewUnstartedServer(h)
+	_ = srv.Listener.Close()
+	srv.Listener = l
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestFetchArchive_FollowsRedirectOnAnotherAllowlistedHost is the control for the
+// two refusals above: the redirect condition is not "no redirects". A hop to a
+// second host the operator named is followed and the bundle extracts, which is
+// what a release asset behind a CDN or a renamed origin does. Both test origins
+// present httptest's certificate, so the client verifies it under the DNS name
+// that certificate actually carries.
+func TestFetchArchive_FollowsRedirectOnAnotherAllowlistedHost(t *testing.T) {
+	t.Parallel()
+
+	body := buildZip(t, []zipEntry{
+		{name: "demo-skill/SKILL.md", body: "---\nname: demo-skill\n---\nbody\n"},
+	})
+	second := tlsOriginOn(t, "127.0.0.2:0", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	first := tlsOriginOn(t, "", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, second.URL+"/bundle.zip", http.StatusFound)
+	}))
+
+	base, ok := first.Client().Transport.(*http.Transport)
+	require.True(t, ok)
+	base = base.Clone()
+	require.NotNil(t, base.TLSClientConfig)
+	base.TLSClientConfig = base.TLSClientConfig.Clone()
+	base.TLSClientConfig.ServerName = "example.com"
+
+	f := NewArchiveFetcher(ArchiveConfig{
+		Policy:            outbound.Policy{AllowedHosts: []string{"127.0.0.1", "127.0.0.2"}},
+		Transport:         base,
+		MaxArchiveBytes:   1 << 20,
+		MaxExtractedBytes: 1 << 20,
+		MaxFiles:          100,
+		Timeout:           10 * time.Second,
+	})
+
+	root, cleanup, err := f.Fetch(context.Background(), first.URL+"/bundle.zip")
+	require.NoError(t, err, "an allowlisted redirect must be followed")
+	t.Cleanup(cleanup)
+
+	got, err := os.ReadFile(filepath.Join(root, "demo-skill", "SKILL.md"))
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "name: demo-skill")
+}
+
 // TestFetchArchive_StreamingCapAbortsMidTransfer is the cap that must bite while
 // streaming: the origin offers 70 MiB, the fetcher's 50 MiB compressed cap is
 // crossed, and the transfer is abandoned there — the origin observes far less
