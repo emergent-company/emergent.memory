@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -37,7 +38,16 @@ import (
 // A caller-supplied token is a GitHub credential. It reaches the API hop (this
 // file) and the codeload tarball hop, and it never reaches a class-2/3 host.
 
-// Error codes a source refusal or resolution failure carries.
+// Error codes a source refusal or resolution failure carries. The status is the
+// classification's whole point, so it is stated here rather than inferred:
+//
+//	400 source_invalid       the caller's own source string (form, host, path,
+//	                         owner/repo, ref), or a local path (ErrNotASource)
+//	404 source_not_found     GitHub's indistinguishable 404
+//	422 source_no_skill      the subtree resolved but holds no SKILL.md
+//	422 source_invalid_tree  the tree holds a path that cannot be imported (a
+//	                         git submodule, or a symlinked SKILL.md)
+//	502 source_upstream_error any other GitHub failure, including a rate limit
 const (
 	// CodeSourceInvalid is the caller's own source string: an unaccepted form,
 	// a malformed owner/repo/ref/path, credentials in a URL, a host outside the
@@ -191,23 +201,88 @@ func (s Source) Describe() string {
 	return s.Raw
 }
 
-// Identity is the canonical identity of one source: the string a stored
-// provenance record and the idempotency check compare, so the same repository
-// written two ways is one source and not two. GitHub's owner and repository
-// names are case-insensitive and are lowercased at parse; a ref and a path are
-// case-sensitive in git and are kept exactly as written. Stored rows should
-// carry Identity(), not Describe(), because the form-specific prefix is what
-// keeps an archive URL from colliding with a repository of the same name.
+// Identity is the stable identity of one source: the `metadata.origin_id` D2
+// stores and the idempotency check compares. It names *what* the skill is, not
+// *which version* of it, so a ref never appears: `@v1.2.0` and `@v1.3.0` of the
+// same subtree are one identity, and the resolved revision lives in
+// `metadata.origin_commit` instead (3.5/3.6). Otherwise a version bump would
+// mint a new row and the replace-on-different-`files_hash` path could never
+// fire.
+//
+// The spellings are D2's:
+//
+//	github:<owner>/<repo>[:<path>]   — path is repository-relative, omitting it
+//	                                  names the repository root (no trailing ":")
+//	archive:<url>
+//	well-known:<index-url>[#<id>]
+//
+// The GitHub owner and repository are lowercased (GitHub is case-insensitive)
+// while the path keeps its case, because the path is case-sensitive in git. The
+// URLs are canonicalised for the parts that are case-insensitive — scheme, host
+// and the scheme's default port — and carry no fragment, while the path and the
+// query keep their case and order.
 func (s Source) Identity() string {
 	switch {
 	case s.IsGitHub():
-		return "github:" + s.Describe()
+		identity := "github:" + s.Owner + "/" + s.Repo
+		if s.Path != "" {
+			identity += ":" + s.Path
+		}
+		return identity
 	case s.Form == FormWellKnown:
-		return "well-known:" + s.Describe()
+		identity := "well-known:" + canonicalURLString(s.IndexURL)
+		if s.IndexID != "" {
+			identity += "#" + s.IndexID
+		}
+		return identity
 	case s.Form == FormArchiveURL:
-		return "archive:" + s.ArchiveURL
+		return "archive:" + canonicalURLString(s.ArchiveURL)
 	}
 	return s.Raw
+}
+
+// canonicalURLString renders a URL with the parts that are case-insensitive
+// normalised and the scheme's default port dropped, so one location written two
+// ways is one identity. The path is kept exactly (a path is case-sensitive) and
+// the query is left alone including its parameter order (reordering a query can
+// change what a server answers). A fragment is dropped: the well-known entry id
+// is a field, and an archive URL may not carry one.
+func canonicalURLString(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		// ParseSource only produces a URL that parsed, so this is unreachable; a
+		// byte-for-byte fallback is still better than an empty identity.
+		return raw
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if isDefaultPort(u.Scheme, port) {
+		port = ""
+	}
+	switch {
+	case port != "":
+		u.Host = net.JoinHostPort(host, port)
+	case strings.Contains(host, ":"):
+		// An IPv6 literal is bracketed again; Hostname() strips the brackets.
+		u.Host = "[" + host + "]"
+	default:
+		u.Host = host
+	}
+	u.Fragment = ""
+	return u.String()
+}
+
+// isDefaultPort reports whether port is the scheme's default, which is the one
+// spelling that adds nothing to an identity.
+func isDefaultPort(scheme, port string) bool {
+	switch scheme {
+	case "https":
+		return port == "443"
+	case "http":
+		return port == "80"
+	}
+	return false
 }
 
 // ParseSource parses one caller-supplied source string under policy, the
@@ -405,16 +480,23 @@ func parseGitHubShorthand(raw, body string) (Source, error) {
 	return src, nil
 }
 
-// maxRefBytes bounds a ref. Git documents no length cap, but a ref is a
-// sequence of path components on whatever host checks the repository out, and a
-// component longer than 255 bytes is refused by common filesystems; a ref past
-// that is a mistake or a probe, not a branch.
-const maxRefBytes = 255
+// maxRefSegmentBytes bounds one ref component. This is per segment, not per
+// ref: a ref is stored as path components on whatever host checks the repository
+// out, and common filesystems refuse a name longer than 255 bytes, while a
+// slash-bearing ref (release/2024/01/…) may legitimately exceed 255 bytes in
+// total. A component past the limit is a mistake or a probe, not a branch.
+const maxRefSegmentBytes = 255
 
 // validateRef accepts a ref git itself can hold and that the request path can
 // carry: per segment, no empty segment (so no leading, trailing or doubled "/"),
 // no component beginning with "." (which covers "." and ".."), no component
-// ending in "." or ".lock", and only the characters githubfetch.RefRe admits.
+// ending in "." or ".lock", at most 255 bytes per component, and only the
+// characters githubfetch.RefRe admits.
+//
+// RefRe is the codeload path's own rule and is inherited deliberately, even
+// though git permits a few characters it excludes ("%", "!", "@"): a ref that
+// the later tarball hop would refuse must be refused here, at parse, rather than
+// becoming a 502 after a commit was already resolved.
 //
 // It runs at parse time on purpose. A ref like "a/./b" used to pass the old
 // checks and then fail inside the request path with a plain error, which the
@@ -423,9 +505,6 @@ const maxRefBytes = 255
 func validateRef(ref string) error {
 	if ref == "" {
 		return errors.New("a source names an empty ref; drop the @ or name a branch, tag or commit")
-	}
-	if len(ref) > maxRefBytes {
-		return fmt.Errorf("ref %q is longer than %d bytes", ref, maxRefBytes)
 	}
 	if !githubfetch.RefRe.MatchString(ref) || strings.Contains(ref, "..") {
 		return fmt.Errorf("ref %q is invalid", ref)
@@ -443,6 +522,8 @@ func validateRef(ref string) error {
 			return fmt.Errorf("ref %q has a segment ending with a dot", ref)
 		case strings.HasSuffix(segment, ".lock"):
 			return fmt.Errorf("ref %q has a .lock segment, which git refuses", ref)
+		case len(segment) > maxRefSegmentBytes:
+			return fmt.Errorf("ref %q has a segment longer than %d bytes", ref, maxRefSegmentBytes)
 		}
 	}
 	return nil
@@ -720,18 +801,12 @@ func expandCandidates(src Source, commit string, entries []github.TreeEntry) ([]
 		}
 	}
 
-	// A symlinked SKILL.md cannot be installed: both extractors refuse every
-	// non-regular entry, so this names the path before a candidate is offered for
-	// something the install would then fail on.
-	for _, entry := range entries {
-		if inRoot(entry.Path) && path.Base(entry.Path) == SkillDirFile && entry.IsSymlink() {
-			return nil, invalidTree(fmt.Sprintf(
-				"%s in %s at %s is a symbolic link, which a skill import cannot install; replace it with a regular file",
-				entry.Path, src.Describe(), commit))
-		}
-	}
-
 	dirs := make(map[string]struct{})
+	// skillFile records the SKILL.md entry per candidate directory, so the
+	// installability check below is scoped to the candidates actually offered.
+	// Checking every symlink under the root instead would refuse a perfectly
+	// installable skill just because it ships a symlinked reference document.
+	skillFile := make(map[string]github.TreeEntry)
 	exists := root == ""
 	for _, entry := range entries {
 		if !inRoot(entry.Path) {
@@ -746,6 +821,7 @@ func expandCandidates(src Source, commit string, entries []github.TreeEntry) ([]
 			dir = ""
 		}
 		dirs[dir] = struct{}{}
+		skillFile[dir] = entry
 	}
 
 	if !exists {
@@ -763,8 +839,12 @@ func expandCandidates(src Source, commit string, entries []github.TreeEntry) ([]
 	}
 
 	// A root that is itself a skill is one candidate: its subtree is that skill's
-	// bundle, not a collection.
-	if _, ok := dirs[root]; ok {
+	// bundle, not a collection. Only this skill's own SKILL.md decides whether it
+	// is installable, so a nested directory's symlinked SKILL.md is not in the way.
+	if entry, ok := skillFile[root]; ok {
+		if entry.IsSymlink() {
+			return nil, symlinkedSkillFile(entry.Path, src.Describe(), commit)
+		}
 		return []SourceCandidate{candidate(root)}, nil
 	}
 
@@ -778,11 +858,28 @@ func expandCandidates(src Source, commit string, entries []github.TreeEntry) ([]
 	if len(paths) == 0 {
 		return nil, noSkillBelow(src, commit, entries, root)
 	}
+	// A candidate whose own SKILL.md is a symbolic link could never be installed:
+	// both extractors refuse every non-regular entry. Name the path now rather
+	// than offering a candidate the install would then fail on.
+	for _, dir := range paths {
+		if entry, ok := skillFile[dir]; ok && entry.IsSymlink() {
+			return nil, symlinkedSkillFile(entry.Path, src.Describe(), commit)
+		}
+	}
 	out := make([]SourceCandidate, len(paths))
 	for i, dir := range paths {
 		out[i] = candidate(dir)
 	}
 	return out, nil
+}
+
+// symlinkedSkillFile is the 422 for a candidate file that exists but cannot be
+// installed: a SKILL.md that is a symbolic link. It names both the path and the
+// commit so the caller can look at exactly that entry.
+func symlinkedSkillFile(path, source, commit string) *apperror.Error {
+	return invalidTree(fmt.Sprintf(
+		"%s in %s at %s is a symbolic link, which a skill import cannot install; replace it with a regular file",
+		path, source, commit))
 }
 
 // noSkillBelow is the 422 for a subtree that resolved but holds no skill. It
@@ -793,6 +890,11 @@ func noSkillBelow(src Source, commit string, entries []github.TreeEntry, root st
 	seen := make(map[string]struct{})
 	for _, entry := range entries {
 		if root != "" && entry.Path != root && !strings.HasPrefix(entry.Path, root+"/") {
+			continue
+		}
+		// A directory is named by its children (below), so naming the directory
+		// entry itself too would report "docs, docs/" for one directory.
+		if entry.Type != "blob" {
 			continue
 		}
 		// Name the entry at the level asked about: the first segment below the

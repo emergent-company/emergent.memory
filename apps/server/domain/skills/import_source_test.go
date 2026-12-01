@@ -309,7 +309,10 @@ func TestParseSource_Forms(t *testing.T) {
 func TestParseSource_CanonicalIdentity(t *testing.T) {
 	t.Parallel()
 
-	want := "github:acme/skills@v1.2.0#Skills/PDF"
+	// D2: github:owner/repo:path, no revision. Two refs of the same subtree are
+	// one identity — that is what lets 3.6 replace on a changed files_hash when a
+	// version bumps — while the path stays case-sensitive.
+	want := "github:acme/skills:Skills/PDF"
 	spellings := []string{
 		"github:Acme/Skills@v1.2.0#Skills/PDF",
 		"ACME/skills@v1.2.0#Skills/PDF",
@@ -332,17 +335,97 @@ func TestParseSource_CanonicalIdentity(t *testing.T) {
 		})
 	}
 
-	// A different ref or path is a different source, so the identity is not
-	// collapsing what must stay distinct.
+	// The same subtree at a different ref, or with no ref at all, is the same
+	// identity: a ref is a revision, not part of what the skill is.
 	for _, raw := range []string{
 		"acme/skills@v1.2.1#Skills/PDF",
+		"acme/skills@main#Skills/PDF",
+		"acme/skills#Skills/PDF",
+		"github:ACME/Skills@refs/tags/v9#Skills/PDF",
+	} {
+		src, err := ParseSource(raw, allowArtifacts)
+		require.NoError(t, err)
+		assert.Equal(t, want, src.Identity(), "%s names the same subtree and must share its identity", raw)
+	}
+
+	// The repository root has no trailing colon: github:owner/repo.
+	for _, raw := range []string{
+		"acme/skills",
+		"github:ACME/Skills.git@v1.2.0",
+		"https://github.com/Acme/Skills/tree/main",
+	} {
+		src, err := ParseSource(raw, allowArtifacts)
+		require.NoError(t, err)
+		assert.Equal(t, "github:acme/skills", src.Identity(), "root spelling for %s", raw)
+	}
+
+	// A different path is a different skill, including one that differs only in
+	// case: git paths are case-sensitive.
+	for _, raw := range []string{
 		"acme/skills@v1.2.0#Skills/pdf",
-		"acme/skills@v1.2.0",
+		"acme/skills@v1.2.0#Skills/PDF/extra",
 	} {
 		src, err := ParseSource(raw, allowArtifacts)
 		require.NoError(t, err)
 		assert.NotEqual(t, want, src.Identity(), "%s must not collapse onto %s", raw, want)
 	}
+}
+
+// TestSource_IdentityNonGitHub pins the archive and well-known spellings: the
+// parts of a URL that are case-insensitive are normalised for the identity, the
+// default port is dropped, and the path keeps its case because a path is not
+// case-insensitive. The query is neither reordered nor normalised.
+func TestSource_IdentityNonGitHub(t *testing.T) {
+	t.Parallel()
+
+	const archive = "archive:https://artifacts.example.com/x.zip"
+	for _, raw := range []string{
+		"https://artifacts.example.com/x.zip",
+		"https://ARTIFACTS.example.com/x.zip",
+		"https://Artifacts.Example.COM:443/x.zip",
+	} {
+		src, err := ParseSource(raw, allowArtifacts)
+		require.NoError(t, err)
+		assert.Equal(t, archive, src.Identity(), "one archive, one identity for %s", raw)
+	}
+
+	// A path is case-sensitive, so the uppercase path is a different archive.
+	upper, err := ParseSource("https://artifacts.example.com/A.zip", allowArtifacts)
+	require.NoError(t, err)
+	assert.NotEqual(t, archive, upper.Identity())
+
+	// Query parameters keep their order: reordering them can change the response.
+	first, err := ParseSource("https://artifacts.example.com/x.zip?a=1&b=2", allowArtifacts)
+	require.NoError(t, err)
+	second, err := ParseSource("https://artifacts.example.com/x.zip?b=2&a=1", allowArtifacts)
+	require.NoError(t, err)
+	assert.NotEqual(t, first.Identity(), second.Identity())
+
+	// The well-known identity re-attaches the entry id, which is not part of the
+	// stored index URL.
+	const index = "well-known:https://artifacts.example.com/.well-known/agent-skills/index.json"
+	entry, err := ParseSource("https://ARTIFACTS.example.com/.well-known/agent-skills/index.json#pdf", allowArtifacts)
+	require.NoError(t, err)
+	assert.Equal(t, index+"#pdf", entry.Identity())
+	assert.Equal(t, "https://ARTIFACTS.example.com/.well-known/agent-skills/index.json", entry.IndexURL,
+		"the stored index URL keeps the caller's spelling but carries no fragment")
+
+	noID, err := ParseSource("https://artifacts.example.com/.well-known/agent-skills/index.json", allowArtifacts)
+	require.NoError(t, err)
+	assert.Equal(t, index, noID.Identity())
+}
+
+// TestParseSource_RefSegmentLimit pins that the byte limit is per ref
+// component, not per ref: a slash-bearing branch may exceed 255 bytes in total
+// as long as every component is inside the filesystem's name limit.
+func TestParseSource_RefSegmentLimit(t *testing.T) {
+	t.Parallel()
+
+	multi := "acme/skills@" + strings.Repeat("a", 130) + "/" + strings.Repeat("b", 130)
+	src, err := ParseSource(multi, allowArtifacts)
+	require.NoError(t, err)
+	assert.Len(t, src.Ref, 261, "a two-component ref may exceed 255 bytes in total")
+	assert.Equal(t, "github:acme/skills", src.Identity(), "a ref is not part of the identity")
 }
 
 // TestParseSource_RefusesWithoutRequest proves the ordering the spec requires:
@@ -674,7 +757,9 @@ func TestResolveGitHub_PathRefusals(t *testing.T) {
 	t.Parallel()
 
 	const tree = `{"truncated":false,"tree":[
+		{"path":"skills","type":"tree","mode":"040000","sha":"t1"},
 		{"path":"skills/readme.md","type":"blob","sha":"a","size":1},
+		{"path":"skills/sub","type":"tree","mode":"040000","sha":"t2"},
 		{"path":"skills/sub/notes.md","type":"blob","sha":"b","size":1},
 		{"path":"other/SKILL.md","type":"blob","sha":"c","size":1}
 	]}`
@@ -723,7 +808,8 @@ func TestResolveGitHub_UninstallableTree(t *testing.T) {
 	const tree = `{"truncated":false,"tree":[
 		{"path":"vendor/lib","type":"commit","mode":"160000","sha":"sub"},
 		{"path":"skills/pdf/SKILL.md","type":"blob","mode":"120000","sha":"link","size":20},
-		{"path":"skills/xlsx/SKILL.md","type":"blob","mode":"100644","sha":"b","size":1}
+		{"path":"skills/xlsx/SKILL.md","type":"blob","mode":"100644","sha":"b","size":1},
+		{"path":"skills/xlsx/references/link.md","type":"blob","mode":"120000","sha":"l","size":5}
 	]}`
 	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -774,6 +860,38 @@ func TestResolveGitHub_UninstallableTree(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []SourceCandidate{{Path: "skills/xlsx", Name: "xlsx"}}, resolved.Candidates)
 	})
+}
+
+// TestResolveGitHub_RootSkillIgnoresNestedSymlink pins the scope of the symlink
+// refusal: a repository root that is itself a skill is one candidate, and only
+// its own SKILL.md decides whether it can be installed. A skill that ships a
+// symlinked reference document — or even a nested directory whose SKILL.md is a
+// link — is still installable, so refusing the whole tree would reject a valid
+// import.
+func TestResolveGitHub_RootSkillIgnoresNestedSymlink(t *testing.T) {
+	t.Parallel()
+
+	const tree = `{"truncated":false,"tree":[
+		{"path":"SKILL.md","type":"blob","mode":"100644","sha":"r","size":1},
+		{"path":"references/link.md","type":"blob","mode":"120000","sha":"l","size":5},
+		{"path":"examples/SKILL.md","type":"blob","mode":"120000","sha":"e","size":5}
+	]}`
+	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/skills/commits/main":
+			_, _ = w.Write([]byte(testCommit))
+		case "/repos/acme/skills/git/trees/" + testCommit:
+			writeJSON(t, w, tree)
+		default:
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+	})
+	resolver := resolverFor(stub, allowArtifacts)
+	src, err := resolver.Parse("acme/skills@main")
+	require.NoError(t, err)
+	resolved, err := resolver.ResolveGitHub(context.Background(), src, "")
+	require.NoError(t, err)
+	assert.Equal(t, []SourceCandidate{{Path: "", Name: "skills"}}, resolved.Candidates)
 }
 
 // TestSource_HostClass pins the host-class table the policy relies on: only the
