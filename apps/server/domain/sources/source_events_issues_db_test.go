@@ -42,7 +42,33 @@ func (f *fakeIssueWorkStore) FindHeadObjectByExternalRef(context.Context, string
 	return f.head, nil
 }
 
-func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
+// insertIssueWorkRule backs a runtime agent with a definition whose GitHubIssue
+// rule picks up `pickup`, and links the agent to it. Ingest only starts work on
+// a lane the bound agent's rule declares (githubIssueStartAllowed), so a test
+// that pins the claim/start path has to declare one. Naming the pack's initial
+// lane (`backlog`) is the "auto-start on ingest" configuration; naming `ready`
+// is the shipped one, where a human board move is the only start signal.
+func insertIssueWorkRule(t *testing.T, ctx context.Context, db *testdb.TestDB, projectID, agentID uuid.UUID, pickup string) string {
+	t.Helper()
+	defID := uuid.New()
+	workConfig := `{"objectRules":[{"objectType":"GitHubIssue","triggers":[{"status":"` + pickup + `"}]}]}`
+	_, err := db.DB.ExecContext(ctx,
+		`INSERT INTO kb.agent_definitions (id, project_id, name, visibility, work_config) VALUES (?, ?, 'Issue coding', 'project', ?::jsonb)`,
+		defID, projectID, workConfig)
+	require.NoError(t, err)
+	_, err = db.DB.ExecContext(ctx, `UPDATE kb.agents SET agent_definition_id = ? WHERE id = ?`, defID, agentID)
+	require.NoError(t, err)
+	return defID.String()
+}
+
+// TestSourceEventDispatcherIssueLandsInBacklog pins the start gate for a newly
+// ingested issue: with a rule that picks up `ready` (the shipped `coding`
+// agent), the delivery lands the issue in the `backlog` lane, claims nothing on
+// GitHub, assigns nothing and starts no run. The dispatch provenance is still
+// stamped, because the human board move that starts the work needs it: the
+// reconciler's unassigned-backfill guard skips an issue with neither an assignee
+// nor a provable source_trigger_id.
+func TestSourceEventDispatcherIssueLandsInBacklog(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
 	}
@@ -59,6 +85,7 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id) VALUES (?, ?, 'definition', '', ?)`, agentID, "coding-agent", projectID)
 	require.NoError(t, err)
+	insertIssueWorkRule(t, ctx, db, projectID, agentID, GitHubIssueReadyStatus)
 
 	keyHex, err := cryptoutil.GenerateKey()
 	require.NoError(t, err)
@@ -86,7 +113,7 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 	require.NoError(t, repo.CreateSourceTrigger(ctx, trigger))
 
 	liveLabels := "[]"
-	var assignedPath, labelsPath, commentPath, commentBody string
+	var assignedPath, labelsPath, commentPath string
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
@@ -108,8 +135,6 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"name":"status: in-progress"},{"name":"manager: memory-coding"},{"name":"claimed-by: ` + sourceID.String() + `"}]`))
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/737/comments":
 			commentPath = r.URL.Path
-			body, _ := io.ReadAll(r.Body)
-			commentBody = string(body)
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":1}`))
 		default:
@@ -134,9 +159,12 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 
 	require.NotNil(t, store.req)
 	require.Equal(t, "GitHubIssue", store.req.Type)
-	require.Equal(t, "coding-agent", *store.req.Assignee)
-	require.Equal(t, "ready", *store.req.Status)
-	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"])
+	require.Nil(t, store.req.Assignee, "a new issue is not routed to the agent until a human starts it")
+	require.Equal(t, GitHubIssueInitialStatus, *store.req.Status,
+		"a new issue lands in the backlog lane, never in the rule's pickup lane")
+	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"],
+		"the provenance a human board move needs is stamped on ingest")
+	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
 	_, hasInvocation := store.req.Properties["run_invocation"]
 	require.False(t, hasInvocation, "invocation must not be trusted from graph properties")
 
@@ -155,21 +183,31 @@ func TestSourceEventDispatcherIssueAutoStart(t *testing.T) {
 
 	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-issue")
 	require.NoError(t, err)
-	require.Equal(t, SourceEventDispatched, ev.State)
-	require.Equal(t, "/repos/owner/repo/issues/737/assignees", assignedPath)
-	require.Equal(t, "/repos/owner/repo/issues/737/labels", labelsPath)
-	require.Equal(t, "/repos/owner/repo/issues/737/comments", commentPath)
-	require.Contains(t, commentBody, "coding-agent")
+	require.Equal(t, SourceEventSkipped, ev.State, "landing an issue in the backlog starts no work")
+	// Nothing was written to GitHub: no claim labels, no assignee, no receipt.
+	// The issue stays free for the human and for a peer lane until a human
+	// starts it on the board.
+	require.Empty(t, assignedPath, "ingest must not assign the GitHub issue")
+	require.Empty(t, labelsPath, "ingest must not write claim labels")
+	require.Empty(t, commentPath, "ingest must not post a claim receipt")
 	labels, ok := store.req.Properties["labels"].([]any)
 	require.True(t, ok)
-	require.Contains(t, labels, "manager: memory-coding")
+	require.Contains(t, labels, "bug", "the board mirrors the issue's labels without writing any")
 
-	// A peer claim must not create a board item or start work.
+	// A peer claim is mirrored, not adjudicated: ingest cannot see it without a
+	// GitHub read, and it does not need to. The item still lands in the backlog
+	// with the peer's labels on it, so the board move into the pickup lane is
+	// refused by the agents-side foreign-claim guard (skipForeignIssueClaim).
 	liveLabels = `[{"name":"status: in-progress"},{"name":"manager: peer-lane"}]`
 	store.req = nil
 	peerBody := []byte(`{"action":"opened","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[{"name":"status: in-progress"},{"name":"manager: peer-lane"}],"user":{"login":"mkucharz","type":"User"}}}`)
 	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-issue-peer", signWebhook(webhookSecret, peerBody), peerBody))
-	require.Nil(t, store.req, "a peer claim must not create or start a Memory work item")
+	require.NotNil(t, store.req, "a peer claim still lands the issue in the backlog")
+	require.Equal(t, GitHubIssueInitialStatus, *store.req.Status)
+	require.Nil(t, store.req.Assignee)
+	peerLabels, ok := store.req.Properties["labels"].([]any)
+	require.True(t, ok)
+	require.Contains(t, peerLabels, "manager: peer-lane")
 	ev, err = repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-issue-peer")
 	require.NoError(t, err)
 	require.Equal(t, SourceEventSkipped, ev.State)
@@ -238,6 +276,10 @@ func TestSourceEventDispatcherIssueClaimDegradesAndDispatches(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id) VALUES (?, ?, 'definition', '', ?)`, agentID, "coding-agent", projectID)
 	require.NoError(t, err)
+	// This test pins the claim-write path, which only runs when ingest starts
+	// work. A rule that picks up the initial lane is the auto-start-on-ingest
+	// configuration; the shipped rule picks up `ready` and leaves ingest idle.
+	insertIssueWorkRule(t, ctx, db, projectID, agentID, GitHubIssueInitialStatus)
 
 	keyHex, err := cryptoutil.GenerateKey()
 	require.NoError(t, err)
@@ -330,7 +372,7 @@ func TestSourceEventDispatcherIssueClaimDegradesAndDispatches(t *testing.T) {
 
 	require.NotNil(t, store.req, "a dropped claim label must not cancel the board item")
 	require.Equal(t, "coding-agent", *store.req.Assignee)
-	require.Equal(t, "ready", *store.req.Status)
+	require.Equal(t, GitHubIssueInitialStatus, *store.req.Status)
 	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"],
 		"the trigger id must not depend on the mirrored assignee")
 	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
@@ -346,10 +388,13 @@ func TestSourceEventDispatcherIssueClaimDegradesAndDispatches(t *testing.T) {
 
 	// Post-condition: the persisted item cannot dispatch, so the delivery must
 	// be recorded failed with the reason rather than a healthy `dispatched`.
+	// The head has no status, so the delivery still enters the board (as a new
+	// item does) and therefore still starts work — that is what makes this an
+	// assertion about the write, not about the gate.
 	dropClaimLabels = false
 	store.req = nil
 	store.head = &graph.GraphObject{
-		CanonicalID: uuid.New(), Type: "GitHubIssue", Status: ptr("ready"), Assignee: ptr(""),
+		CanonicalID: uuid.New(), Type: "GitHubIssue", Assignee: ptr(""),
 		Properties: map[string]any{},
 	}
 	err = dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-no-assignee", signWebhook(webhookSecret, body), body)
@@ -525,9 +570,10 @@ func ptr(s string) *string { return &s }
 // assignee and a receipt promising a PR — and only then discover the executor
 // refuses the run with "agent is disabled". That claim made the issue read as
 // "taken" while nobody owned it, and `claim-issue.sh --scan` skipped it. The
-// delivery must instead touch nothing on GitHub, mirror the board item without
-// the dispatch markers or an assignee, and record the skip with the reason; once
-// the agent is enabled again, a later delivery must still claim and start it.
+// delivery must instead touch nothing on GitHub, mirror the board item without an
+// assignee, and record the skip with the reason; the item keeps its dispatch
+// provenance so a human board move can still start it, and once the agent is
+// enabled again a later delivery must still claim and start it.
 func TestSourceEventDispatcherIssueDisabledAgentDoesNotClaim(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
@@ -546,6 +592,7 @@ func TestSourceEventDispatcherIssueDisabledAgentDoesNotClaim(t *testing.T) {
 	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id, enabled)
 		VALUES (?, ?, 'definition', '', ?, false)`, agentID, "coding-agent", projectID)
 	require.NoError(t, err)
+	insertIssueWorkRule(t, ctx, db, projectID, agentID, GitHubIssueInitialStatus)
 
 	keyHex, err := cryptoutil.GenerateKey()
 	require.NoError(t, err)
@@ -616,11 +663,13 @@ func TestSourceEventDispatcherIssueDisabledAgentDoesNotClaim(t *testing.T) {
 	require.Equal(t, 0, countSourceRuns(t, db, agentID), "a disabled agent must not start a run")
 	require.NotNil(t, store.req, "the issue is still mirrored onto the board")
 	require.Nil(t, store.req.Assignee, "a disabled agent must not assign the board item")
-	require.Equal(t, "ready", *store.req.Status)
-	for _, key := range []string{"source_trigger_id", agents.SourceDispatchedByProperty} {
-		_, stamped := store.req.Properties[key]
-		require.False(t, stamped, "a disabled agent must not stamp %s: the issue stays free", key)
-	}
+	require.Equal(t, GitHubIssueInitialStatus, *store.req.Status)
+	// The provenance is not a claim: it names the trigger row the board re-reads
+	// its invocation from, and it is what lets a human board move start the item
+	// later (an unassigned issue with no provable trigger is treated as a backfill
+	// and skipped). Nothing on GitHub is touched either way.
+	require.Equal(t, trigger.ID.String(), store.req.Properties["source_trigger_id"])
+	require.Equal(t, "coding-agent", store.req.Properties[agents.SourceDispatchedByProperty])
 	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-disabled")
 	require.NoError(t, err)
 	require.Equal(t, SourceEventSkipped, ev.State)
