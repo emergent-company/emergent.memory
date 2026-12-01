@@ -858,13 +858,18 @@ func walkFetchedSkillRoot(root string, transportNamed bool) (*Bundle, []string, 
 // one narrowed with select — would find two rows for the origin and refuse it for
 // good. A repository source is the form that carries several skills, because each
 // GitHub candidate has its own identity.
+//
+// The root is the one directory that is both a skill and the parent of other
+// skills, so when it holds a SKILL.md the walk still descends into it: the root is
+// enumerated like any other directory, with its candidate first (its path is "",
+// which the plan renders as the archive root). Returning the root alone hid every
+// nested skill from rejectMultiSkillTree — the archive installed one skill and
+// dropped the rest without a word — so the tree's whole skill set is materialised
+// before the rule sees it.
 func (h *Handler) candidatesFromTree(root string) ([]importCandidate, error) {
+	rootIsSkill := false
 	if _, err := os.Stat(filepath.Join(root, SkillDirFile)); err == nil {
-		bundle, warnings, err := walkFetchedSkillRoot(root, true)
-		if err != nil {
-			return nil, err
-		}
-		return []importCandidate{newImportCandidate("", bundle, warnings)}, nil
+		rootIsSkill = true
 	}
 
 	var dirs []string
@@ -880,6 +885,13 @@ func (h *Handler) candidatesFromTree(root string) ([]importCandidate, error) {
 		if p != root {
 			found = append(found, filepath.ToSlash(mustRel(root, p)))
 		}
+		if p == root {
+			// The root is materialised last and only when it is itself a skill:
+			// its walk stages (renames) the directory, so every nested skill has to
+			// be read first. The root is never skipped, because a nested skill
+			// directory still has to be found when the root holds a SKILL.md.
+			return nil
+		}
 		if _, statErr := os.Stat(filepath.Join(p, SkillDirFile)); statErr != nil {
 			return nil
 		}
@@ -889,7 +901,7 @@ func (h *Handler) candidatesFromTree(root string) ([]importCandidate, error) {
 	if walkErr != nil {
 		return nil, apperror.NewInternal("failed to read the archive", walkErr)
 	}
-	if len(dirs) == 0 {
+	if len(dirs) == 0 && !rootIsSkill {
 		sort.Strings(found)
 		message := "no SKILL.md was found in the archive; an archive source must contain a skill directory with a SKILL.md"
 		if len(found) > 0 {
@@ -901,17 +913,22 @@ func (h *Handler) candidatesFromTree(root string) ([]importCandidate, error) {
 		return nil, &apperror.Error{HTTPStatus: http.StatusUnprocessableEntity, Code: CodeSourceNoSkill, Message: message}
 	}
 
-	candidates := make([]importCandidate, 0, len(dirs))
+	candidates := make([]importCandidate, 0, len(dirs)+1)
 	for _, dir := range dirs {
-		rel := ""
-		if dir != root {
-			rel = filepath.ToSlash(mustRel(root, dir))
-		}
+		rel := filepath.ToSlash(mustRel(root, dir))
 		bundle, warnings, err := WalkSkillDir(os.DirFS(root), rel)
 		if err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, newImportCandidate(rel, bundle, warnings))
+	}
+	if rootIsSkill {
+		bundle, warnings, err := walkFetchedSkillRoot(root, true)
+		if err != nil {
+			return nil, err
+		}
+		// The root's path is "" — the plan renders it as the archive root.
+		candidates = append([]importCandidate{newImportCandidate("", bundle, warnings)}, candidates...)
 	}
 	if err := rejectMultiSkillTree(candidates); err != nil {
 		return nil, err
