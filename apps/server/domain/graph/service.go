@@ -1500,6 +1500,11 @@ func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uui
 		lock: func(tx bun.Tx) error {
 			return s.repo.AcquireObjectUpsertLock(ctx, tx, projectID, req.Type, ref.LockKey())
 		},
+		// The record belongs to the source the reference names. A source-owned
+		// HEAD with this owner may be written by it even under the exclusive
+		// policy (#1701): a typed connector's own sync is the source writing its
+		// own object, not a third party.
+		sourceID: &ref.SourceID,
 	})
 }
 
@@ -1508,6 +1513,10 @@ func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uui
 type upsertIdentity struct {
 	find func(bun.IDB) (*GraphObject, error)
 	lock func(bun.Tx) error
+	// sourceID is the source the identity belongs to, when the identity is a
+	// source record (external reference). It lets a source-owned HEAD be written
+	// by its owner; it is nil for a key-based upsert, which names no source.
+	sourceID *string
 }
 
 // upsertObject is the shared body of the upserts. The identity decides which
@@ -1536,6 +1545,14 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 	// Check if object already exists
 	existing, err := ident.find(tx.Tx)
 	if err != nil {
+		return nil, false, err
+	}
+
+	// An upsert that lands on a source-owned object under the exclusive policy
+	// is refused exactly like a PATCH unless the upsert is the owner writing its
+	// own record: otherwise the edit is silently overwritten on the source's next
+	// push (#1701).
+	if err := s.repo.GuardSourceOwnedWriteForSource(ctx, tx.Tx, projectID, existing, ident.sourceID); err != nil {
 		return nil, false, err
 	}
 
@@ -1837,6 +1854,13 @@ func (s *Service) Patch(ctx context.Context, projectID, id uuid.UUID, req *Patch
 		return nil, apperror.ErrBadRequest.WithMessage("cannot patch deleted object")
 	}
 
+	// A source-owned object whose owner opted into exclusive writes is a mirror
+	// of the source, not a document this endpoint may version (#1701). The
+	// refusal happens under the advisory lock so it cannot race a changeset.
+	if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, current); err != nil {
+		return nil, err
+	}
+
 	actorType, actorID := actorFromContext(ctx, actorID)
 	workCfg, err := s.objectTypeWorkConfig(ctx, projectID, current.Type)
 	if err != nil {
@@ -2084,6 +2108,12 @@ func (s *Service) Delete(ctx context.Context, projectID, id uuid.UUID, actorID *
 		return apperror.ErrBadRequest.WithMessage("object already deleted")
 	}
 
+	// Tombstoning is a version write like any other, so an exclusive source's
+	// object cannot be deleted by a non-source writer (#1701).
+	if err := s.repo.GuardSourceOwnedWrite(ctx, s.repo.DB(), projectID, current); err != nil {
+		return err
+	}
+
 	tx, err := s.repo.BeginTx(ctx)
 	if err != nil {
 		return apperror.ErrDatabase.WithInternal(err)
@@ -2197,6 +2227,12 @@ func (s *Service) Restore(ctx context.Context, projectID, id uuid.UUID, actorID 
 	// Re-fetch HEAD after lock
 	current, err = s.repo.GetHeadByCanonicalID(ctx, tx.Tx, projectID, current.CanonicalID, current.BranchID)
 	if err != nil {
+		return nil, err
+	}
+
+	// Restoring versions the tombstoned row, so it is refused for an exclusive
+	// source-owned object like any other non-source write (#1701).
+	if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, current); err != nil {
 		return nil, err
 	}
 
@@ -4022,6 +4058,32 @@ func (s *Service) BulkUpdateStatus(ctx context.Context, projectID uuid.UUID, req
 		}
 		return -1
 	}
+	// A source-owned object whose owner opted into exclusive writes is refused
+	// per object, not by failing the batch: the other ids in the request have no
+	// reason to be blocked, and the caller learns which ones were (#1701).
+	blockedCandidates := make([]uuid.UUID, 0, len(refs)*2)
+	for _, r := range refs {
+		blockedCandidates = append(blockedCandidates, r.ID, r.CanonicalID)
+	}
+	blocked, err := s.repo.SourceOwnedExclusiveIDs(ctx, projectID, blockedCandidates)
+	if err != nil {
+		return nil, err
+	}
+	if len(blocked) > 0 {
+		kept := refs[:0]
+		for _, r := range refs {
+			if blocked[r.ID] || blocked[r.CanonicalID] {
+				if idx := refIndex(r); idx >= 0 {
+					errMsg := "source_owned: object is owned by a source with an exclusive write policy"
+					results[idx].Success = false
+					results[idx].Error = &errMsg
+				}
+				continue
+			}
+			kept = append(kept, r)
+		}
+		refs = kept
+	}
 	boardObjects := make([]objectHeadRef, 0, len(refs))
 	nonBoardIDs := make([]uuid.UUID, 0, len(refs))
 	anyBoardEnabled := false
@@ -5579,6 +5641,15 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		RelationshipsConflictCount:    &relConflict,
 		RelationshipsSimilarCount:     &relSimilarCount,
 		Relationships:                 responseRelSummaries,
+	}
+
+	// A merge that would version a target object owned by an exclusive source is
+	// refused before anything is written (#1701). A dry run still reports the
+	// plan — previewing is how a caller discovers the conflict.
+	if req.Execute {
+		if err := s.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, objectSummaries, targetObjects); err != nil {
+			return nil, err
+		}
 	}
 
 	// If execute is requested, apply merge transactionally.

@@ -55,6 +55,22 @@ const (
 	SyncPolicyScheduled = "scheduled"
 )
 
+// Write policy values (kb.sources.write_policy). The policy decides whether the
+// objects a source owns are a mirror only that source may change (#1701):
+//
+//   - shared: the pre-#1701 behaviour. Any writer may version a source-owned
+//     object; the new version inherits the owner stamp.
+//   - exclusive: a source-owned object is read-only to every writer except the
+//     owning source's changeset. PATCH, upsert, tombstone, status change and
+//     branch merge are refused with 409 source_owned.
+//
+// shared is the column default, so a source that does not opt in keeps the old
+// behaviour.
+const (
+	WritePolicyShared    = "shared"
+	WritePolicyExclusive = "exclusive"
+)
+
 // Provider type identifiers.
 const (
 	// ProviderTypeGoogleDrive syncs documents from a Google Drive folder.
@@ -136,11 +152,15 @@ type Source struct {
 	McpSlug *string `bun:"mcp_slug" json:"mcpSlug,omitempty"`
 	// OAuthAppID references the named, vendor-level OAuth app this source uses.
 	// NULL means resolve from the sole project/org app or the deployment default.
-	OAuthAppID          *uuid.UUID     `bun:"oauth_app_id,type:uuid" json:"oauthAppId,omitempty"`
-	SyncPolicy          string         `bun:"sync_policy,notnull" json:"syncPolicy"`
-	SyncIntervalMinutes *int           `bun:"sync_interval_minutes" json:"syncIntervalMinutes,omitempty"`
-	Cursor              map[string]any `bun:"cursor,type:jsonb,notnull" json:"cursor"`
-	Status              string         `bun:"status,notnull" json:"status"`
+	OAuthAppID          *uuid.UUID `bun:"oauth_app_id,type:uuid" json:"oauthAppId,omitempty"`
+	SyncPolicy          string     `bun:"sync_policy,notnull" json:"syncPolicy"`
+	SyncIntervalMinutes *int       `bun:"sync_interval_minutes" json:"syncIntervalMinutes,omitempty"`
+	// WritePolicy decides whether the objects this source owns are editable by
+	// other writers. shared (the default) keeps the pre-#1701 behaviour;
+	// exclusive refuses every non-changeset write with 409 source_owned.
+	WritePolicy string         `bun:"write_policy,notnull,default:'shared'" json:"writePolicy"`
+	Cursor      map[string]any `bun:"cursor,type:jsonb,notnull" json:"cursor"`
+	Status      string         `bun:"status,notnull" json:"status"`
 	// CredentialsUpdatedAt is the grant epoch: when the credential this source
 	// reads was last replaced. It is deliberately not `UpdatedAt` — token rotation
 	// writes the row on nearly every run for a rotating provider, and a sync job
@@ -278,6 +298,9 @@ type Integration struct {
 	SourceType          string  `json:"sourceType"`
 	SyncMode            string  `json:"syncMode"`
 	SyncIntervalMinutes *int    `json:"syncIntervalMinutes,omitempty"`
+	// WritePolicy is shared (the default) or exclusive; see the Source field of
+	// the same name.
+	WritePolicy string `json:"writePolicy"`
 	// McpSlug is the immutable MCP tool-name segment for a source-backed MCP
 	// server (Gmail). Empty for providers without source tools.
 	McpSlug *string `json:"mcpSlug,omitempty"`
@@ -340,6 +363,9 @@ type CreateIntegrationRequest struct {
 	Config              map[string]any `json:"config"`
 	SyncMode            *string        `json:"syncMode,omitempty"`
 	SyncIntervalMinutes *int           `json:"syncIntervalMinutes,omitempty"`
+	// WritePolicy opts a new source into exclusive ownership of its objects.
+	// Absent (or shared) keeps the pre-#1701 behaviour.
+	WritePolicy *string `json:"writePolicy,omitempty"`
 	// SavedCredentialID references a project-scoped saved credential. When set,
 	// the source references it instead of storing an inline credential copy.
 	SavedCredentialID *string `json:"credentialId,omitempty"`
@@ -365,7 +391,10 @@ type UpdateIntegrationRequest struct {
 	Config              map[string]any `json:"config,omitempty"`
 	SyncMode            *string        `json:"syncMode,omitempty"`
 	SyncIntervalMinutes *int           `json:"syncIntervalMinutes,omitempty"`
-	Enabled             *bool          `json:"enabled,omitempty"`
+	// WritePolicy switches a source between shared and exclusive ownership of
+	// the objects it owns.
+	WritePolicy *string `json:"writePolicy,omitempty"`
+	Enabled     *bool   `json:"enabled,omitempty"`
 	// SavedCredentialID references a project-scoped saved credential. An empty
 	// string clears the reference and returns the source to its inline blob.
 	SavedCredentialID *string `json:"credentialId,omitempty"`

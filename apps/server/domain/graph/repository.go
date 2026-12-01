@@ -4757,6 +4757,14 @@ func bulkFilterPredicates(projectID uuid.UUID, filter BulkActionFilter, resolved
 		{cond: "project_id = ?", args: []any{projectID}},
 		{cond: "supersedes_id IS NULL"},
 		{cond: "deleted_at IS NULL"},
+		// A source-owned object whose owner opted into exclusive writes is not a
+		// bulk target (#1701). A filter-based action names no objects, so there
+		// is no per-item result to refuse into: the rows the owning source alone
+		// may change are excluded from both the match count and the write.
+		{
+			cond: "NOT (data_class = ? AND owner_source_id IN (SELECT id FROM kb.sources WHERE project_id = ? AND write_policy = ?))",
+			args: []any{DataClassSource, projectID, SourceWritePolicyExclusive},
+		},
 	}
 	if len(filter.Types) > 0 {
 		preds = append(preds, bulkFilterPredicate{cond: "type IN (?)", args: []any{bun.In(filter.Types)}})

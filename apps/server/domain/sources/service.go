@@ -561,6 +561,15 @@ func (s *Service) Create(ctx context.Context, projectID uuid.UUID, req *CreateIn
 	if err != nil {
 		return nil, err
 	}
+	// Write policy is per source and defaults to shared, so an integration that
+	// does not ask for exclusive ownership keeps the pre-#1701 behaviour (#1701).
+	writePolicy, err := NormalizeWritePolicy(req.WritePolicy)
+	if err != nil {
+		return nil, err
+	}
+	if writePolicy == "" {
+		writePolicy = WritePolicyShared
+	}
 	oauthAppID, err := s.validateSourceApp(ctx, projectID, req.ProviderType, req.OAuthAppID)
 	if err != nil {
 		return nil, err
@@ -592,6 +601,7 @@ func (s *Service) Create(ctx context.Context, projectID uuid.UUID, req *CreateIn
 		OAuthAppID:           oauthAppID,
 		SyncPolicy:           mode,
 		SyncIntervalMinutes:  interval,
+		WritePolicy:          writePolicy,
 		Cursor:               map[string]any{},
 		Status:               "active",
 		CreatedAt:            now,
@@ -757,6 +767,16 @@ func (s *Service) Update(ctx context.Context, projectID, id uuid.UUID, req *Upda
 
 	if req.Name != nil {
 		existing.DisplayName = *req.Name
+	}
+	if req.WritePolicy != nil {
+		policy, err := NormalizeWritePolicy(req.WritePolicy)
+		if err != nil {
+			return nil, err
+		}
+		if policy == "" {
+			return nil, apperror.NewValidation("writePolicy must be shared or exclusive")
+		}
+		existing.WritePolicy = policy
 	}
 	if req.SyncMode != nil && *req.SyncMode != "" {
 		mode, err := NormalizeSyncMode(*req.SyncMode)
@@ -1131,6 +1151,26 @@ func NormalizeSyncMode(mode string) (string, error) {
 	}
 }
 
+// NormalizeWritePolicy validates a requested kb.sources.write_policy. An empty
+// request is "unspecified" and returns "", which the create path resolves to the
+// shared default; the update path rejects it because an update must name the
+// policy it wants.
+func NormalizeWritePolicy(policy *string) (string, error) {
+	if policy == nil {
+		return "", nil
+	}
+	switch strings.TrimSpace(*policy) {
+	case "":
+		return "", nil
+	case WritePolicyShared:
+		return WritePolicyShared, nil
+	case WritePolicyExclusive:
+		return WritePolicyExclusive, nil
+	default:
+		return "", apperror.NewValidation("writePolicy must be shared or exclusive")
+	}
+}
+
 // defaultSyncMode resolves the policy for a new source. An explicit mode always
 // wins — the connect form's Manual selection must not be overridden by a provider
 // default. Without an explicit mode, a provider that declares sync-cadence
@@ -1251,6 +1291,7 @@ func (s *Service) toIntegration(src *Source) *Integration {
 		SourceType:          sourceType,
 		SyncMode:            src.SyncPolicy,
 		SyncIntervalMinutes: src.SyncIntervalMinutes,
+		WritePolicy:         src.WritePolicy,
 		McpSlug:             src.McpSlug,
 		Config:              s.publicConfig(src),
 		LastSyncedAt:        src.LastSyncedAt,

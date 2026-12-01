@@ -54,6 +54,12 @@ func (r *Repository) WithSubjectLock(ctx context.Context, subject string, fn fun
 // Create inserts a new source and returns it. The encrypted_credentials column
 // is written but never selected back into the returned row.
 func (r *Repository) Create(ctx context.Context, src *Source) (*Source, error) {
+	// The column default is not applied to an INSERT that names the column, so a
+	// caller-built row with no policy would write '' and violate the CHECK. An
+	// unspecified policy is shared, the pre-#1701 behaviour (#1701).
+	if src.WritePolicy == "" {
+		src.WritePolicy = WritePolicyShared
+	}
 	_, err := r.db.NewInsert().
 		Model(src).
 		Exec(ctx)
@@ -74,6 +80,9 @@ func (r *Repository) Create(ctx context.Context, src *Source) (*Source, error) {
 // the system sync worker (exempt from the grant check), and a ('session', NULL)
 // row would read back as the hidden wildcard migration 00268 forbids.
 func (r *Repository) CreateWithGrant(ctx context.Context, src *Source, grant *graph.SourceGrant) (*Source, error) {
+	if src.WritePolicy == "" {
+		src.WritePolicy = WritePolicyShared
+	}
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.NewInsert().Model(src).Exec(ctx); err != nil {
 			r.log.Error("failed to create source", logger.Error(err))
@@ -169,6 +178,7 @@ func (r *Repository) Update(ctx context.Context, src *Source) (*Source, error) {
 		Set("config = ?", src.Config).
 		Set("sync_policy = ?", src.SyncPolicy).
 		Set("sync_interval_minutes = ?", src.SyncIntervalMinutes).
+		Set("write_policy = ?", src.WritePolicy).
 		Set("credential_id = ?", src.CredentialID).
 		Set("oauth_app_id = ?", src.OAuthAppID).
 		Set("updated_at = now()").

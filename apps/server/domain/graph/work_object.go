@@ -445,6 +445,13 @@ func (s *Service) transitionWorkObject(ctx context.Context, projectID, canonical
 		return false, nil
 	}
 
+	// The single-status writer is still a non-source writer: a source-owned
+	// object under the exclusive policy moves only through its owner's changeset
+	// (#1701), so a claim/complete/cancel is refused under the lock.
+	if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, pid, lockedHead); err != nil {
+		return false, err
+	}
+
 	if t.FromStatus != "" {
 		status := ""
 		if lockedHead.Status != nil {
