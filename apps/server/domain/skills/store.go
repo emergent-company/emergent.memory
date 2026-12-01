@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -532,6 +533,24 @@ func (r *Repository) Update(ctx context.Context, id uuid.UUID, dto *UpdateSkillD
 // exists because a JSON blueprint manifest without a `files` key must not
 // silently wipe a skill's scripts, while a directory import must.
 func (r *Repository) UpdateWithFiles(ctx context.Context, id uuid.UUID, dto *UpdateSkillDTO, files []SkillFile) (*Skill, error) {
+	return r.updateWithFiles(ctx, id, "", dto, files)
+}
+
+// RenameWithFiles is UpdateWithFiles with a rename in the same transaction. The
+// import path is the only caller: a source owns its skill's name, so a source that
+// renamed a skill must move the row it already installed rather than insert a
+// second row carrying the same origin_id. Sharing one transaction with the
+// replacement is what stops a row being left named for content it does not hold.
+func (r *Repository) RenameWithFiles(ctx context.Context, id uuid.UUID, name string, dto *UpdateSkillDTO, files []SkillFile) (*Skill, error) {
+	if name == "" {
+		return nil, apperror.NewBadRequest("a rename needs a name")
+	}
+	return r.updateWithFiles(ctx, id, name, dto, files)
+}
+
+// updateWithFiles is the shared body of UpdateWithFiles and RenameWithFiles; an
+// empty name leaves the row's name alone.
+func (r *Repository) updateWithFiles(ctx context.Context, id uuid.UUID, name string, dto *UpdateSkillDTO, files []SkillFile) (*Skill, error) {
 	var hash string
 	if files != nil {
 		var err error
@@ -544,12 +563,20 @@ func (r *Repository) UpdateWithFiles(ctx context.Context, id uuid.UUID, dto *Upd
 		return nil, err
 	}
 	descriptionChanged := applyUpdateFields(existing, dto)
+	if name != "" {
+		existing.Name = name
+	}
 
 	var embedding []float32
 	if descriptionChanged {
 		embedding = r.embedDescription(ctx, existing.Description)
 	}
 	err = r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if name != "" {
+			if err := r.renameTx(ctx, tx, id, name); err != nil {
+				return err
+			}
+		}
 		if err := r.updateTx(ctx, tx, existing, descriptionChanged, embedding); err != nil {
 			return err
 		}
@@ -563,6 +590,16 @@ func (r *Repository) UpdateWithFiles(ctx context.Context, id uuid.UUID, dto *Upd
 	}
 	r.announce(ctx, SkillEventUpdated, existing)
 	return existing, nil
+}
+
+// renameTx writes a new name inside a transaction. The per-tier name index is what
+// refuses a collision that raced the caller's own check, and wrapDBError turns that
+// into the same 409 a duplicate create answers.
+func (r *Repository) renameTx(ctx context.Context, exec bun.IDB, id uuid.UUID, name string) error {
+	if _, err := exec.ExecContext(ctx, `UPDATE kb.skills SET name = ? WHERE id = ?`, name, id); err != nil {
+		return r.wrapDBError(fmt.Sprintf("failed to rename skill %s", id), err)
+	}
+	return nil
 }
 
 // applyUpdateFields mutates existing in place from dto and reports whether the
