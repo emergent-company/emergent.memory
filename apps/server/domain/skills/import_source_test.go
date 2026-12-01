@@ -1,0 +1,712 @@
+package skills
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/emergent-company/emergent.memory/internal/outbound"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
+)
+
+// allowArtifacts is the operator allowlist most tests use: one exact host and
+// one wildcard, so both matching rules are exercised.
+var allowArtifacts = outbound.Policy{AllowedHosts: []string{"artifacts.example.com", "*.cdn.example.com"}}
+
+// apiCall is one request the stub saw. authPresent distinguishes "no header"
+// from an empty header, which is the difference the anonymous-resolution rule is
+// about.
+type apiCall struct {
+	method      string
+	uri         string
+	auth        string
+	authPresent bool
+}
+
+// apiStub is a GitHub API stand-in that records every request. A test that
+// asserts a refusal costs no request reads callCount; a test that asserts a hop
+// carried or omitted a credential reads the recorded calls.
+type apiStub struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	calls  []apiCall
+}
+
+func newAPIStub(t *testing.T, handler http.HandlerFunc) *apiStub {
+	t.Helper()
+	stub := &apiStub{}
+	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, present := r.Header["Authorization"]
+		value := ""
+		if len(auth) > 0 {
+			value = auth[0]
+		}
+		stub.mu.Lock()
+		stub.calls = append(stub.calls, apiCall{
+			method:      r.Method,
+			uri:         r.URL.RequestURI(),
+			auth:        value,
+			authPresent: present,
+		})
+		stub.mu.Unlock()
+		if handler != nil {
+			handler(w, r)
+		}
+	}))
+	t.Cleanup(stub.server.Close)
+	return stub
+}
+
+func (s *apiStub) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.calls)
+}
+
+func (s *apiStub) recorded() []apiCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]apiCall, len(s.calls))
+	copy(out, s.calls)
+	return out
+}
+
+// resolverFor points a resolver at the stub: that is the only place the API
+// origin comes from, so a caller string cannot redirect a request.
+func resolverFor(stub *apiStub, policy outbound.Policy) *SourceResolver {
+	return NewSourceResolver(SourceResolverConfig{
+		APIBaseURL: stub.server.URL,
+		Policy:     policy,
+		HTTPClient: stub.server.Client(),
+	})
+}
+
+const testCommit = "0123456789abcdef0123456789abcdef01234567"
+
+// writeJSON answers with a JSON document.
+func writeJSON(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(body))
+}
+
+// requireAppError asserts err is an *apperror.Error with status and returns it.
+func requireAppError(t *testing.T, err error, status int) *apperror.Error {
+	t.Helper()
+	require.Error(t, err)
+	appErr, ok := errors.AsType[*apperror.Error](err)
+	require.True(t, ok, "want *apperror.Error, got %T: %v", err, err)
+	require.Equal(t, status, appErr.HTTPStatus, "unexpected status for %v", err)
+	return appErr
+}
+
+// TestParseSource_Forms pins the grammar: the four source forms, the optional
+// @ref and #path, and every refusal, each of which is the caller's own string.
+func TestParseSource_Forms(t *testing.T) {
+	t.Parallel()
+
+	valid := []struct {
+		name   string
+		raw    string
+		policy outbound.Policy
+		want   Source
+	}{
+		{
+			name: "shorthand root",
+			raw:  "anthropics/skills",
+			want: Source{Raw: "anthropics/skills", Form: FormGitHubShorthand, Owner: "anthropics", Repo: "skills"},
+		},
+		{
+			name: "shorthand ref",
+			raw:  "anthropics/skills@v1.2.0",
+			want: Source{Raw: "anthropics/skills@v1.2.0", Form: FormGitHubShorthand, Owner: "anthropics", Repo: "skills", Ref: "v1.2.0"},
+		},
+		{
+			name: "shorthand ref and path",
+			raw:  "github:anthropics/skills@v1.2.0#skills/pdf",
+			want: Source{Raw: "github:anthropics/skills@v1.2.0#skills/pdf", Form: FormGitHubShorthand,
+				Owner: "anthropics", Repo: "skills", Ref: "v1.2.0", Path: "skills/pdf"},
+		},
+		{
+			name: "shorthand path only",
+			raw:  "anthropics/skills#skills/pdf",
+			want: Source{Raw: "anthropics/skills#skills/pdf", Form: FormGitHubShorthand,
+				Owner: "anthropics", Repo: "skills", Path: "skills/pdf"},
+		},
+		{
+			name: "shorthand qualified ref",
+			raw:  "acme/docs@refs/tags/v1.0.0#docs",
+			want: Source{Raw: "acme/docs@refs/tags/v1.0.0#docs", Form: FormGitHubShorthand,
+				Owner: "acme", Repo: "docs", Ref: "refs/tags/v1.0.0", Path: "docs"},
+		},
+		{
+			name: "tree url root",
+			raw:  "https://github.com/anthropics/skills",
+			want: Source{Raw: "https://github.com/anthropics/skills", Form: FormGitHubTree, Owner: "anthropics", Repo: "skills"},
+		},
+		{
+			name: "tree url with .git suffix",
+			raw:  "https://github.com/anthropics/skills.git",
+			want: Source{Raw: "https://github.com/anthropics/skills.git", Form: FormGitHubTree, Owner: "anthropics", Repo: "skills"},
+		},
+		{
+			name: "tree url ref",
+			raw:  "https://github.com/anthropics/skills/tree/v1.2.0",
+			want: Source{Raw: "https://github.com/anthropics/skills/tree/v1.2.0", Form: FormGitHubTree,
+				Owner: "anthropics", Repo: "skills", Ref: "v1.2.0"},
+		},
+		{
+			name: "tree url ref and path",
+			raw:  "https://github.com/anthropics/skills/tree/main/skills/pdf",
+			want: Source{Raw: "https://github.com/anthropics/skills/tree/main/skills/pdf", Form: FormGitHubTree,
+				Owner: "anthropics", Repo: "skills", Ref: "main", Path: "skills/pdf"},
+		},
+		{
+			name:   "archive tar.gz",
+			raw:    "https://artifacts.example.com/skills/pdf.tar.gz",
+			policy: allowArtifacts,
+			want: Source{Raw: "https://artifacts.example.com/skills/pdf.tar.gz", Form: FormArchiveURL,
+				ArchiveURL: "https://artifacts.example.com/skills/pdf.tar.gz"},
+		},
+		{
+			name:   "archive zip with query",
+			raw:    "https://artifacts.example.com/pdf.zip?version=2",
+			policy: allowArtifacts,
+			want: Source{Raw: "https://artifacts.example.com/pdf.zip?version=2", Form: FormArchiveURL,
+				ArchiveURL: "https://artifacts.example.com/pdf.zip?version=2"},
+		},
+		{
+			name:   "archive on a wildcard-allowed host",
+			raw:    "https://x.cdn.example.com/pdf.tgz",
+			policy: allowArtifacts,
+			want: Source{Raw: "https://x.cdn.example.com/pdf.tgz", Form: FormArchiveURL,
+				ArchiveURL: "https://x.cdn.example.com/pdf.tgz"},
+		},
+		{
+			name:   "well-known entry with id",
+			raw:    "https://artifacts.example.com/.well-known/agent-skills/index.json#pdf",
+			policy: allowArtifacts,
+			want: Source{Raw: "https://artifacts.example.com/.well-known/agent-skills/index.json#pdf", Form: FormWellKnown,
+				IndexURL: "https://artifacts.example.com/.well-known/agent-skills/index.json#pdf", IndexID: "pdf"},
+		},
+		{
+			name:   "well-known index without an id",
+			raw:    "https://artifacts.example.com/.well-known/agent-skills/index.json",
+			policy: allowArtifacts,
+			want: Source{Raw: "https://artifacts.example.com/.well-known/agent-skills/index.json", Form: FormWellKnown,
+				IndexURL: "https://artifacts.example.com/.well-known/agent-skills/index.json"},
+		},
+	}
+	for _, tc := range valid {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseSource(tc.raw, tc.policy)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	refused := []struct {
+		name          string
+		raw           string
+		policy        outbound.Policy
+		wantNotSource bool
+		wantMessage   string
+	}{
+		{name: "ftp scheme", raw: "ftp://example.com/x.zip", wantMessage: "only https"},
+		{name: "http scheme", raw: "http://artifacts.example.com/x.zip", policy: allowArtifacts, wantMessage: "only https"},
+		{name: "git scheme", raw: "git://github.com/acme/skills", wantMessage: "only https"},
+		{name: "bare relative path", raw: "./skills/pdf", wantNotSource: true},
+		{name: "trailing separator is a path", raw: "skills/pdf/", wantNotSource: true},
+		{name: "single segment is a path", raw: "skills", wantNotSource: true},
+		{name: "absolute path", raw: "/tmp/skills", wantNotSource: true},
+		{name: "home path", raw: "~/skills", wantNotSource: true},
+		{name: "empty", raw: "", wantNotSource: true},
+		{name: "empty after the prefix", raw: "github:", wantMessage: "source is required"},
+		{name: "non-allowlisted host", raw: "https://evil.example.com/x.zip", policy: allowArtifacts,
+			wantMessage: "SKILL_IMPORT_ALLOWED_HOSTS"},
+		{name: "empty allowlist", raw: "https://artifacts.example.com/x.zip",
+			wantMessage: "SKILL_IMPORT_ALLOWED_HOSTS is empty"},
+		{name: "well-known on a non-allowlisted host", raw: "https://evil.example.com/.well-known/agent-skills/index.json#pdf",
+			policy: allowArtifacts, wantMessage: "SKILL_IMPORT_ALLOWED_HOSTS"},
+		{name: "traversal path", raw: "acme/skills#../../etc", wantMessage: "escapes the repository root"},
+		{name: "traversal inner segment", raw: "acme/skills#skills/../../etc", wantMessage: "escapes the repository root"},
+		{name: "percent-encoded traversal in a tree url",
+			raw:         "https://github.com/acme/skills/tree/main/%2e%2e/%2e%2e/etc",
+			wantMessage: "escapes the repository root"},
+		{name: "absolute path in a source", raw: "acme/skills#/etc/passwd", wantMessage: "must be relative"},
+		{name: "doubled separator", raw: "acme/skills#skills//pdf", wantMessage: "empty segment"},
+		{name: "url credentials", raw: "https://user:pass@artifacts.example.com/x.zip", policy: allowArtifacts,
+			wantMessage: "credentials"},
+		{name: "github url with a port", raw: "https://github.com:8443/acme/skills", wantMessage: "port"},
+		{name: "lookalike github host", raw: "https://github.com.evil.com/acme/skills", policy: allowArtifacts,
+			wantMessage: "SKILL_IMPORT_ALLOWED_HOSTS"},
+		{name: "github url with an unexpected path", raw: "https://github.com/acme/skills/issues/1",
+			wantMessage: "owner/repo or owner/repo/tree"},
+		{name: "github url with a fragment", raw: "https://github.com/acme/skills#main",
+			wantMessage: "must not carry a query or fragment"},
+		{name: "archive with a fragment", raw: "https://artifacts.example.com/x.zip#frag", policy: allowArtifacts,
+			wantMessage: "fragment"},
+		{name: "not an archive", raw: "https://artifacts.example.com/download", policy: allowArtifacts,
+			wantMessage: "zip or .tar.gz"},
+		{name: "too many segments", raw: "acme/skills/extra", wantMessage: "not a recognised source"},
+		{name: "malformed owner", raw: "acme!/skills", wantMessage: "malformed owner"},
+		{name: "malformed ref", raw: "acme/skills@v1:2", wantMessage: "ref"},
+		{name: "whitespace in a source", raw: "acme/skills@v1 2", wantNotSource: true},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseSource(tc.raw, tc.policy)
+			requireAppError(t, err, http.StatusBadRequest)
+			assert.True(t, got.Form == "", "a refused source must not be returned: %+v", got)
+			assert.Equal(t, tc.wantNotSource, errors.Is(err, ErrNotASource),
+				"ErrNotASource must be set exactly for inputs that are not sources")
+			if tc.wantMessage != "" {
+				assert.Contains(t, err.Error(), tc.wantMessage)
+			}
+		})
+	}
+}
+
+// TestParseSource_RefusesWithoutRequest proves the ordering the spec requires:
+// a refused form, a local path, a non-allowlisted host and a traversal are all
+// refused before a request, and an allowlisted archive cannot be resolved as a
+// GitHub source (so a supplied token can never reach it).
+func TestParseSource_RefusesWithoutRequest(t *testing.T) {
+	t.Parallel()
+
+	stub := newAPIStub(t, nil)
+	resolver := resolverFor(stub, allowArtifacts)
+
+	for _, raw := range []string{
+		"ftp://example.com/x.zip",
+		"./skills/pdf",
+		"/tmp/skills",
+		"https://evil.example.com/x.zip",
+		"acme/skills#../../etc",
+		"https://github.com/acme/skills/issues/1",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			_, err := resolver.Parse(raw)
+			requireAppError(t, err, http.StatusBadRequest)
+			assert.Equal(t, 0, stub.callCount(), "a refused source must not make a request")
+		})
+	}
+
+	t.Run("allowlisted archive is not a GitHub source", func(t *testing.T) {
+		src, err := resolver.Parse("https://artifacts.example.com/pdf.tar.gz")
+		require.NoError(t, err)
+		_, err = resolver.ResolveGitHub(context.Background(), src, "ghp_secret")
+		requireAppError(t, err, http.StatusBadRequest)
+		assert.Equal(t, 0, stub.callCount(), "a token must not travel to a generic host")
+	})
+}
+
+// TestResolveGitHub_MultipleSkills proves a repository root yields one candidate
+// per skill, sorted, with each candidate's own path.
+func TestResolveGitHub_MultipleSkills(t *testing.T) {
+	t.Parallel()
+
+	const tree = `{"truncated":false,"tree":[
+		{"path":"README.md","type":"blob","sha":"a","size":1},
+		{"path":"skills/pdf/SKILL.md","type":"blob","sha":"b","size":1},
+		{"path":"skills/pdf/references/REFERENCE.md","type":"blob","sha":"c","size":1},
+		{"path":"skills/xlsx/SKILL.md","type":"blob","sha":"d","size":1},
+		{"path":"docs/SKILL.md.bak","type":"blob","sha":"e","size":1},
+		{"path":"skills","type":"tree","sha":"f"}
+	]}`
+	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/acme/skills/commits/v1.2.0":
+			_, _ = w.Write([]byte(testCommit + "\n"))
+		case r.URL.Path == "/repos/acme/skills/git/trees/"+testCommit:
+			assert.Equal(t, "1", r.URL.Query().Get("recursive"), "the walk must be recursive")
+			writeJSON(t, w, tree)
+		default:
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+	})
+
+	resolver := resolverFor(stub, allowArtifacts)
+	src, err := resolver.Parse("github:acme/skills@v1.2.0")
+	require.NoError(t, err)
+	resolved, err := resolver.ResolveGitHub(context.Background(), src, "")
+	require.NoError(t, err)
+
+	assert.Equal(t, testCommit, resolved.Commit)
+	assert.Equal(t, []SourceCandidate{
+		{Path: "skills/pdf", Name: "pdf"},
+		{Path: "skills/xlsx", Name: "xlsx"},
+	}, resolved.Candidates)
+	assert.Equal(t, 2, stub.callCount(), "one ref request and one tree request")
+}
+
+// TestResolveGitHub_RequestedRoot proves a named subtree narrows the candidates,
+// and that a root which is itself a skill is exactly one candidate.
+func TestResolveGitHub_RequestedRoot(t *testing.T) {
+	t.Parallel()
+
+	const repoTree = `{"truncated":false,"tree":[
+		{"path":"README.md","type":"blob","sha":"a","size":1},
+		{"path":"skills/pdf/SKILL.md","type":"blob","sha":"b","size":1},
+		{"path":"skills/pdf/references/REFERENCE.md","type":"blob","sha":"c","size":1},
+		{"path":"skills/xlsx/SKILL.md","type":"blob","sha":"d","size":1},
+		{"path":"skills/nested/deep/SKILL.md","type":"blob","sha":"e","size":1}
+	]}`
+	const skillTree = `{"truncated":false,"tree":[
+		{"path":"SKILL.md","type":"blob","sha":"a","size":1},
+		{"path":"references/REFERENCE.md","type":"blob","sha":"b","size":1},
+		{"path":"examples/SKILL.md","type":"blob","sha":"c","size":1}
+	]}`
+	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/acme/skills/commits/main",
+			r.URL.Path == "/repos/acme/solo/commits/main":
+			_, _ = w.Write([]byte(testCommit))
+		case r.URL.Path == "/repos/acme/skills/git/trees/"+testCommit:
+			writeJSON(t, w, repoTree)
+		case r.URL.Path == "/repos/acme/solo/git/trees/"+testCommit:
+			writeJSON(t, w, skillTree)
+		default:
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+	})
+	resolver := resolverFor(stub, allowArtifacts)
+
+	cases := []struct {
+		raw  string
+		want []SourceCandidate
+	}{
+		{"acme/skills@main#skills", []SourceCandidate{
+			{Path: "skills/nested/deep", Name: "deep"},
+			{Path: "skills/pdf", Name: "pdf"},
+			{Path: "skills/xlsx", Name: "xlsx"},
+		}},
+		{"acme/skills@main#skills/pdf", []SourceCandidate{{Path: "skills/pdf", Name: "pdf"}}},
+		{"acme/solo@main", []SourceCandidate{{Path: "", Name: "solo"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			src, err := resolver.Parse(tc.raw)
+			require.NoError(t, err)
+			resolved, err := resolver.ResolveGitHub(context.Background(), src, "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, resolved.Candidates)
+		})
+	}
+}
+
+// TestResolveGitHub_DefaultRef proves a source that names no ref reads the
+// default branch rather than guessing one, and that the commit endpoint is
+// never asked for HEAD.
+func TestResolveGitHub_DefaultRef(t *testing.T) {
+	t.Parallel()
+
+	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/skills":
+			writeJSON(t, w, `{"full_name":"acme/skills","default_branch":"trunk"}`)
+		case "/repos/acme/skills/commits/trunk":
+			_, _ = w.Write([]byte(testCommit))
+		case "/repos/acme/skills/git/trees/" + testCommit:
+			writeJSON(t, w, `{"truncated":false,"tree":[{"path":"SKILL.md","type":"blob","sha":"a","size":1}]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+	})
+
+	src, err := resolverFor(stub, allowArtifacts).Parse("acme/skills")
+	require.NoError(t, err)
+	resolved, err := resolverFor(stub, allowArtifacts).ResolveGitHub(context.Background(), src, "")
+	require.NoError(t, err)
+
+	assert.Equal(t, testCommit, resolved.Commit)
+	assert.Equal(t, []SourceCandidate{{Path: "", Name: "skills"}}, resolved.Candidates)
+	calls := stub.recorded()
+	require.Len(t, calls, 3)
+	assert.Equal(t, "/repos/acme/skills", calls[0].uri)
+	assert.Equal(t, "/repos/acme/skills/commits/trunk", calls[1].uri)
+}
+
+// TestResolveGitHub_CommitRefMakesNoRefRequest proves a 40-hex ref is canonicalised
+// without spending a request, and that the tree is read at that commit.
+func TestResolveGitHub_CommitRefMakesNoRefRequest(t *testing.T) {
+	t.Parallel()
+
+	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/skills/git/trees/"+testCommit {
+			t.Errorf("unexpected request %s (a commit ref must not be resolved)", r.URL.RequestURI())
+		}
+		writeJSON(t, w, `{"truncated":false,"tree":[{"path":"SKILL.md","type":"blob","sha":"a","size":1}]}`)
+	})
+
+	src, err := resolverFor(stub, allowArtifacts).Parse("acme/skills@" + "0123456789ABCDEF0123456789ABCDEF01234567")
+	require.NoError(t, err)
+	resolved, err := resolverFor(stub, allowArtifacts).ResolveGitHub(context.Background(), src, "")
+	require.NoError(t, err)
+
+	assert.Equal(t, testCommit, resolved.Commit, "the commit must be canonical lowercase")
+	assert.Equal(t, 1, stub.callCount())
+}
+
+// TestResolveGitHub_Credentials pins the token rule at the resolver seam: no
+// token means no Authorization header at all, and a token reaches the API hop.
+func TestResolveGitHub_Credentials(t *testing.T) {
+	t.Parallel()
+
+	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/skills/commits/main":
+			_, _ = w.Write([]byte(testCommit))
+		case "/repos/acme/skills/git/trees/" + testCommit:
+			writeJSON(t, w, `{"truncated":false,"tree":[{"path":"SKILL.md","type":"blob","sha":"a","size":1}]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+	})
+	resolver := resolverFor(stub, allowArtifacts)
+
+	for _, tc := range []struct {
+		name       string
+		token      string
+		wantAuth   bool
+		wantHeader string
+	}{
+		{name: "anonymous", token: "", wantAuth: false},
+		{name: "token", token: "ghp_secret", wantAuth: true, wantHeader: "Bearer ghp_secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := stub.callCount()
+			src, err := resolver.Parse("acme/skills@main")
+			require.NoError(t, err)
+			_, err = resolver.ResolveGitHub(context.Background(), src, tc.token)
+			require.NoError(t, err)
+
+			calls := stub.recorded()[before:]
+			require.Len(t, calls, 2)
+			for _, call := range calls {
+				assert.Equal(t, tc.wantAuth, call.authPresent,
+					"Authorization presence for %s", call.uri)
+				if tc.wantAuth {
+					assert.Equal(t, tc.wantHeader, call.auth)
+				}
+			}
+		})
+	}
+}
+
+// TestResolveGitHub_Errors pins the classification: an indistinguishable 404
+// keeps its status and names the token, and any other upstream answer is a 502
+// that names the status rather than blaming the caller's source.
+func TestResolveGitHub_Errors(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name        string
+		status      int
+		body        string
+		treeStatus  int // when non-zero, the ref resolution succeeds and the tree fails
+		treeTrunc   bool
+		wantStatus  int
+		wantCode    string
+		wantMessage string
+	}{
+		{
+			name: "unknown ref or private repository", status: http.StatusNotFound,
+			body: `{"message":"Not Found"}`, wantStatus: http.StatusNotFound,
+			wantCode: CodeSourceNotFound, wantMessage: "token",
+		},
+		{
+			name: "rate limit", status: http.StatusForbidden,
+			body: `{"message":"API rate limit exceeded"}`, wantStatus: http.StatusBadGateway,
+			wantCode: CodeSourceUpstream, wantMessage: "403",
+		},
+		{
+			name: "too many requests", status: http.StatusTooManyRequests,
+			body: `{"message":"slow down"}`, wantStatus: http.StatusBadGateway,
+			wantCode: CodeSourceUpstream, wantMessage: "429",
+		},
+		{
+			name: "upstream failure", status: http.StatusInternalServerError,
+			body: `{"message":"boom"}`, wantStatus: http.StatusBadGateway,
+			wantCode: CodeSourceUpstream, wantMessage: "500",
+		},
+		{
+			name: "tree too large", status: 0, treeStatus: http.StatusOK, treeTrunc: true,
+			wantStatus: http.StatusBadGateway, wantCode: CodeSourceUpstream, wantMessage: "too large",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/repos/acme/skills/commits/main" && tc.status != 0:
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				case r.URL.Path == "/repos/acme/skills/commits/main":
+					_, _ = w.Write([]byte(testCommit))
+				case r.URL.Path == "/repos/acme/skills/git/trees/"+testCommit:
+					if tc.treeStatus != 0 {
+						w.WriteHeader(tc.treeStatus)
+					}
+					writeJSON(t, w, `{"truncated":true,"tree":[]}`)
+				default:
+					t.Errorf("unexpected request %s", r.URL.RequestURI())
+				}
+			})
+			resolver := resolverFor(stub, allowArtifacts)
+			src, err := resolver.Parse("acme/skills@main")
+			require.NoError(t, err)
+			_, err = resolver.ResolveGitHub(context.Background(), src, "")
+			appErr := requireAppError(t, err, tc.wantStatus)
+			assert.Equal(t, tc.wantCode, appErr.Code)
+			assert.Contains(t, appErr.Message, tc.wantMessage)
+		})
+	}
+}
+
+// TestResolveGitHub_TransportFailure proves a hop that never got an answer is a
+// 502, not a bad source.
+func TestResolveGitHub_TransportFailure(t *testing.T) {
+	t.Parallel()
+
+	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	deadURL := dead.URL
+	dead.Close()
+
+	resolver := NewSourceResolver(SourceResolverConfig{APIBaseURL: deadURL, Policy: allowArtifacts})
+	src, err := resolver.Parse("acme/skills@main")
+	require.NoError(t, err)
+	_, err = resolver.ResolveGitHub(context.Background(), src, "")
+	appErr := requireAppError(t, err, http.StatusBadGateway)
+	assert.Equal(t, CodeSourceUpstream, appErr.Code)
+	assert.Contains(t, appErr.Message, "could not reach GitHub")
+}
+
+// TestResolveGitHub_PathRefusals pins the subtree rules: a path that is not in
+// the tree is the caller's error, and a subtree that holds no SKILL.md names what
+// it did find.
+func TestResolveGitHub_PathRefusals(t *testing.T) {
+	t.Parallel()
+
+	const tree = `{"truncated":false,"tree":[
+		{"path":"skills/readme.md","type":"blob","sha":"a","size":1},
+		{"path":"skills/sub/notes.md","type":"blob","sha":"b","size":1},
+		{"path":"other/SKILL.md","type":"blob","sha":"c","size":1}
+	]}`
+	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/skills/commits/main":
+			_, _ = w.Write([]byte(testCommit))
+		case "/repos/acme/skills/git/trees/" + testCommit:
+			writeJSON(t, w, tree)
+		default:
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+	})
+	resolver := resolverFor(stub, allowArtifacts)
+
+	t.Run("path does not exist", func(t *testing.T) {
+		src, err := resolver.Parse("acme/skills@main#nope/deeper")
+		require.NoError(t, err)
+		_, err = resolver.ResolveGitHub(context.Background(), src, "")
+		appErr := requireAppError(t, err, http.StatusBadRequest)
+		assert.Contains(t, appErr.Message, "does not exist")
+	})
+
+	t.Run("no SKILL.md under the root", func(t *testing.T) {
+		src, err := resolver.Parse("acme/skills@main#skills")
+		require.NoError(t, err)
+		_, err = resolver.ResolveGitHub(context.Background(), src, "")
+		appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+		assert.Equal(t, CodeSourceNoSkill, appErr.Code)
+		assert.Contains(t, appErr.Message, "readme.md")
+		assert.Contains(t, appErr.Message, "sub/")
+		paths, ok := appErr.Details["paths"].([]string)
+		require.True(t, ok)
+		assert.Equal(t, []string{"readme.md", "sub/"}, paths)
+	})
+}
+
+// TestSource_HostClass pins the host-class table the policy relies on: only the
+// GitHub forms are fetched from fixed hosts.
+func TestSource_HostClass(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		raw  string
+		want HostClass
+	}{
+		{"acme/skills", HostClassGitHub},
+		{"https://github.com/acme/skills/tree/main/x", HostClassGitHub},
+		{"https://artifacts.example.com/x.zip", HostClassOperatorAllowlist},
+		{"https://artifacts.example.com/.well-known/agent-skills/index.json#pdf", HostClassOperatorAllowlist},
+	} {
+		src, err := ParseSource(tc.raw, allowArtifacts)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, src.HostClass(), "host class for %s", tc.raw)
+	}
+}
+
+// TestResolveGitHub_TreeRequestIsAtTheCommit is a direct assertion that the tree
+// walk uses the resolved commit and never the caller's ref: a ref that moves
+// between resolution and the walk must not change what is enumerated.
+func TestResolveGitHub_TreeRequestIsAtTheCommit(t *testing.T) {
+	t.Parallel()
+
+	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/skills/commits/main":
+			_, _ = w.Write([]byte(testCommit))
+		case "/repos/acme/skills/git/trees/" + testCommit:
+			writeJSON(t, w, `{"truncated":false,"tree":[{"path":"SKILL.md","type":"blob","sha":"a","size":1}]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+	})
+	resolver := resolverFor(stub, allowArtifacts)
+	src, err := resolver.Parse("acme/skills@main")
+	require.NoError(t, err)
+	_, err = resolver.ResolveGitHub(context.Background(), src, "")
+	require.NoError(t, err)
+
+	calls := stub.recorded()
+	require.Len(t, calls, 2)
+	for _, call := range calls {
+		assert.NotContains(t, call.uri, "/git/trees/main", "the walk must not use the ref")
+	}
+}
+
+// TestParseSource_GitHubTreePathNeedsRef guards the ambiguity rule: a path after
+// tree/ without a ref segment is not a source, rather than being guessed at.
+func TestParseSource_GitHubTreePathNeedsRef(t *testing.T) {
+	t.Parallel()
+
+	if _, err := ParseSource("https://github.com/acme/skills/tree", allowArtifacts); err == nil {
+		t.Fatal("a tree URL without a ref must be refused")
+	}
+}
+
+// TestResolveGitHub_NoDefaultBranch proves a repository that reports no default
+// branch is an upstream failure rather than a silent resolution of nothing.
+func TestResolveGitHub_NoDefaultBranch(t *testing.T) {
+	t.Parallel()
+
+	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, `{"full_name":"acme/skills"}`)
+	})
+	resolver := resolverFor(stub, allowArtifacts)
+	src, err := resolver.Parse("acme/skills")
+	require.NoError(t, err)
+	_, err = resolver.ResolveGitHub(context.Background(), src, "")
+	appErr := requireAppError(t, err, http.StatusBadGateway)
+	assert.Equal(t, CodeSourceUpstream, appErr.Code)
+	assert.Contains(t, appErr.Message, "no default branch")
+}

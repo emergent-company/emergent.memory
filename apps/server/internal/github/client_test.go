@@ -39,6 +39,51 @@ func TestNewWithConfig_RejectsMissingToken(t *testing.T) {
 	}
 }
 
+// TestNewWithConfig_AnonymousAllowsEmptyToken pins the additive option the
+// skill-import resolver needs: a tokenless client exists only when the caller
+// asks for one, and it is genuinely anonymous — no Authorization header at all,
+// rather than an empty credential.
+func TestNewWithConfig_AnonymousAllowsEmptyToken(t *testing.T) {
+	const want = "0123456789abcdef0123456789abcdef01234567"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got, ok := r.Header["Authorization"]; ok {
+			t.Errorf("Authorization = %q, want the header absent", got)
+		}
+		_, _ = w.Write([]byte(want))
+	}))
+	defer srv.Close()
+
+	client, err := NewWithConfig(Credentials{}, Config{BaseURL: srv.URL, Anonymous: true})
+	if err != nil {
+		t.Fatalf("NewWithConfig(anonymous) error = %v", err)
+	}
+	sha, err := client.ResolveRef(context.Background(), "acme", "skills", "main")
+	if err != nil {
+		t.Fatalf("ResolveRef() error = %v", err)
+	}
+	if sha != want {
+		t.Fatalf("ResolveRef() = %q, want %q", sha, want)
+	}
+}
+
+// TestNewWithConfig_AnonymousKeepsSuppliedToken proves the option only relaxes
+// the empty-token rule: a token the caller did supply is still attached.
+func TestNewWithConfig_AnonymousKeepsSuppliedToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requireAuth(t, r)
+		_, _ = w.Write([]byte(`{"full_name":"acme/skills","default_branch":"main"}`))
+	}))
+	defer srv.Close()
+
+	client, err := NewWithConfig(Credentials{Token: "test-token"}, Config{BaseURL: srv.URL, Anonymous: true})
+	if err != nil {
+		t.Fatalf("NewWithConfig(anonymous with token) error = %v", err)
+	}
+	if _, err := client.GetRepo(context.Background(), "acme/skills"); err != nil {
+		t.Fatalf("GetRepo() error = %v", err)
+	}
+}
+
 func TestGetRepo(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requireAuth(t, r)

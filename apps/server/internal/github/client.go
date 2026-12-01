@@ -71,6 +71,12 @@ type Config struct {
 	MaxBytes int64
 	// RequestTimeout bounds one request. Default 60s.
 	RequestTimeout time.Duration
+	// Anonymous permits an empty token. It exists for the skill-import resolver,
+	// which must resolve a public repository when the caller supplies no
+	// credential; every other caller keeps the fail-closed rule, because a
+	// source's client without credentials is a configuration error. A client
+	// built with Anonymous still attaches a token when one is supplied.
+	Anonymous bool
 }
 
 // Repo is the repository metadata the connector and resource picker need.
@@ -121,10 +127,11 @@ func New(creds Credentials) (*Client, error) {
 }
 
 // NewWithConfig builds a client with an explicit configuration. An empty token
-// is rejected here so a misconfigured source fails before any request.
+// is rejected here so a misconfigured source fails before any request, unless
+// cfg.Anonymous says the caller deliberately wants an unauthenticated client.
 func NewWithConfig(creds Credentials, cfg Config) (*Client, error) {
 	token := strings.TrimSpace(creds.Token)
-	if token == "" {
+	if token == "" && !cfg.Anonymous {
 		return nil, errors.New("github: access token is required")
 	}
 
