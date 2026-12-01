@@ -67,6 +67,80 @@ var batch18Parents = map[string]string{
 	"RuntimePlatform":     "SoftwareApplication",
 }
 
+// batch18SchemaParents is every rdfs:subClassOf each new type has in schema.org,
+// read from the vocabulary snapshot rather than from this catalogue. Eighteen of
+// the twenty-one have exactly one parent and the catalogue repeats it; three have
+// two, and the catalogue anchors each at one of them.
+var batch18SchemaParents = map[string][]string{
+	"AudioObjectSnapshot": {"AudioObject"},
+	"ImageObjectSnapshot": {"ImageObject"},
+	"VideoObjectSnapshot": {"VideoObject"},
+	"MovieClip":           {"Clip"},
+	"RadioClip":           {"Clip"},
+	"TVClip":              {"Clip"},
+	"VideoGameClip":       {"Clip"},
+	"MediaReviewItem":     {"CreativeWork"},
+	"MusicRelease":        {"MusicPlaylist"},
+	"AmpStory":            {"CreativeWork", "MediaObject"},
+	"ComicStory":          {"CreativeWork"},
+	"ComicCoverArt":       {"ComicStory", "CoverArt"},
+	"ComicIssue":          {"PublicationIssue"},
+	"ComicSeries":         {"Periodical"},
+	"CoverArt":            {"VisualArtwork"},
+	"SequentialArt":       {"Book", "VisualArtwork"},
+	"Drawing":             {"CreativeWork"},
+	"SheetMusic":          {"CreativeWork"},
+	"ShortStory":          {"CreativeWork"},
+	"OperatingSystem":     {"SoftwareApplication"},
+	"RuntimePlatform":     {"SoftwareApplication"},
+}
+
+// TestBatch18Flattenings holds the batch to the anchor it documents: every new
+// type's catalogue parent must be one of its schema.org parents, and the set of
+// multi-parent types must be exactly the three the flattening table names. The
+// second half is what keeps the table honest -- a flattening cannot be added, or
+// a pin silently go stale because upstream gained a parent, without this failing.
+func TestBatch18Flattenings(t *testing.T) {
+	cat := loadCat(t)
+
+	documented := map[string]string{
+		// AmpStory: also a MediaObject upstream. Anchored on the document branch;
+		// MediaObject is nobody's endpoint, so the drop costs no pairs.
+		"AmpStory": "CreativeWork",
+		// ComicCoverArt: also a CoverArt upstream. Anchored on the comic branch so
+		// it inherits the comic chain; CoverArt is nobody's endpoint.
+		"ComicCoverArt": "ComicStory",
+		// SequentialArt: also a VisualArtwork upstream. Anchored on Book, which is
+		// an authored_by and chapter_of endpoint; VisualArtwork is not.
+		"SequentialArt": "Book",
+	}
+
+	var multiParent []string
+	for _, name := range batch18Types {
+		d, ok := Detail(cat, name)
+		require.True(t, ok, "detail of %s", name)
+		schemaParents := batch18SchemaParents[name]
+		require.NotEmpty(t, schemaParents, "%s has no recorded schema.org parent", name)
+		require.Contains(t, schemaParents, d.Type.Parent,
+			"%s is anchored at %s, which is not one of its schema.org parents %v",
+			name, d.Type.Parent, schemaParents)
+		if len(schemaParents) > 1 {
+			multiParent = append(multiParent, name)
+		}
+	}
+
+	require.ElementsMatch(t, []string{"AmpStory", "ComicCoverArt", "SequentialArt"}, multiParent,
+		"exactly the three documented types have more than one schema.org parent")
+
+	for name, wantParent := range documented {
+		d, ok := Detail(cat, name)
+		require.True(t, ok, "detail of %s", name)
+		require.Equal(t, wantParent, d.Type.Parent, "%s must be anchored at %s", name, wantParent)
+		require.Greater(t, len(batch18SchemaParents[name]), 1,
+			"%s must still have more than one schema.org parent, or this pin is stale", name)
+	}
+}
+
 // batch18Aliases is every alias the batch introduces, mapped to its canonical
 // type.
 var batch18Aliases = map[string]string{
