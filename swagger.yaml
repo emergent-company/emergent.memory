@@ -644,6 +644,14 @@ definitions:
         items:
           type: string
         type: array
+      objectTypesNeedsMigration:
+        description: |-
+          ObjectTypesNeedsMigration reports that the stored objectTypes still names
+          the reserved root. Such a definition runs with an unrestricted
+          object axis (the root means every type); save refuses it, so the flag lets
+          a client surface the row for migration without re-parsing the raw list.
+          Read-only.
+        type: boolean
       productId:
         type: string
       profiles:
@@ -869,14 +877,25 @@ definitions:
         type: string
       noWriteCredentials:
         description: |-
-          NoWriteCredentials strips every git credential the definition could
-          provision with, so the run can read the repository but cannot push. This
-          is the capability boundary: the sandbox is per run, so a local write is
-          discarded, and without a credential there is nothing to deliver with.
+          NoWriteCredentials strips every write-capable git credential the
+          definition could provision with, so the run can read the repository but
+          cannot push, and downscopes the run's Memory API token to the read-only
+          scope set (see apitoken.CreateEphemeralReadOnly). The sandbox is per run,
+          so a local write is discarded; without a push credential there is nothing
+          to deliver with, and without a write scope bash cannot use the API to
+          start another run or mutate the graph either (issue #1402).
+
+          A source-backed run may still be minted a contents:read installation token
+          (downscoped at mint time — see AgentExecutor.applyReadOnlyGitCredential),
+          so plan mode can clone and read a private repository. The token is scoped
+          to the one repository the run's verified source subject names. A run with
+          no verified subject provisions a credential-free clone: a public
+          repository works, and a private one fails provisioning explicitly rather
+          than silently producing an empty workspace.
 
           It is a capability narrowing, not a network sandbox: bash still runs
-          repository code, and the run keeps the Memory API token it needs to call
-          tools. A hostile repository is not made safe by plan mode.
+          repository code and can reach the network. A hostile repository is not
+          made safe by plan mode; it simply has no write to reach.
         type: boolean
       systemPromptSuffix:
         description: |-
@@ -1028,6 +1047,11 @@ definitions:
       agentId:
         type: string
       agentName:
+        type: string
+      cancelledBy:
+        description: |-
+          CancelledBy names the principal that stopped the run (issue #1266).
+          Absent when the stop was system-driven or predates attribution.
         type: string
       completedAt:
         type: string
@@ -1843,6 +1867,14 @@ definitions:
         type: string
       runCount:
         type: integer
+      stalled:
+        description: |-
+          Stalled marks a ready item with no live run and no pending job for longer
+          than the stall threshold; StalledReason carries the last diagnostic
+          (issue #1438).
+        type: boolean
+      stalledReason:
+        type: string
       status:
         type: string
       type:
@@ -2594,10 +2626,35 @@ definitions:
         type: array
       projectedTypes:
         description: |-
-          ProjectedTypes are the catalogue ancestors the install materialised so a
-          named type's declared parent resolves — types the caller did not ask for
-          (design D5). The install result reports them under the same name the
-          registry's batch and pack-install results use.
+          ProjectedTypes are the catalogue ancestors this install newly wrote a row
+          for so a requested type's declared parent resolves — types the caller did
+          not ask for (design D5). A name appears here only when the install
+          materialised it: it is below the reserved root (which has no row, design
+          D3), it was not already held from this pack (both install modes — an
+          additive install hides held ancestors behind the union, a replace install
+          exposes them in the closure), and the registry did not refuse it. The list
+          is in catalogue declaration order — deterministic, but not topologically
+          sorted. The JSON name here is projectedTypes; the registry's own results
+          call the same idea projected_types, and theirs is empty for a catalogue
+          install because the pack declares the ancestors.
+        items:
+          type: string
+        type: array
+      refused:
+        description: |-
+          Refused are the names the registry's plan refused to write, so they have
+          no row from this install and appear under neither Types nor
+          ProjectedTypes. A requested name lands here when the project has retired
+          that declaration: the install still succeeds for the rest of the request
+          and reports the retired name instead of silently subtracting it from
+          Types. A projected ancestor lands here when another pack already provides
+          it (the registry skips it, and ShadowedTypes details that skip). Each name
+          is reported once, in the order the registry's plan surfaced it, so it is
+          deterministic but not catalogue declaration order. The reserved root is
+          never here: the pack does not declare it (design D3), so the registry never
+          refuses it — a request naming only the root is refused as a request before
+          the projection runs (task 4.9). Unknown is the different case of a name the
+          catalogue does not declare at all; a retired catalogue type is not unknown.
         items:
           type: string
         type: array
@@ -2606,10 +2663,29 @@ definitions:
           type: string
         type: array
       removed:
+        description: |-
+          Removed are the installed types this install actually stops declaring. It
+          is derived from the new pack, not from the request-vs-installed diff: a
+          replace install that drops one type can still need an ancestor the dropped
+          type shared (install {"Movie","Person"} then replace {"Movie"} keeps
+          CreativeWork because the new pack declares it), so a name the new pack
+          still declares is not removed. The reserved root never appears either: the
+          pack never declares it (design D3) and the install writes no root row, so
+          there is nothing for it to stop declaring. See catalogRemovedTypes.
         items:
           type: string
         type: array
       types:
+        description: |-
+          Types are the types the install holds that the caller did not get through
+          the ancestor closure: in additive mode the caller's request unioned with
+          the types this catalog pack already provided; with replace the request is
+          authoritative, so the requested set. Excluded either way: the ancestors the
+          projection added, every name the registry refused to write (reported under
+          Refused), and the reserved root.
+          The root is implicit in every project and the install writes no row for it
+          (design D3), so reporting it here would present a reserved name as an
+          installed type.
         items:
           type: string
         type: array
@@ -3328,6 +3404,13 @@ definitions:
     required:
     - seq
     type: object
+  domain_discoveryjobs.BlockedGeneratedType:
+    properties:
+      reason:
+        type: string
+      type_name:
+        type: string
+    type: object
   domain_discoveryjobs.CancelJobResponse:
     properties:
       message:
@@ -3366,6 +3449,22 @@ definitions:
     type: object
   domain_discoveryjobs.FinalizeDiscoveryResponse:
     properties:
+      blocked_types:
+        description: |-
+          BlockedTypes names the generated types a create_rich* finalize refused to
+          install and the reason each could not be placed. The type is omitted from
+          the pack (correct: an unplaceable type is not installed as a root child),
+          but the caller asked for it and used to learn nothing about it: the
+          refusal was only ever written to a candidate row no reader asks for.
+
+          These are the names the placement pass refused, which is a subset of the
+          names absent from the pack: a generated name that converged onto another
+          type (a rename in resolveGeneratedPack) is absent under its proposed
+          spelling but is not blocked — it is installed under the converged name.
+          Empty means the placement pass refused nothing.
+        items:
+          $ref: '#/definitions/domain_discoveryjobs.BlockedGeneratedType'
+        type: array
       message:
         type: string
       schema_id:
@@ -3490,6 +3589,140 @@ definitions:
         type: string
       trace_id:
         type: string
+    type: object
+  domain_discoveryjobs.PackReview:
+    properties:
+      blocked:
+        items:
+          $ref: '#/definitions/domain_discoveryjobs.PackReviewBlocked'
+        type: array
+      extensions:
+        items:
+          $ref: '#/definitions/domain_discoveryjobs.PackReviewExtension'
+        type: array
+      installable:
+        description: |-
+          Installable is the page's enablement rule, computed once here so the page
+          and any other client cannot disagree about whether the button may be used.
+        type: boolean
+      packId:
+        type: string
+      packName:
+        type: string
+      pendingReview:
+        type: boolean
+      projected:
+        description: |-
+          Projected lists the catalogue ancestors the install materialises, in the
+          order it writes them.
+        items:
+          type: string
+        type: array
+      refusal:
+        description: |-
+          Refusal is the whole-set refusal the install gate would raise when no one
+          type is at fault (a cycle, an over-deep chain, an incompatible property
+          redeclaration, a reserved-root declaration).
+        type: string
+      retired:
+        description: |-
+          Retired lists declarations the project has retired, which the install does
+          not re-materialise.
+        items:
+          type: string
+        type: array
+      types:
+        items:
+          $ref: '#/definitions/domain_discoveryjobs.PackReviewType'
+        type: array
+    type: object
+  domain_discoveryjobs.PackReviewBlocked:
+    properties:
+      reason:
+        type: string
+      typeName:
+        type: string
+    type: object
+  domain_discoveryjobs.PackReviewExtension:
+    properties:
+      added:
+        description: Added lists proposed properties the registered type does not
+          declare.
+        items:
+          type: string
+        type: array
+      changed:
+        description: |-
+          Changed lists shared properties whose proposed definition differs from the
+          registered declaration.
+        items:
+          type: string
+        type: array
+      confidence:
+        description: |-
+          Confidence is the proposing type's confidence, so the page can order what
+          to look at first.
+        type: number
+      definitionOnly:
+        description: |-
+          DefinitionOnly reports an extension whose row carries no property
+          difference at all: the proposal differed at the type level (for example a
+          `oneOf` or `additionalProperties` the registered declaration does not
+          carry), which the candidate row does not store per key.
+        type: boolean
+      reasons:
+        description: |-
+          Reasons lists the run's own sentences about the proposals behind this
+          entry — each candidate row's extraction_context, for example `proposal
+          "Organisation" differs from the registered definition: adds properties
+          founded`. They name the proposed type and the conflict in the run's own
+          words, which the property split cannot: two proposals can extend one type.
+        items:
+          type: string
+        type: array
+      required:
+        description: |-
+          Required lists required entries the proposal declares that the registered
+          type's own required list does not.
+        items:
+          type: string
+        type: array
+      typeName:
+        description: TypeName is the registered type the proposal would have extended.
+        type: string
+    type: object
+  domain_discoveryjobs.PackReviewType:
+    properties:
+      action:
+        description: |-
+          Action is the install's per-type decision: install, replace, merge, skip or
+          retired.
+        type: string
+      ancestors:
+        description: |-
+          Ancestors is the resolved chain, nearest-first, excluding the reserved
+          root. It includes ancestors the install projects.
+        items:
+          type: string
+        type: array
+      name:
+        type: string
+      parent:
+        description: Parent is the parent the install stores ("" for the reserved
+          root).
+        type: string
+      projectedAncestors:
+        description: |-
+          ProjectedAncestors is the subset of Ancestors the project does not hold, so
+          the install materialises them from the shipped catalogue.
+        items:
+          type: string
+        type: array
+      reused:
+        description: |-
+          Reused reports that the project already holds this type as a declaration,
+          so the install refreshes it instead of creating it.
+        type: boolean
     type: object
   domain_discoveryjobs.RetryDiscoveryRequest:
     properties:
@@ -7255,14 +7488,14 @@ definitions:
     type: object
   domain_mcpregistry.MCPServerTarget:
     enum:
+    - auto
     - server
     - device
-    - auto
     type: string
     x-enum-varnames:
+    - importTargetAuto
     - TargetServer
     - TargetDevice
-    - importTargetAuto
   domain_mcpregistry.MCPServerToolDTO:
     properties:
       config:
@@ -8379,7 +8612,9 @@ definitions:
           AutoDiscoveryEnabled starts a schema-discovery job after a source sync
           creates documents (added in migration 00260). It defaults to true so a
           project keeps the behaviour it had before the flag existed; when false,
-          discovery only runs through the explicit start/retry endpoints.
+          discovery only runs through the explicit start/retry endpoints. A project
+          whose PipelineMode is off also suppresses the automatic enqueue (#1584),
+          independent of this switch.
         type: boolean
       auto_extract_config:
         additionalProperties: {}
@@ -8537,7 +8772,10 @@ definitions:
         description: PipelineMode is the stored preset selector, always emitted.
         type: string
       pipeline_policy:
-        description: PipelinePolicy is the stored resolved policy, emitted verbatim.
+        description: |-
+          PipelinePolicy is the stored resolved policy with its derived fields
+          (extract.unknown_type_fallback) reported as the value in force, so a
+          client never has to know the precedence against the legacy flag.
         items:
           type: integer
         type: array
@@ -9995,6 +10233,15 @@ definitions:
         type: object
       namespace:
         type: string
+      parentType:
+        description: |-
+          ParentType is the parent edge in force when this version was written, not
+          the live edge: the version trigger copies parent_type whenever it changes,
+          so a re-parent is explainable through the history. It is null only for
+          snapshots written before the hierarchy column existed; a direct child of
+          the reserved root reports the stored root name (catalog.RootTypeName),
+          never null.
+        type: string
       registry_id:
         type: string
       schema_version:
@@ -10064,7 +10311,8 @@ definitions:
         description: |-
           Projected marks a row that exists only so a descendant's ancestor chain is
           resolvable (an ancestor projected from the catalogue rather than requested
-          or installed). Projected rows are not offered to extraction.
+          or installed). A projected row has no pack declaration, so extraction is
+          not offered it.
         type: boolean
       projectedAncestors:
         description: |-
@@ -10080,7 +10328,8 @@ definitions:
       schemaVersion:
         type: integer
       source:
-        description: '''template'', ''custom'', ''discovered'''
+        description: '''template'', ''custom'', ''discovered'', ''catalog'' (a projected
+          ancestor)'
         type: string
       supersededAt:
         description: |-
@@ -10197,7 +10446,8 @@ definitions:
         description: |-
           Projected marks a row that exists only to make a descendant's ancestor
           chain resolvable (an ancestor projected from the catalogue rather than
-          requested or installed). Projected rows are not offered to extraction.
+          requested or installed). A projected row has no pack declaration, so
+          extraction is not offered it.
         type: boolean
       schema_id:
         type: string
@@ -10206,7 +10456,8 @@ definitions:
       schema_version:
         type: integer
       source:
-        description: '''template'', ''custom'', ''discovered'''
+        description: '''template'', ''custom'', ''discovered'', ''catalog'' (a projected
+          ancestor)'
         type: string
       type:
         type: string
@@ -10401,10 +10652,12 @@ definitions:
         type: string
       shadowed_types:
         description: |-
-          ShadowedTypes details each skipped cross-pack type: the registry still
-          names the old owner while the read paths resolve the type from this newer
-          assignment (#338). Only populated when the type is owned by another pack
-          and merge was not confirmed.
+          ShadowedTypes details each skipped cross-pack type: the registry named the
+          old owner while the read paths resolve the type from this newer assignment
+          (#338). A same-scope owner is moved to this pack, so the two agree (#1589);
+          a project-authored row and a cross-scope fork keep their owner and report
+          the divergence. Only populated when the type is owned by another pack and
+          merge was not confirmed.
         items:
           $ref: '#/definitions/domain_schemas.ShadowedType'
         type: array
@@ -10900,9 +11153,9 @@ definitions:
       projected:
         description: |-
           Projected marks a type that exists only to make a descendant's ancestor
-          chain resolvable (design D3, D5). The compiled-types path marks it; a
-          pack-declared type is never projected. Populated from the registry once
-          migration 00329 lands; always false in the dark phase.
+          chain resolvable (design D3, D5). The compiled-types read sets it from the
+          project's live projected registry rows (migration 00330); a pack-declared
+          type is never projected, and a requested type stays unmarked.
         type: boolean
       properties:
         items:
@@ -11300,10 +11553,18 @@ definitions:
     type: object
   domain_schemas.ShadowedType:
     properties:
+      registry_owner_moved:
+        description: |-
+          RegistryOwnerMoved is true when the install re-pointed the registry row's
+          schema_id at ShadowingSchemaID (bumping the type's version so the previous
+          owner stays in its history), making the registry name the pack whose
+          declaration the read paths resolve.
+        type: boolean
       registry_owner_pack:
         description: |-
-          RegistryOwnerPack is the pack the registry row still points at. Empty when
-          the row's schema_id is NULL or dangles.
+          RegistryOwnerPack is the pack the registry row pointed at before this
+          install. Empty when the row's schema_id is NULL or dangles. After a move it
+          is the previous owner, recorded in the type's version history.
         type: string
       registry_owner_schema_id:
         type: string
@@ -11850,6 +12111,13 @@ definitions:
       severity:
         type: string
     type: object
+  domain_skills.ListSkillFilesResponse:
+    properties:
+      files:
+        items:
+          $ref: '#/definitions/domain_skills.SkillFileMeta'
+        type: array
+    type: object
   domain_skills.ListSkillsResponse:
     properties:
       skills:
@@ -11883,6 +12151,10 @@ definitions:
         type: string
       evidence:
         type: string
+      files:
+        items:
+          $ref: '#/definitions/domain_skills.ProposalFileMeta'
+        type: array
       findings:
         items:
           $ref: '#/definitions/domain_skills.LintFinding'
@@ -11905,8 +12177,42 @@ definitions:
         type: string
       source:
         type: string
+      sourceRef:
+        type: string
       status:
         type: string
+    type: object
+  domain_skills.ProposalFileMeta:
+    properties:
+      executable:
+        type: boolean
+      mode:
+        type: integer
+      path:
+        type: string
+      sha256:
+        type: string
+      size:
+        type: integer
+    type: object
+  domain_skills.PutSkillFileDTO:
+    properties:
+      content_base64:
+        type: string
+      mode:
+        description: |-
+          Mode is the stored permission: 0644 (420, the default when omitted) or
+          0755 (493). Any other value is rejected.
+        type: integer
+      path:
+        type: string
+    type: object
+  domain_skills.PutSkillFilesDTO:
+    properties:
+      files:
+        items:
+          $ref: '#/definitions/domain_skills.PutSkillFileDTO'
+        type: array
     type: object
   domain_skills.RejectProposalDTO:
     properties:
@@ -11926,6 +12232,10 @@ definitions:
         type: string
       description:
         type: string
+      files:
+        items:
+          $ref: '#/definitions/domain_skills.SkillFileMeta'
+        type: array
       hasEmbedding:
         type: boolean
       id:
@@ -11944,18 +12254,42 @@ definitions:
       updatedAt:
         type: string
     type: object
+  domain_skills.SkillFileMeta:
+    properties:
+      mode:
+        type: integer
+      path:
+        type: string
+      sha256:
+        type: string
+      size:
+        type: integer
+    type: object
   domain_skills.SkillMetadata:
     properties:
+      allowed_tools:
+        items:
+          type: string
+        type: array
       author:
         description: |-
           Capture provenance. Populated when an agent-created skill is applied from
           a proposal; empty for user-authored skills.
+        type: string
+      compatibility:
+        description: |-
+          Compatibility and AllowedTools are the agentskills.io optional fields, kept
+          so an import is queryable and an export can reconstruct the frontmatter.
         type: string
       content_hash:
         description: SHA-256 of content, computed server-side
         type: string
       created_by:
         description: '"agent" | "user" | "cli" | "blueprint"'
+        type: string
+      files_hash:
+        description: SHA-256 over the bundle's sorted (path, mode, sha256) triples,
+          computed server-side
         type: string
       license:
         description: SPDX identifier or free text
@@ -12039,6 +12373,18 @@ definitions:
         type: integer
       syncMode:
         type: string
+      writePolicy:
+        description: |-
+          WritePolicy opts a new source into exclusive ownership of its objects.
+          Absent (or shared) keeps the pre-#1701 behaviour.
+        type: string
+      writePrincipals:
+        description: |-
+          WritePrincipals lists additional writers allowed under the exclusive
+          policy. Ignored while the policy is shared (everyone may write).
+        items:
+          $ref: '#/definitions/domain_sources.WritePrincipal'
+        type: array
     type: object
   domain_sources.CreateOAuthAppRequest:
     properties:
@@ -12143,6 +12489,19 @@ definitions:
         type: string
       updatedAt:
         type: string
+      writePolicy:
+        description: |-
+          WritePolicy is shared (the default) or exclusive; see the Source field of
+          the same name.
+        type: string
+      writePrincipals:
+        description: |-
+          WritePrincipals lists the additional writers allowed under the exclusive
+          policy. Empty means owner only. Work state (status/assignee) is never
+          gated, so a mirror can be read-only while its board item stays workable.
+        items:
+          $ref: '#/definitions/domain_sources.WritePrincipal'
+        type: array
     type: object
   domain_sources.ListSyncJobsResponse:
     properties:
@@ -12544,6 +12903,18 @@ definitions:
         type: integer
       syncMode:
         type: string
+      writePolicy:
+        description: |-
+          WritePolicy switches a source between shared and exclusive ownership of
+          the objects it owns.
+        type: string
+      writePrincipals:
+        description: |-
+          WritePrincipals replaces the principal list when non-nil; an empty slice
+          clears it. Nil leaves the stored list untouched.
+        items:
+          $ref: '#/definitions/domain_sources.WritePrincipal'
+        type: array
     type: object
   domain_sources.UpdateOAuthAppRequest:
     properties:
@@ -12567,6 +12938,15 @@ definitions:
         additionalProperties: {}
         type: object
       name:
+        type: string
+    type: object
+  domain_sources.WritePrincipal:
+    properties:
+      kind:
+        type: string
+      principalId:
+        type: string
+      role:
         type: string
     type: object
   domain_sources.registerSourceAppDTO:
@@ -13638,6 +14018,18 @@ definitions:
         additionalProperties:
           type: string
         type: object
+      git_credential_source_id:
+        description: |-
+          GitCredentialSourceID names one of the project's github_app data sources.
+          A run with no verified source subject of its own — manual, scheduled,
+          chat — is minted a short-lived, per-repository installation token from
+          that source instead of reading the deployment-global PAT. It is a
+          reference to admin-written config, not a credential: the id alone cannot
+          select a repository. The repository comes only from a fixed repo_source
+          (see GitHubRepoSlug), and the mint re-validates project ownership and the
+          source's repository allowlist. A broken binding degrades to
+          GitTokenSecretRef rather than failing the run (#1680).
+        type: string
       git_token:
         description: |-
           GitToken is a legacy plaintext git token backfilled out of env_vars by
@@ -13905,7 +14297,7 @@ info:
     name: MIT
     url: https://opensource.org/licenses/MIT
   title: Memory API
-  version: 0.107.1
+  version: 0.109.0
 paths:
   /.well-known/oauth-authorization-server:
     get:
@@ -15898,7 +16290,7 @@ paths:
         in: query
         name: parent
         type: string
-      - description: Page size (default 200, max 1000)
+      - description: Page size; omit for the whole catalogue (max 1000)
         in: query
         name: limit
         type: integer
@@ -15910,7 +16302,7 @@ paths:
       - application/json
       responses:
         "200":
-          description: Catalog page and facets
+          description: Catalog types and facets
           schema:
             $ref: '#/definitions/github_com_emergent-company_emergent_memory_domain_catalog.ListResult'
         "401":
@@ -15933,7 +16325,12 @@ paths:
         already provides is refused (400) unless it is listed in "extend", because
         a project resolves one type per name from the newest install: installing it
         replaces that pack''s definition with the catalog''s and moves the type to
-        the catalog pack.'
+        the catalog pack. A requested name that is the reserved root Thing is refused
+        wherever it appears in the list, alone or beside other types, because the
+        root is implicit and declares nothing. The response''s "projectedTypes" names
+        the ancestors the ancestor closure newly wrote a row for so a requested type''s
+        declared parent resolves — types the caller did not ask for; "types" reports
+        only what the install holds by request.'
       parameters:
       - description: Types to install
         in: body
@@ -16575,6 +16972,10 @@ paths:
         in: query
         name: includeAncestors
         type: boolean
+      - description: Only conversations linked to this object canonical id
+        in: query
+        name: canonicalId
+        type: string
       produces:
       - application/json
       responses:
@@ -19042,6 +19443,53 @@ paths:
       security:
       - bearerAuth: []
       summary: Move graph object to another branch
+      tags:
+      - graph
+  /api/graph/objects/{id}/reclassify:
+    post:
+      description: Retype a `thing`-fallback object to the type recorded under its
+        `_unclassified` marker, once that type is installed. Writes a new object version;
+        refuses when the object carries no marker, the proposed type is not installed,
+        or the target identity already exists.
+      parameters:
+      - description: Object ID (physical or canonical UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Project ID
+        in: header
+        name: X-Project-ID
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain_graph.GraphObject'
+        "400":
+          description: Invalid ID or the object's properties do not satisfy the target
+            type
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Object not found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "409":
+          description: Object is not unclassified, the proposed type is not installed,
+            or the target identity already exists
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: Reclassify an unclassified object
       tags:
       - graph
   /api/graph/objects/{id}/restore:
@@ -23182,6 +23630,132 @@ paths:
       summary: Update an org skill
       tags:
       - skills
+  /api/orgs/{orgId}/skills/{id}/files:
+    get:
+      description: List the metadata of an org-scoped skill's stored files.
+      parameters:
+      - description: Organization ID (UUID)
+        in: path
+        name: orgId
+        required: true
+        type: string
+      - description: Skill ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain_skills.ListSkillFilesResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: List an org skill's files
+      tags:
+      - skills
+    put:
+      consumes:
+      - application/json
+      description: Replace an org-scoped skill's whole bundle.
+      parameters:
+      - description: Organization ID (UUID)
+        in: path
+        name: orgId
+        required: true
+        type: string
+      - description: Skill ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Complete new file set
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/domain_skills.PutSkillFilesDTO'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain_skills.SkillDTO'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: Replace an org skill's files
+      tags:
+      - skills
+  /api/orgs/{orgId}/skills/{id}/files/{path}:
+    get:
+      description: Return one stored file of an org-scoped skill raw.
+      parameters:
+      - description: Organization ID (UUID)
+        in: path
+        name: orgId
+        required: true
+        type: string
+      - description: Skill ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: File path relative to the skill directory
+        in: path
+        name: path
+        required: true
+        type: string
+      produces:
+      - application/octet-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: Download one org skill file
+      tags:
+      - skills
   /api/orgs/{orgId}/source-apps:
     get:
       description: Returns org Apps without credentials. Org admin only.
@@ -25393,6 +25967,132 @@ paths:
       summary: Update a project skill
       tags:
       - skills
+  /api/projects/{projectId}/skills/{id}/files:
+    get:
+      description: List the metadata of a project-scoped skill's stored files.
+      parameters:
+      - description: Project ID (UUID)
+        in: path
+        name: projectId
+        required: true
+        type: string
+      - description: Skill ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain_skills.ListSkillFilesResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: List a project skill's files
+      tags:
+      - skills
+    put:
+      consumes:
+      - application/json
+      description: Replace a project-scoped skill's whole bundle.
+      parameters:
+      - description: Project ID (UUID)
+        in: path
+        name: projectId
+        required: true
+        type: string
+      - description: Skill ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Complete new file set
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/domain_skills.PutSkillFilesDTO'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain_skills.SkillDTO'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: Replace a project skill's files
+      tags:
+      - skills
+  /api/projects/{projectId}/skills/{id}/files/{path}:
+    get:
+      description: Return one stored file of a project-scoped skill raw.
+      parameters:
+      - description: Project ID (UUID)
+        in: path
+        name: projectId
+        required: true
+        type: string
+      - description: Skill ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: File path relative to the skill directory
+        in: path
+        name: path
+        required: true
+        type: string
+      produces:
+      - application/octet-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: Download one project skill file
+      tags:
+      - skills
   /api/projects/{projectId}/skills/{id}/restore:
     post:
       consumes:
@@ -26096,6 +26796,39 @@ paths:
       summary: Comment on a work item
       tags:
       - agents
+  /api/projects/{projectId}/work-items/{canonicalId}/continue:
+    post:
+      consumes:
+      - application/json
+      description: Clears a step_limit or budget block and dispatches a continuation
+        run; refuses while the project is over its spending cap
+      parameters:
+      - description: Project ID
+        in: path
+        name: projectId
+        required: true
+        type: string
+      - description: Work item canonical ID
+        in: path
+        name: canonicalId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Continued
+          schema:
+            $ref: '#/definitions/domain_agents.APIResponse-domain_agents_WorkItemActionDTO'
+        "409":
+          description: Not continuable, or project over cap
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: Continue a recoverably blocked work item
+      tags:
+      - agents
   /api/projects/{projectId}/work-items/{canonicalId}/reassign:
     post:
       consumes:
@@ -26182,7 +26915,8 @@ paths:
     post:
       consumes:
       - application/json
-      description: Returns a blocked work item to ready and enqueues it
+      description: Returns a blocked work item to ready and enqueues it; also retries
+        an unblocked item whose latest run is terminal with no live run
       parameters:
       - description: Project ID
         in: path
@@ -26350,8 +27084,9 @@ paths:
     get:
       consumes:
       - application/json
-      description: Returns all object types registered for a project with optional
-        filtering
+      description: |-
+        Returns all object types registered for a project with optional filtering
+        Each entry names its immediate "parentType" in the object-type tree (absent for a root) and whether the row is "projected" — one that exists only to make a descendant's ancestor chain resolvable, so it has no pack declaration and is not offered to extraction.
       parameters:
       - description: Project ID (UUID)
         in: path
@@ -26368,6 +27103,7 @@ paths:
         - template
         - custom
         - discovered
+        - catalog
         - all
         in: query
         name: source
@@ -26493,8 +27229,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Registers a new custom object type for a project with JSON schema,
-        UI config, and extraction config
+      description: |-
+        Registers a new custom object type for a project with JSON schema, UI config, and extraction config
+        "parent" names the single supertype the type specialises; omitted (or blank) makes it a child of the reserved root Thing, and a name that is a case variant of the root is normalised to it. A parent the project does not hold is resolved against the shipped catalogue and its ancestor chain is materialised as projected rows, which the response reports in "projectedAncestors"; the created type itself carries "parentType" and "projected": false. An invalid edge (a cycle, or a parent the catalogue cannot resolve) is a 400, and so is a type_name that is the reserved root Thing — it is implicit and declares nothing.
       parameters:
       - description: Project ID (UUID)
         in: path
@@ -26586,8 +27323,9 @@ paths:
     get:
       consumes:
       - application/json
-      description: Returns a specific object type definition including incoming/outgoing
-        relationships
+      description: |-
+        Returns a specific object type definition including incoming/outgoing relationships
+        "parentType" is the type's immediate supertype (absent for a root); "projected" marks a row the registry materialised only so a descendant's ancestor chain resolves.
       parameters:
       - description: Project ID (UUID)
         in: path
@@ -26630,8 +27368,9 @@ paths:
     put:
       consumes:
       - application/json
-      description: Updates an existing type in the project schema registry. Bumps
-        schema_version when json_schema changes.
+      description: |-
+        Updates an existing type in the project schema registry. Bumps schema_version when json_schema changes.
+        "parent" re-parents the type; an omitted or blank field preserves the stored edge, so an older client cannot empty a tree it does not know about. A re-parent is a version, so it bumps schema_version, and the version history reports the edge each snapshot was written under ("parentType"). A parent the project does not hold is materialised from the catalogue and reported in "projectedAncestors"; an invalid edge (a cycle) is a 400.
       parameters:
       - description: Project ID (UUID)
         in: path
@@ -26736,9 +27475,9 @@ paths:
     get:
       consumes:
       - application/json
-      description: Returns the persisted version history for a registered object type,
-        newest first. A retired type's history is readable under the archived spelling
-        RetireType returned; its definition read remains a 404.
+      description: |-
+        Returns the persisted version history for a registered object type, newest first. A retired type's history is readable under the archived spelling RetireType returned; its definition read remains a 404.
+        Each snapshot carries "parentType", the parent edge in force when that version was written — not the live edge — so a re-parent is visible at the version where it happened. A direct child of the reserved root reports the root when its stored edge names it; the field is absent when the snapshot recorded no edge (a row written before the hierarchy column existed).
       parameters:
       - description: Project ID (UUID)
         in: path
@@ -26782,8 +27521,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Creates a new schema in the global registry with object type schemas,
-        relationship schemas, and optional UI/extraction configs
+      description: |-
+        Creates a new schema in the global registry with object type schemas, relationship schemas, and optional UI/extraction configs
+        An object type definition may declare a single "parent" supertype; a type that declares none is resolved as a child of the reserved root Thing. A parent the project does not hold is materialised as a projected ancestor when the schema is installed.
       parameters:
       - description: Template pack definition
         in: body
@@ -26894,7 +27634,9 @@ paths:
     put:
       consumes:
       - application/json
-      description: Partially updates an existing schema in the global registry
+      description: |-
+        Partially updates an existing schema in the global registry
+        An object type definition may declare a single "parent" supertype, the same as on create; a parent the project does not hold is materialised as a projected ancestor when the schema is re-installed.
       parameters:
       - description: Template Pack ID (UUID)
         in: path
@@ -26995,6 +27737,7 @@ paths:
         Assigns a schema to a project, making its types available for use.
         When dry_run=true, returns a full conflict/merge preview (HTTP 200) without making changes.
         When merge=true, additively merges incoming type schemas into existing registered types.
+        A declared parent whose ancestors the project does not hold is materialised from the catalogue: those ancestors are reported in "projected_types" and are never one of the pack's declarations. Every type the pack declares is accounted for in exactly one outcome list: "installed_types" (no live row, or only a projected one, so this install wrote the definition), "replaced_types" (already supplied by this same pack and registry scope, so the upgrade replaces its definition), "merged_types" (the name already exists under another owner and this request asked to merge it, so the schema was additively extended), "skipped_types" (the name already exists under another owner and no merge was asked, so the stored definition stands and a same-scope owner is re-pointed at this pack — the divergence is detailed in "shadowed_types"/"conflicts"), or "retired_types" (the project retired the name, so the pack's declaration is filtered and no row is written).
       parameters:
       - description: Project ID (UUID)
         in: path
@@ -27173,8 +27916,9 @@ paths:
     get:
       consumes:
       - application/json
-      description: Returns compiled object and relationship type definitions for a
-        project based on installed schemas
+      description: |-
+        Returns compiled object and relationship type definitions for a project: what its installed schemas declare, its own authored (custom, no-schema) registry types, and the projected ancestor rows that make a declared parent resolvable. A pack declaration wins over a registry row of the same name, matched case-insensitively.
+        Each object type reports its hierarchy: "parent" is the single supertype it declares (empty means a child of the reserved root Thing), "projected" is true for an ancestor row that exists only to make a descendant's chain resolvable, "ancestors" is the resolved nearest-first chain ending at the root, and "resolvedProperties"/"resolvedRequired" are the effective set merged over that chain. "properties"/"required" stay the type's own declarations.
       parameters:
       - description: Project ID (UUID)
         in: path
@@ -27858,6 +28602,123 @@ paths:
       security:
       - bearerAuth: []
       summary: Update a global skill
+      tags:
+      - skills
+  /api/skills/{id}/files:
+    get:
+      description: List the metadata of a skill bundle's stored files. Bytes are not
+        included; use the download route for one file.
+      parameters:
+      - description: Skill ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain_skills.ListSkillFilesResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: List a skill's files
+      tags:
+      - skills
+    put:
+      consumes:
+      - application/json
+      description: Replace a global skill's whole bundle. Superadmin_full only.
+      parameters:
+      - description: Skill ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Complete new file set
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/domain_skills.PutSkillFilesDTO'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/domain_skills.SkillDTO'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: Replace a skill's files
+      tags:
+      - skills
+  /api/skills/{id}/files/{path}:
+    get:
+      description: Return one stored file raw, with its content type sniffed and a
+        Content-Disposition attachment header.
+      parameters:
+      - description: Skill ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: File path relative to the skill directory
+        in: path
+        name: path
+        required: true
+        type: string
+      produces:
+      - application/octet-stream
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: Download one skill file
       tags:
       - skills
   /api/superadmin/database-backups:
@@ -32817,8 +33678,9 @@ paths:
     get:
       consumes:
       - application/json
-      description: Retrieves the current status, progress, and results of a discovery
-        job
+      description: |-
+        Retrieves the current status, progress, and results of a discovery job
+        Each discovered type reports "parent": the canonical supertype the run resolved it under when it aligned onto a shipped catalog type (Movie -> CreativeWork). The model never supplies it, and a discovered name the catalog does not know carries no parent, which reads as a child of the reserved root Thing.
       parameters:
       - description: Job ID (UUID)
         in: path
@@ -32857,7 +33719,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Creates or extends a schema from discovered types and relationships
+      description: |-
+        Creates or extends a schema from discovered types and relationships
+        A selected type may carry "parent", the canonical supertype the job discovered it under, so the finalised pack keeps the catalog's tree edge. Omitted, the type is installed as a child of the reserved root Thing.
       parameters:
       - description: Project ID
         in: header
@@ -32950,6 +33814,54 @@ paths:
       security:
       - bearerAuth: []
       summary: Retry a discovery job
+      tags:
+      - discovery-jobs
+  /discovery-jobs/packs/{packId}/review:
+    get:
+      consumes:
+      - application/json
+      description: 'Returns what an install of a pending discovery pack would do,
+        type by type: each type''s parent and ancestor chain, whether the project
+        already holds it, which catalogue ancestors the install materialises, any
+        type the install would refuse, and the proposed extensions of already-registered
+        types. Writes nothing.'
+      parameters:
+      - description: Project ID
+        in: header
+        name: X-Project-ID
+        required: true
+        type: string
+      - description: Schema pack ID (UUID)
+        in: path
+        name: packId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Install preview
+          schema:
+            $ref: '#/definitions/domain_discoveryjobs.PackReview'
+        "400":
+          description: Bad request
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "404":
+          description: Pack not found
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+        "500":
+          description: Internal server error
+          schema:
+            $ref: '#/definitions/github_com_emergent-company_emergent_memory_pkg_apperror.Error'
+      security:
+      - bearerAuth: []
+      summary: Review a pending discovery pack
       tags:
       - discovery-jobs
   /discovery-jobs/projects/{projectId}:
