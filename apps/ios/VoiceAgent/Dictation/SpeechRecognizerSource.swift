@@ -16,6 +16,11 @@
 
         private let recognizer: SFSpeechRecognizer?
 
+        /// Whether the recognizer can transcribe on-device. Injectable so a
+        /// test can assert the "on-device only" contract without a real
+        /// recognizer; defaults to the recognizer's own capability.
+        private let supportsOnDevice: () -> Bool
+
         /// Fed from the audio thread (`installTap`) and torn down on the main
         /// actor. `SFSpeechAudioBufferRecognitionRequest.append(_:)` is
         /// documented thread-safe, and the lifecycle (set before the engine
@@ -31,12 +36,19 @@
         private var priorMode: AVAudioSession.Mode?
         private var priorOptions: AVAudioSession.CategoryOptions?
 
-        init() {
-            recognizer = SFSpeechRecognizer()
+        init(supportsOnDevice: (() -> Bool)? = nil) {
+            let recognizer = SFSpeechRecognizer()
+            self.recognizer = recognizer
+            self.supportsOnDevice = supportsOnDevice ?? { recognizer?.supportsOnDeviceRecognition ?? false }
         }
 
         func start() async throws {
             guard let recognizer, recognizer.isAvailable else {
+                throw DictationError.unavailable
+            }
+            // Dictation must stay on-device: refuse before touching the mic or
+            // the audio session if the recognizer would transcribe server-side.
+            guard supportsOnDevice() else {
                 throw DictationError.unavailable
             }
 
@@ -48,6 +60,7 @@
             let audioEngine = AVAudioEngine()
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
+            request.requiresOnDeviceRecognition = true
             // Publish both before the engine starts: the tap reads `request` off
             // the audio thread, so it must be non-nil before the first buffer.
             engine = audioEngine
@@ -108,6 +121,9 @@
 
         private func deactivateSession() {
             let session = AVAudioSession.sharedInstance()
+            // Safe to deactivate before restoring: dictation is gated to text
+            // turns via `showsDictationMic`, so no LiveKit voice call owns the
+            // session here — nothing else is interrupted by taking it inactive.
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             if let priorCategory {
                 try? session.setCategory(priorCategory, mode: priorMode ?? .default, options: priorOptions ?? [])

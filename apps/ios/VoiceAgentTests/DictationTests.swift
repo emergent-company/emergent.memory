@@ -22,11 +22,13 @@ import UIKit
         var onEnded: (() -> Void)?
 
         private(set) var didStart = false
+        private(set) var startCount = 0
         private(set) var didStop = false
         var errorToThrow: DictationError?
 
         func start() async throws {
             didStart = true
+            startCount += 1
             if let errorToThrow {
                 throw errorToThrow
             }
@@ -162,6 +164,38 @@ import UIKit
             flag.authorized = true
             await model.toggle(baseline: "")
             #expect(model.state == .recording)
+        }
+
+        /// A fast double-tap re-enters `start()` while the first is still parked
+        /// on a permission `await` (state is `.idle`). The single-flight guard
+        /// must make the second call a no-op instead of starting a second source.
+        @Test func concurrentSecondStartIsANoOp() async {
+            let source = FakeDictationSource()
+            let model = DictationModel(
+                source: source,
+                requestSpeechAuthorization: {
+                    await Task.yield()
+                    return true
+                },
+                requestRecordPermission: { true }
+            )
+            async let first: Void = model.start(baseline: "")
+            async let second: Void = model.start(baseline: "")
+            _ = await (first, second)
+            #expect(source.startCount == 1)
+            #expect(model.state == .recording)
+        }
+    }
+
+    /// The real source must refuse to start when the recognizer cannot transcribe
+    /// on-device, so private audio never leaves the device.
+    @MainActor
+    struct SpeechRecognizerSourceTests {
+        @Test func unavailableOnDeviceSupportThrows() async {
+            let source = SpeechRecognizerSource(supportsOnDevice: { false })
+            await #expect(throws: DictationError.self) {
+                try await source.start()
+            }
         }
     }
 

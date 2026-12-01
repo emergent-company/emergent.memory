@@ -55,6 +55,12 @@
         /// The composer text when dictation started; partials append after it.
         private var baseline = ""
 
+        /// Set for the duration of `start()`. Across its two `await` permission
+        /// checks the model is still `.idle`, so a fast double-tap that re-enters
+        /// `start()` here would spin up a second source and orphan the first.
+        /// The guard makes any concurrent second `start()` a no-op.
+        @ObservationIgnored private var isStarting = false
+
         init(
             source: DictationSource,
             requestSpeechAuthorization: @escaping @MainActor () async -> Bool = {
@@ -97,6 +103,9 @@
         /// Requests speech + microphone permission (speech first — its denial is
         /// the headline in the hint), then starts the source.
         func start(baseline: String) async {
+            guard !isStarting else { return }
+            isStarting = true
+            defer { isStarting = false }
             guard await requestSpeechAuthorization() else {
                 state = .denied(.speech)
                 return
