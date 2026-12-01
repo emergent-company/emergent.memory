@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/emergent-company/emergent.memory/apps/server/pkg/sdk"
 	sdkerrors "github.com/emergent-company/emergent.memory/apps/server/pkg/sdk/errors"
 	"github.com/emergent-company/emergent.memory/apps/server/pkg/sdk/skills"
 	"github.com/emergent-company/emergent.memory/apps/server/pkg/sdk/testutil"
@@ -113,9 +115,9 @@ func sortedKeys(body map[string]json.RawMessage) []string {
 }
 
 // TestPlanImport_SendsNoConfirmAndDecodesPlan pins the plan request on the wire:
-// POST /api/skills/import, the caller's keys, no `confirm` key at all, and the
-// credential in the body — then decodes the realistic plan body, whose candidate
-// is an unchanged re-install.
+// POST /api/skills/import, the caller's keys, no `confirm` key at all even when
+// the caller set it, and the credential in the body — then decodes the realistic
+// plan body, whose candidate is an unchanged re-install.
 func TestPlanImport_SendsNoConfirmAndDecodesPlan(t *testing.T) {
 	mock := testutil.NewMockServer(t)
 	defer mock.Close()
@@ -170,16 +172,24 @@ func TestPlanImport_SendsNoConfirmAndDecodesPlan(t *testing.T) {
 		writeBody(t, w, http.StatusOK, importPlanJSON())
 	})
 
-	got, err := newSkillsClient(t, mock.URL).PlanImport(context.Background(), &skills.ImportSkillRequest{
+	// Confirm is deliberately set here: the guarantee the two entry points exist
+	// for is that a caller cannot turn a plan into a write, so the plan's request
+	// value says "confirm" and the wire still must not carry it.
+	req := &skills.ImportSkillRequest{
 		Source:  "github:anthropics/skills@v1.2.0#skills/pdf",
 		Scope:   "org",
 		ScopeID: importOrgID,
+		Confirm: true,
 		Select:  []string{"pdf"},
 		Commit:  importCommit,
 		Token:   importToken,
-	})
+	}
+	got, err := newSkillsClient(t, mock.URL).PlanImport(context.Background(), req)
 	if err != nil {
 		t.Fatalf("PlanImport() error = %v", err)
+	}
+	if !req.Confirm {
+		t.Errorf("PlanImport mutated the caller's request (confirm = false)")
 	}
 
 	if !got.Plan {
@@ -382,6 +392,100 @@ func TestPlanImport_SourceInvalidTreeCodeRoundTrips(t *testing.T) {
 	}
 	if got := skills.ErrorCode(errors.New("not an API error")); got != "" {
 		t.Errorf("skills.ErrorCode(non-API error) = %q, want \"\"", got)
+	}
+}
+
+// TestImport_UsesAnImportScopedClient pins D4's client rule: an import is sent
+// through a client derived from the SDK client — same Transport, same
+// CheckRedirect — with a bound above the server's 90 s budget. A caller's own
+// 50 ms client timeout must neither abort the slow call nor drop the
+// credential-safe redirect policy the SDK's default client installs.
+func TestImport_UsesAnImportScopedClient(t *testing.T) {
+	mock := testutil.NewMockServer(t)
+	defer mock.Close()
+
+	redirects := 0
+	short := &http.Client{
+		Timeout: 50 * time.Millisecond,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			redirects++
+			return nil // follow, as the SDK's own policy does within a host
+		},
+	}
+
+	mock.On("POST", "/api/skills/import", func(w http.ResponseWriter, r *http.Request) {
+		// Slower than the caller's client timeout and instantly fatal under it.
+		time.Sleep(200 * time.Millisecond)
+		http.Redirect(w, r, mock.URL+"/api/skills/import-moved", http.StatusTemporaryRedirect)
+	})
+	// A 307 preserves the method and replays the body, so this is the same import
+	// request arriving after a redirect the caller's CheckRedirect saw.
+	mock.On("POST", "/api/skills/import-moved", func(w http.ResponseWriter, r *http.Request) {
+		body := readBodyKeys(t, r)
+		if _, ok := body["confirm"]; ok {
+			t.Errorf("plan request sent confirm")
+		}
+		writeBody(t, w, http.StatusOK, importPlanJSON())
+	})
+
+	client, err := sdk.New(sdk.Config{
+		ServerURL:  mock.URL,
+		Auth:       sdk.AuthConfig{Mode: "apikey", APIKey: "test_key"},
+		HTTPClient: short,
+	})
+	if err != nil {
+		t.Fatalf("failed to create SDK client: %v", err)
+	}
+
+	got, err := client.Skills.PlanImport(context.Background(), &skills.ImportSkillRequest{
+		Source: "github:anthropics/skills#skills/pdf",
+		Scope:  "org",
+	})
+	if err != nil {
+		t.Fatalf("PlanImport() error = %v; the import must outlive the caller's 50ms client timeout", err)
+	}
+	if !got.Plan || len(got.Candidates) != 1 {
+		t.Fatalf("plan = %+v, want the decoded plan", got.Plan)
+	}
+	if redirects != 1 {
+		t.Errorf("redirects seen by the caller's CheckRedirect = %d, want 1 (the derived client must keep it)", redirects)
+	}
+}
+
+// TestImportSource_CommitOnACommitlessSource pins the other half of the commit
+// contract: a confirm that carries a commit for a source with no commit identity
+// is a 400 about the field, not the 409 a moved ref gives.
+func TestImportSource_CommitOnACommitlessSource(t *testing.T) {
+	mock := testutil.NewMockServer(t)
+	defer mock.Close()
+
+	mock.OnJSON("POST", "/api/skills/import", http.StatusBadRequest, map[string]any{
+		"error": map[string]any{
+			"code":    "bad_request",
+			"message": `https archive "https://skills.example.com/pdf.tar.gz" has no commit identity, so commit cannot be asserted; re-plan and drop commit`,
+		},
+	})
+
+	_, err := newSkillsClient(t, mock.URL).ImportSource(context.Background(), &skills.ImportSkillRequest{
+		Source: "https://skills.example.com/pdf.tar.gz",
+		Scope:  "org",
+		Commit: importCommit,
+	})
+	if err == nil {
+		t.Fatal("ImportSource() error = nil, want the 400")
+	}
+	var apiErr *sdkerrors.Error
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error = %T %v, want *sdkerrors.Error", err, err)
+	}
+	if apiErr.StatusCode != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", apiErr.StatusCode)
+	}
+	if got := skills.ErrorCode(err); got != "bad_request" {
+		t.Errorf("skills.ErrorCode(err) = %q, want bad_request", got)
+	}
+	if !strings.Contains(apiErr.Message, "commit") {
+		t.Errorf("message = %q, want it to name the commit field", apiErr.Message)
 	}
 }
 

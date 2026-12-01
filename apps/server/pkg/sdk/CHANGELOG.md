@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Skill import from a source:**
 
-- **`PlanImport` / `ImportSource` on `skills.Client`** — plan an install from a GitHub, archive or well-known discovery source without writing, then apply it. The two entry points differ only in the `confirm` flag, which each sets itself, so a plan cannot be sent as a write. An install carries the plan's `commit`, so a ref that moved between the two calls is a `409` rather than an install the caller never reviewed.
+- **`PlanImport` / `ImportSource` on `skills.Client`** — plan an install from a GitHub, archive or well-known discovery source without writing, then apply it. The two entry points differ only in the `confirm` flag, which each sets itself, so a plan cannot be sent as a write. An install carries the plan's `commit`, so a ref that moved between the two calls is a `409` rather than an install the caller never reviewed. Both calls run under their own 120 s bound, derived from the SDK client (same `Transport` and `CheckRedirect`) and above the server's 90 s import budget, so a slow source is not cut off by the SDK's 30 s default or by a caller's shorter client timeout.
 - **`skills.ImportSkillRequest` and the plan/install response types** — the wire shapes, with `ImportCandidatePlan.Action` (`create` / `replace` / `unchanged`), the per-candidate `Conflict` flag and the file list with size and mode.
 - **`skills.ErrorCode(err)` and the `CodeSource*` / `Import*` constants** — a refusal keeps the API's machine code (`source_invalid_tree`, `source_host_not_allowed`, `source_upstream_error`, …) on `*sdkerrors.Error`, so the CLI and the UI branch on the code instead of parsing a message.
 

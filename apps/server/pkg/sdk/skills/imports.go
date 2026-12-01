@@ -14,6 +14,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"time"
 
 	sdkerrors "github.com/emergent-company/emergent.memory/apps/server/pkg/sdk/errors"
 )
@@ -82,7 +84,11 @@ type ImportSkillRequest struct {
 	Name string `json:"name,omitempty"`
 	// Commit is the commit a plan reported. Carrying it into the confirm makes a
 	// source that moved between the two calls a 409 instead of an install at a
-	// commit the caller never reviewed.
+	// commit the caller never reviewed. It is a 400 for a source that has no
+	// commit identity at all — an archive URL, or a well-known entry advertising a
+	// raw file — because there is nothing for it to name; a caller that carries
+	// the plan's Commit unconditionally must read that 400 as "drop the field",
+	// not as a defect in the plan it just received.
 	Commit string `json:"commit,omitempty"`
 	// Token is a GitHub credential, sent to the server in the JSON body and to no
 	// other host: the server uses it only for its GitHub hops and never persists,
@@ -191,13 +197,52 @@ func ErrorCode(err error) string {
 	return ""
 }
 
+// importClientTimeout is the bound an import call runs under, and it is
+// deliberately not the SDK client's default. The server bounds one import
+// request at 90 s (ref resolution, the archive fetch, the artifact hops and the
+// store writes) and a well-known archive can legitimately spend most of it, so a
+// client that expires at or near that bound turns a slow but successful import
+// into a client-side error the caller sees instead of the plan — or, worse, into
+// a reported failure for an install the server committed. Design D4 fixes 120 s
+// for the client that calls this endpoint: the server's bound plus headroom.
+const importClientTimeout = 120 * time.Second
+
+// importClient derives the client an import is sent through: the SDK client's
+// Transport (so a caller's proxy, TLS or tracing setup survives) under this
+// package's timeout, and the SDK client's CheckRedirect, which carries
+// credentialSafeRedirectPolicy — a derived client that dropped it would leak
+// X-API-Key to wherever a redirect pointed, which is the defect the policy
+// exists to prevent.
+//
+// It always derives rather than reusing c.http, so a caller-supplied
+// Config.HTTPClient's *timeout* does not shorten an import; its transport and
+// redirect policy are kept, and the caller's context is still the tighter bound
+// when it has one. This is the shape backups.downloadClient uses for a long
+// download, for the same reason.
+func (c *Client) importClient() *http.Client {
+	transport := c.http.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   importClientTimeout,
+	}
+	// Kept only when the SDK client has one: a nil CheckRedirect is net/http's
+	// own policy, which is what a client with no policy configured expects.
+	if c.http.CheckRedirect != nil {
+		client.CheckRedirect = c.http.CheckRedirect
+	}
+	return client
+}
+
 // PlanImport resolves req.Source and returns the plan a confirm would apply. It
 // writes nothing: the request it sends carries no confirm flag at all.
 //
-// An import can take as long as the server's whole-request budget (90 s today:
-// ref resolution, the tarball fetch and the store writes), so a caller that
-// expects a slow source supplies Config.HTTPClient with a timeout above that.
-// The SDK's default client times out at 30 s.
+// The call runs under its own 120 s bound, above the server's 90 s import budget,
+// so a slow source still answers with its plan rather than a client timeout. A
+// shorter timeout on the caller's own client does not apply to this call; the
+// caller's context does.
 func (c *Client) PlanImport(ctx context.Context, req *ImportSkillRequest) (*ImportPlanResponse, error) {
 	var result ImportPlanResponse
 	if err := c.doImport(ctx, req, false, &result); err != nil {
@@ -216,8 +261,10 @@ func (c *Client) PlanImport(ctx context.Context, req *ImportSkillRequest) (*Impo
 // confirms: the request it sends carries confirm true, so a source is written
 // rather than planned.
 //
-// The same as PlanImport's note applies: a slow source can take the server's
-// whole 90 s budget, which is longer than the SDK's default 30 s client timeout.
+// It runs under the same 120 s bound PlanImport does, which matters more here: a
+// client that expired before the server finished would report a failure for an
+// install the server went on to commit, and a retry would find content the caller
+// believes was never written.
 func (c *Client) ImportSource(ctx context.Context, req *ImportSkillRequest) (*ImportInstallResponse, error) {
 	var result ImportInstallResponse
 	if err := c.doImport(ctx, req, true, &result); err != nil {
@@ -239,5 +286,5 @@ func (c *Client) doImport(ctx context.Context, req *ImportSkillRequest, confirm 
 	}
 	body := *req
 	body.Confirm = confirm
-	return c.postJSON(ctx, c.skillsPath()+"/import", &body, result)
+	return c.postJSONWithClient(ctx, c.importClient(), c.skillsPath()+"/import", &body, result)
 }
