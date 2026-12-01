@@ -605,8 +605,12 @@ func (h *Handler) UpdateAgent(c echo.Context) error {
 	if dto.Enabled != nil {
 		agent.Enabled = *dto.Enabled
 		// Clearing disabled_reason when re-enabling so the agent can run again.
+		// The consecutive-failure counter is cleared with it: left at the
+		// threshold, the first failure after a re-enable disables the agent
+		// again, making the documented recovery path a no-op (issue #1699).
 		if *dto.Enabled {
 			agent.DisabledReason = nil
+			agent.ConsecutiveFailures = 0
 		}
 	}
 	if dto.CronSchedule != nil {

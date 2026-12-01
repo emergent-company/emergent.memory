@@ -445,19 +445,21 @@ func (p *WorkerPool) executeJob(ctx context.Context, log *slog.Logger, job *Agen
 		return
 	}
 
-	// Skip disabled agents — fail the job without executing so workers don't
-	// waste cycles on stale queue entries left over from a now-disabled agent.
+	// Look up definition (optional). Resolved before the disabled-agent check so
+	// the skip path can honour the agent's custom work statuses.
+	agentDef, _ := p.repo.ResolveDefinitionForAgent(ctx, agent)
+
+	// Skip disabled agents so workers don't waste cycles on queue entries left
+	// over from a now-disabled agent. The old path failed the job and returned,
+	// leaving the source-event claim pending and the work item claimed; because
+	// ClaimSourceSubject only re-claims a terminal claim, every later delivery
+	// was then skipped as a duplicate and the required `reviewed` check stayed
+	// in_progress for ever (issue #1699). A disabled agent is an operator
+	// decision, not a run fault, so skip the run and release the item instead.
 	if !agent.Enabled {
-		log.Info("skipping job for disabled agent; failing without retry",
-			slog.String("agent", agent.Name),
-			slog.String("agent_id", agent.ID),
-		)
-		_ = p.repo.FailJob(ctx, job.ID, job.RunID, "agent is disabled", false, time.Time{})
+		p.skipDisabledAgent(ctx, log, job, run, agent, agentDef)
 		return
 	}
-
-	// Look up definition (optional)
-	agentDef, _ := p.repo.ResolveDefinitionForAgent(ctx, agent)
 
 	userMessage := "Execute agent tasks"
 	if run.TriggerMessage != nil && *run.TriggerMessage != "" {
@@ -664,6 +666,65 @@ func (p *WorkerPool) executeJob(ctx context.Context, log *slog.Logger, job *Agen
 		return
 	}
 	p.reenqueueParent(ctx, log, run, agent.Name, finalResponse, "completed")
+}
+
+// skipDisabledAgent retires a queued run whose agent was disabled underneath
+// it without turning the skip into a failure.
+//
+// The run is marked skipped and its job retired; a work item it had claimed is
+// returned to its pickup status so the WorkReconciler can dispatch it once the
+// agent is enabled again (the reconciler only routes enabled listeners, so this
+// is not a busy loop). The source-event listener then releases the claim the
+// run held and publishes a terminal head-bound check, so a later delivery can
+// re-claim the subject instead of being suppressed as a duplicate for ever
+// (issue #1699).
+func (p *WorkerPool) skipDisabledAgent(ctx context.Context, log *slog.Logger, job *AgentRunJob, run *AgentRun, agent *Agent, agentDef *AgentDefinition) {
+	log.Info("skipping job for disabled agent; releasing the item for a later retry",
+		slog.String("agent", agent.Name),
+		slog.String("agent_id", agent.ID),
+		slog.String("run_id", run.ID),
+	)
+	if err := p.repo.SkipRun(ctx, run.ID, "agent is disabled"); err != nil {
+		log.Warn("failed to mark run skipped for disabled agent", slog.String("error", err.Error()))
+	}
+	if err := p.repo.PauseJob(ctx, job.ID); err != nil {
+		log.Warn("failed to retire job for disabled agent", slog.String("error", err.Error()))
+	}
+
+	ev := AgentDisabledSkipEvent{
+		ProjectID:     agent.ProjectID,
+		RunID:         run.ID,
+		AgentID:       agent.ID,
+		AgentName:     agent.Name,
+		Reason:        stringValue(agent.DisabledReason),
+		SourceSubject: run.SourceSubject,
+	}
+	if run.SubjectObjectID != nil && *run.SubjectObjectID != "" {
+		ev.SubjectObjectID = *run.SubjectObjectID
+		if run.SubjectObjectType != nil {
+			ev.ObjectType = *run.SubjectObjectType
+		}
+		if p.workObjects != nil {
+			if head, err := p.workObjects.GetHeadObject(ctx, agent.ProjectID, ev.SubjectObjectID); err == nil && head != nil {
+				ev.Head = head
+				// The claim is an assertion in the current model, so the item is
+				// still in its pickup status. A legacy in-progress row would stay
+				// stranded, so release it explicitly.
+				if st := agentDef.EffectiveWorkStatus(ev.ObjectType); head.Status == st.InProgress {
+					p.transitionToReady(ctx, log, ev.SubjectObjectID, agent.ProjectID, ev.ObjectType, agentDef)
+				}
+			}
+		}
+	}
+	p.repo.NotifyAgentDisabledSkip(ctx, ev)
+}
+
+// stringValue dereferences an optional string, returning "" for nil.
+func stringValue(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // interruptedRunContinuationMessage is the user turn that resumes a run whose
