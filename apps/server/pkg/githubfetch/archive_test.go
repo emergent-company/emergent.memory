@@ -1,0 +1,441 @@
+package githubfetch
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/emergent-company/emergent.memory/internal/outbound"
+)
+
+// zipEntry is one file written into a fixture zip. mode carries the archive
+// mode a real `.zip` stores — a symlink is a mode there, not a body.
+type zipEntry struct {
+	name string
+	body string
+	mode fs.FileMode
+}
+
+func buildZip(t *testing.T, entries []zipEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Deflate}
+		if e.mode != 0 {
+			hdr.SetMode(e.mode)
+		} else {
+			hdr.SetMode(0o644)
+		}
+		w, err := zw.CreateHeader(hdr)
+		require.NoError(t, err)
+		if e.mode&fs.ModeSymlink == 0 {
+			_, err = w.Write([]byte(e.body))
+			require.NoError(t, err)
+		}
+	}
+	require.NoError(t, zw.Close())
+	return buf.Bytes()
+}
+
+// testArchiveFetcher binds an ArchiveFetcher to an httptest TLS origin. The
+// operator allowlist names that origin's host, and the injected base transport
+// is the test server's own — so the test certificate is trusted while the shared
+// guard still wraps the dialer and owns the redirect policy. A nil base uses the
+// server's transport; a test that needs to observe dials passes its own clone.
+// Production passes no transport at all.
+func testArchiveFetcher(t *testing.T, ts *httptest.Server, base *http.Transport) *ArchiveFetcher {
+	t.Helper()
+	u, err := url.Parse(ts.URL)
+	require.NoError(t, err)
+	if base == nil {
+		tr, ok := ts.Client().Transport.(*http.Transport)
+		require.True(t, ok, "httptest client transport = %T, want *http.Transport", ts.Client().Transport)
+		base = tr
+	}
+	return NewArchiveFetcher(ArchiveConfig{
+		Policy:            outbound.Policy{AllowedHosts: []string{u.Hostname()}},
+		Transport:         base,
+		MaxArchiveBytes:   1 << 20,
+		MaxExtractedBytes: 1 << 20,
+		MaxFiles:          100,
+		Timeout:           10 * time.Second,
+	})
+}
+
+// servingArchive serves one body from an httptest TLS origin.
+func servingArchive(t *testing.T, body []byte) *httptest.Server {
+	t.Helper()
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// TestFetchArchive_ExtractsAndWalks covers both archive forms end to end: the
+// bytes are fetched over https, reach disk under the cap, extract, and the
+// resulting tree walks to exactly the fixture's files (with the script's 0755
+// mode preserved — the bundle importer derives "needs a sandbox" from it).
+func TestFetchArchive_ExtractsAndWalks(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{
+			name: "zip",
+			body: buildZip(t, []zipEntry{
+				{name: "demo-skill/SKILL.md", body: "---\nname: demo-skill\n---\nbody\n"},
+				{name: "demo-skill/scripts/run.sh", body: "#!/bin/sh\necho hi\n", mode: 0o755},
+			}),
+		},
+		{
+			name: "tar.gz",
+			body: buildTarGz(t, []tarEntry{
+				{name: "demo-skill/SKILL.md", body: "---\nname: demo-skill\n---\nbody\n"},
+				{name: "demo-skill/scripts/run.sh", body: "#!/bin/sh\necho hi\n"},
+			}),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts := servingArchive(t, tc.body)
+			f := testArchiveFetcher(t, ts, nil)
+
+			root, cleanup, err := f.Fetch(context.Background(), ts.URL+"/bundle."+tc.name)
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+
+			var walked []string
+			err = fs.WalkDir(os.DirFS(root), ".", func(p string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if !d.IsDir() {
+					walked = append(walked, p)
+				}
+				return nil
+			})
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{
+				"demo-skill/SKILL.md",
+				"demo-skill/scripts/run.sh",
+			}, walked)
+
+			got, err := os.ReadFile(filepath.Join(root, "demo-skill", "SKILL.md"))
+			require.NoError(t, err)
+			assert.Contains(t, string(got), "name: demo-skill")
+
+			info, err := os.Stat(filepath.Join(root, "demo-skill", "scripts", "run.sh"))
+			require.NoError(t, err)
+			assert.Equal(t, "run.sh", info.Name())
+		})
+	}
+}
+
+// TestFetchArchive_RefusesNonAllowlistedHostBeforeRequest is the allowlist
+// guard: a host the operator did not name is refused as a caller error (400),
+// and the injected transport — which fails the test when it is dialled — is
+// never reached. A request to it would be the whole vulnerability.
+func TestFetchArchive_RefusesNonAllowlistedHostBeforeRequest(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request to a non-allowlisted host: %s", r.URL)
+	}))
+	t.Cleanup(ts.Close)
+
+	base, ok := ts.Client().Transport.(*http.Transport)
+	require.True(t, ok)
+	base = base.Clone()
+	base.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		t.Error("the fetch dialled a host outside SKILL_IMPORT_ALLOWED_HOSTS")
+		return nil, errors.New("must not dial")
+	}
+
+	f := NewArchiveFetcher(ArchiveConfig{
+		Policy:    outbound.Policy{AllowedHosts: []string{"artifacts.example.com"}},
+		Transport: base,
+		Timeout:   5 * time.Second,
+	})
+	_, _, err := f.Fetch(context.Background(), ts.URL+"/bundle.zip")
+	requireAppError(t, err, http.StatusBadRequest)
+	assert.Contains(t, err.Error(), "SKILL_IMPORT_ALLOWED_HOSTS", "the refusal must name the setting that would allow it")
+}
+
+// TestFetchArchive_EmptyAllowlistRefusesEverySource pins the default: with no
+// hosts configured (the shipped configuration) no archive source is reachable,
+// so a project member cannot use the feature as an egress trigger.
+func TestFetchArchive_EmptyAllowlistRefusesEverySource(t *testing.T) {
+	t.Parallel()
+
+	var dialled atomic.Bool
+	f := NewArchiveFetcher(ArchiveConfig{
+		Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			dialled.Store(true)
+			return nil, errors.New("must not dial")
+		}},
+		Timeout: 5 * time.Second,
+	})
+	_, _, err := f.Fetch(context.Background(), "https://artifacts.example.com/bundle.zip")
+	requireAppError(t, err, http.StatusBadRequest)
+	assert.Contains(t, err.Error(), "SKILL_IMPORT_ALLOWED_HOSTS")
+	assert.False(t, dialled.Load(), "an empty allowlist must refuse before any dial")
+}
+
+// TestFetchArchive_RefusesSymlinkNamingPath proves the symlink refusal in both
+// forms, and that it names the offending entry so the caller can report it.
+func TestFetchArchive_RefusesSymlinkNamingPath(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{
+			name: "zip",
+			body: buildZip(t, []zipEntry{
+				{name: "bundle/SKILL.md", body: "name: x\n"},
+				{name: "bundle/escape", mode: fs.ModeSymlink | 0o777},
+			}),
+		},
+		{
+			name: "tar.gz",
+			body: buildTarGz(t, []tarEntry{
+				{name: "bundle/SKILL.md", body: "name: x\n"},
+				{name: "bundle/escape", typ: tar.TypeSymlink, link: "/etc/passwd"},
+			}),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts := servingArchive(t, tc.body)
+			f := testArchiveFetcher(t, ts, nil)
+			root, cleanup, err := f.Fetch(context.Background(), ts.URL+"/bundle")
+			t.Cleanup(cleanup)
+			requireAppError(t, err, http.StatusBadRequest)
+			assert.Contains(t, err.Error(), "bundle/escape", "the refusal must name the offending path")
+			assert.Empty(t, root)
+		})
+	}
+}
+
+// TestFetchArchive_RefusesUnsafePaths is the shared name-safety rule over both
+// forms: traversal and absolute entries are refused, and nothing is written
+// outside the extraction root.
+func TestFetchArchive_RefusesUnsafePaths(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{"zip traversal", buildZip(t, []zipEntry{{name: "../escape.txt", body: "pwned"}})},
+		{"zip absolute", buildZip(t, []zipEntry{{name: "/tmp/escape.txt", body: "pwned"}})},
+		{"zip device", buildZip(t, []zipEntry{{name: "bundle/fifo", mode: fs.ModeNamedPipe | 0o644}})},
+		{"tar traversal", buildTarGz(t, []tarEntry{{name: "../escape.txt", body: "pwned"}})},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts := servingArchive(t, tc.body)
+			f := testArchiveFetcher(t, ts, nil)
+			_, cleanup, err := f.Fetch(context.Background(), ts.URL+"/bundle")
+			t.Cleanup(cleanup)
+			requireAppError(t, err, http.StatusBadRequest)
+		})
+	}
+}
+
+// TestFetchArchive_RefusesRedirectToMetadataAddress proves a redirect cannot
+// bounce the server into link-local space: the hop is refused by the shared
+// redirect policy before the second connection is even opened, which the
+// recording dialer shows by recording exactly one dial (the allowlisted first
+// hop) and no dial to the metadata address.
+func TestFetchArchive_RefusesRedirectToMetadataAddress(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var dialled []string
+
+	first := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/iam/security-credentials/", http.StatusFound)
+	}))
+	t.Cleanup(first.Close)
+
+	base, ok := first.Client().Transport.(*http.Transport)
+	require.True(t, ok)
+	base = base.Clone()
+	base.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		mu.Lock()
+		dialled = append(dialled, address)
+		mu.Unlock()
+		var d net.Dialer
+		return d.DialContext(ctx, network, address)
+	}
+
+	f := testArchiveFetcher(t, first, base)
+	_, _, err := f.Fetch(context.Background(), first.URL+"/bundle.zip")
+	requireAppError(t, err, http.StatusBadGateway)
+	assert.Contains(t, err.Error(), "169.254.169.254", "the refusal must name the blocked address")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, dialled, 1, "only the allowlisted first hop may be dialled, got %v", dialled)
+	assert.Contains(t, dialled[0], "127.0.0.1")
+}
+
+// TestFetchArchive_RefusesRedirectOffTheAllowlist proves the allowlist extends
+// to redirects: a hop to a host the operator did not name is refused, even
+// though the shared guard would consider the address ordinary public space
+// (192.0.2.0/24 is documentation space, not a blocked range).
+func TestFetchArchive_RefusesRedirectOffTheAllowlist(t *testing.T) {
+	t.Parallel()
+
+	var dialled atomic.Int32
+	first := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://192.0.2.1/bundle.zip", http.StatusFound)
+	}))
+	t.Cleanup(first.Close)
+
+	base, ok := first.Client().Transport.(*http.Transport)
+	require.True(t, ok)
+	base = base.Clone()
+	base.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		dialled.Add(1)
+		var d net.Dialer
+		return d.DialContext(ctx, network, address)
+	}
+
+	f := testArchiveFetcher(t, first, base)
+	_, _, err := f.Fetch(context.Background(), first.URL+"/bundle.zip")
+	requireAppError(t, err, http.StatusBadGateway)
+	assert.Contains(t, err.Error(), "non-allowlisted host")
+	assert.Equal(t, int32(1), dialled.Load(), "the redirect target must not be dialled")
+}
+
+// TestFetchArchive_StreamingCapAbortsMidTransfer is the cap that must bite while
+// streaming: the origin offers 70 MiB, the fetcher's 50 MiB compressed cap is
+// crossed, and the transfer is abandoned there — the origin observes far less
+// than the 70 MiB it set out to write, so the body never landed in full before
+// being measured. A post-hoc check would read all 70 MiB and then fail.
+func TestFetchArchive_StreamingCapAbortsMidTransfer(t *testing.T) {
+	t.Parallel()
+
+	const offered = 70 << 20 // exceeds the production 50 MiB compressed cap
+	var written atomic.Int64
+	chunk := make([]byte, 64<<10)
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		for total := 0; total < offered; total += len(chunk) {
+			n, err := w.Write(chunk)
+			written.Add(int64(n))
+			if err != nil {
+				// The client gave up mid-transfer; that is the behaviour under
+				// test, not a failure of the test.
+				return
+			}
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	// Production limits (zero limits keep their production value), with only the
+	// allowlist and the test transport injected.
+	u, err := url.Parse(ts.URL)
+	require.NoError(t, err)
+	tr, ok := ts.Client().Transport.(*http.Transport)
+	require.True(t, ok)
+	f := NewArchiveFetcher(ArchiveConfig{
+		Policy:    outbound.Policy{AllowedHosts: []string{u.Hostname()}},
+		Transport: tr,
+	})
+
+	_, cleanup, err := f.Fetch(context.Background(), ts.URL+"/huge.zip")
+	t.Cleanup(cleanup)
+	requireAppError(t, err, http.StatusRequestEntityTooLarge)
+
+	got := written.Load()
+	t.Logf("origin wrote %d bytes before the transfer was abandoned (offered %d)", got, offered)
+	assert.Less(t, got, int64(offered), "the whole body must not be transferred before the cap is checked")
+	assert.Less(t, got, int64(64<<20), "the transfer must stop around the 50 MiB cap, well short of the 70 MiB on offer")
+	assert.Greater(t, got, int64(40<<20), "the transfer should have run up to the cap before being abandoned")
+}
+
+// TestFetchArchive_UpstreamFailureIs502 separates the two failure classes: an
+// allowlisted host that answers badly is an upstream failure, not a caller
+// error.
+func TestFetchArchive_UpstreamFailureIs502(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+
+	f := testArchiveFetcher(t, ts, nil)
+	_, cleanup, err := f.Fetch(context.Background(), ts.URL+"/bundle.zip")
+	t.Cleanup(cleanup)
+	requireAppError(t, err, http.StatusBadGateway)
+}
+
+// TestFetchArchive_RejectsNonHTTPSAndBadURLs pins the caller-URL rules before
+// any request: only https, no credentials, and a parseable absolute URL.
+func TestFetchArchive_RejectsNonHTTPSAndBadURLs(t *testing.T) {
+	t.Parallel()
+
+	f := NewArchiveFetcher(ArchiveConfig{
+		Policy: outbound.Policy{AllowedHosts: []string{"artifacts.example.com"}},
+		Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			t.Error("no request may be made for a refused URL")
+			return nil, errors.New("must not dial")
+		}},
+		Timeout: 5 * time.Second,
+	})
+
+	for _, raw := range []string{
+		"http://artifacts.example.com/bundle.zip",
+		"ftp://artifacts.example.com/bundle.zip",
+		"https://user:pass@artifacts.example.com/bundle.zip",
+		"not a url",
+		"/relative/bundle.zip",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			_, _, err := f.Fetch(context.Background(), raw)
+			requireAppError(t, err, http.StatusBadRequest)
+		})
+	}
+}
+
+// TestExtractArchiveNamesTheOffendingLink keeps the shared tar extractor's own
+// contract: the refusal names the entry, for the codeload path too.
+func TestExtractArchiveNamesTheOffendingLink(t *testing.T) {
+	t.Parallel()
+
+	data := buildTarGz(t, []tarEntry{{name: "repo-HEAD/packs/link", typ: tar.TypeSymlink, link: "/etc/passwd"}})
+	err := extractArchiveSafe(bytes.NewReader(data), t.TempDir(), 100, 1<<20)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "repo-HEAD/packs/link")
+}

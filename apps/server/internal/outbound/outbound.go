@@ -178,6 +178,18 @@ func hostAllowed(host string, allowed []string) bool {
 	return false
 }
 
+// HostAllowed reports whether host matches an entry in allowed, with exactly the
+// matching rules Policy.AllowedHosts applies: case-insensitive, an exact host or
+// a "*." wildcard covering every subdomain of the suffix (never the bare
+// domain). It is exported for a caller whose own policy is *only those hosts* —
+// the skill-import archive and index guard, which refuses a host the operator
+// did not name before any request is made — so that decision uses the same
+// matching the dial-time guard uses instead of a second copy of it. The host
+// must be a bare hostname (no port); callers pass url.URL.Hostname().
+func HostAllowed(host string, allowed []string) bool {
+	return hostAllowed(strings.ToLower(host), allowed)
+}
+
 // ValidateURL applies the shared SSRF guard to a raw URL before any outbound
 // connection is opened. It rejects non-http(s) schemes, userinfo, literal
 // blocked IPs, known-internal hostnames, and — unlike the install-time registry
@@ -265,14 +277,29 @@ func ValidateURL(ctx context.Context, raw string, pol Policy) error {
 // a typed error); that mapping is deliberately not part of this package so the
 // guard stays transport-agnostic.
 func NewClient(rawURL string, pol Policy) *http.Client {
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		// Defensive: never panic on an unexpected default transport; fall back
-		// to the default transport (pre-flight validation still applies).
-		return &http.Client{
-			Transport:     http.DefaultTransport,
-			CheckRedirect: redirectPolicy(pol),
+	return NewClientWithTransport(rawURL, pol, nil)
+}
+
+// NewClientWithTransport is NewClient with an explicit base transport: it is
+// cloned (never used as-is) and the policy's dial-time guard is installed on the
+// clone, so a caller that needs its own transport settings — a test
+// certificate, a proxy, a connection pool — gets the same guard instead of
+// re-deriving one. A nil base means a clone of http.DefaultTransport, which is
+// exactly NewClient. The pre-flight ValidateURL check and the redirect policy
+// are unchanged by this seam: an injected transport cannot reach a blocked
+// address and cannot widen the redirect rule.
+func NewClientWithTransport(rawURL string, pol Policy, base *http.Transport) *http.Client {
+	if base == nil {
+		d, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			// Defensive: never panic on an unexpected default transport; fall back
+			// to the default transport (pre-flight validation still applies).
+			return &http.Client{
+				Transport:     http.DefaultTransport,
+				CheckRedirect: redirectPolicy(pol),
+			}
 		}
+		base = d
 	}
 	tr := base.Clone()
 

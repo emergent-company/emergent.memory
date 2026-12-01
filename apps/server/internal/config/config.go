@@ -10,6 +10,7 @@ import (
 	"github.com/caarlos0/env/v11"
 	"go.uber.org/fx"
 
+	"github.com/emergent-company/emergent.memory/internal/outbound"
 	"github.com/emergent-company/emergent.memory/internal/proxytrust"
 )
 
@@ -888,6 +889,30 @@ type SkillsConfig struct {
 	// MaxBundleFiles is the maximum number of files in a skill bundle.
 	// Default: 200. Values <= 0 fall back to the default.
 	MaxBundleFiles int `env:"SKILL_MAX_BUNDLE_FILES" envDefault:"200"`
+	// ImportAllowedHosts is the operator allowlist for skill import sources
+	// that are not GitHub (SKILL_IMPORT_ALLOWED_HOSTS, comma-separated). It is
+	// the only way a generic archive URL or a well-known index can be fetched:
+	// empty — the default — refuses every such source with 400 naming the
+	// setting, so a project member cannot turn the server into an egress
+	// trigger for an arbitrary host. Entries are matched by the shared outbound
+	// guard as an exact host or a "*.suffix" wildcard; the always-blocked
+	// link-local/metadata ranges stay unreachable whatever is listed here.
+	ImportAllowedHosts []string `env:"SKILL_IMPORT_ALLOWED_HOSTS" envDefault:""`
+}
+
+// ImportPolicy returns the outbound policy every non-GitHub skill-import hop is
+// fetched under: the operator allowlist as outbound.Policy.AllowedHosts, so the
+// same guard that classifies addresses also decides which hosts are in scope.
+// Empty entries and surrounding space are dropped, because the value is written
+// by hand in a comma-separated env var.
+func (s SkillsConfig) ImportPolicy() outbound.Policy {
+	hosts := make([]string, 0, len(s.ImportAllowedHosts))
+	for _, h := range s.ImportAllowedHosts {
+		if h = strings.TrimSpace(h); h != "" {
+			hosts = append(hosts, h)
+		}
+	}
+	return outbound.Policy{AllowedHosts: hosts}
 }
 
 // MaxContentSize returns the effective content size cap (normalized to the
