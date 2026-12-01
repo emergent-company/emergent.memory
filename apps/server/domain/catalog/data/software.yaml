@@ -192,3 +192,56 @@ objectTypeSchemas:
       description: Reference or project URL.
   required:
   - name
+
+- name: OperatingSystem
+  label: Operating System
+  description: System software that manages a computer's hardware and software resources and provides common services for programs.
+  category: software
+  parent: SoftwareApplication
+  labels:
+  - operating system
+  - os
+  ui:
+    icon: lucide--monitor
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: Operating system name.
+    description:
+      type: string
+      description: What the system runs on and what it provides.
+    version:
+      type: string
+      description: Version or release the record describes.
+    url:
+      type: url
+      description: Project or vendor page.
+  required:
+  - name
+- name: RuntimePlatform
+  label: Runtime Platform
+  description: A software environment that supplies the infrastructure, libraries and services a program needs to execute.
+  category: software
+  parent: SoftwareApplication
+  labels:
+  - runtime
+  - runtime environment
+  ui:
+    icon: lucide--server
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Runtime name.
+    description:
+      type: string
+      description: What the runtime provides and which programs it executes.
+    version:
+      type: string
+      description: Version or release the record describes.
+    url:
+      type: url
+      description: Project or vendor page.
+  required:
+  - name

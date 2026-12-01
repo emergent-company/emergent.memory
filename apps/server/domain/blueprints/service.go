@@ -21,6 +21,7 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 	"github.com/emergent-company/emergent.memory/pkg/crypto"
 	"github.com/emergent-company/emergent.memory/pkg/embeddings"
+	"github.com/emergent-company/emergent.memory/pkg/githubfetch"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
 
@@ -62,7 +63,7 @@ type Service struct {
 
 	// fetcher downloads + safely extracts GitHub repository archives for
 	// ImportFromGitHub. Injectable so tests can stub the network and limits.
-	fetcher *GitHubFetcher
+	fetcher *githubfetch.Fetcher
 
 	// encryptor encrypts/decrypts project-scoped GitHub PATs at rest. nil when
 	// no encryption key is configured (inert — PAT storage is then refused).
@@ -120,7 +121,7 @@ func NewService(p ServiceParams) *Service {
 		agentRepo:       p.AgentRepo,
 		superadmin:      p.Superadmin,
 		catalogEmbedder: p.Embeddings,
-		fetcher:         newGitHubFetcher(),
+		fetcher:         githubfetch.New(),
 		log:             p.Log.With(logger.Scope("blueprints.svc")),
 	}
 	s.initEncryptor(p.Cfg)

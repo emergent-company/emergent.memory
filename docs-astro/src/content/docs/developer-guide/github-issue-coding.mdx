@@ -79,37 +79,40 @@ Backlog, unassigned, and it takes a fresh move.
 ## Issue ownership and claims
 
 Set `assignee_login` in the source config to the GitHub login of the person
-responsible for issues this source starts.
+responsible for issues this source starts. The claim is written when a work run
+actually starts for the issue (issue #1729), so an issue that waits in a lane the
+agent's work rule does not pick up stays free on GitHub until a human moves it
+into a lane the rule triggers on.
 
 A claim is the cross-lane signal on the issue itself: `status: in-progress`, a
 `manager: memory-coding` label, and an assignee. Before the integration starts
-work — at ingest, or when a delivery observes an item in a startable lane — it
-reads the live issue and refuses to start if another lane holds it: any
+work it reads the live issue and refuses to start if another lane holds it: any
 `status: blocked`, any other `manager:` label, or `status: in-progress` without
-`manager: memory-coding`. The refused item is mirrored as blocked with a
-`claim_conflict` property. Otherwise the mirrored labels are what the Board reads,
-so a claim landing between deliveries is caught at the next delivery, and a claim
-on an issue waiting in Backlog is mirrored without a read.
+`manager: memory-coding`. That check runs when a delivery starts work at ingest,
+again when a run starts for an item the source dispatched, and on a delivery that
+observes an item sitting in `ready` or `in_progress`. The refused item is mirrored
+as blocked with a `claim_conflict` property.
 
-When the integration itself starts the work, it claims the issue:
+When a run starts for an issue this source dispatched, the integration claims it:
 
 1. creates the claim labels when the repository does not have them yet;
 2. assigns the configured responsible user;
 3. adds `status: in-progress` and `manager: memory-coding`; and
 4. posts a receipt comment naming the agent.
 
-That write happens only on an ingest start, so with the default `ready` rule a
-start from the Board leaves the issue unclaimed on GitHub: nothing writes the
-`status: in-progress`/`manager:` labels, the responsible assignee or the receipt
-comment for a run the Board started. Claiming at run start is tracked in
-[#1729](https://github.com/emergent-company/emergent.memory/issues/1729); until it
-lands, treat the mirrored board item, not the issue's labels, as the record of a
-Board-started run. When the integration claims an issue, the responsible user
-stays assigned for the life of it, and those labels are the claim signal peer
-agents read: `manager: memory-coding`
-identifies the agent, while the graph keeps the precise agent and run identity. A
-coding PR must reference the issue with a closing keyword (`Closes #N`, `Fixes
-#N`, or `Resolves #N`) so the merge closes it. Label and comment writes from the
+The claim is idempotent: a second start for an issue this source already holds
+observes the live claim and writes nothing, and a claim-label write GitHub drops
+degrades instead of cancelling the run. A backfilled issue with no proven source
+trigger is never claimed, so a bulk import stays offline. The Board also refuses
+a start on the claim the last delivery mirrored, so a peer claim that landed
+between deliveries is caught at most one delivery late, and a claim on an issue
+waiting in Backlog is mirrored without a read.
+
+The responsible user stays assigned for the life of the issue. The labels are
+the claim signal peer agents read; `manager: memory-coding` identifies the
+agent, while the graph keeps the precise agent and run identity. A coding PR
+must reference the issue with a closing keyword (`Closes #N`, `Fixes #N`, or
+`Resolves #N`) so the merge closes it. Label and comment writes from the
 integration's own App are ignored, so claiming cannot re-trigger the source.
 
 ## Reviewer agents

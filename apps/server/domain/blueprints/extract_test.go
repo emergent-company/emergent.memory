@@ -98,22 +98,6 @@ func TestExtractCanonicalTarRejectsMaliciousEntries(t *testing.T) {
 	}
 }
 
-func TestExtractArchiveEnforcesEntryAndByteLimits(t *testing.T) {
-	dir := t.TempDir()
-	data := buildArchiveBytes(t, []archiveEntry{
-		{name: "a", typeflag: tar.TypeReg, body: []byte("aaa")},
-		{name: "b", typeflag: tar.TypeReg, body: []byte("bbb")},
-	}, false)
-	if err := extractArchiveSafe(bytes.NewReader(data), dir, 1, 1<<20); err == nil {
-		t.Fatalf("expected entry-count limit to refuse the archive")
-	}
-
-	dir2 := t.TempDir()
-	if err := extractArchiveSafe(bytes.NewReader(data), dir2, 10, 4); err == nil {
-		t.Fatalf("expected byte limit to refuse the archive")
-	}
-}
-
 // GitHub's codeload tarballs open with a PAX global header — a
 // `pax_global_header` entry carrying the commit id — and archive/tar returns it
 // from Next() like any other entry. Refusing it as a non-regular entry made

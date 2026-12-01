@@ -1018,16 +1018,25 @@ func boardIssueClaimConflict(obj *graph.GraphObject, sourceID uuid.UUID, agentNa
 // opened/reopened): such a delivery may observe a claim to mirror labels and
 // refuse a peer's, but must never add labels, assign, or post a receipt.
 func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourceEvent, src *Source, repoName, agentName string, write bool, existing *graph.GraphObject) (issueClaimResult, error) {
+	return d.claimIssueFor(ctx, src, v.App, v.Payload.Installation.ID, repoName, v.Payload.Issue.Number, agentName, write, existing)
+}
+
+// claimIssueFor is the claim's transport-independent core: it reads the live
+// issue with a token minted for (app, installation, repo) and, when write is
+// true, performs the claim. Ingest calls it through claimIssue; the run-start
+// claim (ClaimWorkIssue) calls it with the source's own App when a board item a
+// source trigger minted starts its run (issue #1729).
+func (d *SourceEventDispatcher) claimIssueFor(ctx context.Context, src *Source, app *SourceApp, installationID int64, repoName string, number int, agentName string, write bool, existing *graph.GraphObject) (issueClaimResult, error) {
 	login := sourceAssigneeLogin(src)
 	if login == "" {
 		return issueClaimResult{}, nil
 	}
-	token, err := d.mintToken(ctx, v.App, v.Payload.Installation.ID, repoName)
+	token, err := d.mintToken(ctx, app, installationID, repoName)
 	if err != nil {
 		return issueClaimResult{}, fmt.Errorf("sources: mint issue-claim token: %w", err)
 	}
 	client := d.newClient(d.apiBaseURL, token)
-	issue, err := client.GetIssue(ctx, repoName, v.Payload.Issue.Number)
+	issue, err := client.GetIssue(ctx, repoName, number)
 	if err != nil {
 		return issueClaimResult{}, fmt.Errorf("sources: read issue claim state: %w", err)
 	}
@@ -1078,12 +1087,12 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 		}
 	}
 	if needAssignee {
-		if err := client.AddIssueAssignees(ctx, repoName, v.Payload.Issue.Number, []string{login}); err != nil {
+		if err := client.AddIssueAssignees(ctx, repoName, number, []string{login}); err != nil {
 			return result, fmt.Errorf("sources: assign responsible issue owner %q: %w", login, err)
 		}
 	}
 	if len(missing) > 0 {
-		if err := applyClaimLabels(ctx, client, repoName, v.Payload.Issue.Number, missing); err != nil {
+		if err := applyClaimLabels(ctx, client, repoName, number, missing); err != nil {
 			// A claim-label write is a write to the mirror and the mirror may never
 			// cancel the dispatch (issue #1438). Retry once after a short wait: the
 			// observed failure is label-propagation lag, and the add response is the
@@ -1095,13 +1104,13 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 				return result, fmt.Errorf("sources: wait before retrying issue claim labels: %w", ctx.Err())
 			case <-time.After(issueClaimRetryDelay):
 			}
-			retryErr := retryClaimLabels(ctx, client, repoName, v.Payload.Issue.Number, missing)
+			retryErr := retryClaimLabels(ctx, client, repoName, number, missing)
 			if retryErr != nil {
 				for _, label := range missing {
-					_ = client.RemoveIssueLabel(ctx, repoName, v.Payload.Issue.Number, label)
+					_ = client.RemoveIssueLabel(ctx, repoName, number, label)
 				}
 				if needAssignee {
-					_ = client.RemoveIssueAssignees(ctx, repoName, v.Payload.Issue.Number, []string{login})
+					_ = client.RemoveIssueAssignees(ctx, repoName, number, []string{login})
 				}
 				// The board renders this property, so it names only the claim
 				// labels we tried to write. The GitHub error can echo an upstream
@@ -1109,7 +1118,7 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 				result.degraded = fmt.Sprintf("sources: add issue claim labels: %s", strings.Join(missing, ", "))
 				if d.log != nil {
 					d.log.Warn("issue claim degraded; dispatching anyway",
-						"repo", repoName, "issue", v.Payload.Issue.Number,
+						"repo", repoName, "issue", number,
 						"labels", strings.Join(missing, ", "), "error", retryErr)
 				}
 				return result, nil
@@ -1122,8 +1131,8 @@ func (d *SourceEventDispatcher) claimIssue(ctx context.Context, v *VerifiedSourc
 	// post a second receipt for a claim someone else made (issue #1378 B).
 	if !ours && changed {
 		body := fmt.Sprintf("Claimed by Memory coding agent `%s` for responsible owner @%s. The agent will open a PR that references this issue.", agentName, login)
-		if err := client.CreateIssueComment(ctx, repoName, v.Payload.Issue.Number, body); err != nil && d.log != nil {
-			d.log.Warn("failed to post issue claim receipt", "repo", repoName, "issue", v.Payload.Issue.Number, "error", err)
+		if err := client.CreateIssueComment(ctx, repoName, number, body); err != nil && d.log != nil {
+			d.log.Warn("failed to post issue claim receipt", "repo", repoName, "issue", number, "error", err)
 		}
 	}
 	return result, nil

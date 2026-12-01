@@ -39,6 +39,10 @@ type TriggerService struct {
 	// workInvocation resolves a source trigger's invocation from its server-owned
 	// row. Nil falls back to the agent work rule.
 	workInvocation WorkInvocationResolver
+	// workClaim claims the live GitHub issue a source-dispatched item references
+	// at the moment its run starts (issue #1729). Nil keeps the legacy no-claim
+	// path used by unit tests and deployments without a GitHub source.
+	workClaim WorkIssueClaimer
 
 	// activeRuns backs ConcurrencyStrategy=skip. nil fails open (no checker wired,
 	// e.g. unit tests).
@@ -61,6 +65,12 @@ func (ts *TriggerService) SetWorkObjectStore(store WorkObjectStore) {
 // SetWorkInvocationResolver installs the source-trigger invocation resolver.
 func (ts *TriggerService) SetWorkInvocationResolver(r WorkInvocationResolver) {
 	ts.workInvocation = r
+}
+
+// SetWorkIssueClaimer installs the run-start issue claimer. Without one a
+// source-dispatched item starts unclaimed, as before issue #1729.
+func (ts *TriggerService) SetWorkIssueClaimer(c WorkIssueClaimer) {
+	ts.workClaim = c
 }
 
 // NewTriggerService creates a new TriggerService.
@@ -702,6 +712,17 @@ func (ts *TriggerService) enqueueWorkRun(ctx context.Context, agent *Agent, agen
 		)
 		return
 	}
+	// This is a fresh dispatch the work rule picked up, so it is the moment the
+	// live GitHub issue is claimed (issue #1729). A run can start on an issue no
+	// delivery ever claimed — a new issue may wait in an entry lane until a human
+	// moves it into a lane the rule triggers on — so the claim cannot live at
+	// ingest. The mirror guard above is a fast pre-check; this confirms against
+	// GitHub at the moment it matters. A peer's claim stops the run, and a
+	// degraded claim write degrades instead of cancelling it (issue #1438).
+	claimDegraded, mayStart := claimWorkIssue(ctx, ts.workClaim, ts.workInvocation, ts.log, projectID, objectType, agent.Name, head)
+	if !mayStart {
+		return
+	}
 	version, hasVersion := intFromInput(input["version"])
 	if !hasVersion {
 		if head == nil {
@@ -737,6 +758,9 @@ func (ts *TriggerService) enqueueWorkRun(ctx context.Context, agent *Agent, agen
 	}
 	meta := workPickupTriggerMetadata(eventType, data)
 	mergeWorkObjectMetadata(meta, head)
+	if claimDegraded != "" {
+		meta["claim_degraded"] = claimDegraded
+	}
 	if matchedTrigger != nil && matchedTrigger.Status != "" {
 		meta["work_claim_status"] = matchedTrigger.Status
 	}

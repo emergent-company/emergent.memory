@@ -157,7 +157,7 @@ var SourceEventsModule = fx.Module("source-events",
 		NewSchemaProvisioner,
 		NewReviewGateService,
 	),
-	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireAgentDisabledSkipListener),
+	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireWorkIssueClaimer, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireAgentDisabledSkipListener),
 )
 
 // WireSourceCredentialMinter lets the executor mint a source-scoped GitHub App
@@ -201,6 +201,20 @@ func WireAgentDisabledSkipListener(r *agents.Repository, d *SourceEventDispatche
 func WireSourceReviewGates(d *SourceEventDispatcher, g *ReviewGateService) {
 	if d != nil && g != nil {
 		d.SetReviewGateService(g)
+	}
+}
+
+// WireWorkIssueClaimer gives the two fresh-dispatch paths the live GitHub issue
+// claim: the trigger service (a board move into a lane the work rule picks up)
+// and the reconciler (a ready item whose event dispatch was interrupted).
+// Without it an issue a run owns can stay free on GitHub for the life of the
+// work whenever the run did not start at ingest (issue #1729).
+func WireWorkIssueClaimer(ts *agents.TriggerService, rc *agents.WorkReconciler, d *SourceEventDispatcher) {
+	if ts != nil && d != nil {
+		ts.SetWorkIssueClaimer(d)
+	}
+	if rc != nil && d != nil {
+		rc.SetWorkIssueClaimer(d)
 	}
 }
 

@@ -243,14 +243,14 @@
   the board and blocks the start through the agents-side foreign-claim guard,
   without a GitHub read on an issue nobody has started.
 
-  Until the run-start claim lands (#1729), nothing writes the GitHub claim when
-  the start comes from the board: a running item shows no `status: in-progress`
-  or `manager: memory-coding` label, no responsible assignee and no receipt
-  comment, so `scripts/claim-issue.sh --scan` (the rig repo) still offers it to a
-  peer lane. The claim is still written when the integration itself starts the
-  work, which is the opt-in configuration below. Backfilled issues are unchanged —
-  they stay in `ready`, unassigned, and idle until a human assigns them — as are
-  the `GitHubReviewLane` lanes.
+  The claim on GitHub follows the run, not the ingest (#1729): the dispatch that
+  starts a run claims the live issue — configured responsible assignee,
+  `status: in-progress` and `manager: memory-coding` labels, receipt comment —
+  and refuses to start if a peer lane holds it, so a start from the board still
+  shows up on GitHub. An issue that only waits in Backlog stays free, and an
+  item a bulk backfill created without a proven source trigger is never claimed.
+  Backfilled issues are unchanged — they stay in `ready`, unassigned, and idle
+  until a human assigns them — as are the `GitHubReviewLane` lanes.
 
   The gate is the rule itself, not a new switch: an agent whose `GitHubIssue`
   rule triggers on `backlog` (or a legacy `triggerStatuses` naming it) keeps the
