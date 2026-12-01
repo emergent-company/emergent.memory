@@ -301,6 +301,10 @@ type Integration struct {
 	// WritePolicy is shared (the default) or exclusive; see the Source field of
 	// the same name.
 	WritePolicy string `json:"writePolicy"`
+	// WritePrincipals lists the additional writers allowed under the exclusive
+	// policy. Empty means owner only. Work state (status/assignee) is never
+	// gated, so a mirror can be read-only while its board item stays workable.
+	WritePrincipals []WritePrincipal `json:"writePrincipals,omitempty"`
 	// McpSlug is the immutable MCP tool-name segment for a source-backed MCP
 	// server (Gmail). Empty for providers without source tools.
 	McpSlug *string `json:"mcpSlug,omitempty"`
@@ -366,6 +370,9 @@ type CreateIntegrationRequest struct {
 	// WritePolicy opts a new source into exclusive ownership of its objects.
 	// Absent (or shared) keeps the pre-#1701 behaviour.
 	WritePolicy *string `json:"writePolicy,omitempty"`
+	// WritePrincipals lists additional writers allowed under the exclusive
+	// policy. Ignored while the policy is shared (everyone may write).
+	WritePrincipals []WritePrincipal `json:"writePrincipals,omitempty"`
 	// SavedCredentialID references a project-scoped saved credential. When set,
 	// the source references it instead of storing an inline credential copy.
 	SavedCredentialID *string `json:"credentialId,omitempty"`
@@ -394,7 +401,10 @@ type UpdateIntegrationRequest struct {
 	// WritePolicy switches a source between shared and exclusive ownership of
 	// the objects it owns.
 	WritePolicy *string `json:"writePolicy,omitempty"`
-	Enabled     *bool   `json:"enabled,omitempty"`
+	// WritePrincipals replaces the principal list when non-nil; an empty slice
+	// clears it. Nil leaves the stored list untouched.
+	WritePrincipals *[]WritePrincipal `json:"writePrincipals,omitempty"`
+	Enabled         *bool             `json:"enabled,omitempty"`
 	// SavedCredentialID references a project-scoped saved credential. An empty
 	// string clears the reference and returns the source to its inline blob.
 	SavedCredentialID *string `json:"credentialId,omitempty"`

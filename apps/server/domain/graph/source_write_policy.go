@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
@@ -21,11 +22,48 @@ const (
 	// until it opts in.
 	SourceWritePolicyShared = "shared"
 	// SourceWritePolicyExclusive makes a source-owned object read-only to every
-	// writer but the owning source's changeset. A PATCH, upsert, tombstone,
-	// status change or branch merge that would version one is refused with 409
-	// source_owned.
+	// writer but the owning source and the principals listed in
+	// kb.source_write_principals. A PATCH, upsert, tombstone, restore or branch
+	// merge that would version one is refused with 409 source_owned.
+	//
+	// Work state is exempt: status and assignee are platform-owned on a work
+	// object, so a board item stays claimable and completable while its mirrored
+	// content is read-only (#1701/#1702).
 	SourceWritePolicyExclusive = "exclusive"
 )
+
+// Source write principal kinds (kb.source_write_principals.principal_kind).
+const (
+	// SourcePrincipalUser is one project member.
+	SourcePrincipalUser = "user"
+	// SourcePrincipalAgent is one agent.
+	SourcePrincipalAgent = "agent"
+	// SourcePrincipalRole is every project member holding a role.
+	SourcePrincipalRole = "role"
+	// SourcePrincipalProject is every project member and agent — the explicit
+	// "this source is collaborative" case under an otherwise exclusive policy.
+	SourcePrincipalProject = "project"
+)
+
+// Source capability values. One capability today: content writes. Work state
+// (status/assignee) is never gated, so it has no capability.
+const SourceCapabilityWrite = "write"
+
+// SourceWritePrincipal is one additional writer allowed on a source's objects
+// under the exclusive policy. It is project-scoped data, not configuration, so
+// revoking a permission is a DELETE and auditing it is a query.
+type SourceWritePrincipal struct {
+	bun.BaseModel `bun:"table:kb.source_write_principals,alias:swp"`
+
+	ID          uuid.UUID  `bun:"id,pk,type:uuid" json:"id"`
+	ProjectID   uuid.UUID  `bun:"project_id,type:uuid,notnull" json:"projectId"`
+	SourceID    uuid.UUID  `bun:"source_id,type:uuid,notnull" json:"sourceId"`
+	Kind        string     `bun:"principal_kind,notnull" json:"kind"`
+	PrincipalID *uuid.UUID `bun:"principal_id,type:uuid" json:"principalId,omitempty"`
+	Role        *string    `bun:"principal_role" json:"role,omitempty"`
+	Capability  string     `bun:"capability,notnull,default:'write'" json:"capability"`
+	CreatedAt   time.Time  `bun:"created_at,notnull,default:now()" json:"createdAt"`
+}
 
 // SourceWritePolicy returns the write policy of one source. A source row that
 // no longer exists reads as shared: the default is the safe side, because
@@ -71,42 +109,253 @@ func (r *Repository) SourceWritePolicies(ctx context.Context, db bun.IDB, projec
 	return policies, nil
 }
 
-// sourceOwnedWriteRefusal decides whether a non-changeset write against head
-// must be refused. It is pure so the decision is testable without a database:
-// the caller has already loaded head and its owner's policy.
-//
-// Only a HEAD that is actually owned by a source under the exclusive policy is
-// refused. synthesized/adopted rows and shared-policy sources are untouched, and
-// an empty policy is treated as shared.
-func sourceOwnedWriteRefusal(head *GraphObject, policy string) *apperror.Error {
-	if head == nil || head.DataClass != DataClassSource || head.OwnerSourceID == nil {
+// ListSourceWritePrincipals returns the additional writers of each requested
+// source, grouped by source. A source with no rows is absent from the map, which
+// reads as "owner only" under the exclusive policy.
+func ListSourceWritePrincipals(ctx context.Context, db bun.IDB, projectID uuid.UUID, sourceIDs []uuid.UUID) (map[uuid.UUID][]SourceWritePrincipal, error) {
+	principals := make(map[uuid.UUID][]SourceWritePrincipal, len(sourceIDs))
+	if len(sourceIDs) == 0 {
+		return principals, nil
+	}
+	var rows []SourceWritePrincipal
+	err := db.NewSelect().
+		Model(&rows).
+		Where("project_id = ?", projectID).
+		Where("source_id IN (?)", bun.In(sourceIDs)).
+		Scan(ctx)
+	if err != nil {
+		return nil, apperror.NewDatabase("Database operation failed", err)
+	}
+	for _, row := range rows {
+		principals[row.SourceID] = append(principals[row.SourceID], row)
+	}
+	return principals, nil
+}
+
+// ReplaceSourceWritePrincipals replaces a source's principal list. A nil slice
+// clears the list. Replace semantics keep the API contract simple ("this is the
+// list") and make removal a DELETE rather than a diff the caller has to compute.
+// It runs on the caller's connection, so a caller inside a transaction gets
+// atomicity with the rest of its write.
+func ReplaceSourceWritePrincipals(ctx context.Context, db bun.IDB, projectID, sourceID uuid.UUID, principals []SourceWritePrincipal) error {
+	if _, err := db.NewDelete().
+		Model((*SourceWritePrincipal)(nil)).
+		Where("project_id = ?", projectID).
+		Where("source_id = ?", sourceID).
+		Exec(ctx); err != nil {
+		return apperror.NewDatabase("failed to clear source write principals", err)
+	}
+	if len(principals) == 0 {
 		return nil
+	}
+	rows := make([]SourceWritePrincipal, 0, len(principals))
+	for _, p := range principals {
+		p.ID = uuid.New()
+		p.ProjectID = projectID
+		p.SourceID = sourceID
+		if p.Capability == "" {
+			p.Capability = SourceCapabilityWrite
+		}
+		p.CreatedAt = time.Now()
+		rows = append(rows, p)
+	}
+	if _, err := db.NewInsert().Model(&rows).Exec(ctx); err != nil {
+		return apperror.NewDatabase("failed to store source write principals", err)
+	}
+	return nil
+}
+
+// sourceWriteActor is the resolved principal of one write. Role is filled only
+// for a user actor; it is the project role that a 'role' principal matches.
+type sourceWriteActor struct {
+	Type string
+	ID   *uuid.UUID
+	Role string
+}
+
+// isOwner reports whether the actor is the source that owns the object. The
+// owner writes its own mirror through its changeset or its external-ref upsert;
+// that is the source writing its own record, not a third party.
+func (a sourceWriteActor) isOwner(owner uuid.UUID) bool {
+	return a.Type == ActorSource && a.ID != nil && *a.ID == owner
+}
+
+// sourceWritePermitted is the pure authorization decision: may this actor write
+// content of an object owned by owner under the exclusive policy? The owner
+// source always may; otherwise the actor must match a listed principal.
+//
+// It is pure so the decision is testable without a database and so the merge
+// path and the single-object path cannot disagree.
+func sourceWritePermitted(owner uuid.UUID, principals []SourceWritePrincipal, actor sourceWriteActor) bool {
+	if actor.isOwner(owner) {
+		return true
+	}
+	for _, p := range principals {
+		if p.Capability != "" && p.Capability != SourceCapabilityWrite {
+			continue
+		}
+		switch p.Kind {
+		case SourcePrincipalUser:
+			if actor.Type == ActorUser && actor.ID != nil && p.PrincipalID != nil && *actor.ID == *p.PrincipalID {
+				return true
+			}
+		case SourcePrincipalAgent:
+			if actor.Type == ActorAgent && actor.ID != nil && p.PrincipalID != nil && *actor.ID == *p.PrincipalID {
+				return true
+			}
+		case SourcePrincipalRole:
+			if actor.Type == ActorUser && actor.Role != "" && p.Role != nil && *p.Role == actor.Role {
+				return true
+			}
+		case SourcePrincipalProject:
+			// The explicit collaborative case: every writer the project already
+			// admits may edit this source's objects. The actor is identified by
+			// the authenticated request (or the agent run stamp) and reached this
+			// guard only after project access was decided, so "attributed" is the
+			// whole test — an unidentified writer (system, background job with no
+			// user or agent) still is not a project member.
+			if (actor.Type == ActorUser || actor.Type == ActorAgent) && actor.ID != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sourceOwnedWriteRefusal builds the 409 every refused write returns. The details
+// carry the owning source so a client can name it (and offer to change the
+// policy) without parsing the message.
+func sourceOwnedWriteRefusal(owner uuid.UUID) *apperror.Error {
+	return apperror.New(409, "source_owned",
+		fmt.Sprintf("object is owned by source %s, whose write policy excludes this writer", owner),
+	).WithDetails(map[string]any{"source_id": owner.String()})
+}
+
+// sourceWriteActorFromContext resolves the acting principal of a graph write.
+// The actor follows the same precedence as attribution: a WithActor-stamped
+// actor wins, otherwise the caller's authenticated user id is the actor. The
+// fallback matters: an ordinary HTTP request carries no actor stamp, and using
+// nil there would make a listed user principal unmatchable — the guard would
+// refuse the very people the source invited.
+func sourceWriteActorFromContext(ctx context.Context, fallbackActorID *uuid.UUID) sourceWriteActor {
+	actorType, actorID := actorFromContext(ctx, fallbackActorID)
+	return sourceWriteActor{Type: actorType, ID: actorID}
+}
+
+// projectRole reads a user's role in the project, or "" when the user is not a
+// member. A non-member cannot match a role principal.
+func (r *Repository) projectRole(ctx context.Context, db bun.IDB, projectID, userID uuid.UUID) (string, error) {
+	var role string
+	err := db.NewRaw(
+		`SELECT role FROM kb.project_memberships WHERE project_id = ? AND user_id = ?`,
+		projectID, userID,
+	).Scan(ctx, &role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", apperror.NewDatabase("Database operation failed", err)
+	}
+	return role, nil
+}
+
+// applySourceOwnership stamps an object written through a source identity as
+// owned by that source (#1701). The identity an external-ref upsert carries is
+// the source registration the record belongs to, so the mirror is source
+// content, not synthesis.
+func applySourceOwnership(obj *GraphObject, writerSourceID *string) {
+	if obj == nil || writerSourceID == nil || *writerSourceID == "" {
+		return
+	}
+	id, err := uuid.Parse(*writerSourceID)
+	if err != nil {
+		return
+	}
+	obj.DataClass = DataClassSource
+	obj.OwnerSourceID = &id
+}
+
+// applySourceOwnershipIfUnowned stamps ownership on an update only when the HEAD
+// has no owner. A source-owned row keeps its owner: promotion of a synthesized
+// row is intended (that is how a mirror written before ownership stamping
+// converges), but ownership must never migrate from one source to another just
+// because a different source wrote the same reference under a shared policy.
+func applySourceOwnershipIfUnowned(obj, head *GraphObject, writerSourceID *string) {
+	if head != nil && head.DataClass == DataClassSource && head.OwnerSourceID != nil {
+		return
+	}
+	applySourceOwnership(obj, writerSourceID)
+}
+
+// sourceWorkLocalPatch reports whether a PATCH touches only platform-owned work
+// state — status and assignee — and therefore never changes source content. Such
+// a patch is always allowed on a source-owned object, whatever the policy: an
+// exclusive mirror must not make its board item unusable (#1701).
+func sourceWorkLocalPatch(req *PatchGraphObjectRequest) bool {
+	if req == nil {
+		return false
+	}
+	if req.Name != nil || req.Key != nil || req.BranchID != nil || req.ReplaceLabels || len(req.Labels) > 0 {
+		return false
+	}
+	// Status and Assignee are the platform-owned work fields. A patch may carry
+	// them as dedicated fields or as the properties mirror the board writes, so
+	// both spellings are work state and neither counts as content.
+	for key := range req.Properties {
+		switch key {
+		case "status", "assignee":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// sourceOwned reports whether head is a row a live source owns.
+func sourceOwned(head *GraphObject) bool {
+	return head != nil && head.DataClass == DataClassSource && head.OwnerSourceID != nil
+}
+
+// GuardSourceOwnedWrite refuses a write that would version a source-owned object
+// whose owner opted into exclusive writes and whose principal list does not
+// include the writer (#1701). It is the check every non-changeset content write
+// path runs against the HEAD it is about to supersede; the changeset path is the
+// owner's own write path and does not call it.
+//
+// The lookup is skipped for every row that is not source-owned, so an ordinary
+// object costs no extra query. Work-state writes (status/assignee) never call
+// this function: they are platform-owned, not source content.
+func (r *Repository) GuardSourceOwnedWrite(ctx context.Context, db bun.IDB, projectID uuid.UUID, head *GraphObject, actorID *uuid.UUID) error {
+	if !sourceOwned(head) {
+		return nil
+	}
+	owner := *head.OwnerSourceID
+	policy, err := r.SourceWritePolicy(ctx, db, projectID, owner)
+	if err != nil {
+		return err
 	}
 	if policy != SourceWritePolicyExclusive {
 		return nil
 	}
-	owner := *head.OwnerSourceID
-	return apperror.New(409, "source_owned",
-		fmt.Sprintf("object is owned by source %s, which accepts writes only through its own changeset", owner),
-	).WithDetails(map[string]any{"source_id": owner.String()})
-}
-
-// GuardSourceOwnedWrite refuses a write that would version a source-owned object
-// whose owner opted into exclusive writes (#1701). It is the check every
-// non-changeset write path runs against the HEAD it is about to supersede; the
-// changeset path is the owner's own write path and does not call it.
-//
-// The lookup is skipped for every row that is not source-owned, so an ordinary
-// object costs no extra query.
-func (r *Repository) GuardSourceOwnedWrite(ctx context.Context, db bun.IDB, projectID uuid.UUID, head *GraphObject) error {
-	if head == nil || head.DataClass != DataClassSource || head.OwnerSourceID == nil {
+	actor := sourceWriteActorFromContext(ctx, actorID)
+	if actor.isOwner(owner) {
 		return nil
 	}
-	policy, err := r.SourceWritePolicy(ctx, db, projectID, *head.OwnerSourceID)
+	principals, err := ListSourceWritePrincipals(ctx, db, projectID, []uuid.UUID{owner})
 	if err != nil {
 		return err
 	}
-	return sourceOwnedWriteRefusal(head, policy)
+	if actor.Type == ActorUser && actor.ID != nil {
+		role, err := r.projectRole(ctx, db, projectID, *actor.ID)
+		if err != nil {
+			return err
+		}
+		actor.Role = role
+	}
+	if sourceWritePermitted(owner, principals[owner], actor) {
+		return nil
+	}
+	return sourceOwnedWriteRefusal(owner)
 }
 
 // GuardSourceOwnedWriteForSource is GuardSourceOwnedWrite with the writer's own
@@ -115,60 +364,25 @@ func (r *Repository) GuardSourceOwnedWrite(ctx context.Context, db bun.IDB, proj
 // writing its own record, not a third party (#1701). A nil writer source — a
 // key-based upsert or any other non-source path — is checked exactly like
 // GuardSourceOwnedWrite.
-func (r *Repository) GuardSourceOwnedWriteForSource(ctx context.Context, db bun.IDB, projectID uuid.UUID, head *GraphObject, writerSourceID *string) error {
+func (r *Repository) GuardSourceOwnedWriteForSource(ctx context.Context, db bun.IDB, projectID uuid.UUID, head *GraphObject, writerSourceID *string, actorID *uuid.UUID) error {
 	if head != nil && head.OwnerSourceID != nil && writerSourceID != nil && *writerSourceID != "" {
 		if owner, err := uuid.Parse(*writerSourceID); err == nil && owner == *head.OwnerSourceID {
 			return nil
 		}
 	}
-	return r.GuardSourceOwnedWrite(ctx, db, projectID, head)
-}
-
-// SourceOwnedExclusiveIDs returns the subset of ids (physical ids or canonical
-// ids) whose HEAD is source-owned by a source under the exclusive write policy.
-// A batch writer uses it to refuse a whole request's source-owned targets in one
-// query instead of one round trip per object.
-func (r *Repository) SourceOwnedExclusiveIDs(ctx context.Context, projectID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
-	blocked := make(map[uuid.UUID]bool, len(ids))
-	if len(ids) == 0 {
-		return blocked, nil
-	}
-	var rows []struct {
-		ID          uuid.UUID `bun:"id"`
-		CanonicalID uuid.UUID `bun:"canonical_id"`
-	}
-	err := r.db.NewRaw(`
-		SELECT go.id, go.canonical_id
-		FROM kb.graph_objects go
-		JOIN kb.sources s ON s.id = go.owner_source_id AND s.project_id = go.project_id
-		WHERE go.project_id = ?
-		  AND go.supersedes_id IS NULL
-		  AND go.deleted_at IS NULL
-		  AND go.data_class = ?
-		  AND s.write_policy = ?
-		  AND (go.id IN (?) OR go.canonical_id IN (?))`,
-		projectID, DataClassSource, SourceWritePolicyExclusive,
-		bun.In(ids), bun.In(ids),
-	).Scan(ctx, &rows)
-	if err != nil {
-		return nil, apperror.NewDatabase("Database operation failed", err)
-	}
-	for _, row := range rows {
-		blocked[row.ID] = true
-		blocked[row.CanonicalID] = true
-	}
-	return blocked, nil
+	return r.GuardSourceOwnedWrite(ctx, db, projectID, head, actorID)
 }
 
 // RefuseMergeOverExclusiveSourceObjects refuses a merge that would version a
-// target object owned by an exclusive source (#1701). A merge is one user
-// action, not a per-item batch, so the refusal is the whole merge: applying it
-// partially would leave the branch half-merged with no source able to finish the
-// source-owned half.
+// target object owned by a source whose policy excludes the caller (#1701). A
+// merge is one user action, not a per-item batch, so the refusal is the whole
+// merge: applying it partially would leave the branch half-merged with no source
+// able to finish the source-owned half.
 //
 // Only summaries that actually write are considered — an unchanged object, an
 // already-merged ledger row, or an addition with no target head cannot change a
-// target object. The owner policies are read in one query.
+// target object. The owner policies and principal lists are read in one query
+// each.
 func (s *Service) RefuseMergeOverExclusiveSourceObjects(
 	ctx context.Context,
 	projectID uuid.UUID,
@@ -211,18 +425,31 @@ func (s *Service) RefuseMergeOverExclusiveSourceObjects(
 	if err != nil {
 		return err
 	}
-	for _, head := range heads {
-		policy := policies[*head.OwnerSourceID]
-		if policy == "" {
-			policy = SourceWritePolicyShared
-		}
-		row := &GraphObject{
-			DataClass:     head.DataClass,
-			OwnerSourceID: head.OwnerSourceID,
-		}
-		if err := sourceOwnedWriteRefusal(row, policy); err != nil {
+	principals, err := ListSourceWritePrincipals(ctx, s.repo.DB(), projectID, sourceIDs)
+	if err != nil {
+		return err
+	}
+	// A merge has no actor argument: the identity comes from the context, which
+	// the HTTP merge handler stamps with the authenticated user. An internal or
+	// extraction merge carries no user and therefore matches only a project or
+	// agent principal, which is the safe side.
+	actor := sourceWriteActorFromContext(ctx, nil)
+	if actor.Type == ActorUser && actor.ID != nil {
+		role, err := s.repo.projectRole(ctx, s.repo.DB(), projectID, *actor.ID)
+		if err != nil {
 			return err
 		}
+		actor.Role = role
+	}
+	for _, head := range heads {
+		owner := *head.OwnerSourceID
+		if policies[owner] != SourceWritePolicyExclusive {
+			continue
+		}
+		if sourceWritePermitted(owner, principals[owner], actor) {
+			continue
+		}
+		return sourceOwnedWriteRefusal(owner)
 	}
 	return nil
 }

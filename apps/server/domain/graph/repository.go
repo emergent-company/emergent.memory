@@ -227,7 +227,7 @@ func validProvenance(m string) bool {
 // is rejected at the boundary rather than silently matching nothing.
 func validActorType(t string) bool {
 	switch t {
-	case ActorUser, ActorAgent, ActorSystem:
+	case ActorUser, ActorAgent, ActorSystem, ActorSource:
 		return true
 	default:
 		return false

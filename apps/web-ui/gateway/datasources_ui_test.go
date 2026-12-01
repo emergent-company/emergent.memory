@@ -616,7 +616,7 @@ func TestRenderDataSourceDetailPage(t *testing.T) {
 	job := DSSyncJob{ID: "j1", IntegrationID: "s1", Status: "processing", TotalItems: 10, ProcessedItems: 4, SuccessfulItems: 3, FailedItems: 1, CurrentPhase: &phase, TriggerType: "manual", CreatedAt: "2026-09-01T10:00:00Z"}
 	config, creds := dsConfigFields(testDSSchema(), nil)
 
-	html := renderHTML(t, DataSourceDetailPage(&src, "Google Drive", config, creds, dsSavedCredentialPicker{}, &dsSyncHistoryView{Jobs: []DSSyncJob{job}, Total: 1}, nil, nil, nil, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(&src, "Google Drive", config, creds, dsSavedCredentialPicker{}, &dsSyncHistoryView{Jobs: []DSSyncJob{job}, Total: 1}, nil, nil, nil, nil, dsWriteAccessView{}, "", nil))
 	for _, want := range []string{
 		"Team Drive", "Google Drive",
 		`hx-post="/data-sources/s1/test-connection"`,
@@ -637,13 +637,13 @@ func TestRenderDataSourceDetailPage(t *testing.T) {
 	}
 
 	// No jobs renders the explanatory note, not a broken section.
-	noJobs := renderHTML(t, DataSourceDetailPage(&src, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, nil, nil, nil, "", nil))
+	noJobs := renderHTML(t, DataSourceDetailPage(&src, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, nil, nil, nil, dsWriteAccessView{}, "", nil))
 	if !strings.Contains(noJobs, "No syncs yet") {
 		t.Error("empty sync history missing")
 	}
 
 	// A nil source renders the load-error state.
-	errPage := renderHTML(t, DataSourceDetailPage(nil, "", nil, nil, dsSavedCredentialPicker{}, nil, errTest, nil, nil, nil, "", nil))
+	errPage := renderHTML(t, DataSourceDetailPage(nil, "", nil, nil, dsSavedCredentialPicker{}, nil, errTest, nil, nil, nil, dsWriteAccessView{}, "", nil))
 	if !strings.Contains(errPage, "Data source unavailable") {
 		t.Error("load-error state missing")
 	}
@@ -662,7 +662,7 @@ func TestRenderDataSourceDetailPageHidesOAuthCardForConfigProvider(t *testing.T)
 		GrantedLabel: "Not recorded at connect",
 		NoOAuth:      true,
 	}
-	html := renderHTML(t, DataSourceDetailPage(&webSrc, "Web", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, configOnly, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(&webSrc, "Web", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, configOnly, nil, dsWriteAccessView{}, "", nil))
 	if strings.Contains(html, `data-testid="ds-credentials-card"`) {
 		t.Error("config-only provider must not render the OAuth credentials card")
 	}
@@ -679,7 +679,7 @@ func TestRenderDataSourceDetailPageHidesOAuthCardForConfigProvider(t *testing.T)
 		GrantedTone:  "success",
 		Configured:   true,
 	}
-	oauthHTML := renderHTML(t, DataSourceDetailPage(&oauthSrc, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, oauthSummary, nil, "", nil))
+	oauthHTML := renderHTML(t, DataSourceDetailPage(&oauthSrc, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, oauthSummary, nil, dsWriteAccessView{}, "", nil))
 	if !strings.Contains(oauthHTML, `data-testid="ds-credentials-card"`) {
 		t.Error("OAuth provider must keep rendering the credentials card")
 	}
@@ -692,7 +692,7 @@ func TestRenderDataSourceDetailPageResourceBanner(t *testing.T) {
 	config, creds := dsConfigFields(testDSSchema(), nil)
 
 	incomplete := &DSIntegration{ID: "s1", Name: "Team Drive", ProviderType: "google_drive"}
-	html := renderHTML(t, DataSourceDetailPage(incomplete, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, dsResourcePromptFor(incomplete), nil, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(incomplete, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, dsResourcePromptFor(incomplete), nil, nil, dsWriteAccessView{}, "", nil))
 	if !strings.Contains(html, `data-testid="ds-resource-needed"`) {
 		t.Error("resource-needed banner missing")
 	}
@@ -720,7 +720,7 @@ func TestRenderDataSourceDetailPageResourceBanner(t *testing.T) {
 	}
 
 	complete := &DSIntegration{ID: "s2", Name: "Team Drive", ProviderType: "google_drive", Config: map[string]any{"folder_id": "f1"}}
-	html = renderHTML(t, DataSourceDetailPage(complete, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, dsResourcePromptFor(complete), nil, nil, "", nil))
+	html = renderHTML(t, DataSourceDetailPage(complete, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, dsResourcePromptFor(complete), nil, nil, dsWriteAccessView{}, "", nil))
 	if strings.Contains(html, `data-testid="ds-resource-needed"`) {
 		t.Error("resource-needed banner must not render for a complete source")
 	}
@@ -1415,6 +1415,147 @@ func TestUIDataSourceUpdateUsesProviderSchema(t *testing.T) {
 	}
 }
 
+// TestUIDataSourceUpdateWritesWriteAccess pins that the settings form carries
+// the source write policy and its principal list to the API (#1701): the policy
+// preset and every principal kind the form can express, including a role and a
+// project principal that a users-only form would silently drop.
+func TestUIDataSourceUpdateWritesWriteAccess(t *testing.T) {
+	userID := "8a7f0f9e-31f0-4a4e-9a1c-5d2b0d1f3c11"
+	agentID := "ee1b0d4c-0b6a-4f2f-9e59-2f3c0cbb7a55"
+	f := &fakeMemory{
+		dsSchema:       githubSchema(),
+		dsIntegrations: []DSIntegration{{ID: "s1", Name: "Docs", ProviderType: "github", Status: "active"}},
+	}
+	e := newDSUIServer(f)
+
+	form := url.Values{
+		"providerType":             {"github"},
+		"name":                     {"Docs"},
+		"repo":                     {"acme/private-docs"},
+		"ref":                      {"main"},
+		"write_policy":             {"exclusive"},
+		"write_principals_present": {"1"},
+		"write_principals": {
+			"project",
+			"role:project_admin",
+			"user:" + userID,
+			"agent:" + agentID,
+		},
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/data-sources/s1/update", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("update: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if f.dsUpdatedReq == nil || f.dsUpdatedReq.WritePolicy == nil || *f.dsUpdatedReq.WritePolicy != "exclusive" {
+		t.Fatalf("write policy not forwarded: %+v", f.dsUpdatedReq)
+	}
+	if f.dsUpdatedReq.WritePrincipals == nil {
+		t.Fatal("principals not forwarded")
+	}
+	got := *f.dsUpdatedReq.WritePrincipals
+	if len(got) != 4 {
+		t.Fatalf("principals = %+v, want 4 entries", got)
+	}
+	if got[0].Kind != "project" {
+		t.Errorf("first principal = %+v, want the project principal", got[0])
+	}
+	if got[1].Kind != "role" || got[1].Role != "project_admin" {
+		t.Errorf("role principal = %+v", got[1])
+	}
+	if got[2].Kind != "user" || got[2].PrincipalID == nil || *got[2].PrincipalID != userID {
+		t.Errorf("user principal = %+v", got[2])
+	}
+	if got[3].Kind != "agent" || got[3].PrincipalID == nil || *got[3].PrincipalID != agentID {
+		t.Errorf("agent principal = %+v", got[3])
+	}
+}
+
+// TestUIDataSourceUpdateKeepsPrincipalsWithoutMarker pins the partial-form rule:
+// a submission that does not carry the write-access section leaves the stored
+// principal list alone instead of clearing it.
+func TestUIDataSourceUpdateKeepsPrincipalsWithoutMarker(t *testing.T) {
+	f := &fakeMemory{
+		dsSchema:       githubSchema(),
+		dsIntegrations: []DSIntegration{{ID: "s1", Name: "Docs", ProviderType: "github", Status: "active"}},
+	}
+	e := newDSUIServer(f)
+
+	rec := postDSUIForm(e, "/data-sources/s1/update", "providerType=github&name=Docs&repo=acme/private-docs&ref=main")
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("update: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if f.dsUpdatedReq == nil {
+		t.Fatal("update was not forwarded")
+	}
+	if f.dsUpdatedReq.WritePrincipals != nil {
+		t.Errorf("principals = %+v, want nil so the stored list survives", *f.dsUpdatedReq.WritePrincipals)
+	}
+	if f.dsUpdatedReq.WritePolicy != nil {
+		t.Errorf("write policy = %+v, want nil so the stored policy survives", *f.dsUpdatedReq.WritePolicy)
+	}
+}
+
+// TestUIDataSourceUpdateRejectsMalformedPrincipal pins that a bad principal is
+// refused before the API is called: a silently dropped entry would be a wrong
+// grant the person who submitted it cannot see.
+func TestUIDataSourceUpdateRejectsMalformedPrincipal(t *testing.T) {
+	f := &fakeMemory{
+		dsSchema:       githubSchema(),
+		dsIntegrations: []DSIntegration{{ID: "s1", Name: "Docs", ProviderType: "github", Status: "active"}},
+	}
+	e := newDSUIServer(f)
+
+	rec := postDSUIForm(e, "/data-sources/s1/update",
+		"providerType=github&name=Docs&repo=acme/private-docs&ref=main"+
+			"&write_principals_present=1&write_principals=user:not-a-uuid")
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want a redirect back with an error", rec.Code)
+	}
+	if f.dsUpdatedReq != nil {
+		t.Fatalf("update was forwarded despite a malformed principal: %+v", f.dsUpdatedReq)
+	}
+	if loc := rec.Header().Get("Location"); !strings.Contains(loc, "err=") {
+		t.Errorf("location = %q, want the ?err= flash", loc)
+	}
+}
+
+// TestRenderDataSourceDetailPageWriteAccess pins the settings card's write
+// access controls: the exclusive policy is selected, and each stored principal
+// renders checked so saving the form round-trips it.
+func TestRenderDataSourceDetailPageWriteAccess(t *testing.T) {
+	src := DSIntegration{ID: "s1", Name: "Docs", ProviderType: "github", Status: "active", WritePolicy: "exclusive"}
+	view := dsWriteAccessView{
+		Policy:   "exclusive",
+		Everyone: true,
+		Roles:    []dsWriteRoleOption{{Role: "project_admin", Label: "Project admins", Selected: true}},
+		People:   []dsPrincipalOption{{Kind: "user", ID: "u1", Label: "Ada", Selected: true}},
+	}
+	html := renderHTML(t, DataSourceDetailPage(&src, "GitHub", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, nil, nil, view, "", nil))
+	for _, want := range []string{
+		`data-testid="ds-write-access"`,
+		`data-testid="ds-field-write-policy"`,
+		`name="write_principals_present"`,
+		`value="exclusive" selected`,
+		`value="project"`,
+		`value="role:project_admin"`,
+		`value="user:u1"`,
+		`data-testid="ds-write-principal-project"`,
+		`data-testid="ds-write-principal-project_admin"`,
+		`data-testid="ds-write-principal-user-u1"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("write access block missing %q in %s", want, html)
+		}
+	}
+	if strings.Contains(html, `value="exclusive" selected="selected"`) {
+		t.Error("unexpected double-selected attribute shape")
+	}
+}
+
 // postDSUIForm posts an urlencoded form to the DS UI server and returns the
 // recorder.
 func postDSUIForm(e *echo.Echo, path, body string) *httptest.ResponseRecorder {
@@ -2002,7 +2143,7 @@ func TestRenderDataSourceDetailPageFolderTargets(t *testing.T) {
 		SettingsHref:    "/settings/credentials/google_drive",
 		GrantedStrategy: "drive.readonly",
 	}
-	html := renderHTML(t, DataSourceDetailPage(&src, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, nil, summary, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(&src, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, nil, summary, nil, dsWriteAccessView{}, "", nil))
 	for _, want := range []string{
 		`data-testid="ds-sync-scope"`,
 		`data-testid="ds-folder-targets"`,
@@ -2050,7 +2191,7 @@ func TestRenderDataSourceDetailPageDriveFileBlocked(t *testing.T) {
 		Configured:    true,
 		SettingsHref:  "/settings/credentials/google_drive",
 	}
-	html := renderHTML(t, DataSourceDetailPage(&src, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, dsResourcePromptFor(&src), summary, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(&src, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, dsResourcePromptFor(&src), summary, nil, dsWriteAccessView{}, "", nil))
 	if !strings.Contains(html, `data-testid="ds-picker-blocked"`) {
 		t.Error("drive.file notice missing")
 	}
@@ -2186,7 +2327,7 @@ func TestDSCredentialSummaryDistinguishesLookupFailure(t *testing.T) {
 	}
 	// The card follows the same distinction: a lookup failure must not tell the
 	// user to create a second OAuth client.
-	html := renderHTML(t, DataSourceDetailPage(src, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, failedSummary, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(src, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, failedSummary, nil, dsWriteAccessView{}, "", nil))
 	if !strings.Contains(html, "ds-credential-lookup-failed") {
 		t.Error("lookup failure must render its own note")
 	}
@@ -2203,7 +2344,7 @@ func TestDSCredentialSummaryDistinguishesLookupFailure(t *testing.T) {
 	if emptySummary.ScopeLabel != "Not configured" {
 		t.Errorf("ScopeLabel with no client = %q, want %q", emptySummary.ScopeLabel, "Not configured")
 	}
-	html = renderHTML(t, DataSourceDetailPage(src, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, emptySummary, nil, "", nil))
+	html = renderHTML(t, DataSourceDetailPage(src, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, emptySummary, nil, dsWriteAccessView{}, "", nil))
 	if !strings.Contains(html, "ds-credential-missing") {
 		t.Error("an unconfigured provider must advertise setting an app up")
 	}
@@ -3387,7 +3528,7 @@ func TestRenderDataSourceDetailPageReconnectAction(t *testing.T) {
 
 	reconnectable := base
 	reconnectable.CanReconnect = true
-	html := renderHTML(t, DataSourceDetailPage(&src, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, &reconnectable, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(&src, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, &reconnectable, nil, dsWriteAccessView{}, "", nil))
 	if !strings.Contains(html, `data-testid="ds-credential-reconnect"`) {
 		t.Error("OAuth source missing the reconnect action")
 	}
@@ -3395,7 +3536,7 @@ func TestRenderDataSourceDetailPageReconnectAction(t *testing.T) {
 		t.Errorf("reconnect action does not target the source:\n%s", html)
 	}
 
-	html = renderHTML(t, DataSourceDetailPage(&src, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, &base, nil, "", nil))
+	html = renderHTML(t, DataSourceDetailPage(&src, "Google Drive", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, &base, nil, dsWriteAccessView{}, "", nil))
 	if strings.Contains(html, `data-testid="ds-credential-reconnect"`) {
 		t.Error("a provider without the OAuth method must not offer a reconnect")
 	}
@@ -3605,7 +3746,7 @@ func TestDSCredentialSummarySelfRegistering(t *testing.T) {
 		t.Errorf("granted = %q/%q, want the recorded scopes on a success tone", summary.GrantedLabel, summary.GrantedTone)
 	}
 
-	html := renderHTML(t, DataSourceDetailPage(src, "Trale", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, summary, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(src, "Trale", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, summary, nil, dsWriteAccessView{}, "", nil))
 	for _, want := range []string{
 		"Registered at connect",
 		"Public client registered automatically",
@@ -3709,7 +3850,7 @@ func TestDSCredentialSummarySelfRegisteringWithoutScopes(t *testing.T) {
 	if summary.GrantedTone != "neutral" {
 		t.Errorf("GrantedTone = %q, want neutral", summary.GrantedTone)
 	}
-	if strings.Contains(renderHTML(t, DataSourceDetailPage(src, "Trale", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, summary, nil, "", nil)), "ds-credential-missing") {
+	if strings.Contains(renderHTML(t, DataSourceDetailPage(src, "Trale", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, summary, nil, dsWriteAccessView{}, "", nil)), "ds-credential-missing") {
 		t.Error("a source without grant metadata must not advertise setting an app up")
 	}
 }
@@ -3868,7 +4009,7 @@ func TestDSSyncOptionsNote(t *testing.T) {
 func TestDSDetailPageRendersTheProviderSpecificSyncNote(t *testing.T) {
 	drive := DSIntegration{ID: "s1", Name: "Team Drive", ProviderType: "google_drive", Status: "active"}
 	config, creds := dsConfigFields(testDSSchema(), nil)
-	driveHTML := renderHTML(t, DataSourceDetailPage(&drive, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, nil, nil, nil, "", nil))
+	driveHTML := renderHTML(t, DataSourceDetailPage(&drive, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, nil, nil, nil, dsWriteAccessView{}, "", nil))
 	if !strings.Contains(driveHTML, "every selected folder") {
 		t.Error("Drive detail page lost the folder note")
 	}
@@ -3884,7 +4025,7 @@ func TestDSDetailPageRendersTheProviderSpecificSyncNote(t *testing.T) {
 		t.Fatalf("note = %q, want empty (no folders, no credential fields)", note)
 	}
 	summary := &dsCredentialSummary{ProviderName: "trale", SourceID: "t1", AccountLabel: "Trale account", SelfRegistering: true, Configured: true, CanReconnect: true, GrantedTone: "neutral", GrantedLabel: "Not recorded at connect"}
-	bareHTML := renderHTML(t, DataSourceDetailPage(&bare, "Trale", bareFields, bareCreds, dsSavedCredentialPicker{}, nil, nil, nil, summary, nil, "", nil))
+	bareHTML := renderHTML(t, DataSourceDetailPage(&bare, "Trale", bareFields, bareCreds, dsSavedCredentialPicker{}, nil, nil, nil, summary, nil, dsWriteAccessView{}, "", nil))
 	for _, unwanted := range []string{"every selected folder", "write-only"} {
 		if strings.Contains(bareHTML, unwanted) {
 			t.Errorf("detail page of a folder-less provider contains Drive copy %q", unwanted)
@@ -3898,7 +4039,7 @@ func TestDSDetailPageRendersTheProviderSpecificSyncNote(t *testing.T) {
 func TestDSDetailPageSyncOptionsOwnsTheSyncControls(t *testing.T) {
 	src := &DSIntegration{ID: "s1", Name: "Team Drive", ProviderType: "google_drive", Status: "active"}
 	config, creds := dsConfigFields(testDSSchema(), nil)
-	html := renderHTML(t, DataSourceDetailPage(src, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, nil, nil, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(src, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, nil, nil, nil, dsWriteAccessView{}, "", nil))
 
 	const heading = `<h3 class="text-sm font-semibold">Sync options</h3>`
 	start := strings.Index(html, heading)
@@ -3939,7 +4080,7 @@ func TestDSDetailPageOmitsTheMissingAppWarningWhenTheCatalogIsUnknown(t *testing
 	if !summary.ProviderUnknown {
 		t.Error("ProviderUnknown = false for a nil catalog entry")
 	}
-	html := renderHTML(t, DataSourceDetailPage(src, "Trale", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, summary, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(src, "Trale", nil, nil, dsSavedCredentialPicker{}, nil, nil, nil, summary, nil, dsWriteAccessView{}, "", nil))
 	if strings.Contains(html, "ds-credential-missing") {
 		t.Error("unknown provider still renders the \"set one up\" warning")
 	}
@@ -4081,7 +4222,7 @@ func TestResourceNeededBannerActionLivesInTheAlert(t *testing.T) {
 	if prompt == nil {
 		t.Fatal("incomplete Drive source must produce a resource prompt")
 	}
-	html := renderHTML(t, DataSourceDetailPage(incomplete, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, prompt, nil, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(incomplete, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, prompt, nil, nil, dsWriteAccessView{}, "", nil))
 	doc := parseDOM(t, html)
 
 	banner := findElementByAttr(doc, "data-testid", "ds-resource-needed")
@@ -4111,7 +4252,7 @@ func TestResourceNeededBannerActionLivesInTheAlert(t *testing.T) {
 func TestDSSettingsFormActionsAlignRight(t *testing.T) {
 	src := &DSIntegration{ID: "s1", Name: "Team Drive", ProviderType: "google_drive", Config: map[string]any{"folder_id": "f1"}}
 	config, creds := dsConfigFields(testDSSchema(), src.Config)
-	html := renderHTML(t, DataSourceDetailPage(src, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, nil, nil, nil, "", nil))
+	html := renderHTML(t, DataSourceDetailPage(src, "Google Drive", config, creds, dsSavedCredentialPicker{}, nil, nil, nil, nil, nil, dsWriteAccessView{}, "", nil))
 	doc := parseDOM(t, html)
 
 	form := findElementByAttr(doc, "data-testid", "ds-edit-form")
@@ -4210,5 +4351,34 @@ func TestGmailEditFieldsPreserveAllFilterKeys(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Errorf("gmail edit fields missing %q", want)
 		}
+	}
+}
+
+// TestAppendUnlistedPrincipalsKeepsGrantsVisible pins the save-safety rule of the
+// write-access form (#1701): the form replaces the whole principal list, so a
+// stored principal the roster no longer resolves must still render as a checked
+// option. Otherwise saving an unrelated field would silently revoke it.
+func TestAppendUnlistedPrincipalsKeepsGrantsVisible(t *testing.T) {
+	opts := []dsPrincipalOption{{Kind: "user", ID: "u1", Label: "Ada"}}
+	got := appendUnlistedPrincipals(opts, map[string]bool{"u1": true, "u9": true, "u5": true}, "user", "Former member")
+
+	ids := make([]string, 0, len(got))
+	for _, opt := range got {
+		ids = append(ids, opt.ID)
+	}
+	if len(got) != 3 {
+		t.Fatalf("options = %+v, want the roster entry plus two former members", got)
+	}
+	if !slices.Equal(ids, []string{"u1", "u5", "u9"}) {
+		t.Errorf("order = %v, want the roster entry then the unlisted ids sorted", ids)
+	}
+	if got[1].Kind != "user" || !got[1].Selected || !strings.Contains(got[1].Label, "Former member") {
+		t.Errorf("unlisted option = %+v, want a checked former-member entry", got[1])
+	}
+
+	// A principal already on the roster is not duplicated.
+	again := appendUnlistedPrincipals(got, map[string]bool{"u1": true, "u5": true}, "user", "Former member")
+	if len(again) != 3 {
+		t.Errorf("options = %+v, want no duplicate for an already-listed id", again)
 	}
 }

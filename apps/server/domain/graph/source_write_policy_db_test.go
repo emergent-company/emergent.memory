@@ -3,6 +3,7 @@ package graph_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
+	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
 
 // source_write_policy_db_test.go covers #1701: a source-owned object whose owner
@@ -56,14 +58,33 @@ func sourceOwnedObject(t *testing.T, ctx context.Context, svc *graph.Service, pr
 
 // requireSourceOwnedRefusal asserts the write failed with the 409 source_owned
 // shape, not merely with some error.
-func requireSourceOwnedRefusal(t *testing.T, err error) {
+func requireSourceOwnedRefusal(t *testing.T, err error, msgAndArgs ...any) {
 	t.Helper()
-	require.Error(t, err)
+	prefix := ""
+	if len(msgAndArgs) > 0 {
+		prefix = fmt.Sprint(msgAndArgs...) + ": "
+	}
+	require.Error(t, err, prefix)
 	appErr, ok := errors.AsType[*apperror.Error](err)
-	require.True(t, ok, "want *apperror.Error, got %T: %v", err, err)
+	require.True(t, ok, "%swant *apperror.Error, got %T: %v", prefix, err, err)
 	require.Equal(t, 409, appErr.HTTPStatus)
 	require.Equal(t, "source_owned", appErr.Code)
 	require.NotEmpty(t, appErr.Details["source_id"])
+}
+
+// joinProject makes userID a member of the project with the given role. A
+// membership row carries a foreign key to the user profile, so the profile is
+// created first.
+func joinProject(t *testing.T, ctx context.Context, db bun.IDB, projectID, userID uuid.UUID, role string) {
+	t.Helper()
+	_, err := db.ExecContext(ctx,
+		`INSERT INTO core.user_profiles (id, zitadel_user_id, display_name) VALUES (?, ?, ?)`,
+		userID, "zitadel-"+userID.String(), "member-"+userID.String()[:8])
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO kb.project_memberships (project_id, user_id, role) VALUES (?, ?, ?)`,
+		projectID, userID, role)
+	require.NoError(t, err)
 }
 
 // TestExclusiveSourceRefusesNonSourceWrites is the core of #1701: PATCH, upsert,
@@ -97,17 +118,27 @@ func TestExclusiveSourceRefusesNonSourceWrites(t *testing.T) {
 	requireSourceOwnedRefusal(t, err)
 	require.Equal(t, versions, patchVersionCount(t, db, projectID, obj.CanonicalID))
 
+	// Work state is platform-owned and is deliberately not gated (#1701): a
+	// read-only mirror must still have a claimable, completable board item.
+	// Neither a status/assignee patch nor a bulk status write is refused as
+	// source_owned.
+	assignee := "someone-else"
+	worked, err := svc.Patch(ctx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Assignee: &assignee}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, worked.Assignee)
+	require.Equal(t, assignee, *worked.Assignee)
+
 	bulk, err := svc.BulkUpdateStatus(ctx, projectID, &graph.BulkUpdateStatusRequest{
 		IDs:    []string{obj.ID.String()},
 		Status: "done",
 	}, nil)
 	require.NoError(t, err)
-	require.Equal(t, 0, bulk.Success)
-	require.Equal(t, 1, bulk.Failed)
 	require.Len(t, bulk.Results, 1)
-	require.NotNil(t, bulk.Results[0].Error)
-	require.Contains(t, *bulk.Results[0].Error, "source_owned")
-	require.Equal(t, versions, patchVersionCount(t, db, projectID, obj.CanonicalID))
+	if bulk.Results[0].Error != nil {
+		require.NotContains(t, *bulk.Results[0].Error, "source_owned",
+			"work state must never be refused by the source write policy")
+	}
+	versions = patchVersionCount(t, db, projectID, obj.CanonicalID)
 
 	// The owning source's changeset is still the one writer that may change it.
 	updated := "renamed by its owner"
@@ -160,11 +191,11 @@ func TestGuardSourceOwnedWriteForSourceLetsTheOwnerWrite(t *testing.T) {
 
 	head := &graph.GraphObject{DataClass: graph.DataClassSource, OwnerSourceID: &sourceID}
 	owner := sourceID.String()
-	require.NoError(t, repo.GuardSourceOwnedWriteForSource(ctx, db, projectID, head, &owner))
+	require.NoError(t, repo.GuardSourceOwnedWriteForSource(ctx, db, projectID, head, &owner, nil))
 
 	other := uuid.New().String()
-	requireSourceOwnedRefusal(t, repo.GuardSourceOwnedWriteForSource(ctx, db, projectID, head, &other))
-	requireSourceOwnedRefusal(t, repo.GuardSourceOwnedWriteForSource(ctx, db, projectID, head, nil))
+	requireSourceOwnedRefusal(t, repo.GuardSourceOwnedWriteForSource(ctx, db, projectID, head, &other, nil))
+	requireSourceOwnedRefusal(t, repo.GuardSourceOwnedWriteForSource(ctx, db, projectID, head, nil, nil))
 }
 
 // TestExclusiveSourceRefusesMergeIntoOwnedTarget covers the branch-merge write
@@ -204,4 +235,160 @@ func TestExclusiveSourceRefusesMergeIntoOwnedTarget(t *testing.T) {
 	}}
 	require.NoError(t, svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, unchanged,
 		map[uuid.UUID]*graph.BranchObjectHead{target.CanonicalID: target}))
+}
+
+// insertWritePrincipal stores one additional writer for a source, the way the
+// sources API does under the exclusive policy (#1701).
+func insertWritePrincipal(t *testing.T, ctx context.Context, db bun.IDB, projectID, sourceID uuid.UUID, kind string, principalID *uuid.UUID, role *string) {
+	t.Helper()
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO kb.source_write_principals
+			(id, project_id, source_id, principal_kind, principal_id, principal_role, capability)
+		VALUES (?, ?, ?, ?, ?, ?, 'write')
+	`, uuid.New(), projectID, sourceID, kind, principalID, role)
+	require.NoError(t, err)
+}
+
+// TestExclusiveSourceAllowsListedUserPrincipal is the point of the principal
+// list (#1701): an exclusive mirror stays editable by the people the source
+// invites, and revoking the entry revokes the write.
+func TestExclusiveSourceAllowsListedUserPrincipal(t *testing.T) {
+	ctx, db, _, svc, projectID := setupProvenanceTest(t)
+	sourceID := createTestSource(t, ctx, db, projectID, "principal-owner")
+	setSourceWritePolicy(t, ctx, db, sourceID, "exclusive")
+	obj := sourceOwnedObject(t, ctx, svc, projectID, sourceID, "ext-principal", "principal-key")
+
+	alice, bob := uuid.New(), uuid.New()
+	insertWritePrincipal(t, ctx, db, projectID, sourceID, graph.SourcePrincipalUser, &alice, nil)
+
+	renamed := "renamed by the invited principal"
+	patched, err := svc.Patch(ctx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Name: &renamed}, &alice)
+	require.NoError(t, err, "a listed user principal may write")
+	require.Equal(t, renamed, *patched.Name)
+	require.Equal(t, sourceID, *patched.OwnerSourceID, "the principal's edit keeps the owner stamp")
+
+	_, err = svc.Patch(ctx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Name: &renamed}, &bob)
+	requireSourceOwnedRefusal(t, err)
+
+	// Removing the principal removes the grant.
+	_, err = db.ExecContext(ctx, `DELETE FROM kb.source_write_principals WHERE project_id = ? AND source_id = ?`, projectID, sourceID)
+	require.NoError(t, err)
+	_, err = svc.Patch(ctx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Name: &renamed}, &alice)
+	requireSourceOwnedRefusal(t, err)
+}
+
+// TestExclusiveSourceAllowsRolePrincipal pins that a role principal follows the
+// project membership, not the principal list's own roster: the same user is
+// refused before joining and admitted after.
+func TestExclusiveSourceAllowsRolePrincipal(t *testing.T) {
+	ctx, db, _, svc, projectID := setupProvenanceTest(t)
+	sourceID := createTestSource(t, ctx, db, projectID, "role-owner")
+	setSourceWritePolicy(t, ctx, db, sourceID, "exclusive")
+	obj := sourceOwnedObject(t, ctx, svc, projectID, sourceID, "ext-role", "role-key")
+
+	alice := uuid.New()
+	role := "project_user"
+	insertWritePrincipal(t, ctx, db, projectID, sourceID, graph.SourcePrincipalRole, nil, &role)
+
+	renamed := "renamed by a role holder"
+	_, err := svc.Patch(ctx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Name: &renamed}, &alice)
+	requireSourceOwnedRefusal(t, err, "a non-member holds no role")
+
+	joinProject(t, ctx, db, projectID, alice, role)
+
+	patched, err := svc.Patch(ctx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Name: &renamed}, &alice)
+	require.NoError(t, err, "a member holding the listed role may write")
+	require.Equal(t, renamed, *patched.Name)
+
+	// A different role is not the listed one.
+	bob := uuid.New()
+	joinProject(t, ctx, db, projectID, bob, "project_viewer")
+	_, err = svc.Patch(ctx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Name: &renamed}, &bob)
+	requireSourceOwnedRefusal(t, err)
+}
+
+// TestExclusiveSourceProjectPrincipalIsCollaborative pins the explicit
+// "everyone in this project may write this source" case: any attributed user or
+// agent writes, while an unidentified writer still does not.
+func TestExclusiveSourceProjectPrincipalIsCollaborative(t *testing.T) {
+	ctx, db, _, svc, projectID := setupProvenanceTest(t)
+	sourceID := createTestSource(t, ctx, db, projectID, "project-owner")
+	setSourceWritePolicy(t, ctx, db, sourceID, "exclusive")
+	obj := sourceOwnedObject(t, ctx, svc, projectID, sourceID, "ext-project", "project-key")
+
+	insertWritePrincipal(t, ctx, db, projectID, sourceID, graph.SourcePrincipalProject, nil, nil)
+
+	renamed := "renamed by anyone in the project"
+	_, err := svc.Patch(ctx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Name: &renamed}, nil)
+	requireSourceOwnedRefusal(t, err, "an unattributed writer is not a project principal")
+
+	alice := uuid.New()
+	patched, err := svc.Patch(ctx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Name: &renamed}, &alice)
+	require.NoError(t, err, "any attributed writer the project admits may write")
+	require.Equal(t, renamed, *patched.Name)
+}
+
+// TestExclusiveSourceAllowsListedAgent pins that an agent principal matches the
+// agent actor stamped on an agent run, not a user with the same id.
+func TestExclusiveSourceAllowsListedAgent(t *testing.T) {
+	ctx, db, _, svc, projectID := setupProvenanceTest(t)
+	sourceID := createTestSource(t, ctx, db, projectID, "agent-owner")
+	setSourceWritePolicy(t, ctx, db, sourceID, "exclusive")
+	obj := sourceOwnedObject(t, ctx, svc, projectID, sourceID, "ext-agent", "agent-key")
+
+	agentID := uuid.New()
+	insertWritePrincipal(t, ctx, db, projectID, sourceID, graph.SourcePrincipalAgent, &agentID, nil)
+
+	// The same id as a user is not the agent principal.
+	_, err := svc.Patch(ctx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Name: strPtr("agent edit")}, &agentID)
+	requireSourceOwnedRefusal(t, err)
+
+	agentCtx := auth.WithActor(ctx, graph.ActorAgent, &agentID)
+	renamed := "renamed by the listed agent"
+	patched, err := svc.Patch(agentCtx, projectID, obj.ID, &graph.PatchGraphObjectRequest{Name: &renamed}, &agentID)
+	require.NoError(t, err, "a listed agent principal may write")
+	require.Equal(t, renamed, *patched.Name)
+}
+
+// TestExternalRefUpsertStampsSourceOwnership pins the ownership half of the
+// feature (#1701): a github_app mirror is written through CreateOrUpdateByExternalRef,
+// so that path has to stamp the owner — otherwise write_policy has no subject —
+// and attribute the write to the source rather than the credential carrying it.
+func TestExternalRefUpsertStampsSourceOwnership(t *testing.T) {
+	ctx, db, _, svc, projectID := setupProvenanceTest(t)
+	sourceID := createTestSource(t, ctx, db, projectID, "mirror-owner")
+	setSourceWritePolicy(t, ctx, db, sourceID, "exclusive")
+
+	name := "Mirrored issue"
+	ref := graph.ExternalRefIdentity{SourceID: sourceID.String(), ExternalID: "gh-issue-1"}
+	resp, created, err := svc.CreateOrUpdateByExternalRef(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type:       "Person",
+		Name:       &name,
+		Properties: map[string]any{"title": name},
+	}, nil, ref)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, graph.DataClassSource, resp.DataClass)
+	require.NotNil(t, resp.OwnerSourceID)
+	require.Equal(t, sourceID, *resp.OwnerSourceID)
+	require.NotNil(t, resp.ActorType)
+	require.Equal(t, graph.ActorSource, *resp.ActorType, "the source, not the relaying credential, is the author")
+	require.NotNil(t, resp.ActorID)
+	require.Equal(t, sourceID, *resp.ActorID)
+
+	// The owner re-syncs its own mirror through the same path under the
+	// exclusive policy: the owner is always allowed.
+	updated := "Mirrored issue v2"
+	_, created, err = svc.CreateOrUpdateByExternalRef(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type:       "Person",
+		Name:       &updated,
+		Properties: map[string]any{"title": updated},
+	}, nil, ref)
+	require.NoError(t, err)
+	require.False(t, created)
+
+	// A person cannot edit the mirror.
+	person := uuid.New()
+	_, err = svc.Patch(ctx, projectID, resp.ID, &graph.PatchGraphObjectRequest{Name: &name}, &person)
+	requireSourceOwnedRefusal(t, err)
 }

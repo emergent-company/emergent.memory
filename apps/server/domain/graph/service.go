@@ -1493,6 +1493,13 @@ func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uui
 	reqCopy := *req
 	reqCopy.Properties = props
 	req = &reqCopy
+	// The record's author is the source the reference names, not whichever
+	// credential relayed the delivery (#1701). Stamping here covers every
+	// external-ref writer — webhook dispatch, review lanes, backfills — with one
+	// rule, and it is what lets the write-policy guard recognise the owner.
+	if sourceID, err := uuid.Parse(ref.SourceID); err == nil {
+		ctx = WithSourceActor(ctx, sourceID)
+	}
 	return s.upsertObject(ctx, projectID, req, actorID, upsertIdentity{
 		find: func(db bun.IDB) (*GraphObject, error) {
 			return s.repo.FindHeadByExternalRef(ctx, db, projectID, req.BranchID, req.Type, ref)
@@ -1552,7 +1559,7 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 	// is refused exactly like a PATCH unless the upsert is the owner writing its
 	// own record: otherwise the edit is silently overwritten on the source's next
 	// push (#1701).
-	if err := s.repo.GuardSourceOwnedWriteForSource(ctx, tx.Tx, projectID, existing, ident.sourceID); err != nil {
+	if err := s.repo.GuardSourceOwnedWriteForSource(ctx, tx.Tx, projectID, existing, ident.sourceID, actorID); err != nil {
 		return nil, false, err
 	}
 
@@ -1595,6 +1602,8 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 			ActorID:         actorID,
 			ExtractionJobID: req.ExtractionJobID,
 		}
+		// A source-identity upsert creates source-owned content (#1701).
+		applySourceOwnership(obj, ident.sourceID)
 		if schemaVersion != "" {
 			obj.SchemaVersion = &schemaVersion
 		}
@@ -1637,6 +1646,8 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 			ActorID:         actorID,
 			ExtractionJobID: req.ExtractionJobID,
 		}
+		// Restoring through a source identity restores source-owned content.
+		applySourceOwnership(newVersion, ident.sourceID)
 		newVersion.ChangeSummary = computeChangeSummary(existing.Properties, validatedProps)
 		if schemaVersion != "" {
 			newVersion.SchemaVersion = &schemaVersion
@@ -1767,6 +1778,8 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 		ActorID:         actorID,
 		ExtractionJobID: req.ExtractionJobID,
 	}
+	// Promote an unowned mirror to source-owned; never move an owner (#1701).
+	applySourceOwnershipIfUnowned(newVersion, existing, ident.sourceID)
 	newVersion.ChangeSummary = diff
 	if schemaVersion != "" {
 		newVersion.SchemaVersion = &schemaVersion
@@ -1857,8 +1870,13 @@ func (s *Service) Patch(ctx context.Context, projectID, id uuid.UUID, req *Patch
 	// A source-owned object whose owner opted into exclusive writes is a mirror
 	// of the source, not a document this endpoint may version (#1701). The
 	// refusal happens under the advisory lock so it cannot race a changeset.
-	if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, current); err != nil {
-		return nil, err
+	//
+	// Work state is the exception: a patch that only moves status and/or assignee
+	// writes platform-owned fields and is always allowed (#1701).
+	if !sourceWorkLocalPatch(req) {
+		if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, current, actorID); err != nil {
+			return nil, err
+		}
 	}
 
 	actorType, actorID := actorFromContext(ctx, actorID)
@@ -2110,7 +2128,7 @@ func (s *Service) Delete(ctx context.Context, projectID, id uuid.UUID, actorID *
 
 	// Tombstoning is a version write like any other, so an exclusive source's
 	// object cannot be deleted by a non-source writer (#1701).
-	if err := s.repo.GuardSourceOwnedWrite(ctx, s.repo.DB(), projectID, current); err != nil {
+	if err := s.repo.GuardSourceOwnedWrite(ctx, s.repo.DB(), projectID, current, actorID); err != nil {
 		return err
 	}
 
@@ -2232,7 +2250,7 @@ func (s *Service) Restore(ctx context.Context, projectID, id uuid.UUID, actorID 
 
 	// Restoring versions the tombstoned row, so it is refused for an exclusive
 	// source-owned object like any other non-source write (#1701).
-	if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, current); err != nil {
+	if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, current, actorID); err != nil {
 		return nil, err
 	}
 
@@ -4058,32 +4076,10 @@ func (s *Service) BulkUpdateStatus(ctx context.Context, projectID uuid.UUID, req
 		}
 		return -1
 	}
-	// A source-owned object whose owner opted into exclusive writes is refused
-	// per object, not by failing the batch: the other ids in the request have no
-	// reason to be blocked, and the caller learns which ones were (#1701).
-	blockedCandidates := make([]uuid.UUID, 0, len(refs)*2)
-	for _, r := range refs {
-		blockedCandidates = append(blockedCandidates, r.ID, r.CanonicalID)
-	}
-	blocked, err := s.repo.SourceOwnedExclusiveIDs(ctx, projectID, blockedCandidates)
-	if err != nil {
-		return nil, err
-	}
-	if len(blocked) > 0 {
-		kept := refs[:0]
-		for _, r := range refs {
-			if blocked[r.ID] || blocked[r.CanonicalID] {
-				if idx := refIndex(r); idx >= 0 {
-					errMsg := "source_owned: object is owned by a source with an exclusive write policy"
-					results[idx].Success = false
-					results[idx].Error = &errMsg
-				}
-				continue
-			}
-			kept = append(kept, r)
-		}
-		refs = kept
-	}
+	// Bulk status writes are work-state writes: status is platform-owned, so the
+	// source write policy does not apply, even to an exclusive source's objects
+	// (#1701). The batch path below only moves the status column and its
+	// properties mirror.
 	boardObjects := make([]objectHeadRef, 0, len(refs))
 	nonBoardIDs := make([]uuid.UUID, 0, len(refs))
 	anyBoardEnabled := false

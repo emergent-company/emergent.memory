@@ -3069,6 +3069,23 @@ Table "kb"."source_workflows" {
   }
 }
 
+Table "kb"."source_write_principals" {
+  "id" uuid [pk, default: `uuid_generate_v4()`]
+  "project_id" uuid [not null]
+  "source_id" uuid [not null]
+  "principal_kind" text [not null]
+  "principal_id" uuid
+  "principal_role" text
+  "capability" text [not null, default: 'write']
+  "created_at" timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (project_id, source_id) [name: "idx_source_write_principals_project"]
+    (source_id, principal_kind, capability, `COALESCE(principal_id, '00000000-0000-0000-0000-000000000000'::uuid)`, `COALESCE(principal_role, ''::text)`) [name: "uq_source_write_principals", unique]
+  }
+}
+// kb.source_write_principals: Additional writers allowed on the objects a source owns under write_policy = exclusive (#1701). Work state (status/assignee) is never gated by this list.
+
 Table "kb"."sources" {
   "id" uuid [pk, default: `uuid_generate_v4()`]
   "project_id" uuid [not null]
@@ -3093,6 +3110,7 @@ Table "kb"."sources" {
   "mcp_slug" text
   "app_id" uuid
   "external_account_id" text
+  "write_policy" text [not null, default: 'shared', note: 'Whether the objects this source owns are editable by other writers: shared (pre-#1701, any writer versions them) or exclusive (only this source\'s changeset may change them; every other write is refused with 409 source_owned)']
 
   Indexes {
     (app_id, external_account_id) [name: "idx_sources_app_account"]
@@ -3448,6 +3466,7 @@ Ref: "kb"."source_triggers"."agent_id" > "kb"."agents"."id"
 Ref: "kb"."source_triggers"."project_id" > "kb"."projects"."id"
 Ref: "kb"."source_workflows".("source_id", "project_id") > "kb"."sources".("id", "project_id")
 Ref: "kb"."source_workflows"."project_id" > "kb"."projects"."id"
+Ref: "kb"."source_write_principals"."source_id" > "kb"."sources"."id"
 Ref: "kb"."sources"."app_id" > "kb"."source_apps"."id"
 Ref: "kb"."sources"."credential_id" > "kb"."source_credentials"."id"
 Ref: "kb"."sources"."oauth_app_id" > "kb"."oauth_client_configs"."id"

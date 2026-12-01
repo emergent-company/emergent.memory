@@ -445,12 +445,12 @@ func (s *Service) transitionWorkObject(ctx context.Context, projectID, canonical
 		return false, nil
 	}
 
-	// The single-status writer is still a non-source writer: a source-owned
-	// object under the exclusive policy moves only through its owner's changeset
-	// (#1701), so a claim/complete/cancel is refused under the lock.
-	if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, pid, lockedHead); err != nil {
-		return false, err
-	}
+	// Work state is deliberately not gated by the source write policy (#1701):
+	// status, assignee and the review fields belong to the platform, not to the
+	// mirrored content, and a work item whose content is read-only must stay
+	// claimable, blockable and completable. A transition writes only those
+	// fields — never a property the source owns — so it cannot overwrite the
+	// mirror.
 
 	if t.FromStatus != "" {
 		status := ""
