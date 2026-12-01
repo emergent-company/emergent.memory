@@ -60,6 +60,9 @@ private struct AgentSessionRoot: View {
     /// The active project's voice enablement, refreshed on launch, project
     /// switch, config change and foreground (see ``ProjectConfigStore``).
     @State private var projectConfig = ProjectConfigStore()
+    /// The in-app appearance override (System / Dark / Light), persisted and
+    /// applied at this shell level via `.preferredColorScheme`.
+    @State private var appearance = AppearanceStore()
     /// Navigation path for the level-1 agents stack. Owned here (not in
     /// `AppShellView`) so recreating the controller/shell on agent change
     /// cannot reset it and strand the user on the picker.
@@ -90,6 +93,10 @@ private struct AgentSessionRoot: View {
                     .environment(\.textEnabled, true)
             }
         }
+        // The appearance choice is read by every surface below, and the scheme
+        // override is applied here so no screen carries a per-theme colour.
+        .environment(appearance)
+        .preferredColorScheme(appearance.setting.colorScheme)
         .onAppear {
             // Load the active project's remembered agent before building the
             // controller, so the first connect uses the right agent.
