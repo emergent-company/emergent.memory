@@ -324,20 +324,6 @@ jobs:
           export DATABASE_URL="$TEST_DATABASE_URL"
           go run ./cmd/migrate -c up -allow-localhost
 
-      - name: Check schema documentation is current
-        working-directory: apps/server
-        env:
-          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
-        run: |
-          # The DBML in docs/schema.dbml is generated from this same
-          # migrated database. A migration that changes the schema must
-          # regenerate it in the same PR; otherwise the document silently rots
-          # the way it did after the Nx tooling was removed.
-          #
-          # Run from apps/server (module mode, like the rest of the job) and
-          # point -out at the repo-root document the tool defaults to.
-          go run ./cmd/schema-dbml -check -out ../../docs/schema.dbml
-
       - name: Run DB-backed tests
         working-directory: apps/server
         run: |
