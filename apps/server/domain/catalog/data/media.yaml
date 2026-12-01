@@ -821,3 +821,283 @@ objectTypeSchemas:
       description: Value encoded in the code.
   required:
   - name
+
+- name: AudioObjectSnapshot
+  label: Audio Object Snapshot
+  description: One exact, byte-for-byte version of an audio object, kept so a specific rendition can be cited.
+  category: media
+  parent: AudioObject
+  labels:
+  - audio snapshot
+  - audio version
+  ui:
+    icon: tabler--music
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: Name of the snapshot.
+    url:
+      type: url
+      description: Where the exact file is stored.
+    checksum:
+      type: string
+      description: Hash that identifies the byte-for-byte version.
+    date_created:
+      type: date
+      title: Created
+      description: When this version was produced (YYYY-MM-DD).
+  required:
+  - name
+- name: ImageObjectSnapshot
+  label: Image Object Snapshot
+  description: One exact, byte-for-byte version of an image object, kept so a specific rendition can be cited.
+  category: media
+  parent: ImageObject
+  labels:
+  - image snapshot
+  - image version
+  ui:
+    icon: tabler--photo
+    color: '#F97316'
+  properties:
+    name:
+      type: string
+      description: Name of the snapshot.
+    url:
+      type: url
+      description: Where the exact file is stored.
+    checksum:
+      type: string
+      description: Hash that identifies the byte-for-byte version.
+    date_created:
+      type: date
+      title: Created
+      description: When this version was produced (YYYY-MM-DD).
+  required:
+  - name
+- name: VideoObjectSnapshot
+  label: Video Object Snapshot
+  description: One exact, byte-for-byte version of a video object, kept so a specific rendition can be cited.
+  category: media
+  parent: VideoObject
+  labels:
+  - video snapshot
+  - video version
+  ui:
+    icon: tabler--video
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      description: Name of the snapshot.
+    url:
+      type: url
+      description: Where the exact file is stored.
+    checksum:
+      type: string
+      description: Hash that identifies the byte-for-byte version.
+    date_created:
+      type: date
+      title: Created
+      description: When this version was produced (YYYY-MM-DD).
+  required:
+  - name
+- name: MovieClip
+  label: Movie Clip
+  description: A short segment or part of a movie.
+  category: media
+  parent: Clip
+  labels:
+  - film clip
+  - movie clip
+  ui:
+    icon: tabler--movie
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Clip title.
+    description:
+      type: string
+      description: What the clip shows.
+    url:
+      type: url
+      description: Where the clip can be viewed.
+    duration_minutes:
+      type: number
+      title: Duration
+      description: Length of the clip in minutes.
+      minimum: 0
+  required:
+  - name
+- name: RadioClip
+  label: Radio Clip
+  description: A short radio programme or a segment of one.
+  category: media
+  parent: Clip
+  labels:
+  - radio clip
+  - radio segment
+  ui:
+    icon: tabler--microphone
+    color: '#C2410C'
+  properties:
+    name:
+      type: string
+      description: Clip title.
+    description:
+      type: string
+      description: What the clip contains.
+    url:
+      type: url
+      description: Where the clip can be heard.
+    duration_minutes:
+      type: number
+      title: Duration
+      description: Length of the clip in minutes.
+      minimum: 0
+  required:
+  - name
+- name: TVClip
+  label: TV Clip
+  description: A short television programme or a segment of one.
+  category: media
+  parent: Clip
+  labels:
+  - tv clip
+  - tv segment
+  ui:
+    icon: tabler--device-tv
+    color: '#B91C1C'
+  properties:
+    name:
+      type: string
+      description: Clip title.
+    description:
+      type: string
+      description: What the clip shows.
+    part_of_series:
+      type: string
+      title: Series
+      description: Television series the clip was taken from.
+    url:
+      type: url
+      description: Where the clip can be viewed.
+  required:
+  - name
+- name: VideoGameClip
+  label: Video Game Clip
+  description: A short segment or part of a video game.
+  category: media
+  parent: Clip
+  labels:
+  - game clip
+  - gameplay clip
+  ui:
+    icon: tabler--device-gamepad
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: Clip title.
+    description:
+      type: string
+      description: What the clip shows, e.g. a cut scene or a playthrough.
+    url:
+      type: url
+      description: Where the clip can be viewed.
+  required:
+  - name
+- name: MediaReviewItem
+  label: Media Review Item
+  description: A media item, or a group of closely related items, evaluated as one unit in a media review.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - reviewed item
+  - evaluated item
+  ui:
+    icon: tabler--message-star
+    color: '#EAB308'
+  properties:
+    name:
+      type: string
+      description: Name of the reviewed item or group.
+    description:
+      type: string
+      description: What the item is and how it was grouped for review.
+    media_item_appearance:
+      type: string
+      title: Media appearance
+      description: How the item appears in the reviewed media, e.g. a clip or a still.
+    url:
+      type: url
+      description: Where the item can be seen.
+  required:
+  - name
+- name: MusicRelease
+  label: Music Release
+  description: A specific release of a music album, distinguished from the album itself by its label and format.
+  category: media
+  parent: MusicPlaylist
+  labels:
+  - album release
+  - record release
+  ui:
+    icon: tabler--album
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: Release title.
+    catalog_number:
+      type: string
+      title: Catalogue number
+      description: Label catalogue number of this release.
+    record_label:
+      type: string
+      title: Record label
+      description: Label that issued the release.
+    music_release_format:
+      type: string
+      title: Format
+      description: Physical or digital format of the release.
+      enum:
+      - vinyl
+      - cd
+      - cassette
+      - digital
+    date_published:
+      type: date
+      title: Released
+      description: Release date (YYYY-MM-DD).
+  required:
+  - name
+- name: AmpStory
+  label: AMP Story
+  description: A visual storytelling format built to be read online, particularly on a phone.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - amp story
+  - web story
+  ui:
+    icon: tabler--device-mobile
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Story title.
+    description:
+      type: string
+      description: What the story covers.
+    url:
+      type: url
+      description: Where the story is published.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+  required:
+  - name

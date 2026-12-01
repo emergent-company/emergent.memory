@@ -22,6 +22,7 @@ import (
 	"github.com/emergent-company/emergent.memory/internal/testdb"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
+	"github.com/emergent-company/emergent.memory/pkg/githubfetch"
 	"github.com/google/uuid"
 )
 
@@ -136,20 +137,13 @@ func servingTarball(t *testing.T, body []byte) *httptest.Server {
 }
 
 // testGitHubFetcher binds a fetcher to an httptest origin with the production
-// redirect policy and caller-supplied limits.
-func testGitHubFetcher(t *testing.T, baseURL string, maxArchive, maxExtract int64, maxFiles int) *GitHubFetcher {
+// redirect policy and the production limits. The cap-boundary tests live in
+// pkg/githubfetch; the DB tests here only need a working fetch.
+func testGitHubFetcher(t *testing.T, baseURL string, _, _ int64, _ int) *githubfetch.Fetcher {
 	t.Helper()
 	u, err := url.Parse(baseURL)
 	require.NoError(t, err)
-	f := &GitHubFetcher{
-		codeloadBaseURL: baseURL,
-		codeloadHost:    u.Host,
-		maxArchiveBytes: maxArchive,
-		maxExtractBytes: maxExtract,
-		maxFiles:        maxFiles,
-	}
-	f.client = f.newClient()
-	return f
+	return githubfetch.NewWith(githubfetch.Config{BaseURL: baseURL, AllowedHost: u.Host})
 }
 
 func requireAppError(t *testing.T, err error, status int) {
@@ -158,194 +152,6 @@ func requireAppError(t *testing.T, err error, status int) {
 	apErr, ok := errors.AsType[*apperror.Error](err)
 	require.True(t, ok, "want *apperror.Error, got %T: %v", err, err)
 	assert.Equal(t, status, apErr.HTTPStatus, "status = %d, want %d: %v", apErr.HTTPStatus, status, err)
-}
-
-func TestFetch_RejectsRedirectToNonAllowlistedHost(t *testing.T) {
-	t.Parallel()
-
-	evil := servingTarball(t, buildTarGz(t, []tarEntry{{name: "repo-HEAD/packs/p.yaml", body: "name: x\n"}}))
-	allowed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, evil.URL+"/org/repo/tar.gz/HEAD", http.StatusFound)
-	}))
-	t.Cleanup(allowed.Close)
-
-	f := testGitHubFetcher(t, allowed.URL, 1<<20, 1<<20, 100)
-	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
-	requireAppError(t, err, http.StatusBadGateway)
-}
-
-// TestClient_RedirectPolicy exercises the redirect allowlist directly: every
-// hop must be https AND on the exact allowlisted codeload host.
-func TestClient_RedirectPolicy(t *testing.T) {
-	t.Parallel()
-
-	f := newGitHubFetcher()
-
-	mkReq := func(raw string) *http.Request {
-		return httptest.NewRequest(http.MethodGet, raw, nil)
-	}
-
-	cases := []struct {
-		name    string
-		rawURL  string
-		via     int
-		wantErr bool
-	}{
-		{"same https codeload host allowed", "https://" + codeloadHost + "/org/repo/tar.gz/HEAD", 1, false},
-		{"different host refused", "https://evil.example.com/org/repo/tar.gz/HEAD", 1, true},
-		{"same host over http refused", "http://" + codeloadHost + "/org/repo/tar.gz/HEAD", 1, true},
-		{"too many redirects refused", "https://" + codeloadHost + "/org/repo/tar.gz/HEAD", 10, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			via := make([]*http.Request, tc.via)
-			err := f.client.CheckRedirect(mkReq(tc.rawURL), via)
-			if tc.wantErr {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-			}
-		})
-	}
-}
-
-func TestFetch_SizeCapExceeded(t *testing.T) {
-	t.Parallel()
-
-	ts := servingTarball(t, bytes.Repeat([]byte("x"), 4096))
-	f := testGitHubFetcher(t, ts.URL, 512, 1<<20, 100)
-	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
-	requireAppError(t, err, http.StatusRequestEntityTooLarge)
-}
-
-// TestFetch_FileCountCap verifies the extracted-entry-count cap (20000 in
-// production) is enforced at the boundary: exactly maxFiles regular files are
-// extracted, maxFiles+1 is rejected as too large (413).
-func TestFetch_FileCountCap(t *testing.T) {
-	t.Parallel()
-
-	archive := buildTarGz(t, []tarEntry{
-		{name: "repo-HEAD/packs/pack.yaml", body: "name: cap\nversion: 1.0.0\nobjectTypes:\n  - name: Thing\n"},
-		{name: "repo-HEAD/a.txt", body: "a"},
-		{name: "repo-HEAD/b.txt", body: "b"},
-	})
-
-	t.Run("at cap accepted", func(t *testing.T) {
-		t.Parallel()
-		ts := servingTarball(t, archive)
-		f := testGitHubFetcher(t, ts.URL, 1<<20, 1<<20, 3)
-		root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
-		require.NoError(t, err)
-		t.Cleanup(cleanup)
-		require.NotEmpty(t, root)
-	})
-
-	t.Run("over cap rejected", func(t *testing.T) {
-		t.Parallel()
-		ts := servingTarball(t, archive)
-		f := testGitHubFetcher(t, ts.URL, 1<<20, 1<<20, 2)
-		_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
-		requireAppError(t, err, http.StatusRequestEntityTooLarge)
-	})
-}
-
-// TestFetch_ExtractedBytesCap verifies the total extracted-bytes cap (200 MiB
-// in production) is enforced at the boundary: exactly maxExtractBytes of regular
-// file content is extracted, one byte more is rejected as too large (413).
-func TestFetch_ExtractedBytesCap(t *testing.T) {
-	t.Parallel()
-
-	// Two 4-byte files = 8 extracted content bytes; directory headers carry no
-	// content and must not count toward the byte cap.
-	archive := buildTarGz(t, []tarEntry{
-		{name: "repo-HEAD/", typ: tar.TypeDir},
-		{name: "repo-HEAD/a.txt", body: "aaaa"},
-		{name: "repo-HEAD/b.txt", body: "bbbb"},
-	})
-
-	t.Run("at cap accepted", func(t *testing.T) {
-		t.Parallel()
-		ts := servingTarball(t, archive)
-		f := testGitHubFetcher(t, ts.URL, 1<<20, 8, 100)
-		root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
-		require.NoError(t, err)
-		t.Cleanup(cleanup)
-		require.NotEmpty(t, root)
-	})
-
-	t.Run("over cap rejected", func(t *testing.T) {
-		t.Parallel()
-		ts := servingTarball(t, archive)
-		f := testGitHubFetcher(t, ts.URL, 1<<20, 7, 100)
-		_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
-		requireAppError(t, err, http.StatusRequestEntityTooLarge)
-	})
-}
-
-func TestFetch_RejectsUnsafeArchiveEntries(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name  string
-		entry tarEntry
-	}{
-		{"path traversal", tarEntry{name: "../evil.txt", body: "pwned"}},
-		{"nested traversal", tarEntry{name: "repo-HEAD/../../evil.txt", body: "pwned"}},
-		{"absolute path", tarEntry{name: "/tmp/evil.txt", body: "pwned"}},
-		{"escaping symlink", tarEntry{name: "repo-HEAD/link", typ: tar.TypeSymlink, link: "/etc/passwd"}},
-		{"escaping hardlink", tarEntry{name: "repo-HEAD/link", typ: tar.TypeLink, link: "../../etc/passwd"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ts := servingTarball(t, buildTarGz(t, []tarEntry{tc.entry}))
-			f := testGitHubFetcher(t, ts.URL, 1<<20, 1<<20, 100)
-			_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
-			requireAppError(t, err, http.StatusBadRequest)
-		})
-	}
-}
-
-func TestFetch_HappyPath(t *testing.T) {
-	t.Parallel()
-
-	archive := buildTarGz(t, []tarEntry{
-		{name: "repo-HEAD/", typ: tar.TypeDir},
-		{name: "repo-HEAD/packs/pack.yaml", body: "name: imported-pack\nversion: 1.2.3\ndescription: Imported\nauthor: tester\nobjectTypes:\n  - name: Thing\n    label: Thing\n"},
-	})
-	ts := servingTarball(t, archive)
-	f := testGitHubFetcher(t, ts.URL, 1<<20, 1<<20, 100)
-
-	root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
-	require.NoError(t, err)
-	t.Cleanup(cleanup)
-
-	desc, err := loadBlueprintDir(os.DirFS(root), ".", "repo")
-	require.NoError(t, err)
-	assert.Equal(t, "imported-pack", desc.Name)
-	assert.Equal(t, "1.2.3", desc.Version)
-	require.Len(t, desc.Packs, 1)
-}
-
-// TestFetch_TokenSentNeverLeaked verifies the token is sent as an outbound
-// Authorization header but never appears in a fetch error.
-func TestFetch_TokenSentNeverLeaked(t *testing.T) {
-	t.Parallel()
-
-	const token = "ghp_SUPER_SECRET_TOKEN"
-	var gotAuth string
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(ts.Close)
-
-	f := testGitHubFetcher(t, ts.URL, 1<<20, 1<<20, 100)
-	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", token)
-	requireAppError(t, err, http.StatusBadGateway)
-	assert.Equal(t, "token "+token, gotAuth, "token must be sent as an Authorization header")
-	assert.NotContains(t, err.Error(), token, "token must never appear in an error")
 }
 
 // ──────────────────────────────────────────────
