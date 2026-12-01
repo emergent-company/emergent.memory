@@ -22,6 +22,7 @@ package skills
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -558,13 +559,16 @@ func (h *Handler) prepareWellKnown(ctx context.Context, src Source) (*preparedIm
 		}
 		candidates = []importCandidate{cand}
 	case WellKnownArchive:
-		// No token: the artifact host is not a GitHub host.
-		root, cleanup, err := h.imports.Archive.Fetch(ctx, artifact.URL)
+		// No token: the artifact host is not a GitHub host. An archive is the
+		// one well-known hop where the index makes an integrity claim about bytes
+		// another host serves, so it is verified against the advertised digest
+		// before a single entry is extracted.
+		archivePath, cleanup, err := h.fetchWellKnownArchive(ctx, artifact)
 		if err != nil {
 			return nil, err
 		}
 		defer cleanup()
-		candidates, err = h.candidatesFromTree(root)
+		candidates, err = h.extractWellKnownArchive(archivePath)
 		if err != nil {
 			return nil, err
 		}
@@ -597,7 +601,25 @@ func walkFetchedSkillRoot(root string, transportNamed bool) (*Bundle, []string, 
 	}
 	parsed, err := ParseSkillMarkdown(data)
 	if err != nil {
-		return nil, nil, err
+		// The source resolved and answered; what it served is not an installable
+		// skill document. That is a fact about the source's content, not about
+		// the request, so it is the 422 the status table documents for invalid
+		// frontmatter rather than a 400 about the caller's request.
+		return nil, nil, invalidTree(fmt.Sprintf(
+			"the SKILL.md at the root of this source cannot be imported: %v", err))
+	}
+	// The frontmatter name is third-party content and it becomes a path
+	// component below, so it is validated here, before anything touches the
+	// filesystem. Without this, a name like "../../../../var/tmp/x" would move
+	// the fetched tree out of the staging directory and leave it there, because
+	// only the walk that runs after the rename would notice. ParseSkillMarkdown
+	// already applies the same rule transitively; the check is repeated because
+	// the invariant has to be local to the code that relies on it, not inherited
+	// from a parser that a future edit may loosen.
+	if err := ValidateSkillName(parsed.Frontmatter.Name); err != nil {
+		return nil, nil, invalidTree(fmt.Sprintf(
+			"the SKILL.md at the root of this source declares name %q, which is not a usable skill directory name: %v",
+			parsed.Frontmatter.Name, err))
 	}
 
 	staging, err := os.MkdirTemp("", "memory-skill-import-*")
@@ -605,7 +627,17 @@ func walkFetchedSkillRoot(root string, transportNamed bool) (*Bundle, []string, 
 		return nil, nil, apperror.NewInternal("failed to stage the skill directory", err)
 	}
 	defer func() { _ = os.RemoveAll(staging) }()
-	if err := os.Rename(root, filepath.Join(staging, parsed.Frontmatter.Name)); err != nil {
+	staged := filepath.Join(staging, parsed.Frontmatter.Name)
+	// Containment is a checked invariant, not an assumption: the staged
+	// directory must be a direct child of staging, so a name that somehow
+	// carries a separator or a ".." segment is refused before the rename rather
+	// than moving the tree somewhere the import never meant to write.
+	if filepath.Dir(staged) != staging || filepath.Base(staged) != parsed.Frontmatter.Name {
+		return nil, nil, invalidTree(fmt.Sprintf(
+			"the SKILL.md at the root of this source declares name %q, which does not name one directory inside the import",
+			parsed.Frontmatter.Name))
+	}
+	if err := os.Rename(root, staged); err != nil {
 		return nil, nil, apperror.NewInternal("failed to stage the skill directory", err)
 	}
 	return WalkSkillDir(os.DirFS(staging), parsed.Frontmatter.Name)
@@ -673,12 +705,106 @@ func (h *Handler) candidatesFromTree(root string) ([]importCandidate, error) {
 }
 
 // fetchWellKnownSkillMD fetches one advertised SKILL.md and verifies the digest
-// the index published. It carries no Authorization header: this hop holds no
-// credential, so a caller-supplied token cannot travel to an index host.
+// the index published.
 func (h *Handler) fetchWellKnownSkillMD(ctx context.Context, artifact WellKnownArtifact) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, importArtifactTimeout)
 	defer cancel()
 
+	body, err := h.openWellKnownArtifact(ctx, artifact)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = body.Close() }()
+
+	limit := int64(h.repo.MaxContentSize())
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, &apperror.Error{
+			HTTPStatus: http.StatusBadGateway,
+			Code:       CodeSourceUpstream,
+			Message:    fmt.Sprintf("could not read the artifact at %s", artifact.URL),
+			Internal:   err,
+		}
+	}
+	if int64(len(data)) > limit {
+		return nil, apperror.New(http.StatusRequestEntityTooLarge, githubfetch.CodeArchiveTooLarge, fmt.Sprintf(
+			"the artifact at %s is larger than this server's %d-byte limit", artifact.URL, limit))
+	}
+	if err := VerifyArtifactDigest(artifact.Digest, bytes.NewReader(data)); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// fetchWellKnownArchive downloads one advertised archive and verifies it against
+// the digest the index published, returning the path of the stored archive plus
+// the cleanup that removes it. It streams the bytes to a temporary file while
+// hashing them, so a 50 MiB archive is never buffered in memory, and nothing is
+// extracted unless the digest matches — an archive is the one well-known hop
+// where the index makes an integrity claim about bytes from another host.
+func (h *Handler) fetchWellKnownArchive(ctx context.Context, artifact WellKnownArtifact) (string, func(), error) {
+	noop := func() {}
+
+	ctx, cancel := context.WithTimeout(ctx, importArtifactTimeout)
+	defer cancel()
+
+	// Refuse a malformed digest before paying for the download: the index, not
+	// the caller, would be wrong, and there is nothing to verify against.
+	advertised, err := advertisedDigestValue(artifact.Digest)
+	if err != nil {
+		return "", noop, err
+	}
+
+	body, err := h.openWellKnownArtifact(ctx, artifact)
+	if err != nil {
+		return "", noop, err
+	}
+	defer func() { _ = body.Close() }()
+
+	// The cap is the shared archive one, enforced while streaming: the transfer
+	// is abandoned the moment it crosses, rather than measured after the fact.
+	limit := githubfetch.MaxArchiveBytes
+	file, err := os.CreateTemp("", "memory-skill-import-artifact-*")
+	if err != nil {
+		return "", noop, apperror.NewInternal("failed to store the artifact", err)
+	}
+	path := file.Name()
+	cleanup := func() { _ = os.Remove(path) }
+
+	sum := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(file, sum), io.LimitReader(body, limit+1))
+	closeErr := file.Close()
+	if copyErr != nil {
+		cleanup()
+		return "", noop, &apperror.Error{
+			HTTPStatus: http.StatusBadGateway,
+			Code:       CodeSourceUpstream,
+			Message:    fmt.Sprintf("could not read the artifact at %s", artifact.URL),
+			Internal:   copyErr,
+		}
+	}
+	if written > limit {
+		cleanup()
+		return "", noop, apperror.New(http.StatusRequestEntityTooLarge, githubfetch.CodeArchiveTooLarge, fmt.Sprintf(
+			"the artifact at %s is larger than the %d-byte archive limit", artifact.URL, limit))
+	}
+	if closeErr != nil {
+		cleanup()
+		return "", noop, apperror.NewInternal("failed to store the artifact", closeErr)
+	}
+	if err := verifyDigestSum(advertised, sum.Sum(nil)); err != nil {
+		cleanup()
+		return "", noop, err
+	}
+	return path, cleanup, nil
+}
+
+// openWellKnownArtifact performs the one allowlisted hop to the artifact an index
+// advertised and returns its body. It is the single place that hop is built, so
+// the SKILL.md and archive kinds cannot disagree about the guard. It never sets
+// an Authorization header: this hop holds no credential, so a caller-supplied
+// token has no path to an index host whatever the artifact's kind.
+func (h *Handler) openWellKnownArtifact(ctx context.Context, artifact WellKnownArtifact) (io.ReadCloser, error) {
 	if err := outbound.ValidateURL(ctx, artifact.URL, h.imports.Policy); err != nil {
 		return nil, apperror.New(http.StatusBadGateway, CodeSourceUpstream, fmt.Sprintf(
 			"the artifact at %s cannot be fetched: %v", artifact.URL, err))
@@ -699,30 +825,30 @@ func (h *Handler) fetchWellKnownSkillMD(ctx context.Context, artifact WellKnownA
 			Internal:   err,
 		}
 	}
-	defer func() { _ = resp.Body.Close() }()
-
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		_ = resp.Body.Close()
 		return nil, apperror.New(http.StatusBadGateway, CodeSourceUpstream, fmt.Sprintf(
 			"the artifact at %s answered %d", artifact.URL, resp.StatusCode))
 	}
-	limit := int64(h.repo.MaxContentSize())
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	return resp.Body, nil
+}
+
+// extractWellKnownArchive extracts an already-verified archive under a fresh
+// directory and reads the skills it holds. The extraction directory matches the
+// staging prefix so a leaked one is as visible as a leaked staging directory.
+func (h *Handler) extractWellKnownArchive(archivePath string) ([]importCandidate, error) {
+	dest, err := os.MkdirTemp("", "memory-skill-import-*")
 	if err != nil {
-		return nil, &apperror.Error{
-			HTTPStatus: http.StatusBadGateway,
-			Code:       CodeSourceUpstream,
-			Message:    fmt.Sprintf("could not read the artifact at %s", artifact.URL),
-			Internal:   err,
-		}
+		return nil, apperror.NewInternal("failed to stage the archive", err)
 	}
-	if int64(len(body)) > limit {
-		return nil, apperror.New(http.StatusRequestEntityTooLarge, githubfetch.CodeArchiveTooLarge, fmt.Sprintf(
-			"the artifact at %s is larger than this server's %d-byte limit", artifact.URL, limit))
-	}
-	if err := VerifyArtifactDigest(artifact.Digest, bytes.NewReader(body)); err != nil {
+	defer func() { _ = os.RemoveAll(dest) }()
+
+	// ExtractArchiveFile dispatches on the file's content, so a .zip artifact
+	// imports exactly as a .tar.gz one does; the caps are the production limits.
+	if err := githubfetch.ExtractArchiveFile(archivePath, dest); err != nil {
 		return nil, err
 	}
-	return body, nil
+	return h.candidatesFromTree(dest)
 }
 
 // newImportCandidate converts a parsed bundle into a plan candidate and adds the

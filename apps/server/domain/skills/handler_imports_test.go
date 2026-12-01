@@ -6,10 +6,14 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -64,6 +68,19 @@ func importSkillMD(name, license string) string {
 // the extractor unwraps exactly one top-level directory.
 func importTarGz(t *testing.T, entries map[string]importTarEntry) []byte {
 	t.Helper()
+	return importTarGzUnder(t, "skills-"+testCommit[:7]+"/", entries)
+}
+
+// importFlatTarGz is the same fixture without the wrapper directory, so the
+// archive's extraction root is the skill directory itself — the transport-named
+// shape a hand-built (or well-known) archive can have.
+func importFlatTarGz(t *testing.T, entries map[string]importTarEntry) []byte {
+	t.Helper()
+	return importTarGzUnder(t, "", entries)
+}
+
+func importTarGzUnder(t *testing.T, prefix string, entries map[string]importTarEntry) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
@@ -78,7 +95,7 @@ func importTarGz(t *testing.T, entries map[string]importTarEntry) []byte {
 		entry := entries[p]
 		body := []byte(entry.body)
 		require.NoError(t, tw.WriteHeader(&tar.Header{
-			Name:     "skills-" + testCommit[:7] + "/" + p,
+			Name:     prefix + p,
 			Mode:     entry.mode,
 			Size:     int64(len(body)),
 			Typeflag: tar.TypeReg,
@@ -816,9 +833,18 @@ func TestImport_WellKnownArchive(t *testing.T) {
 		Scope:   "org",
 		ScopeID: f.orgID,
 		Confirm: true,
+		// A GitHub credential supplied by the caller has no hop of its own on a
+		// well-known source: not the index, not the archive artifact.
+		Token: "ghs_must-not-travel",
 	})
 	require.NoError(t, err)
 	require.Equal(t, http.StatusCreated, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "ghs_must-not-travel")
+	for _, header := range stub.seenAuth() {
+		assert.Empty(t, header, "no hop of a well-known source may carry a credential")
+	}
+	assert.Equal(t, []string{wellKnownIndexPath, "/artifacts/pdf.tar.gz"}, stub.seen(),
+		"the index is read once and the one advertised archive is fetched once")
 
 	out := decodeResponse[ImportInstallResponse](t, rec)
 	require.Len(t, out.Installed, 1)
@@ -829,6 +855,204 @@ func TestImport_WellKnownArchive(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, files, 1)
 	assert.Equal(t, "references/api.md", files[0].Path)
+}
+
+// TestImport_WellKnownArchiveDigest: an index's digest is an integrity claim
+// about bytes another host serves, and an archive is exactly that hop. A served
+// archive that does not hash to the advertised digest is refused before
+// anything is extracted, so a tampered or stale artifact cannot install.
+func TestImport_WellKnownArchiveDigest(t *testing.T) {
+	archive := importTarGz(t, map[string]importTarEntry{
+		"pdf/SKILL.md":          {body: importSkillMD("pdf", "MIT"), mode: 0o644},
+		"pdf/references/api.md": {body: "# API\n", mode: 0o644},
+	})
+	// A different archive, so the advertised digest is not the served bytes'.
+	other := importTarGz(t, map[string]importTarEntry{
+		"pdf/SKILL.md": {body: importSkillMD("pdf", "MIT"), mode: 0o644},
+	})
+
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	stub := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == wellKnownIndexPath {
+			writeJSON(t, w, indexJSON(t,
+				entry("pdf", string(WellKnownArchive), "/artifacts/pdf.tar.gz", digestOf(string(other))),
+			))
+			return
+		}
+		assert.Equal(t, "/artifacts/pdf.tar.gz", r.URL.Path)
+		assert.Empty(t, r.Header.Get("Authorization"), "the archive hop must never carry a credential")
+		_, _ = w.Write(archive)
+	})
+
+	f := newImportHarness(t)
+	f.useWellKnown(t, stub)
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	_, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+		Source:  stub.server.URL + wellKnownIndexPath + "#pdf",
+		Scope:   "org",
+		ScopeID: f.orgID,
+		Confirm: true,
+		Token:   "ghs_must-not-travel",
+	})
+	appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+	assert.Equal(t, CodeSourceDigestMismatch, appErr.Code)
+	assert.ErrorIs(t, err, ErrDigestMismatch)
+	assert.Equal(t, []string{wellKnownIndexPath, "/artifacts/pdf.tar.gz"}, stub.seen(),
+		"the artifact was downloaded so its digest could be checked, then refused")
+	assert.Zero(t, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID),
+		"a refused artifact writes nothing")
+	assert.Empty(t, stagingLeftovers(t, tmp), "nothing was extracted and no temp file was left behind")
+}
+
+// TestImport_RefusesSkillNameThatEscapesStaging: the name in a fetched SKILL.md
+// is third-party content and it is used as a path component when the source's
+// root is transport-named. It must be validated before anything is moved.
+func TestImport_RefusesSkillNameThatEscapesStaging(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	archive := importFlatTarGz(t, map[string]importTarEntry{
+		"SKILL.md":    {body: "---\nname: ../escape\ndescription: an escaping skill\n---\n\n# escape\n", mode: 0o644},
+		"payload.txt": {body: "attacker-controlled\n", mode: 0o644},
+	})
+	stub := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(archive)
+	})
+	f := newImportHarness(t)
+	f.useArchive(t, stub)
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	_, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+		Source: stub.server.URL + "/pdf.tar.gz", Scope: "org", ScopeID: f.orgID, Confirm: true,
+	})
+	appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+	assert.Equal(t, CodeSourceInvalidTree, appErr.Code)
+	assert.Contains(t, appErr.Message, "../escape")
+
+	// The staging directory lives under TMPDIR, so ".." from it resolves to
+	// TMPDIR itself and the tree would have landed in TMPDIR/escape.
+	assertNothingAt(t, filepath.Join(tmp, "escape"))
+	assertNothingAt(t, filepath.Join(tmp, "escape", "payload.txt"))
+	assert.Empty(t, stagingLeftovers(t, tmp), "no staging directory survives the refusal")
+	assert.Zero(t, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID))
+}
+
+// TestImport_RefusesUnusableSkillName: every name a slug cannot be is a 422 about
+// the source's content, and none of them leaves a directory behind.
+func TestImport_RefusesUnusableSkillName(t *testing.T) {
+	for _, tc := range []struct{ label, name string }{
+		{"a separator", "a/b"},
+		{"an absolute path", "/tmp/evil"},
+		{"the empty name", ""},
+		{"a bare dot segment", ".."},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+
+			archive := importFlatTarGz(t, map[string]importTarEntry{
+				"SKILL.md": {body: "---\nname: " + tc.name + "\ndescription: a skill\n---\n\n# body\n", mode: 0o644},
+			})
+			stub := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write(archive)
+			})
+			f := newImportHarness(t)
+			f.useArchive(t, stub)
+			member := seedOrgMember(t, f.db, f.orgID)
+
+			_, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+				Source: stub.server.URL + "/pdf.tar.gz", Scope: "org", ScopeID: f.orgID, Confirm: true,
+			})
+			appErr := requireAppError(t, err, http.StatusUnprocessableEntity)
+			assert.Equal(t, CodeSourceInvalidTree, appErr.Code)
+
+			assert.Nil(t, stagingLeftovers(t, tmp), "no staging directory survives the refusal")
+			assert.Zero(t, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID))
+		})
+	}
+}
+
+// TestImport_TransportNamedRootStillInstalls: the guard above must not break the
+// two shapes whose fetched root is the skill directory itself — a repository
+// root with no path, and an archive whose root is the skill — both of which are
+// staged under the frontmatter name before the walk.
+func TestImport_TransportNamedRootStillInstalls(t *testing.T) {
+	entries := map[string]importTarEntry{
+		"SKILL.md":      {body: importSkillMD("pdf", "MIT"), mode: 0o644},
+		"references.md": {body: "# ref\n", mode: 0o644},
+	}
+
+	t.Run("a repository root with no path", func(t *testing.T) {
+		f := newImportHarness(t)
+		f.useGitHub(t, entries)
+		member := seedOrgMember(t, f.db, f.orgID)
+
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source: "github:acme/skills@v1", Scope: "org", ScopeID: f.orgID, Confirm: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, rec.Code)
+
+		out := decodeResponse[ImportInstallResponse](t, rec)
+		require.Len(t, out.Installed, 1)
+		assert.Equal(t, "pdf", out.Installed[0].Name)
+		assert.Empty(t, out.Installed[0].Path, "the repository root is the skill")
+		assertInstalledFiles(t, f, out.Installed[0].ID, []string{"references.md"})
+	})
+
+	t.Run("an archive whose root is the skill", func(t *testing.T) {
+		archive := importFlatTarGz(t, entries)
+		stub := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(archive)
+		})
+		f := newImportHarness(t)
+		f.useArchive(t, stub)
+		member := seedOrgMember(t, f.db, f.orgID)
+
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source: stub.server.URL + "/pdf.tar.gz", Scope: "org", ScopeID: f.orgID, Confirm: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, rec.Code)
+
+		out := decodeResponse[ImportInstallResponse](t, rec)
+		require.Len(t, out.Installed, 1)
+		assert.Equal(t, "pdf", out.Installed[0].Name)
+		assertInstalledFiles(t, f, out.Installed[0].ID, []string{"references.md"})
+	})
+}
+
+// assertNothingAt fails when anything exists at path.
+func assertNothingAt(t *testing.T, path string) {
+	t.Helper()
+	_, err := os.Stat(path)
+	assert.True(t, errors.Is(err, fs.ErrNotExist), "%s must not exist (stat: %v)", path, err)
+}
+
+// stagingLeftovers lists the directories an import stages under dir, which is
+// TMPDIR for the request.
+func stagingLeftovers(t *testing.T, dir string) []string {
+	t.Helper()
+	left, err := filepath.Glob(filepath.Join(dir, "memory-skill-import-*"))
+	require.NoError(t, err)
+	return left
+}
+
+// assertInstalledFiles asserts the stored bundle's file set by name.
+func assertInstalledFiles(t *testing.T, f *importHarness, id string, want []string) {
+	t.Helper()
+	skillID, err := uuid.Parse(id)
+	require.NoError(t, err)
+	files, err := f.handler.repo.ListFiles(context.Background(), skillID)
+	require.NoError(t, err)
+	got := make([]string, 0, len(files))
+	for _, file := range files {
+		got = append(got, file.Path)
+	}
+	assert.Equal(t, want, got)
 }
 
 // TestImport_TokenOnlyReachesGitHubHops: a caller's token is a GitHub credential

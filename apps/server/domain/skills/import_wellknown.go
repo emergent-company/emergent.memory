@@ -641,11 +641,10 @@ var ErrDigestMismatch = errors.New("artifact digest does not match the index")
 // A digest that cannot be parsed is a 502 — it is an index defect that parse
 // already refuses, so reaching it means the caller built the value by hand.
 func VerifyArtifactDigest(digest string, r io.Reader) error {
-	if err := validateArtifactDigest(digest); err != nil {
-		return sourceUpstream(fmt.Sprintf(
-			"cannot verify the artifact against the advertised digest: %v", err))
+	advertised, err := advertisedDigestValue(digest)
+	if err != nil {
+		return err
 	}
-	want := digest[len("sha256:"):]
 	h := sha256.New()
 	if _, err := io.Copy(h, r); err != nil {
 		return &apperror.Error{
@@ -655,15 +654,37 @@ func VerifyArtifactDigest(digest string, r io.Reader) error {
 			Internal:   err,
 		}
 	}
-	got := hex.EncodeToString(h.Sum(nil))
-	if got != want {
+	return verifyDigestSum(advertised, h.Sum(nil))
+}
+
+// advertisedDigestValue parses the advertised digest and returns the 64 hex
+// digits a computed sum must equal. A malformed value is a 502 — an index defect
+// that parse already refuses, so reaching it means a caller built the value by
+// hand. It is the parsing half of VerifyArtifactDigest, split out for the caller
+// that hashes bytes as it writes them (an archive streams to a temporary file)
+// and so can never hand the whole body to an io.Reader.
+func advertisedDigestValue(digest string) (string, error) {
+	if err := validateArtifactDigest(digest); err != nil {
+		return "", sourceUpstream(fmt.Sprintf(
+			"cannot verify the artifact against the advertised digest: %v", err))
+	}
+	return digest[len("sha256:"):], nil
+}
+
+// verifyDigestSum is the comparison half of VerifyArtifactDigest, over a sum the
+// caller already computed. advertised is the value advertisedDigestValue
+// returned, so the format has been checked once and this cannot panic on a
+// short string.
+func verifyDigestSum(advertised string, sum []byte) error {
+	got := hex.EncodeToString(sum)
+	if got != advertised {
 		return &apperror.Error{
 			HTTPStatus: http.StatusUnprocessableEntity,
 			Code:       CodeSourceDigestMismatch,
 			Message: fmt.Sprintf(
 				"the artifact does not match the digest its index advertised (advertised sha256:%s, received sha256:%s); "+
 					"the file changed after the index was read, or the index is wrong",
-				want, got),
+				advertised, got),
 			Internal: ErrDigestMismatch,
 		}
 	}

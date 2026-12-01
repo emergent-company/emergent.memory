@@ -328,6 +328,18 @@ func ExtractArchive(r io.Reader, dest string) error {
 	return extractArchiveSafe(r, dest, MaxArchiveFiles, MaxExtractedBytes)
 }
 
+// ExtractArchiveFile extracts an archive already downloaded to path under dest.
+// Unlike ExtractArchive it dispatches on the file's content — zip magic,
+// otherwise the tar path, which accepts gzip-compressed and plain tar — so a
+// caller that streams its bytes to disk while hashing them (a marketplace or
+// well-known artifact, verified against an advertised digest before anything is
+// extracted) gets the same behaviour ArchiveFetcher applies to a downloaded
+// archive, without holding it in memory. The caps are the production import
+// limits, and the caller owns dest.
+func ExtractArchiveFile(path, dest string) error {
+	return extractFileSafe(path, dest, MaxArchiveFiles, MaxExtractedBytes)
+}
+
 // extractArchiveSafe extracts a whole archive stream under dest. It is the
 // whole-repository form of extractArchiveScoped: every entry is in scope.
 func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) error {
