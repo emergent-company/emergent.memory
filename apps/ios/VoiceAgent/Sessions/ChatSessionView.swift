@@ -59,8 +59,10 @@ struct ChatSessionView: View {
     /// cancelled request cannot mark a conversation as loaded and leave its
     /// failure banner with no retry.
     @State var history = ChatSessionHistoryLoader()
-    @State private var messageText = ""
-    @FocusState private var keyboardFocus: Bool
+    // `internal` (not `private`) because `restoreFailedDraft(_:)` in the
+    // +Decisions extension writes both when a failed turn restores its draft.
+    @State var messageText = ""
+    @FocusState var keyboardFocus: Bool
 
     var body: some View {
         VStack(spacing: 0) {
