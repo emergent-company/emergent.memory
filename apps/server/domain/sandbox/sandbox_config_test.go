@@ -553,6 +553,45 @@ func TestNormalizeSandboxConfigForWrite_CarriesForwardLegacyGitToken(t *testing.
 	assert.Equal(t, "ghp_legacy", in["git_token"], "stored legacy token must be carried forward verbatim")
 }
 
+// Validate() states that a malformed credential source is a save-time error, but it
+// is only reached by the PUT …/sandbox-config handler. A definition create/update,
+// an agent override or a blueprint apply persists through this funnel, so an invalid
+// id would otherwise be stored and only fail inside the minter at provision time —
+// the run then degrades to the deployment-global PAT with no signal to the operator
+// who typed it.
+func TestNormalizeSandboxConfigForWrite_RejectsMalformedCredentialSourceID(t *testing.T) {
+	cases := map[string]any{
+		"not a uuid": "not-a-uuid",
+		"nil uuid":   "00000000-0000-0000-0000-000000000000",
+		"number":     42,
+		"object":     map[string]any{"id": "11111111-1111-1111-1111-111111111111"},
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := map[string]any{"git_credential_source_id": value}
+			errs := NormalizeSandboxConfigForWrite(in, nil)
+			require.Len(t, errs, 1)
+			assert.Contains(t, errs[0], "git_credential_source_id must be a source UUID")
+			_, kept := in["git_credential_source_id"]
+			assert.False(t, kept, "a rejected value must not be persisted by a caller that ignores errs")
+		})
+	}
+}
+
+func TestNormalizeSandboxConfigForWrite_KeepsValidCredentialSourceID(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	in := map[string]any{"git_credential_source_id": "  " + id + "  "}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	assert.Equal(t, id, in["git_credential_source_id"], "a valid id is stored normalised")
+}
+
+func TestNormalizeSandboxConfigForWrite_DropsEmptyCredentialSourceID(t *testing.T) {
+	in := map[string]any{"git_credential_source_id": ""}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["git_credential_source_id"]
+	assert.False(t, kept, "an empty value clears the field rather than persisting an empty string")
+}
+
 func TestNormalizeSandboxConfigForWrite_DropsPlaceholderWithNoStored(t *testing.T) {
 	in := map[string]any{"env_vars": map[string]any{"GH_TOKEN": RedactedSecretValue, "FOO": "bar"}}
 	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
