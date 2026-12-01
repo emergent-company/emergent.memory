@@ -91,6 +91,9 @@ func (c *Client) ResolveRef(ctx context.Context, owner, repo, ref string) (strin
 // slash-bearing ref (release/1.x, refs/tags/v1.0.0) stay real path separators
 // instead of becoming %2F, which the API does not read as one.
 func escapeRefPath(ref string) (string, error) {
+	// modelref:allow — this splits a git ref path (release/1.x,
+	// refs/tags/v1.0.0) into segments so each can be validated, not a routed
+	// model name, so modelref.Parse does not apply.
 	segments := strings.Split(ref, "/")
 	escaped := make([]string, len(segments))
 	for i, segment := range segments {
