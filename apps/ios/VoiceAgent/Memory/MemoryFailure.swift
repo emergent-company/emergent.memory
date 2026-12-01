@@ -29,7 +29,7 @@ enum MemoryFailure: LocalizedError, Equatable {
         case let .tokenFetch(message):
             "Could not get a token from the Memory token server.\n\(message)"
         case let .serverUnreachable(message):
-            "Could not connect to the LiveKit server.\n\(message)"
+            "Could not connect to the Memory server.\n\(message)"
         case let .agentNotJoined(agentName):
             "\(agentName) did not join the room in time. The agent worker may be unavailable."
         case let .micPermissionDenied(agentName):
