@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -36,7 +36,7 @@ func NewHandler(svc *Service, userProfile *auth.UserProfileService) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/tokens [post]
 // @Security     bearerAuth
-func (h *Handler) Create(c echo.Context) error {
+func (h *Handler) Create(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -100,7 +100,7 @@ type createDeviceTokenRequest struct {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/device-tokens [post]
 // @Security     bearerAuth
-func (h *Handler) CreateDeviceToken(c echo.Context) error {
+func (h *Handler) CreateDeviceToken(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -162,7 +162,7 @@ type createWebhookTriggerTokenRequest struct {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/webhook-trigger-tokens [post]
 // @Security     bearerAuth
-func (h *Handler) CreateWebhookTriggerToken(c echo.Context) error {
+func (h *Handler) CreateWebhookTriggerToken(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -207,7 +207,7 @@ func (h *Handler) CreateWebhookTriggerToken(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/tokens [get]
 // @Security     bearerAuth
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -248,7 +248,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/tokens/{tokenId} [get]
 // @Security     bearerAuth
-func (h *Handler) Get(c echo.Context) error {
+func (h *Handler) Get(c *echo.Context) error {
 
 	projectID := c.Param("projectId")
 	tokenID := c.Param("tokenId")
@@ -282,7 +282,7 @@ func (h *Handler) Get(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/tokens/{tokenId} [delete]
 // @Security     bearerAuth
-func (h *Handler) Revoke(c echo.Context) error {
+func (h *Handler) Revoke(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -312,7 +312,7 @@ func (h *Handler) Revoke(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/tokens [post]
 // @Security     bearerAuth
-func (h *Handler) CreateAccountToken(c echo.Context) error {
+func (h *Handler) CreateAccountToken(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var req CreateAccountTokenRequest
@@ -353,7 +353,7 @@ func (h *Handler) CreateAccountToken(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/tokens [get]
 // @Security     bearerAuth
-func (h *Handler) ListAccountTokens(c echo.Context) error {
+func (h *Handler) ListAccountTokens(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	result, err := h.svc.ListAccountTokens(c.Request().Context(), user.ID)
@@ -377,7 +377,7 @@ func (h *Handler) ListAccountTokens(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/tokens/{tokenId} [get]
 // @Security     bearerAuth
-func (h *Handler) GetAccountToken(c echo.Context) error {
+func (h *Handler) GetAccountToken(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	tokenID := c.Param("tokenId")
@@ -409,7 +409,7 @@ func (h *Handler) GetAccountToken(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/tokens/{tokenId} [delete]
 // @Security     bearerAuth
-func (h *Handler) RevokeAccountToken(c echo.Context) error {
+func (h *Handler) RevokeAccountToken(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	tokenID := c.Param("tokenId")
@@ -441,7 +441,7 @@ func (h *Handler) RevokeAccountToken(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/tokens/{tokenId} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateScopes(c echo.Context) error {
+func (h *Handler) UpdateScopes(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -482,7 +482,7 @@ func (h *Handler) UpdateScopes(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/projects/{projectId}/tokens/{tokenId}/regenerate [post]
 // @Security     bearerAuth
-func (h *Handler) RegenerateToken(c echo.Context) error {
+func (h *Handler) RegenerateToken(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -514,7 +514,7 @@ func (h *Handler) RegenerateToken(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/tokens/{tokenId}/regenerate [post]
 // @Security     bearerAuth
-func (h *Handler) RegenerateAccountToken(c echo.Context) error {
+func (h *Handler) RegenerateAccountToken(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	tokenID := c.Param("tokenId")
@@ -545,7 +545,7 @@ func (h *Handler) RegenerateAccountToken(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/tokens/{tokenId} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateAccountTokenScopes(c echo.Context) error {
+func (h *Handler) UpdateAccountTokenScopes(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	tokenID := c.Param("tokenId")

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -48,7 +48,7 @@ func NewHandler(svc *Service, cfg *config.Config, log *slog.Logger) *Handler {
 // @Produce      json
 // @Success      200 "Authorization-server metadata"
 // @Router       /.well-known/oauth-authorization-server [get]
-func (h *Handler) Metadata(c echo.Context) error {
+func (h *Handler) Metadata(c *echo.Context) error {
 	issuer := h.issuer(c)
 	authorizeBase := issuer
 	if h.cfg != nil && strings.TrimSpace(h.cfg.OAuthAS.AuthorizeURL) != "" {
@@ -82,7 +82,7 @@ func (h *Handler) Metadata(c echo.Context) error {
 // @Failure      403 {object} OAuthErrorResponse "Registration disabled"
 // @Failure      429 {object} OAuthErrorResponse "Rate limited"
 // @Router       /api/oauth/register [post]
-func (h *Handler) Register(c echo.Context) error {
+func (h *Handler) Register(c *echo.Context) error {
 	if !h.cfg.OAuthAS.RegistrationEnabled {
 		return c.JSON(http.StatusForbidden, OAuthErrorResponse{
 			Error:            "registration_disabled",
@@ -135,7 +135,7 @@ func (h *Handler) Register(c echo.Context) error {
 // @Failure      400 {object} OAuthErrorResponse "Invalid or expired code"
 // @Failure      429 {object} OAuthErrorResponse "Rate limited"
 // @Router       /api/oauth/token [post]
-func (h *Handler) Token(c echo.Context) error {
+func (h *Handler) Token(c *echo.Context) error {
 	if !h.tokenLimiter.allow(c.RealIP()) {
 		return c.JSON(http.StatusTooManyRequests, OAuthErrorResponse{
 			Error:            "rate_limited",
@@ -178,7 +178,7 @@ func (h *Handler) Token(c echo.Context) error {
 // @Success      200 "Token revoked (or already unknown)"
 // @Failure      400 {object} OAuthErrorResponse "Invalid form body"
 // @Router       /api/oauth/revoke [post]
-func (h *Handler) Revoke(c echo.Context) error {
+func (h *Handler) Revoke(c *echo.Context) error {
 	if err := c.Request().ParseForm(); err != nil {
 		return writeOAuthError(c, errInvalidRequest("invalid form body"))
 	}
@@ -205,7 +205,7 @@ func (h *Handler) Revoke(c echo.Context) error {
 // @Failure      401 {object} OAuthErrorResponse "Authentication required"
 // @Router       /api/oauth/authorize/context [get]
 // @Security     bearerAuth
-func (h *Handler) AuthorizeContext(c echo.Context) error {
+func (h *Handler) AuthorizeContext(c *echo.Context) error {
 	user, err := requireOAuthUser(c)
 	if err != nil {
 		return writeOAuthError(c, err)
@@ -237,7 +237,7 @@ func (h *Handler) AuthorizeContext(c echo.Context) error {
 // @Failure      403 {object} OAuthErrorResponse "No write access to the project"
 // @Router       /api/oauth/authorize [post]
 // @Security     bearerAuth
-func (h *Handler) Authorize(c echo.Context) error {
+func (h *Handler) Authorize(c *echo.Context) error {
 	user, err := requireOAuthUser(c)
 	if err != nil {
 		return writeOAuthError(c, err)
@@ -264,7 +264,7 @@ func (h *Handler) Authorize(c echo.Context) error {
 // @Failure      401 {object} OAuthErrorResponse "Authentication required"
 // @Router       /api/oauth/grants [get]
 // @Security     bearerAuth
-func (h *Handler) ListGrants(c echo.Context) error {
+func (h *Handler) ListGrants(c *echo.Context) error {
 	user, err := requireOAuthUser(c)
 	if err != nil {
 		return writeOAuthError(c, err)
@@ -286,7 +286,7 @@ func (h *Handler) ListGrants(c echo.Context) error {
 // @Failure      404 {object} OAuthErrorResponse "Grant not found"
 // @Router       /api/oauth/grants/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) RevokeGrant(c echo.Context) error {
+func (h *Handler) RevokeGrant(c *echo.Context) error {
 	user, err := requireOAuthUser(c)
 	if err != nil {
 		return writeOAuthError(c, err)
@@ -299,7 +299,7 @@ func (h *Handler) RevokeGrant(c echo.Context) error {
 
 // issuer returns the configured issuer, or derives scheme+host from the
 // request (honouring the proxy's forwarding headers).
-func (h *Handler) issuer(c echo.Context) string {
+func (h *Handler) issuer(c *echo.Context) string {
 	if h.cfg != nil && strings.TrimSpace(h.cfg.OAuthAS.IssuerURL) != "" {
 		return strings.TrimRight(strings.TrimSpace(h.cfg.OAuthAS.IssuerURL), "/")
 	}
@@ -333,7 +333,7 @@ func firstForwarded(raw string) string {
 // requireOAuthUser returns the session user for the consent/grant surface. The
 // routes are auth-gated; RequireUser additionally fails closed if a handler is
 // ever mounted without the middleware, matching the rest of the service layer.
-func requireOAuthUser(c echo.Context) (*auth.AuthUser, error) {
+func requireOAuthUser(c *echo.Context) (*auth.AuthUser, error) {
 	user, err := auth.RequireUser(c.Request().Context())
 	if err != nil {
 		return nil, newOAuthError(http.StatusUnauthorized, "invalid_request", "authentication required")
@@ -341,7 +341,7 @@ func requireOAuthUser(c echo.Context) (*auth.AuthUser, error) {
 	return user, nil
 }
 
-func writeOAuthError(c echo.Context, err error) error {
+func writeOAuthError(c *echo.Context, err error) error {
 	if oe, ok := errors.AsType[*OAuthError](err); ok {
 		return c.JSON(oe.Status, OAuthErrorResponse{
 			Error:            oe.Code,
@@ -356,7 +356,7 @@ func writeOAuthError(c echo.Context, err error) error {
 
 // writeAuthorizeError keeps authorize-surface failures at 400/403 even when the
 // underlying code is invalid_client (which is a 401 at the token endpoint).
-func writeAuthorizeError(c echo.Context, err error) error {
+func writeAuthorizeError(c *echo.Context, err error) error {
 	if oe, ok := errors.AsType[*OAuthError](err); ok {
 		status := oe.Status
 		if status == http.StatusUnauthorized {

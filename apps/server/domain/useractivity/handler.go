@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -35,7 +35,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/user-activity/record [post]
 // @Security     bearerAuth
-func (h *Handler) Record(c echo.Context) error {
+func (h *Handler) Record(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.QueryParam("project_id")
@@ -79,7 +79,7 @@ func (h *Handler) Record(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/user-activity/recent [get]
 // @Security     bearerAuth
-func (h *Handler) GetRecent(c echo.Context) error {
+func (h *Handler) GetRecent(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	limit := 20
@@ -111,7 +111,7 @@ func (h *Handler) GetRecent(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/user-activity/recent/{type} [get]
 // @Security     bearerAuth
-func (h *Handler) GetRecentByType(c echo.Context) error {
+func (h *Handler) GetRecentByType(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	resourceType := c.Param("type")
@@ -145,7 +145,7 @@ func (h *Handler) GetRecentByType(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/user-activity/recent [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteAll(c echo.Context) error {
+func (h *Handler) DeleteAll(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if err := h.svc.DeleteAll(c.Request().Context(), user.ID); err != nil {
@@ -169,7 +169,7 @@ func (h *Handler) DeleteAll(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/user-activity/recent/{type}/{resourceId} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteByResource(c echo.Context) error {
+func (h *Handler) DeleteByResource(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	resourceType := c.Param("type")

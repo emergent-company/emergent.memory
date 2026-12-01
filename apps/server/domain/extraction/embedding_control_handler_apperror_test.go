@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
@@ -71,9 +71,8 @@ func serveEmbeddingControl(
 
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	e := echo.New()
-	e.HideBanner = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
-	e.Any("/*", func(c echo.Context) error {
+	e.Any("/*", func(c *echo.Context) error {
 		if user != nil {
 			c.Set(string(auth.UserContextKey), user)
 			c.SetRequest(c.Request().WithContext(auth.ContextWithUser(c.Request().Context(), user)))

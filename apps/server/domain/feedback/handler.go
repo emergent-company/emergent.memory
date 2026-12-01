@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -68,7 +68,7 @@ type SubmitResponse struct {
 // @Failure      503 {object} apperror.Error "Feedback is not enabled on this deployment"
 // @Router       /api/feedback [post]
 // @Security     bearerAuth
-func (h *Handler) Submit(c echo.Context) error {
+func (h *Handler) Submit(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var req SubmitRequest
@@ -125,7 +125,7 @@ func (h *Handler) Submit(c echo.Context) error {
 	})
 }
 
-func (h *Handler) mapError(c echo.Context, err error) error {
+func (h *Handler) mapError(c *echo.Context, err error) error {
 	if validation, ok := errors.AsType[*ValidationError](err); ok {
 		return apperror.NewBadRequest(validation.Message)
 	}

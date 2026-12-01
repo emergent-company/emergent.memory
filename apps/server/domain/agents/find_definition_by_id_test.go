@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -164,13 +164,12 @@ func TestFindDefinitionByID_ValidUUIDAbsentReturnsNilNil(t *testing.T) {
 
 // newDefinitionEchoContext builds an authenticated Echo context with the :id
 // path param set, simulating a request through RequireAuth.
-func newDefinitionEchoContext(projectID, id string) (echo.Context, *httptest.ResponseRecorder) {
+func newDefinitionEchoContext(projectID, id string) (*echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/api/projects/"+projectID+"/agent-definitions/"+id, nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("projectId", "id")
-	c.SetParamValues(projectID, id)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "id", Value: id}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-test-id", ProjectID: projectID})
 	return c, rec
 }

@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -38,7 +38,7 @@ func NewSourceEventHandler(dispatcher *SourceEventDispatcher) *SourceEventHandle
 // The ratchet was widened in the same change (scripts/lint-ratchet.sh counts
 // c.String error bodies), so the explicit exception this handler used to be is
 // not silently re-created.
-func (h *SourceEventHandler) Webhook(c echo.Context) error {
+func (h *SourceEventHandler) Webhook(c *echo.Context) error {
 	key, err := uuid.Parse(c.Param("webhookKey"))
 	if err != nil {
 		return apperror.New(http.StatusNotFound, "source_app_not_found", "unknown app")

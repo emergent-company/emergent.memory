@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/domain/orgs"
@@ -39,7 +39,7 @@ func NewHandler(svc *Service, cfg *config.Config, authMiddleware *auth.Middlewar
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/invites/pending [get]
 // @Security     bearerAuth
-func (h *Handler) ListPending(c echo.Context) error {
+func (h *Handler) ListPending(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	invites, err := h.svc.ListPendingForUser(c.Request().Context(), user.ID)
@@ -61,7 +61,7 @@ func (h *Handler) ListPending(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/projects/{projectId}/invites [get]
 // @Security     bearerAuth
-func (h *Handler) ListByProject(c echo.Context) error {
+func (h *Handler) ListByProject(c *echo.Context) error {
 	projectID := c.Param("projectId")
 	if projectID == "" {
 		return apperror.ErrBadRequest.WithMessage("project_id is required")
@@ -89,7 +89,7 @@ func (h *Handler) ListByProject(c echo.Context) error {
 // @Failure      403 {object} apperror.Error "Forbidden"
 // @Router       /api/orgs/{id}/invites [get]
 // @Security     bearerAuth
-func (h *Handler) ListOrgInvites(c echo.Context) error {
+func (h *Handler) ListOrgInvites(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	orgID := c.Param("id")
 	if orgID == "" {
@@ -124,7 +124,7 @@ func (h *Handler) ListOrgInvites(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/invites [post]
 // @Security     bearerAuth
-func (h *Handler) Create(c echo.Context) error {
+func (h *Handler) Create(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var req CreateInviteRequest
@@ -237,7 +237,7 @@ func (h *Handler) mayAdministerOrg(ctx context.Context, orgID, userID string) (b
 // @Failure      404 {object} apperror.Error "Invitation not found or expired"
 // @Router       /api/invites/accept [post]
 // @Security     bearerAuth
-func (h *Handler) Accept(c echo.Context) error {
+func (h *Handler) Accept(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var req AcceptInviteRequest
@@ -279,7 +279,7 @@ func (h *Handler) Accept(c echo.Context) error {
 // @Failure      400 {object} apperror.Error "Missing token"
 // @Failure      503 {object} apperror.Error "No web UI host configured"
 // @Router       /invites/accept [get]
-func (h *Handler) AcceptViaLink(c echo.Context) error {
+func (h *Handler) AcceptViaLink(c *echo.Context) error {
 	token := c.QueryParam("token")
 	if token == "" {
 		return apperror.ErrBadRequest.WithMessage("token is required")
@@ -317,7 +317,7 @@ func (h *Handler) webUIAcceptURL(token string) (string, error) {
 // @Failure      404 {object} apperror.Error "Invitation not found"
 // @Router       /api/invites/{id}/decline [post]
 // @Security     bearerAuth
-func (h *Handler) Decline(c echo.Context) error {
+func (h *Handler) Decline(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	inviteID := c.Param("id")
@@ -344,7 +344,7 @@ func (h *Handler) Decline(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Invitation not found"
 // @Router       /api/invites/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) Delete(c echo.Context) error {
+func (h *Handler) Delete(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	inviteID := c.Param("id")
@@ -392,7 +392,7 @@ func (h *Handler) Delete(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Invitation not found"
 // @Router       /api/invites/{id}/resend [post]
 // @Security     bearerAuth
-func (h *Handler) Resend(c echo.Context) error {
+func (h *Handler) Resend(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	inviteID := c.Param("id")

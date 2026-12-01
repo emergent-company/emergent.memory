@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
@@ -20,7 +20,7 @@ import (
 // admissions use the non-blocking Admit path.
 func (g *Governor) Middleware(class Class) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if !g.cfg.Enabled {
 				return next(c)
 			}
@@ -57,7 +57,7 @@ func (g *Governor) Middleware(class Class) echo.MiddlewareFunc {
 // the authenticated project id (header/token), then the project id stamped on
 // the request context, and finally falls back to the user id or remote IP so
 // unprojected callers still share a keyed limiter.
-func resolveProjectID(c echo.Context) string {
+func resolveProjectID(c *echo.Context) string {
 	if id, err := auth.GetProjectID(c); err == nil && id != "" {
 		return id
 	}
@@ -75,7 +75,7 @@ func resolveProjectID(c echo.Context) string {
 
 // reject writes a 429 response with a Retry-After header and an apperror-shaped
 // JSON body consistent with pkg/apperror.
-func (g *Governor) reject(c echo.Context, err error) error {
+func (g *Governor) reject(c *echo.Context, err error) error {
 	retryAfter := g.cfg.RetryAfterSeconds
 	if retryAfter < 1 {
 		retryAfter = 1

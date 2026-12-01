@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -26,7 +26,7 @@ func newCatalogHandler(t *testing.T) *Handler {
 
 // newCatalogCtx builds a GET echo context for a catalogue browse request. The
 // handlers read only query parameters, so no auth user is injected.
-func newCatalogCtx(t *testing.T, target string) (echo.Context, *httptest.ResponseRecorder) {
+func newCatalogCtx(t *testing.T, target string) (*echo.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, target, nil)

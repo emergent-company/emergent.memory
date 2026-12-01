@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -32,7 +32,7 @@ func NewHandler(svc *Service) *Handler {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /chunks [get]
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err
@@ -69,7 +69,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure 403 {object} apperror.Error
 // @Failure 404 {object} apperror.Error
 // @Router /chunks/{id} [delete]
-func (h *Handler) Delete(c echo.Context) error {
+func (h *Handler) Delete(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err
@@ -99,7 +99,7 @@ func (h *Handler) Delete(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /chunks [delete]
-func (h *Handler) BulkDelete(c echo.Context) error {
+func (h *Handler) BulkDelete(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err
@@ -134,7 +134,7 @@ func (h *Handler) BulkDelete(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /chunks/by-document/{documentId} [delete]
-func (h *Handler) DeleteByDocument(c echo.Context) error {
+func (h *Handler) DeleteByDocument(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err
@@ -165,7 +165,7 @@ func (h *Handler) DeleteByDocument(c echo.Context) error {
 // @Failure 401 {object} apperror.Error
 // @Failure 403 {object} apperror.Error
 // @Router /chunks/by-documents [delete]
-func (h *Handler) BulkDeleteByDocuments(c echo.Context) error {
+func (h *Handler) BulkDeleteByDocuments(c *echo.Context) error {
 	projectID, err := auth.GetProjectUUID(c)
 	if err != nil {
 		return err

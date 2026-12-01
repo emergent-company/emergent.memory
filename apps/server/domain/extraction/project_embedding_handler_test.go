@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/apitoken"
@@ -60,8 +60,7 @@ func TestProjectEmbeddingProgressStatsByProject(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/projects/"+projectID+"/embeddings/progress", nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("id")
-	c.SetParamValues(projectID)
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: projectID}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: adminID})
 
 	require.NoError(t, h.Progress(c))

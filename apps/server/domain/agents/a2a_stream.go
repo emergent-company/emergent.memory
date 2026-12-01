@@ -10,7 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/events"
 	"github.com/emergent-company/emergent.memory/pkg/a2ui"
@@ -368,7 +369,7 @@ func a2aInitialTask(run *AgentRun, taskID, contextID string) Task {
 // StreamMessage handles POST /message:stream (SSE). Each `data:` line is a
 // StreamResponse discriminated by member presence. With no message.taskId it
 // streams a new task; with a taskId it resumes an INPUT_REQUIRED task.
-func (h *A2AHandler) StreamMessage(c echo.Context) error {
+func (h *A2AHandler) StreamMessage(c *echo.Context) error {
 	if _, a2aErr := ResolveA2AVersion(c); a2aErr != nil {
 		return writeA2AError(c, a2aErr)
 	}
@@ -420,7 +421,7 @@ func (h *A2AHandler) StreamMessage(c echo.Context) error {
 
 // streamNewTask resolves the agent, lazily links/creates the context, creates
 // the run, and streams it. Mirrors startA2ATask's setup but over SSE.
-func (h *A2AHandler) streamNewTask(c echo.Context, projectID, userID, userMessage, contextID, skillID, profileID string) error {
+func (h *A2AHandler) streamNewTask(c *echo.Context, projectID, userID, userMessage, contextID, skillID, profileID string) error {
 	ctx := c.Request().Context()
 
 	def, agent, err := h.resolveA2AAgent(ctx, projectID, skillID)
@@ -503,7 +504,7 @@ func (h *A2AHandler) streamNewTask(c echo.Context, projectID, userID, userMessag
 
 // streamResumeTask resumes an INPUT_REQUIRED task with a follow-up message and
 // streams the continuation. Mirrors resumeA2ATask's claim/resume setup.
-func (h *A2AHandler) streamResumeTask(c echo.Context, projectID, userID, userMessage, taskID, contextID string) error {
+func (h *A2AHandler) streamResumeTask(c *echo.Context, projectID, userID, userMessage, taskID, contextID string) error {
 	ctx := c.Request().Context()
 
 	original, err := h.repo.FindRunByID(ctx, taskID)
@@ -679,7 +680,7 @@ func (g *a2aStreamGuard) abandonedRunID() (string, bool) {
 // over SSE. taskID is the stable A2A task id; run is the run passed to the
 // executor (the fresh run on new-task, the latest paused run on resume).
 func (h *A2AHandler) streamRun(
-	c echo.Context,
+	c *echo.Context,
 	projectID, taskID, contextID string,
 	run *AgentRun,
 	execReq ExecuteRequest,
@@ -694,7 +695,7 @@ func (h *A2AHandler) streamRun(
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
-	writer := sse.NewWriter(c.Response().Writer)
+	writer := sse.NewWriter(echoresp.Writer(c))
 	if err := writer.Start(); err != nil {
 		return writeA2AError(c, NewA2AError(A2ACodeInvalidAgentResponse, A2AReasonInvalidAgentResponse, "SSE streaming not supported"))
 	}

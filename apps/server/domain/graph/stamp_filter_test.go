@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -184,7 +184,7 @@ func TestWriteStampFilterRendersSQL(t *testing.T) {
 // errors, and a data_class filter is refused for relationships, which record no
 // data class.
 func TestParseWriteStampFilters(t *testing.T) {
-	newCtx := func(query string) echo.Context {
+	newCtx := func(query string) *echo.Context {
 		e := echo.New()
 		req := httptest.NewRequest(http.MethodGet, query, nil)
 		return e.NewContext(req, httptest.NewRecorder())
@@ -268,7 +268,7 @@ func TestParseWriteStampFilters(t *testing.T) {
 // narrow"; "any" stays accepted on its own because clients send it
 // unconditionally and it removes nothing.
 func TestParseProvenanceScope(t *testing.T) {
-	newCtx := func(target string) echo.Context {
+	newCtx := func(target string) *echo.Context {
 		e := echo.New()
 		req := httptest.NewRequest(http.MethodGet, target, nil)
 		return e.NewContext(req, httptest.NewRecorder())

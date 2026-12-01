@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"github.com/labstack/echo/v5"
 	"net/http"
 	"strings"
 	"testing"
@@ -69,8 +70,7 @@ func TestUpdateDefinition_InvalidModelReturns400(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTestHandler()
 			c, _ := newEchoContextWithUser(http.MethodPatch, "/api/projects/proj-test-id/agent-definitions/00000000-0000-0000-0000-000000000000", tc.body)
-			c.SetParamNames("id")
-			c.SetParamValues("00000000-0000-0000-0000-000000000000")
+			c.SetPathValues(echo.PathValues{{Name: "id", Value: "00000000-0000-0000-0000-000000000000"}})
 
 			err := h.UpdateDefinition(c)
 

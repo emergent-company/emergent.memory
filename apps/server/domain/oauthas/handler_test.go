@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/apitoken"
@@ -53,7 +53,7 @@ func doForm(e *echo.Echo, path string, values url.Values) *httptest.ResponseReco
 
 func withUser(userID string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			user := &auth.AuthUser{ID: userID}
 			c.Set(string(auth.UserContextKey), user)
 			c.SetRequest(c.Request().WithContext(auth.ContextWithUser(c.Request().Context(), user)))

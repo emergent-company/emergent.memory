@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -23,7 +23,7 @@ func NewHandler(svc *Service, authMiddleware *auth.Middleware) *Handler {
 
 // parseScope reads the scope query param, returning "" when absent or a 400
 // apperror when the value is not a recognised scope.
-func parseScope(c echo.Context) (Scope, error) {
+func parseScope(c *echo.Context) (Scope, error) {
 	scope := Scope(c.QueryParam("scope"))
 	if scope == "" {
 		return "", nil
@@ -35,7 +35,7 @@ func parseScope(c echo.Context) (Scope, error) {
 }
 
 // parseProjectID reads the optional project_id query param.
-func parseProjectID(c echo.Context) *string {
+func parseProjectID(c *echo.Context) *string {
 	if pid := c.QueryParam("project_id"); pid != "" {
 		return &pid
 	}
@@ -43,7 +43,7 @@ func parseProjectID(c echo.Context) *string {
 }
 
 // parseRequiresAction reads the optional requires_action query param.
-func parseRequiresAction(c echo.Context) bool {
+func parseRequiresAction(c *echo.Context) bool {
 	return c.QueryParam("requires_action") == "true"
 }
 
@@ -56,7 +56,7 @@ func parseRequiresAction(c echo.Context) bool {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/notifications/stats [get]
 // @Security     bearerAuth
-func (h *Handler) GetStats(c echo.Context) error {
+func (h *Handler) GetStats(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	stats, err := h.svc.GetStats(c.Request().Context(), user.ID)
@@ -81,7 +81,7 @@ func (h *Handler) GetStats(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/notifications/counts [get]
 // @Security     bearerAuth
-func (h *Handler) GetCounts(c echo.Context) error {
+func (h *Handler) GetCounts(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	scope, err := parseScope(c)
@@ -120,7 +120,7 @@ func (h *Handler) GetCounts(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/notifications [get]
 // @Security     bearerAuth
-func (h *Handler) List(c echo.Context) error {
+func (h *Handler) List(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	scope, err := parseScope(c)
@@ -164,7 +164,7 @@ func (h *Handler) List(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Notification not found"
 // @Router       /api/notifications/{id}/read [patch]
 // @Security     bearerAuth
-func (h *Handler) MarkRead(c echo.Context) error {
+func (h *Handler) MarkRead(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	notificationID := c.Param("id")
@@ -191,7 +191,7 @@ func (h *Handler) MarkRead(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Notification not found"
 // @Router       /api/notifications/{id}/unread [post]
 // @Security     bearerAuth
-func (h *Handler) MarkUnread(c echo.Context) error {
+func (h *Handler) MarkUnread(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	notificationID := c.Param("id")
@@ -218,7 +218,7 @@ func (h *Handler) MarkUnread(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Notification not found"
 // @Router       /api/notifications/{id}/dismiss [delete]
 // @Security     bearerAuth
-func (h *Handler) Dismiss(c echo.Context) error {
+func (h *Handler) Dismiss(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	notificationID := c.Param("id")
@@ -247,7 +247,7 @@ func (h *Handler) Dismiss(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Notification not found"
 // @Router       /api/notifications/{id}/snooze [post]
 // @Security     bearerAuth
-func (h *Handler) Snooze(c echo.Context) error {
+func (h *Handler) Snooze(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	notificationID := c.Param("id")
@@ -302,7 +302,7 @@ func (h *Handler) Snooze(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Notification not found"
 // @Router       /api/notifications/{id}/unsnooze [post]
 // @Security     bearerAuth
-func (h *Handler) Unsnooze(c echo.Context) error {
+func (h *Handler) Unsnooze(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	notificationID := c.Param("id")
@@ -329,7 +329,7 @@ func (h *Handler) Unsnooze(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "Notification not found"
 // @Router       /api/notifications/{id}/clear [post]
 // @Security     bearerAuth
-func (h *Handler) Clear(c echo.Context) error {
+func (h *Handler) Clear(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	notificationID := c.Param("id")
@@ -357,7 +357,7 @@ func (h *Handler) Clear(c echo.Context) error {
 // @Failure      409 {object} apperror.Error "A newer notification for the same group key is already active"
 // @Router       /api/notifications/{id}/restore [post]
 // @Security     bearerAuth
-func (h *Handler) Restore(c echo.Context) error {
+func (h *Handler) Restore(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	notificationID := c.Param("id")
@@ -397,7 +397,7 @@ type snoozeRequest struct {
 // @Failure      404 {object} apperror.Error "Notification not found"
 // @Router       /api/notifications/{id}/resolve [post]
 // @Security     bearerAuth
-func (h *Handler) Resolve(c echo.Context) error {
+func (h *Handler) Resolve(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	notificationID := c.Param("id")
@@ -435,7 +435,7 @@ func (h *Handler) Resolve(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/notifications/mark-all-read [post]
 // @Security     bearerAuth
-func (h *Handler) MarkAllRead(c echo.Context) error {
+func (h *Handler) MarkAllRead(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	scope, err := parseScope(c)
@@ -464,7 +464,7 @@ func (h *Handler) MarkAllRead(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/notifications/preferences [get]
 // @Security     bearerAuth
-func (h *Handler) GetPreferences(c echo.Context) error {
+func (h *Handler) GetPreferences(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	entries, err := h.svc.ListEffectivePreferences(c.Request().Context(), user.ID, parseProjectID(c))
@@ -496,7 +496,7 @@ type setPreferenceRequest struct {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/notifications/preferences [put]
 // @Security     bearerAuth
-func (h *Handler) SavePreference(c echo.Context) error {
+func (h *Handler) SavePreference(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	var req setPreferenceRequest
@@ -542,7 +542,7 @@ type resolveResourceRequest struct {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/notifications/resolve-resource [post]
 // @Security     bearerAuth
-func (h *Handler) ResolveResource(c echo.Context) error {
+func (h *Handler) ResolveResource(c *echo.Context) error {
 	var req resolveResourceRequest
 	if err := c.Bind(&req); err != nil {
 		return apperror.NewBadRequest("invalid request body")

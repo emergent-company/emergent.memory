@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -74,7 +74,7 @@ func expectMembership(mock sqlmock.Sqlmock, orgID, userID string, member bool) {
 // and an X-Project-ID header, the two inputs the guard reads. The user is
 // stamped on both the Echo context (what handlers read) and the request context
 // (what RequireProjectMembership reads), mirroring what RequireAuth does.
-func newA2AContextWithUser(user *auth.AuthUser, headerProjectID string) echo.Context {
+func newA2AContextWithUser(user *auth.AuthUser, headerProjectID string) *echo.Context {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/tasks", nil)
 	if headerProjectID != "" {
