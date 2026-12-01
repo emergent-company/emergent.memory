@@ -71,7 +71,8 @@ jobs:
           # action stays resolvable and the deploy is the only thing that
           # changes.
           set -euo pipefail
-          git fetch origin gh-pages
+          git fetch --no-tags --prune origin \
+            "+refs/heads/gh-pages:refs/remotes/origin/gh-pages"
           publish_dir="$(mktemp -d "$RUNNER_TEMP/gh-pages.XXXXXX")"
           # FETCH_HEAD, not origin/gh-pages: actions/checkout installs its own
           # (single-ref) fetch refspec, so only the command-line fetch result is
