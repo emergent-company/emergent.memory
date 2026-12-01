@@ -51,6 +51,10 @@ const (
 	// apiVersion pins the REST API contract this client is written against.
 	apiVersion = "2022-11-28"
 
+	// acceptJSON asks the API for its JSON media type. Every method here reads a
+	// JSON document except ResolveRef, which asks for the bare commit id.
+	acceptJSON = "application/vnd.github+json"
+
 	reposPerPage = 100
 )
 
@@ -433,10 +437,18 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 	return nil
 }
 
-// open issues an authenticated request and maps non-2xx responses to HTTPError.
-// The returned cancel function must be called by the caller once the body is
-// consumed.
+// open issues an authenticated request for a JSON response and maps non-2xx
+// responses to HTTPError. The returned cancel function must be called by the
+// caller once the body is consumed.
 func (c *Client) open(ctx context.Context, path string) (*http.Response, context.CancelFunc, error) {
+	return c.openAccept(ctx, path, acceptJSON)
+}
+
+// openAccept is open with an explicit Accept media type: a commit lookup asks
+// for the bare SHA rather than the commit document, and everything else asks for
+// JSON. The token is attached whenever one is configured, and it is never logged
+// nor echoed in an error message.
+func (c *Client) openAccept(ctx context.Context, path, accept string) (*http.Response, context.CancelFunc, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, c.baseURL+path, nil)
@@ -444,8 +456,10 @@ func (c *Client) open(ctx context.Context, path string) (*http.Response, context
 		cancel()
 		return nil, nil, fmt.Errorf("github: build request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/vnd.github+json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	req.Header.Set("Accept", accept)
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
 	req.Header.Set("User-Agent", "emergent-memory-source-sync")
 
