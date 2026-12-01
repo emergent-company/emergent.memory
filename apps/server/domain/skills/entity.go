@@ -65,11 +65,21 @@ type SkillMetadata struct {
 	// so an import is queryable and an export can reconstruct the frontmatter.
 	Compatibility string   `json:"compatibility,omitempty"`
 	AllowedTools  []string `json:"allowed_tools,omitempty"`
-	Version       string   `json:"version,omitempty"`      // skill version string
-	SourceURL     string   `json:"source_url,omitempty"`   // URL the skill was imported from
-	OriginID      string   `json:"origin_id,omitempty"`    // external identifier of the source skill
-	ContentHash   string   `json:"content_hash,omitempty"` // SHA-256 of content, computed server-side
-	FilesHash     string   `json:"files_hash,omitempty"`   // SHA-256 over the bundle's sorted (path, mode, sha256) triples, computed server-side
+	// FrontmatterMetadata is the agentskills.io `metadata:` extension map exactly
+	// as the SKILL.md declared it, so an export can reproduce a frontmatter this
+	// record would otherwise drop. The map is opaque third-party content: no
+	// reader interprets its keys.
+	//
+	// It is stored under its own key rather than merged into this record's top
+	// level, because those keys are the server's own provenance and lifecycle
+	// state (source, origin_id, pinned, lifecycle_state, …); merging would let an
+	// imported skill overwrite them by declaring the same key in its frontmatter.
+	FrontmatterMetadata map[string]any `json:"frontmatter_metadata,omitempty"`
+	Version             string         `json:"version,omitempty"`      // skill version string
+	SourceURL           string         `json:"source_url,omitempty"`   // URL the skill was imported from
+	OriginID            string         `json:"origin_id,omitempty"`    // external identifier of the source skill
+	ContentHash         string         `json:"content_hash,omitempty"` // SHA-256 of content, computed server-side
+	FilesHash           string         `json:"files_hash,omitempty"`   // SHA-256 over the bundle's sorted (path, mode, sha256) triples, computed server-side
 
 	// OriginCommit is the immutable revision of the source the skill was
 	// installed from: a 40-hex commit when the source has one (a GitHub

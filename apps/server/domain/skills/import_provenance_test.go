@@ -927,6 +927,66 @@ func TestImport_FrontmatterValuesAreStoredAndAnchored(t *testing.T) {
 		"the body did not move, which is why the frontmatter has to be compared as values")
 }
 
+// importSkillMDWithMetadata is a SKILL.md declaring the agentskills.io opaque
+// `metadata:` extension map: a string, a number and a nested map, so the test
+// proves the whole value is carried rather than one scalar.
+func importSkillMDWithMetadata(name, author string) string {
+	return "---\nname: " + name + "\ndescription: the " + name + " skill\n" +
+		"metadata:\n  author: " + author + "\n  revision: 3\n  owner:\n    team: docs\n" +
+		"---\n\n# " + name + "\n\nbody of " + name + "\n"
+}
+
+// TestImport_FrontmatterMetadataIsStoredAndAnchored: the `metadata:` extension
+// map is opaque third-party content, and the row is what an export reconstructs
+// the frontmatter from, so an import that parses it must write it. It is part of
+// the unchanged anchor too: an edit to one of its keys is a replace, while a
+// re-install of the same map — read from YAML on one side and from jsonb on the
+// other — writes nothing.
+func TestImport_FrontmatterMetadataIsStoredAndAnchored(t *testing.T) {
+	const commit = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	f := newImportHarness(t)
+	tree := func(body string) map[string]importTarEntry {
+		return map[string]importTarEntry{"pdf/SKILL.md": {body: body, mode: 0o644}}
+	}
+	f.useGitHubAt(t, commit, tree(importSkillMDWithMetadata("pdf", "acme")))
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	confirm := func() ImportInstalledSkill {
+		t.Helper()
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source: "github:acme/skills@v1", Scope: "org", ScopeID: f.orgID, Confirm: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		out := decodeResponse[ImportInstallResponse](t, rec)
+		require.Len(t, out.Installed, 1)
+		return out.Installed[0]
+	}
+
+	first := confirm()
+	require.True(t, first.Created)
+	stored := f.skillRow(t, first.ID)
+	assert.Equal(t, map[string]any{
+		"author":   "acme",
+		"revision": float64(3),
+		"owner":    map[string]any{"team": "docs"},
+	}, stored.Metadata.FrontmatterMetadata)
+
+	// The YAML-side int and the jsonb-side float64 are the same value: an
+	// identical re-install must not look like an edit.
+	again := confirm()
+	assert.False(t, again.Created)
+	assert.Equal(t, stored.UpdatedAt, f.skillRow(t, first.ID).UpdatedAt)
+
+	f.useGitHubAt(t, commit, tree(importSkillMDWithMetadata("pdf", "someone-else")))
+	edited := confirm()
+	assert.False(t, edited.Created)
+	after := f.skillRow(t, first.ID)
+	assert.Equal(t, "someone-else", after.Metadata.FrontmatterMetadata["author"])
+	assert.Equal(t, float64(3), after.Metadata.FrontmatterMetadata["revision"])
+	assert.NotEqual(t, stored.UpdatedAt, after.UpdatedAt)
+}
+
 // TestImport_UnchangedReportsTheStoredCommit: the ref is resolved before the anchor
 // is compared, so a moved tag can resolve to a different commit with identical
 // content. The answer then describes what the row already holds — commit, source

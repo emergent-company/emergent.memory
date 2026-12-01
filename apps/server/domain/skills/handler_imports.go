@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -608,13 +609,15 @@ func (p *preparedImport) identityFor(cand importCandidate) string {
 
 // metadataFor is the provenance an install records for one candidate: the source
 // value D2 enumerates, the stable identity, the resolved revision, the browsable
-// location, and the license, version, compatibility and allowed-tools the tree
-// itself declares. The declared values are written, not dropped: SkillMetadata
-// carries them so an export can reconstruct the frontmatter the row came from, and
-// a field the struct declares but the import does not write would make that
-// reconstruction quietly lossy. A replacement starts from the row's existing
-// metadata so operator-owned fields (pinned, locked, lifecycle_state) survive a
-// re-install; a create starts empty.
+// location, and the license, version, compatibility, allowed-tools and opaque
+// `metadata:` extension map the tree itself declares. The declared values are
+// written, not dropped: SkillMetadata carries them so an export can reconstruct
+// the frontmatter the row came from, and a field the import does not write would
+// make that reconstruction quietly lossy. A replacement starts from the row's
+// existing metadata so operator-owned fields (pinned, locked, lifecycle_state)
+// survive a re-install; a create starts empty. The extension map is the one
+// exception to that inheritance: the tree is authoritative for it, so a map the
+// new revision no longer declares is cleared rather than kept.
 //
 // content_hash and files_hash are deliberately not set here: both are
 // server-owned, computed by the store from the content and the bundle it is
@@ -632,6 +635,7 @@ func (p *preparedImport) metadataFor(cand importCandidate, previous *SkillMetada
 	meta.Version = cand.version
 	meta.Compatibility = cand.compatibility
 	meta.AllowedTools = cand.allowedTools
+	meta.FrontmatterMetadata = cand.frontmatterMetadata
 	return meta
 }
 
@@ -647,11 +651,16 @@ type importCandidate struct {
 	// would make that reconstruction lossy for exactly the fields the format added.
 	compatibility string
 	allowedTools  []string
-	version       string
-	body          string
-	files         []SkillFile
-	hasExecutable bool
-	warnings      []string
+	// frontmatterMetadata is the opaque agentskills.io `metadata:` extension map.
+	// It is carried for the same reason as the scalar fields above: the row stores
+	// it so an export can rebuild the frontmatter, and an import that parsed it
+	// and then dropped it would make that reconstruction lossy.
+	frontmatterMetadata map[string]any
+	version             string
+	body                string
+	files               []SkillFile
+	hasExecutable       bool
+	warnings            []string
 }
 
 // prepareImport parses the source and materialises every candidate. The token is
@@ -1104,16 +1113,17 @@ func newImportCandidate(dir string, bundle *Bundle, warnings []string) importCan
 		files = []SkillFile{}
 	}
 	cand := importCandidate{
-		path:          dir,
-		name:          bundle.Frontmatter.Name,
-		description:   bundle.Frontmatter.Description,
-		license:       bundle.Frontmatter.License,
-		compatibility: bundle.Frontmatter.Compatibility,
-		allowedTools:  []string(bundle.Frontmatter.AllowedTools),
-		version:       bundle.Frontmatter.Version,
-		body:          bundle.Body,
-		files:         files,
-		warnings:      warnings,
+		path:                dir,
+		name:                bundle.Frontmatter.Name,
+		description:         bundle.Frontmatter.Description,
+		license:             bundle.Frontmatter.License,
+		compatibility:       bundle.Frontmatter.Compatibility,
+		allowedTools:        []string(bundle.Frontmatter.AllowedTools),
+		frontmatterMetadata: bundle.Frontmatter.Metadata,
+		version:             bundle.Frontmatter.Version,
+		body:                bundle.Body,
+		files:               files,
+		warnings:            warnings,
 	}
 	for _, f := range files {
 		if f.Mode == FileModeExec {
@@ -1228,11 +1238,11 @@ func sameOrigin(existing *Skill, identity string) bool {
 // opposite of what a maintainer's rename means.
 //
 // The frontmatter-derived values are in neither digest: an upstream license,
-// description, version, compatibility or allowed-tools correction moves nothing in
-// files_hash or content_hash, so they are compared as values, against exactly what
-// the install would write. That is a comparison of stored state, not a third
-// digest, and it keeps content_hash's meaning (the body) intact for every other
-// reader.
+// description, version, compatibility, allowed-tools or `metadata:` extension map
+// correction moves nothing in files_hash or content_hash, so they are compared as
+// values, against exactly what the install would write. That is a comparison of
+// stored state, not a third digest, and it keeps content_hash's meaning (the body)
+// intact for every other reader.
 func importWouldWriteNothing(existing *Skill, cand importCandidate, identity string) bool {
 	if !sameOrigin(existing, identity) {
 		return false
@@ -1244,7 +1254,26 @@ func importWouldWriteNothing(existing *Skill, cand importCandidate, identity str
 		existing.Metadata.License == cand.license &&
 		existing.Metadata.Version == cand.version &&
 		existing.Metadata.Compatibility == cand.compatibility &&
-		slices.Equal(existing.Metadata.AllowedTools, cand.allowedTools)
+		slices.Equal(existing.Metadata.AllowedTools, cand.allowedTools) &&
+		sameFrontmatterMetadata(existing.Metadata.FrontmatterMetadata, cand.frontmatterMetadata)
+}
+
+// sameFrontmatterMetadata reports whether the extension map an import would write
+// is the one the row already holds. The two cannot be compared directly: the
+// candidate comes from YAML, where a number is an int and a timestamp is a
+// time.Time, while the row comes back from jsonb through encoding/json, where a
+// number is a float64 and a timestamp is a string. Canonical JSON — the
+// representation the column stores — puts both on one footing, so an identical map
+// reads as no change instead of a replace on every re-install. An absent map and an
+// empty one are the same skill as well: YAML decodes `metadata: {}` into an empty
+// map while the column omits an empty one.
+func sameFrontmatterMetadata(stored, candidate map[string]any) bool {
+	if len(stored) == 0 || len(candidate) == 0 {
+		return len(stored) == 0 && len(candidate) == 0
+	}
+	storedJSON, storedErr := json.Marshal(stored)
+	candidateJSON, candidateErr := json.Marshal(candidate)
+	return storedErr == nil && candidateErr == nil && bytes.Equal(storedJSON, candidateJSON)
 }
 
 // selectImportCandidates narrows the candidate set. An empty select means every
