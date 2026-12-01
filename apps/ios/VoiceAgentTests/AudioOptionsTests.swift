@@ -151,7 +151,7 @@ struct AudioOptionsTests {
         let host = UIHostingController(rootView: AudioOptionsSheet().environment(options))
         _ = host.view
         host.view.layoutIfNeeded()
-        let fitted = host.sizeThatFits(in: CGSize(width: 390, height: .greatestFiniteMagnitude))
+        let fitted = host.sizeThatFits(in: CGSize(width: 390, height: CGFloat.greatestFiniteMagnitude))
         #expect(
             fitted.height > 0 && fitted.height < 10000,
             Comment(rawValue: "unexpected laid-out height \(fitted.height)")

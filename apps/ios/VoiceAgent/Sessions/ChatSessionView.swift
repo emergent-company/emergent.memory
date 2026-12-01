@@ -222,15 +222,11 @@ extension ChatSessionView {
     /// must never broadcast room audio, voice sessions must be audible.
     private func applyCaptureForMode() async {
         guard session.isConnected else { return }
-        switch activeSession.mode {
-        case .voice:
-            if !localMedia.isMicrophoneEnabled {
-                await localMedia.toggleMicrophone()
-            }
-        case .text:
-            if localMedia.isMicrophoneEnabled {
-                await localMedia.toggleMicrophone()
-            }
+        // Microphone follows the mode: voice must be audible, text must never
+        // broadcast room audio.
+        let wantsMicrophone = activeSession.mode == .voice
+        if localMedia.isMicrophoneEnabled != wantsMicrophone {
+            await localMedia.toggleMicrophone()
         }
     }
 

@@ -916,7 +916,7 @@ templ DSTestResultPartial(resp *DSTestConnectionResponse, err error) {
 // test, settings, and sync-job history. A nil src renders the load-error state.
 // resourcePrompt, when non-nil, is the banner prompting the user to finish
 // connecting by choosing a sync target (folder/repo).
-templ DataSourceDetailPage(src *DSIntegration, providerName string, configFields, credentialFields []dsConfigField, picker dsSavedCredentialPicker, jobs *dsSyncHistoryView, loadErr error, resourcePrompt *dsResourcePrompt, credentialSummary *dsCredentialSummary, triggers *dsSourceTriggersView, flashMsg string, flashErr error) {
+templ DataSourceDetailPage(src *DSIntegration, providerName string, configFields, credentialFields []dsConfigField, picker dsSavedCredentialPicker, jobs *dsSyncHistoryView, loadErr error, resourcePrompt *dsResourcePrompt, credentialSummary *dsCredentialSummary, triggers *dsSourceTriggersView, writeAccess dsWriteAccessView, flashMsg string, flashErr error) {
 	@layout.Container(layout.ContainerLG, nil) {
 		if src == nil {
 			@pageError("Data source unavailable", loadErr)
@@ -950,7 +950,7 @@ templ DataSourceDetailPage(src *DSIntegration, providerName string, configFields
 			if credentialSummary != nil && !credentialSummary.NoOAuth {
 				@dsCredentialCard(*credentialSummary)
 			}
-			@dsEditCard(src, dsSyncOptionsNote(configFields, credentialFields), dsSettingsConfigFields(configFields), credentialFields, picker)
+			@dsEditCard(src, dsSyncOptionsNote(configFields, credentialFields), dsSettingsConfigFields(configFields), credentialFields, picker, writeAccess)
 			// Trigger-only sources keep their event bindings below settings: the
 			// connection and settings are what a source needs first, and adding a
 			// trigger is a separate page.
@@ -1590,7 +1590,7 @@ templ dsConnectionCard(src *DSIntegration) {
 	}
 }
 
-templ dsEditCard(src *DSIntegration, syncNote string, configFields, credentialFields []dsConfigField, picker dsSavedCredentialPicker) {
+templ dsEditCard(src *DSIntegration, syncNote string, configFields, credentialFields []dsConfigField, picker dsSavedCredentialPicker, writeAccess dsWriteAccessView) {
 	@components.PanelCard("", nil) {
 		<h2 class="text-base font-semibold">Settings</h2>
 		<form method="post" action={ templ.URL("/data-sources/" + url.PathEscape(src.ID) + "/update") } data-testid="ds-edit-form" class="mt-3 flex flex-col gap-4">
@@ -1616,6 +1616,62 @@ templ dsEditCard(src *DSIntegration, syncNote string, configFields, credentialFi
 						@dsSyncModeSelect(src.SyncMode, src.SyncIntervalMinutes)
 					}
 					@dsConfigFieldInputs(configFields)
+				</div>
+			</div>
+			<div data-testid="ds-write-access">
+				<h3 class="text-sm font-semibold">Write access</h3>
+				@ui.EmptyNote(ui.EmptyNoteProps{Tone: ui.EmptyNoteToneQuiet, Size: ui.EmptyNoteSizeXS, Class: "mt-1"}) {
+					Who may change the objects this source owns. Work state — status and assignee — is always editable, so a read-only mirror still has a usable board item. A source's next sync replaces mirrored content.
+				}
+				<div class="mt-3 flex flex-col gap-4">
+					<div class="flex flex-col gap-1">
+						<label class="text-sm font-medium" for="write_policy">Who may write</label>
+						<select id="write_policy" name="write_policy" class="select w-full" data-testid={ dsWritePolicyTestID }>
+							<option value={ dsWritePolicyShared } selected?={ writeAccess.Policy != dsWritePolicyExclusive }>Everyone — shared content (default)</option>
+							<option value={ dsWritePolicyExclusive } selected?={ writeAccess.Policy == dsWritePolicyExclusive }>Only this source and the principals below</option>
+						</select>
+					</div>
+					<input type="hidden" name="write_principals_present" value="1"/>
+					<fieldset class="flex flex-col gap-3 rounded-box border border-base-content/10 p-3" data-testid="ds-write-principals">
+						<legend class="px-1 text-xs font-medium uppercase tracking-wide opacity-70">Also allowed</legend>
+						<label class="flex cursor-pointer items-center gap-2 text-sm">
+							<input type="checkbox" name="write_principals" value="project" class="checkbox checkbox-sm" checked?={ writeAccess.Everyone } data-testid="ds-write-principal-project"/>
+							<span>Everyone in this project</span>
+						</label>
+						<div class="flex max-h-64 flex-col gap-3 overflow-y-auto">
+							<div class="flex flex-col gap-1">
+								<span class="text-xs font-medium opacity-70">By project role</span>
+								for _, role := range writeAccess.Roles {
+									<label class="flex cursor-pointer items-center gap-2 text-sm">
+										<input type="checkbox" name="write_principals" value={ "role:" + role.Role } class="checkbox checkbox-sm" checked?={ role.Selected } data-testid={ "ds-write-principal-" + role.Role }/>
+										<span>{ role.Label }</span>
+									</label>
+								}
+							</div>
+							if len(writeAccess.People) > 0 {
+								<div class="flex flex-col gap-1">
+									<span class="text-xs font-medium opacity-70">People</span>
+									for _, person := range writeAccess.People {
+										<label class="flex cursor-pointer items-center gap-2 text-sm">
+											<input type="checkbox" name="write_principals" value={ "user:" + person.ID } class="checkbox checkbox-sm" checked?={ person.Selected } data-testid={ "ds-write-principal-user-" + person.ID }/>
+											<span>{ person.Label }</span>
+										</label>
+									}
+								</div>
+							}
+							if len(writeAccess.Agents) > 0 {
+								<div class="flex flex-col gap-1">
+									<span class="text-xs font-medium opacity-70">Agents</span>
+									for _, agent := range writeAccess.Agents {
+										<label class="flex cursor-pointer items-center gap-2 text-sm">
+											<input type="checkbox" name="write_principals" value={ "agent:" + agent.ID } class="checkbox checkbox-sm" checked?={ agent.Selected } data-testid={ "ds-write-principal-agent-" + agent.ID }/>
+											<span>{ agent.Label }</span>
+										</label>
+									}
+								</div>
+							}
+						</div>
+					</fieldset>
 				</div>
 			</div>
 			if picker.Supported {

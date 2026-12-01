@@ -313,3 +313,114 @@ func (s *SourcesHandlerSuite) TestOAuthCallbackProviderErrorRedirects() {
 	s.Require().Equal(http.StatusSeeOther, resp.StatusCode, resp.String())
 	s.Require().Contains(resp.Headers.Get("Location"), "access_denied")
 }
+
+// TestWritePolicyAndPrincipalsRoundTrip exercises the write-access configuration
+// over HTTP (#1701): a source is created with the exclusive policy and a
+// principal list, reads them back, replaces the list, clears it, and refuses a
+// malformed entry instead of storing a grant that would not match anyone.
+func (s *SourcesHandlerSuite) TestWritePolicyAndPrincipalsRoundTrip() {
+	const userID = "8a7f0f9e-31f0-4a4e-9a1c-5d2b0d1f3c11"
+	const agentID = "ee1b0d4c-0b6a-4f2f-9e59-2f3c0cbb7a55"
+
+	create := s.Client.POST("/api/data-source-integrations",
+		testutil.WithAuth("e2e-test-user"),
+		testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{
+			"name":         "Exclusive mirror",
+			"providerType": "google_drive",
+			"config":       map[string]any{"folder_id": "folder-1", "refresh_token": "rt"},
+			"writePolicy":  "exclusive",
+			"writePrincipals": []map[string]any{
+				{"kind": "project"},
+				{"kind": "role", "role": "project_admin"},
+				{"kind": "user", "principalId": userID},
+				{"kind": "agent", "principalId": agentID},
+			},
+		}))
+	s.Require().Equal(http.StatusCreated, create.StatusCode, create.String())
+
+	var created map[string]any
+	s.Require().NoError(create.JSON(&created))
+	id, _ := created["id"].(string)
+	s.Require().NotEmpty(id)
+	s.Require().Equal("exclusive", created["writePolicy"])
+
+	principalsOf := func() []any {
+		s.T().Helper()
+		get := s.Client.GET("/api/data-source-integrations/"+id,
+			testutil.WithAuth("e2e-test-user"), testutil.WithProjectID(s.ProjectID))
+		s.Require().Equal(http.StatusOK, get.StatusCode, get.String())
+		var body map[string]any
+		s.Require().NoError(get.JSON(&body))
+		// An empty list is omitted by omitempty, so a missing key means "cleared".
+		raw, _ := body["writePrincipals"].([]any)
+		return raw
+	}
+
+	kinds := func(rows []any) map[string]string {
+		out := make(map[string]string, len(rows))
+		for _, row := range rows {
+			m, _ := row.(map[string]any)
+			kind, _ := m["kind"].(string)
+			switch kind {
+			case "role":
+				role, _ := m["role"].(string)
+				out[kind+":"+role] = ""
+			case "user", "agent":
+				principal, _ := m["principalId"].(string)
+				out[kind+":"+principal] = ""
+			default:
+				out[kind] = ""
+			}
+		}
+		return out
+	}
+
+	got := principalsOf()
+	s.Require().Len(got, 4, "GET must carry the created principals")
+	s.Require().Equal(map[string]string{
+		"project":            "",
+		"role:project_admin": "",
+		"user:" + userID:     "",
+		"agent:" + agentID:   "",
+	}, kinds(got))
+
+	// A replace swaps the list rather than appending to it.
+	replace := s.Client.PATCH("/api/data-source-integrations/"+id,
+		testutil.WithAuth("e2e-test-user"),
+		testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{
+			"writePrincipals": []map[string]any{{"kind": "user", "principalId": userID}},
+		}))
+	s.Require().Equal(http.StatusOK, replace.StatusCode, replace.String())
+	s.Require().Equal(map[string]string{"user:" + userID: ""}, kinds(principalsOf()))
+
+	// An empty list clears it: the owner becomes the only writer.
+	clear := s.Client.PATCH("/api/data-source-integrations/"+id,
+		testutil.WithAuth("e2e-test-user"),
+		testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{"writePrincipals": []map[string]any{}}))
+	s.Require().Equal(http.StatusOK, clear.StatusCode, clear.String())
+	s.Require().Empty(principalsOf())
+
+	// A malformed entry is refused and nothing is stored.
+	bad := s.Client.PATCH("/api/data-source-integrations/"+id,
+		testutil.WithAuth("e2e-test-user"),
+		testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{
+			"writePrincipals": []map[string]any{{"kind": "user", "principalId": "not-a-uuid"}},
+		}))
+	s.Require().Equal(http.StatusUnprocessableEntity, bad.StatusCode, bad.String())
+	s.Require().Empty(principalsOf())
+
+	// Switching back to shared keeps the source editable by everyone.
+	shared := s.Client.PATCH("/api/data-source-integrations/"+id,
+		testutil.WithAuth("e2e-test-user"),
+		testutil.WithProjectID(s.ProjectID),
+		testutil.WithJSONBody(map[string]any{"writePolicy": "shared"}))
+	s.Require().Equal(http.StatusOK, shared.StatusCode, shared.String())
+
+	var after map[string]any
+	s.Require().NoError(shared.JSON(&after))
+	s.Require().Equal("shared", after["writePolicy"])
+}

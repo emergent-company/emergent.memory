@@ -86,6 +86,16 @@ type DSProviderSchema struct {
 	Required   []string       `json:"required,omitempty"`
 }
 
+// DSWritePrincipal is one additional writer allowed on a source's objects under
+// the exclusive write policy (#1701). User and agent principals name one
+// identity; role names every project member holding that role; project means
+// every member and agent.
+type DSWritePrincipal struct {
+	Kind        string  `json:"kind"`
+	PrincipalID *string `json:"principalId,omitempty"`
+	Role        string  `json:"role,omitempty"`
+}
+
 // DSIntegration is a data-source integration (GET /api/data-source-integrations).
 // It carries no credential material — the server never returns it.
 type DSIntegration struct {
@@ -97,6 +107,13 @@ type DSIntegration struct {
 	SourceType          string  `json:"sourceType"`
 	SyncMode            string  `json:"syncMode"`
 	SyncIntervalMinutes *int    `json:"syncIntervalMinutes,omitempty"`
+	// WritePolicy is shared (the default) or exclusive: exclusive makes the
+	// objects this source owns read-only to every writer but the source and its
+	// listed principals. Work state (status/assignee) is never gated.
+	WritePolicy string `json:"writePolicy"`
+	// WritePrincipals lists the additional writers allowed under the exclusive
+	// policy. Empty means the owning source only.
+	WritePrincipals []DSWritePrincipal `json:"writePrincipals,omitempty"`
 	// McpSlug is the immutable MCP tool-name segment for a source-backed server.
 	McpSlug *string `json:"mcpSlug,omitempty"`
 	// Config carries the non-secret config values (credential keys stripped) so
@@ -226,6 +243,12 @@ type DSUpdateIntegrationRequest struct {
 	Config              map[string]any `json:"config,omitempty"`
 	SyncMode            *string        `json:"syncMode,omitempty"`
 	SyncIntervalMinutes *int           `json:"syncIntervalMinutes,omitempty"`
+	// WritePolicy switches the source between shared and exclusive ownership of
+	// the objects it owns.
+	WritePolicy *string `json:"writePolicy,omitempty"`
+	// WritePrincipals replaces the principal list when non-nil; an empty list
+	// clears it. Nil leaves the stored list untouched.
+	WritePrincipals *[]DSWritePrincipal `json:"writePrincipals,omitempty"`
 	// CredentialID switches the source to another saved credential.
 	CredentialID string `json:"credentialId,omitempty"`
 	// OAuthAppID switches the source to another named OAuth app; nil leaves the

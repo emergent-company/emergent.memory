@@ -463,8 +463,17 @@ func (s *Service) List(ctx context.Context, projectID uuid.UUID) ([]*Integration
 	}
 	out := make([]*Integration, len(srcs))
 	needsAppNames := false
+	ids := make([]uuid.UUID, 0, len(srcs))
+	for _, src := range srcs {
+		ids = append(ids, src.ID)
+	}
+	principals, err := s.repo.ListWritePrincipals(ctx, projectID, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i, src := range srcs {
 		out[i] = s.toIntegration(src)
+		out[i].WritePrincipals = writePrincipalsFromGraph(principals[src.ID])
 		if src.OAuthAppID != nil {
 			needsAppNames = true
 		}
@@ -561,6 +570,26 @@ func (s *Service) Create(ctx context.Context, projectID uuid.UUID, req *CreateIn
 	if err != nil {
 		return nil, err
 	}
+	// Write policy is per source and defaults to shared, so an integration that
+	// does not ask for exclusive ownership keeps the pre-#1701 behaviour (#1701).
+	writePolicy, err := NormalizeWritePolicy(req.WritePolicy)
+	if err != nil {
+		return nil, err
+	}
+	if writePolicy == "" {
+		writePolicy = WritePolicyShared
+	}
+	// Write principals are only consulted under the exclusive policy, but they
+	// are validated and stored either way so switching the policy later does not
+	// require re-entering them (#1701).
+	normalizedPrincipals, err := NormalizeWritePrincipals(req.WritePrincipals)
+	if err != nil {
+		return nil, err
+	}
+	graphPrincipals, err := graphWritePrincipals(normalizedPrincipals)
+	if err != nil {
+		return nil, err
+	}
 	oauthAppID, err := s.validateSourceApp(ctx, projectID, req.ProviderType, req.OAuthAppID)
 	if err != nil {
 		return nil, err
@@ -592,6 +621,7 @@ func (s *Service) Create(ctx context.Context, projectID uuid.UUID, req *CreateIn
 		OAuthAppID:           oauthAppID,
 		SyncPolicy:           mode,
 		SyncIntervalMinutes:  interval,
+		WritePolicy:          writePolicy,
 		Cursor:               map[string]any{},
 		Status:               "active",
 		CreatedAt:            now,
@@ -643,7 +673,7 @@ func (s *Service) Create(ctx context.Context, projectID uuid.UUID, req *CreateIn
 		}
 	}
 
-	created, err := s.repo.CreateWithGrant(ctx, src, grant)
+	created, err := s.repo.CreateWithGrant(ctx, src, grant, graphPrincipals)
 	if err != nil {
 		return nil, err
 	}
@@ -652,7 +682,9 @@ func (s *Service) Create(ctx context.Context, projectID uuid.UUID, req *CreateIn
 		return nil, apperror.NewInternal("provision source MCP server", err)
 	}
 
-	return s.toIntegration(created), nil
+	out := s.toIntegration(created)
+	out.WritePrincipals = normalizedPrincipals
+	return out, nil
 }
 
 // creatorUserID resolves the authenticated user who is creating the source, for
@@ -678,6 +710,9 @@ func (s *Service) Get(ctx context.Context, projectID, id uuid.UUID) (*Integratio
 		return nil, err
 	}
 	out := s.toIntegration(src)
+	if err := s.attachWritePrincipals(ctx, projectID, out, src.ID); err != nil {
+		return nil, err
+	}
 	s.fillOAuthAppName(ctx, projectID, out, src.OAuthAppID)
 	// Report the effective scope strategy so the UI can explain an empty
 	// resource listing caused by a scope that cannot list (drive.file without
@@ -757,6 +792,30 @@ func (s *Service) Update(ctx context.Context, projectID, id uuid.UUID, req *Upda
 
 	if req.Name != nil {
 		existing.DisplayName = *req.Name
+	}
+	if req.WritePolicy != nil {
+		policy, err := NormalizeWritePolicy(req.WritePolicy)
+		if err != nil {
+			return nil, err
+		}
+		if policy == "" {
+			return nil, apperror.NewValidation("writePolicy must be shared or exclusive")
+		}
+		existing.WritePolicy = policy
+	}
+	// Validate a replacement principal list before any write, so a bad entry
+	// fails the request without a half-applied edit (#1701).
+	var replacementPrincipals *[]graph.SourceWritePrincipal
+	if req.WritePrincipals != nil {
+		normalized, nerr := NormalizeWritePrincipals(*req.WritePrincipals)
+		if nerr != nil {
+			return nil, nerr
+		}
+		rows, nerr := graphWritePrincipals(normalized)
+		if nerr != nil {
+			return nil, nerr
+		}
+		replacementPrincipals = &rows
 	}
 	if req.SyncMode != nil && *req.SyncMode != "" {
 		mode, err := NormalizeSyncMode(*req.SyncMode)
@@ -937,7 +996,10 @@ func (s *Service) Update(ctx context.Context, projectID, id uuid.UUID, req *Upda
 		return nil, apperror.NewValidation("clearing a saved credential requires supplying replacement credential fields")
 	}
 
-	updated, err := s.repo.Update(ctx, existing)
+	// The snapshot write and a principal replacement are one unit: an update that
+	// stored the exclusive policy but not the list the request named would lock
+	// out the very people the edit was adding (#1701).
+	updated, err := s.repo.UpdateWithWritePrincipals(ctx, existing, replacementPrincipals)
 	if err != nil {
 		return nil, err
 	}
@@ -972,12 +1034,20 @@ func (s *Service) Update(ctx context.Context, projectID, id uuid.UUID, req *Upda
 		s.log.Warn("failed to check source status after update",
 			"source_id", updated.ID.String(),
 			"error", gErr)
-		return s.toIntegration(updated), nil
+		out := s.toIntegration(updated)
+		if err := s.attachWritePrincipals(ctx, projectID, out, updated.ID); err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
 	if current.Status != SourceStatusNeedsReconnect {
 		s.resolveSourceNotification(ctx, updated.ProjectID, updated.ID)
 	}
-	return s.toIntegration(current), nil
+	out := s.toIntegration(current)
+	if err := s.attachWritePrincipals(ctx, projectID, out, current.ID); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Delete removes a source scoped by project.
@@ -1131,6 +1201,139 @@ func NormalizeSyncMode(mode string) (string, error) {
 	}
 }
 
+// NormalizeWritePolicy validates a requested kb.sources.write_policy. An empty
+// request is "unspecified" and returns "", which the create path resolves to the
+// shared default; the update path rejects it because an update must name the
+// policy it wants.
+func NormalizeWritePolicy(policy *string) (string, error) {
+	if policy == nil {
+		return "", nil
+	}
+	switch strings.TrimSpace(*policy) {
+	case "":
+		return "", nil
+	case WritePolicyShared:
+		return WritePolicyShared, nil
+	case WritePolicyExclusive:
+		return WritePolicyExclusive, nil
+	default:
+		return "", apperror.NewValidation("writePolicy must be shared or exclusive")
+	}
+}
+
+// WritePrincipal is one additional writer allowed on a source's objects under
+// the exclusive write policy (#1701). Kind is user, agent, role or project:
+// user/agent name one principal, role names every member holding a project
+// role, and project is the explicit "every member and agent" case.
+type WritePrincipal struct {
+	Kind        string  `json:"kind"`
+	PrincipalID *string `json:"principalId,omitempty"`
+	Role        string  `json:"role,omitempty"`
+}
+
+// maxWritePrincipals bounds the list so one edit cannot grow an unbounded
+// principal table or a request that is slow to authorize.
+const maxWritePrincipals = 100
+
+// NormalizeWritePrincipals validates and canonicalizes a requested principal
+// list. Duplicates collapse; an unknown kind, a missing principal id or an
+// unknown role is refused rather than stored and silently ignored at write time.
+func NormalizeWritePrincipals(in []WritePrincipal) ([]WritePrincipal, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	if len(in) > maxWritePrincipals {
+		return nil, apperror.NewValidation(fmt.Sprintf("writePrincipals must not exceed %d entries", maxWritePrincipals))
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]WritePrincipal, 0, len(in))
+	for i, p := range in {
+		kind := strings.ToLower(strings.TrimSpace(p.Kind))
+		switch kind {
+		case graph.SourcePrincipalUser, graph.SourcePrincipalAgent:
+			raw := ""
+			if p.PrincipalID != nil {
+				raw = strings.TrimSpace(*p.PrincipalID)
+			}
+			id, err := uuid.Parse(raw)
+			if err != nil {
+				return nil, apperror.NewValidation(fmt.Sprintf("writePrincipals[%d]: principalId must be a UUID", i))
+			}
+			idStr := id.String()
+			normalized := WritePrincipal{Kind: kind, PrincipalID: &idStr}
+			key := kind + ":" + idStr
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, normalized)
+		case graph.SourcePrincipalRole:
+			role := strings.TrimSpace(p.Role)
+			switch role {
+			case "project_admin", "project_user", "project_viewer":
+			default:
+				return nil, apperror.NewValidation(fmt.Sprintf("writePrincipals[%d]: role must be project_admin, project_user or project_viewer", i))
+			}
+			key := kind + ":" + role
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, WritePrincipal{Kind: kind, Role: role})
+		case graph.SourcePrincipalProject:
+			if seen[kind] {
+				continue
+			}
+			seen[kind] = true
+			out = append(out, WritePrincipal{Kind: kind})
+		default:
+			return nil, apperror.NewValidation(fmt.Sprintf("writePrincipals[%d]: kind must be user, agent, role or project", i))
+		}
+	}
+	return out, nil
+}
+
+// graphWritePrincipals converts a normalized list to the persisted row shape.
+func graphWritePrincipals(in []WritePrincipal) ([]graph.SourceWritePrincipal, error) {
+	out := make([]graph.SourceWritePrincipal, 0, len(in))
+	for _, p := range in {
+		row := graph.SourceWritePrincipal{Kind: p.Kind, Capability: graph.SourceCapabilityWrite}
+		if p.PrincipalID != nil && *p.PrincipalID != "" {
+			id, err := uuid.Parse(*p.PrincipalID)
+			if err != nil {
+				return nil, apperror.NewValidation("writePrincipals: principalId must be a UUID")
+			}
+			row.PrincipalID = &id
+		}
+		if p.Role != "" {
+			role := p.Role
+			row.Role = &role
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// writePrincipalsFromGraph converts persisted rows back to the API shape.
+func writePrincipalsFromGraph(in []graph.SourceWritePrincipal) []WritePrincipal {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]WritePrincipal, 0, len(in))
+	for _, p := range in {
+		w := WritePrincipal{Kind: p.Kind}
+		if p.PrincipalID != nil {
+			id := p.PrincipalID.String()
+			w.PrincipalID = &id
+		}
+		if p.Role != nil {
+			w.Role = *p.Role
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
 // defaultSyncMode resolves the policy for a new source. An explicit mode always
 // wins — the connect form's Manual selection must not be overridden by a provider
 // default. Without an explicit mode, a provider that declares sync-cadence
@@ -1225,6 +1428,22 @@ func (s *Service) fillOAuthAppName(ctx context.Context, projectID uuid.UUID, out
 	}
 }
 
+// attachWritePrincipals fills the response's principal list. A read failure
+// fails the response deliberately: the settings form replaces the stored list,
+// so rendering an empty one ("owner only") would revoke every grant on the next
+// save.
+func (s *Service) attachWritePrincipals(ctx context.Context, projectID uuid.UUID, out *Integration, sourceID uuid.UUID) error {
+	if out == nil {
+		return nil
+	}
+	principals, err := s.repo.ListWritePrincipals(ctx, projectID, []uuid.UUID{sourceID})
+	if err != nil {
+		return apperror.NewInternal("load source write principals", err)
+	}
+	out.WritePrincipals = writePrincipalsFromGraph(principals[sourceID])
+	return nil
+}
+
 // toIntegration maps a persisted source to the SDK integration shape. It never
 // includes credential material, and derives the source type from the provider
 // catalog so it stays provider-agnostic.
@@ -1251,6 +1470,7 @@ func (s *Service) toIntegration(src *Source) *Integration {
 		SourceType:          sourceType,
 		SyncMode:            src.SyncPolicy,
 		SyncIntervalMinutes: src.SyncIntervalMinutes,
+		WritePolicy:         src.WritePolicy,
 		McpSlug:             src.McpSlug,
 		Config:              s.publicConfig(src),
 		LastSyncedAt:        src.LastSyncedAt,

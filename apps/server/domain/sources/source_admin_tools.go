@@ -216,6 +216,7 @@ func sourceSummary(src *Source) map[string]any {
 		"providerType":  src.Provider,
 		"status":        src.Status,
 		"syncMode":      src.SyncPolicy,
+		"writePolicy":   src.WritePolicy,
 		"objectTypes":   scope.ObjectTypes,
 		"lastSyncedAt":  src.LastSyncedAt,
 		"scopeHash":     sourceScopeHash(src.Provider, scope),

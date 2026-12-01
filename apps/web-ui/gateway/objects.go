@@ -231,7 +231,7 @@ func effectiveObjectProvenance(provenance, actorType string) string {
 
 // objectActorTypes lists the actor types the server's provenance filter accepts,
 // in display order.
-var objectActorTypes = []string{"user", "agent", "system"}
+var objectActorTypes = []string{"user", "agent", "system", "source"}
 
 // normalizeObjectActorType keeps a raw `actor_type` value only when the server
 // accepts it; anything else (empty or unknown) becomes "any actor".
@@ -251,6 +251,8 @@ func actorTypeLabel(actorType string) string {
 		return "Agent"
 	case "system":
 		return "System"
+	case "source":
+		return "Source"
 	default:
 		return "Any actor"
 	}
