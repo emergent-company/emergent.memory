@@ -3,7 +3,7 @@ package skills
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle/catalog"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -52,7 +52,7 @@ type CatalogEntryDetailDTO struct {
 // @Failure      401 {object} apperror.Error
 // @Router       /api/skill-catalog [get]
 // @Security     bearerAuth
-func (h *Handler) ListCatalogSkills(c echo.Context) error {
+func (h *Handler) ListCatalogSkills(c *echo.Context) error {
 	source := c.QueryParam("source")
 	if err := validateCatalogSource(source); err != nil {
 		return errUnknownCatalogSource
@@ -78,7 +78,7 @@ func (h *Handler) ListCatalogSkills(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Router       /api/skill-catalog/{name} [get]
 // @Security     bearerAuth
-func (h *Handler) GetCatalogSkill(c echo.Context) error {
+func (h *Handler) GetCatalogSkill(c *echo.Context) error {
 	entry, ok, err := catalog.Get(c.Param("name"))
 	if err != nil {
 		return errCatalogUnreadable

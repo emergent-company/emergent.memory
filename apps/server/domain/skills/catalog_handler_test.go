@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -60,8 +61,7 @@ func TestHandler_ListCatalogSkillsRejectsUnknownSource(t *testing.T) {
 func TestHandler_GetCatalogSkill(t *testing.T) {
 	h := &Handler{}
 	c, rec := newEchoCtx(t, http.MethodGet, "/api/skill-catalog/brainstorming", nil, nil)
-	c.SetParamNames("name")
-	c.SetParamValues("brainstorming")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "brainstorming"}})
 
 	require.NoError(t, h.GetCatalogSkill(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -81,8 +81,7 @@ func TestHandler_GetCatalogSkill(t *testing.T) {
 func TestHandler_GetCatalogSkillNotFound(t *testing.T) {
 	h := &Handler{}
 	c, _ := newEchoCtx(t, http.MethodGet, "/api/skill-catalog/nope", nil, nil)
-	c.SetParamNames("name")
-	c.SetParamValues("nope")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "nope"}})
 
 	err := h.GetCatalogSkill(c)
 	assert.ErrorContains(t, err, "not in the catalog")
