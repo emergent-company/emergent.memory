@@ -26,18 +26,24 @@
 // always holds these 11 files, one of them mode 0755, with the byte hashes
 // asserted below. Resolution still runs for real — the source names a revision,
 // so the resolver is the thing that turns it into the commit the install records.
+//
+// The one skip is a declared capability, not an observed response:
+// MEMORY_TEST_GITHUB_EGRESS says the server under test can reach GitHub. Unset,
+// the test does not attempt the import. Set, every status is a failure — on this
+// endpoint 404 is product behaviour (a scope the caller cannot see, or GitHub's
+// 404 mapped to source_not_found by upstreamError, which is also what a
+// misparsed `@ref`/`#path` produces), so inferring "no egress" from it would let
+// the regressions this test exists to catch report as skips (product #1783).
 package api_test
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
-	"io"
+	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 const (
@@ -67,7 +73,10 @@ const (
 	skillImportDescriptionPrefix = "Use this skill whenever the user wants to do anything with PDF files"
 	skillImportLicense           = "Complete terms in LICENSE.txt"
 
-	// The bundle at the pinned commit: 11 files, one of them executable.
+	// The bundle at the pinned commit: 11 files, one of them executable. The tree
+	// holds 12 regular files — SKILL.md is the skill's body, never a bundle file
+	// (pkg/skillbundle's walker takes it out, the same 3→2 arithmetic
+	// skills_bundle_test.go pins for its 3-file fixture).
 	skillImportFileCount = 11
 
 	// skillImportExecutablePath is the file stored with mode 0755 (`has_executable`
@@ -80,12 +89,14 @@ const (
 	skillImportReferencePath  = "REFERENCE.md"
 	skillImportReferenceSHA   = "07af9a8f59e77e88fe9b238a403348244f38a4771c54911c412716d8f88f0ea9"
 
-	// skillImportRequireEnv turns the environment skips below into failures, for an
-	// operator who wants the run to prove the test executed rather than skipped.
-	// The api CI job does not set it: its compose stack is hermetic, so the skip
-	// there is correct rather than a broken job (the same convention as
-	// MEMORY_E2E_REQUIRE_CLI in skills_bundle_test.go).
-	skillImportRequireEnv = "MEMORY_E2E_REQUIRE_SKILL_IMPORT"
+	// skillImportEgressEnv declares the one capability this test needs and cannot
+	// observe from a response: that the *server under test* can reach GitHub.
+	// It is a declaration by the run's operator, not a probe — see
+	// skipWithoutGitHubEgress. Nothing gates on a status code, because on this
+	// endpoint 404 is product behaviour (a scope that cannot be seen, or GitHub's
+	// own 404 for an unknown repo/ref/misparsed source) and cannot mean "no
+	// egress" (product #1783).
+	skillImportEgressEnv = "MEMORY_TEST_GITHUB_EGRESS"
 )
 
 // skillImportSourceInfo mirrors the endpoint's source block (`ImportSourceInfo`).
@@ -196,12 +207,13 @@ func TestSkillsImport_GitHubSourceProvenanceRoundTrip(t *testing.T) {
 	defer rl.Close()
 	skipIfServerDown(t, rl)
 
+	// This test's own skip: a capability the operator declares rather than a
+	// status the test infers (product #1783). It comes before the fixture so a run
+	// without egress does not mint an org and a project it will not use.
+	skipWithoutGitHubEgress(t, rl)
+
 	projectID, _ := setupProject(t)
 	token := e2eTestToken()
-
-	// The host-side precondition, and the only other skip: no outbound network to
-	// GitHub means neither the server nor this test can fetch the source.
-	requirePinnedSourceReachable(t, rl)
 
 	// ── Plan: resolve the source and describe the install, writing nothing ──
 	rl.LogStep("plan import", map[string]any{
@@ -381,58 +393,49 @@ func TestSkillsImport_GitHubSourceProvenanceRoundTrip(t *testing.T) {
 	assertStoredFileBytes(t, rl, projectID, skillID, stored, skillImportReferencePath, skillImportReferenceSHA)
 }
 
-// requirePinnedSourceReachable skips when the test host cannot reach the pinned
-// blob. It probes raw.githubusercontent.com rather than api.github.com because
-// the CDN is not rate limited: an unauthenticated CI runner behind a shared IP
-// would otherwise be told it has no egress when it only has no quota.
+// skipWithoutGitHubEgress is the one place this file decides not to run, and it
+// decides from a declared capability rather than from a response: the operator
+// says the server under test can reach GitHub, or the test does not attempt the
+// import at all.
 //
-// This is the host half of the precondition; the deployment half is handled in
-// planSkillImport.
-func requirePinnedSourceReachable(t *testing.T, rl *runLog) {
-	t.Helper()
-	probeURL := "https://raw.githubusercontent.com/" + skillImportRepo + "/" + skillImportCommit +
-		"/" + skillImportPath + "/SKILL.md"
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(probeURL)
-	if err != nil {
-		skipOrFailSkillImport(t, rl, "this host cannot reach GitHub (%s): %v", probeURL, err)
-		return
-	}
-	defer func() { _, _ = io.Copy(io.Discard, resp.Body); resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		skipOrFailSkillImport(t, rl, "GitHub answered HTTP %d for the pinned blob %s", resp.StatusCode, probeURL)
-		return
-	}
-	rl.LogStep("pinned source reachable from the test host", map[string]any{"probe_url": probeURL})
-}
-
-// skipOrFailSkillImport is the one place this file decides not to run. The
-// decision is environmental by construction: the server is reachable (the caller
-// checked) but the *source* is not, because the network this deployment runs in
-// has no GitHub egress or answers the resolver with a stub. Neither says
-// anything about the install path, and every assertion after a plan answers 200
-// is fatal — so a dropped provenance field, a lost mode or a broken checksum can
-// never pass as a skip.
+// A response cannot carry that fact. On this endpoint a 404 is product
+// behaviour — the scope lookup refuses before anything is fetched
+// (`resolveImportScope`), and `upstreamError` maps GitHub's own 404 to
+// `source_not_found`, which is also what a misparsed `@ref`/`#path`, a broken
+// resolver base URL or a wrong scope id produce. Inferring "the network was
+// down" from it would let the exact regressions this test exists to catch report
+// as a skip (#969's shape). The hermetic compose stack makes the same point from
+// the other side: it points `GITHUB_API_BASE_URL` at its GitHub stub, which
+// answers 404 for a real repository, and no status code can distinguish that
+// stub from a live API.
+//
+// So the gate is explicit, in the shape of MEMORY_TEST_BLUEPRINTS_DIR
+// (e2e/README.md): unset means the capability is absent and the test skips here,
+// once, before any request; set means the import is attempted and every status
+// but the expected one is a failure. Product #1783 is why the api CI job cannot
+// set it: that stack is hermetic, so there the capability is genuinely absent
+// rather than broken.
 //
 // The skip lives in a helper (not in the test body) so the repo's skip-census
-// ratchet does not count another test-level skip. With
-// MEMORY_E2E_REQUIRE_SKILL_IMPORT set — an operator asking the run to prove the
-// test executed — the same condition is a failure instead.
-func skipOrFailSkillImport(t *testing.T, rl *runLog, format string, args ...any) {
+// ratchet does not count another test-level skip.
+func skipWithoutGitHubEgress(t *testing.T, rl *runLog) {
 	t.Helper()
-	reason := fmt.Sprintf(format, args...)
-	if os.Getenv(skillImportRequireEnv) != "" {
-		t.Fatalf("%s is set, so the skill-import e2e must run, but it cannot: %s", skillImportRequireEnv, reason)
+	if os.Getenv(skillImportEgressEnv) != "" {
+		rl.LogStep("github egress declared for the server under test", map[string]any{
+			"env":    skillImportEgressEnv,
+			"source": skillImportSource,
+		})
+		return
 	}
-	if rl != nil {
-		rl.LogStep("skip skill-import e2e", map[string]any{"reason": reason, "source": skillImportSource})
-	}
+	reason := skillImportEgressEnv + " is not set, so this run has not declared that the server under test can " +
+		"reach GitHub; the source is then served by a stub or a network without egress, and no status code can " +
+		"tell that apart from a resolution regression (product #1783)"
+	rl.LogStep("skip skill-import e2e", map[string]any{"reason": reason, "source": skillImportSource})
 	t.Skipf("skipping skill-import e2e: %s", reason)
 }
 
 // planSkillImport posts a plan request (confirm absent) and returns the decoded
-// plan. A resolution failure is the deployment being unable to reach the source,
-// which is the skip above; any other status is a real failure.
+// plan.
 func planSkillImport(t *testing.T, rl *runLog, projectID, source string) skillImportPlanResponse {
 	t.Helper()
 	body := doAPILogged(t, rl, "POST", "/api/skills/import", e2eTestToken(), projectID, jsonBody(map[string]any{
@@ -440,7 +443,7 @@ func planSkillImport(t *testing.T, rl *runLog, projectID, source string) skillIm
 		"scope":    "project",
 		"scope_id": projectID,
 	}))
-	statusBody := planOrInstallStatus(t, rl, body, http.StatusOK, "plan")
+	statusBody := mustImportStatus(t, body, http.StatusOK, "plan")
 	var plan skillImportPlanResponse
 	parseBodyJSON(t, statusBody, &plan)
 	return plan
@@ -456,30 +459,43 @@ func installSkillImport(t *testing.T, rl *runLog, projectID, source, commit stri
 		"confirm":  true,
 		"commit":   commit,
 	}))
-	statusBody := planOrInstallStatus(t, rl, body, http.StatusCreated, "install")
+	statusBody := mustImportStatus(t, body, http.StatusCreated, "install")
 	var install skillImportInstallResponse
 	parseBodyJSON(t, statusBody, &install)
 	return install
 }
 
-// planOrInstallStatus applies the one status rule the two import calls share: the
-// expected status passes, an upstream failure of the *resolution* skips, and
-// anything else fails. 404 `source_not_found` and 502 `source_upstream_error` are
-// what a deployment without GitHub egress returns — the hermetic api compose
-// stack points GITHUB_API_BASE_URL at its GitHub stub, which answers 404 for a
-// real repository, and a container with no route out answers 502.
-func planOrInstallStatus(t *testing.T, rl *runLog, resp *http.Response, want int, call string) string {
+// mustImportStatus is the status rule for both import calls: the expected status,
+// or a failure naming the machine code and body. Once the egress capability is
+// declared there is nothing left to infer from a code — 404 is `source_not_found`
+// (or a scope this caller cannot see), 502 is the server failing to reach the
+// source it was declared to reach, and both are failures. The code is pulled out
+// of the body because `apperror` answers with it, and `source_not_found` says
+// what a bare "404" does not.
+func mustImportStatus(t *testing.T, resp *http.Response, want int, call string) string {
 	t.Helper()
 	body := readBody(t, resp)
-	if resp.StatusCode == want {
-		return body
+	if resp.StatusCode != want {
+		if code := importErrorCode(body); code != "" {
+			t.Fatalf("%s: expected status %d, got %d (%s)\nbody: %s", call, want, resp.StatusCode, code, body)
+		}
+		t.Fatalf("%s: expected status %d, got %d\nbody: %s", call, want, resp.StatusCode, body)
 	}
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadGateway {
-		skipOrFailSkillImport(t, rl, "the server could not resolve the pinned source (%s answered HTTP %d): %s",
-			call, resp.StatusCode, strings.TrimSpace(body))
+	return body
+}
+
+// importErrorCode returns the machine code of an `apperror` body, or "" when the
+// body is not one.
+func importErrorCode(body string) string {
+	var parsed struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
 	}
-	t.Fatalf("%s: expected status %d, got %d\nbody: %s", call, want, resp.StatusCode, body)
-	return ""
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		return ""
+	}
+	return parsed.Error.Code
 }
 
 // fetchProjectSkill reads the project's skill listing and returns the row named
