@@ -1304,6 +1304,9 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	// a human's start signal, so an item that reopens after a run must not carry
 	// the old agent into Backlog — it takes a fresh move. An issue already on the
 	// board keeps the lane a human put it in; a delivery never moves it backwards.
+	// The two closed lanes are the pack's own (`done`, `cancelled`); a close this
+	// dispatcher writes always uses them. An item whose done phase an agent maps
+	// to a custom lane relies on the `closed` delivery to put it back in one.
 	entering := existing == nil || existing.Status == nil ||
 		(p.Action == "reopened" && (status == "cancelled" || status == "done"))
 	if entering {

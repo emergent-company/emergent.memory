@@ -6,9 +6,9 @@ import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 
 A GitHub App source can turn issues into board work. New and reopened issues are
-mirrored onto the board in the `backlog` lane, unassigned; with the default work
-rule nothing runs until a human starts them. There are two entry points over the
-same `GitHubIssue` board item:
+mirrored onto the board in the `backlog` lane; with the default work rule they
+land unassigned and nothing runs until a human starts them. There are two entry
+points over the same `GitHubIssue` board item:
 
 - **From the Board**: move the item out of Backlog into the lane the coding
   agent's work rule triggers on (`ready` by default), or assign it to the agent.
@@ -68,9 +68,9 @@ triggers, and can also carry:
 
 It does not start work unless the agent's rule names the lane the issue lands in
 (the opt-in below): by default a new issue lands in Backlog and waits. To restore
-start-on-ingest deliberately, add `backlog` to that agent's `GitHubIssue` trigger
-statuses — the delivery then starts the run as the issue arrives, and the
-integration claims the issue (below).
+start-on-ingest deliberately, add `backlog` to that agent's `GitHubIssue` rule
+trigger (or to its legacy `triggerStatuses`) — the delivery then starts the run as
+the issue arrives, and the integration claims the issue (below).
 
 The credential is not stored on the trigger. The server mints a short-lived
 installation token at run start and injects it as `GH_TOKEN` into the sandbox.
