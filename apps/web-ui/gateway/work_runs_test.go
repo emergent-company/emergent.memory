@@ -74,7 +74,7 @@ func TestBoardRunRows(t *testing.T) {
 	}
 	// A run that used its whole budget says the budget was fixed at dispatch, so
 	// "120/120" beside an agent configured for 200 does not read as stale config
-	// (#1714).
+	// (#1719).
 	if !strings.Contains(first.BudgetNote, "120 steps was fixed when this run was queued") {
 		t.Errorf("first row budget note = %q", first.BudgetNote)
 	}
@@ -252,7 +252,7 @@ func TestWorkPreviewRunOutcomeRendersMarkdown(t *testing.T) {
 
 // TestWorkPreviewRunBudgetNote pins the rendered note: a run that used its whole
 // step budget says the budget was fixed at dispatch, so "120/120 steps" beside an
-// agent configured for 200 cannot read as stale configuration (#1714). A run that
+// agent configured for 200 cannot read as stale configuration (#1719). A run that
 // finished with room left carries no note.
 func TestWorkPreviewRunBudgetNote(t *testing.T) {
 	body := renderHTML(t, workPreviewRuns([]WorkItemRun{

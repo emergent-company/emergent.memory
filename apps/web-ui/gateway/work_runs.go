@@ -27,7 +27,7 @@ type boardRunRow struct {
 	Steps        string
 	// BudgetNote explains a step budget the run could not reuse, so "120/120
 	// steps" beside an agent configured for more reads as the run's own frozen
-	// budget rather than as a stale configuration (#1714).
+	// budget rather than as a stale configuration (#1719).
 	BudgetNote string
 	PRURL      string
 	Outcome    string
@@ -166,7 +166,7 @@ func boardRunSteps(run WorkItemRun) string {
 // max_steps is frozen on the row when it is queued — it is the invocation
 // snapshot, not a live read of the agent or trigger configuration — so a limit
 // raised afterwards cannot lift an existing run's cap. Without the note "120/120
-// steps" beside an agent configured for 200 read as a stale config (#1714).
+// steps" beside an agent configured for 200 read as a stale config (#1719).
 // Only a run that reached its budget gets the note, so an ordinary completed run
 // stays one line.
 func boardRunBudgetNote(run WorkItemRun) string {

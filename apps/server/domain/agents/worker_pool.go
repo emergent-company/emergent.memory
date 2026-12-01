@@ -27,9 +27,11 @@ type WorkerPool struct {
 	workObjects WorkObjectStore
 
 	// workInvocation re-resolves a source trigger's invocation when a failed or
-	// timed-out item is re-enqueued, so a retry runs under the configuration in
-	// force now rather than the snapshot its first attempt was dispatched with
-	// (nil leaves requeues on that snapshot, e.g. in unit tests; #1714).
+	// timed-out item is re-enqueued, so the retry runs under the trigger row's
+	// current model, context, env and credential request rather than relying only
+	// on the previous attempt's snapshot (#1719). The step budget does not depend
+	// on it — a requeue never inherits the previous run's budget either way. Nil
+	// disables only the re-resolution, e.g. in unit tests.
 	workInvocation WorkInvocationResolver
 
 	// refreshInterval is how often the supervisor reconciles queue configuration.
@@ -84,8 +86,13 @@ func (p *WorkerPool) SetRefreshInterval(d time.Duration) {
 }
 
 // SetWorkInvocationResolver installs the source-trigger invocation resolver the
-// pool re-resolves on requeue. Without it a retried item is re-enqueued from the
-// previous run's snapshot, which would keep its step budget frozen (#1714).
+// pool re-resolves on requeue (#1719). With it, a source-dispatched item's retry
+// reads its trigger row again — so a changed model, context, env allowlist or
+// credential request takes effect. Without it the retry still runs under the
+// configuration in force now (workRunInvocation falls back to the definition's
+// matched work trigger, and the step budget is never inherited), but an item
+// whose trigger row is the only source of its invocation keeps the previous
+// run's snapshot for those fields.
 func (p *WorkerPool) SetWorkInvocationResolver(r WorkInvocationResolver) {
 	p.workInvocation = r
 }

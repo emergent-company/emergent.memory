@@ -25,7 +25,7 @@ func (s headWithProperties) GetHeadObject(context.Context, string, string) (*gra
 	return s.head, nil
 }
 
-// TestReenqueueWorkUsesCurrentStepBudget is the #1714 regression at the enqueue
+// TestReenqueueWorkUsesCurrentStepBudget is the #1719 regression at the enqueue
 // boundary. `kb.agent_runs.max_steps` is a snapshot taken when a run is queued,
 // and the requeue path used to copy the previous attempt's whole invocation — so
 // an item first dispatched at 120 steps kept 120 on every retry, even after the
@@ -43,15 +43,15 @@ func TestReenqueueWorkUsesCurrentStepBudget(t *testing.T) {
 	def, err := repo.ResolveDefinitionForAgent(ctx, agent)
 	require.NoError(t, err)
 
-	// firstAttempt queues the run the retry follows: dispatched under a
-	// 120-step trigger, carrying the credential its lane was minted for.
-	firstAttempt := func(t *testing.T) (subject, runID string) {
+	// firstAttempt queues the run the retry follows: dispatched under the given
+	// step budget, carrying the credential its lane was minted for.
+	firstAttempt := func(t *testing.T, subjectType string, steps int) (subject, runID string) {
 		t.Helper()
 		subject = uuid.NewString()
-		stale := 120
+		stale := steps
 		run, err := repo.CreateRunQueued(ctx, agentID, 1, CreateRunQueuedOptions{
 			SubjectObjectID:   &subject,
-			SubjectObjectType: strPtr("ResearchRequest"),
+			SubjectObjectType: strPtr(subjectType),
 			Invocation: &AgentInvocation{
 				MaxSteps:   &stale,
 				Credential: &AgentCredentialRef{Kind: CredentialKindGitHubApp, Permissions: map[string]string{PermissionContents: "write"}},
@@ -59,7 +59,7 @@ func TestReenqueueWorkUsesCurrentStepBudget(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NotNil(t, run.MaxSteps)
-		require.Equal(t, 120, *run.MaxSteps)
+		require.Equal(t, steps, *run.MaxSteps)
 		require.NoError(t, repo.FailRunWithSteps(ctx, run.ID, "first attempt failed", 3))
 		return subject, run.ID
 	}
@@ -75,7 +75,7 @@ func TestReenqueueWorkUsesCurrentStepBudget(t *testing.T) {
 	}
 
 	t.Run("a raised trigger budget reaches the retry", func(t *testing.T) {
-		subject, prevRunID := firstAttempt(t)
+		subject, prevRunID := firstAttempt(t, "ResearchRequest", 120)
 		fresh := 200
 		pool := &WorkerPool{
 			repo: repo,
@@ -103,7 +103,7 @@ func TestReenqueueWorkUsesCurrentStepBudget(t *testing.T) {
 	})
 
 	t.Run("no resolvable trigger falls back to the live definition", func(t *testing.T) {
-		subject, prevRunID := firstAttempt(t)
+		subject, prevRunID := firstAttempt(t, "ResearchRequest", 120)
 		pool := &WorkerPool{
 			repo:        repo,
 			log:         log,
@@ -115,5 +115,34 @@ func TestReenqueueWorkUsesCurrentStepBudget(t *testing.T) {
 		require.Nil(t, latest.MaxSteps, "an unresolved budget must fall through to the live definition, never the snapshot")
 		require.NotNil(t, latest.RunInvocation)
 		require.NotNil(t, latest.RunInvocation.Credential, "a source-dispatched item keeps its push credential across a retry")
+	})
+
+	t.Run("a review lane is never re-sized down", func(t *testing.T) {
+		// A 56-file diff sized this lane at 116 steps. A same-head source event
+		// then re-upserted it with `changed_files` cleared (its live read failed),
+		// so the fresh sizing falls back to the definition base of 60. Re-sizing
+		// the retry down would review the diff under a budget that no longer
+		// reflects it — the false changes-requested verdict of #1078.
+		subject, prevRunID := firstAttempt(t, ReviewLaneObjectType, 116)
+		reviewDef := *def
+		sixty := 60
+		reviewDef.MaxSteps = &sixty
+		pool := &WorkerPool{
+			repo: repo,
+			log:  log,
+			workObjects: headWithProperties{
+				fakeWorkObjectStore: &fakeWorkObjectStore{},
+				head: &graph.WorkObjectHead{
+					CanonicalID: subject,
+					Type:        ReviewLaneObjectType,
+					Properties:  map[string]any{},
+				},
+			},
+		}
+		pool.reenqueueWork(ctx, log, agent, &reviewDef, subject, projectID, ReviewLaneObjectType, time.Now())
+
+		latest := latestAfterRequeue(t, subject, prevRunID)
+		require.NotNil(t, latest.MaxSteps)
+		require.Equal(t, 116, *latest.MaxSteps, "a review lane's previous budget is a floor, not an inherited budget (#1078)")
 	})
 }
