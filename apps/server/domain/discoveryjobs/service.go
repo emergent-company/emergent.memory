@@ -864,23 +864,18 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		message = fmt.Sprintf("Created new memory schema \"%s\" with %d types", req.PackName, len(req.IncludedTypes))
 		s.log.Info("created new memory schema", slog.String("pack_id", packID.String()))
 
-		// Auto-install schema into project so it appears in installed list.
+		// Auto-install schema into project so it appears in installed list. The
+		// pack row is already written, so a swallowed install failure would tell
+		// the caller "created and installed" for a pack the project does not
+		// hold, and a retry of the same request would hit the unique-name
+		// constraint. Report it instead; the pack id names what was created but
+		// not installed so the caller can install or remove it.
 		if installErr := s.repo.InstallSchemaToProject(ctx, projectID, packID); installErr != nil {
-			s.log.Warn("failed to install schema to project", slog.String("schema_id", packID.String()), slog.Any("err", installErr))
+			return nil, fmt.Errorf("create: install the generated schema %s: %w", packID, installErr)
 		}
 
 		// Generate extraction prompts (keywords, domain description) and write back to schema.
-		discoveredTypes := make([]DiscoveredType, len(req.IncludedTypes))
-		for i, t := range req.IncludedTypes {
-			discoveredTypes[i] = DiscoveredType{
-				TypeName:           t.TypeName,
-				Description:        t.Description,
-				Properties:         t.Properties,
-				RequiredProperties: t.RequiredProperties,
-				ExampleInstances:   t.ExampleInstances,
-				Frequency:          t.Frequency,
-			}
-		}
+		discoveredTypes := includedTypesToDiscovered(req.IncludedTypes)
 		discoveredRels := make([]DiscoveredRelationship, len(req.IncludedRelationships))
 		for i, r := range req.IncludedRelationships {
 			discoveredRels[i] = DiscoveredRelationship{
