@@ -5,7 +5,10 @@ import SwiftUI
 ///
 /// User turns render as right-aligned bubbles, assistant turns left-aligned,
 /// and `tools_executed` records as expandable tool-call cards (name,
-/// arguments, result, error flag). A session the API cannot find renders as
+/// arguments, result, error flag). When the room resolves to a conversation its
+/// plan renders above the timeline as the same ``ChatPlanCard`` the live chat
+/// shows above its composer (`emergent.memory#1739`); a run-backed room has no
+/// conversation, so it draws no plan. A session the API cannot find renders as
 /// an empty timeline rather than an error, and there is no create, edit, or
 /// delete surface anywhere.
 struct SessionDetailView: View {
@@ -13,6 +16,9 @@ struct SessionDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var store = SessionDetailStore()
+    /// The recorded session's plan. ``ChatPlanCard`` loads it from the
+    /// conversation the server reports, and renders nothing while it is empty.
+    @State private var plan = ChatPlanStore()
 
     /// The flattened timeline, built once when a load finishes. Hoisting it out
     /// of the view body is what keeps a settled step's readable result derived
@@ -29,6 +35,7 @@ struct SessionDetailView: View {
             ) {
                 dismiss()
             }
+            ChatPlanCard(store: plan, conversationID: store.conversationID)
             content
         }
         .background(.bg1)
