@@ -920,6 +920,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST
+      path: /api/graph/objects/:id/reclassify
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: POST
       path: /api/graph/objects/:id/restore
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember

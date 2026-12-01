@@ -57,6 +57,9 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware, g
 	objects.DELETE("/:id", h.DeleteObject)
 	objects.POST("/:id/restore", h.RestoreObject)
 	objects.POST("/:id/move", h.MoveObject)
+	// Recovery action for a `thing` unknown-type fallback object: move it to
+	// the type its `_unclassified` marker proposes (#1681).
+	objects.POST("/:id/reclassify", h.ReclassifyObject)
 	objects.GET("/:id/history", h.GetObjectHistory)
 	objects.GET("/:id/edges", h.GetObjectEdges)
 

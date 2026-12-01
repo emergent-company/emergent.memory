@@ -11,10 +11,14 @@ import (
 )
 
 // unclassifiedMarkerKey is the property a `thing`-fallback object carries to
-// record what the extractor proposed and why it was not accepted. The leading
-// underscore is the internal-property convention: merge never treats such a key
-// as a conflict, and the gateway's property editor and display list drop it.
-const unclassifiedMarkerKey = "_unclassified"
+// record what the extractor proposed and why it was not accepted. The shape is
+// owned by the graph package, where the reclassify action reads it back (#1681);
+// extraction imports graph, so the marker is spelled once.
+const (
+	unclassifiedMarkerKey             = graph.UnclassifiedMarkerKey
+	unclassifiedProposedTypeKey       = graph.UnclassifiedProposedTypeKey
+	unclassifiedProposedPropertiesKey = graph.UnclassifiedProposedPropertiesKey
+)
 
 // loadRootObjectSchema resolves the catalogue's reserved root definition as the
 // object schema the `thing` fallback validates a write against.
@@ -82,11 +86,11 @@ func unclassifiedMarker(entity agents.InternalEntity, job *ObjectExtractionJob) 
 		jobID = job.ID
 	}
 	return map[string]any{
-		"proposed_type":       entity.Type,
-		"reason":              QuarantineReasonUnknownType,
-		"job_id":              jobID,
-		"document_id":         documentID,
-		"proposed_properties": proposed,
+		unclassifiedProposedTypeKey:       entity.Type,
+		"reason":                          QuarantineReasonUnknownType,
+		"job_id":                          jobID,
+		"document_id":                     documentID,
+		unclassifiedProposedPropertiesKey: proposed,
 	}
 }
 
