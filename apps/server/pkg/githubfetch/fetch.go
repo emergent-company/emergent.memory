@@ -323,6 +323,9 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
+			if err := checkEntryCollision(dest, target, hdr.Name, true); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return apperror.NewInternal("failed to create archive directory", err)
 			}
@@ -333,6 +336,9 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 			total += hdr.Size
 			if total > maxBytes {
 				return archiveTooLarge()
+			}
+			if err := checkEntryCollision(dest, target, hdr.Name, false); err != nil {
+				return err
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return apperror.NewInternal("failed to create archive parent directory", err)
@@ -382,6 +388,57 @@ func archiveEntryTarget(dest, rawName string) (target string, ok bool, err error
 		return "", false, apperror.NewBadRequest(fmt.Sprintf("unsafe archive: path %q escapes the extraction root", rawName))
 	}
 	return target, true, nil
+}
+
+// checkEntryCollision refuses an entry whose target collides with an entry of a
+// different type: a directory where this entry is a file, a file where it is a
+// directory, or an ancestor that is a file. Such an archive is malformed, so the
+// caller gets the bad-archive 400 instead of the 500 the failed syscall would
+// otherwise raise; a hostile archive must not shape a 500. A same-type duplicate
+// is allowed, last extraction wins.
+//
+// Both the tar and the zip extractor go through it, so the rule cannot drift
+// between the two formats (the zip path grew it first, in #1734).
+func checkEntryCollision(dest, target, name string, wantDir bool) error {
+	// Walk the ancestors of target from dest downwards. MkdirAll creates the
+	// missing levels, so a missing ancestor is not a collision — but the first
+	// one that exists and is not a directory is, including one that is not the
+	// direct parent (a/b/c under a file a), where MkdirAll fails with ENOTDIR.
+	// Walking downwards rather than statting the parent directly is what keeps
+	// that case a 400: statting "a/b" under a file "a" returns ENOTDIR, which
+	// would otherwise look like an internal failure.
+	rel, err := filepath.Rel(dest, filepath.Dir(target))
+	if err != nil {
+		return apperror.NewInternal("failed to inspect archive entry", err)
+	}
+	if rel != "." {
+		cur := dest
+		for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+			cur = filepath.Join(cur, part)
+			info, err := os.Lstat(cur)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					break // no deeper ancestor exists; MkdirAll creates them
+				}
+				return apperror.NewInternal("failed to inspect archive entry", err)
+			}
+			if !info.IsDir() {
+				return invalidArchiveCollision(name)
+			}
+		}
+	}
+
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return apperror.NewInternal("failed to inspect archive entry", err)
+	}
+	if info.IsDir() != wantDir {
+		return invalidArchiveCollision(name)
+	}
+	return nil
 }
 
 // findTopLevelDir returns the single subdirectory of dir (GitHub tarballs wrap

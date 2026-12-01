@@ -554,6 +554,10 @@ func TestFetchArchive_RefusesZipTypeCollision(t *testing.T) {
 		"file then directory": {{name: "bundle/d", body: "x"}, {name: "bundle/d/", mode: fs.ModeDir | 0o755}},
 		"directory then file": {{name: "bundle/d/", mode: fs.ModeDir | 0o755}, {name: "bundle/d", body: "x"}},
 		"file then child":     {{name: "bundle/d", body: "x"}, {name: "bundle/d/child.txt", body: "y"}},
+		"file then nested child": {
+			{name: "bundle/d", body: "x"},
+			{name: "bundle/d/a/child.txt", body: "y"},
+		},
 	}
 	for name, entries := range cases {
 		t.Run(name, func(t *testing.T) {

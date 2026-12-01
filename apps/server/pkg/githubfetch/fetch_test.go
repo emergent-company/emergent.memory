@@ -338,3 +338,49 @@ func TestFetch_TokenSentNeverLeaked(t *testing.T) {
 	assert.Equal(t, "token "+token, gotAuth, "token must be sent as an Authorization header")
 	assert.NotContains(t, err.Error(), token, "token must never appear in an error")
 }
+
+// TestFetch_RefusesTarTypeCollision classifies a malformed tarball as the
+// caller's error: a tar whose entry collides with an earlier entry of another
+// type is a 400, not the 500 a failed syscall would raise. Duplicate same-type
+// names are not exercised here because they are allowed (last extraction wins).
+//
+// The codeload path had no status for this shape before the guard — the failed
+// MkdirAll/OpenFile surfaced as an internal error — so this pins the
+// classification the zip path already answers (#1734).
+func TestFetch_RefusesTarTypeCollision(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string][]tarEntry{
+		"file then directory":    {{name: "bundle/d", body: "x"}, {name: "bundle/d/", typ: tar.TypeDir}},
+		"directory then file":    {{name: "bundle/d/", typ: tar.TypeDir}, {name: "bundle/d", body: "x"}},
+		"file then child":        {{name: "bundle/d", body: "x"}, {name: "bundle/d/child.txt", body: "y"}},
+		"file then nested child": {{name: "bundle/d", body: "x"}, {name: "bundle/d/a/child.txt", body: "y"}},
+	}
+	for name, entries := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ts := servingTarball(t, buildTarGz(t, entries))
+			f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 100)
+			_, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+			t.Cleanup(cleanup)
+			requireAppError(t, err, http.StatusBadRequest)
+		})
+	}
+}
+
+// TestExtractArchiveSafe_AllowsDuplicateSameType pins the other half of the
+// guard: a well-formed archive may name the same path twice at the same type,
+// and the last extraction wins rather than being refused as a collision.
+func TestExtractArchiveSafe_AllowsDuplicateSameType(t *testing.T) {
+	t.Parallel()
+
+	dest := t.TempDir()
+	data := buildTarGz(t, []tarEntry{
+		{name: "bundle/d/", typ: tar.TypeDir},
+		{name: "bundle/d/f.txt", body: "first"},
+		{name: "bundle/d/f.txt", body: "second"},
+	})
+	if err := extractArchiveSafe(bytes.NewReader(data), dest, 100, 1<<20); err != nil {
+		t.Fatalf("same-type duplicate must not be a collision: %v", err)
+	}
+}
