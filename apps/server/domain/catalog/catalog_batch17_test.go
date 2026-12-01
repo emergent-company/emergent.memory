@@ -59,6 +59,33 @@ var batch17Parents = map[string]string{
 	"LegislationObject":                 "Legislation",
 }
 
+// batch17SchemaParents is every rdfs:subClassOf each new type has in schema.org,
+// read from the vocabulary snapshot rather than from this catalogue. Eighteen of
+// the twenty have exactly one parent and the catalogue repeats it; two have two,
+// and the catalogue anchors each at one of them.
+var batch17SchemaParents = map[string][]string{
+	"DataCatalog":                       {"CreativeWork"},
+	"DataFeed":                          {"Dataset"},
+	"CompleteDataFeed":                  {"DataFeed"},
+	"CategoryCodeSet":                   {"DefinedTermSet"},
+	"ArchiveComponent":                  {"CreativeWork"},
+	"HyperToc":                          {"CreativeWork"},
+	"HyperTocEntry":                     {"CreativeWork"},
+	"MathSolver":                        {"CreativeWork"},
+	"Quiz":                              {"LearningResource"},
+	"Syllabus":                          {"LearningResource"},
+	"Credential":                        {"CreativeWork"},
+	"EducationalOccupationalCredential": {"Credential"},
+	"AskPublicNewsArticle":              {"NewsArticle"},
+	"MedicalScholarlyArticle":           {"ScholarlyArticle"},
+	"ReviewNewsArticle":                 {"CriticReview", "NewsArticle"},
+	"EmployerReview":                    {"Review"},
+	"DeclarationOfConformity":           {"Certification"},
+	"DigitalProductPassport":            {"Certification"},
+	"EnvironmentalProductDeclaration":   {"Certification"},
+	"LegislationObject":                 {"Legislation", "MediaObject"},
+}
+
 // batch17Aliases is every alias the batch introduces, mapped to its canonical
 // type. Every one of these words was unowned; TestBatch17AliasOwnership proves
 // that in both directions.
@@ -269,6 +296,52 @@ func TestBatch17ProjectionChains(t *testing.T) {
 	}
 }
 
+// TestBatch17Flattenings pins the two deliberate anchors and proves nothing else
+// in the batch deviates. Both anchors are real schema.org parents, so a
+// flattening here is a choice of branch rather than an invented hierarchy; the
+// test also fails if either class grows or loses a parent upstream while this map
+// goes stale, which a map alone cannot catch.
+func TestBatch17Flattenings(t *testing.T) {
+	cat := loadCat(t)
+
+	documented := map[string]string{
+		// ReviewNewsArticle: also a NewsArticle upstream. Anchored on the review
+		// branch so it inherits the review edges and none of Article's
+		// published_in — a pair difference TestBatch17Relationships asserts.
+		"ReviewNewsArticle": "CriticReview",
+		// LegislationObject: also a MediaObject upstream. Anchored on the legal
+		// branch so it keeps governed_by without a media ancestry it does not use;
+		// the drop costs no pairs, because MediaObject is nobody's endpoint, and
+		// TestBatch17ProjectionChains pins the ancestry it does carry.
+		"LegislationObject": "Legislation",
+	}
+
+	var multiParent []string
+	for _, name := range batch17Types {
+		d, ok := Detail(cat, name)
+		require.True(t, ok, "detail of %s", name)
+		schemaParents := batch17SchemaParents[name]
+		require.NotEmpty(t, schemaParents, "%s has no recorded schema.org parent", name)
+		require.Contains(t, schemaParents, d.Type.Parent,
+			"%s is anchored at %s, which is not one of its schema.org parents %v",
+			name, d.Type.Parent, schemaParents)
+		if len(schemaParents) > 1 {
+			multiParent = append(multiParent, name)
+		}
+	}
+
+	require.ElementsMatch(t, []string{"ReviewNewsArticle", "LegislationObject"}, multiParent,
+		"exactly the two documented types have more than one schema.org parent")
+
+	for name, wantParent := range documented {
+		d, ok := Detail(cat, name)
+		require.True(t, ok, "detail of %s", name)
+		require.Equal(t, wantParent, d.Type.Parent, "%s must be anchored at %s", name, wantParent)
+		require.Greater(t, len(batch17SchemaParents[name]), 1,
+			"%s must still have more than one schema.org parent, or this pin is stale", name)
+	}
+}
+
 // TestBatch17AliasOwnership pins the aliases the batch introduces and proves no
 // existing type lost a word to it.
 func TestBatch17AliasOwnership(t *testing.T) {
@@ -343,11 +416,14 @@ func TestBatch17IconsRenderable(t *testing.T) {
 // new types sitting under CreativeWork, Article, Review, Certification or
 // Legislation.
 //
-// On this base the batch measured +2,732 pairs (26,343 -> 29,075):
-// authored_by +1,120, content_location +820, reviews +406, has_certification
-// +192, part_of_series +140, in_reply_to +40, governed_by +12, published_in +2.
-// The counts are logged, never asserted: the CreativeWork batches that follow
-// land against the same lines, so only floors and the pair checks are pinned.
+// On pack 1.12.0 (384 types, 28,496 pairs — batch 16 already merged) the batch
+// measures +2,788 pairs (28,496 -> 31,284): authored_by +1,120, content_location
+// +820, reviews +442, has_certification +192, part_of_series +140, in_reply_to
+// +60, governed_by +12, published_in +2. Reviews and in_reply_to are larger than
+// the batch's standalone run (+2,732 against 26,343) because it expands over the
+// 18 CreativeWork descendants batch 16 added. The counts are logged, never
+// asserted: the CreativeWork batches that follow land against the same lines, so
+// only floors and the pair checks are pinned.
 func TestBatch17Relationships(t *testing.T) {
 	cat := loadCat(t)
 	for _, pair := range []struct{ name, source, target string }{
@@ -378,12 +454,22 @@ func TestBatch17Relationships(t *testing.T) {
 			"missing relationship %s %s -> %s", pair.name, pair.source, pair.target)
 	}
 
-	// The two flattenings keep the ancestry of the branch they were anchored at
-	// and drop the other one: ReviewNewsArticle is a CriticReview, so it does not
-	// inherit NewsArticle's incident edges, and LegislationObject is a
-	// Legislation, so it is not a MediaObject.
-	require.False(t, hasPair(cat.Relationships, "reviews", "MediaObject", "ReviewNewsArticle"),
-		"ReviewNewsArticle was anchored at CriticReview; it must not carry the dropped branch")
+	// The two flattenings drop the other branch, but only one drop costs pairs, so
+	// only that one can be pinned by a pair assertion.
+	//
+	// ReviewNewsArticle is anchored at CriticReview, so it is not an Article
+	// descendant and inherits no published_in edge; anchored at NewsArticle it
+	// would gain one per Periodical. The positive cases above (both article kinds
+	// carry published_in) prove the absence here is the flattening and not an
+	// empty declaration.
+	require.False(t, hasPair(cat.Relationships, "published_in", "ReviewNewsArticle", "Periodical"),
+		"ReviewNewsArticle is anchored at CriticReview and must not inherit NewsArticle's published_in")
+
+	// LegislationObject's drop of MediaObject costs no pairs at all: MediaObject is
+	// not an endpoint of any relationship declaration in the catalogue, so there is
+	// nothing a pair assertion could see. TestBatch17ProjectionChains pins it
+	// instead, by requiring the ancestors to be exactly [Legislation, CreativeWork,
+	// Thing] and therefore to carry no MediaObject.
 
 	series := 0
 	for _, r := range cat.Relationships {
@@ -391,11 +477,11 @@ func TestBatch17Relationships(t *testing.T) {
 			series++
 		}
 	}
-	// 788 before this batch + 20 new CreativeWork descendants * 7
-	// CreativeWorkSeries descendants = 928. A floor, not an equality: the next
-	// CreativeWork batch raises it by design, and so does any batch that lands
-	// ahead of this one.
-	require.GreaterOrEqual(t, series, 928, "part_of_series lost pairs")
+	// 914 on dev before this batch (788 at 1.11.2, +126 from batch 16) plus 20 new
+	// CreativeWork descendants x 7 CreativeWorkSeries descendants = 1,054. A floor,
+	// not an equality: the next CreativeWork batch raises it by design, and so does
+	// any batch that lands ahead of this one.
+	require.GreaterOrEqual(t, series, 1054, "part_of_series lost pairs")
 	t.Logf("catalog total pairs: %d; part_of_series pairs: %d", len(cat.Relationships), series)
 	require.Less(t, len(cat.Relationships), maxAncestryPairs)
 }
