@@ -107,6 +107,11 @@ tasks:
     cmds:
       - go generate ./cmd/...
 
+  skills:index:
+    desc: Regenerate the agent-skills discovery index and Claude Code marketplace from the built-in catalog
+    cmds:
+      - task: server:gen:agent-skills
+
   cli:install:
     desc: Build and install the memory CLI to ~/.memory/bin/memory
     dir: apps/cli

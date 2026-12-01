@@ -1,0 +1,27 @@
+{
+  "name": "emergent-memory",
+  "owner": {
+    "name": "Emergent Company",
+    "url": "https://github.com/emergent-company"
+  },
+  "plugins": [
+    {
+      "name": "memory",
+      "source": "./",
+      "description": "Built-in Memory skills: graph, query, schemas, agents, blueprints, branches, journal, providers, onboarding, CLI reference, and issue reporting.",
+      "skills": [
+        "./apps/cli/internal/skillsfs/skills/memory-agents",
+        "./apps/cli/internal/skillsfs/skills/memory-blueprints",
+        "./apps/cli/internal/skillsfs/skills/memory-branches",
+        "./apps/cli/internal/skillsfs/skills/memory-cli-reference",
+        "./apps/cli/internal/skillsfs/skills/memory-graph",
+        "./apps/cli/internal/skillsfs/skills/memory-issue-report",
+        "./apps/cli/internal/skillsfs/skills/memory-journal",
+        "./apps/cli/internal/skillsfs/skills/memory-onboard",
+        "./apps/cli/internal/skillsfs/skills/memory-providers",
+        "./apps/cli/internal/skillsfs/skills/memory-query",
+        "./apps/cli/internal/skillsfs/skills/memory-schemas"
+      ]
+    }
+  ]
+}

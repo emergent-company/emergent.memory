@@ -193,6 +193,21 @@ pre-commit:
         - "internal/skillsfs/**/*.md"
       run: bash ../../scripts/preflight/cli-skill-pin.sh
 
+    # The well-known agent-skills discovery index and the Claude Code
+    # marketplace are generated from the same built-in skill catalog as the CLI
+    # skill reference above. This check is otherwise only in the required `ci`
+    # job (through cli-skill-pin.sh); running it here catches a stale artifact
+    # in the same commit that edits a skill or the generator.
+    - name: preflight-agent-skills-index
+      tags: [sandbox]
+      glob:
+        - "apps/cli/internal/skillsfs/**/*.md"
+        - "apps/server/pkg/agentskills/**/*.go"
+        - "apps/server/cmd/gen-agent-skills-index/**/*.go"
+        - "apps/server/domain/skills/agent_skills/**"
+        - ".claude-plugin/**"
+      run: cd apps/server && go run ./cmd/gen-agent-skills-index -check -root ../..
+
     # cli-golangci-lint intentionally lives in the `lint` group, not here:
     # whole-module golangci-lint is too slow for the fast pre-commit path and
     # apps/cli carries pre-existing findings that must not block unrelated
