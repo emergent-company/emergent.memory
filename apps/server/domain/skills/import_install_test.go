@@ -185,6 +185,72 @@ func TestGithubSourceURL(t *testing.T) {
 	assert.Equal(t, "https://github.com/acme/skills", githubSourceURL(Source{Owner: "acme", Repo: "skills"}, ""))
 }
 
+// TestNewImportCandidate_CarriesFrontmatterMetadata: the opaque `metadata:`
+// extension map the parser keeps has to reach the candidate, because the row is
+// what an export reconstructs the frontmatter from.
+func TestNewImportCandidate_CarriesFrontmatterMetadata(t *testing.T) {
+	t.Parallel()
+
+	b := importTestBundle("pdf")
+	b.Frontmatter.Metadata = map[string]any{"author": "acme", "revision": 3}
+	cand := newImportCandidate("pdf", b, nil)
+
+	assert.Equal(t, map[string]any{"author": "acme", "revision": 3}, cand.frontmatterMetadata)
+}
+
+// TestSameFrontmatterMetadata pins the anchor's comparison. The candidate is
+// decoded from YAML (int, nested map) while the row comes back from jsonb through
+// encoding/json (float64), so an identical map must compare equal even though the
+// Go values differ; an edit to any key must not.
+func TestSameFrontmatterMetadata(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		stored    map[string]any
+		candidate map[string]any
+		want      bool
+	}{
+		{
+			name:      "same value across YAML and jsonb types",
+			stored:    map[string]any{"author": "acme", "revision": float64(3), "owner": map[string]any{"team": "docs"}},
+			candidate: map[string]any{"author": "acme", "revision": 3, "owner": map[string]any{"team": "docs"}},
+			want:      true,
+		},
+		{
+			name:      "edited value",
+			stored:    map[string]any{"author": "acme"},
+			candidate: map[string]any{"author": "someone-else"},
+			want:      false,
+		},
+		{
+			name:      "key removed",
+			stored:    map[string]any{"author": "acme", "revision": float64(3)},
+			candidate: map[string]any{"author": "acme"},
+			want:      false,
+		},
+		{
+			name:      "both absent",
+			stored:    nil,
+			candidate: nil,
+			want:      true,
+		},
+		{
+			name:      "empty and absent are the same skill",
+			stored:    nil,
+			candidate: map[string]any{},
+			want:      true,
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, sameFrontmatterMetadata(tc.stored, tc.candidate))
+		})
+	}
+}
+
 // TestNewImportSupport_EmptyAllowlistRefusesArchive: the production support built
 // from a config with no SKILL_IMPORT_ALLOWED_HOSTS allows no non-GitHub host, so
 // an archive source is refused 400 before any request.
