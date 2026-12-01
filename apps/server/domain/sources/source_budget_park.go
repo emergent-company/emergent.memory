@@ -100,26 +100,39 @@ func (d *SourceEventDispatcher) OnWorkBudgetParked(ctx context.Context, ev agent
 }
 
 // publishReviewLaneBudgetUnavailable resolves the lane's source App, mints a
-// repo-scoped installation token, and posts the check. Every failure is
+// repo-scoped installation token, and posts the budget check. Every failure is
 // best-effort: the durable work-item park is the primary truth.
 func (d *SourceEventDispatcher) publishReviewLaneBudgetUnavailable(ctx context.Context, ev agents.WorkBudgetParkedEvent, target reviewLaneBudgetTarget) {
+	conclusion, title, summary := reviewLaneBudgetCheck(ev.AgentName)
+	d.publishReviewLaneCheckUnavailable(ctx, ev.ProjectID, target, conclusion, title, summary)
+}
+
+// publishReviewLaneCheckUnavailable posts a terminal, head-bound `reviewed`
+// check for a review lane that could not be scheduled. It is shared by every
+// caller that owns a lane whose reviewer will not run (a budget park, a disabled
+// agent): without it the required check stays in_progress forever and the pull
+// request looks blocked for no visible reason.
+func (d *SourceEventDispatcher) publishReviewLaneCheckUnavailable(ctx context.Context, projectID string, target reviewLaneBudgetTarget, conclusion, title, summary string) {
+	if d == nil || d.repo == nil || d.newClient == nil {
+		return
+	}
 	sourceID, err := uuid.Parse(target.SourceID)
 	if err != nil {
-		d.logWarn("review lane budget park has an invalid source id", "source_id", target.SourceID, "error", err)
+		d.logWarn("review lane check has an invalid source id", "source_id", target.SourceID, "error", err)
 		return
 	}
 	src, err := d.repo.FindSourceByID(ctx, sourceID)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
-			d.logWarn("could not resolve source for a budget-parked review lane", "source_id", target.SourceID, "error", err)
+			d.logWarn("could not resolve source for an unscheduled review lane", "source_id", target.SourceID, "error", err)
 		}
 		return
 	}
 	// The lane carries the project it belongs to; a mismatched source must not
-	// let one project's park touch another project's checks.
-	if src.ProjectID.String() != ev.ProjectID {
-		d.logWarn("budget-parked review lane source belongs to another project",
-			"source_id", target.SourceID, "project_id", ev.ProjectID)
+	// let one project's lane touch another project's checks.
+	if src.ProjectID.String() != projectID {
+		d.logWarn("unscheduled review lane source belongs to another project",
+			"source_id", target.SourceID, "project_id", projectID)
 		return
 	}
 	if src.AppID == nil || src.ExternalAccountID == nil {
@@ -127,24 +140,23 @@ func (d *SourceEventDispatcher) publishReviewLaneBudgetUnavailable(ctx context.C
 	}
 	installationID, err := strconv.ParseInt(strings.TrimSpace(*src.ExternalAccountID), 10, 64)
 	if err != nil {
-		d.logWarn("budget-parked review lane source has an invalid installation id", "source_id", target.SourceID, "error", err)
+		d.logWarn("unscheduled review lane source has an invalid installation id", "source_id", target.SourceID, "error", err)
 		return
 	}
 	app, err := d.repo.FindSourceAppByID(ctx, *src.AppID)
 	if err != nil {
-		d.logWarn("could not resolve the App for a budget-parked review lane", "source_id", target.SourceID, "error", err)
+		d.logWarn("could not resolve the App for an unscheduled review lane", "source_id", target.SourceID, "error", err)
 		return
 	}
 	token, err := d.mintToken(ctx, app, installationID, target.Repo)
 	if err != nil {
-		d.logWarn("could not mint a token to publish a budget-parked review check",
+		d.logWarn("could not mint a token to publish an unscheduled review check",
 			"repo", target.Repo, "head_sha", target.HeadSHA, "error", err)
 		return
 	}
-	conclusion, title, summary := reviewLaneBudgetCheck(ev.AgentName)
 	if err := d.newClient(d.apiBaseURL, token).CreateReviewedCheck(ctx, target.Repo, target.HeadSHA,
 		conclusion, title, summary); err != nil {
-		d.logWarn("failed to publish the budget-parked reviewed check",
+		d.logWarn("failed to publish the unscheduled reviewed check",
 			"repo", target.Repo, "head_sha", target.HeadSHA, "error", err)
 	}
 }
