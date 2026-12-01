@@ -475,3 +475,40 @@ objectTypeSchemas:
       title: Seat Number
   required:
   - ticket_type
+
+- name: EmployerReview
+  label: Employer Review
+  description: A review of an organization as an employer, written by a current or former employee.
+  category: commerce
+  parent: Review
+  labels:
+  - employer review
+  - workplace review
+  - employee review
+  ui:
+    icon: tabler--message-star
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Short title for the review.
+    review_body:
+      type: string
+      title: Review
+      description: Review text describing the experience of working there.
+    review_rating:
+      type: integer
+      title: Rating
+      description: Numeric rating, typically 1-5.
+      minimum: 1
+      maximum: 10
+    author_name:
+      type: string
+      title: Author
+      description: Reviewer name, optionally anonymised.
+    item_name:
+      type: string
+      title: Employer
+      description: Name of the organization reviewed as an employer.
+  required:
+  - name

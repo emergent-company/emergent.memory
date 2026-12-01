@@ -389,14 +389,15 @@ func TestBatch18IconsRenderable(t *testing.T) {
 // new types sitting under a media object, CreativeWork, Book, PublicationIssue,
 // Periodical or SoftwareApplication.
 //
-// On pack 1.12.0 (384 types, 28,496 pairs) the batch measures +2,657 pairs
-// (28,496 -> 31,153): authored_by +1,176, content_location +861, part_of_series
-// +298, reviews +126, offered_by +106, in_reply_to +63, published_in +16,
-// season_of +4, issue_of +3, and chapter_of, volume_of, part_of_volume and
-// has_track +1 each. Landing after batch 17 it moves the tip by +2,721, because
-// it then expands over that batch's 20 CreativeWork descendants. The catalogue
-// total is logged, never asserted, because the CreativeWork batches that follow
-// land against the same lines.
+// Measured on pack 1.12.1 (404 types, 31,284 pairs, batch 17 merged) this batch
+// moves the tip by +2,721 pairs, to 425 types and 34,005: authored_by +1,176,
+// content_location +861, part_of_series +318, reviews +168, offered_by +106,
+// in_reply_to +63, published_in +18, season_of +4, issue_of +3, and chapter_of,
+// volume_of, part_of_volume and has_track +1 each. Against the batch-16 tip alone
+// it is +2,657 (405 types, 31,153 pairs): the 64-pair difference is batch 17's 20
+// CreativeWork descendants expanding the same declarations, so the chained figure
+// is the one the tip moves by. The catalogue total is logged, never asserted,
+// because later batches land against the same lines.
 func TestBatch18Relationships(t *testing.T) {
 	cat := loadCat(t)
 	for _, pair := range []struct{ name, source, target string }{
@@ -432,11 +433,11 @@ func TestBatch18Relationships(t *testing.T) {
 			series++
 		}
 	}
-	// 914 on dev before this batch (788 at 1.11.2, +126 from batch 16) plus the
-	// batch's measured +298 = 1,212. A floor, not an equality: the next
-	// CreativeWork batch raises it by design, and so does any batch that lands
-	// ahead of this one.
-	require.GreaterOrEqual(t, series, 1212, "part_of_series lost pairs")
+	// 1,054 on dev before this batch (788 at 1.11.2, +126 from batch 16, +140
+	// from batch 17) plus the batch's chained +318 = 1,372. A floor, not an
+	// equality: the next CreativeWork batch raises it by design, and so does any
+	// batch that lands ahead of this one.
+	require.GreaterOrEqual(t, series, 1372, "part_of_series lost pairs")
 	t.Logf("catalog total pairs: %d; part_of_series pairs: %d", len(cat.Relationships), series)
 	require.Less(t, len(cat.Relationships), maxAncestryPairs)
 }
