@@ -184,7 +184,7 @@ jobs:
           # Nothing here needs `task`, `yq`, `goose`, `swag`, node, npm or a real
           # `docker`: swag is `go run github.com/swaggo/swag/cmd/swag@<go.mod
           # version>`, goose is only embedded in the server binary, and the
-          # publish-verification suite drives a stub `docker` on PATH. The one
+          # publish-verification suite points `VERIFY_DOCKER` at a stub. The one
           # step that needed a container — the schema-documentation guard — is
           # gone, because the DBML is build output now.
           missing=()

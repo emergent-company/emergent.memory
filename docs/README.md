@@ -8,7 +8,6 @@ What lives here, and how much to trust it.
 | `docs/public/` | Markdown served through the `/api/docs` endpoint (guides), with categories from `docs/public/index.json`. | **Yes**, via the API |
 | `docs/llms*.md` | The `llms.txt`-style entry points, hand-maintained and synced to the gh-pages root by the docs workflow. | **Yes** |
 
-
 The authoritative source for behaviour is the code (`apps/server/`, `apps/cli/`,
 `apps/web-ui/`, `apps/server/pkg/`). How we build, test, deploy and operate the
 product lives in the separate infrastructure repository, not here.
