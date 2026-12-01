@@ -80,13 +80,13 @@ type ArchiveFetcher struct {
 // archive rather than defaulting to "anything".
 func NewArchiveFetcher(cfg ArchiveConfig) *ArchiveFetcher {
 	if cfg.MaxArchiveBytes == 0 {
-		cfg.MaxArchiveBytes = maxArchiveBytes
+		cfg.MaxArchiveBytes = MaxArchiveBytes
 	}
 	if cfg.MaxExtractedBytes == 0 {
-		cfg.MaxExtractedBytes = maxExtractedBytes
+		cfg.MaxExtractedBytes = MaxExtractedBytes
 	}
 	if cfg.MaxFiles == 0 {
-		cfg.MaxFiles = maxArchiveFiles
+		cfg.MaxFiles = MaxArchiveFiles
 	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = fetchTimeout
@@ -342,7 +342,7 @@ func extractZipSafe(path, dest string, maxFiles int, maxBytes int64) error {
 
 	// OpenReader parses the whole central directory before any per-entry limit
 	// can apply, so the entry-count cap does not bound that parse: the compressed
-	// download cap (maxArchiveBytes) is what bounds it. Failing fast here, before
+	// download cap (MaxArchiveBytes) is what bounds it. Failing fast here, before
 	// the loop, at least refuses a directory that names more entries than the
 	// limit allows without doing any per-entry work. It counts central-directory
 	// records, which is a superset of the entries extracted below (root-record
