@@ -71,6 +71,12 @@ type Config struct {
 	MaxBytes int64
 	// RequestTimeout bounds one request. Default 60s.
 	RequestTimeout time.Duration
+	// Anonymous permits an empty token. It exists for the skill-import resolver,
+	// which must resolve a public repository when the caller supplies no
+	// credential; every other caller keeps the fail-closed rule, because a
+	// source's client without credentials is a configuration error. A client
+	// built with Anonymous still attaches a token when one is supplied.
+	Anonymous bool
 }
 
 // Repo is the repository metadata the connector and resource picker need.
@@ -86,6 +92,28 @@ type Blob struct {
 	SHA  string
 	Size int64
 }
+
+// TreeEntry is one entry of a repository tree as the API reports it: a file
+// ("blob"), a directory ("tree") or a submodule ("commit"), with the git mode
+// that distinguishes a regular file from a symbolic link. Callers that only
+// want files should use ListTree; a caller that must explain why a path cannot
+// be imported (a submodule, a symlinked file) needs the whole entry.
+type TreeEntry struct {
+	Path string
+	Type string
+	Mode string
+	SHA  string
+	Size int64
+}
+
+// IsSubmodule reports whether the entry is a gitlink, i.e. a submodule. Its
+// content lives in another repository, so nothing under it is in this tree.
+func (e TreeEntry) IsSubmodule() bool { return e.Type == "commit" }
+
+// IsSymlink reports whether the entry is a symbolic link (git mode 120000).
+// The archive extractors refuse every non-regular entry, so a symlink can never
+// become an installed file.
+func (e TreeEntry) IsSymlink() bool { return e.Mode == "120000" }
 
 // HTTPError is a non-2xx GitHub API response. Message carries GitHub's own
 // error text (e.g. "Bad credentials"); it never includes the access token.
@@ -121,10 +149,11 @@ func New(creds Credentials) (*Client, error) {
 }
 
 // NewWithConfig builds a client with an explicit configuration. An empty token
-// is rejected here so a misconfigured source fails before any request.
+// is rejected here so a misconfigured source fails before any request, unless
+// cfg.Anonymous says the caller deliberately wants an unauthenticated client.
 func NewWithConfig(creds Credentials, cfg Config) (*Client, error) {
 	token := strings.TrimSpace(creds.Token)
-	if token == "" {
+	if token == "" && !cfg.Anonymous {
 		return nil, errors.New("github: access token is required")
 	}
 
@@ -295,6 +324,26 @@ func linkHasNext(link string) bool {
 // ListTree returns the blobs in a repository at ref. An empty ref resolves the
 // repository's default branch. Directories and submodules are excluded.
 func (c *Client) ListTree(ctx context.Context, repo, ref string) ([]Blob, error) {
+	entries, err := c.ListTreeEntries(ctx, repo, ref)
+	if err != nil {
+		return nil, err
+	}
+	blobs := make([]Blob, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Type != "blob" {
+			continue
+		}
+		blobs = append(blobs, Blob{Path: entry.Path, SHA: entry.SHA, Size: entry.Size})
+	}
+	return blobs, nil
+}
+
+// ListTreeEntries returns every entry of a repository tree at ref — files,
+// directories and submodules — with the git mode each carries. An empty ref
+// resolves the repository's default branch. A caller that only wants files uses
+// ListTree; the full form exists so a caller can say why a path it was asked
+// for cannot be imported (see TreeEntry).
+func (c *Client) ListTreeEntries(ctx context.Context, repo, ref string) ([]TreeEntry, error) {
 	repoPath, err := repoAPIPath(repo)
 	if err != nil {
 		return nil, err
@@ -320,14 +369,17 @@ func (c *Client) ListTree(ctx context.Context, repo, ref string) ([]Blob, error)
 		return nil, ErrTruncatedTree
 	}
 
-	blobs := make([]Blob, 0, len(tree.Tree))
+	entries := make([]TreeEntry, 0, len(tree.Tree))
 	for _, entry := range tree.Tree {
-		if entry.Type != "blob" {
-			continue
-		}
-		blobs = append(blobs, Blob{Path: entry.Path, SHA: entry.SHA, Size: entry.Size})
+		entries = append(entries, TreeEntry{
+			Path: entry.Path,
+			Type: entry.Type,
+			Mode: entry.Mode,
+			SHA:  entry.SHA,
+			Size: entry.Size,
+		})
 	}
-	return blobs, nil
+	return entries, nil
 }
 
 // FetchBlob returns the raw content of one blob, enforcing MaxBytes.
