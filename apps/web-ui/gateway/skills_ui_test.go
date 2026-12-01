@@ -616,6 +616,11 @@ func TestRenderSkillInstallProposal(t *testing.T) {
 			t.Errorf("install proposal panel missing %q", want)
 		}
 	}
+	// An install has no capture confidence; showing "0% confidence" would be
+	// noise that reads like a judgement of the proposal.
+	if strings.Contains(html, "0% confidence") {
+		t.Error("install proposal should not render a capture confidence")
+	}
 }
 
 func TestRenderSkillDetailPage(t *testing.T) {

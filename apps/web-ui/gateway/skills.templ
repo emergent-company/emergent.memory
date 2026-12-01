@@ -166,7 +166,9 @@ templ skillProposalRow(p SkillCaptureProposal) {
 			@ui.Badge(ui.BadgeProps{Label: proposalKindLabel(p.Kind), Variant: proposalKindIntent(p.Kind), Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS})
 			@ui.Badge(ui.BadgeProps{Label: "Pending", Variant: ui.BadgeWarning, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Dot: true})
 			<span class="text-muted text-xs">from { proposalAgentLabel(p) }</span>
-			<span class="text-muted text-xs">{ proposalConfidenceLabel(p.Confidence) }</span>
+			if p.Kind != "install" {
+				<span class="text-muted text-xs">{ proposalConfidenceLabel(p.Confidence) }</span>
+			}
 		</div>
 		if p.Description != "" {
 			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS}) {
