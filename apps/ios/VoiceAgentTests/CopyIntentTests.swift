@@ -30,6 +30,12 @@ struct CopyIntentTests {
         #expect(CopyIntent.objectID("object-42").text == "object-42")
     }
 
+    /// "Copy details" writes the raw error, never prose the app wrapped around it.
+    @Test func aFailureCardCopiesTheRawErrorDetails() {
+        let message = "The agent stopped before replying — a tool call returned an error."
+        #expect(CopyIntent.failureDetails(message).text == message)
+    }
+
     @Test func bothRolesCopyTheIntendedText() {
         let assistant = ChatMessage(id: "a", role: .assistant, text: "**Hi**")
         #expect(assistant.copyIntent == CopyIntent(text: "Hi"))

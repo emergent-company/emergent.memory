@@ -3990,6 +3990,39 @@
         }
       }
     },
+    "chat.failure.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The run failed"
+          }
+        }
+      }
+    },
+    "chat.failure.retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        }
+      }
+    },
+    "chat.failure.copy.details": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy details"
+          }
+        }
+      }
+    },
     "share.inbox.title": {
       "extractionState": "manual",
       "localizations": {

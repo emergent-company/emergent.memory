@@ -92,6 +92,9 @@ struct ChatSessionView: View {
                 guard turn != nil else { return }
                 Task { await recoverUnansweredTurn() }
             }
+            .onChange(of: transport.failedTurn) { _, turn in
+                restoreFailedDraft(turn)
+            }
             .onReceive(session.objectWillChange) { _ in
                 // Only the voice room feeds the transcript from LiveKit; a text
                 // session has no room and must keep its HTTP live turns.
@@ -282,7 +285,11 @@ extension ChatSessionView {
                         .padding(.horizontal, 4 * .grid)
                         .padding(.bottom, 1 * .grid)
                 }
-                if let error = transport.errorMessage {
+                if let failed = transport.failedTurn {
+                    ChatTurnFailureCard(failed: failed, onRetry: retryFailedTurn)
+                        .padding(.horizontal, 4 * .grid)
+                        .padding(.bottom, 1 * .grid)
+                } else if let error = transport.errorMessage {
                     Text(error)
                         .font(MemoryFont.meta)
                         .foregroundStyle(.fgSerious)
