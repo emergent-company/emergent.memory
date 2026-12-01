@@ -1471,9 +1471,11 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		// operator needs to see why a new issue produced no run. Nothing was
 		// written to GitHub and no run was started; the issue still lands on the
 		// board in the initial lane carrying its dispatch provenance, so a human
-		// board move can still start it (issue #1478). Enabling the agent does not
-		// start it by itself: the item is no longer entering, and the lane a human
-		// must move it into is what the rule picks up.
+		// board move can still start it (issue #1478). This branch is reachable
+		// only when the rule picks up the landing lane, so once the agent is
+		// enabled again the reconciler dispatches the item from that lane; the
+		// redelivery itself cannot, because a delivery to an item already on the
+		// board is not an entry.
 		skipCause = fmt.Errorf("sources: issue trigger %s is bound to disabled agent %q; nothing was claimed and no run was started", trigger.ID, agentName)
 		if d.log != nil {
 			d.log.Info("issue dispatch skipped: agent disabled",

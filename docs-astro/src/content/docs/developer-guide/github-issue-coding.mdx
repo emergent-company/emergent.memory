@@ -6,9 +6,9 @@ import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 
 A GitHub App source can turn issues into board work. New and reopened issues are
-mirrored onto the board in the `backlog` lane, unassigned, and nothing runs until
-a human starts them. There are two entry points over the same `GitHubIssue` board
-item:
+mirrored onto the board in the `backlog` lane, unassigned; with the default work
+rule nothing runs until a human starts them. There are two entry points over the
+same `GitHubIssue` board item:
 
 - **From the Board**: move the item out of Backlog into the lane the coding
   agent's work rule triggers on (`ready` by default), or assign it to the agent.
@@ -66,9 +66,10 @@ triggers, and can also carry:
 - a request for a source credential with `contents`/`pull_requests`/`issues`
   write permission
 
-It does not start work on its own: a new issue lands in Backlog and waits. To
-restore start-on-ingest deliberately, add `backlog` to that agent's `GitHubIssue`
-trigger statuses — the delivery then starts the run as the issue arrives, and the
+It does not start work unless the agent's rule names the lane the issue lands in
+(the opt-in below): by default a new issue lands in Backlog and waits. To restore
+start-on-ingest deliberately, add `backlog` to that agent's `GitHubIssue` trigger
+statuses — the delivery then starts the run as the issue arrives, and the
 integration claims the issue (below).
 
 The credential is not stored on the trigger. The server mints a short-lived
@@ -76,7 +77,8 @@ installation token at run start and injects it as `GH_TOKEN` into the sandbox.
 
 An issue edit updates the board item without starting a run. Closing cancels a
 live run and cancels the item; reopening an item a human closed puts it back in
-Backlog, unassigned, and it takes a fresh move.
+Backlog, unassigned, and it takes a fresh move. Under the opt-in rule the reopen
+is an arrival like any other, so it starts a run as it arrives.
 
 ## Issue ownership and claims
 
@@ -91,11 +93,13 @@ A claim is the cross-lane signal on the issue itself: `status: in-progress`, a
 work it reads the live issue and refuses to start if another lane holds it: any
 `status: blocked`, any other `manager:` label, `status: in-progress` without
 `manager: memory-coding`, or an assignee that is not the configured
-`assignee_login` (with `assignee_login` unset, any assignee at all counts as
-someone else's). That check runs when a delivery starts work at ingest, again
-when a run starts for an item the source dispatched, and on a delivery that
-observes an item sitting in `ready` or `in_progress`. The refused item is mirrored
-as blocked with a `claim_conflict` property.
+`assignee_login`. Without `assignee_login` the source has no responsible owner:
+it never claims, so nothing is read and nothing is written. That check runs when
+a delivery starts work at ingest, again when a run starts for an item the source
+dispatched, and on a delivery that observes an item sitting in `ready` or
+`in_progress`. The refused item is mirrored as blocked with a `claim_conflict`
+property; on the first sight of an issue there is no board item yet, so the
+delivery is recorded skipped instead.
 
 When a run starts for an issue this source dispatched, the integration claims it:
 

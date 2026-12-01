@@ -235,7 +235,9 @@
   Backlog into a lane the bound agent's work rule triggers on — for the shipped
   `coding` agent, `ready` — or assigns it, which stays a start signal for every
   definition. A reopen of an item a human closed lands it back in Backlog
-  unassigned, so it takes a fresh move. The delivery still stamps the
+  unassigned, so it takes a fresh move — unless the agent's rule triggers on
+  `backlog` (the opt-in below), where the reopen is an arrival and starts a run
+  as it comes. The delivery still stamps the
   `source_trigger_id` and `dispatched_by` provenance, because the reconciler's
   unassigned-backfill guard skips an issue carrying neither an assignee nor a
   provable trigger row, and the board move needs the lane to route to; mirrored
