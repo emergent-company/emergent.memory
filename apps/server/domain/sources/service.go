@@ -710,7 +710,9 @@ func (s *Service) Get(ctx context.Context, projectID, id uuid.UUID) (*Integratio
 		return nil, err
 	}
 	out := s.toIntegration(src)
-	s.attachWritePrincipals(ctx, projectID, out, src.ID)
+	if err := s.attachWritePrincipals(ctx, projectID, out, src.ID); err != nil {
+		return nil, err
+	}
 	s.fillOAuthAppName(ctx, projectID, out, src.OAuthAppID)
 	// Report the effective scope strategy so the UI can explain an empty
 	// resource listing caused by a scope that cannot list (drive.file without
@@ -1033,14 +1035,18 @@ func (s *Service) Update(ctx context.Context, projectID, id uuid.UUID, req *Upda
 			"source_id", updated.ID.String(),
 			"error", gErr)
 		out := s.toIntegration(updated)
-		s.attachWritePrincipals(ctx, projectID, out, updated.ID)
+		if err := s.attachWritePrincipals(ctx, projectID, out, updated.ID); err != nil {
+			return nil, err
+		}
 		return out, nil
 	}
 	if current.Status != SourceStatusNeedsReconnect {
 		s.resolveSourceNotification(ctx, updated.ProjectID, updated.ID)
 	}
 	out := s.toIntegration(current)
-	s.attachWritePrincipals(ctx, projectID, out, current.ID)
+	if err := s.attachWritePrincipals(ctx, projectID, out, current.ID); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -1423,18 +1429,19 @@ func (s *Service) fillOAuthAppName(ctx context.Context, projectID uuid.UUID, out
 }
 
 // attachWritePrincipals fills the response's principal list. A read failure
-// leaves it empty rather than failing the caller: the list is detail on a
-// response the write already committed, and an empty list reads as "owner only",
-// which is the safe side.
-func (s *Service) attachWritePrincipals(ctx context.Context, projectID uuid.UUID, out *Integration, sourceID uuid.UUID) {
+// fails the response deliberately: the settings form replaces the stored list,
+// so rendering an empty one ("owner only") would revoke every grant on the next
+// save.
+func (s *Service) attachWritePrincipals(ctx context.Context, projectID uuid.UUID, out *Integration, sourceID uuid.UUID) error {
 	if out == nil {
-		return
+		return nil
 	}
 	principals, err := s.repo.ListWritePrincipals(ctx, projectID, []uuid.UUID{sourceID})
 	if err != nil {
-		return
+		return apperror.NewInternal("load source write principals", err)
 	}
 	out.WritePrincipals = writePrincipalsFromGraph(principals[sourceID])
+	return nil
 }
 
 // toIntegration maps a persisted source to the SDK integration shape. It never

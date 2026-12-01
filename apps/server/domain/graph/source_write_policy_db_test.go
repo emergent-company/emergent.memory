@@ -219,11 +219,11 @@ func TestExclusiveSourceRefusesMergeIntoOwnedTarget(t *testing.T) {
 	}}
 
 	// Shared (the default) does not refuse the merge.
-	require.NoError(t, svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, summaries,
+	require.NoError(t, svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, "enrich", "enrich", summaries,
 		map[uuid.UUID]*graph.BranchObjectHead{target.CanonicalID: target}))
 
 	setSourceWritePolicy(t, ctx, db, sourceID, "exclusive")
-	err := svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, summaries,
+	err := svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, "enrich", "enrich", summaries,
 		map[uuid.UUID]*graph.BranchObjectHead{target.CanonicalID: target})
 	requireSourceOwnedRefusal(t, err)
 
@@ -233,8 +233,80 @@ func TestExclusiveSourceRefusesMergeIntoOwnedTarget(t *testing.T) {
 		TargetHeadID: &target.ID,
 		Status:       "unchanged",
 	}}
-	require.NoError(t, svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, unchanged,
+	require.NoError(t, svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, "enrich", "enrich", unchanged,
 		map[uuid.UUID]*graph.BranchObjectHead{target.CanonicalID: target}))
+}
+
+// TestExclusiveSourceRefusesSimilarAbsorption covers the similarity path: an
+// object absorbed into an existing target versions that target, and a similarity
+// summary names its target through SimilarTargetID rather than CanonicalID. Left
+// out of the lookup, the absorption would write an exclusive source's target
+// without ever asking the policy (#1701).
+func TestExclusiveSourceRefusesSimilarAbsorption(t *testing.T) {
+	ctx, db, _, svc, projectID := setupProvenanceTest(t)
+	sourceID := createTestSource(t, ctx, db, projectID, "similar-owner")
+	setSourceWritePolicy(t, ctx, db, sourceID, "exclusive")
+
+	target := &graph.BranchObjectHead{
+		ID:            uuid.New(),
+		CanonicalID:   uuid.New(),
+		Type:          "Person",
+		DataClass:     graph.DataClassSource,
+		OwnerSourceID: &sourceID,
+	}
+	targets := map[uuid.UUID]*graph.BranchObjectHead{target.CanonicalID: target}
+
+	// The summary's canonical is the source object, which is not on the target:
+	// only SimilarTargetID names the object being absorbed into.
+	similar := []*graph.BranchMergeObjectSummary{{
+		CanonicalID:     uuid.New(),
+		Status:          "similar",
+		Resolution:      "absorbed-enrich",
+		SimilarTargetID: &target.CanonicalID,
+	}}
+	requireSourceOwnedRefusal(t,
+		svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, "enrich", "enrich", similar, targets))
+
+	// A similarity parked for review writes nothing, so it must not refuse the
+	// merge.
+	for _, action := range []string{"suggest", ""} {
+		require.NoError(t,
+			svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, "enrich", action, similar, targets),
+			"similarity action %q writes nothing", action)
+	}
+
+	// A conflict the strategy refuses as a whole (block) or keeps on the target
+	// (preserve_target) writes nothing either.
+	conflict := []*graph.BranchMergeObjectSummary{{
+		CanonicalID:  target.CanonicalID,
+		TargetHeadID: &target.ID,
+		Status:       "conflict",
+		Resolution:   "skipped",
+	}}
+	require.NoError(t,
+		svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, "block", "enrich", conflict, targets))
+	require.NoError(t,
+		svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, "preserve_target", "enrich", conflict, targets))
+
+	// A resolved conflict does version the target and is refused.
+	conflict[0].Resolution = "enriched"
+	requireSourceOwnedRefusal(t,
+		svc.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, "enrich", "enrich", conflict, targets))
+}
+
+// TestAdoptedOwnershipIsGated pins the adopted data class: a source that took a
+// synthesized object into its own write path owns it, so its exclusive policy
+// applies exactly like a source-classified row.
+func TestAdoptedOwnershipIsGated(t *testing.T) {
+	ctx, db, repo, _, projectID := setupProvenanceTest(t)
+	sourceID := createTestSource(t, ctx, db, projectID, "adopting-owner")
+	setSourceWritePolicy(t, ctx, db, sourceID, "exclusive")
+
+	head := &graph.GraphObject{DataClass: graph.DataClassAdopted, OwnerSourceID: &sourceID}
+	requireSourceOwnedRefusal(t, repo.GuardSourceOwnedWrite(ctx, db, projectID, head, nil))
+
+	owner := sourceID.String()
+	require.NoError(t, repo.GuardSourceOwnedWriteForSource(ctx, db, projectID, head, &owner, nil))
 }
 
 // insertWritePrincipal stores one additional writer for a source, the way the

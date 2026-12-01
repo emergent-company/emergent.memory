@@ -3112,7 +3112,7 @@ Table "kb"."sources" {
   "mcp_slug" text
   "app_id" uuid
   "external_account_id" text
-  "write_policy" text [not null, default: 'shared', note: 'Whether the objects this source owns are editable by other writers: shared (pre-#1701, any writer versions them) or exclusive (only this source\'s changeset may change them; every other write is refused with 409 source_owned)']
+  "write_policy" text [not null, default: 'shared', note: 'Whether the objects this source owns are editable by other writers: shared (pre-#1701, any writer versions them) or exclusive (only this source\'s changeset and the principals in kb.source_write_principals may change them; other content writes are refused with 409 source_owned). Work state (status, assignee) is never gated']
 
   Indexes {
     (app_id, external_account_id) [name: "idx_sources_app_account"]

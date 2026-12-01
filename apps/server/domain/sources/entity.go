@@ -56,13 +56,15 @@ const (
 )
 
 // Write policy values (kb.sources.write_policy). The policy decides whether the
-// objects a source owns are a mirror only that source may change (#1701):
+// objects a source owns are a mirror only it may change (#1701):
 //
 //   - shared: the pre-#1701 behaviour. Any writer may version a source-owned
 //     object; the new version inherits the owner stamp.
 //   - exclusive: a source-owned object is read-only to every writer except the
-//     owning source's changeset. PATCH, upsert, tombstone, status change and
-//     branch merge are refused with 409 source_owned.
+//     owning source's changeset and the principals in kb.source_write_principals
+//     (project, role, user, agent). PATCH, upsert, tombstone, delete and branch
+//     merge are refused with 409 source_owned. Work state (status, assignee) is
+//     platform-owned and is never gated.
 //
 // shared is the column default, so a source that does not opt in keeps the old
 // behaviour.
@@ -157,7 +159,8 @@ type Source struct {
 	SyncIntervalMinutes *int       `bun:"sync_interval_minutes" json:"syncIntervalMinutes,omitempty"`
 	// WritePolicy decides whether the objects this source owns are editable by
 	// other writers. shared (the default) keeps the pre-#1701 behaviour;
-	// exclusive refuses every non-changeset write with 409 source_owned.
+	// exclusive refuses every non-owner write except the principals in
+	// kb.source_write_principals, with 409 source_owned. Work state is exempt.
 	WritePolicy string         `bun:"write_policy,notnull,default:'shared'" json:"writePolicy"`
 	Cursor      map[string]any `bun:"cursor,type:jsonb,notnull" json:"cursor"`
 	Status      string         `bun:"status,notnull" json:"status"`

@@ -281,7 +281,7 @@ func applySourceOwnership(obj *GraphObject, writerSourceID *string) {
 // converges), but ownership must never migrate from one source to another just
 // because a different source wrote the same reference under a shared policy.
 func applySourceOwnershipIfUnowned(obj, head *GraphObject, writerSourceID *string) {
-	if head != nil && head.DataClass == DataClassSource && head.OwnerSourceID != nil {
+	if head != nil && sourceOwnedClass(head.DataClass) && head.OwnerSourceID != nil {
 		return
 	}
 	applySourceOwnership(obj, writerSourceID)
@@ -311,9 +311,18 @@ func sourceWorkLocalPatch(req *PatchGraphObjectRequest) bool {
 	return true
 }
 
+// sourceOwnedClass reports whether a data class means a source owns the row.
+// 'adopted' is a source that took a synthesized object into its own write path
+// (changeset.go), and it carries an owner too — so it is owned by the same rule,
+// and a merge that turns a source row into an adopted one does not escape the
+// policy.
+func sourceOwnedClass(class string) bool {
+	return class == DataClassSource || class == DataClassAdopted
+}
+
 // sourceOwned reports whether head is a row a live source owns.
 func sourceOwned(head *GraphObject) bool {
-	return head != nil && head.DataClass == DataClassSource && head.OwnerSourceID != nil
+	return head != nil && sourceOwnedClass(head.DataClass) && head.OwnerSourceID != nil
 }
 
 // GuardSourceOwnedWrite refuses a write that would version a source-owned object
@@ -380,12 +389,16 @@ func (r *Repository) GuardSourceOwnedWriteForSource(ctx context.Context, db bun.
 // able to finish the source-owned half.
 //
 // Only summaries that actually write are considered — an unchanged object, an
-// already-merged ledger row, or an addition with no target head cannot change a
-// target object. The owner policies and principal lists are read in one query
-// each.
+// already-merged ledger row, a pair parked for review, or a merge a conflict
+// strategy refuses as a whole cannot change a target object. A similarity
+// absorption writes the target head it absorbs into, which it names through
+// SimilarTargetID rather than CanonicalID, so the head lookup follows that too.
+// The owner policies and principal lists are read in one query each.
 func (s *Service) RefuseMergeOverExclusiveSourceObjects(
 	ctx context.Context,
 	projectID uuid.UUID,
+	conflictStrategy string,
+	similarityAction string,
 	summaries []*BranchMergeObjectSummary,
 	targetObjects map[uuid.UUID]*BranchObjectHead,
 ) error {
@@ -397,17 +410,11 @@ func (s *Service) RefuseMergeOverExclusiveSourceObjects(
 	owners := make(map[uuid.UUID]bool)
 	heads := make(map[uuid.UUID]*BranchObjectHead)
 	for _, sum := range summaries {
-		switch sum.Status {
-		case "unchanged", "merged":
+		if !mergeSummaryWrites(sum, conflictStrategy, similarityAction) {
 			continue
 		}
-		var head *BranchObjectHead
-		if targetObjects[sum.CanonicalID] != nil {
-			head = targetObjects[sum.CanonicalID]
-		} else if sum.TargetHeadID != nil {
-			head = byID[*sum.TargetHeadID]
-		}
-		if head == nil || head.DataClass != DataClassSource || head.OwnerSourceID == nil {
+		head := mergeSummaryTargetHead(sum, targetObjects, byID)
+		if head == nil || !sourceOwnedClass(head.DataClass) || head.OwnerSourceID == nil {
 			continue
 		}
 		owners[*head.OwnerSourceID] = true
@@ -429,10 +436,11 @@ func (s *Service) RefuseMergeOverExclusiveSourceObjects(
 	if err != nil {
 		return err
 	}
-	// A merge has no actor argument: the identity comes from the context, which
-	// the HTTP merge handler stamps with the authenticated user. An internal or
-	// extraction merge carries no user and therefore matches only a project or
-	// agent principal, which is the safe side.
+	// A merge has no actor argument: the identity comes from the context. The
+	// HTTP merge handler and the MCP merge tool stamp the authenticated user, and
+	// a per-agent MCP endpoint stamps the agent. An internal or extraction merge
+	// carries neither, which matches only a project or agent principal — the safe
+	// side.
 	actor := sourceWriteActorFromContext(ctx, nil)
 	if actor.Type == ActorUser && actor.ID != nil {
 		role, err := s.repo.projectRole(ctx, s.repo.DB(), projectID, *actor.ID)
@@ -452,4 +460,56 @@ func (s *Service) RefuseMergeOverExclusiveSourceObjects(
 		return sourceOwnedWriteRefusal(owner)
 	}
 	return nil
+}
+
+// mergeSummaryWrites reports whether applying one object summary versions a
+// target object. It has to agree with applyMerge: a false answer would let a
+// write through unchecked, so anything the status and policy cannot prove is a
+// no-op counts as a write.
+func mergeSummaryWrites(sum *BranchMergeObjectSummary, conflictStrategy, similarityAction string) bool {
+	switch sum.Status {
+	case "unchanged", "merged":
+		return false
+	case "conflict":
+		// A conflict either blocks the whole merge (nothing is applied) or keeps
+		// the target as it is; neither versions a target object.
+		switch conflictStrategy {
+		case "block", "preserve_target":
+			return false
+		}
+		// Newest-wins with a tie (or an unresolvable reconcile) parks the pair
+		// for review. The pre-compute pass records that as "skipped".
+		return sum.Resolution != "skipped"
+	case "similar":
+		// applyMerge recomputes the action from the judge verdict and the preset;
+		// "suggest" (and the empty action of the manual presets) writes nothing.
+		action := similarityActionForSummary(sum, similarityAction)
+		return action != "suggest" && action != ""
+	}
+	return true
+}
+
+// mergeSummaryTargetHead resolves the target-branch HEAD a summary would write.
+// CanonicalID is the source object's canonical, which is not on the target for
+// an addition or a similarity match, so the summary's own target pointers are
+// checked as well.
+func mergeSummaryTargetHead(
+	sum *BranchMergeObjectSummary,
+	targetObjects map[uuid.UUID]*BranchObjectHead,
+	byID map[uuid.UUID]*BranchObjectHead,
+) *BranchObjectHead {
+	// SimilarTargetID and SameEntityTargetID are canonical ids; TargetHeadID is
+	// the physical row. Try the canonical map first, then the physical index.
+	for _, id := range []*uuid.UUID{sum.SimilarTargetID, sum.SameEntityTargetID, sum.TargetHeadID} {
+		if id == nil {
+			continue
+		}
+		if head := targetObjects[*id]; head != nil {
+			return head
+		}
+		if head := byID[*id]; head != nil {
+			return head
+		}
+	}
+	return targetObjects[sum.CanonicalID]
 }

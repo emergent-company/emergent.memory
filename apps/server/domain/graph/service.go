@@ -2126,12 +2126,6 @@ func (s *Service) Delete(ctx context.Context, projectID, id uuid.UUID, actorID *
 		return apperror.ErrBadRequest.WithMessage("object already deleted")
 	}
 
-	// Tombstoning is a version write like any other, so an exclusive source's
-	// object cannot be deleted by a non-source writer (#1701).
-	if err := s.repo.GuardSourceOwnedWrite(ctx, s.repo.DB(), projectID, current, actorID); err != nil {
-		return err
-	}
-
 	tx, err := s.repo.BeginTx(ctx)
 	if err != nil {
 		return apperror.ErrDatabase.WithInternal(err)
@@ -2142,6 +2136,11 @@ func (s *Service) Delete(ctx context.Context, projectID, id uuid.UUID, actorID *
 		return err
 	}
 
+	// Tombstoning is a version write like any other, so an exclusive source's
+	// object cannot be deleted by a non-source writer (#1701). The check runs
+	// after the lock and against the HEAD that is actually tombstoned: reading it
+	// before the lock would let a concurrent write change the head (and its
+	// owner) under the decision.
 	if branchID != nil {
 		// Branch-scoped delete: try to get branch-local HEAD first.
 		// If none exists, fall back to main HEAD and create a branch-local tombstone.
@@ -2156,11 +2155,17 @@ func (s *Service) Delete(ctx context.Context, projectID, id uuid.UUID, actorID *
 			if merr != nil {
 				return merr
 			}
+			if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, mainHead, actorID); err != nil {
+				return err
+			}
 			if err := s.repo.SoftDeleteOnBranch(ctx, tx.Tx, mainHead, branchID, actorType, actorID, reason); err != nil {
 				return err
 			}
 			current = mainHead
 		} else {
+			if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, branchHead, actorID); err != nil {
+				return err
+			}
 			if err := s.repo.SoftDelete(ctx, tx.Tx, branchHead, actorType, actorID, reason); err != nil {
 				return err
 			}
@@ -2170,6 +2175,9 @@ func (s *Service) Delete(ctx context.Context, projectID, id uuid.UUID, actorID *
 		// Main branch delete: re-fetch HEAD after lock.
 		current, err = s.repo.GetHeadByCanonicalID(ctx, tx.Tx, projectID, current.CanonicalID, nil)
 		if err != nil {
+			return err
+		}
+		if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, current, actorID); err != nil {
 			return err
 		}
 		if err := s.repo.SoftDelete(ctx, tx.Tx, current, actorType, actorID, reason); err != nil {
@@ -5643,7 +5651,7 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 	// refused before anything is written (#1701). A dry run still reports the
 	// plan — previewing is how a caller discovers the conflict.
 	if req.Execute {
-		if err := s.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, objectSummaries, targetObjects); err != nil {
+		if err := s.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, strategy, settings.SimilarityAction, objectSummaries, targetObjects); err != nil {
 			return nil, err
 		}
 	}
