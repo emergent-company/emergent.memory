@@ -29,12 +29,36 @@ on:
         required: false
         type: string
         default: ""
+      # The container runtime the `sandbox` job requests. An explicit input, not
+      # an inference from `github.event_name`: inside a called workflow that is
+      # the *caller's* event, so a manual re-dispatch of promotion.yml would
+      # otherwise make the called job demand runsc and fail on the five
+      # runc-only slots (#1647). A caller that passes nothing -- promotion.yml
+      # does -- gets `standard`, the runtime the required promotion gate must be
+      # able to run anywhere.
+      sandbox_runtime:
+        description: "Container runtime for the sandbox job: standard or gvisor"
+        required: false
+        type: string
+        default: standard
   workflow_dispatch:
     inputs:
       TEST_RUN:
         description: "Optional -run filter (e.g. TestCLIInstalled_Version)"
         required: false
         default: ""
+      # A direct dispatch is where the production-runtime proof lives, so it asks
+      # for runsc by default. Nothing schedules a dispatch of this workflow
+      # (#1543), so this is a human-triggered run, not the path that reports the
+      # required `promotion` check.
+      sandbox_runtime:
+        description: "Container runtime for the sandbox job"
+        required: false
+        type: choice
+        options:
+          - standard
+          - gvisor
+        default: gvisor
 
 # Serialise runs on the same ref instead of cancelling the in-flight one.
 # Cancelling a running e2e job is precisely what strands a compose project on the
@@ -712,38 +736,49 @@ jobs:
   #
   # Runtime: the suite selects it from MEMORY_SANDBOX_RUNTIME (product #1633,
   # which also runs TestSkillMaterializationE2E under runc *and* runsc). Which
-  # runtime this job asks for depends on *why* it is running, because the
-  # `memory` pool is not homogeneous: it spans two Linux hosts and only one
-  # advertises `runsc` — two of the seven slots — and every runner exposes
-  # exactly `self-hosted, Linux, X64, memory` with no host label, so a job cannot
-  # ask for the runsc half. Adding that label is a fleet-owned change, tracked
-  # outside this repository.
+  # runtime this job asks for is the `sandbox_runtime` input declared above, not
+  # an inference from `github.event_name`: inside a called workflow that is the
+  # *caller's* event, so a manual re-dispatch of promotion.yml used to make this
+  # job demand runsc and look like a real failure on the five runc-only slots
+  # (#1647). The defaults are:
+  #
+  #   * `workflow_call` (the promotion gate) and `push` default to `standard`,
+  #     so a promotion cannot fail on the luck of the draw;
+  #   * `workflow_dispatch` defaults to `gvisor`, so a direct dispatch is where
+  #     the production-runtime proof lives.
+  #
+  # That matters because the `memory` pool is not homogeneous: it spans two Linux
+  # hosts and only one advertises `runsc` -- two of the seven slots -- and every
+  # runner exposes exactly `self-hosted, Linux, X64, memory` with no host label,
+  # so a job cannot ask for the runsc half. Adding that label is a fleet-owned
+  # change, tracked outside this repository.
   #
   # Until it exists, an unconditional runsc requirement would make whichever gate
   # invokes this job depend on runner assignment: promotion.yml calls this
   # workflow, and `promotion` is the required check on `dev -> main`, so ~5 runs
-  # in 7 would go red for a reason unrelated to the change under review. The job
-  # is therefore deterministic per event:
+  # in 7 would go red for a reason unrelated to the change under review.
   #
-  #   * every non-dispatch trigger (`workflow_call`, which is the promotion
-  #     gate, plus `push` and `pull_request`) runs `standard` only — no runsc
-  #     request and no runsc assertion, so a promotion cannot fail on the luck of
-  #     the draw;
-  #   * `workflow_dispatch` asks for the production runtime, runsc, asserts the
-  #     daemon advertises it, and additionally requires the `gvisor`
-  #     materialisation subtest and its `runtime "runsc"` log line. That
-  #     dispatched run is where the production-runtime proof lives.
-  #
-  # The heavier lifecycle/warm-pool/MCP suite still runs on both; only the
-  # runtime differs. Whether the gVisor half of the matrix is required is the same
-  # condition in all three places below (step `if:`, env, greps) so they cannot
-  # drift apart.
+  # A `gvisor` run asserts the daemon advertises runsc and additionally requires
+  # the `gvisor` materialisation subtest and its `runtime "runsc"` log line. The
+  # heavier lifecycle/warm-pool/MCP suite runs on both; only the runtime differs.
+  # The job-level `env:` below is the one place the requested runtime is
+  # normalised: the step gate, the value the tests read, and the assertion block
+  # all read that same variable, so they cannot drift apart.
   # ───────────────────────────────────────────────────────────────────────────
   sandbox:
     name: Sandbox Docker E2E
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, linux, x64, memory]
     timeout-minutes: 20
+
+    env:
+      # The one normalisation point for this job's runtime. `push` has no input
+      # value, so it falls back to `standard`; a `workflow_call` caller that
+      # passes nothing gets the `workflow_call` default (`standard`); a direct
+      # dispatch gets its default (`gvisor`). The step gate below, the value the
+      # tests read, and the assertions all read this variable, so no one of them
+      # can drift from the others.
+      MEMORY_SANDBOX_RUNTIME: ${{ inputs.sandbox_runtime || 'standard' }}
 
     steps:
       - name: Checkout
@@ -759,13 +794,12 @@ jobs:
           cache: false
 
       - name: Require the runsc runtime
-        # Dispatch-only, because it is the only trigger that asks for the
-        # production runtime. A daemon that cannot provide it must fail here, in
-        # one line, rather than as a filesystem assertion inside a
-        # materialisation subtest. `workflow_call` (the promotion gate), `push`
-        # and `pull_request` run `standard` and skip this step by design — see
-        # the job comment above.
-        if: github.event_name == 'workflow_dispatch'
+        # Runs exactly when this run asked for the production runtime, i.e. a
+        # dispatch (or a caller that forwards `gvisor`) -- never the required
+        # promotion gate. A daemon that cannot provide it must fail here, in one
+        # line, rather than as a filesystem assertion inside a materialisation
+        # subtest.
+        if: env.MEMORY_SANDBOX_RUNTIME == 'gvisor'
         run: |
           runtimes=$(docker info --format '{{json .Runtimes}}')
           echo "$runtimes"
@@ -793,12 +827,8 @@ jobs:
           # Module mode, like every other job that builds this binary: the
           # workspace's MVS union is not what ships.
           GOWORK: "off"
-          # The runtime this run asks for. Only a dispatch asks for the
-          # production runtime; every gate-driven run uses the fallback so the
-          # required promotion check never depends on which half of the pool the
-          # job draws. The value is read again below to decide which
-          # subtests must have passed.
-          MEMORY_SANDBOX_RUNTIME: ${{ github.event_name == 'workflow_dispatch' && 'gvisor' || 'standard' }}
+          # MEMORY_SANDBOX_RUNTIME comes from the job-level env above -- the same
+          # value the step gate above and the assertions below read.
         run: |
           set -o pipefail
           # skipWithoutDocker turns a missing daemon into a skip, and a skip is
