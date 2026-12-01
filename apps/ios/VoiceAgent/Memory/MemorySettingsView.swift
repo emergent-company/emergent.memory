@@ -20,7 +20,9 @@ struct MemorySettingsView: View {
                 header()
                 MemoryProjectsSection(onAddProject: onAddProject)
                 MemoryAppearanceSection()
-                MemoryAgentSection()
+                #if !os(macOS)
+                    MemoryAgentSection()
+                #endif
                 MemoryAboutSection()
             }
             .padding(4 * .grid)
