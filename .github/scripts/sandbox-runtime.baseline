@@ -1,0 +1,18 @@
+# Workflow sites that still gate on the raw sandbox runtime, for
+# sandbox-runtime.test.sh (#1678).
+#
+# SHRINKING list, not a waiver. Every entry is the bug: the e2e `sandbox` job
+# compares the raw `sandbox_runtime` input with the literal `gvisor`, while the
+# suite it gates accepts five spellings for two runtimes (empty/standard/runc,
+# gvisor/runsc), so a caller forwarding `runsc` skips the runner assertion and
+# both post-run greps and dies later inside a materialisation subtest (#1647).
+#
+# The fix is a normalisation step plus two gate lines in
+# .github/workflows/e2e.yml -- and that is the one tree a coding-agent lane
+# cannot push: the GitHub App installation token has no `workflows` permission,
+# so any push touching .github/workflows/** is refused by the remote (the same
+# constraint scripts/preflight/fetch-hygiene.baseline records). The entry is a
+# TODO handed to a human, not a permanent exemption: the same PR that applies
+# the workflow change deletes this line, and the guard fails on a stale entry,
+# so the list can only shrink.
+.github/workflows/e2e.yml
