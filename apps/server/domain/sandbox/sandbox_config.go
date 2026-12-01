@@ -322,6 +322,31 @@ func NormalizeSandboxConfigForWrite(incoming, existing map[string]any) []string 
 		delete(incoming, "git_token")
 	}
 
+	// A credential source is an id, not a name, so a typo must fail the write rather
+	// than persist and surface later as a run that silently falls back to the
+	// deployment-global PAT. Validate() states that rule, but only the
+	// PUT …/sandbox-config handler calls it: definition create/update,
+	// SetAgentOverride and blueprint apply all persist through this funnel, so the
+	// check belongs here too.
+	if raw, ok := incoming["git_credential_source_id"]; ok {
+		s, isString := raw.(string)
+		value := strings.TrimSpace(s)
+		switch {
+		case raw == nil || (isString && value == ""):
+			// Empty clears the field rather than storing an empty string.
+			delete(incoming, "git_credential_source_id")
+		default:
+			// A non-string is not coerced: it is a malformed write like any other.
+			if id, err := uuid.Parse(value); err != nil || id == uuid.Nil {
+				errs = append(errs, "git_credential_source_id must be a source UUID (or empty)")
+				// Defense in depth: never persist a value the caller was told to fix.
+				delete(incoming, "git_credential_source_id")
+			} else {
+				incoming["git_credential_source_id"] = value
+			}
+		}
+	}
+
 	// Secret env vars. Only normalized when the incoming map carries an env_vars
 	// object; a full-replace write that omits env_vars clears stored env vars.
 	if env, ok := incoming["env_vars"].(map[string]any); ok {
