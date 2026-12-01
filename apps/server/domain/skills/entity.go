@@ -26,6 +26,14 @@ const (
 	// SourceInstall marks a skill an agent proposed and a human approved. It is
 	// agent-initiated (CreatedBy is "agent") but not a capture-lesson.
 	SourceInstall = "install"
+
+	// The three values an install from a source records (design D2). They name
+	// the *kind* of origin; the identity, revision and location live in
+	// OriginID, OriginCommit and SourceURL. Nothing switches on these values, so
+	// adding them is inert for existing readers.
+	SourceGitHub    = "github"
+	SourceArchive   = "archive"
+	SourceWellKnown = "well-known"
 )
 
 // Skill represents a row in kb.skills.
@@ -51,7 +59,7 @@ type SkillMetadata struct {
 	// Provenance fields. These are preserved verbatim by the server on update and
 	// never inferred or overwritten, with the exception of ContentHash which is
 	// always computed server-side from the skill content at write time.
-	Source  string `json:"source,omitempty"`  // manual | cli | blueprint | agent | marketplace
+	Source  string `json:"source,omitempty"`  // manual | cli | blueprint | agent | marketplace | install | github | archive | well-known
 	License string `json:"license,omitempty"` // SPDX identifier or free text
 	// Compatibility and AllowedTools are the agentskills.io optional fields, kept
 	// so an import is queryable and an export can reconstruct the frontmatter.
@@ -62,6 +70,19 @@ type SkillMetadata struct {
 	OriginID      string   `json:"origin_id,omitempty"`    // external identifier of the source skill
 	ContentHash   string   `json:"content_hash,omitempty"` // SHA-256 of content, computed server-side
 	FilesHash     string   `json:"files_hash,omitempty"`   // SHA-256 over the bundle's sorted (path, mode, sha256) triples, computed server-side
+
+	// OriginCommit is the immutable revision of the source the skill was
+	// installed from: a 40-hex commit when the source has one (a GitHub
+	// repository, or a well-known entry that points at one), empty for an
+	// archive or an entry that advertises a raw file. It is deliberately
+	// separate from OriginID, which names *what* the skill is rather than
+	// *which version* of it (design D2): an identity that embedded the SHA would
+	// describe a different skill every time upstream moved, and no row could
+	// ever be found again for a re-install.
+	//
+	// It is declared here because bun marshals this struct for the jsonb column:
+	// a field the struct does not carry is silently dropped on write.
+	OriginCommit string `json:"origin_commit,omitempty"`
 
 	// Capture provenance. Populated when an agent-created skill is applied from
 	// a proposal; empty for user-authored skills.

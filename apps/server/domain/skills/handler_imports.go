@@ -80,6 +80,19 @@ type ImportSupport struct {
 	// test supplies one that trusts an httptest TLS certificate. It cannot widen
 	// the address or redirect rule.
 	Transport *http.Transport
+	// Budget overrides the whole-request bound for the prepare-and-install work.
+	// Zero means importRequestBudget, which is D4's 90 s. It exists so a test can
+	// prove that a source slower than the budget is refused instead of waiting
+	// the real 90 s.
+	Budget time.Duration
+}
+
+// ImportBudget is the whole-request bound this process installs under.
+func (s *ImportSupport) ImportBudget() time.Duration {
+	if s.Budget > 0 {
+		return s.Budget
+	}
+	return importRequestBudget
 }
 
 // NewImportSupport builds the production support from the deployment config.
@@ -109,6 +122,41 @@ func (h *Handler) configureImports(s *ImportSupport) { h.imports = s }
 // importArtifactTimeout bounds the raw-file well-known hop. It is the same bound
 // the archive fetcher uses for the whole transfer.
 const importArtifactTimeout = 60 * time.Second
+
+// importRequestBudget is D4's server-side bound for one import request: the whole
+// prepare-and-install — ref resolution, the tarball fetch, the artifact hops and
+// the store writes — has to finish inside it. It is strictly greater than the
+// 60 s single-transfer bound, so one hop can still answer inside the request
+// rather than being killed by the request it belongs to.
+const importRequestBudget = 90 * time.Second
+
+// importBudget is the whole-request bound this handler installs under.
+func (h *Handler) importBudget() time.Duration { return h.imports.ImportBudget() }
+
+// importBudgetError classifies an error raised after the request's budget ran
+// out. A deadline is not the caller's request being wrong — the source was too
+// slow — so it must not surface as the 400 a validation failure becomes; it is
+// the same `502 source_upstream_error` every other upstream failure is, and the
+// message names the budget so an operator can tell a slow source from a refused
+// one. The context is consulted as well as the error because some hops lose the
+// chain when they wrap a transport failure.
+func (h *Handler) importBudgetError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return err
+	}
+	budget := h.importBudget()
+	return &apperror.Error{
+		HTTPStatus: http.StatusBadGateway,
+		Code:       CodeSourceUpstream,
+		Message: fmt.Sprintf(
+			"the source did not answer within this server's %vs import budget (whole request), so the install was abandoned; retry when the source is responsive",
+			budget.Seconds()),
+		Internal: err,
+	}
+}
 
 // The two plan warnings the endpoint adds itself. Bundle-walk warnings (an empty
 // directory that is not stored) come from the shared walker.
@@ -251,10 +299,23 @@ func (h *Handler) ImportSkill(c *echo.Context) error {
 		return err
 	}
 
+	// D4's budget bounds the whole prepare-and-install. The scope check above is
+	// outside it on purpose: a caller who may not write spends no budget, and an
+	// authorization refusal must never be reported as a slow source.
+	ctx, cancel := context.WithTimeout(ctx, h.imports.ImportBudget())
+	defer cancel()
+
 	// Prepare resolves the source and materialises the files the install would
 	// store, for both plan and confirm.
 	prepared, err := h.prepareImport(ctx, req.Source, req.Token)
 	if err != nil {
+		return h.importBudgetError(ctx, err)
+	}
+
+	// A tree that resolves two directories to one skill name is refused before
+	// either is offered or written: the second candidate would 409 after the
+	// first was installed, and a plan would list two rows of the same name.
+	if err := rejectDuplicateCandidateNames(prepared.candidates); err != nil {
 		return err
 	}
 
@@ -274,9 +335,9 @@ func (h *Handler) ImportSkill(c *echo.Context) error {
 		}
 	}
 
-	existing, err := h.skillIDsByName(ctx, scope)
+	existing, err := h.skillsByName(ctx, scope)
 	if err != nil {
-		return err
+		return h.importBudgetError(ctx, err)
 	}
 
 	if !req.Confirm {
@@ -298,30 +359,47 @@ func (h *Handler) ImportSkill(c *echo.Context) error {
 		selected[0].name = req.Name
 	}
 
-	// Validate every selected candidate, and check every target name, before the
-	// first insert: a bad third bundle must not leave the first two installed.
+	// Every selected candidate is validated and every target name resolved before
+	// the first write: a bad third bundle, or a name this scope holds from
+	// another source, must not leave the first two installed.
+	writes := make([]importWrite, 0, len(selected))
 	for _, cand := range selected {
 		if err := h.validateImportCandidate(cand); err != nil {
 			return err
 		}
 	}
 	for _, cand := range selected {
-		if id, ok := existing[cand.name]; ok {
-			return importNameConflict(cand.name, id)
-		}
-	}
-
-	installed := make([]ImportInstalledSkill, 0, len(selected))
-	for _, cand := range selected {
-		skill, err := h.installImportCandidate(ctx, scope, cand)
+		write, err := planImportWrite(cand, existing[cand.name], prepared.identityFor(cand))
 		if err != nil {
 			return err
+		}
+		writes = append(writes, write)
+	}
+
+	installed := make([]ImportInstalledSkill, 0, len(writes))
+	for _, write := range writes {
+		var (
+			skill *Skill
+			err   error
+		)
+		switch {
+		case write.unchanged:
+			// Same identity, same digest: the row already holds this content, so
+			// nothing is written and the existing skill is reported instead.
+			skill = write.replace
+		case write.replace != nil:
+			skill, err = h.replaceImportCandidate(ctx, write.replace, prepared, write.cand)
+		default:
+			skill, err = h.installImportCandidate(ctx, scope, prepared, write.cand)
+		}
+		if err != nil {
+			return h.importBudgetError(ctx, err)
 		}
 		installed = append(installed, ImportInstalledSkill{
 			ID:      skill.ID.String(),
 			Name:    skill.Name,
-			Path:    cand.path,
-			Created: true,
+			Path:    write.cand.path,
+			Created: write.created,
 		})
 	}
 
@@ -438,12 +516,52 @@ func (p *preparedImport) sourceInfo() ImportSourceInfo {
 	return ImportSourceInfo{Kind: p.kind, Identity: p.src.Identity(), Commit: p.commit, URL: p.url}
 }
 
+// identityFor is the stable identity one candidate records as
+// `metadata.origin_id` (D2). It is the source's identity for an archive or a
+// well-known entry, where the source *is* the skill, and for GitHub it is the
+// identity of the candidate's own repository path: a source that names no path
+// can yield several skills, and each is a different identity
+// (`github:owner/repo:skills/pdf`), not one identity shared by all of them.
+// Building it from a Source copy keeps the canonicalisation — lowercase
+// owner/repo, case-preserving path, no revision — in one place.
+func (p *preparedImport) identityFor(cand importCandidate) string {
+	src := p.src
+	if src.IsGitHub() {
+		src.Path = cand.path
+	}
+	return src.Identity()
+}
+
+// metadataFor is the provenance an install records for one candidate: the source
+// value D2 enumerates, the stable identity, the resolved revision, the browsable
+// location, and the license and version the tree itself declares. A replacement
+// starts from the row's existing metadata so operator-owned fields (pinned,
+// locked, lifecycle_state) survive a re-install; a create starts empty.
+//
+// content_hash and files_hash are deliberately not set here: both are
+// server-owned, computed by the store from the content and the bundle it is
+// writing, so a caller-supplied value would be discarded anyway.
+func (p *preparedImport) metadataFor(cand importCandidate, previous *SkillMetadata) *SkillMetadata {
+	meta := &SkillMetadata{}
+	if previous != nil {
+		*meta = *previous
+	}
+	meta.Source = p.kind
+	meta.OriginID = p.identityFor(cand)
+	meta.OriginCommit = p.commit
+	meta.SourceURL = p.url
+	meta.License = cand.license
+	meta.Version = cand.version
+	return meta
+}
+
 // importCandidate is one parsed skill the install could write.
 type importCandidate struct {
 	path          string
 	name          string
 	description   string
 	license       string
+	version       string
 	body          string
 	files         []SkillFile
 	hasExecutable bool
@@ -509,7 +627,7 @@ func (h *Handler) prepareGitHub(ctx context.Context, src Source, token string) (
 
 	return &preparedImport{
 		src:        src,
-		kind:       "github",
+		kind:       SourceGitHub,
 		commit:     resolved.Commit,
 		url:        githubSourceURL(src, resolved.Commit),
 		candidates: candidates,
@@ -532,7 +650,7 @@ func (h *Handler) prepareArchive(ctx context.Context, src Source) (*preparedImpo
 	}
 	return &preparedImport{
 		src:        src,
-		kind:       "archive",
+		kind:       SourceArchive,
 		url:        src.ArchiveURL,
 		candidates: candidates,
 	}, nil
@@ -578,7 +696,7 @@ func (h *Handler) prepareWellKnown(ctx context.Context, src Source) (*preparedIm
 
 	return &preparedImport{
 		src:        src,
-		kind:       "well-known",
+		kind:       SourceWellKnown,
 		url:        artifact.URL,
 		candidates: candidates,
 	}, nil
@@ -863,6 +981,7 @@ func newImportCandidate(dir string, bundle *Bundle, warnings []string) importCan
 		name:        bundle.Frontmatter.Name,
 		description: bundle.Frontmatter.Description,
 		license:     bundle.Frontmatter.License,
+		version:     bundle.Frontmatter.Version,
 		body:        bundle.Body,
 		files:       files,
 		warnings:    warnings,
@@ -897,9 +1016,12 @@ func newSingleFileCandidate(body []byte) (importCandidate, error) {
 	}, nil), nil
 }
 
-// importPlanResponse builds the 200 body. A Conflict names an existing skill of
-// the same name in the target scope; a plan never refuses because of it.
-func (h *Handler) importPlanResponse(scope ImportScope, prepared *preparedImport, existing map[string]string) ImportPlanResponse {
+// importPlanResponse builds the 200 body. A Conflict names a skill of the same
+// name in the target scope that this request cannot refresh — one from another
+// source, or one with no identity at all. A row this source already owns is not
+// a conflict: confirming it either changes nothing (same digest) or updates it,
+// and neither is a name collision. A plan never refuses because of it.
+func (h *Handler) importPlanResponse(scope ImportScope, prepared *preparedImport, existing map[string]*Skill) ImportPlanResponse {
 	candidates := make([]ImportCandidatePlan, 0, len(prepared.candidates))
 	var warnings []string
 	for _, cand := range prepared.candidates {
@@ -910,6 +1032,7 @@ func (h *Handler) importPlanResponse(scope ImportScope, prepared *preparedImport
 			files = append(files, ImportFilePlan{Path: f.Path, Size: size, Mode: f.Mode})
 			total += size
 		}
+		row := existing[cand.name]
 		candidates = append(candidates, ImportCandidatePlan{
 			Path:          cand.path,
 			Name:          cand.name,
@@ -919,7 +1042,7 @@ func (h *Handler) importPlanResponse(scope ImportScope, prepared *preparedImport
 			FileCount:     len(files),
 			TotalBytes:    total,
 			HasExecutable: cand.hasExecutable,
-			Conflict:      existing[cand.name] != "",
+			Conflict:      row != nil && !sameOrigin(row, prepared.identityFor(cand)),
 			Warnings:      cand.warnings,
 		})
 		warnings = append(warnings, cand.warnings...)
@@ -932,6 +1055,19 @@ func (h *Handler) importPlanResponse(scope ImportScope, prepared *preparedImport
 		Candidates: candidates,
 		Warnings:   warnings,
 	}
+}
+
+// sameOrigin reports whether an existing row is the same source skill as the one
+// being planned: a row is the same origin when it carries the same non-empty
+// origin_id. A row with no metadata, or with no origin_id (a hand-written or
+// locally imported skill), is never the same origin — there is nothing to
+// compare, and treating "both empty" as equal would let an import overwrite an
+// unrelated skill.
+func sameOrigin(existing *Skill, identity string) bool {
+	if existing == nil || existing.Metadata == nil || identity == "" {
+		return false
+	}
+	return existing.Metadata.OriginID == identity
 }
 
 // selectImportCandidates narrows the candidate set. An empty select means every
@@ -994,15 +1130,60 @@ func (h *Handler) validateImportCandidate(cand importCandidate) error {
 	return ValidateBundleFiles(cand.files, h.repo.MaxFileBytes(), h.repo.MaxBundleBytes(), h.repo.MaxBundleFiles())
 }
 
-// installImportCandidate writes one skill and its whole bundle in one
+// importWrite is what a confirm will do for one candidate. It is decided for
+// every selected candidate before the first write, so a refusal cannot leave a
+// half-applied request behind.
+type importWrite struct {
+	cand importCandidate
+	// replace is the existing row this candidate updates or is identical to; nil
+	// means the candidate creates a new row.
+	replace *Skill
+	// unchanged means the row already holds this exact content: the digest
+	// matches, so the write is skipped entirely and the row is reported as-is.
+	unchanged bool
+	// created is what the response reports: true only for a new row.
+	created bool
+}
+
+// planImportWrite decides one candidate's write. A name the target scope already
+// holds is a conflict unless the row came from this same identity (D2/D8): the
+// identity is the key and the digest is the value, so an identical digest writes
+// nothing and a different one replaces the bundle.
+func planImportWrite(cand importCandidate, existing *Skill, identity string) (importWrite, error) {
+	write := importWrite{cand: cand, replace: existing, created: existing == nil}
+	if existing == nil {
+		return write, nil
+	}
+	if !sameOrigin(existing, identity) {
+		return importWrite{}, importNameConflict(cand.name, existing.ID.String())
+	}
+	// A row from this source that carries no recorded digest cannot be proven
+	// identical, so it is replaced rather than assumed unchanged.
+	write.unchanged = existing.Metadata.FilesHash != "" &&
+		existing.Metadata.FilesHash == BundleHash(importBundleFiles(cand))
+	return write, nil
+}
+
+// importBundleFiles is a candidate's file set as the store expects it: a
+// non-nil slice even when empty, because a candidate always describes a bundle
+// and an empty one is authoritative (it means "this skill has no files").
+func importBundleFiles(cand importCandidate) []SkillFile {
+	if cand.files == nil {
+		return []SkillFile{}
+	}
+	return cand.files
+}
+
+// installImportCandidate writes one new skill and its whole bundle in one
 // transaction. A nil files slice would mean "no bundle described"; a candidate
 // always describes one, even when it is empty, so the stored bundle is
 // authoritative.
-func (h *Handler) installImportCandidate(ctx context.Context, scope ImportScope, cand importCandidate) (*Skill, error) {
+func (h *Handler) installImportCandidate(ctx context.Context, scope ImportScope, prepared *preparedImport, cand importCandidate) (*Skill, error) {
 	skill := &Skill{
 		Name:        cand.name,
 		Description: cand.description,
 		Content:     cand.body,
+		Metadata:    prepared.metadataFor(cand, nil),
 	}
 	switch scope.Kind {
 	case "project":
@@ -1012,19 +1193,41 @@ func (h *Handler) installImportCandidate(ctx context.Context, scope ImportScope,
 		id := scope.ID
 		skill.OrgID = &id
 	}
-	files := cand.files
-	if files == nil {
-		files = []SkillFile{}
-	}
-	if err := h.repo.CreateWithFiles(ctx, skill, files); err != nil {
+	if err := h.repo.CreateWithFiles(ctx, skill, importBundleFiles(cand)); err != nil {
 		return nil, err
 	}
 	return skill, nil
 }
 
-// skillIDsByName maps every skill name in the target tier to its id, so a plan
-// can name a conflict and a confirm can refuse it before the first insert.
-func (h *Handler) skillIDsByName(ctx context.Context, scope ImportScope) (map[string]string, error) {
+// replaceImportCandidate moves an existing row and its whole bundle to new
+// content in one transaction: description, body, provenance metadata and
+// updated_at all travel with the file set, so a row can never advertise a
+// description or a commit that belongs to a bundle it no longer holds. A file the
+// new tree omits disappears, which is the whole point of a replace.
+//
+// The ordering inside the transaction is the row update first and the bundle
+// second, and it is load-bearing: the bundle replacement is what writes
+// metadata.files_hash, and the row update writes the metadata it was handed. Run
+// the other way round, the row update would overwrite the fresh hash with the
+// stale one it still carried, and the next install would think the content moved
+// again. UpdateWithFiles is the store method with exactly this shape and ordering
+// (it is shared with blueprint ingestion, which has the same replace semantics),
+// so the import path reuses it instead of keeping a second copy of the
+// transaction that could drift.
+func (h *Handler) replaceImportCandidate(ctx context.Context, existing *Skill, prepared *preparedImport, cand importCandidate) (*Skill, error) {
+	description := cand.description
+	content := cand.body
+	return h.repo.UpdateWithFiles(ctx, existing.ID, &UpdateSkillDTO{
+		Description: &description,
+		Content:     &content,
+		Metadata:    prepared.metadataFor(cand, existing.Metadata),
+	}, importBundleFiles(cand))
+}
+
+// skillsByName maps every skill name in the target tier to its row, so a plan can
+// name a conflict and a confirm can decide, per candidate, whether this scope
+// already holds that name from this source or from another one.
+func (h *Handler) skillsByName(ctx context.Context, scope ImportScope) (map[string]*Skill, error) {
 	var (
 		list []*Skill
 		err  error
@@ -1040,11 +1243,42 @@ func (h *Handler) skillIDsByName(ctx context.Context, scope ImportScope) (map[st
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]string, len(list))
+	out := make(map[string]*Skill, len(list))
 	for _, s := range list {
-		out[s.Name] = s.ID.String()
+		out[s.Name] = s
 	}
 	return out, nil
+}
+
+// rejectDuplicateCandidateNames refuses a tree that resolves two directories to
+// one skill name. Both candidates pass every earlier check — each bundle is valid
+// on its own — but the second install would 409 after the first was written, and
+// the plan would offer two rows of one name. The tree is the problem, so it is
+// named as such and refused before either candidate is offered or stored.
+func rejectDuplicateCandidateNames(candidates []importCandidate) error {
+	pathsByName := make(map[string][]string, len(candidates))
+	names := make([]string, 0, len(candidates))
+	for _, cand := range candidates {
+		if _, seen := pathsByName[cand.name]; !seen {
+			names = append(names, cand.name)
+		}
+		path := cand.path
+		if path == "" {
+			path = "(the source root)"
+		}
+		pathsByName[cand.name] = append(pathsByName[cand.name], path)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		paths := pathsByName[name]
+		if len(paths) < 2 {
+			continue
+		}
+		return apperror.New(http.StatusUnprocessableEntity, CodeSourceInvalidTree, fmt.Sprintf(
+			"the source resolves two directories to one skill name %q (%s); a tree that names one skill twice cannot be imported",
+			name, strings.Join(paths, ", ")))
+	}
+	return nil
 }
 
 // importNameConflict is the 409 for a skill the target scope already holds. The
