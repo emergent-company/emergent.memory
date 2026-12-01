@@ -22,9 +22,11 @@ const (
 // ResolveRef resolves owner/repo/ref to the 40-hex commit id the ref names.
 //
 // ref may be a branch, a tag, a fully qualified ref (refs/tags/v1.0.0,
-// refs/heads/feat/x) or a commit id. A commit id is returned unchanged without
-// a request, so a caller that already holds one pays neither a round trip nor a
-// rate-limit unit.
+// refs/heads/feat/x) or a commit id. A commit id resolves without a request, so
+// a caller that already holds one pays neither a round trip nor a rate-limit
+// unit; it is returned in canonical lowercase form, the same form the API
+// answers and the same form a stored origin_commit holds, so two resolutions of
+// one commit never differ by case.
 //
 // Errors follow the package convention rather than inventing a taxonomy here: a
 // non-2xx response is the package's *HTTPError carrying the status and GitHub's
@@ -33,6 +35,9 @@ const (
 // matching a string. The skills layer maps those to the API's own statuses. An
 // invalid argument and a malformed upstream body are plain errors, as elsewhere
 // in this package.
+//
+// owner and repo are validated before the ref is inspected, so a commit id as
+// the ref short-circuits the request, never the argument checks.
 //
 // The configured token is attached when there is one — a rate limit is per
 // token, and an unauthenticated resolution is bounded to 60 requests/hour/IP.
@@ -48,7 +53,7 @@ func (c *Client) ResolveRef(ctx context.Context, owner, repo, ref string) (strin
 		return "", errors.New("github: ref is required")
 	}
 	if isHexSHA(trimmedRef) {
-		return trimmedRef, nil
+		return strings.ToLower(trimmedRef), nil
 	}
 	refPath, err := escapeRefPath(trimmedRef)
 	if err != nil {
@@ -78,11 +83,13 @@ func (c *Client) ResolveRef(ctx context.Context, owner, repo, ref string) (strin
 	return sha, nil
 }
 
-// escapeRefPath validates a ref and escapes it for the request path. A ref
-// legitimately contains a slash (release/1.x, refs/tags/v1.0.0), so it is
-// escaped segment by segment and the separators are kept: refusing a slash
-// would reject most real branches, and escaping the whole ref would turn a
-// separator into %2F, which the API does not read as one.
+// escapeRefPath validates a ref and returns it as a request path. Validation is
+// the guard: validRepoSegment admits only [A-Za-z0-9._-], every one of which
+// url.PathEscape leaves alone, so escaping cannot change a segment that passed
+// and is kept as defence in depth for the day the character rule is widened.
+// It runs per segment rather than over the whole ref so the separators of a
+// slash-bearing ref (release/1.x, refs/tags/v1.0.0) stay real path separators
+// instead of becoming %2F, which the API does not read as one.
 func escapeRefPath(ref string) (string, error) {
 	segments := strings.Split(ref, "/")
 	escaped := make([]string, len(segments))
