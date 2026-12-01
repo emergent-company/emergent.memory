@@ -12,8 +12,8 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	// before any authentication and installs a built-in memory-* skill, so
 	// they must stay outside the authenticated groups. They serve only the
 	// generated snapshot of the built-in catalog (see discovery.go).
-	e.GET(agentSkillsIndexPath, h.AgentSkillsIndex)
-	e.GET(agentSkillsArtifactDir+"/:name/:file", h.AgentSkillsArtifact)
+	e.GET("/.well-known/agent-skills/index.json", h.AgentSkillsIndex)
+	e.GET("/.well-known/agent-skills/:name/:file", h.AgentSkillsArtifact)
 
 	// Global skill endpoints (read: all authenticated users; write: gated on
 	// superadmin_full inside the handler — create/update/delete fail closed when

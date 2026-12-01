@@ -13,7 +13,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -248,21 +248,18 @@ func repoRoot(t *testing.T) string {
 	return ""
 }
 
-func discoveryContext(t *testing.T, method, target string, params ...string) (echo.Context, *httptest.ResponseRecorder) {
+func discoveryContext(t *testing.T, method, target string, params ...string) (*echo.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	e := echo.New()
 	req := httptest.NewRequest(method, target, nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	if len(params) > 0 {
-		names := make([]string, 0, len(params)/2)
-		values := make([]string, 0, len(params)/2)
+		vals := make(echo.PathValues, 0, len(params)/2)
 		for i := 0; i+1 < len(params); i += 2 {
-			names = append(names, params[i])
-			values = append(values, params[i+1])
+			vals = append(vals, echo.PathValue{Name: params[i], Value: params[i+1]})
 		}
-		c.SetParamNames(names...)
-		c.SetParamValues(values...)
+		c.SetPathValues(vals)
 	}
 	return c, rec
 }

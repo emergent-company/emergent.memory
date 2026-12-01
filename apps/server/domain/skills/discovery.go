@@ -9,7 +9,7 @@ import (
 	"path"
 	"sync"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/agentskills"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -96,7 +96,7 @@ func parseDiscovery(fsys fs.FS) (discoveryCatalog, error) {
 // @Success      200 {object} agentskills.Index
 // @Failure      500 {object} apperror.Error
 // @Router       /.well-known/agent-skills/index.json [get]
-func (h *Handler) AgentSkillsIndex(c echo.Context) error {
+func (h *Handler) AgentSkillsIndex(c *echo.Context) error {
 	catalog, err := loadDiscovery()
 	if err != nil {
 		return apperror.NewInternal("agent-skills discovery index is unavailable", err)
@@ -116,7 +116,7 @@ func (h *Handler) AgentSkillsIndex(c echo.Context) error {
 // @Failure      404 {object} apperror.Error
 // @Failure      500 {object} apperror.Error
 // @Router       /.well-known/agent-skills/{name}/{file} [get]
-func (h *Handler) AgentSkillsArtifact(c echo.Context) error {
+func (h *Handler) AgentSkillsArtifact(c *echo.Context) error {
 	name := c.Param("name")
 	file := c.Param("file")
 
