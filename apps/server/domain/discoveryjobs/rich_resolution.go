@@ -19,10 +19,12 @@ package discoveryjobs
 // being installed as a root child.
 //
 // The review status is a decision, not a copied literal: every mode here is a
-// caller-initiated finalize (the MCP finalize-discovery tool is the route that
-// reaches them), so the caller has already chosen to install and the pack is
-// created with richFinalizePendingReview. What makes that immediate install safe
-// is the resolution below, not a later review step.
+// caller-initiated finalize — reached by the MCP finalize-discovery tool, and,
+// for create_rich_combined, by the remember agent's own prompt
+// (domain/agents/remember_experiments.go), which is that mode's main caller. The
+// caller has already chosen to install, so the pack is created with
+// richFinalizePendingReview. What makes that immediate install safe is the
+// resolution below, not a later review step.
 
 import (
 	"context"
@@ -39,8 +41,12 @@ import (
 )
 
 // richFinalizePendingReview is the pending_review flag a create_rich* pack is
-// created with. See the file comment for why it is false; it lives in one place
-// so the three modes cannot drift from each other.
+// created with. The value is unchanged from before this pass: each of the three
+// modes carried a bare `false`, and a caller-initiated finalize that generates
+// and installs in one request is not a review candidate — the sibling `create`
+// mode is `false` for the same reason. What this PR changes is only the
+// spelling: one named value the three modes share, instead of three literals
+// that could drift from each other.
 const richFinalizePendingReview = false
 
 // BlockedGeneratedType is one generated type a create_rich* finalize refused to
@@ -172,38 +178,94 @@ func (s *Service) resolveGeneratedPack(
 	// path runs. A registered name keeps the edge below, not the catalogue's.
 	merged = s.applyCatalogParents(merged, registeredNames)
 
-	// A declared parent may also resolve inside this pack — a generated child
-	// naming another generated type — so the pack's own names are a valid scope.
-	packKeys := make(map[string]bool, len(merged))
-	for _, t := range merged {
-		packKeys[foldedTypeName(t.TypeName)] = true
-	}
-	catalogueKeys := s.catalogueNameKeys()
+	// A declared parent is placed against the scope the install tree can resolve
+	// it in: the project's live rows, this pack's own types, and the shipped
+	// catalogue — not the discovery taxonomy, which the built-in packs feed and
+	// which therefore can carry a type this project does not hold (the install
+	// tree cannot resolve one: CatalogueView is keyed on the shipped catalogue
+	// alone). An edge the install tree cannot resolve is repaired to the
+	// reserved root at the next reconciliation, which is the second root child
+	// this pass exists to prevent, so such a type is refused here instead of
+	// written.
+	catalogueParents := s.catalogueParentScope()
 
-	objectSchemas := make(JSONMap, len(merged))
-	convergedUI := make(JSONMap, len(merged))
-	for _, t := range merged {
-		key := foldedTypeName(t.TypeName)
+	// Placement is decided to a fixpoint: refusing a type can strand a child of
+	// it, so a type whose parent is only declared by another refused type is
+	// refused as well rather than installed with a dangling edge.
+	survivors := make([]bool, len(merged))
+	for i := range merged {
+		key := foldedTypeName(merged[i].TypeName)
 		if key == "" {
 			continue
 		}
 		if key == foldedTypeName(catalog.RootTypeName) {
 			resolution.Blocked = append(resolution.Blocked, BlockedGeneratedType{
-				TypeName: t.TypeName,
+				TypeName: merged[i].TypeName,
 				Reason:   fmt.Sprintf("the name collides with the reserved root type %s", catalog.RootTypeName),
 			})
 			continue
 		}
-		if parent := strings.TrimSpace(t.Parent); parent != "" && !strings.EqualFold(parent, catalog.RootTypeName) {
-			parentKey := foldedTypeName(parent)
-			_, registeredParent := registeredByKey[parentKey]
-			if !registeredParent && !packKeys[parentKey] && !catalogueKeys[parentKey] {
-				resolution.Blocked = append(resolution.Blocked, BlockedGeneratedType{
-					TypeName: t.TypeName,
-					Reason: fmt.Sprintf(
-						"the parent %q resolves in neither the project's registered types, the catalogue, nor this generated pack", parent),
-				})
+		survivors[i] = true
+	}
+	for changed := true; changed; {
+		changed = false
+		live := survivingSpellings(merged, survivors)
+		for i := range merged {
+			if !survivors[i] {
 				continue
+			}
+			parent := strings.TrimSpace(merged[i].Parent)
+			if parent == "" || strings.EqualFold(parent, catalog.RootTypeName) {
+				continue
+			}
+			parentKey := foldedTypeName(parent)
+			if _, ok := registeredByKey[parentKey]; ok {
+				continue
+			}
+			if _, ok := catalogueParents[parentKey]; ok {
+				continue
+			}
+			if _, ok := live[parentKey]; ok {
+				continue
+			}
+			survivors[i] = false
+			changed = true
+			resolution.Blocked = append(resolution.Blocked, BlockedGeneratedType{
+				TypeName: merged[i].TypeName,
+				Reason: fmt.Sprintf(
+					"the parent %q resolves in neither the project's registered types, the catalogue, nor a type this generated pack installs", parent),
+			})
+		}
+	}
+
+	// installable maps a folded name to the spelling the installed pack carries,
+	// which is what a surviving child's edge must be normalised onto.
+	installable := survivingSpellings(merged, survivors)
+
+	objectSchemas := make(JSONMap, len(merged))
+	convergedUI := make(JSONMap, len(merged))
+	for i, t := range merged {
+		if !survivors[i] {
+			continue
+		}
+		key := foldedTypeName(t.TypeName)
+		// Normalise the declared edge onto a spelling the install tree resolves:
+		// a catalogue label or alias becomes the catalogue's canonical name, and
+		// a registered or generated spelling becomes the one that is installed.
+		// Passing a label through verbatim would write an edge nothing resolves.
+		if parent := strings.TrimSpace(t.Parent); parent != "" {
+			parentKey := foldedTypeName(parent)
+			switch {
+			case parentKey == foldedTypeName(catalog.RootTypeName):
+				t.Parent = catalog.RootTypeName
+			default:
+				if reg, ok := registeredByKey[parentKey]; ok {
+					t.Parent = reg.Name
+				} else if spelling, ok := installable[parentKey]; ok {
+					t.Parent = spelling
+				} else if canonical, ok := catalogueParents[parentKey]; ok {
+					t.Parent = canonical
+				}
 			}
 		}
 
@@ -282,29 +344,60 @@ func registeredDefinitionMap(reg RegisteredType) (JSONMap, bool) {
 	return declaredDefinition(declared), true
 }
 
-// catalogueNameKeys is the folded set of the catalogue's type names and aliases,
-// the scope a declared parent may resolve in. It is built from the same sources
-// applyCatalogParents resolves against, so the check and the derivation agree.
-func (s *Service) catalogueNameKeys() map[string]bool {
-	keys := make(map[string]bool, len(s.taxonomy)+len(s.canonicalTypes()))
-	add := func(name string) {
-		if key := foldedTypeName(name); key != "" {
-			keys[key] = true
+// catalogueParentScope maps every spelling the shipped catalogue answers for a
+// declared parent to the canonical name the installed pack must record: each
+// type's name, and each type's labels as aliases. A canonical name always wins
+// over a label, so a label that happens to spell another type's name cannot
+// retarget it.
+//
+// Only the shipped catalogue is in scope. The discovery taxonomy (s.taxonomy)
+// is a different thing: blueprints.ListBuiltinObjectTypes feeds it, and that
+// adds a shipped pack's object types (Task, Session, …) on top of the catalogue
+// for every pack declaring `taxonomy: true` — no shipped pack declares it today,
+// so the two currently coincide, but a future one would make the taxonomy wider
+// than the install tree. An edge naming a type the project does not hold is one
+// the install tree cannot resolve, so the taxonomy is not admitted here whatever
+// it carries. This is the scope schemas.CatalogueView reads at install time
+// (folded canonical names only); the labels are added here because resolving
+// them to their canonical name is exactly what makes such an edge installable.
+func (s *Service) catalogueParentScope() map[string]string {
+	scope := make(map[string]string)
+	if s.catalog == nil {
+		return scope
+	}
+	for _, t := range s.catalog.Types {
+		if key := foldedTypeName(t.Name); key != "" {
+			scope[key] = t.Name
 		}
 	}
-	for _, tx := range s.taxonomy {
-		add(tx.Name)
-		for _, alias := range tx.Tags {
-			add(alias)
+	for _, t := range s.catalog.Types {
+		for _, label := range t.Labels {
+			key := foldedTypeName(label)
+			if key == "" {
+				continue
+			}
+			if _, claimed := scope[key]; claimed {
+				continue
+			}
+			scope[key] = t.Name
 		}
 	}
-	for _, tx := range s.canonicalTypes() {
-		add(tx.Name)
-		for _, alias := range tx.Labels {
-			add(alias)
+	return scope
+}
+
+// survivingSpellings maps a folded name to the spelling of each type the pack
+// will install, which is what an edge must be normalised onto.
+func survivingSpellings(types []DiscoveredType, survivors []bool) map[string]string {
+	spellings := make(map[string]string, len(types))
+	for i := range types {
+		if !survivors[i] {
+			continue
+		}
+		if key := foldedTypeName(types[i].TypeName); key != "" {
+			spellings[key] = types[i].TypeName
 		}
 	}
-	return keys
+	return spellings
 }
 
 // foldedTypeName is the case- and space-insensitive key the resolver and the

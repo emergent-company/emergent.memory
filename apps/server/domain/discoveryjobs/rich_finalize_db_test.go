@@ -327,3 +327,91 @@ func TestCreateRichPathsPlaceAResolvableParent(t *testing.T) {
 		})
 	}
 }
+
+// richLabelParentSchema generates a type nothing else declares, so the edge the
+// caller supplies is the only thing placing it.
+const richLabelParentSchema = `{
+  "types": [
+    {"name": "Fresco", "description": "a painted wall surface", "properties": {"title": {"type": "string"}}, "required": ["title"]}
+  ]
+}`
+
+// TestCreateRichPathsNormaliseACatalogueLabelParent is the label half of the
+// placement rule. The shipped catalogue answers "work" as a label of
+// CreativeWork, so a declared parent spelled that way must be written as the
+// canonical name — the only spelling the install tree resolves. Written
+// verbatim it is a dangling edge, which the next reconciliation repairs to the
+// reserved root: a second root child reached by another route.
+func TestCreateRichPathsNormaliseACatalogueLabelParent(t *testing.T) {
+	for _, mode := range richModes {
+		t.Run(mode, func(t *testing.T) {
+			h := newRichFinalizeHarness(t, "rich_label_"+strings.ReplaceAll(mode, "_", ""))
+			h.generateWith(richLabelParentSchema)
+
+			packID, jobID := h.finalize(t, mode, []IncludedType{{
+				TypeName:           "Fresco",
+				Parent:             "work",
+				Properties:         map[string]any{"title": map[string]any{"type": "string"}},
+				RequiredProperties: []string{"title"},
+			}})
+
+			fresco := h.packDefinition(t, packID, "Fresco")
+			require.Equal(t, "CreativeWork", fresco["parent"],
+				"a catalogue label must be written as the canonical name the install tree resolves")
+
+			blocked, err := h.repo.GetCandidatesByJob(h.ctx, jobID, CandidateStatusBlocked)
+			require.NoError(t, err)
+			require.Empty(t, blocked, "a resolvable label is not a refusal")
+		})
+	}
+}
+
+// TestCreateRichPathsIgnoreATaxonomyOnlyParent pins the other side of the
+// scope: the discovery taxonomy is not the install tree.
+//
+// s.taxonomy is what wireTaxonomy loads from blueprints.ListBuiltinObjectTypes —
+// the shipped catalogue plus every builtin pack that declares `taxonomy: true`.
+// No shipped pack declares it today, so the real data cannot produce a
+// taxonomy-only name; this test injects the shape wireTaxonomy would produce (a
+// type the taxonomy carries and the catalogue does not) so the boundary is
+// actually exercised. A name the project does not hold is not in the install
+// tree, so admitting it would write a dangling edge that the next
+// reconciliation repairs to the reserved root — a second root child by another
+// route, which is what the placement check exists to prevent.
+func TestCreateRichPathsIgnoreATaxonomyOnlyParent(t *testing.T) {
+	for _, mode := range richModes {
+		t.Run(mode, func(t *testing.T) {
+			h := newRichFinalizeHarness(t, "rich_taxonomy_parent_"+strings.ReplaceAll(mode, "_", ""))
+			h.generateWith(richLabelParentSchema)
+
+			taxonomy := append(append([]ExistingType(nil), h.svc.taxonomy...), ExistingType{
+				Name:     "Task",
+				Label:    "Task",
+				Category: "productivity",
+			})
+			h.svc.SetTaxonomy(taxonomy, h.svc.relationshipTaxonomy)
+
+			packID, jobID := h.finalize(t, mode, []IncludedType{{
+				TypeName:   "Kiosk",
+				Parent:     "Task",
+				Properties: map[string]any{"kind": map[string]any{"type": "string"}},
+			}})
+
+			pack, err := h.repo.GetMemorySchema(h.ctx, packID)
+			require.NoError(t, err)
+			require.NotContains(t, pack.ObjectTypeSchemas, "Kiosk",
+				"a parent the install tree cannot resolve must refuse the type, not install a dangling edge")
+			require.Contains(t, pack.ObjectTypeSchemas, "Fresco",
+				"the sound type beside a refused one is still installed")
+			require.Zero(t, h.registryRowCount(t, "Kiosk"))
+
+			blocked, err := h.repo.GetCandidatesByJob(h.ctx, jobID, CandidateStatusBlocked)
+			require.NoError(t, err)
+			require.Len(t, blocked, 1, "one blocked report for the refused type")
+			require.Equal(t, "Kiosk", blocked[0].TypeName)
+			require.NotNil(t, blocked[0].ExtractionContext)
+			require.Contains(t, *blocked[0].ExtractionContext, "Task")
+			require.Contains(t, *blocked[0].ExtractionContext, "resolves in neither")
+		})
+	}
+}
