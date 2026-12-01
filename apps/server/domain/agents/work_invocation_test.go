@@ -62,6 +62,33 @@ func TestWorkRunTrustedExternalIssue(t *testing.T) {
 	require.True(t, workRunTrusted(&graph.WorkObjectHead{Type: "GitHubReviewLane"}))
 }
 
+// TestBacklogIssueBoardMoveDispatches is the invariant the issue ingest gate
+// relies on. Ingest no longer starts a new issue: it lands unassigned in the
+// backlog lane and stamps the trigger row. The human move into the pickup lane
+// must still dispatch, because the stamped row proves the item is not a backfill
+// (skipUnassignedIssue) and names the lane to route to even with no board
+// assignee (unrouteableSourceDispatch). A backfilled issue carries neither and
+// keeps waiting for a human assignment.
+func TestBacklogIssueBoardMoveDispatches(t *testing.T) {
+	resolver := fakeWorkInvocationResolver{rows: map[string]*SourceTriggerRow{
+		"trigger-1": {TriggerID: "trigger-1", SourceID: "source-1", AgentName: "coding"},
+	}}
+	stamped := &graph.WorkObjectHead{Type: "GitHubIssue", Status: "ready", Properties: map[string]any{
+		"source_trigger_id": "trigger-1",
+		"source_id":         "source-1",
+	}}
+	require.False(t, skipUnassignedIssue(context.Background(), resolver, "project-1", "GitHubIssue", "", stamped),
+		"a source-dispatched backlog item must dispatch when a human moves it")
+	require.False(t, unrouteableSourceDispatch(context.Background(), resolver, "project-1", stamped),
+		"the trigger row names the lane, so no board assignee is needed")
+
+	backfill := &graph.WorkObjectHead{Type: "GitHubIssue", Status: "ready", Properties: map[string]any{}}
+	require.True(t, skipUnassignedIssue(context.Background(), resolver, "project-1", "GitHubIssue", "", backfill),
+		"an unassigned backfill still waits for a human")
+	require.False(t, unrouteableSourceDispatch(context.Background(), resolver, "project-1", backfill),
+		"an unproven item is not a source dispatch at all")
+}
+
 // requeueInvocation is the #1719 regression: a retried item must run under the
 // step budget in force now, not the one snapshotted on its first attempt. The
 // production symptom was an item dispatched at 120 steps that kept 120 on every

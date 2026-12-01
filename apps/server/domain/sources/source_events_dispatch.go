@@ -1233,11 +1233,14 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 	}
 	agentName := ""
 	agentEnabled := false
+	var agent *agents.Agent
 	if trigger != nil {
 		// The enabled flag is the executor's own gate (agent_run_once.go), read
 		// here so a delivery never claims an issue for work that cannot start
-		// (issue #1478).
-		agentName, agentEnabled = d.triggerAgent(ctx, src.ProjectID, trigger.AgentID)
+		// (issue #1478). The runtime agent is carried into the locked body so the
+		// lane gate can read the work rule of deliveries that could start work —
+		// and only those: resolving the definition is not free.
+		agentName, agentEnabled, agent = d.triggerAgent(ctx, src.ProjectID, trigger.AgentID)
 	}
 	// Serialize every delivery for one issue. Issue creation arrives as a burst
 	// of distinct deliveries (opened/labeled/status_changed) within a second;
@@ -1245,7 +1248,7 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 	// each one "claims" it and posts a receipt, and a run can be enqueued from a
 	// board version that predates the claim's source_trigger_id (issue #1378).
 	return d.repo.WithSubjectLock(ctx, issueSubjectLockKey(src.ID, subject), func(ctx context.Context) error {
-		return d.applyIssueSource(ctx, v, src, ev, trigger, agentName, agentEnabled)
+		return d.applyIssueSource(ctx, v, src, ev, trigger, agentName, agentEnabled, agent)
 	})
 }
 
@@ -1262,7 +1265,7 @@ func issuePayloadLabelNames(labels []githubapp.WebhookLabel) []any {
 // applyIssueSource is the serialized body of processIssueSource: it runs while
 // the per-subject lock is held, so the claim read, the claim write, and the
 // board upsert that enqueues the run cannot interleave with a sibling delivery.
-func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, ev *SourceEvent, trigger *SourceTrigger, agentName string, agentEnabled bool) error {
+func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, ev *SourceEvent, trigger *SourceTrigger, agentName string, agentEnabled bool, agent *agents.Agent) error {
 	p := v.Payload
 	issue := p.Issue
 	repoName := p.Repository.FullName
@@ -1285,7 +1288,7 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		return err
 	}
-	status := "ready"
+	status := GitHubIssueInitialStatus
 	assignee := ""
 	if existing != nil {
 		if existing.Status != nil {
@@ -1295,13 +1298,42 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 			assignee = *existing.Assignee
 		}
 	}
-	wantStart := trigger != nil && !closed && p.IsRelevantIssueAction() &&
-		(existing == nil || existing.Status == nil || status == "ready" ||
-			(p.Action == "reopened" && (status == "cancelled" || status == "done")))
-	if wantStart && agentName == "" {
+	// The deliveries that (re)enter the board: the first sight of an issue, an
+	// item stored without a status, or a reopen of one a human closed. All of
+	// them land in the initial lane, unassigned: the board item's agent column is
+	// a human's start signal, so an item that reopens after a run must not carry
+	// the old agent into Backlog — it takes a fresh move. An issue already on the
+	// board keeps the lane a human put it in; a delivery never moves it backwards.
+	// The two closed lanes are the pack's own (`done`, `cancelled`); a close this
+	// dispatcher writes always uses them. An item whose done phase an agent maps
+	// to a custom lane relies on the `closed` delivery to put it back in one.
+	entering := existing == nil || existing.Status == nil ||
+		(p.Action == "reopened" && (status == "cancelled" || status == "done"))
+	if entering {
+		status = GitHubIssueInitialStatus
+		assignee = ""
+	}
+	// A trigger whose agent cannot be resolved routes nothing: not a run, and not
+	// the provenance a human board move would need (the board resolves the lane
+	// from the trigger row's agent). Record the misconfiguration on the delivery
+	// instead of landing the issue in the backlog as a cause-less skip, where the
+	// only symptom would be an issue that never starts. A closed issue still
+	// mirrors, because closing cancels runs and must not depend on the agent row.
+	if trigger != nil && !closed && agentName == "" {
 		err := fmt.Errorf("sources: issue trigger %s references an agent that cannot be resolved", trigger.ID)
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
 		return err
+	}
+	// Only a lane the bound agent's work rule picks up may start work. A new
+	// issue lands in `backlog` and the shipped `coding` rule triggers on
+	// `ready`, so ingest is idle until a human moves the item — the board move
+	// is the start signal. A rule that names `backlog` restores the old
+	// auto-start-on-ingest behaviour for a project that wants it. The definition
+	// is read here rather than for every delivery: resolving it is not free, and
+	// a label change, an edit or a close can never start work.
+	wantStart := false
+	if trigger != nil && !closed && p.IsRelevantIssueAction() && entering {
+		wantStart = githubIssueStartAllowed(d.agentDefinition(ctx, agent), status)
 	}
 	// A disabled agent cannot run: the executor refuses every run it starts with
 	// "agent is disabled" (agent_run_once.go). It must never claim the issue
@@ -1314,8 +1346,12 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	// Only an action that can start work may write a claim. A labelled or
 	// status_changed delivery may still observe the live claim (to mirror labels
 	// and refuse a peer's), but must never re-claim or narrate one (issue #1378 C).
-	observable := trigger != nil && !closed && (wantStart ||
-		(existing != nil && (status == "ready" || status == "in_progress")))
+	// A backlog item is deliberately not observed: its mirrored labels come free
+	// with every delivery payload, so a peer claim still reaches the board — and
+	// the agents-side foreign-claim guard — without a GitHub read on an issue
+	// nobody has started.
+	observable := trigger != nil && !closed &&
+		(wantStart || (existing != nil && (status == GitHubIssueReadyStatus || status == "in_progress")))
 	writeClaim, checkClaim := issueClaimGate(wantStart, observable, agentEnabled)
 	claim := issueClaimResult{}
 	if checkClaim {
@@ -1341,22 +1377,10 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	} else if claim.foreign {
 		status = "blocked"
 		assignee = ""
-	} else if trigger != nil && p.IsRelevantIssueAction() && agentEnabled {
-		switch {
-		case existing == nil || existing.Status == nil:
-			status = "ready"
-			assignee = agentName
-		case status == "ready":
-			assignee = agentName
-		case p.Action == "reopened" && (status == "cancelled" || status == "done"):
-			status = "ready"
-			assignee = agentName
-		}
-		if assignee == "" {
-			err := fmt.Errorf("sources: issue trigger %s references an agent that cannot be resolved", trigger.ID)
-			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-			return err
-		}
+	} else if wantStart && agentEnabled {
+		// The lane is already the one the rule picks up (the item landed in it),
+		// so starting work only routes the item to the agent that will work it.
+		assignee = agentName
 	}
 	boardLabels := labels
 	if claim.configured {
@@ -1376,14 +1400,16 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	if claim.degraded != "" {
 		props["claim_degraded"] = claim.degraded
 	}
-	// Only a delivery that actually starts work may write the dispatch markers:
-	// `checkClaim` is deliberately true for a non-start delivery (an edit or a
-	// label change on an existing ready item) so it can mirror labels and refuse
-	// a peer's claim, but such a delivery must never make the item look
-	// source-dispatched. Stamping it would let the reconciler skip the
-	// unassigned-backfill guard for an item no trigger started and enqueue a run
-	// — the bulk-backfill storm this path exists to prevent (issue #1438).
-	if wantStart && agentEnabled && trigger != nil && !closed && !claim.foreign {
+	// Dispatch markers belong to the delivery that mints or starts the item: a
+	// start, or the (re)entry that lands it in a non-pickup lane. The second
+	// case is what makes the later human board move possible at all — the
+	// reconciler's unassigned-backfill guard skips an issue with neither an
+	// assignee nor a provable `source_trigger_id`, and routing needs the lane
+	// (`dispatched_by`) or the trigger row behind it. A delivery that only
+	// observes an item someone else put on the board stamps nothing: that is
+	// the bulk-backfill guard (issue #1438).
+	stampDispatch := (wantStart || entering) && trigger != nil && !closed && !claim.foreign
+	if stampDispatch {
 		// Only the server-owned trigger id is stored. The invocation (including
 		// the credential request) is re-resolved from kb.source_triggers by the
 		// board, so a writable graph property can never mint a write token. The
@@ -1446,9 +1472,13 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	} else if wantStart && !agentEnabled {
 		// Not a delivery failure — a retry cannot enable the agent — but an
 		// operator needs to see why a new issue produced no run. Nothing was
-		// written to GitHub and the board item carries no dispatch marker, so the
-		// issue stays free and a later delivery, once the agent is enabled again,
-		// can still claim and start it (issue #1478).
+		// written to GitHub and no run was started; the issue still lands on the
+		// board in the initial lane carrying its dispatch provenance, so a human
+		// board move can still start it (issue #1478). This branch is reachable
+		// only when the rule picks up the landing lane, so once the agent is
+		// enabled again the reconciler dispatches the item from that lane; the
+		// redelivery itself cannot, because a delivery to an item already on the
+		// board is not an entry.
 		skipCause = fmt.Errorf("sources: issue trigger %s is bound to disabled agent %q; nothing was claimed and no run was started", trigger.ID, agentName)
 		if d.log != nil {
 			d.log.Info("issue dispatch skipped: agent disabled",
@@ -1508,22 +1538,54 @@ func (d *SourceEventDispatcher) assertIssueDispatchable(ctx context.Context, src
 }
 
 // triggerAgent resolves the runtime agent a source trigger dispatches to: its
-// display name for a board item assignee, and whether it may run at all. The
-// enabled flag is the same check the executor makes before a run
-// (agent_run_once.go), read here so the dispatch path can refuse to claim work
-// for a disabled agent instead of writing a claim the run will never honour
+// display name for a board item assignee, whether it may run at all, and the
+// agent itself, so the caller can read its work rule only for a delivery that
+// could start work. The enabled flag is the same check the executor makes before
+// a run (agent_run_once.go), read here so the dispatch path can refuse to claim
+// work for a disabled agent instead of writing a claim the run will never honour
 // (issue #1478). An agent that cannot be resolved reports an empty name; the
 // caller records that as a failed delivery, as before.
-func (d *SourceEventDispatcher) triggerAgent(ctx context.Context, projectID uuid.UUID, agentID uuid.UUID) (string, bool) {
+func (d *SourceEventDispatcher) triggerAgent(ctx context.Context, projectID uuid.UUID, agentID uuid.UUID) (string, bool, *agents.Agent) {
 	if d.agents == nil || agentID == uuid.Nil {
-		return "", false
+		return "", false, nil
 	}
 	pid := projectID.String()
 	agent, err := d.agents.FindByID(ctx, agentID.String(), &pid)
 	if err != nil || agent == nil {
-		return "", false
+		return "", false, nil
 	}
-	return agent.Name, agent.Enabled
+	return agent.Name, agent.Enabled, agent
+}
+
+// agentDefinition resolves the work-rule definition of a dispatch's agent. The
+// caller reads it only when the delivery could start work: resolving it walks
+// the definition-name lookups, and most deliveries (a label change, an edit, a
+// close) cannot start anything. A definition that cannot be read returns nil,
+// which the lane gate treats as "start nothing" rather than a licence to guess.
+func (d *SourceEventDispatcher) agentDefinition(ctx context.Context, agent *agents.Agent) *agents.AgentDefinition {
+	if d.agents == nil || agent == nil {
+		return nil
+	}
+	def, err := d.agents.ResolveDefinitionForAgent(ctx, agent)
+	if err != nil {
+		return nil
+	}
+	return def
+}
+
+// githubIssueStartAllowed reports whether an issue delivery may start work on an
+// item that lands in the given lane: only a lane the bound agent's work rule
+// picks up. A missing definition starts nothing — the board move into a declared
+// pickup lane is the start signal, and ingest must not manufacture one. A legacy
+// definition (no per-type rules) uses the agent-level `triggerStatuses`, which
+// default to the ready lane; that is the same predicate the agents-side
+// created-event pickup applies (matchWorkPickup), so the two cannot disagree
+// about whether a new issue starts work.
+func githubIssueStartAllowed(def *agents.AgentDefinition, status string) bool {
+	if def == nil {
+		return false
+	}
+	return def.TriggerAllowsStatus("GitHubIssue", status)
 }
 
 func (d *SourceEventDispatcher) handleInstallation(ctx context.Context, v *VerifiedSourceEvent) error {
