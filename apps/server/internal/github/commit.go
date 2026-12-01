@@ -83,6 +83,34 @@ func (c *Client) ResolveRef(ctx context.Context, owner, repo, ref string) (strin
 	return sha, nil
 }
 
+// HeadCommit returns the commit the repository's default branch points at.
+//
+// It is one request, not two: the commit list endpoint answers the default
+// branch's newest commit, so a source that names no ref costs exactly what a
+// source that names one costs (a resolution and a tree read) instead of reading
+// repository metadata first. An empty repository answers 409, which surfaces as
+// the package's *HTTPError like any other non-2xx response.
+func (c *Client) HeadCommit(ctx context.Context, repo string) (string, error) {
+	repoPath, err := repoAPIPath(repo)
+	if err != nil {
+		return "", err
+	}
+	var commits []struct {
+		SHA string `json:"sha"`
+	}
+	if err := c.getJSON(ctx, repoPath+"/commits?per_page=1", &commits); err != nil {
+		return "", err
+	}
+	if len(commits) == 0 {
+		return "", fmt.Errorf("github: repository %s has no commits", repo)
+	}
+	sha := strings.TrimSpace(commits[0].SHA)
+	if !validCanonicalSHA(sha) {
+		return "", fmt.Errorf("github: commit list for %s returned a malformed commit id", repo)
+	}
+	return sha, nil
+}
+
 // escapeRefPath validates a ref and returns it as a request path. Validation is
 // the guard: validRepoSegment admits only [A-Za-z0-9._-], every one of which
 // url.PathEscape leaves alone, so escaping cannot change a segment that passed

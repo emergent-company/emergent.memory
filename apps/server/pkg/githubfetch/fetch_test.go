@@ -107,7 +107,7 @@ func TestFetch_RefusesNonAllowlistedHostBeforeRequest(t *testing.T) {
 		AllowedHost: codeloadHost,
 		Client:      ts.Client(),
 	})
-	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 	requireAppError(t, err, http.StatusBadGateway)
 	assert.False(t, called.Load(), "no HTTP request may be made to a non-allowlisted host")
 }
@@ -126,7 +126,7 @@ func TestFetch_TLSServerThroughInjectedClient(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	f := testFetcher(t, ts.URL, ts.Client(), 1<<20, 1<<20, 100)
-	root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+	root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
 	_, err = os.Stat(filepath.Join(root, "packs", "pack.yaml"))
@@ -146,7 +146,7 @@ func TestFetch_RejectsRedirectToNonAllowlistedHost(t *testing.T) {
 	// first, on the plain-http test servers; TestClient_RedirectPolicy covers
 	// the host branch directly).
 	f := testFetcher(t, allowed.URL, nil, 1<<20, 1<<20, 100)
-	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 	requireAppError(t, err, http.StatusBadGateway)
 }
 
@@ -208,7 +208,7 @@ func TestFetch_SizeCapExceeded(t *testing.T) {
 
 	ts := servingTarball(t, bytes.Repeat([]byte("x"), 4096))
 	f := testFetcher(t, ts.URL, nil, 512, 1<<20, 100)
-	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 	requireAppError(t, err, http.StatusRequestEntityTooLarge)
 }
 
@@ -228,7 +228,7 @@ func TestFetch_FileCountCap(t *testing.T) {
 		t.Parallel()
 		ts := servingTarball(t, archive)
 		f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 3)
-		root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+		root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 		require.NoError(t, err)
 		t.Cleanup(cleanup)
 		require.NotEmpty(t, root)
@@ -238,7 +238,7 @@ func TestFetch_FileCountCap(t *testing.T) {
 		t.Parallel()
 		ts := servingTarball(t, archive)
 		f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 2)
-		_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+		_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 		requireAppError(t, err, http.StatusRequestEntityTooLarge)
 	})
 }
@@ -261,7 +261,7 @@ func TestFetch_ExtractedBytesCap(t *testing.T) {
 		t.Parallel()
 		ts := servingTarball(t, archive)
 		f := testFetcher(t, ts.URL, nil, 1<<20, 8, 100)
-		root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+		root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 		require.NoError(t, err)
 		t.Cleanup(cleanup)
 		require.NotEmpty(t, root)
@@ -271,7 +271,7 @@ func TestFetch_ExtractedBytesCap(t *testing.T) {
 		t.Parallel()
 		ts := servingTarball(t, archive)
 		f := testFetcher(t, ts.URL, nil, 1<<20, 7, 100)
-		_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+		_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 		requireAppError(t, err, http.StatusRequestEntityTooLarge)
 	})
 }
@@ -294,7 +294,7 @@ func TestFetch_RejectsUnsafeArchiveEntries(t *testing.T) {
 			t.Parallel()
 			ts := servingTarball(t, buildTarGz(t, []tarEntry{tc.entry}))
 			f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 100)
-			_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+			_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 			requireAppError(t, err, http.StatusBadRequest)
 		})
 	}
@@ -310,7 +310,7 @@ func TestFetch_HappyPath(t *testing.T) {
 	ts := servingTarball(t, archive)
 	f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 100)
 
-	root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+	root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
 
@@ -333,7 +333,7 @@ func TestFetch_TokenSentNeverLeaked(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 100)
-	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", token)
+	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", token, "")
 	requireAppError(t, err, http.StatusBadGateway)
 	assert.Equal(t, "token "+token, gotAuth, "token must be sent as an Authorization header")
 	assert.NotContains(t, err.Error(), token, "token must never appear in an error")
@@ -361,7 +361,7 @@ func TestFetch_RefusesTarTypeCollision(t *testing.T) {
 			t.Parallel()
 			ts := servingTarball(t, buildTarGz(t, entries))
 			f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 100)
-			_, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "")
+			_, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "")
 			t.Cleanup(cleanup)
 			requireAppError(t, err, http.StatusBadRequest)
 		})
@@ -383,4 +383,103 @@ func TestExtractArchiveSafe_AllowsDuplicateSameType(t *testing.T) {
 	if err := extractArchiveSafe(bytes.NewReader(data), dest, 100, 1<<20); err != nil {
 		t.Fatalf("same-type duplicate must not be a collision: %v", err)
 	}
+}
+
+// TestFetch_SubtreeScopesSymlinkRefusal is the regression for #1752: a
+// repository that contains a symlink anywhere cannot have any of its skills
+// installed, because extraction refused every link in the whole tarball. Scoped
+// to the candidate subtree, a link elsewhere is ignored; a link inside the
+// subtree is still refused.
+func TestFetch_SubtreeScopesSymlinkRefusal(t *testing.T) {
+	t.Parallel()
+
+	tree := func(linkName string) []tarEntry {
+		return []tarEntry{
+			{name: "repo-HEAD/", typ: tar.TypeDir},
+			{name: "repo-HEAD/skills/demo/SKILL.md", body: "---\nname: demo\n---\nbody\n"},
+			{name: "repo-HEAD/skills/demo/scripts/run.sh", body: "#!/bin/sh\necho hi\n"},
+			{name: "repo-HEAD/README.md", body: "outside the subtree\n"},
+			{name: "repo-HEAD/docs/latest", typ: tar.TypeSymlink, link: "../README.md"},
+			{name: linkName, typ: tar.TypeSymlink, link: "../README.md"},
+		}
+	}
+
+	t.Run("symlink outside the subtree does not block", func(t *testing.T) {
+		t.Parallel()
+
+		ts := servingTarball(t, buildTarGz(t, tree("repo-HEAD/unrelated-link")))
+		f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 100)
+
+		root, cleanup, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "skills/demo")
+		require.NoError(t, err)
+		t.Cleanup(cleanup)
+
+		got, err := os.ReadFile(filepath.Join(root, "SKILL.md"))
+		require.NoError(t, err)
+		assert.Contains(t, string(got), "name: demo")
+		_, err = os.Stat(filepath.Join(root, "scripts", "run.sh"))
+		require.NoError(t, err)
+
+		// Only the requested subtree was extracted: the repository file beside
+		// it and the docs directory holding the link are not there.
+		wrapper := filepath.Dir(filepath.Dir(root)) // root is wrapper/skills/demo
+		_, err = os.Stat(filepath.Join(wrapper, "README.md"))
+		assert.ErrorIs(t, err, os.ErrNotExist)
+		_, err = os.Stat(filepath.Join(wrapper, "docs"))
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("symlink inside the subtree is still refused", func(t *testing.T) {
+		t.Parallel()
+
+		ts := servingTarball(t, buildTarGz(t, tree("repo-HEAD/skills/demo/link")))
+		f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 100)
+
+		_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "skills/demo")
+		requireAppError(t, err, http.StatusBadRequest)
+		assert.Contains(t, err.Error(), "skills/demo/link",
+			"the refusal must name the link that is inside the requested subtree")
+	})
+}
+
+// TestFetch_SubtreeMissingIsCallerError pins the other half of the scope rule: a
+// subtree with nothing extracted under it is the caller's error, not an empty
+// install whose root does not exist.
+func TestFetch_SubtreeMissingIsCallerError(t *testing.T) {
+	t.Parallel()
+
+	archive := buildTarGz(t, []tarEntry{
+		{name: "repo-HEAD/skills/demo/SKILL.md", body: "---\nname: demo\n---\nbody\n"},
+		{name: "repo-HEAD/docs/latest", typ: tar.TypeSymlink, link: "../README.md"},
+	})
+	ts := servingTarball(t, archive)
+	f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 100)
+
+	_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", "skills/absent")
+	requireAppError(t, err, http.StatusBadRequest)
+	assert.Contains(t, err.Error(), "skills/absent")
+}
+
+// TestFetch_RejectsInvalidSubtreePath refuses a path that is not a repository-
+// relative subtree before any request is made: the prefix is resolved against
+// the extraction root, so an absolute or traversing path must never reach the
+// archive walker.
+func TestFetch_RejectsInvalidSubtreePath(t *testing.T) {
+	t.Parallel()
+
+	var called atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called.Store(true)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+
+	f := testFetcher(t, ts.URL, nil, 1<<20, 1<<20, 100)
+	for _, prefix := range []string{"../etc", "/etc/passwd", "skills/../../etc"} {
+		t.Run(prefix, func(t *testing.T) {
+			_, _, err := f.Fetch(context.Background(), "org", "repo", "HEAD", "", prefix)
+			requireAppError(t, err, http.StatusBadRequest)
+		})
+	}
+	assert.False(t, called.Load(), "an invalid subtree must be refused before the archive is fetched")
 }
