@@ -1,9 +1,10 @@
 import SwiftUI
 
 /// A failed text turn rendered as a card, not a toast: what failed, why, and two
-/// actions — Retry (re-sends the restored draft) and Copy details (the raw error
-/// message). Pinned above the composer rather than in the transcript, so it stays
-/// visible while the reader is scrolled back.
+/// actions — Retry (re-sends the draft the failure restored to the composer, so
+/// edits are kept) and Copy details (the raw error message). Pinned above the
+/// composer rather than in the transcript, so it stays visible while the reader
+/// is scrolled back.
 ///
 /// Only an outright failure gets this card: an interrupted or unanswered turn is
 /// still running server-side and keeps the plain wait banner instead
@@ -15,11 +16,11 @@ struct ChatTurnFailureCard: View {
     /// Whether Retry is offered. A surface-action failure has no draft to
     /// re-send, so it shows only Copy details.
     let showsRetry: Bool
-    /// Re-sends the restored draft.
+    /// Re-sends the draft in the composer.
     let onRetry: () -> Void
 
-    /// Builds the card from the failed turn it reports: the draft's presence
-    /// decides whether Retry is offered.
+    /// Builds the card from the failed turn it reports: whether the turn
+    /// carried text decides whether Retry is offered.
     init(failed: HTTPChatTransport.FailedTurn, onRetry: @escaping () -> Void) {
         errorMessage = failed.errorMessage
         showsRetry = !failed.messageText.isEmpty

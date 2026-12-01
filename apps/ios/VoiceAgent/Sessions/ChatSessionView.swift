@@ -311,7 +311,9 @@ extension ChatSessionView {
                 ChatInputView(
                     keyboardFocus: $keyboardFocus,
                     text: $messageText,
-                    onSend: sendText,
+                    onSend: { text in
+                        _ = sendText(text)
+                    },
                     onEnqueue: enqueueText,
                     // A text turn can be cancelled: the `meta` frame or a
                     // refresh gives the run id and the transport cancels it.
