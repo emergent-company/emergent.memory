@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -39,7 +39,7 @@ func NewMCPHostingHandler(hosting *MCPHostingService, log *slog.Logger) *MCPHost
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/mcp/hosted [post]
 // @Security     bearerAuth
-func (h *MCPHostingHandler) RegisterServer(c echo.Context) error {
+func (h *MCPHostingHandler) RegisterServer(c *echo.Context) error {
 
 	var req RegisterMCPServerRequest
 	if err := c.Bind(&req); err != nil {
@@ -72,7 +72,7 @@ func (h *MCPHostingHandler) RegisterServer(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "MCP server not found"
 // @Router       /api/v1/mcp/hosted/{id}/call [post]
 // @Security     bearerAuth
-func (h *MCPHostingHandler) CallServer(c echo.Context) error {
+func (h *MCPHostingHandler) CallServer(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -118,7 +118,7 @@ func (h *MCPHostingHandler) CallServer(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "MCP server not found"
 // @Router       /api/v1/mcp/hosted/{id} [get]
 // @Security     bearerAuth
-func (h *MCPHostingHandler) GetServer(c echo.Context) error {
+func (h *MCPHostingHandler) GetServer(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -145,7 +145,7 @@ func (h *MCPHostingHandler) GetServer(c echo.Context) error {
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Router       /api/v1/mcp/hosted [get]
 // @Security     bearerAuth
-func (h *MCPHostingHandler) ListServers(c echo.Context) error {
+func (h *MCPHostingHandler) ListServers(c *echo.Context) error {
 
 	statuses, err := h.hosting.ListAll(c.Request().Context())
 	if err != nil {
@@ -166,7 +166,7 @@ func (h *MCPHostingHandler) ListServers(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "MCP server not found"
 // @Router       /api/v1/mcp/hosted/{id} [delete]
 // @Security     bearerAuth
-func (h *MCPHostingHandler) RemoveServer(c echo.Context) error {
+func (h *MCPHostingHandler) RemoveServer(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {
@@ -195,7 +195,7 @@ func (h *MCPHostingHandler) RemoveServer(c echo.Context) error {
 // @Failure      404 {object} apperror.Error "MCP server not found"
 // @Router       /api/v1/mcp/hosted/{id}/restart [post]
 // @Security     bearerAuth
-func (h *MCPHostingHandler) RestartServer(c echo.Context) error {
+func (h *MCPHostingHandler) RestartServer(c *echo.Context) error {
 
 	id := c.Param("id")
 	if id == "" {

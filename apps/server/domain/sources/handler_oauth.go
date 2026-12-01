@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -39,7 +39,7 @@ type startOAuthBody struct {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /data-source-integrations/providers/{providerType}/oauth/authorize [get]
 // @Security     bearerAuth
-func (h *Handler) StartOAuth(c echo.Context) error {
+func (h *Handler) StartOAuth(c *echo.Context) error {
 	projectID, err := h.projectID(c)
 	if err != nil {
 		return err
@@ -104,7 +104,7 @@ func oauthLandingQuery(key, value, projectID string) string {
 // @Success      303 "Redirect to the UI"
 // @Failure      400 {object} apperror.Error "Bad request"
 // @Router       /data-source-integrations/oauth/{providerType}/callback [get]
-func (h *Handler) CompleteOAuth(c echo.Context) error {
+func (h *Handler) CompleteOAuth(c *echo.Context) error {
 	providerType := c.Param("providerType")
 	if provErr := c.QueryParam("error"); provErr != "" {
 		// The provider rejected before the state was consumed, so the flow's

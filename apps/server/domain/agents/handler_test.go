@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -95,7 +95,7 @@ func newTestHandler() *Handler {
 
 // newEchoContextWithUser creates an Echo context backed by httptest with an
 // authenticated user pre-populated, simulating a request through RequireAuth middleware.
-func newEchoContextWithUser(method, path, body string) (echo.Context, *httptest.ResponseRecorder) {
+func newEchoContextWithUser(method, path, body string) (*echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)

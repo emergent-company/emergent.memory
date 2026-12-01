@@ -73,7 +73,7 @@ There are two kinds of scopes:
 | Scope | Grants access to |
 |---|---|
 | `chat:use` | Create sessions, send messages, use the chat API |
-| `chat:admin` | Admin operations on chat sessions (delete, bulk operations) |
+| `chat:admin` | Chat administration (implied by `agents:write`). No chat HTTP route requires it: rename, archive and delete are member actions under `chat:use` |
 
 ### Agents
 

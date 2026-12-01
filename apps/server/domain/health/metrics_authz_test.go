@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/health"
@@ -53,8 +53,6 @@ func newMetricsEcho(t *testing.T, testDB *testutil.TestDB) *testutil.HTTPClient 
 	m := health.NewMetricsHandler(testDB.DB)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	health.RegisterRoutes(e, h, m, am)
 

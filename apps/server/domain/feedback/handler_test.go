@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
@@ -28,7 +28,7 @@ func newTestHandler(t *testing.T, mutate func(*config.FeedbackConfig)) (*Handler
 func postFeedback(t *testing.T, h *Handler, body string, user *auth.AuthUser) *httptest.ResponseRecorder {
 	t.Helper()
 	e := echo.New()
-	e.HTTPErrorHandler = func(err error, c echo.Context) {
+	e.HTTPErrorHandler = func(c *echo.Context, err error) {
 		status := http.StatusInternalServerError
 		if appErr, ok := errors.AsType[*apperror.Error](err); ok {
 			status = appErr.HTTPStatus
@@ -36,7 +36,7 @@ func postFeedback(t *testing.T, h *Handler, body string, user *auth.AuthUser) *h
 		_ = c.JSON(status, map[string]string{"message": err.Error()})
 	}
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if user != nil {
 				c.Set(string(auth.UserContextKey), user)
 			}

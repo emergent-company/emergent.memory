@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-
-	"github.com/labstack/echo/v4"
 )
 
 // Error represents an application error with HTTP status and error code
@@ -30,8 +28,41 @@ func (e *Error) Unwrap() error {
 	return e.Internal
 }
 
-// ToEchoError converts the app error to an echo.HTTPError for proper handling
-func (e *Error) ToEchoError() *echo.HTTPError {
+// StructuredHTTPError carries a structured JSON body through echo's error path.
+//
+// echo v5's *echo.HTTPError holds a plain string Message, so a nested body — the
+// {"error": {...}} envelope built by ToEchoError and by the auth middleware —
+// no longer fits in it. This type implements echo.HTTPStatusCoder
+// (StatusCode()), so echo.StatusCode recognises it, and HTTPErrorHandler
+// recognises the concrete type to copy Body into the response envelope.
+type StructuredHTTPError struct {
+	HTTPStatus int
+	Body       map[string]any
+}
+
+// Error renders the inner message, falling back to the status text. It exists
+// to satisfy the error interface, not to be shown to clients.
+func (e *StructuredHTTPError) Error() string {
+	if inner, ok := e.Body["error"].(map[string]any); ok {
+		if msg, ok := inner["message"].(string); ok && msg != "" {
+			return msg
+		}
+	}
+	return http.StatusText(e.HTTPStatus)
+}
+
+// StatusCode implements echo.HTTPStatusCoder.
+func (e *StructuredHTTPError) StatusCode() int { return e.HTTPStatus }
+
+// NewHTTPError builds a structured HTTP error: status plus the JSON body written
+// under the response's top-level "error" key.
+func NewHTTPError(status int, body map[string]any) *StructuredHTTPError {
+	return &StructuredHTTPError{HTTPStatus: status, Body: body}
+}
+
+// ToEchoError converts the app error into a structured HTTP error whose body is
+// the standard {"error": {code, message, details}} envelope.
+func (e *Error) ToEchoError() *StructuredHTTPError {
 	errBody := map[string]any{
 		"code":    e.Code,
 		"message": e.Message,
@@ -39,7 +70,7 @@ func (e *Error) ToEchoError() *echo.HTTPError {
 	if len(e.Details) > 0 {
 		errBody["details"] = e.Details
 	}
-	return echo.NewHTTPError(e.HTTPStatus, map[string]any{
+	return NewHTTPError(e.HTTPStatus, map[string]any{
 		"error": errBody,
 	})
 }

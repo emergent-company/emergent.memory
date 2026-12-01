@@ -2039,6 +2039,8 @@ func proposalKindLabel(kind string) string {
 		return "Patch"
 	case "delete":
 		return "Delete"
+	case "install":
+		return "Install"
 	default:
 		return kind
 	}
@@ -2054,6 +2056,8 @@ func proposalKindIntent(kind string) ui.BadgeIntent {
 		return ui.BadgeInfo
 	case "delete":
 		return ui.BadgeError
+	case "install":
+		return ui.BadgeWarning
 	default:
 		return ui.BadgeGhost
 	}

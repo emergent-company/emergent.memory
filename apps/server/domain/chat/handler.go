@@ -13,8 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
@@ -101,7 +102,7 @@ func NewHandler(svc *Service, llmClient *vertex.Client, searchSvc *search.Servic
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/chat/conversations [get]
 // @Security     bearerAuth
-func (h *Handler) ListConversations(c echo.Context) error {
+func (h *Handler) ListConversations(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -182,7 +183,7 @@ func (h *Handler) ListConversations(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/chat/{id} [get]
 // @Security     bearerAuth
-func (h *Handler) GetConversation(c echo.Context) error {
+func (h *Handler) GetConversation(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -217,7 +218,7 @@ func (h *Handler) GetConversation(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/chat/conversations [post]
 // @Security     bearerAuth
-func (h *Handler) CreateConversation(c echo.Context) error {
+func (h *Handler) CreateConversation(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -259,7 +260,7 @@ func (h *Handler) CreateConversation(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/chat/{id} [patch]
 // @Security     bearerAuth
-func (h *Handler) UpdateConversation(c echo.Context) error {
+func (h *Handler) UpdateConversation(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -303,7 +304,7 @@ func (h *Handler) UpdateConversation(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/chat/{id} [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteConversation(c echo.Context) error {
+func (h *Handler) DeleteConversation(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -336,7 +337,7 @@ func (h *Handler) DeleteConversation(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/chat/{id}/archive [post]
 // @Security     bearerAuth
-func (h *Handler) ArchiveConversation(c echo.Context) error {
+func (h *Handler) ArchiveConversation(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -369,7 +370,7 @@ func (h *Handler) ArchiveConversation(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/chat/{id}/unarchive [post]
 // @Security     bearerAuth
-func (h *Handler) UnarchiveConversation(c echo.Context) error {
+func (h *Handler) UnarchiveConversation(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -404,7 +405,7 @@ func (h *Handler) UnarchiveConversation(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/chat/{id}/messages [post]
 // @Security     bearerAuth
-func (h *Handler) AddMessage(c echo.Context) error {
+func (h *Handler) AddMessage(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -439,7 +440,7 @@ func (h *Handler) AddMessage(c echo.Context) error {
 // tool calls, and tool results — ordered chronologically across all agent runs.
 //
 // GET /api/chat/:id/history
-func (h *Handler) GetConversationHistory(c echo.Context) error {
+func (h *Handler) GetConversationHistory(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	if user.ProjectID == "" {
 		return apperror.ErrBadRequest.WithMessage("x-project-id header required")
@@ -937,7 +938,7 @@ func startKeepalive(ctx context.Context, w *sse.Writer, interval time.Duration, 
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/chat/stream [post]
 // @Security     bearerAuth
-func (h *Handler) StreamChat(c echo.Context) error {
+func (h *Handler) StreamChat(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	if user.ProjectID == "" {
@@ -1102,7 +1103,7 @@ func (h *Handler) StreamChat(c echo.Context) error {
 	}
 
 	// Now that validation is done and conversation is ready, start SSE streaming
-	w := c.Response().Writer
+	w := echoresp.Writer(c)
 	sseWriter := sse.NewWriter(w)
 	if err := sseWriter.Start(); err != nil {
 		return apperror.ErrInternal.WithMessage("failed to start SSE stream")
@@ -1386,7 +1387,7 @@ func (h *Handler) StreamChat(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/chat/runs/{runId}/cancel [post]
 // @Security     bearerAuth
-func (h *Handler) CancelRun(c echo.Context) error {
+func (h *Handler) CancelRun(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	runID := c.Param("runId")
@@ -2281,7 +2282,7 @@ func toolSessionIdentity(caller *auth.AuthUser) string {
 // appears in the agent definitions list. The conversation it runs in IS persisted (so
 // messages, runs and pending questions stay traceable) and, when the caller supplies a
 // parent, is linked to that parent conversation.
-func (h *Handler) QueryStream(c echo.Context) error {
+func (h *Handler) QueryStream(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -2455,7 +2456,7 @@ func (h *Handler) QueryStream(c echo.Context) error {
 	}
 
 	// Start SSE stream.
-	sseWriter := sse.NewWriter(c.Response().Writer)
+	sseWriter := sse.NewWriter(echoresp.Writer(c))
 	if err := sseWriter.Start(); err != nil {
 		return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 	}
@@ -2494,7 +2495,7 @@ type AskStreamRequest struct {
 //   - Auth + project   → full agent execution with documentation + task tools
 //
 // The handler accepts OAuth tokens, emt_* project tokens, and standalone API keys.
-func (h *Handler) AskStream(c echo.Context) error {
+func (h *Handler) AskStream(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	// Resolve project ID: URL param > API token project > X-Project-ID header.
@@ -2551,7 +2552,7 @@ func (h *Handler) AskStream(c echo.Context) error {
 	}
 	if agentProjectID == "" {
 		// No project available at all — fall back to a helpful static message.
-		sseWriter := sse.NewWriter(c.Response().Writer)
+		sseWriter := sse.NewWriter(echoresp.Writer(c))
 		if err := sseWriter.Start(); err != nil {
 			return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 		}
@@ -2630,7 +2631,7 @@ func (h *Handler) AskStream(c echo.Context) error {
 	}
 
 	// Start SSE stream.
-	sseWriter := sse.NewWriter(c.Response().Writer)
+	sseWriter := sse.NewWriter(echoresp.Writer(c))
 	if err := sseWriter.Start(); err != nil {
 		return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 	}
@@ -2773,7 +2774,7 @@ func mapAsyncRunCreateError(err error) *apperror.Error {
 //   - "stream" (default) — SSE stream of agent events
 //   - "sync"             — wait for completion, return JSON {run_id, status, summary}
 //   - "async"            — fire-and-forget, return 202 JSON {run_id}
-func (h *Handler) RememberStream(c echo.Context) error {
+func (h *Handler) RememberStream(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -3113,7 +3114,7 @@ func (h *Handler) RememberStream(c echo.Context) error {
 		})
 
 	default: // "stream"
-		sseWriter := sse.NewWriter(c.Response().Writer)
+		sseWriter := sse.NewWriter(echoresp.Writer(c))
 		if err := sseWriter.Start(); err != nil {
 			return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 		}
@@ -3236,7 +3237,7 @@ type RememberFileRequest struct {
 //	namespace       — optional: scope graph objects to a namespace
 //	conversation_id — optional: reuse an existing conversation
 //	mode            — optional: "stream" (default) | "sync" | "async"
-func (h *Handler) RememberFile(c echo.Context) error {
+func (h *Handler) RememberFile(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -3614,7 +3615,7 @@ func (h *Handler) RememberFile(c echo.Context) error {
 		})
 
 	default: // "stream"
-		sseWriter := sse.NewWriter(c.Response().Writer)
+		sseWriter := sse.NewWriter(echoresp.Writer(c))
 		if err := sseWriter.Start(); err != nil {
 			return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 		}
@@ -3710,7 +3711,7 @@ func buildForgetAgentMessage(userQuery, strategy string, cascadeDepth int, dryRu
 // ForgetStream handles POST /api/projects/:projectId/forget.
 // It finds graph objects matching the user's natural-language query and soft-deletes them
 // using the forget-agent. Soft-deletes are reversible via entity-restore.
-func (h *Handler) ForgetStream(c echo.Context) error {
+func (h *Handler) ForgetStream(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 
 	projectID := c.Param("projectId")
@@ -3911,7 +3912,7 @@ func (h *Handler) ForgetStream(c echo.Context) error {
 		})
 
 	default: // "stream"
-		sseWriter := sse.NewWriter(c.Response().Writer)
+		sseWriter := sse.NewWriter(echoresp.Writer(c))
 		if err := sseWriter.Start(); err != nil {
 			return apperror.ErrInternal.WithMessage("failed to start SSE stream")
 		}

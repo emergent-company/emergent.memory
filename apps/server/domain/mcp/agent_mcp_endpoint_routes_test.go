@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
@@ -90,7 +90,7 @@ func TestRetiredAgentShareRoutesGone(t *testing.T) {
 
 func routeSet(e *echo.Echo) map[string]bool {
 	out := map[string]bool{}
-	for _, r := range e.Routes() {
+	for _, r := range e.Router().Routes() {
 		out[r.Method+" "+r.Path] = true
 	}
 	return out

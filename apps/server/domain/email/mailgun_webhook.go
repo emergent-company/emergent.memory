@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -127,7 +127,7 @@ func (h *MailgunWebhookHandler) timestampFresh(raw string) bool {
 // such as `h.rateLimitMiddleware()` and fails closed. Registering a plain
 // handler that does the rate check first keeps the route unambiguously public
 // (the limiter is tier-neutral) and the extractor green.
-func (h *MailgunWebhookHandler) handleWithRateLimit(c echo.Context) error {
+func (h *MailgunWebhookHandler) handleWithRateLimit(c *echo.Context) error {
 	clientIP := c.RealIP()
 	if !h.limiter.allow(clientIP) {
 		h.log.Warn("rate limited Mailgun webhook", slog.String("client_ip", clientIP))
@@ -137,7 +137,7 @@ func (h *MailgunWebhookHandler) handleWithRateLimit(c echo.Context) error {
 }
 
 // Handle implements POST /api/webhooks/mailgun.
-func (h *MailgunWebhookHandler) Handle(c echo.Context) error {
+func (h *MailgunWebhookHandler) Handle(c *echo.Context) error {
 	body, err := io.ReadAll(io.LimitReader(c.Request().Body, maxWebhookBodySize))
 	if err != nil {
 		return apperror.NewBadRequest("failed to read webhook body")

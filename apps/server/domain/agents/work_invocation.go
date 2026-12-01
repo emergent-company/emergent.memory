@@ -104,6 +104,71 @@ func withReviewStepBudget(inv *AgentInvocation, h *graph.WorkObjectHead, def *Ag
 	return inv
 }
 
+// requeueInvocation merges a requeued run's freshly resolved invocation with
+// the previous attempt's snapshot (#1719). The fresh value wins wherever it sets
+// a field, because it is what the trigger and the definition say now; the
+// snapshot only fills what the fresh resolution cannot carry — a credential
+// request, context or model whose trigger row was deleted or whose item lost its
+// `source_trigger_id` pointer — so a retry of a source-dispatched item keeps the
+// push credential its lane was minted for.
+//
+// The step budget is never inherited from the snapshot. `kb.agent_runs.max_steps`
+// is a snapshot taken when the run is enqueued, so a retry that copied the
+// previous row's invocation froze the item at the budget in force on its first
+// attempt: a production item dispatched at 120 steps kept 120 on every retry
+// after its trigger was raised to 200, indefinitely, while the configuration
+// showed 200. A requeue is a fresh dispatch decision, so its budget comes from
+// the configuration in force now.
+//
+// A review lane is the one exception, and there the previous budget is a floor
+// rather than an inherited budget. A lane's run is sized from its changed-file
+// count (reviewStepBudget) so it can read the whole diff before recording a
+// verdict, and a same-head source event re-upserts the lane with `changed_files`
+// cleared when its live read fails. Re-sizing down from the previous attempt's
+// budget would review a large diff under a budget that no longer reflects it —
+// the false changes-requested verdict of #1078 — so a review lane's requeue never
+// lowers what it already had.
+func requeueInvocation(fresh, prev *AgentInvocation, reviewLane bool) *AgentInvocation {
+	if fresh == nil && prev == nil {
+		return nil
+	}
+	out := &AgentInvocation{}
+	if fresh != nil {
+		cp := *fresh
+		out = &cp
+	}
+	if prev != nil {
+		if len(out.Context) == 0 && len(prev.Context) > 0 {
+			out.Context = cloneAnyMap(prev.Context)
+		}
+		if len(out.EnvVars) == 0 && len(prev.EnvVars) > 0 {
+			out.EnvVars = make(map[string]string, len(prev.EnvVars))
+			for k, v := range prev.EnvVars {
+				out.EnvVars[k] = v
+			}
+		}
+		if out.Model == "" {
+			out.Model = prev.Model
+		}
+		if out.Priority == 0 {
+			out.Priority = prev.Priority
+		}
+		if out.Credential == nil && prev.Credential != nil {
+			cred := *prev.Credential
+			out.Credential = &cred
+		}
+	}
+	// MaxSteps is deliberately not copied from prev: see above. The review lane
+	// floor is the exception, and it can only raise the fresh value.
+	if reviewLane && prev != nil && prev.MaxSteps != nil {
+		if out.MaxSteps == nil || *out.MaxSteps < *prev.MaxSteps {
+			floor := *prev.MaxSteps
+			out.MaxSteps = &floor
+		}
+	}
+	return NormalizeInvocation(out)
+}
+
 // workRunTrusted mirrors the source-event trust boundary for work items whose
 // content comes from an external issue. A human assigning the item chooses the
 // agent, but must not upgrade externally authored text to internal trust.

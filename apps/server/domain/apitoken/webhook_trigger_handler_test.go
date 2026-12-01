@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
@@ -30,8 +30,7 @@ func runWebhookMintHandler(t *testing.T, svc *Service, projectID, body string) (
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectID)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 	c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-1"})
 	return rec, NewHandler(svc, nil).CreateWebhookTriggerToken(c)
 }
@@ -107,7 +106,7 @@ func TestWebhookTriggerCredentialEndToEnd(t *testing.T) {
 
 	e := echo.New()
 	e.Use(m.RequireAuth())
-	e.POST("/api/projects/:projectId/query", func(c echo.Context) error {
+	e.POST("/api/projects/:projectId/query", func(c *echo.Context) error {
 		u := auth.GetUser(c)
 		return c.JSON(http.StatusOK, map[string]any{"scopes": u.Scopes})
 	})
@@ -165,7 +164,7 @@ func TestWebhookTriggerCredentialExpiryEndToEnd(t *testing.T) {
 
 	e := echo.New()
 	e.Use(m.RequireAuth())
-	e.POST("/api/projects/:projectId/query", func(c echo.Context) error { return c.NoContent(http.StatusOK) })
+	e.POST("/api/projects/:projectId/query", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
 
 	req := httptest.NewRequest(http.MethodPost, "/api/projects/"+projectID+"/query", nil)
 	req.Header.Set("Authorization", "Bearer "+dto.Token)

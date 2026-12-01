@@ -3,6 +3,7 @@ package blueprints
 import (
 	"context"
 	"encoding/json"
+	"github.com/labstack/echo/v5"
 	"net/http"
 	"testing"
 	"time"
@@ -31,8 +32,7 @@ func newUpdateHandler(t *testing.T) *Handler {
 func TestHandler_CheckBlueprintUpdates_RequiresProject(t *testing.T) {
 	h, _ := newAuthzHandler(t)
 	c, _ := newAuthzCtx(t, http.MethodPost, "/api/blueprints/foo/updates/check", nil, &auth.AuthUser{ID: uuid.NewString()})
-	c.SetParamNames("name")
-	c.SetParamValues("foo")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "foo"}})
 	err := h.CheckBlueprintUpdates(c)
 	assertAppErrorCode(t, err, apperror.ErrBadRequest.Code)
 }
@@ -42,8 +42,7 @@ func TestHandler_CheckBlueprintUpdates_EnqueuesJob(t *testing.T) {
 	proj := uuid.NewString()
 	c, rec := newAuthzCtx(t, http.MethodPost, "/api/blueprints/foo/updates/check", nil,
 		&auth.AuthUser{ID: uuid.NewString(), ProjectID: proj})
-	c.SetParamNames("name")
-	c.SetParamValues("foo")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "foo"}})
 
 	require.NoError(t, h.CheckBlueprintUpdates(c))
 	assert.Equal(t, http.StatusAccepted, rec.Code)
@@ -61,8 +60,7 @@ func TestHandler_GetBlueprintUpdates_NotFound(t *testing.T) {
 	proj := uuid.NewString()
 	c, _ := newAuthzCtx(t, http.MethodGet, "/api/blueprints/foo/updates", nil,
 		&auth.AuthUser{ID: uuid.NewString(), ProjectID: proj})
-	c.SetParamNames("name")
-	c.SetParamValues("foo")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "foo"}})
 
 	err := h.GetBlueprintUpdates(c)
 	assertAppErrorCode(t, err, apperror.ErrNotFound.Code)
@@ -88,8 +86,7 @@ func TestHandler_GetBlueprintUpdates_ReturnsStatus(t *testing.T) {
 
 	c, rec := newAuthzCtx(t, http.MethodGet, "/api/blueprints/foo/updates", nil,
 		&auth.AuthUser{ID: uuid.NewString(), ProjectID: proj})
-	c.SetParamNames("name")
-	c.SetParamValues("foo")
+	c.SetPathValues(echo.PathValues{{Name: "name", Value: "foo"}})
 
 	require.NoError(t, h.GetBlueprintUpdates(c))
 	assert.Equal(t, http.StatusOK, rec.Code)

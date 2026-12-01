@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
@@ -45,7 +45,7 @@ func (f *fakeInstallService) Apply(_ context.Context, projectID, installedBy, ma
 	return f.applyResult, f.applyErr
 }
 
-func handlerContext(t *testing.T, method, path, body string, user *auth.AuthUser) (echo.Context, *httptest.ResponseRecorder) {
+func handlerContext(t *testing.T, method, path, body string, user *auth.AuthUser) (*echo.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	e := echo.New()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))

@@ -223,11 +223,12 @@ func TestApprovalCardMatchesChatRenderer(t *testing.T) {
 }
 
 // The card-skeleton contract the A2UI question renderer must share with the
-// canonical chat renderer. chat-question-submit is deliberately excluded: the
-// A2UI question answers on option click and has no two-step select/submit.
+// canonical chat renderer. The A2UI renderer draws the Submit shape for its
+// text/multi interactionTypes (#1705), so it shares that control's testid too.
 var questionCardContract = []string{
 	"chat-question-card",
 	"chat-question-option",
+	"chat-question-submit",
 	"memory-question",
 	"memory-question__body",
 	"memory-question__options",
@@ -279,7 +280,11 @@ func TestA2UICardsMatchCanonical(t *testing.T) {
 
 	canonicalQ := jsFunctionBody(t, stream, "renderQuestion")
 	canonicalA := jsFunctionBody(t, stream, "renderApproval")
-	a2uiQ := chatComponentsFunctionBody(t, comps, "a2uiQuestion")
+	// a2uiQuestion delegates its option and free-text controls to sibling
+	// functions, so the contract is checked over all three.
+	a2uiQ := chatComponentsFunctionBody(t, comps, "a2uiQuestion") +
+		chatComponentsFunctionBody(t, comps, "a2uiQuestionOptions") +
+		chatComponentsFunctionBody(t, comps, "a2uiQuestionText")
 	a2uiA := chatComponentsFunctionBody(t, comps, "a2uiApproval")
 
 	assertCardContract(t, "canonical renderQuestion", canonicalQ, questionCardContract)

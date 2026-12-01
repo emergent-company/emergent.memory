@@ -123,6 +123,45 @@ type objectCard struct {
 	// fields), then "<Type> Properties" when the type has any.
 	Sections []objectCardSection `json:"sections"`
 	Labels   []string            `json:"labels"`
+	// View is the type declaration's resolved object-card layout, present only
+	// when the type declares a ui.view.layout. It is the primary payload: the
+	// iOS renderer draws the named layout in its host-owned frame.
+	View *objectCardView `json:"view,omitempty"`
+	// Entity is the flattened fallback row, present for every card so a client
+	// that only understands the basic catalog can still render the object.
+	Entity *objectCardEntity `json:"entity,omitempty"`
+}
+
+// objectCardView is a type-declared card layout resolved for one object. Kind
+// names the layout; the remaining fields are the resolved slots, each the
+// object's value for the property the declaration names. A slot whose property
+// the object does not store is nil (omitted), so the client renders the slot
+// absent rather than empty. Only the slots a layout uses are populated.
+type objectCardView struct {
+	Kind string `json:"kind"`
+	// Subtitle is the media/stat subtitle: one property value.
+	Subtitle *objectCardField `json:"subtitle,omitempty"`
+	// Facts are the media facts: the type's declared `inline` selection.
+	Facts []objectCardField `json:"facts,omitempty"`
+	// Status is the teaser's status badge (the object's workflow status).
+	Status *objectCardStatus `json:"status,omitempty"`
+	// Date is the teaser's date line: one property value.
+	Date *objectCardField `json:"date,omitempty"`
+	// Text is the teaser's three-line-clamped prose: one property value.
+	Text *objectCardField `json:"text,omitempty"`
+	// Number and Unit are the stat's value and unit: two property values.
+	Number *objectCardField `json:"number,omitempty"`
+	Unit   *objectCardField `json:"unit,omitempty"`
+}
+
+// objectCardEntity is the flattened fallback row a client that only knows the
+// basic catalog renders: the type identity, the object's title, and the
+// declared facts as a label/value list (the same selection the media layout's
+// facts use).
+type objectCardEntity struct {
+	Type  objectCardType    `json:"type"`
+	Title string            `json:"title"`
+	Facts []objectCardField `json:"facts"`
 }
 
 // objectCardChange is one change line of a history entry (objectChange).
@@ -314,6 +353,8 @@ func buildDeviceObjectCard(obj *GraphObject, typeUIByType map[string]typeUI, sch
 			Fields: objectCardFields(typeFields),
 		})
 	}
+	card.View = objectCardViewFor(obj, tui, schema)
+	card.Entity = objectCardEntityFor(obj, tui, card.Type)
 	return card
 }
 
@@ -371,6 +412,78 @@ func objectCardFields(fields []objectPreviewField) []objectCardField {
 		out = append(out, objectCardField(f))
 	}
 	return out
+}
+
+// objectCardSlotField resolves one ui.view slot property to a card field: the
+// schema's declared label (its title, else the humanised key) and the object's
+// stored value, matching the preview drawer's own rows. A slot whose property
+// the object does not store resolves to nil, so the slot is omitted from the
+// JSON rather than emitted empty.
+func objectCardSlotField(o *GraphObject, schema objectPreviewSchema, name string) *objectCardField {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	value := objectPreviewValue(o.Properties[name])
+	if value == "" {
+		return nil
+	}
+	label := objectPreviewFieldLabel(name)
+	for _, d := range schema.Properties {
+		if d.Name == name {
+			label = objectPreviewDeclaredLabel(d)
+			break
+		}
+	}
+	return &objectCardField{Label: label, Name: name, Value: value}
+}
+
+// objectCardFacts resolves the declared facts (the type's `inline` selection)
+// into the card's label/value rows, reusing the preview's own fact resolution
+// (objectViewFacts) so the card and the drawer cannot drift.
+func objectCardFacts(o *GraphObject, tui typeUI) []objectCardField {
+	facts := objectViewFacts(*o, map[string]typeUI{o.Type: tui})
+	out := make([]objectCardField, 0, len(facts))
+	for _, f := range facts {
+		out = append(out, objectCardField{Label: f.Label, Value: f.Value})
+	}
+	return out
+}
+
+// objectCardViewFor resolves a type's declared card layout for one object, or
+// nil when the type declares none (no view at all, or a view without a
+// `layout` key).
+func objectCardViewFor(o *GraphObject, tui typeUI, schema objectPreviewSchema) *objectCardView {
+	if tui.View == nil || tui.View.Layout == "" {
+		return nil
+	}
+	view := &objectCardView{Kind: tui.View.Layout}
+	switch tui.View.Layout {
+	case "media":
+		view.Subtitle = objectCardSlotField(o, schema, tui.View.Subtitle)
+		view.Facts = objectCardFacts(o, tui)
+	case "teaser":
+		if o.Status != "" {
+			view.Status = objectCardStatusOf(o.Status)
+		}
+		view.Date = objectCardSlotField(o, schema, tui.View.Date)
+		view.Text = objectCardSlotField(o, schema, tui.View.Text)
+	case "stat":
+		view.Number = objectCardSlotField(o, schema, tui.View.Number)
+		view.Unit = objectCardSlotField(o, schema, tui.View.Unit)
+		view.Subtitle = objectCardSlotField(o, schema, tui.View.Subtitle)
+	}
+	return view
+}
+
+// objectCardEntityFor builds the flattened fallback row every card carries, so
+// a client that only understands the basic catalog can still render the object.
+func objectCardEntityFor(o *GraphObject, tui typeUI, typ objectCardType) *objectCardEntity {
+	return &objectCardEntity{
+		Type:  typ,
+		Title: graphObjectLabel(*o),
+		Facts: objectCardFacts(o, tui),
+	}
 }
 
 // uuidLike reports whether ref has the 8-4-4-4-12 hex shape of an object id.

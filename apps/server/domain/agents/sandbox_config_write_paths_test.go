@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/domain/sandbox"
@@ -25,7 +25,7 @@ import (
 
 const dummyGitToken = "ghp_dummy_token_not_real"
 
-func newAuthedContext(method, path, body string, projectID string) (echo.Context, *httptest.ResponseRecorder) {
+func newAuthedContext(method, path, body string, projectID string) (*echo.Context, *httptest.ResponseRecorder) {
 	e := echo.New()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -64,8 +64,7 @@ func TestCreateDefinition_RejectsPlaintextGitToken(t *testing.T) {
 		`{"name":"secret-agent","workspaceConfig":{"enabled":true,"env_vars":{"GITHUB_TOKEN":"` + dummyGitToken + `"}}}`,
 	} {
 		c, _ := newAuthedContext(http.MethodPost, "/api/projects/"+projectID+"/agent-definitions", body, projectID)
-		c.SetParamNames("projectId")
-		c.SetParamValues(projectID)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 
 		err := h.CreateDefinition(c)
 		requireBadRequest(t, err, "git_token_secret_ref")
@@ -95,8 +94,7 @@ func TestUpdateDefinition_RejectsPlaintextGitToken(t *testing.T) {
 
 	body := `{"workspaceConfig":{"enabled":true,"env_vars":{"GH_TOKEN":"` + dummyGitToken + `"}}}`
 	c, _ := newAuthedContext(http.MethodPatch, "/api/projects/"+projectID+"/agent-definitions/"+defID, body, projectID)
-	c.SetParamNames("id")
-	c.SetParamValues(defID)
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: defID}})
 
 	err := h.UpdateDefinition(c)
 	requireBadRequest(t, err, "git_token_secret_ref")
@@ -130,8 +128,7 @@ func TestUpdateDefinition_PlaceholderRoundTripPreservesStoredSecret(t *testing.T
 
 	body := `{"workspaceConfig":{"enabled":true,"env_vars":{"GH_TOKEN":"` + sandbox.RedactedSecretValue + `"}}}`
 	c, _ := newAuthedContext(http.MethodPatch, "/api/projects/"+projectID+"/agent-definitions/"+defID, body, projectID)
-	c.SetParamNames("id")
-	c.SetParamValues(defID)
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: defID}})
 
 	require.NoError(t, h.UpdateDefinition(c))
 
@@ -163,8 +160,7 @@ func TestSetAgentOverride_RejectsPlaintextGitToken(t *testing.T) {
 		`{"sandboxConfig":{"enabled":true,"env_vars":{"GH_TOKEN":"` + dummyGitToken + `"}}}`,
 	} {
 		c, _ := newAuthedContext(http.MethodPut, "/api/projects/"+projectID+"/agent-definitions/overrides/secret-agent", body, projectID)
-		c.SetParamNames("projectId", "agentName")
-		c.SetParamValues(projectID, "secret-agent")
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "agentName", Value: "secret-agent"}})
 
 		err := h.SetAgentOverride(c)
 		requireBadRequest(t, err, "git_token_secret_ref")
@@ -200,8 +196,7 @@ func TestSetAgentOverride_PlaceholderRoundTripPreservesStoredSecret(t *testing.T
 
 	body := `{"sandboxConfig":{"enabled":true,"env_vars":{"GH_TOKEN":"` + sandbox.RedactedSecretValue + `"}}}`
 	c, _ := newAuthedContext(http.MethodPut, "/api/projects/"+projectID+"/agent-definitions/overrides/secret-agent", body, projectID)
-	c.SetParamNames("projectId", "agentName")
-	c.SetParamValues(projectID, "secret-agent")
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "agentName", Value: "secret-agent"}})
 
 	require.NoError(t, h.SetAgentOverride(c))
 
@@ -240,8 +235,7 @@ func TestSetProjectSetting_RejectsPlaintextGitToken(t *testing.T) {
 		`{"any":"payload"}`,
 	} {
 		c, _ := newAuthedContext(http.MethodPut, "/api/projects/"+projectID+"/settings/agent_override/secret-agent", body, projectID)
-		c.SetParamNames("projectId", "category", "key")
-		c.SetParamValues(projectID, SettingsCategoryAgentOverride, "secret-agent")
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}, {Name: "category", Value: SettingsCategoryAgentOverride}, {Name: "key", Value: "secret-agent"}})
 
 		// The whole agent_override category is rejected (not just the token), so the
 		// assertion is a 400 and no persisted row, regardless of the payload shape.

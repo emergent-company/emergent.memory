@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -21,7 +21,7 @@ import (
 )
 
 // newEchoCtx builds an echo context with an authenticated user.
-func newEchoCtx(t *testing.T, method, target string, body []byte, user *auth.AuthUser) (echo.Context, *httptest.ResponseRecorder) {
+func newEchoCtx(t *testing.T, method, target string, body []byte, user *auth.AuthUser) (*echo.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	e := echo.New()
 	var req *http.Request
@@ -92,8 +92,7 @@ func TestHandler_ListProjectSkills_MergedAndShadowed(t *testing.T) {
 
 	user := &auth.AuthUser{ID: seedOrgMember(t, db, orgID), ProjectID: projectID}
 	c, rec := newEchoCtx(t, http.MethodGet, "/api/projects/"+projectID+"/skills", nil, user)
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectID)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 	// Provide org context so org-scoped skills are included in the merge, and
 	// embed the authenticated user so requireProjectMember resolves membership.
 	reqCtx := auth.ContextWithOrgID(c.Request().Context(), orgID)
@@ -158,8 +157,7 @@ func TestHandler_ListProjectSkills_IncludeArchived(t *testing.T) {
 	list := func(query string) map[uuid.UUID]*SkillDTO {
 		t.Helper()
 		c, rec := newEchoCtx(t, http.MethodGet, "/api/projects/"+projectID+"/skills"+query, nil, user)
-		c.SetParamNames("projectId")
-		c.SetParamValues(projectID)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 		reqCtx := auth.ContextWithOrgID(c.Request().Context(), orgID)
 		c.SetRequest(c.Request().WithContext(auth.ContextWithUser(reqCtx, user)))
 		require.NoError(t, h.ListProjectSkills(c))
@@ -184,8 +182,7 @@ func TestHandler_ListProjectSkills_IncludeArchived(t *testing.T) {
 
 	// An invalid value is a client error, not a silently defaulted listing.
 	c, _ := newEchoCtx(t, http.MethodGet, "/api/projects/"+projectID+"/skills?includeArchived=maybe", nil, user)
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectID)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 	c.SetRequest(c.Request().WithContext(auth.ContextWithUser(
 		auth.ContextWithOrgID(c.Request().Context(), orgID), user)))
 	assertStatus(t, h.ListProjectSkills(c), http.StatusBadRequest)
@@ -196,8 +193,7 @@ func TestHandler_ListProjectSkills_IncludeArchived(t *testing.T) {
 	require.NoError(t, err)
 	outsider := &auth.AuthUser{ID: seedOrgMember(t, db, orgB), ProjectID: projectID}
 	c, _ = newEchoCtx(t, http.MethodGet, "/api/projects/"+projectID+"/skills?includeArchived=true", nil, outsider)
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectID)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectID}})
 	withRequestUser(c, outsider)
 	assertStatus(t, h.ListProjectSkills(c), http.StatusForbidden)
 }
@@ -317,8 +313,7 @@ func TestHandler_GlobalSkillUpdateDelete_SuperadminGated(t *testing.T) {
 		s := newGlobalSkill(t)
 		user := &auth.AuthUser{ID: uuid.NewString()}
 		c, _ := newEchoCtx(t, http.MethodPatch, "/api/skills/"+s.ID.String(), updateBody(t), user)
-		c.SetParamNames("id")
-		c.SetParamValues(s.ID.String())
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: s.ID.String()}})
 		assertForbidden(t, h.UpdateGlobalSkill(c))
 	})
 
@@ -326,8 +321,7 @@ func TestHandler_GlobalSkillUpdateDelete_SuperadminGated(t *testing.T) {
 		s := newGlobalSkill(t)
 		user := &auth.AuthUser{ID: uuid.NewString()}
 		c, _ := newEchoCtx(t, http.MethodDelete, "/api/skills/"+s.ID.String(), nil, user)
-		c.SetParamNames("id")
-		c.SetParamValues(s.ID.String())
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: s.ID.String()}})
 		assertForbidden(t, h.DeleteGlobalSkill(c))
 	})
 
@@ -337,8 +331,7 @@ func TestHandler_GlobalSkillUpdateDelete_SuperadminGated(t *testing.T) {
 		s := newGlobalSkill(t)
 		user := &auth.AuthUser{ID: userID}
 		c, _ := newEchoCtx(t, http.MethodPatch, "/api/skills/"+s.ID.String(), updateBody(t), user)
-		c.SetParamNames("id")
-		c.SetParamValues(s.ID.String())
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: s.ID.String()}})
 		assertForbidden(t, h.UpdateGlobalSkill(c))
 	})
 
@@ -348,8 +341,7 @@ func TestHandler_GlobalSkillUpdateDelete_SuperadminGated(t *testing.T) {
 		s := newGlobalSkill(t)
 		user := &auth.AuthUser{ID: userID}
 		c, _ := newEchoCtx(t, http.MethodDelete, "/api/skills/"+s.ID.String(), nil, user)
-		c.SetParamNames("id")
-		c.SetParamValues(s.ID.String())
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: s.ID.String()}})
 		assertForbidden(t, h.DeleteGlobalSkill(c))
 	})
 
@@ -359,8 +351,7 @@ func TestHandler_GlobalSkillUpdateDelete_SuperadminGated(t *testing.T) {
 		s := newGlobalSkill(t)
 		user := &auth.AuthUser{ID: userID}
 		c, rec := newEchoCtx(t, http.MethodPatch, "/api/skills/"+s.ID.String(), updateBody(t), user)
-		c.SetParamNames("id")
-		c.SetParamValues(s.ID.String())
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: s.ID.String()}})
 		require.NoError(t, h.UpdateGlobalSkill(c))
 		assert.Equal(t, http.StatusOK, rec.Code)
 		dto := decodeResponse[SkillDTO](t, rec)
@@ -373,8 +364,7 @@ func TestHandler_GlobalSkillUpdateDelete_SuperadminGated(t *testing.T) {
 		s := newGlobalSkill(t)
 		user := &auth.AuthUser{ID: userID}
 		c, rec := newEchoCtx(t, http.MethodDelete, "/api/skills/"+s.ID.String(), nil, user)
-		c.SetParamNames("id")
-		c.SetParamValues(s.ID.String())
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: s.ID.String()}})
 		require.NoError(t, h.DeleteGlobalSkill(c))
 		assert.Equal(t, http.StatusNoContent, rec.Code)
 	})
@@ -384,8 +374,7 @@ func TestHandler_GlobalSkillUpdateDelete_SuperadminGated(t *testing.T) {
 		s := newGlobalSkill(t)
 		user := &auth.AuthUser{ID: uuid.NewString()}
 		c, _ := newEchoCtx(t, http.MethodPatch, "/api/skills/"+s.ID.String(), updateBody(t), user)
-		c.SetParamNames("id")
-		c.SetParamValues(s.ID.String())
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: s.ID.String()}})
 		assertForbidden(t, ungated.UpdateGlobalSkill(c))
 	})
 
@@ -394,8 +383,7 @@ func TestHandler_GlobalSkillUpdateDelete_SuperadminGated(t *testing.T) {
 		s := newGlobalSkill(t)
 		user := &auth.AuthUser{ID: uuid.NewString()}
 		c, _ := newEchoCtx(t, http.MethodDelete, "/api/skills/"+s.ID.String(), nil, user)
-		c.SetParamNames("id")
-		c.SetParamValues(s.ID.String())
+		c.SetPathValues(echo.PathValues{{Name: "id", Value: s.ID.String()}})
 		assertForbidden(t, ungated.DeleteGlobalSkill(c))
 	})
 }
@@ -415,8 +403,7 @@ func TestHandler_UpdateSkill_PartialPatch(t *testing.T) {
 	require.NoError(t, err)
 
 	c, rec := newEchoCtx(t, http.MethodPatch, "/api/skills/"+s.ID.String(), body, user)
-	c.SetParamNames("id")
-	c.SetParamValues(s.ID.String())
+	c.SetPathValues(echo.PathValues{{Name: "id", Value: s.ID.String()}})
 	require.NoError(t, h.UpdateSkill(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 

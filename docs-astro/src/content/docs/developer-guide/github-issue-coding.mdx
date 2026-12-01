@@ -61,8 +61,10 @@ board item; closing cancels a live run and closes the item.
 ## Issue ownership and claims
 
 Set `assignee_login` in the source config to the GitHub login of the person
-responsible for issues this source starts. On opening or reopening an issue,
-the integration:
+responsible for issues this source starts. The claim is written when a work run
+actually starts for the issue (issue #1729), so an issue that waits in a lane the
+agent's work rule does not pick up stays free on GitHub until a human moves it
+into a lane the rule triggers on. At that moment the integration:
 
 1. reads the live issue and refuses to start if another agent has claimed it
    (any `status: blocked`, any other `manager:` label, or `status: in-progress`
@@ -71,6 +73,11 @@ the integration:
 3. assigns the configured responsible user;
 4. adds `status: in-progress` and `manager: memory-coding`; and
 5. posts a receipt comment naming the agent.
+
+The claim is idempotent: a second start for an issue this source already holds
+observes the live claim and writes nothing, and a claim-label write GitHub
+drops degrades instead of cancelling the run. A backfilled issue with no proven
+source trigger is never claimed, so a bulk import stays offline.
 
 The responsible user stays assigned for the life of the issue. The labels are
 the claim signal peer agents read; `manager: memory-coding` identifies the

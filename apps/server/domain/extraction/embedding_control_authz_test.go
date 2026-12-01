@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
@@ -52,8 +52,6 @@ func newEmbeddingControlEcho(t *testing.T, testDB *testutil.TestDB) *testutil.HT
 	handler := extraction.NewEmbeddingControlHandler(objectWorker, relWorker, sweepWorker, nil, objectJobsSvc, relJobsSvc, chunkJobsSvc)
 
 	e := echo.New()
-	e.HideBanner = true
-	e.HidePort = true
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(log)
 	extraction.RegisterEmbeddingControlRoutes(e, handler, am)
 

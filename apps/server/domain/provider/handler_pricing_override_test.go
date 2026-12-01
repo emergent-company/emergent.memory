@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -72,7 +72,7 @@ func newPricingOverrideHandler(t *testing.T) (*provider.Handler, *testutil.TestD
 }
 
 // newOverrideContext builds an echo context for an authenticated caller (userID).
-func newOverrideContext(t *testing.T, e *echo.Echo, method, target, userID string, body any) (echo.Context, *httptest.ResponseRecorder) {
+func newOverrideContext(t *testing.T, e *echo.Echo, method, target, userID string, body any) (*echo.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 
 	var reader io.Reader
@@ -105,8 +105,7 @@ func TestPricingOverrides_UpsertReturnsEntry(t *testing.T) {
 			AudioInputPrice: 4.00,
 			OutputPrice:     3.48,
 		})
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectA)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectA}})
 
 	require.NoError(t, h.UpsertProjectPricingOverrides(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -131,8 +130,7 @@ func TestPricingOverrides_UpsertMissingProjectIDBadRequest(t *testing.T) {
 	e := echo.New()
 	c, _ := newOverrideContext(t, e, http.MethodPut, "/api/v1/projects//pricing-overrides", userID,
 		provider.UpsertProjectPricingOverridesRequest{Provider: provider.ProviderOpenAI, Model: "gpt-4o"})
-	c.SetParamNames("projectId")
-	c.SetParamValues("")
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: ""}})
 
 	err := h.UpsertProjectPricingOverrides(c)
 	require.Error(t, err)
@@ -163,8 +161,7 @@ func TestPricingOverrides_ListReturnsOverrides(t *testing.T) {
 
 	e := echo.New()
 	c, rec := newOverrideContext(t, e, http.MethodGet, "/api/v1/projects/"+projectA+"/pricing-overrides", userID, nil)
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectA)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectA}})
 
 	require.NoError(t, h.ListProjectPricingOverrides(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -192,8 +189,7 @@ func TestPricingOverrides_DeleteRemovesOverride(t *testing.T) {
 	e := echo.New()
 	c, rec := newOverrideContext(t, e, http.MethodDelete,
 		"/api/v1/projects/"+projectA+"/pricing-overrides/deepseek/deepseek-v4-pro", userID, nil)
-	c.SetParamNames("projectId", "provider", "model")
-	c.SetParamValues(projectA, "deepseek", "deepseek-v4-pro")
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectA}, {Name: "provider", Value: "deepseek"}, {Name: "model", Value: "deepseek-v4-pro"}})
 
 	require.NoError(t, h.DeleteProjectPricingOverride(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -212,8 +208,7 @@ func TestPricingOverrides_CrossProjectForbidden(t *testing.T) {
 	c, _ := newOverrideContext(t, e, http.MethodPut,
 		"/api/v1/projects/"+projectB+"/pricing-overrides", userID,
 		provider.UpsertProjectPricingOverridesRequest{Provider: provider.ProviderOpenAI, Model: "gpt-4o", OutputPrice: 10.00})
-	c.SetParamNames("projectId")
-	c.SetParamValues(projectB)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectB}})
 
 	err := h.UpsertProjectPricingOverrides(c)
 	require.Error(t, err)
@@ -236,8 +231,7 @@ func TestPricingOverrides_UnknownProjectNotFound(t *testing.T) {
 	unknownProject := uuid.New().String()
 	c, _ := newOverrideContext(t, e, http.MethodGet,
 		"/api/v1/projects/"+unknownProject+"/pricing-overrides", userID, nil)
-	c.SetParamNames("projectId")
-	c.SetParamValues(unknownProject)
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: unknownProject}})
 
 	err := h.ListProjectPricingOverrides(c)
 	require.Error(t, err)

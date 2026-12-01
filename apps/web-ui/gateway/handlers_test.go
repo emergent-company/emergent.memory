@@ -127,8 +127,10 @@ type fakeMemory struct {
 	archivedConvs       []string // conversation ids passed to ArchiveConversation, in order
 	unarchivedConvs     []string // conversation ids passed to UnarchiveConversation, in order
 	deletedConvs        []string // conversation ids passed to DeleteConversation, in order
+	renamedConvs        []string // "id=title" pairs passed to RenameConversation, in order
 	archiveConvErr      error    // ArchiveConversation failure
 	unarchiveConvErr    error    // UnarchiveConversation failure
+	renameConvErr       error    // RenameConversation failure
 	deleteConvErr       error    // DeleteConversation failure
 	servers             []MCPServer
 	mcpServerCreateErr  error // CreateMCPServer failure
@@ -1212,6 +1214,14 @@ func (f *fakeMemory) UnarchiveConversation(ctx context.Context, id string) error
 		return f.unarchiveConvErr
 	}
 	f.unarchivedConvs = append(f.unarchivedConvs, id)
+	return nil
+}
+
+func (f *fakeMemory) RenameConversation(ctx context.Context, id, title string) error {
+	if f.renameConvErr != nil {
+		return f.renameConvErr
+	}
+	f.renamedConvs = append(f.renamedConvs, id+"="+title)
 	return nil
 }
 

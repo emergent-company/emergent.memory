@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
 func TestParseSemver(t *testing.T) {
@@ -94,6 +96,6 @@ func TestCanonicalManifestHash_StableAcrossSerializations(t *testing.T) {
 
 func TestIsRepoNotFound(t *testing.T) {
 	t.Parallel()
-	require.True(t, isRepoNotFound(fetchFailed("repository or ref not found (private repositories require a token)", nil)))
-	require.False(t, isRepoNotFound(fetchFailed("failed to download repository archive", nil)))
+	require.True(t, isRepoNotFound(&apperror.Error{Code: "fetch_failed", Message: "repository or ref not found (private repositories require a token)"}))
+	require.False(t, isRepoNotFound(&apperror.Error{Code: "fetch_failed", Message: "failed to download repository archive"}))
 }

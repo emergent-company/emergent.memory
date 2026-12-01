@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
@@ -54,7 +54,7 @@ func assignTestServer(h *schemas.Handler) *echo.Echo {
 	e := echo.New()
 	e.HTTPErrorHandler = apperror.HTTPErrorHandler(slog.Default())
 	e.POST("/api/schemas/projects/:projectId/assign", h.AssignPack, func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			c.Set(string(auth.UserContextKey), &auth.AuthUser{ID: uuid.NewString()})
 			return next(c)
 		}

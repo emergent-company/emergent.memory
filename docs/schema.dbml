@@ -2773,6 +2773,8 @@ Table "kb"."skill_proposals" {
   "created_at" timestamptz [not null, default: `now()`]
   "applied_at" timestamptz
   "claimed_at" timestamptz
+  "source_ref" text [not null, default: '', note: 'Where an install proposal\'s bundle came from (URL, repo, catalog ref). Provenance only; never fetched at approval.']
+  "files" jsonb [not null, default: '[]', note: 'Staged bundle for an install proposal: [{path, mode, size, sha256, content_base64}]. Approval writes exactly these bytes.']
 
   Indexes {
     (agent_id, created_at) [name: "idx_skill_proposals_agent"]

@@ -546,12 +546,22 @@ func (p *WorkerPool) reenqueueWork(ctx context.Context, log *slog.Logger, agent 
 	if agentDef != nil && head != nil {
 		trigger = agentDef.MatchWorkTrigger(head.Type, head.Status)
 	}
-	inv := workRunInvocation(ctx, nil, projectID, head, trigger, agentDef)
+	inv := workRunInvocation(ctx, p.workInvocation, projectID, head, trigger, agentDef)
 	sourceTriggerID := workSourceTriggerID(head)
 	if prev, perr := p.repo.FindLatestRunForSubject(ctx, canonicalID); perr == nil && prev != nil && prev.AgentID == agent.ID {
-		if prev.RunInvocation != nil {
-			inv = withReviewStepBudget(prev.RunInvocation, head, agentDef)
-		}
+		// The retry runs under the configuration in force now; the previous
+		// snapshot only supplies what the fresh resolution could not resolve,
+		// and never its step budget (#1719). A review lane keeps its previous
+		// budget as a floor so a cleared changed-file count cannot re-size it
+		// down (see requeueInvocation).
+		reviewLane := subjectType == ReviewLaneObjectType || (head != nil && head.Type == ReviewLaneObjectType)
+		inv = requeueInvocation(inv, prev.RunInvocation, reviewLane)
+		// The audit pointer keeps the trigger the item was dispatched under:
+		// prev.SourceTriggerID is server-written, while the head's
+		// `source_trigger_id` property is project-writable and may now name a
+		// different, or deleted, row. The invocation above is re-resolved from
+		// the live trigger, so the two differ when the item was moved;
+		// run_invocation is the record of what actually ran.
 		if prev.SourceTriggerID != nil {
 			sourceTriggerID = prev.SourceTriggerID
 		}

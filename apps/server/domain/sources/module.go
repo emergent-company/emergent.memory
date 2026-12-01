@@ -157,7 +157,7 @@ var SourceEventsModule = fx.Module("source-events",
 		NewSchemaProvisioner,
 		NewReviewGateService,
 	),
-	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireAgentDisabledSkipListener),
+	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireWorkIssueClaimer, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireAgentDisabledSkipListener),
 )
 
 // WireSourceCredentialMinter lets the executor mint a source-scoped GitHub App
@@ -204,9 +204,25 @@ func WireSourceReviewGates(d *SourceEventDispatcher, g *ReviewGateService) {
 	}
 }
 
+// WireWorkIssueClaimer gives the two fresh-dispatch paths the live GitHub issue
+// claim: the trigger service (a board move into a lane the work rule picks up)
+// and the reconciler (a ready item whose event dispatch was interrupted).
+// Without it an issue a run owns can stay free on GitHub for the life of the
+// work whenever the run did not start at ingest (issue #1729).
+func WireWorkIssueClaimer(ts *agents.TriggerService, rc *agents.WorkReconciler, d *SourceEventDispatcher) {
+	if ts != nil && d != nil {
+		ts.SetWorkIssueClaimer(d)
+	}
+	if rc != nil && d != nil {
+		rc.SetWorkIssueClaimer(d)
+	}
+}
+
 // WireWorkInvocationResolver lets the board re-resolve a source trigger's
 // invocation from its server-owned row instead of trusting graph properties.
-func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconciler, wa *agents.WorkActionService, r *SourceTriggerInvocationResolver) {
+// The worker pool needs it too: a requeued item is a fresh dispatch decision, so
+// its budget and credential come from the configuration in force now.
+func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconciler, wa *agents.WorkActionService, pool *agents.WorkerPool, r *SourceTriggerInvocationResolver) {
 	if ts != nil && r != nil {
 		ts.SetWorkInvocationResolver(r)
 	}
@@ -215,6 +231,9 @@ func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconc
 	}
 	if wa != nil && r != nil {
 		wa.SetWorkInvocationResolver(r)
+	}
+	if pool != nil && r != nil {
+		pool.SetWorkInvocationResolver(r)
 	}
 }
 

@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -31,7 +31,7 @@ func NewHandler(svc *Service) *Handler {
 // @Param projectId path string true "Project ID"
 // @Success 200 {object} ModelConfigResponse
 // @Router /projects/{projectId}/model-config [get]
-func (h *Handler) GetProjectModelConfig(c echo.Context) error {
+func (h *Handler) GetProjectModelConfig(c *echo.Context) error {
 	projectID, err := uuid.Parse(c.Param("projectId"))
 	if err != nil {
 		return errInvalidProjectID
@@ -56,7 +56,7 @@ func (h *Handler) GetProjectModelConfig(c echo.Context) error {
 // @Param body body UpsertModelConfigRequest true "Model config"
 // @Success 200 {object} ModelConfigResponse
 // @Router /projects/{projectId}/model-config [put]
-func (h *Handler) UpsertProjectModelConfig(c echo.Context) error {
+func (h *Handler) UpsertProjectModelConfig(c *echo.Context) error {
 	projectID, err := uuid.Parse(c.Param("projectId"))
 	if err != nil {
 		return errInvalidProjectID
@@ -78,7 +78,7 @@ func (h *Handler) UpsertProjectModelConfig(c echo.Context) error {
 // @Param projectId path string true "Project ID"
 // @Success 204
 // @Router /projects/{projectId}/model-config [delete]
-func (h *Handler) DeleteProjectModelConfig(c echo.Context) error {
+func (h *Handler) DeleteProjectModelConfig(c *echo.Context) error {
 	projectID, err := uuid.Parse(c.Param("projectId"))
 	if err != nil {
 		return errInvalidProjectID
@@ -96,7 +96,7 @@ func (h *Handler) DeleteProjectModelConfig(c echo.Context) error {
 // @Param projectId path string true "Project ID"
 // @Success 200 {object} EffectiveModelConfig
 // @Router /projects/{projectId}/model-config/effective [get]
-func (h *Handler) GetEffectiveModelConfig(c echo.Context) error {
+func (h *Handler) GetEffectiveModelConfig(c *echo.Context) error {
 	projectID, err := uuid.Parse(c.Param("projectId"))
 	if err != nil {
 		return errInvalidProjectID

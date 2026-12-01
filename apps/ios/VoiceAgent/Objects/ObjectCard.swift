@@ -30,9 +30,16 @@ struct ObjectCard: Decodable, Equatable, Sendable {
     /// "Properties", then "<Type> Properties" when the type has any.
     let sections: [ObjectCardSection]
     let labels: [String]
+    /// The type declaration's resolved object-card layout, present only when the
+    /// type declares a `ui.view.layout`. The primary payload the iOS renderer
+    /// draws in its host-owned frame.
+    let view: ObjectCardLayout?
+    /// The flattened fallback row, present for every card so a client that only
+    /// understands the basic catalog can still render the object.
+    let entity: ObjectCardEntity?
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, key, version, type, status, workflow, sections, labels
+        case id, title, key, version, type, status, workflow, sections, labels, view, entity
         case copyID = "copy_id"
         case referencedVia = "referenced_via"
     }
@@ -48,7 +55,9 @@ struct ObjectCard: Decodable, Equatable, Sendable {
         workflow: ObjectCardWorkflow? = nil,
         referencedVia: String? = nil,
         sections: [ObjectCardSection] = [],
-        labels: [String] = []
+        labels: [String] = [],
+        view: ObjectCardLayout? = nil,
+        entity: ObjectCardEntity? = nil
     ) {
         self.id = id
         self.copyID = copyID
@@ -61,6 +70,8 @@ struct ObjectCard: Decodable, Equatable, Sendable {
         self.referencedVia = referencedVia
         self.sections = sections
         self.labels = labels
+        self.view = view
+        self.entity = entity
     }
 
     init(from decoder: Decoder) throws {
@@ -79,6 +90,8 @@ struct ObjectCard: Decodable, Equatable, Sendable {
         referencedVia = via.isEmpty ? nil : via
         sections = (try? container.decodeIfPresent([ObjectCardSection].self, forKey: .sections)) ?? []
         labels = (try? container.decodeIfPresent([String].self, forKey: .labels)) ?? []
+        view = (try? container.decodeIfPresent(ObjectCardLayout.self, forKey: .view)) ?? nil
+        entity = (try? container.decodeIfPresent(ObjectCardEntity.self, forKey: .entity)) ?? nil
     }
 
     /// Whether the workflow strip is editable on the phone. The server reports

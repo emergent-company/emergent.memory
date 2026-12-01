@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -21,7 +21,7 @@ func newAcceptLinkContext(token string) (*echo.Context, *httptest.ResponseRecord
 	req := httptest.NewRequest(http.MethodGet, "/invites/accept?token="+token, nil)
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
-	return &c, rec
+	return c, rec
 }
 
 // TestAcceptViaLinkRedirectsBrowserToWebUI is the regression guard for the
@@ -36,7 +36,7 @@ func TestAcceptViaLinkRedirectsBrowserToWebUI(t *testing.T) {
 	}
 	h := NewHandler(nil, cfg, nil, nil, nil)
 
-	if err := h.AcceptViaLink(*c); err != nil {
+	if err := h.AcceptViaLink(c); err != nil {
 		t.Fatalf("AcceptViaLink: %v", err)
 	}
 
@@ -63,11 +63,11 @@ func TestAcceptViaLinkRedirectsBrowserToWebUI(t *testing.T) {
 // redirecting, so it pins the contract rather than the implementation.
 func TestAcceptViaLinkNeverAcceptsEvenWithUser(t *testing.T) {
 	c, rec := newAcceptLinkContext("tok-123")
-	(*c).Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-1", Email: "invitee@example.com"})
+	(c).Set(string(auth.UserContextKey), &auth.AuthUser{ID: "user-1", Email: "invitee@example.com"})
 	cfg := &config.Config{AppURL: "https://memory.example.com", WebUIURL: "https://app.example.com"}
 	h := NewHandler(nil, cfg, nil, nil, nil)
 
-	if err := h.AcceptViaLink(*c); err != nil {
+	if err := h.AcceptViaLink(c); err != nil {
 		t.Fatalf("AcceptViaLink: %v", err)
 	}
 	if rec.Code != http.StatusFound {
@@ -87,7 +87,7 @@ func TestAcceptViaLinkRefusesWithoutWebUIHost(t *testing.T) {
 	cfg := &config.Config{AppURL: "https://memory.example.com"}
 	h := NewHandler(nil, cfg, nil, nil, nil)
 
-	err := h.AcceptViaLink(*c)
+	err := h.AcceptViaLink(c)
 	appErr, ok := errors.AsType[*apperror.Error](err)
 	if !ok {
 		t.Fatalf("AcceptViaLink error = %v, want *apperror.Error", err)
@@ -103,7 +103,7 @@ func TestAcceptViaLinkRequiresToken(t *testing.T) {
 	cfg := &config.Config{AppURL: "https://memory.example.com", WebUIURL: "https://app.example.com"}
 	h := NewHandler(nil, cfg, nil, nil, nil)
 
-	err := h.AcceptViaLink(*c)
+	err := h.AcceptViaLink(c)
 	appErr, ok := errors.AsType[*apperror.Error](err)
 	if !ok {
 		t.Fatalf("AcceptViaLink error = %v, want *apperror.Error", err)

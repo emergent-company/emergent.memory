@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -22,8 +22,7 @@ func TestProjectProvider_RejectsCrossOrgProject(t *testing.T) {
 
 	e := echo.New()
 	c, _ := newOverrideContext(t, e, http.MethodPost, "/api/v1/projects/"+projectB+"/providers/deepseek/test", userID, nil)
-	c.SetParamNames("projectId", "provider")
-	c.SetParamValues(projectB, "deepseek")
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectB}, {Name: "provider", Value: "deepseek"}})
 
 	err := h.TestProjectProvider(c)
 	require.Error(t, err)
@@ -42,8 +41,7 @@ func TestProjectProvider_AllowsOwnProject(t *testing.T) {
 
 	e := echo.New()
 	c, _ := newOverrideContext(t, e, http.MethodPost, "/api/v1/projects/"+projectA+"/providers/deepseek/test", userID, nil)
-	c.SetParamNames("projectId", "provider")
-	c.SetParamValues(projectA, "deepseek")
+	c.SetPathValues(echo.PathValues{{Name: "projectId", Value: projectA}, {Name: "provider", Value: "deepseek"}})
 
 	err := h.TestProjectProvider(c)
 	require.Error(t, err)
@@ -62,8 +60,7 @@ func TestProvider_RejectsCrossOrgProject(t *testing.T) {
 
 	e := echo.New()
 	c, _ := newOverrideContext(t, e, http.MethodPost, "/api/v1/providers/deepseek/test?projectId="+projectB, userID, nil)
-	c.SetParamNames("provider")
-	c.SetParamValues(string(provider.ProviderDeepSeek))
+	c.SetPathValues(echo.PathValues{{Name: "provider", Value: string(provider.ProviderDeepSeek)}})
 
 	err := h.TestProvider(c)
 	require.Error(t, err)

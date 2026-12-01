@@ -11,7 +11,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/labstack/echo/v4"
+	"github.com/emergent-company/emergent.memory/internal/echoresp"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/events"
 	"github.com/emergent-company/emergent.memory/pkg/a2ui"
@@ -488,7 +489,7 @@ func a2aDecodePageToken(token string) int {
 }
 
 // a2aQueryInt parses an integer query parameter with a default fallback.
-func a2aQueryInt(c echo.Context, key string, def int) int {
+func a2aQueryInt(c *echo.Context, key string, def int) int {
 	s := c.QueryParam(key)
 	if s == "" {
 		return def
@@ -603,7 +604,7 @@ func resumeAsyncSnapshot(latest *AgentRun, taskID string) Task {
 // ---------------------------------------------------------------------------
 
 // a2aOrgID resolves the org ID for the project, mirroring ACP's acpOrgID.
-func (h *A2AHandler) a2aOrgID(ctx context.Context, c echo.Context, projectID string) string {
+func (h *A2AHandler) a2aOrgID(ctx context.Context, c *echo.Context, projectID string) string {
 	user := auth.GetUser(c)
 	if user != nil && user.OrgID != "" {
 		return user.OrgID
@@ -753,7 +754,7 @@ func (h *A2AHandler) a2aToolCallArtifacts(ctx context.Context, runID string) []A
 // the completed task's artifacts already carry the final agent text, and
 // populating both `task` and `message` would make oneof-style clients reject
 // or ambiguously decode the response.
-func (h *A2AHandler) respondWithA2ATask(c echo.Context, projectID, taskID string) error {
+func (h *A2AHandler) respondWithA2ATask(c *echo.Context, projectID, taskID string) error {
 	ctx := c.Request().Context()
 	latest, messages, question, a2aErr := h.loadA2ATask(ctx, projectID, taskID)
 	if a2aErr != nil {
@@ -771,7 +772,7 @@ func (h *A2AHandler) respondWithA2ATask(c echo.Context, projectID, taskID string
 
 // SendMessage handles POST /message:send. With no message.taskId it starts a new
 // task; with a taskId it resumes an INPUT_REQUIRED task.
-func (h *A2AHandler) SendMessage(c echo.Context) error {
+func (h *A2AHandler) SendMessage(c *echo.Context) error {
 	if _, a2aErr := ResolveA2AVersion(c); a2aErr != nil {
 		return writeA2AError(c, a2aErr)
 	}
@@ -822,7 +823,7 @@ func (h *A2AHandler) SendMessage(c echo.Context) error {
 
 // startA2ATask creates a new task: resolve/create context, create a run with
 // TriggerSource "a2a", then execute (sync block or async fire-and-forget).
-func (h *A2AHandler) startA2ATask(c echo.Context, projectID, userID, userMessage, contextID, skillID, profileID string, cfg *SendMessageConfiguration) error {
+func (h *A2AHandler) startA2ATask(c *echo.Context, projectID, userID, userMessage, contextID, skillID, profileID string, cfg *SendMessageConfiguration) error {
 	ctx := c.Request().Context()
 
 	def, agent, err := h.resolveA2AAgent(ctx, projectID, skillID)
@@ -930,7 +931,7 @@ func (h *A2AHandler) startA2ATask(c echo.Context, projectID, userID, userMessage
 // When configuration.returnImmediately is set, the resume is executed
 // asynchronously and the stable task snapshot is returned immediately; the
 // default keeps the existing inline blocking behaviour.
-func (h *A2AHandler) resumeA2ATask(c echo.Context, projectID, userID, userMessage, taskID, contextID string, cfg *SendMessageConfiguration) error {
+func (h *A2AHandler) resumeA2ATask(c *echo.Context, projectID, userID, userMessage, taskID, contextID string, cfg *SendMessageConfiguration) error {
 	ctx := c.Request().Context()
 
 	original, err := h.repo.FindRunByID(ctx, taskID)
@@ -1044,7 +1045,7 @@ func (h *A2AHandler) resumeA2ATask(c echo.Context, projectID, userID, userMessag
 // ---------------------------------------------------------------------------
 
 // GetTask handles GET /tasks/{id}.
-func (h *A2AHandler) GetTask(c echo.Context) error {
+func (h *A2AHandler) GetTask(c *echo.Context) error {
 	if _, a2aErr := ResolveA2AVersion(c); a2aErr != nil {
 		return writeA2AError(c, a2aErr)
 	}
@@ -1076,7 +1077,7 @@ func (h *A2AHandler) GetTask(c echo.Context) error {
 // ---------------------------------------------------------------------------
 
 // ListTasks handles GET /tasks (project-scoped, filtered by contextId/status).
-func (h *A2AHandler) ListTasks(c echo.Context) error {
+func (h *A2AHandler) ListTasks(c *echo.Context) error {
 	if _, a2aErr := ResolveA2AVersion(c); a2aErr != nil {
 		return writeA2AError(c, a2aErr)
 	}
@@ -1143,7 +1144,7 @@ func (h *A2AHandler) ListTasks(c echo.Context) error {
 // ---------------------------------------------------------------------------
 
 // CancelTask handles POST /tasks/{id}:cancel.
-func (h *A2AHandler) CancelTask(c echo.Context) error {
+func (h *A2AHandler) CancelTask(c *echo.Context) error {
 	if _, a2aErr := ResolveA2AVersion(c); a2aErr != nil {
 		return writeA2AError(c, a2aErr)
 	}
@@ -1204,7 +1205,7 @@ func (h *A2AHandler) CancelTask(c echo.Context) error {
 // for any live agent_run bus events keyed to the task. This is a partial
 // implementation: live fan-out becomes fully live once the streaming lane wires
 // executor StreamCallback → bus emission.
-func (h *A2AHandler) SubscribeTask(c echo.Context) error {
+func (h *A2AHandler) SubscribeTask(c *echo.Context) error {
 	if _, a2aErr := ResolveA2AVersion(c); a2aErr != nil {
 		return writeA2AError(c, a2aErr)
 	}
@@ -1235,7 +1236,7 @@ func (h *A2AHandler) SubscribeTask(c echo.Context) error {
 	}
 	contextID := derefString(latest.SessionID)
 
-	writer := sse.NewWriter(c.Response().Writer)
+	writer := sse.NewWriter(echoresp.Writer(c))
 	if err := writer.Start(); err != nil {
 		return writeA2AError(c, NewA2AError(A2ACodeInvalidAgentResponse, A2AReasonInvalidAgentResponse, "SSE streaming not supported"))
 	}

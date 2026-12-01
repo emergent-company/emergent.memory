@@ -299,4 +299,100 @@ test.describe('A2UI action wiring (chat-components.js)', () => {
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
+
+  // #1705: the catalog advertises interactionType text|choice|multi|bool, but
+  // the renderer used to draw option rows and nothing else — a text/multi/bool
+  // question, or a prompt-only one, was a card with no control. Every shape now
+  // draws the same control the canonical question card uses, and an omitted
+  // interactionType defaults to choice-with-options or free text.
+  test('question cards draw a control for every interactionType', async ({ page }) => {
+    const errors = await bootstrap(page);
+
+    await render(page, [
+      {
+        id: 'q-choice',
+        component: 'question',
+        prompt: 'CHOICE_SENTINEL',
+        interactionType: 'choice',
+        options: [
+          { label: 'Alpha', value: 'alpha' },
+          { label: 'Beta', value: 'beta' },
+        ],
+      },
+      {
+        id: 'q-multi',
+        component: 'question',
+        prompt: 'MULTI_SENTINEL',
+        interactionType: 'multi',
+        options: [
+          { label: 'One', value: 'one' },
+          { label: 'Two', value: 'two' },
+        ],
+      },
+      { id: 'q-text', component: 'question', prompt: 'TEXT_SENTINEL', interactionType: 'text' },
+      { id: 'q-bool', component: 'question', prompt: 'BOOL_SENTINEL', interactionType: 'bool' },
+      { id: 'q-default', component: 'question', prompt: 'DEFAULT_SENTINEL' },
+    ]);
+
+    await expect(page.locator(CARD_BODIES)).toHaveCount(5);
+
+    // choice → option rows answer directly on click.
+    const choice = card(page, 'CHOICE_SENTINEL');
+    await expect(choice.getByRole('button', { name: 'Alpha' })).toBeVisible();
+    await choice.getByRole('button', { name: 'Beta' }).click();
+    await expect.poll(async () => (await dispatched(page)).length).toBe(1);
+    expect((await dispatched(page))[0]).toEqual({
+      surfaceId: SURFACE_ID,
+      action: { componentId: 'q-choice', response: 'beta' },
+    });
+
+    // multi → checkbox rows plus a Submit that stays disabled until one is
+    // picked; the response is the selection in option order.
+    const multi = card(page, 'MULTI_SENTINEL');
+    await expect(multi.getByRole('checkbox')).toHaveCount(2);
+    const multiSubmit = multi.getByTestId('chat-question-submit');
+    await expect(multiSubmit).toBeDisabled();
+    await multi.getByRole('checkbox', { name: 'Two' }).click();
+    await multi.getByRole('checkbox', { name: 'One' }).click();
+    await expect(multiSubmit).toBeEnabled();
+    await multiSubmit.click();
+    await expect.poll(async () => (await dispatched(page)).length).toBe(2);
+    expect((await dispatched(page))[1]).toEqual({
+      surfaceId: SURFACE_ID,
+      action: { componentId: 'q-multi', response: ['one', 'two'] },
+    });
+
+    // text → a field plus a Submit disabled while empty.
+    const text = card(page, 'TEXT_SENTINEL');
+    const field = text.getByTestId('chat-question-input');
+    await expect(field).toBeVisible();
+    const textSubmit = text.getByTestId('chat-question-submit');
+    await expect(textSubmit).toBeDisabled();
+    await field.fill('release/2.0');
+    await expect(textSubmit).toBeEnabled();
+    await textSubmit.click();
+    await expect.poll(async () => (await dispatched(page)).length).toBe(3);
+    expect((await dispatched(page))[2]).toEqual({
+      surfaceId: SURFACE_ID,
+      action: { componentId: 'q-text', response: 'release/2.0' },
+    });
+
+    // bool → a Yes/No pair answering directly.
+    const bool = card(page, 'BOOL_SENTINEL');
+    await expect(bool.getByRole('button', { name: 'Yes' })).toBeVisible();
+    await bool.getByRole('button', { name: 'No' }).click();
+    await expect.poll(async () => (await dispatched(page)).length).toBe(4);
+    expect((await dispatched(page))[3]).toEqual({
+      surfaceId: SURFACE_ID,
+      action: { componentId: 'q-bool', response: 'no' },
+    });
+
+    // Omitted interactionType with no options → a free-text field, not an
+    // unanswerable card.
+    const fallback = card(page, 'DEFAULT_SENTINEL');
+    await expect(fallback.getByTestId('chat-question-input')).toBeVisible();
+    await expect(fallback.getByTestId('chat-question-submit')).toBeDisabled();
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
 });

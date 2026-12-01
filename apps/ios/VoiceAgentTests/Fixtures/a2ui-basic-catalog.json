@@ -1,0 +1,13 @@
+{
+  "catalogId": "memory-basic",
+  "components": [
+    "approval",
+    "code",
+    "entity",
+    "proposal",
+    "question",
+    "result",
+    "sources",
+    "todo"
+  ]
+}

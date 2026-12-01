@@ -3,7 +3,7 @@ package projects
 import (
 	"encoding/json"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/domain/pipeline"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -45,7 +45,7 @@ func resolvePipeline(mode string, raw json.RawMessage) (pipeline.Policy, bool, e
 }
 
 // GetPipeline handles GET /api/projects/:id/pipeline.
-func (h *Handler) GetPipeline(c echo.Context) error {
+func (h *Handler) GetPipeline(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	id := c.Param("id")
 
@@ -129,7 +129,7 @@ func applyPipelineUpdate(project *Project, req UpdateProjectRequest) error {
 }
 
 // PutPipeline handles PUT /api/projects/:id/pipeline.
-func (h *Handler) PutPipeline(c echo.Context) error {
+func (h *Handler) PutPipeline(c *echo.Context) error {
 	user := auth.MustGetUser(c)
 	id := c.Param("id")
 
@@ -160,6 +160,6 @@ func (h *Handler) PutPipeline(c echo.Context) error {
 // PreviewPipeline handles POST /api/projects/:id/pipeline/preview. In this first
 // phase it returns the resolved policy and schema generation; apply/backfill
 // forecasts are added once auto-apply lands.
-func (h *Handler) PreviewPipeline(c echo.Context) error {
+func (h *Handler) PreviewPipeline(c *echo.Context) error {
 	return h.GetPipeline(c)
 }

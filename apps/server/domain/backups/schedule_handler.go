@@ -7,7 +7,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // BackupScheduleRequestDTO is the request body for creating or replacing a
@@ -35,7 +35,7 @@ type BackupScheduleRequestDTO struct {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/projects/{projectId}/backup-schedule [get]
 // @Security     bearerAuth
-func (h *Handler) GetBackupSchedule(c echo.Context) error {
+func (h *Handler) GetBackupSchedule(c *echo.Context) error {
 	projectID, _, err := h.requireProjectBackupAuthority(c)
 	if err != nil {
 		return err
@@ -67,7 +67,7 @@ func (h *Handler) GetBackupSchedule(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/projects/{projectId}/backup-schedule [put]
 // @Security     bearerAuth
-func (h *Handler) PutBackupSchedule(c echo.Context) error {
+func (h *Handler) PutBackupSchedule(c *echo.Context) error {
 	projectID, orgID, err := h.requireProjectBackupAuthority(c)
 	if err != nil {
 		return err
@@ -117,7 +117,7 @@ func (h *Handler) PutBackupSchedule(c echo.Context) error {
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/v1/projects/{projectId}/backup-schedule [delete]
 // @Security     bearerAuth
-func (h *Handler) DeleteBackupSchedule(c echo.Context) error {
+func (h *Handler) DeleteBackupSchedule(c *echo.Context) error {
 	projectID, _, err := h.requireProjectBackupAuthority(c)
 	if err != nil {
 		return err
