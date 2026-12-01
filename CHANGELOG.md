@@ -231,24 +231,35 @@
 - A GitHub issue no longer starts coding work when it is ingested. The
   `github-app-workflow` pack (now 1.7.0) declares a `backlog` lane as the
   `GitHubIssue` initial status, and a new issue lands there unassigned with
-  nothing written to GitHub. Work starts only when a human moves the item out of
+  nothing written to GitHub. Work starts when a human moves the item out of
   Backlog into a lane the bound agent's work rule triggers on — for the shipped
-  `coding` agent, `ready`. The delivery still stamps the `source_trigger_id` and
-  `dispatched_by` provenance, because the reconciler's unassigned-backfill guard
-  skips an issue carrying neither an assignee nor a provable trigger row, and the
-  board move needs the lane to route to; mirrored labels keep arriving with every
-  webhook payload, so a peer's claim still reaches the board and blocks the start
-  through the agents-side foreign-claim guard, without a GitHub read on an issue
-  nobody has started.
+  `coding` agent, `ready` — or assigns it, which stays a start signal for every
+  definition. A reopen of an item a human closed lands it back in Backlog
+  unassigned, so it takes a fresh move. The delivery still stamps the
+  `source_trigger_id` and `dispatched_by` provenance, because the reconciler's
+  unassigned-backfill guard skips an issue carrying neither an assignee nor a
+  provable trigger row, and the board move needs the lane to route to; mirrored
+  labels keep arriving with every webhook payload, so a peer's claim still reaches
+  the board and blocks the start through the agents-side foreign-claim guard,
+  without a GitHub read on an issue nobody has started.
+
+  Until the run-start claim lands (#1729), nothing writes the GitHub claim when
+  the start comes from the board: a running item shows no `status: in-progress`
+  or `manager: memory-coding` label, no responsible assignee and no receipt
+  comment, so `scripts/claim-issue.sh --scan` (the rig repo) still offers it to a
+  peer lane. The claim is still written when the integration itself starts the
+  work, which is the opt-in configuration below. Backfilled issues are unchanged —
+  they stay in `ready`, unassigned, and idle until a human assigns them — as are
+  the `GitHubReviewLane` lanes.
 
   The gate is the rule itself, not a new switch: an agent whose `GitHubIssue`
   rule triggers on `backlog` (or a legacy `triggerStatuses` naming it) keeps the
   old auto-start-on-ingest behaviour, and a definition that cannot be read starts
-  nothing rather than guessing. Backfilled issues are unchanged — they stay in
-  `ready`, unassigned, and idle until a human assigns them — as are the
-  `GitHubReviewLane` lanes. A project picks up the new lane on its next issue
-  delivery, since the provider pack is reconciled in place; no migration and no
-  rule edit are required.
+  nothing rather than guessing. The agents side asks the same question before it
+  dispatches a freshly created issue, so a rules-based and a legacy definition
+  agree on what a landing lane means. A project picks up the new lane on its next
+  issue delivery, since the provider pack is reconciled in place; no migration and
+  no rule edit are required.
 
 ### Upgrade notes — run before the next release
 

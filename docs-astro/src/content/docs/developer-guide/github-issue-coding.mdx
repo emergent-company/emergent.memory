@@ -5,13 +5,20 @@ title: "GitHub Issue Coding"
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 
-A GitHub App source can turn issues into board work. The flow has two entry
-points over the same `GitHubIssue` board item:
+A GitHub App source can turn issues into board work. New and reopened issues are
+mirrored onto the board in the `backlog` lane, unassigned, and nothing runs until
+a human starts them. There are two entry points over the same `GitHubIssue` board
+item:
 
-- **Automatic**: an `issues` trigger on the source assigns new/reopened issues
-  to a coding agent.
-- **Manual**: backfill imports open issues unassigned; a human assigns an agent
-  from the Board.
+- **From the Board**: move the item out of Backlog into the lane the coding
+  agent's work rule triggers on (`ready` by default), or assign it to the agent.
+- **Backfill**: **Import open issues** imports the open issues unassigned in
+  `ready`; assigning one to the agent starts it.
+
+Ingest itself never starts a run. The source `issues` trigger binds the source to
+the agent that owns its issues and stamps the provenance the Board needs to route
+a start; adding `backlog` to that agent's trigger statuses is the opt-in that
+starts work as the issue arrives.
 
 Both paths use the same run invocation contract, so an agent can run with a
 different model, context, environment or source credential depending on the
@@ -35,16 +42,21 @@ The review App is separate. Its bot identity is the one that posts the
 
 On the source detail page, **Import open issues** creates an unassigned
 `GitHubIssue` board item for every open issue (pull requests returned by the
-issues API are skipped). Importing is idempotent and never starts a run.
+issues API are skipped). Imported items enter the `ready` lane — a historical
+import is not a source delivery — and stay idle until a human assigns one.
+Importing is idempotent and never starts a run.
 
 ## Trigger an agent
 
-For manual work, configure the coding agent's work rule for object type
-`GitHubIssue`, pickup status `ready`, with a prompt and an invocation. Assigning
-a backfilled issue to that agent then starts the run.
+For work a human starts, configure the coding agent's work rule for object type
+`GitHubIssue` with pickup status `ready` (the lane above Backlog), plus a prompt
+and an invocation. Moving a Backlog item to Ready then starts the run, and so does
+assigning the item to the agent. The run works an item the source minted because
+the item carries the trigger's provenance — `source_trigger_id` and
+`dispatched_by` — which the Board re-reads the invocation from.
 
-For automatic work, create a trigger with event `issues`. The agent picker is
-the same one used by pull-request triggers. The trigger can also carry:
+The source trigger has event `issues`, the same agent picker as pull-request
+triggers, and can also carry:
 
 - model and max-step overrides
 - a static context object
@@ -52,31 +64,52 @@ the same one used by pull-request triggers. The trigger can also carry:
 - a request for a source credential with `contents`/`pull_requests`/`issues`
   write permission
 
+It does not start work on its own: a new issue lands in Backlog and waits. To
+restore start-on-ingest deliberately, add `backlog` to that agent's `GitHubIssue`
+trigger statuses — the delivery then starts the run as the issue arrives, and the
+integration claims the issue (below).
+
 The credential is not stored on the trigger. The server mints a short-lived
 installation token at run start and injects it as `GH_TOKEN` into the sandbox.
 
-Automatic issue triggers default to opening/reopening work. Edits update the
-board item; closing cancels a live run and closes the item.
+An issue edit updates the board item without starting a run. Closing cancels a
+live run and cancels the item; reopening an item a human closed puts it back in
+Backlog, unassigned, and it takes a fresh move.
 
 ## Issue ownership and claims
 
 Set `assignee_login` in the source config to the GitHub login of the person
-responsible for issues this source starts. On opening or reopening an issue,
-the integration:
+responsible for issues this source starts.
 
-1. reads the live issue and refuses to start if another agent has claimed it
-   (any `status: blocked`, any other `manager:` label, or `status: in-progress`
-   without `manager: memory-coding`), or if it is assigned to someone else;
-2. creates the claim labels when the repository does not have them yet;
-3. assigns the configured responsible user;
-4. adds `status: in-progress` and `manager: memory-coding`; and
-5. posts a receipt comment naming the agent.
+A claim is the cross-lane signal on the issue itself: `status: in-progress`, a
+`manager: memory-coding` label, and an assignee. Before the integration starts
+work — at ingest, or when a delivery observes an item in a startable lane — it
+reads the live issue and refuses to start if another lane holds it: any
+`status: blocked`, any other `manager:` label, or `status: in-progress` without
+`manager: memory-coding`. The refused item is mirrored as blocked with a
+`claim_conflict` property. Otherwise the mirrored labels are what the Board reads,
+so a claim landing between deliveries is caught at the next delivery, and a claim
+on an issue waiting in Backlog is mirrored without a read.
 
-The responsible user stays assigned for the life of the issue. The labels are
-the claim signal peer agents read; `manager: memory-coding` identifies the
-agent, while the graph keeps the precise agent and run identity. A coding PR
-must reference the issue with a closing keyword (`Closes #N`, `Fixes #N`, or
-`Resolves #N`) so the merge closes it. Label and comment writes from the
+When the integration itself starts the work, it claims the issue:
+
+1. creates the claim labels when the repository does not have them yet;
+2. assigns the configured responsible user;
+3. adds `status: in-progress` and `manager: memory-coding`; and
+4. posts a receipt comment naming the agent.
+
+That write happens only on an ingest start, so with the default `ready` rule a
+start from the Board leaves the issue unclaimed on GitHub: nothing writes the
+`status: in-progress`/`manager:` labels, the responsible assignee or the receipt
+comment for a run the Board started. Claiming at run start is tracked in
+[#1729](https://github.com/emergent-company/emergent.memory/issues/1729); until it
+lands, treat the mirrored board item, not the issue's labels, as the record of a
+Board-started run. When the integration claims an issue, the responsible user
+stays assigned for the life of it, and those labels are the claim signal peer
+agents read: `manager: memory-coding`
+identifies the agent, while the graph keeps the precise agent and run identity. A
+coding PR must reference the issue with a closing keyword (`Closes #N`, `Fixes
+#N`, or `Resolves #N`) so the merge closes it. Label and comment writes from the
 integration's own App are ignored, so claiming cannot re-trigger the source.
 
 ## Reviewer agents

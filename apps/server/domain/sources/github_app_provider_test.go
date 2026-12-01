@@ -174,6 +174,12 @@ func TestGitHubAppPackProvenanceAndPresentation(t *testing.T) {
 	if !slices.Contains(issue.AllowedStatuses, GitHubIssueReadyStatus) {
 		t.Errorf("GitHubIssue allowedStatuses = %v, want the %q pickup lane declared", issue.AllowedStatuses, GitHubIssueReadyStatus)
 	}
+	// The index below is only safe once both lanes are known to be declared, and
+	// the checks above are non-fatal: fail here rather than panic on a short list.
+	if len(issue.AllowedStatuses) < 2 {
+		t.Fatalf("GitHubIssue allowedStatuses = %v, want %q then %q declared",
+			issue.AllowedStatuses, GitHubIssueInitialStatus, GitHubIssueReadyStatus)
+	}
 	if lane := issue.AllowedStatuses[1]; lane != GitHubIssueReadyStatus {
 		t.Errorf("GitHubIssue lane after backlog = %q, want %q", lane, GitHubIssueReadyStatus)
 	}

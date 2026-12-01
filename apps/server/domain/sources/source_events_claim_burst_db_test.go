@@ -216,6 +216,11 @@ func (f *raceWorkStore) headCopy() *graph.GraphObject {
 // TestIssueClaimBurstIsSerialized is the acceptance test for issue #1378: four
 // deliveries for one issue are processed concurrently, and the per-subject lock
 // must make them behave as one claim.
+//
+// It deliberately configures the *opt-in* auto-start rule (pickup lane
+// `backlog`, the lane a delivery lands in), because the claim write only happens
+// when ingest starts work. The shipped `coding` rule picks up `ready` and leaves
+// ingest idle; that path is pinned by TestSourceEventDispatcherIssueLandsInBacklog.
 func TestIssueClaimBurstIsSerialized(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")

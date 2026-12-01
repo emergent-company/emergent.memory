@@ -850,6 +850,21 @@ func matchWorkPickup(eventType ReactionEventType, agent *Agent, agentDef *AgentD
 		if !workPickupMatch(eventType, agent, agentDef, data) {
 			return nil, false
 		}
+		// A brand-new GitHub issue is created by a source delivery, in the lane
+		// that delivery chose — which is the pack's initial `backlog` lane, not a
+		// pickup lane. `Created` matches every status by design, so without this
+		// the legacy 4-way signal would start a run for an issue the dispatcher
+		// deliberately left idle, and the two would disagree about what starts
+		// work. The lane move (or an assignment) is the start signal; the same
+		// question gates the claim at ingest (sources.githubIssueStartAllowed).
+		// Only the legacy branch needs it: the rules-based branch above already
+		// matches on (objectType, status).
+		if eventType == EventTypeCreated && objectType == "GitHubIssue" {
+			if status, _ := data["status"].(string); status != "" &&
+				!workConfigOf(agentDef).allowsLegacyStatus(status) {
+				return nil, false
+			}
+		}
 		return nil, true
 	}
 	switch eventType {

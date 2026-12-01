@@ -1224,14 +1224,14 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 	}
 	agentName := ""
 	agentEnabled := false
-	var agentDef *agents.AgentDefinition
+	var agent *agents.Agent
 	if trigger != nil {
 		// The enabled flag is the executor's own gate (agent_run_once.go), read
 		// here so a delivery never claims an issue for work that cannot start
-		// (issue #1478). The definition is read for the same reason: ingest may
-		// only start a run on a lane the agent's work rule picks up, and a
-		// delivery that lands an issue in another lane leaves it idle.
-		agentName, agentEnabled, agentDef = d.triggerAgent(ctx, src.ProjectID, trigger.AgentID)
+		// (issue #1478). The runtime agent is carried into the locked body so the
+		// lane gate can read the work rule of deliveries that could start work —
+		// and only those: resolving the definition is not free.
+		agentName, agentEnabled, agent = d.triggerAgent(ctx, src.ProjectID, trigger.AgentID)
 	}
 	// Serialize every delivery for one issue. Issue creation arrives as a burst
 	// of distinct deliveries (opened/labeled/status_changed) within a second;
@@ -1239,7 +1239,7 @@ func (d *SourceEventDispatcher) processIssueSource(ctx context.Context, v *Verif
 	// each one "claims" it and posts a receipt, and a run can be enqueued from a
 	// board version that predates the claim's source_trigger_id (issue #1378).
 	return d.repo.WithSubjectLock(ctx, issueSubjectLockKey(src.ID, subject), func(ctx context.Context) error {
-		return d.applyIssueSource(ctx, v, src, ev, trigger, agentName, agentEnabled, agentDef)
+		return d.applyIssueSource(ctx, v, src, ev, trigger, agentName, agentEnabled, agent)
 	})
 }
 
@@ -1256,7 +1256,7 @@ func issuePayloadLabelNames(labels []githubapp.WebhookLabel) []any {
 // applyIssueSource is the serialized body of processIssueSource: it runs while
 // the per-subject lock is held, so the claim read, the claim write, and the
 // board upsert that enqueues the run cannot interleave with a sibling delivery.
-func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, ev *SourceEvent, trigger *SourceTrigger, agentName string, agentEnabled bool, agentDef *agents.AgentDefinition) error {
+func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, ev *SourceEvent, trigger *SourceTrigger, agentName string, agentEnabled bool, agent *agents.Agent) error {
 	p := v.Payload
 	issue := p.Issue
 	repoName := p.Repository.FullName
@@ -1298,17 +1298,27 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	if entering {
 		status = GitHubIssueInitialStatus
 	}
+	// A trigger whose agent cannot be resolved routes nothing: not a run, and not
+	// the provenance a human board move would need (the board resolves the lane
+	// from the trigger row's agent). Record the misconfiguration on the delivery
+	// instead of landing the issue in the backlog as a cause-less skip, where the
+	// only symptom would be an issue that never starts. A closed issue still
+	// mirrors, because closing cancels runs and must not depend on the agent row.
+	if trigger != nil && !closed && agentName == "" {
+		err := fmt.Errorf("sources: issue trigger %s references an agent that cannot be resolved", trigger.ID)
+		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
+		return err
+	}
 	// Only a lane the bound agent's work rule picks up may start work. A new
 	// issue lands in `backlog` and the shipped `coding` rule triggers on
 	// `ready`, so ingest is idle until a human moves the item — the board move
 	// is the start signal. A rule that names `backlog` restores the old
-	// auto-start-on-ingest behaviour for a project that wants it.
-	wantStart := trigger != nil && !closed && p.IsRelevantIssueAction() && entering &&
-		githubIssueStartAllowed(agentDef, status)
-	if wantStart && agentName == "" {
-		err := fmt.Errorf("sources: issue trigger %s references an agent that cannot be resolved", trigger.ID)
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
-		return err
+	// auto-start-on-ingest behaviour for a project that wants it. The definition
+	// is read here rather than for every delivery: resolving it is not free, and
+	// a label change, an edit or a close can never start work.
+	wantStart := false
+	if trigger != nil && !closed && p.IsRelevantIssueAction() && entering {
+		wantStart = githubIssueStartAllowed(d.agentDefinition(ctx, agent), status)
 	}
 	// A disabled agent cannot run: the executor refuses every run it starts with
 	// "agent is disabled" (agent_run_once.go). It must never claim the issue
@@ -1511,13 +1521,13 @@ func (d *SourceEventDispatcher) assertIssueDispatchable(ctx context.Context, src
 
 // triggerAgent resolves the runtime agent a source trigger dispatches to: its
 // display name for a board item assignee, whether it may run at all, and the
-// definition that declares which board lanes it picks up. The enabled flag is
-// the same check the executor makes before a run (agent_run_once.go), read here
-// so the dispatch path can refuse to claim work for a disabled agent instead of
-// writing a claim the run will never honour (issue #1478). An agent that cannot
-// be resolved reports an empty name; the caller records that as a failed
-// delivery, as before.
-func (d *SourceEventDispatcher) triggerAgent(ctx context.Context, projectID uuid.UUID, agentID uuid.UUID) (string, bool, *agents.AgentDefinition) {
+// agent itself, so the caller can read its work rule only for a delivery that
+// could start work. The enabled flag is the same check the executor makes before
+// a run (agent_run_once.go), read here so the dispatch path can refuse to claim
+// work for a disabled agent instead of writing a claim the run will never honour
+// (issue #1478). An agent that cannot be resolved reports an empty name; the
+// caller records that as a failed delivery, as before.
+func (d *SourceEventDispatcher) triggerAgent(ctx context.Context, projectID uuid.UUID, agentID uuid.UUID) (string, bool, *agents.Agent) {
 	if d.agents == nil || agentID == uuid.Nil {
 		return "", false, nil
 	}
@@ -1526,23 +1536,33 @@ func (d *SourceEventDispatcher) triggerAgent(ctx context.Context, projectID uuid
 	if err != nil || agent == nil {
 		return "", false, nil
 	}
+	return agent.Name, agent.Enabled, agent
+}
+
+// agentDefinition resolves the work-rule definition of a dispatch's agent. The
+// caller reads it only when the delivery could start work: resolving it walks
+// the definition-name lookups, and most deliveries (a label change, an edit, a
+// close) cannot start anything. A definition that cannot be read returns nil,
+// which the lane gate treats as "start nothing" rather than a licence to guess.
+func (d *SourceEventDispatcher) agentDefinition(ctx context.Context, agent *agents.Agent) *agents.AgentDefinition {
+	if d.agents == nil || agent == nil {
+		return nil
+	}
 	def, err := d.agents.ResolveDefinitionForAgent(ctx, agent)
 	if err != nil {
-		// A definition that cannot be read is not a licence to start work: the
-		// caller's lane gate then refuses to start anything (see
-		// githubIssueStartAllowed) instead of guessing.
-		def = nil
+		return nil
 	}
-	return agent.Name, agent.Enabled, def
+	return def
 }
 
 // githubIssueStartAllowed reports whether an issue delivery may start work on an
 // item that lands in the given lane: only a lane the bound agent's work rule
 // picks up. A missing definition starts nothing — the board move into a declared
-// pickup lane is the start signal, and ingest must not manufacture one. Legacy
-// definitions keep their agent-level `triggerStatuses` (which default to the
-// ready lane), so a project that never declared per-type rules behaves exactly
-// as before.
+// pickup lane is the start signal, and ingest must not manufacture one. A legacy
+// definition (no per-type rules) uses the agent-level `triggerStatuses`, which
+// default to the ready lane; that is the same predicate the agents-side
+// created-event pickup applies (matchWorkPickup), so the two cannot disagree
+// about whether a new issue starts work.
 func githubIssueStartAllowed(def *agents.AgentDefinition, status string) bool {
 	if def == nil {
 		return false

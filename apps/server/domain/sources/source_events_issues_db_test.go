@@ -252,6 +252,75 @@ func TestSourceEventDispatcherIssueLandsInBacklog(t *testing.T) {
 	}
 }
 
+// TestSourceEventDispatcherIssueUnresolvableAgentFails pins the delivery outcome
+// for a trigger whose agent cannot be resolved in this project. The item can
+// neither start work nor be routed to a lane (the board resolves the lane from
+// the trigger row's agent), so the delivery is recorded failed instead of being
+// mirrored into the backlog as a cause-less skip — where the only symptom would
+// be an issue that never starts. Closing is exempt: cancelling runs must not
+// depend on the agent row.
+func TestSourceEventDispatcherIssueUnresolvableAgentFails(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	db := testutilDB(t, ctx, "source_issue_missing_agent")
+	defer db.Close()
+	repo := NewRepository(db.DB, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	agentsRepo := agents.NewRepository(db.DB)
+
+	orgID, projectID, foreignProjectID := uuid.New(), uuid.New(), uuid.New()
+	agentID, sourceID := uuid.New(), uuid.New()
+	_, err := db.DB.ExecContext(ctx, `INSERT INTO kb.orgs (id, name) VALUES (?, ?)`, orgID, "missing-agent-org")
+	require.NoError(t, err)
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.projects (id, organization_id, name) VALUES (?, ?, ?)`, projectID, orgID, "missing-agent-project")
+	require.NoError(t, err)
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.projects (id, organization_id, name) VALUES (?, ?, ?)`, foreignProjectID, orgID, "foreign-project")
+	require.NoError(t, err)
+	// The agent row exists, so the trigger's foreign key holds, but the lookup is
+	// scoped to the source's project and cannot see it.
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id) VALUES (?, ?, 'definition', '', ?)`, agentID, "coding-agent", foreignProjectID)
+	require.NoError(t, err)
+
+	keyHex, err := cryptoutil.GenerateKey()
+	require.NoError(t, err)
+	keyBytes, err := hex.DecodeString(keyHex)
+	require.NoError(t, err)
+	const webhookSecret = "whsec-missing-agent"
+	sealedKey, err := SealSourceBlob(keyBytes, testRSAKeyPEM(t))
+	require.NoError(t, err)
+	sealedSecret, err := SealSourceBlob(keyBytes, []byte(webhookSecret))
+	require.NoError(t, err)
+	app := &SourceApp{OrgID: orgID, Provider: "github", AppID: 99, Slug: "memory-coder", PrivateKeyEncrypted: sealedKey, WebhookSecretEncrypted: sealedSecret}
+	require.NoError(t, repo.CreateSourceApp(ctx, app))
+
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.sources (id, project_id, provider, display_name, app_id, external_account_id, config, status)
+		VALUES (?, ?, 'github_app', 'issues', ?, '42', '{"repos":["owner/repo"],"assignee_login":"mkucharz"}'::jsonb, 'active')`, sourceID, projectID, app.ID)
+	require.NoError(t, err)
+	trigger := &SourceTrigger{
+		ProjectID: projectID, SourceID: sourceID, EventType: "issues", AgentID: agentID,
+		Queue: "coding", EventFilter: map[string]any{}, Enabled: true,
+	}
+	require.NoError(t, repo.CreateSourceTrigger(ctx, trigger))
+
+	// No GitHub endpoint is needed: the delivery fails before it can claim.
+	dispatcher := NewSourceEventDispatcher(repo, agentsRepo, &config.Config{
+		LLMProvider: config.LLMProviderConfig{EncryptionKey: keyHex},
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	store := &fakeIssueWorkStore{}
+	dispatcher.workObjects = store
+
+	body := []byte(`{"action":"opened","installation":{"id":42},"repository":{"full_name":"owner/repo"},"issue":{"number":737,"title":"fix it","body":"details","state":"open","html_url":"https://github.com/owner/repo/issues/737","labels":[{"name":"bug"}],"user":{"login":"mkucharz","type":"User"}}}`)
+	err = dispatcher.HandleWebhook(ctx, app.WebhookKey, "issues", "d-missing-agent", signWebhook(webhookSecret, body), body)
+	require.Error(t, err, "a delivery whose trigger names an unresolvable agent must fail")
+	require.Contains(t, err.Error(), "cannot be resolved")
+	require.Nil(t, store.req, "a delivery that cannot route must not mirror the issue")
+
+	ev, err := repo.FindSourceEventByDelivery(ctx, projectID, sourceID, "d-missing-agent")
+	require.NoError(t, err)
+	require.Equal(t, SourceEventFailed, ev.State)
+}
+
 // TestSourceEventDispatcherIssueClaimDegradesAndDispatches is the regression
 // test for issue #1438. A claim-label write GitHub drops (the add response omits
 // a label, which the retry cannot fix) must not cancel the dispatch: the item is
