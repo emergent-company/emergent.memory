@@ -169,16 +169,24 @@ func (r *Repository) terminalRunOutcome(ctx context.Context, runID string) {
 	_ = r.setRunFailureClassIfUnset(ctx, runID, cls)
 }
 
+// reviewSubmitToolCallPredicate is the SQL predicate deciding whether one tool
+// call posted a review verdict: a completed github-review-submit that did not
+// report ok=false. It is shared by the artifact classifier (a verdict is a work
+// artifact) and by the terminal-run listener deciding whether a review run owes
+// the head a failing `reviewed` check (issue #1768), so the two can never
+// disagree about what "a verdict was posted" means.
+const reviewSubmitToolCallPredicate = `(c.tool_name = 'github-review-submit'
+					       AND c.status = 'completed'
+					       AND COALESCE(c.output->>'ok', 'true') <> 'false')`
+
 // artifactToolCallPredicate is the SQL predicate deciding whether one tool call
 // produced a work artifact: a file write/edit, a workspace_git commit, or a
-// completed github-review-submit that did not report ok=false. It is shared by
-// the outcome classifier and RunHasArtifact so the two can never disagree about
-// what "the run produced something" means.
+// posted review verdict. It is shared by the outcome classifier and
+// RunHasArtifact so the two can never disagree about what "the run produced
+// something" means.
 const artifactToolCallPredicate = `(c.tool_name IN ('workspace_write', 'workspace_edit')
 					       OR (c.tool_name = 'workspace_git' AND c.input->>'action' = 'commit')
-					       OR (c.tool_name = 'github-review-submit'
-					           AND c.status = 'completed'
-					           AND COALESCE(c.output->>'ok', 'true') <> 'false'))`
+					       OR ` + reviewSubmitToolCallPredicate + `)`
 
 // loadRunOutcomeFacts reads the authoritative terminal row and its tool calls in
 // one query. Reading back (instead of trusting the caller's arguments) keeps the

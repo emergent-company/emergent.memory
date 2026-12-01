@@ -339,6 +339,34 @@ func (s *ReviewGateService) MarkUnapprovable(ctx context.Context, projectID uuid
 	return result, nil
 }
 
+// Get reads the head-bound gate for one subject. A missing gate reports
+// ErrReviewGateNotFound so a legacy source without review aggregation keeps its
+// old single-lane path instead of being treated as a gate that failed to load.
+func (s *ReviewGateService) Get(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA string) (*ReviewGate, error) {
+	if s == nil || s.repo == nil {
+		return nil, errors.New("sources: review gate service is not configured")
+	}
+	subjectRef = strings.ToLower(strings.TrimSpace(subjectRef))
+	headSHA = strings.TrimSpace(headSHA)
+	if subjectType == "" || subjectRef == "" || headSHA == "" {
+		return nil, apperror.NewValidation("sources: review gate requires subject type, subject ref and head sha")
+	}
+	gate := new(ReviewGate)
+	err := s.repo.db.NewSelect().Model(gate).
+		Where("project_id = ?", projectID).
+		Where("subject_type = ?", subjectType).
+		Where("subject_ref = ?", subjectRef).
+		Where("head_sha = ?", headSHA).
+		Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrReviewGateNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sources: read review gate: %w", err)
+	}
+	return gate, nil
+}
+
 // RecordVerdict writes one reviewer's verdict and recomputes the gate. A
 // reviewer not in the gate's required snapshot cannot influence it. A terminal
 // unapprovable head accepts no verdict: the gate has no reviewable diff, so a

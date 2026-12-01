@@ -157,7 +157,7 @@ var SourceEventsModule = fx.Module("source-events",
 		NewSchemaProvisioner,
 		NewReviewGateService,
 	),
-	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireWorkIssueClaimer, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireAgentDisabledSkipListener),
+	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireWorkIssueClaimer, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireAgentDisabledSkipListener, WireRunTerminalListener),
 )
 
 // WireSourceCredentialMinter lets the executor mint a source-scoped GitHub App
@@ -194,6 +194,17 @@ func WireWorkBudgetParkListener(r *agents.Repository, d *SourceEventDispatcher) 
 func WireAgentDisabledSkipListener(r *agents.Repository, d *SourceEventDispatcher) {
 	if r != nil && d != nil {
 		r.AddAgentDisabledSkipListener(d.OnAgentDisabledSkip)
+	}
+}
+
+// WireRunTerminalListener lets a run that reaches a terminal status release the
+// source-event claim it bound and settle a required `reviewed` check a review run
+// left waiting for a verdict. Without it a cancelled review run suppressed every
+// later delivery for its subject and the head's required check stayed
+// in_progress for ever (issue #1768).
+func WireRunTerminalListener(r *agents.Repository, d *SourceEventDispatcher) {
+	if r != nil && d != nil {
+		r.AddRunTerminalListener(d.OnRunTerminal)
 	}
 }
 
