@@ -289,6 +289,81 @@ extension ChatUIComponent: Decodable {
     }
 }
 
+// MARK: - Question shape mapping
+
+/// The interaction shapes the A2UI catalog advertises for `question`.
+private let a2uiQuestionInteractionTypes: Set<String> = ["text", "choice", "multi", "bool"]
+
+extension ChatUIComponent {
+    /// Maps an A2UI `question` onto the request the native card renders. The
+    /// catalog advertises interactionType text|choice|multi|bool; each maps onto
+    /// the controls ``QuestionCardView`` already draws — a free-text field,
+    /// option rows, multi-select checkboxes, and Yes/No — so the A2UI path reuses
+    /// the native card instead of growing a second implementation (issue #1705).
+    ///
+    /// An omitted interactionType defaults the same way the server's validator
+    /// does: options mean single choice, no options means free text. Both are
+    /// answerable, so a card is never drawn with no control.
+    func questionRequest(submittedResponse: ChatUIPropValue?) -> QuestionRequest {
+        var options = questionOptions
+        var raw = text("interactionType") ?? ""
+        if !a2uiQuestionInteractionTypes.contains(raw) {
+            raw = options.isEmpty ? "text" : "choice"
+        }
+
+        var interactionType: QuestionInteractionType
+        switch raw {
+        case "multi":
+            interactionType = .multiSelect
+        case "text":
+            interactionType = .freeText
+        case "bool":
+            interactionType = .buttons
+            options = [
+                ChatQuestionOption(label: String(localized: "chat.question.yes"), value: "yes", description: nil),
+                ChatQuestionOption(label: String(localized: "chat.question.no"), value: "no", description: nil),
+            ]
+        default:
+            interactionType = .buttons
+        }
+
+        // A choice/multi shape with nothing to pick from has no answerable
+        // control; ask for free text instead of drawing an empty card.
+        if interactionType != .freeText, options.isEmpty {
+            interactionType = .freeText
+        }
+
+        return QuestionRequest(
+            questionId: id,
+            question: text("prompt") ?? "",
+            interactionType: interactionType,
+            options: options,
+            placeholder: nil,
+            maxLength: nil,
+            submittedAnswer: submittedResponse?.displayText
+        )
+    }
+
+    /// `options` as native options; a bare string is both label and value, an
+    /// object may carry label/value/description (the shapes the web card reads).
+    private var questionOptions: [ChatQuestionOption] {
+        guard case let .array(items)? = value("options") else { return [] }
+        return items.map { item in
+            guard case let .object(object) = item else {
+                let label = item.displayText
+                return ChatQuestionOption(label: label, value: label, description: nil)
+            }
+            let value = (object["value"] ?? object["label"])?.displayText ?? ""
+            let label = (object["label"] ?? object["value"])?.displayText ?? ""
+            return ChatQuestionOption(
+                label: label,
+                value: value,
+                description: object["description"]?.displayText
+            )
+        }
+    }
+}
+
 /// The four A2UI envelopes. A message carries at most one; unknown members are
 /// ignored so newer envelope kinds degrade safely.
 struct ChatUIMessage: Equatable, Decodable {

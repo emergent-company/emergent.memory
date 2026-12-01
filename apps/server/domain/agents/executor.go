@@ -3247,8 +3247,17 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 				slog.String("source_id", req.SourceSubject.SourceID),
 				slog.String("repo", req.SourceSubject.Repo),
 			)
+			return false
 		}
-		return false
+		// No verified subject of its own: a manual, scheduled or chat run falls
+		// back to the definition's admin-configured project credential. Both
+		// halves — the source id and the repository — come from the stored
+		// config, so nothing the model or a trigger body can write selects a
+		// credential (#1680).
+		return ae.applyConfiguredGitCredential(ctx, runID, req, map[string]string{
+			PermissionContents:     "write",
+			PermissionPullRequests: "write",
+		})
 	}
 	subject := req.SourceSubject
 	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, subject.SourceID, subject.Repo, map[string]string{
@@ -3298,6 +3307,12 @@ func (ae *AgentExecutor) applySourceGitCredential(ctx context.Context, runID str
 // hold write credentials.
 func (ae *AgentExecutor) applyReadOnlyGitCredential(ctx context.Context, runID string, run *AgentRun, req *ExecuteRequest) bool {
 	sourceID, repo := readOnlyCredentialTarget(run, req)
+	if sourceID == "" || repo == "" {
+		// A verified subject always wins. Only when the run has none may the
+		// admin-configured project credential supply the same target, and it is
+		// downscoped to contents:read like every credential-denying run.
+		sourceID, repo = configuredCredentialTarget(req.AgentDefinition)
+	}
 	if sourceID == "" || repo == "" {
 		ae.log.Debug("no read-only source git credential available; provisioning a credential-free clone",
 			slog.String("run_id", runID),
@@ -3355,6 +3370,69 @@ func readOnlyCredentialTarget(run *AgentRun, req *ExecuteRequest) (sourceID, rep
 		return strings.TrimSpace(req.SourceSubject.SourceID), strings.TrimSpace(req.SourceSubject.Repo)
 	}
 	return "", ""
+}
+
+// configuredCredentialTarget resolves the admin-configured project credential
+// target for a run with no verified source subject: the source id from
+// sandbox_config.git_credential_source_id and the repository from a *fixed*
+// repo_source only. A task_context repo_source is deliberately not consulted —
+// its URL comes from model/user-writable trigger metadata, which must never
+// select which repository a credential is minted for. Either half missing
+// yields ("", ""), which makes the caller fall back to the deployment credential.
+func configuredCredentialTarget(def *AgentDefinition) (sourceID, repo string) {
+	if def == nil || len(def.SandboxConfig) == 0 {
+		return "", ""
+	}
+	cfg, err := sandbox.ParseAgentSandboxConfig(def.SandboxConfig)
+	if err != nil || cfg == nil {
+		return "", ""
+	}
+	sourceID = strings.TrimSpace(cfg.GitCredentialSourceID)
+	if sourceID == "" || cfg.RepoSource == nil || cfg.RepoSource.Type != sandbox.RepoSourceFixed {
+		return "", ""
+	}
+	return sourceID, sandbox.GitHubRepoSlug(cfg.RepoSource.URL)
+}
+
+// applyConfiguredGitCredential mints a short-lived installation token from the
+// definition's admin-configured project source and exposes it to this run's
+// sandbox environment. The minter re-validates that the source belongs to the
+// project and allows the repository, so a stale or foreign source id fails
+// closed.
+//
+// It is best-effort: a broken App binding logs and returns false, leaving
+// provisioning to resolve the deployment credential (git_token_secret_ref →
+// SANDBOX_GIT_TOKEN) exactly as before. The token is never logged.
+func (ae *AgentExecutor) applyConfiguredGitCredential(ctx context.Context, runID string, req *ExecuteRequest, permissions map[string]string) bool {
+	if ae == nil || ae.sourceCredentials == nil || req == nil {
+		return false
+	}
+	sourceID, repo := configuredCredentialTarget(req.AgentDefinition)
+	if sourceID == "" || repo == "" {
+		return false
+	}
+	token, err := ae.sourceCredentials.MintSourceCredential(ctx, req.ProjectID, sourceID, repo, permissions)
+	if err != nil {
+		ae.log.Warn("failed to mint project git credential; falling back to the deployment credential",
+			slog.String("run_id", runID),
+			slog.String("project_id", req.ProjectID),
+			slog.String("source_id", sourceID),
+			slog.String("repo", repo),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	if req.EnvVars == nil {
+		req.EnvVars = map[string]string{}
+	}
+	req.EnvVars["GH_TOKEN"] = token
+	ae.log.Info("minted project git credential for run",
+		slog.String("run_id", runID),
+		slog.String("project_id", req.ProjectID),
+		slog.String("source_id", sourceID),
+		slog.String("repo", repo),
+	)
+	return true
 }
 
 // verifiedSourceSubject reports whether a source subject carries the complete,

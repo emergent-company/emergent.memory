@@ -100,6 +100,14 @@ type ObjectExtractionJobsService struct {
 	config        *ObjectExtractionConfig
 	modelResolver GenerativeModelResolver
 	staleMinutes  StaleMinutesResolver
+
+	// quarantineWriter and quarantineSchemas back AcceptQuarantine (#1587).
+	// They are optional seams attached with WithQuarantineAccept so the many
+	// tests that build the service around a bare DB keep working; the accept
+	// path refuses when they are absent instead of writing an object of a type
+	// it cannot verify is installed.
+	quarantineWriter  QuarantineObjectWriter
+	quarantineSchemas QuarantineSchemaSource
 }
 
 // NewObjectExtractionJobsService creates a new object extraction jobs service.
@@ -131,6 +139,18 @@ func (s *ObjectExtractionJobsService) WithGenerativeModelResolver(resolver Gener
 // already uses.
 func (s *ObjectExtractionJobsService) WithStaleMinutesResolver(resolver StaleMinutesResolver) *ObjectExtractionJobsService {
 	s.staleMinutes = resolver
+	return s
+}
+
+// WithQuarantineAccept attaches the graph writer and the effective-schema source
+// the quarantine accept path needs (#1587). Both are required for
+// AcceptQuarantine: the schema source decides whether the row's proposed type
+// is installed, and the writer is the only path allowed to create the object
+// because it validates properties against that type's effective schema and
+// records a version row. Passing nil leaves the accept path refusing.
+func (s *ObjectExtractionJobsService) WithQuarantineAccept(writer QuarantineObjectWriter, schemas QuarantineSchemaSource) *ObjectExtractionJobsService {
+	s.quarantineWriter = writer
+	s.quarantineSchemas = schemas
 	return s
 }
 

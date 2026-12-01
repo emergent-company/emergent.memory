@@ -264,21 +264,25 @@ expect_status 2 "an unknown argument exits 2"
 
 # ---------------------------------------------------------------------------
 # 9. The real tree: the guard's findings must equal its baseline, so CI stays
-#    green while #1158's workflow half is blocked -- and goes red the moment a
-#    new bare-name fetch is added. (Fix a baselined site without deleting its
-#    entry and this fails too, naming the entry; see case 3.)
+#    green while that list is non-empty -- and goes red the moment a new
+#    bare-name fetch is added. (Fix a baselined site without deleting its entry
+#    and this fails too, naming the entry; see case 3.)
 # ---------------------------------------------------------------------------
 out=$(cd "$real_root" && bash "$script" 2>&1)
 status=$?
 expect_status 0 "the real tree matches its baseline"
 
 # Every baseline entry must name a file that exists: a typo'd path would
-# otherwise hide behind `stale` only once the guard runs.
+# otherwise hide behind `stale` only once the guard runs. The baseline file is
+# optional -- #1158 deleted it once the last site was fixed, and the guard treats
+# an absent file as an empty list -- so only read it when it is there.
 missing=""
-while IFS=$'\t' read -r path _command; do
-  [[ -z "$path" || "$path" == \#* ]] && continue
-  [[ -f "$real_root/$path" ]] || missing+=" $path"
-done < "$here/fetch-hygiene.baseline"
+if [[ -f "$here/fetch-hygiene.baseline" ]]; then
+  while IFS=$'\t' read -r path _command; do
+    [[ -z "$path" || "$path" == \#* ]] && continue
+    [[ -f "$real_root/$path" ]] || missing+=" $path"
+  done < "$here/fetch-hygiene.baseline"
+fi
 out="missing:$missing"
 if [[ -z "$missing" ]]; then
   ok "every baseline entry names a tracked file"

@@ -475,3 +475,24 @@ func TestPlanProfileBansWildcardDelegation(t *testing.T) {
 		t.Errorf("plan toolset = %v, want non-delegation tools kept", names)
 	}
 }
+
+// A plan run still needs to read a private fixed repository, and the
+// admin-configured project source is the reference a contents:read token is
+// minted from. It is not a credential value, so the strip keeps it.
+func TestWithProfile_KeepsConfiguredCredentialSourceReference(t *testing.T) {
+	def := workspaceDef()
+	def.SandboxConfig["git_credential_source_id"] = "11111111-1111-1111-1111-111111111111"
+
+	effective := def.WithProfile(AgentProfile{ID: "plan", NoWriteCredentials: true})
+
+	if got := effective.SandboxConfig["git_credential_source_id"]; got != "11111111-1111-1111-1111-111111111111" {
+		t.Errorf("git_credential_source_id = %v, want the admin-written source reference preserved", got)
+	}
+	// Everything that carries a credential value is still gone.
+	if _, ok := effective.SandboxConfig["git_token_secret_ref"]; ok {
+		t.Error("git_token_secret_ref survived the strip")
+	}
+	if _, ok := effective.SandboxConfig["git_token"]; ok {
+		t.Error("legacy git_token survived the strip")
+	}
+}

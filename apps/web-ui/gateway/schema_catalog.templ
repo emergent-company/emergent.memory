@@ -270,13 +270,19 @@ templ SchemaCatalogTypePage(view *SchemaCatalogTypeView, loadErr error) {
 					}
 
 					@ui.Section("Properties", ui.SectionProps{Margin: "mb-2", Raw: true, Empty: len(keys) == 0, EmptyIcon: "lucide--list", EmptyTitle: "No properties", EmptyDesc: "This type declares no properties."}) {
-						<div class="flex flex-col" data-testid="catalog-properties">
+						{{ /* One grid owns the three column tracks (property name, type,
+						   description) and every row subgrids them, so each row puts its
+						   columns at the same x however long a name or type is. The old
+						   per-row flex with a min-width label let a long key widen the
+						   label column of its own row only, which is the width drift
+						   this list showed. */ }}
+						<div class="grid grid-cols-[minmax(10rem,14rem)_auto_minmax(0,1fr)] gap-x-3" data-testid="catalog-properties">
 							for _, k := range keys {
 								{{ p := t.Properties[k] }}
-								<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-base-content/10 border-b py-1.5 last:border-0">
-									<span class="min-w-40 font-mono text-xs font-medium">{ k }</span>
+								<div class="col-span-3 grid grid-cols-subgrid items-baseline border-base-content/10 border-b py-1.5 last:border-0">
+									<span class="font-mono text-xs font-medium break-words">{ k }</span>
 									@ui.Badge(ui.BadgeProps{Label: p.Type, Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS})
-									<span class="text-muted flex-1 text-xs">{ catalogPropertyDescription(p) }</span>
+									<span class="text-muted text-xs">{ catalogPropertyDescription(p) }</span>
 								</div>
 							}
 						</div>

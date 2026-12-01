@@ -81,7 +81,8 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "${GITHUB_BASE_REF}" 2>/dev/null || true
+            git fetch --no-tags --prune origin \
+              "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}" 2>/dev/null || true
             BASE="origin/${GITHUB_BASE_REF}"
           else
             BASE="${BEFORE}"
@@ -487,7 +488,8 @@ jobs:
           # `base...HEAD` fail with "no merge base" when the PR head does not
           # already contain the base tip. The fetch-depth: 0 checkout already
           # has full history, so this fetch is cheap and stays complete.
-          git fetch --no-tags origin "${GITHUB_BASE_REF}"
+          git fetch --no-tags --prune origin \
+            "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
           go run ./cmd/migration-order-guard -base "origin/${GITHUB_BASE_REF}"
 
   route-authority-guard:

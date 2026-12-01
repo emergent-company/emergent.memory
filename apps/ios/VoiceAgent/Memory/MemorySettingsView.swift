@@ -1,3 +1,4 @@
+import LiveKit
 import SwiftUI
 
 /// Settings tab: the projects this device is connected to.
@@ -18,6 +19,11 @@ struct MemorySettingsView: View {
             VStack(alignment: .leading, spacing: 5 * .grid) {
                 header()
                 MemoryProjectsSection(onAddProject: onAddProject)
+                MemoryAppearanceSection()
+                #if !os(macOS)
+                    MemoryAgentSection()
+                #endif
+                MemoryAboutSection()
             }
             .padding(4 * .grid)
             .padding(.bottom, 2 * .grid)
@@ -47,5 +53,7 @@ struct MemorySettingsView: View {
 #Preview {
     MemorySettingsView()
         .environment(AgentStore())
+        .environment(AppearanceStore())
         .environmentObject(MemoryProjectStore())
+        .environmentObject(LocalMediaModel(room: Room()))
 }

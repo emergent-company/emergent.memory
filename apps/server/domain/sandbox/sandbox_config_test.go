@@ -553,6 +553,45 @@ func TestNormalizeSandboxConfigForWrite_CarriesForwardLegacyGitToken(t *testing.
 	assert.Equal(t, "ghp_legacy", in["git_token"], "stored legacy token must be carried forward verbatim")
 }
 
+// Validate() states that a malformed credential source is a save-time error, but it
+// is only reached by the PUT …/sandbox-config handler. A definition create/update,
+// an agent override or a blueprint apply persists through this funnel, so an invalid
+// id would otherwise be stored and only fail inside the minter at provision time —
+// the run then degrades to the deployment-global PAT with no signal to the operator
+// who typed it.
+func TestNormalizeSandboxConfigForWrite_RejectsMalformedCredentialSourceID(t *testing.T) {
+	cases := map[string]any{
+		"not a uuid": "not-a-uuid",
+		"nil uuid":   "00000000-0000-0000-0000-000000000000",
+		"number":     42,
+		"object":     map[string]any{"id": "11111111-1111-1111-1111-111111111111"},
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := map[string]any{"git_credential_source_id": value}
+			errs := NormalizeSandboxConfigForWrite(in, nil)
+			require.Len(t, errs, 1)
+			assert.Contains(t, errs[0], "git_credential_source_id must be a source UUID")
+			_, kept := in["git_credential_source_id"]
+			assert.False(t, kept, "a rejected value must not be persisted by a caller that ignores errs")
+		})
+	}
+}
+
+func TestNormalizeSandboxConfigForWrite_KeepsValidCredentialSourceID(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	in := map[string]any{"git_credential_source_id": "  " + id + "  "}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	assert.Equal(t, id, in["git_credential_source_id"], "a valid id is stored normalised")
+}
+
+func TestNormalizeSandboxConfigForWrite_DropsEmptyCredentialSourceID(t *testing.T) {
+	in := map[string]any{"git_credential_source_id": ""}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["git_credential_source_id"]
+	assert.False(t, kept, "an empty value clears the field rather than persisting an empty string")
+}
+
 func TestNormalizeSandboxConfigForWrite_DropsPlaceholderWithNoStored(t *testing.T) {
 	in := map[string]any{"env_vars": map[string]any{"GH_TOKEN": RedactedSecretValue, "FOO": "bar"}}
 	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
@@ -1079,4 +1118,63 @@ func TestOutputProxy(t *testing.T) {
 	errs := (&AgentSandboxConfig{Enabled: true, OutputProxy: "turbo"}).Validate()
 	require.Len(t, errs, 1)
 	assert.Contains(t, errs[0], "invalid output_proxy")
+}
+
+// --- Project git credential source (#1680) ---
+
+func TestValidate_GitCredentialSourceID(t *testing.T) {
+	base := func() *AgentSandboxConfig {
+		return &AgentSandboxConfig{
+			Enabled: true,
+			RepoSource: &RepoSourceConfig{
+				Type: RepoSourceFixed,
+				URL:  "https://github.com/org/repo",
+			},
+		}
+	}
+
+	cfg := base()
+	cfg.GitCredentialSourceID = "11111111-1111-1111-1111-111111111111"
+	assert.Empty(t, cfg.Validate(), "a source UUID is accepted")
+
+	for name, id := range map[string]string{
+		"not a uuid": "my-github-app",
+		"nil uuid":   "00000000-0000-0000-0000-000000000000",
+		"empty (ok)": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := base()
+			cfg.GitCredentialSourceID = id
+			errs := cfg.Validate()
+			if id == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			require.NotEmpty(t, errs)
+			assert.Contains(t, errs[0], "git_credential_source_id")
+		})
+	}
+}
+
+func TestGitHubRepoSlug(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/acme/repo":          "acme/repo",
+		"https://github.com/acme/repo.git":      "acme/repo",
+		"https://github.com/acme/repo/":         "acme/repo",
+		"http://github.com/acme/repo":           "acme/repo",
+		"git@github.com:acme/repo.git":          "acme/repo",
+		"ssh://git@github.com/acme/repo.git":    "acme/repo",
+		" https://github.com/acme/repo ":        "acme/repo",
+		"":                                      "",
+		"https://gitlab.com/acme/repo":          "",
+		"https://github.com/acme":               "",
+		"https://github.com/acme/repo/sub":      "",
+		"https://github.com/acme/repo?tab=read": "",
+		"git@gitlab.com:acme/repo.git":          "",
+	}
+	for in, want := range cases {
+		t.Run(in, func(t *testing.T) {
+			assert.Equal(t, want, GitHubRepoSlug(in))
+		})
+	}
 }

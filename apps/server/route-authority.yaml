@@ -120,6 +120,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST
+      path: /api/admin/extraction-jobs/projects/:projectId/quarantine/accept
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: POST
       path: /api/admin/extraction-jobs/projects/:projectId/quarantine/dismiss
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
@@ -913,6 +917,10 @@ routes:
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST
       path: /api/graph/objects/:id/move
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: POST
+      path: /api/graph/objects/:id/reclassify
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: POST

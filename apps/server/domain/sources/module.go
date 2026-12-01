@@ -157,7 +157,7 @@ var SourceEventsModule = fx.Module("source-events",
 		NewSchemaProvisioner,
 		NewReviewGateService,
 	),
-	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener),
+	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireAgentDisabledSkipListener),
 )
 
 // WireSourceCredentialMinter lets the executor mint a source-scoped GitHub App
@@ -184,6 +184,16 @@ func WireSourceObjectTypes(d *SourceEventDispatcher, p ObjectTypeProvisioner) {
 func WireWorkBudgetParkListener(r *agents.Repository, d *SourceEventDispatcher) {
 	if r != nil && d != nil {
 		r.AddWorkBudgetParkListener(d.OnWorkBudgetParked)
+	}
+}
+
+// WireAgentDisabledSkipListener releases the source state a run held when its
+// agent was disabled before the run could execute. Without it the claim stays
+// pending (every later delivery is suppressed as a duplicate) and the required
+// `reviewed` check stays in_progress for ever (#1699).
+func WireAgentDisabledSkipListener(r *agents.Repository, d *SourceEventDispatcher) {
+	if r != nil && d != nil {
+		r.AddAgentDisabledSkipListener(d.OnAgentDisabledSkip)
 	}
 }
 
