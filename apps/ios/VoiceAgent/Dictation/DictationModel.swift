@@ -48,12 +48,23 @@
         /// composer; the model never sends anything itself.
         @ObservationIgnored var onTranscription: ((String) -> Void)?
 
+        /// Reads the composer's live text, so a partial splices over only the
+        /// transcription the model owns instead of rewriting a frozen baseline.
+        /// Set by the composer; nil (tests) falls back to ``baseline``.
+        @ObservationIgnored var currentText: (() -> String)?
+
         @ObservationIgnored private let source: DictationSource
         @ObservationIgnored private let requestSpeechAuthorization: @MainActor () async -> Bool
         @ObservationIgnored private let requestRecordPermission: @MainActor () async -> Bool
 
-        /// The composer text when dictation started; partials append after it.
+        /// The composer text when dictation started; the splice anchor when no
+        /// live `currentText` reader is wired (tests).
         private var baseline = ""
+
+        /// The trailing transcription segment the model owns, so a new partial
+        /// replaces only this suffix in the live text (preserving user edits)
+        /// rather than rewriting the whole composer.
+        private var lastTail = ""
 
         /// Set for the duration of `start()`. Across its two `await` permission
         /// checks the model is still `.idle`, so a fast double-tap that re-enters
@@ -115,6 +126,7 @@
                 return
             }
             self.baseline = baseline
+            lastTail = ""
             do {
                 try await source.start()
                 state = .recording
@@ -132,11 +144,23 @@
             source.stop()
         }
 
-        /// Appends a partial (cumulative) transcription after the baseline text.
+        /// Appends a partial (cumulative) transcription into the composer.
+        ///
+        /// The model owns only the trailing transcription segment (`lastTail`):
+        /// it splices the new partial over the previous segment in the *live*
+        /// composer text, so a mid-recording edit survives and text the user
+        /// already sent is never re-inserted. When the previous segment is no
+        /// longer at the end (the user edited the transcription or sent the
+        /// message), the model appends instead of clobbering.
         private func append(_ partial: String) {
             guard state == .recording else { return }
-            let combined = baseline.isEmpty ? partial : baseline + " " + partial
-            onTranscription?(combined)
+            let current = currentText?() ?? baseline
+            let base = lastTail.isEmpty || !current.hasSuffix(lastTail)
+                ? current
+                : String(current.dropLast(lastTail.count))
+            lastTail = partial
+            let separator = base.isEmpty || base.hasSuffix(" ") ? "" : " "
+            onTranscription?(base + separator + partial)
         }
 
         /// Recognition ended on its own (final result). The source has already

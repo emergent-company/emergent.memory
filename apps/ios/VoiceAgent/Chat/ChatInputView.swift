@@ -37,6 +37,7 @@ struct ChatInputView: View {
         /// Dictation is iOS-only (SFSpeech / AVAudioSession), and only ever
         /// driven on a text turn, so the voice surfaces below never touch it.
         @State private var dictation = DictationModel()
+        @Environment(\.scenePhase) private var scenePhase
     #endif
 
     /// Overrides the default (LiveKit room) send behaviour.
@@ -127,10 +128,19 @@ struct ChatInputView: View {
         .onAppear {
             // Dictation writes transcribed text back into the composer; the
             // model never sends. Capture the binding (not the value) so the
-            // append reaches the parent-owned text.
+            // append reaches the parent-owned text and reads back live edits.
             let binding = $text
+            dictation.currentText = { binding.wrappedValue }
             dictation.onTranscription = { transcribed in
                 binding.wrappedValue = transcribed
+            }
+        }
+        // Teardown: the mic and shared AVAudioSession must not outlive the
+        // composer that started them — stop on disappear and on backgrounding.
+        .onDisappear { dictation.stop() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                dictation.stop()
             }
         }
         #endif

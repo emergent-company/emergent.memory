@@ -137,6 +137,78 @@ import UIKit
             #expect(source.didStop)
         }
 
+        /// The lifecycle path (composer `.onDisappear` and `scenePhase != .active`)
+        /// tears the mic down via `stop()`, and a second pass is a no-op so a late
+        /// disappear/background is safe.
+        @Test func lifecycleStopTearsDownAndIsIdempotent() async {
+            let source = FakeDictationSource()
+            let model = DictationModel(
+                source: source,
+                requestSpeechAuthorization: { true },
+                requestRecordPermission: { true }
+            )
+            await model.start(baseline: "")
+            #expect(model.state == .recording)
+
+            model.stop()
+            #expect(model.state == .idle)
+            #expect(source.didStop)
+
+            model.stop()
+            #expect(model.state == .idle)
+            #expect(source.didStop)
+        }
+
+        /// A sent message clears the composer binding; the next partial must not
+        /// resurrect the already-sent text (the model splices over the live text,
+        /// not a frozen baseline).
+        @Test func doesNotReinsertSentText() async {
+            let source = FakeDictationSource()
+            let model = DictationModel(
+                source: source,
+                requestSpeechAuthorization: { true },
+                requestRecordPermission: { true }
+            )
+            var current = "Draft"
+            var received: String?
+            model.currentText = { current }
+            model.onTranscription = { received = $0 }
+
+            await model.start(baseline: "Draft")
+            source.emit("the release")
+            #expect(received == "Draft the release")
+
+            // The user sends; the binding clears.
+            current = ""
+            source.emit("a follow-up")
+            #expect(received == "a follow-up")
+        }
+
+        /// An edit the user makes while the mic is live (to the text *before*
+        /// the transcription tail) survives the next partial.
+        @Test func preservesEditsToTheBaseline() async {
+            let source = FakeDictationSource()
+            let model = DictationModel(
+                source: source,
+                requestSpeechAuthorization: { true },
+                requestRecordPermission: { true }
+            )
+            var current = "Draft"
+            var received: String?
+            model.currentText = { current }
+            model.onTranscription = { received = $0 }
+
+            await model.start(baseline: "Draft")
+            source.emit("the release")
+            #expect(received == "Draft the release")
+            current = received ?? ""
+
+            // The user retypes the leading word while still recording.
+            current = "Notes the release"
+            source.emit("the release note")
+            #expect(received == "Notes the release note")
+        }
+
         @Test func recognitionEndingRestoresIdle() async {
             let source = FakeDictationSource()
             let model = DictationModel(

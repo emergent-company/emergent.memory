@@ -31,6 +31,9 @@
 
         private var engine: AVAudioEngine?
         private var task: SFSpeechRecognitionTask?
+        /// Whether the input tap was installed; `removeTap` on a tap that never
+        /// ran is not a no-op in AVFAudio, so teardown removes it only when set.
+        private var tapInstalled = false
 
         private var priorCategory: AVAudioSession.Category?
         private var priorMode: AVAudioSession.Mode?
@@ -75,10 +78,14 @@
                 inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
                     self?.request?.append(buffer)
                 }
+                tapInstalled = true
                 audioEngine.prepare()
                 try audioEngine.start()
             } catch {
-                audioEngine.inputNode.removeTap(onBus: 0)
+                if tapInstalled {
+                    audioEngine.inputNode.removeTap(onBus: 0)
+                    tapInstalled = false
+                }
                 engine = nil
                 self.request = nil
                 deactivateSession()
@@ -111,7 +118,10 @@
             guard task != nil || engine != nil else { return }
             task?.finish()
             task = nil
-            engine?.inputNode.removeTap(onBus: 0)
+            if tapInstalled {
+                engine?.inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+            }
             engine?.stop()
             engine = nil
             request = nil
@@ -121,12 +131,16 @@
 
         private func deactivateSession() {
             let session = AVAudioSession.sharedInstance()
-            // Safe to deactivate before restoring: dictation is gated to text
-            // turns via `showsDictationMic`, so no LiveKit voice call owns the
-            // session here — nothing else is interrupted by taking it inactive.
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
-            if let priorCategory {
-                try? session.setCategory(priorCategory, mode: priorMode ?? .default, options: priorOptions ?? [])
+            // A live voice call owns the session (.playAndRecord): leaving
+            // dictation must not take it inactive or restore over the call.
+            // Guard on real session state, not the mic-button heuristic, so a
+            // surface that supplies both callbacks while a room is connected
+            // can't tear the call's category down.
+            if session.category != .playAndRecord {
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                if let priorCategory {
+                    try? session.setCategory(priorCategory, mode: priorMode ?? .default, options: priorOptions ?? [])
+                }
             }
             priorCategory = nil
             priorMode = nil
