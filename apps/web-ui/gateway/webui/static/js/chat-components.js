@@ -1761,7 +1761,6 @@
       case "question": return "Question card";
       case "code": return "Code card";
       case "entity": return "Graph object card";
-      case "object-form": return "Form card";
       case "todo": return "Task list card";
       case "result": return "Result card";
       case "sources": return "Sources card";
@@ -1789,7 +1788,6 @@
       case "question": return a2uiQuestion(comp, surfaceId, canDecide);
       case "code": return a2uiCode(comp, surfaceId);
       case "entity": return a2uiEntity(comp, surfaceId);
-      case "object-form": return a2uiObjectForm(comp, surfaceId);
       case "todo": return a2uiTodo(comp, surfaceId);
       case "result": return a2uiResult(comp, surfaceId);
       case "sources": return a2uiSources(comp, surfaceId);
@@ -2245,14 +2243,6 @@
     } else {
       shell.body.appendChild(a2uiLabel("No sources."));
     }
-    return shell.wrap;
-  }
-
-  function a2uiObjectForm(comp, surfaceId) {
-    var shell = a2uiShell();
-    shell.body.appendChild(a2uiHeader("Form", null));
-    // TODO(agent-structured-ui): render an editable form from comp's schema/fields.
-    shell.body.appendChild(a2uiLabel("Structured input requested — form rendering is not implemented yet."));
     return shell.wrap;
   }
 

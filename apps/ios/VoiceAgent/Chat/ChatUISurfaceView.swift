@@ -24,7 +24,6 @@ enum A2UICardKind: String, CaseIterable {
     case question
     case code
     case entity
-    case objectForm = "object-form"
     case todo
     case result
     case sources
@@ -59,7 +58,6 @@ struct A2UIComponentCard: View {
         case .question: questionCard
         case .code: codeCard
         case .entity: entityCard
-        case .objectForm: objectFormCard
         case .todo: todoCard
         case .result: resultCard
         case .sources: A2UISourcesCard(items: component.value("items"))
@@ -256,22 +254,6 @@ extension A2UIComponentCard {
             if !relationships.isEmpty {
                 sectionLabel("chat.card.relationships")
                 rows(relationships)
-            }
-        }
-    }
-
-    private var objectFormCard: some View {
-        VStack(alignment: .leading, spacing: 2 * .grid) {
-            header(Text("chat.card.form"))
-            let fields = component.rows("fields")
-            if fields.isEmpty {
-                Text("chat.card.form.unavailable")
-                    .font(MemoryFont.bodySmall)
-                    .foregroundStyle(.fg1)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                rows(fields)
             }
         }
     }

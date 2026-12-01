@@ -2135,17 +2135,6 @@
         }
       }
     },
-    "chat.card.form": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Form"
-          }
-        }
-      }
-    },
     "chat.card.tasks": {
       "extractionState": "manual",
       "localizations": {
@@ -2252,17 +2241,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Relationships"
-          }
-        }
-      }
-    },
-    "chat.card.form.unavailable": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Structured input requested — form rendering is not implemented yet."
           }
         }
       }
