@@ -288,6 +288,12 @@ func NewClient(rawURL string, pol Policy) *http.Client {
 // exactly NewClient. The pre-flight ValidateURL check and the redirect policy
 // are unchanged by this seam: an injected transport cannot reach a blocked
 // address and cannot widen the redirect rule.
+//
+// TLS trust comes from TLSClientConfig, which the clone keeps: a caller that
+// needs a test certificate sets it there. A base transport's own TLS dial hooks
+// (DialTLSContext/DialTLS) are deliberately dropped, because http.Transport
+// prefers them over DialContext for an https connection — keeping them would let
+// an injected transport dial straight past the guard.
 func NewClientWithTransport(rawURL string, pol Policy, base *http.Transport) *http.Client {
 	if base == nil {
 		d, ok := http.DefaultTransport.(*http.Transport)
@@ -303,8 +309,17 @@ func NewClientWithTransport(rawURL string, pol Policy, base *http.Transport) *ht
 	}
 	tr := base.Clone()
 
+	// http.Transport prefers the TLS dial hooks over DialContext for https, so a
+	// base transport carrying either would never reach the guarded DialContext
+	// below. Drop both and route every connection, https included, through the
+	// guard.
+	tr.DialTLSContext = nil
+	tr.DialTLS = nil
+
 	if req, err := http.NewRequest(http.MethodGet, rawURL, nil); err == nil {
 		if proxy, perr := http.ProxyFromEnvironment(req); perr == nil && proxy == nil {
+			// GuardedDialContext supplies its own net.Dialer when the base has no
+			// DialContext, so the guard is installed whether or not it does.
 			tr.DialContext = GuardedDialContext(tr.DialContext, pol)
 		}
 	}

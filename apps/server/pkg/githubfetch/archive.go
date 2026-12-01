@@ -107,10 +107,12 @@ func NewArchiveFetcher(cfg ArchiveConfig) *ArchiveFetcher {
 // archive has no GitHub-style single wrapper directory, and unwrapping one would
 // hide the files that sit beside it.
 //
-// Every refusal of the caller's URL is a 400 (it named something this server
-// will not fetch: a non-https scheme, a host outside SKILL_IMPORT_ALLOWED_HOSTS,
-// an address the shared guard rejects), an upstream failure is a 502, and a cap
-// breach is the shared 413 (archiveTooLarge).
+// Every refusal of the caller's URL that needs no network is a 400 — a
+// non-https scheme, userinfo, a host outside SKILL_IMPORT_ALLOWED_HOSTS, a
+// literal address the shared guard blocks. An upstream failure is a 502; that
+// includes an allowlisted hostname whose resolved address the dial guard refuses,
+// because that refusal happens while connecting, not while validating the URL.
+// A cap breach is the shared 413 (archiveTooLarge).
 func (f *ArchiveFetcher) Fetch(ctx context.Context, rawURL string) (string, func(), error) {
 	noop := func() {}
 
@@ -205,9 +207,15 @@ func (f *ArchiveFetcher) validateSource(ctx context.Context, rawURL string) (*ur
 	if !outbound.HostAllowed(host, f.policy.AllowedHosts) {
 		return nil, archiveSourceInvalid(fmt.Sprintf("archive host %q is not in SKILL_IMPORT_ALLOWED_HOSTS", host))
 	}
-	// The allowlist is ours; the address guard is the shared one. Resolving here
-	// closes the hostname SSRF gap for a name the operator listed, and the
-	// client below re-checks at dial time.
+	// The allowlist is ours; the address guard is the shared one. This rejects a
+	// literal blocked IP named directly (ValidateURL classifies a literal IPv4
+	// without DNS) and any other guard refusal, but it does NOT resolve an
+	// allowlisted hostname: ValidateURL trusts an allowlisted name by design, so
+	// that a name the operator listed can be an internal host. The refusal for
+	// such a name whose address is blocked comes from the dial guard while
+	// connecting, and surfaces as a 502 (an upstream failure), not this 400. The
+	// dial guard is therefore load-bearing for an allowlisted name and must not
+	// be dropped on the assumption that this check covers it.
 	if err := outbound.ValidateURL(ctx, u.String(), f.policy); err != nil {
 		return nil, archiveSourceInvalid(fmt.Sprintf("archive URL refused: %v", err))
 	}
@@ -332,7 +340,17 @@ func extractZipSafe(path, dest string, maxFiles int, maxBytes int64) error {
 	}
 	defer zr.Close()
 
-	entries := 0
+	// OpenReader parses the whole central directory before any per-entry limit
+	// can apply, so the entry-count cap does not bound that parse: the compressed
+	// download cap (maxArchiveBytes) is what bounds it. Failing fast here, before
+	// the loop, at least refuses a directory that names more entries than the
+	// limit allows without doing any per-entry work. It counts central-directory
+	// records, which is a superset of the entries extracted below (root-record
+	// entries are skipped there), so the bound holds.
+	if len(zr.File) > maxFiles {
+		return archiveTooLarge()
+	}
+
 	var total int64
 	for _, zf := range zr.File {
 		target, ok, err := archiveEntryTarget(dest, zf.Name)
@@ -342,10 +360,6 @@ func extractZipSafe(path, dest string, maxFiles int, maxBytes int64) error {
 		if !ok {
 			continue
 		}
-		entries++
-		if entries > maxFiles {
-			return archiveTooLarge()
-		}
 
 		mode := zf.Mode()
 		switch {
@@ -354,6 +368,9 @@ func extractZipSafe(path, dest string, maxFiles int, maxBytes int64) error {
 		case mode&(fs.ModeDevice|fs.ModeCharDevice|fs.ModeNamedPipe|fs.ModeSocket|fs.ModeIrregular) != 0:
 			return unsafeArchiveEntry("non-regular entry", zf.Name)
 		case zf.FileInfo().IsDir():
+			if err := checkZipEntryCollision(target, zf.Name, true); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return apperror.NewInternal("failed to create archive directory", err)
 			}
@@ -368,6 +385,35 @@ func extractZipSafe(path, dest string, maxFiles int, maxBytes int64) error {
 	return nil
 }
 
+// checkZipEntryCollision refuses an entry whose target collides with an entry of
+// a different type: a directory where this entry is a file, a file where it is a
+// directory, or an ancestor that is a file. Such an archive is malformed, so the
+// caller gets the bad-archive 400 instead of the 500 the failed syscall would
+// otherwise raise; a hostile archive must not shape a 500. A same-type duplicate
+// is allowed, last extraction wins.
+func checkZipEntryCollision(target, name string, wantDir bool) error {
+	if info, err := os.Stat(filepath.Dir(target)); err == nil && !info.IsDir() {
+		return invalidArchiveCollision(name)
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return apperror.NewInternal("failed to inspect archive entry", err)
+	}
+	if info.IsDir() != wantDir {
+		return invalidArchiveCollision(name)
+	}
+	return nil
+}
+
+// invalidArchiveCollision is a malformed-archive caller error: the entry names a
+// path that another entry already occupies as the other type.
+func invalidArchiveCollision(name string) *apperror.Error {
+	return apperror.NewBadRequest(fmt.Sprintf("invalid archive: entry %q collides with another entry", name))
+}
+
 // extractZipFile writes one entry, enforcing budget as the entry inflates rather
 // than against the size the archive declares for itself.
 func extractZipFile(zf *zip.File, target string, budget int64) (int64, error) {
@@ -377,6 +423,9 @@ func extractZipFile(zf *zip.File, target string, budget int64) (int64, error) {
 	}
 	defer rc.Close()
 
+	if err := checkZipEntryCollision(target, zf.Name, false); err != nil {
+		return 0, err
+	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return 0, apperror.NewInternal("failed to create archive parent directory", err)
 	}

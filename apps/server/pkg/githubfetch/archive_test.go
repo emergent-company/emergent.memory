@@ -6,13 +6,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -438,4 +442,127 @@ func TestExtractArchiveNamesTheOffendingLink(t *testing.T) {
 	err := extractArchiveSafe(bytes.NewReader(data), t.TempDir(), 100, 1<<20)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "repo-HEAD/packs/link")
+}
+
+// TestFetchArchive_RefusesZipBombOverExtractedCap pins the zip path's
+// extracted-byte cap. An 8 MiB entry of one repeated byte compresses to a few
+// KiB, so the compressed cap never trips and only the per-entry extraction
+// budget can refuse it. Deleting that budget leaves every other zip test green,
+// which is why it needs its own case.
+func TestFetchArchive_RefusesZipBombOverExtractedCap(t *testing.T) {
+	t.Parallel()
+
+	body := buildZip(t, []zipEntry{{name: "bundle/bomb.bin", body: strings.Repeat("A", 8<<20)}})
+	ts := servingArchive(t, body)
+	// testArchiveFetcher sets MaxExtractedBytes to 1 MiB, far below the 8 MiB the
+	// entry inflates to, while the compressed body stays well under its cap.
+	f := testArchiveFetcher(t, ts, nil)
+
+	root, cleanup, err := f.Fetch(context.Background(), ts.URL+"/bomb.zip")
+	t.Cleanup(cleanup)
+	requireAppError(t, err, http.StatusRequestEntityTooLarge)
+	assert.Empty(t, root, "a refused archive must not hand back an extraction root")
+}
+
+// TestFetchArchive_RefusesZipOverEntryCap pins the zip path's entry-count cap:
+// 300 entries under a 100-file limit is refused 413 rather than extracted.
+func TestFetchArchive_RefusesZipOverEntryCap(t *testing.T) {
+	t.Parallel()
+
+	entries := make([]zipEntry, 0, 300)
+	for i := 0; i < 300; i++ {
+		entries = append(entries, zipEntry{name: fmt.Sprintf("bundle/f%03d.txt", i), body: "x"})
+	}
+	ts := servingArchive(t, buildZip(t, entries))
+	// testArchiveFetcher sets MaxFiles to 100.
+	f := testArchiveFetcher(t, ts, nil)
+
+	root, cleanup, err := f.Fetch(context.Background(), ts.URL+"/many.zip")
+	t.Cleanup(cleanup)
+	requireAppError(t, err, http.StatusRequestEntityTooLarge)
+	assert.Empty(t, root)
+}
+
+// TestFetchArchive_RefusesDeclaredContentLengthOverCap covers the early branch
+// the streaming test cannot: a response that declares a length over the cap and
+// writes no body. The 413 can only come from the declared-length check, because
+// a fetcher that merely counted would read an empty archive and refuse it as
+// corrupt instead.
+func TestFetchArchive_RefusesDeclaredContentLengthOverCap(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa((1<<20)+1))
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(ts.Close)
+
+	f := testArchiveFetcher(t, ts, nil) // MaxArchiveBytes is 1 MiB
+	_, cleanup, err := f.Fetch(context.Background(), ts.URL+"/huge.zip")
+	t.Cleanup(cleanup)
+	requireAppError(t, err, http.StatusRequestEntityTooLarge)
+}
+
+// TestFetchArchive_AllowlistedHostResolvingToMetadataIsRefused pins the status
+// that a hostile resolution produces: an allowlisted name that resolves into
+// link-local space is refused by the dial guard while connecting, so it is a 502
+// (an upstream failure), not a 400. The base transport carries a DialTLSContext
+// — the hook http.Transport prefers over DialContext for https — to prove
+// NewClientWithTransport drops it and the injected transport cannot dial past the
+// guard.
+func TestFetchArchive_AllowlistedHostResolvingToMetadataIsRefused(t *testing.T) {
+	// Not parallel: it substitutes the package-level resolver.
+	var tlsDials atomic.Int32
+	base := &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			t.Error("a blocked address must be refused before DialContext is reached")
+			return nil, errors.New("must not dial")
+		},
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			tlsDials.Add(1)
+			return nil, errors.New("must not dial")
+		},
+	}
+
+	orig := outbound.LookupHostIPs
+	outbound.LookupHostIPs = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+	}
+	t.Cleanup(func() { outbound.LookupHostIPs = orig })
+
+	f := NewArchiveFetcher(ArchiveConfig{
+		Policy:    outbound.Policy{AllowedHosts: []string{"artifacts.test"}},
+		Transport: base,
+		Timeout:   5 * time.Second,
+	})
+	_, cleanup, err := f.Fetch(context.Background(), "https://artifacts.test/bundle.zip")
+	t.Cleanup(cleanup)
+
+	requireAppError(t, err, http.StatusBadGateway)
+	assert.Contains(t, err.Error(), "169.254.169.254", "the refusal must name the blocked address")
+	assert.Zero(t, tlsDials.Load(), "a base transport's DialTLSContext must be dropped")
+}
+
+// TestFetchArchive_RefusesZipTypeCollision classifies a malformed archive as the
+// caller's error: a zip whose entry collides with an earlier entry of another
+// type is a 400, not the 500 a failed syscall would raise. Duplicate same-type
+// names are not exercised here because they are allowed (last extraction wins).
+func TestFetchArchive_RefusesZipTypeCollision(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string][]zipEntry{
+		"file then directory": {{name: "bundle/d", body: "x"}, {name: "bundle/d/", mode: fs.ModeDir | 0o755}},
+		"directory then file": {{name: "bundle/d/", mode: fs.ModeDir | 0o755}, {name: "bundle/d", body: "x"}},
+		"file then child":     {{name: "bundle/d", body: "x"}, {name: "bundle/d/child.txt", body: "y"}},
+	}
+	for name, entries := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ts := servingArchive(t, buildZip(t, entries))
+			f := testArchiveFetcher(t, ts, nil)
+			_, cleanup, err := f.Fetch(context.Background(), ts.URL+"/bundle.zip")
+			t.Cleanup(cleanup)
+			requireAppError(t, err, http.StatusBadRequest)
+		})
+	}
 }
