@@ -6,6 +6,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	"github.com/emergent-company/emergent.memory/domain/mcp"
 )
 
 // These pin the surface #1669 is about: a create_rich* finalize that refuses a
@@ -86,9 +88,11 @@ func TestFinalizeDiscoveryResponseOmitsEmptyBlockedTypes(t *testing.T) {
 
 // The agent that called finalize-discovery is the caller that asked for the
 // types, so the MCP adapter must carry the refusal report too; the adapter used
-// to return only schema_id and message.
+// to return only schema_id and message. The adapter returns mcp's exported
+// DiscoveryFinalizeResponse, so this test pins the wire shape the caller sees
+// rather than a private mirror that could drift from it.
 func TestMCPFinalizeResponseCarriesBlockedTypes(t *testing.T) {
-	resp := mcpDiscoveryFinalizeResponse{
+	resp := mcp.DiscoveryFinalizeResponse{
 		SchemaID: "33333333-3333-3333-3333-333333333333",
 		Message:  `Created enriched schema "Pack" with 1 types; 1 generated type was not installed: "Gadget"`,
 		BlockedTypes: blockedTypesForMCP([]BlockedGeneratedType{

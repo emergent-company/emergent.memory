@@ -58,7 +58,9 @@ type DiscoveryFinalizer interface {
 	FinalizeDiscoveryFromMCP(ctx context.Context, req interface{}) (interface{}, error)
 }
 
-// DiscoveryFinalizeRequest mirrors discoveryjobs.FinalizeDiscoveryRequest for mcp use.
+// DiscoveryFinalizeRequest is the finalize-discovery request forwarded to the
+// discoveryjobs adapter, which decodes it back into this type (the interface
+// carries it as interface{}) — the wire shape is defined here once.
 type DiscoveryFinalizeRequest struct {
 	JobID          string
 	DocumentID     string
@@ -70,7 +72,10 @@ type DiscoveryFinalizeRequest struct {
 	IncludedRels   []map[string]any
 }
 
-// DiscoveryFinalizeResponse mirrors discoveryjobs.FinalizeDiscoveryResponse.
+// DiscoveryFinalizeResponse is the finalize-discovery result the caller sees.
+// The discoveryjobs MCP adapter builds it from its own FinalizeDiscoveryResponse;
+// the wire shape lives here because mcp declares DiscoveryFinalizer for the
+// domain package to implement.
 type DiscoveryFinalizeResponse struct {
 	SchemaID string `json:"schema_id"`
 	Message  string `json:"message"`
@@ -82,7 +87,9 @@ type DiscoveryFinalizeResponse struct {
 }
 
 // DiscoveryBlockedType is one generated type a finalize refused to install,
-// with the reason it could not be placed in the project's type tree.
+// with the reason it could not be placed in the project's type tree. A type
+// that converged onto another is installed under the converged name and is not
+// blocked.
 type DiscoveryBlockedType struct {
 	TypeName string `json:"type_name"`
 	Reason   string `json:"reason"`
