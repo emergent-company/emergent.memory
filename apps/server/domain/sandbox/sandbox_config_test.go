@@ -1080,3 +1080,62 @@ func TestOutputProxy(t *testing.T) {
 	require.Len(t, errs, 1)
 	assert.Contains(t, errs[0], "invalid output_proxy")
 }
+
+// --- Project git credential source (#1680) ---
+
+func TestValidate_GitCredentialSourceID(t *testing.T) {
+	base := func() *AgentSandboxConfig {
+		return &AgentSandboxConfig{
+			Enabled: true,
+			RepoSource: &RepoSourceConfig{
+				Type: RepoSourceFixed,
+				URL:  "https://github.com/org/repo",
+			},
+		}
+	}
+
+	cfg := base()
+	cfg.GitCredentialSourceID = "11111111-1111-1111-1111-111111111111"
+	assert.Empty(t, cfg.Validate(), "a source UUID is accepted")
+
+	for name, id := range map[string]string{
+		"not a uuid": "my-github-app",
+		"nil uuid":   "00000000-0000-0000-0000-000000000000",
+		"empty (ok)": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := base()
+			cfg.GitCredentialSourceID = id
+			errs := cfg.Validate()
+			if id == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			require.NotEmpty(t, errs)
+			assert.Contains(t, errs[0], "git_credential_source_id")
+		})
+	}
+}
+
+func TestGitHubRepoSlug(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/acme/repo":          "acme/repo",
+		"https://github.com/acme/repo.git":      "acme/repo",
+		"https://github.com/acme/repo/":         "acme/repo",
+		"http://github.com/acme/repo":           "acme/repo",
+		"git@github.com:acme/repo.git":          "acme/repo",
+		"ssh://git@github.com/acme/repo.git":    "acme/repo",
+		" https://github.com/acme/repo ":        "acme/repo",
+		"":                                      "",
+		"https://gitlab.com/acme/repo":          "",
+		"https://github.com/acme":               "",
+		"https://github.com/acme/repo/sub":      "",
+		"https://github.com/acme/repo?tab=read": "",
+		"git@gitlab.com:acme/repo.git":          "",
+	}
+	for in, want := range cases {
+		t.Run(in, func(t *testing.T) {
+			assert.Equal(t, want, GitHubRepoSlug(in))
+		})
+	}
+}

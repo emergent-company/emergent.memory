@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // RepoSourceType defines how a workspace obtains its repository content.
@@ -87,6 +89,17 @@ type AgentSandboxConfig struct {
 	// plaintext token on new writes. Only the allowlisted name
 	// (GitTokenSecretRefEnv) may be referenced (issue #1844).
 	GitTokenSecretRef string `json:"git_token_secret_ref,omitempty"`
+
+	// GitCredentialSourceID names one of the project's github_app data sources.
+	// A run with no verified source subject of its own — manual, scheduled,
+	// chat — is minted a short-lived, per-repository installation token from
+	// that source instead of reading the deployment-global PAT. It is a
+	// reference to admin-written config, not a credential: the id alone cannot
+	// select a repository. The repository comes only from a fixed repo_source
+	// (see GitHubRepoSlug), and the mint re-validates project ownership and the
+	// source's repository allowlist. A broken binding degrades to
+	// GitTokenSecretRef rather than failing the run (#1680).
+	GitCredentialSourceID string `json:"git_credential_source_id,omitempty"`
 
 	// GitToken is a legacy plaintext git token backfilled out of env_vars by
 	// migration 00244. It is retained only so pre-existing rows keep cloning until
@@ -451,6 +464,16 @@ func (c *AgentSandboxConfig) Validate() []string {
 		errs = append(errs, fmt.Sprintf("git_token_secret_ref must be %q (or empty)", GitTokenSecretRefEnv))
 	}
 
+	// A credential source is an id, not a name: require a UUID so a typo is a
+	// save-time error rather than a run that silently falls back to the global
+	// PAT. Ownership is re-validated at mint time (the source must belong to the
+	// run's project and allow the configured repository).
+	if c.GitCredentialSourceID != "" {
+		if id, err := uuid.Parse(strings.TrimSpace(c.GitCredentialSourceID)); err != nil || id == uuid.Nil {
+			errs = append(errs, "git_credential_source_id must be a source UUID (or empty)")
+		}
+	}
+
 	// Validate resource limits
 	if c.ResourceLimits != nil {
 		if c.ResourceLimits.CPU != "" {
@@ -608,6 +631,39 @@ func ResolveRepoSource(cfg *AgentSandboxConfig, taskCtx *TaskContext) (string, s
 	default:
 		return "", "", false
 	}
+}
+
+// GitHubRepoSlug reduces a GitHub repository URL to the owner/repo coordinate a
+// GitHub App installation token is scoped to. It accepts the HTTPS and SSH forms
+// a fixed repo_source may carry. Anything it cannot confidently reduce to two
+// path segments on github.com returns "": a credential must never be minted for
+// a repository the caller did not name exactly.
+func GitHubRepoSlug(repoURL string) string {
+	u := strings.TrimSpace(repoURL)
+	switch {
+	case strings.HasPrefix(u, "git@github.com:"):
+		u = strings.TrimPrefix(u, "git@github.com:")
+	case strings.HasPrefix(u, "ssh://git@github.com/"):
+		u = strings.TrimPrefix(u, "ssh://git@github.com/")
+	case strings.HasPrefix(u, "https://github.com/"):
+		u = strings.TrimPrefix(u, "https://github.com/")
+	case strings.HasPrefix(u, "http://github.com/"):
+		u = strings.TrimPrefix(u, "http://github.com/")
+	default:
+		return ""
+	}
+	u = strings.TrimSuffix(u, "/")
+	u = strings.TrimSuffix(u, ".git")
+	if u == "" || strings.ContainsAny(u, "?#") {
+		return ""
+	}
+	// modelref:allow splits a GitHub repository URL path, not a routed model
+	// name; the guard's modelref canonicalisation does not apply.
+	owner, repo, ok := strings.Cut(u, "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return ""
+	}
+	return owner + "/" + repo
 }
 
 // firecrackerVariants lists known Firecracker rootfs variant names.
