@@ -533,8 +533,35 @@ func (d *SourceEventDispatcher) processPullRequestSource(ctx context.Context, v 
 	}
 	d.cancelRuns(ctx, superseded)
 	if claim.RunID != nil {
-		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventDispatched, claim.RunID, nil)
-		return nil
+		if d.claimRunIsLive(ctx, *claim.RunID) {
+			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventDispatched, claim.RunID, nil)
+			return nil
+		}
+		// The run bound to this claim is gone or terminal, so the claim is a
+		// stale duplicate marker. Leaving it active suppressed every later
+		// delivery for the subject -- a cancelled review run meant no review
+		// was ever dispatched again and the required `reviewed` check stayed
+		// in_progress (#1768). Release the claim and re-claim so this delivery
+		// can start a run; a concurrent delivery that wins the re-claim still
+		// suppresses this one below.
+		if _, err := d.repo.SetSourceEventClaimState(ctx, claim.ProjectID, claim.ID, SourceClaimCancelled); err != nil {
+			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
+			return err
+		}
+		claim, superseded, err = d.repo.ClaimSourceSubject(ctx, src.ProjectID, src.ID, subject, state.HeadSHA, p.PullRequest.Head.SHA)
+		if errors.Is(err, ErrSourceEventStaleHead) {
+			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventSkipped, nil, nil)
+			return nil
+		}
+		if err != nil {
+			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventFailed, nil, err)
+			return err
+		}
+		d.cancelRuns(ctx, superseded)
+		if claim.RunID != nil {
+			d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventDispatched, claim.RunID, nil)
+			return nil
+		}
 	}
 
 	trigger, err := d.matchingTrigger(ctx, src.ProjectID, src.ID, "pull_request", p.Action)
@@ -1686,6 +1713,41 @@ func (d *SourceEventDispatcher) markEvent(ctx context.Context, projectID, id uui
 	}
 	if err := d.repo.SetSourceEventState(ctx, projectID, id, state, runID, msg); err != nil && d.log != nil {
 		d.log.Warn("failed to record source event state", "event", id, "error", err)
+	}
+}
+
+// claimRunIsLive reports whether the run a claim points at can still honour it.
+// A claim whose run is gone or terminal is a stale duplicate marker, and the
+// next delivery must be allowed to dispatch instead of being swallowed as a
+// duplicate of a run that already ended (issue #1768).
+//
+// An unreadable run is treated as live: failing closed keeps the duplicate
+// suppression, and the next delivery retries the read. A cancelling run is
+// treated as gone: it will not do work, so a fresh delivery may start one.
+func (d *SourceEventDispatcher) claimRunIsLive(ctx context.Context, runID uuid.UUID) bool {
+	if d.agents == nil {
+		return true
+	}
+	run, err := d.agents.FindRunByID(ctx, runID.String())
+	if err != nil {
+		d.logWarn("could not read the run bound to a source claim", "run_id", runID, "error", err)
+		return true
+	}
+	if run == nil {
+		return false
+	}
+	return runStatusHonoursClaim(run.Status)
+}
+
+// runStatusHonoursClaim reports whether a run in this status still owns the
+// subject claim it was bound to. Only a queued, running or paused run can; a
+// terminal run (and a cancelling one, which is already on its way out) cannot.
+func runStatusHonoursClaim(status agents.AgentRunStatus) bool {
+	switch status {
+	case agents.RunStatusQueued, agents.RunStatusRunning, agents.RunStatusPaused:
+		return true
+	default:
+		return false
 	}
 }
 
