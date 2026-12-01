@@ -1500,6 +1500,9 @@ func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uui
 		lock: func(tx bun.Tx) error {
 			return s.repo.AcquireObjectUpsertLock(ctx, tx, projectID, req.Type, ref.LockKey())
 		},
+		// A source push is the one writer allowed to overwrite mirrored content
+		// — except for fields a person pinned locally (#1750).
+		sourcePush: true,
 	})
 }
 
@@ -1508,6 +1511,11 @@ func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uui
 type upsertIdentity struct {
 	find func(bun.IDB) (*GraphObject, error)
 	lock func(bun.Tx) error
+	// sourcePush marks an upsert driven by a registered source's sync. Only a
+	// source push applies the local-edit overlay: an ordinary write is the
+	// person editing, so it records pins instead of being held back by them
+	// (#1750).
+	sourcePush bool
 }
 
 // upsertObject is the shared body of the upserts. The identity decides which
@@ -1607,13 +1615,15 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 			restoreName = trimName(*req.Name)
 		}
 		newVersion := &GraphObject{
-			Type:            req.Type,
-			Name:            restoreName,
-			Key:             req.Key,
-			Status:          statusForWrite(validatedProps, req.Status),
-			Assignee:        req.Assignee,
-			Namespace:       existing.Namespace,
-			Properties:      validatedProps,
+			Type:      req.Type,
+			Name:      restoreName,
+			Key:       req.Key,
+			Status:    statusForWrite(validatedProps, req.Status),
+			Assignee:  req.Assignee,
+			Namespace: existing.Namespace,
+			// A restore must not erase what a person pinned while the row was
+			// live; the source's push is still overlaid below.
+			Properties:      carryLocalEdits(existing.Properties, validatedProps),
 			Labels:          req.Labels,
 			DeletedAt:       nil,
 			ActorType:       &actorType,
@@ -1649,6 +1659,19 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 	// existing object before diffing/versioning so a later source document does
 	// not clobber the ones already recorded.
 	newProps = mergeProvenanceProps(existing.Properties, newProps)
+
+	// A source-mirrored record can be overwritten by its next sync, so record
+	// what this write pinned — or, on a source push, leave the pinned fields
+	// alone (#1750). The distinction matters: an ordinary write is the person
+	// editing and records pins; a source push is the one that honours them.
+	if sourceMirrored(existing) {
+		if ident.sourcePush {
+			newProps = preserveLocalEdits(existing.Properties, newProps)
+		} else {
+			newProps = carryLocalEdits(existing.Properties, newProps)
+			newProps = recordLocalPropertyEdits(newProps, changedPropertyKeys(existing.Properties, newProps))
+		}
+	}
 
 	// Check if status changed. properties["status"] is authoritative, so an
 	// upsert that sets it must update the column even when the top-level field
@@ -1687,6 +1710,15 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 		newName = trimName(*req.Name)
 	}
 	nameChanged := !namesEqual(newName, existing.Name)
+	if sourceMirrored(existing) {
+		if ident.sourcePush && titleIsLocallyEdited(existing.Properties) {
+			// The title is pinned: the source's push leaves the person's title.
+			newName = existing.Name
+			nameChanged = false
+		} else if !ident.sourcePush && nameChanged {
+			newProps = recordLocalTitleEdit(newProps)
+		}
+	}
 
 	// Cheap property-change probe. When status and labels are unchanged the
 	// stored ContentHash isolates the properties (it hashes props+status+key+
@@ -2013,6 +2045,19 @@ func (s *Service) Patch(ctx context.Context, projectID, id uuid.UUID, req *Patch
 		resp := current.ToResponse()
 		resp.Properties = s.NormaliseDatePropertyValues(ctx, projectID, resp.Type, resp.Properties)
 		return resp, nil
+	}
+
+	// A person's edit of a source-mirrored record is pinned before the version
+	// is written: the next sync from the owning source leaves these fields
+	// alone instead of silently replacing them (#1750). The change summary above
+	// deliberately omits the pin — it records the content change, not the
+	// bookkeeping that protects it.
+	if sourceMirrored(current) {
+		newProps = recordLocalPropertyEdits(newProps, changedPropertyKeys(current.Properties, newProps))
+		if nameChanged {
+			newProps = recordLocalTitleEdit(newProps)
+		}
+		newVersion.Properties = newProps
 	}
 
 	// Only the assignee changed (no props/status/labels/key) → the stored content

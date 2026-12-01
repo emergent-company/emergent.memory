@@ -2903,6 +2903,59 @@ func dataClassChip(class string) (label string, variant ui.BadgeIntent, badgeIco
 	}
 }
 
+// objectMirroredFromSource reports whether the server marks this record as
+// mirrored from a connected data source: a source/adopted data class, or the
+// external-reference identity a source sync stamps into the properties. Such a
+// record is overwritten by its next sync unless a field is pinned as a local
+// edit (#1750).
+func objectMirroredFromSource(obj GraphObject) bool {
+	if obj.DataClass == "source" || obj.DataClass == "adopted" {
+		return true
+	}
+	_, hasSource := obj.Properties["source_id"]
+	_, hasExternal := obj.Properties["external_id"]
+	return hasSource && hasExternal
+}
+
+// objectLocalEditPins returns the fields pinned on a mirrored object: the title
+// (rendered as "title") and its property names, sorted. The server stores them
+// under the reserved properties key "_local_edits"; an absent or malformed
+// record yields no pins rather than an error.
+func objectLocalEditPins(obj GraphObject) []string {
+	raw, ok := obj.Properties["_local_edits"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	var pins []string
+	if title, ok := raw["title"].(bool); ok && title {
+		pins = append(pins, "title")
+	}
+	switch list := raw["properties"].(type) {
+	case []any:
+		for _, item := range list {
+			if s, ok := item.(string); ok && s != "" {
+				pins = append(pins, s)
+			}
+		}
+	case []string:
+		pins = append(pins, list...)
+	}
+	sort.Strings(pins)
+	return pins
+}
+
+// objectLocalEditNote is the mirrored-record note shown above the edit form: it
+// states what an edit does (pin the field) and, when fields are already pinned,
+// which ones. The answer has to be visible where the edit is made, not only in
+// the server's provenance metadata.
+func objectLocalEditNote(pins []string) string {
+	note := "This record is mirrored from a data source. Fields you edit here are pinned as local edits, so the next sync will not overwrite them."
+	if len(pins) > 0 {
+		note += " Pinned: " + strings.Join(pins, ", ") + "."
+	}
+	return note
+}
+
 // credentialKindLabel names the credential a write used: the API token, the
 // agent MCP link, or a browser session. "none" (background or internal work) and
 // an absent value render nothing — "an internal process did this" is not worth a
