@@ -349,8 +349,13 @@ func unionToolNames(first, second []string) []string {
 // still gets a checkout. It leaves unknown keys alone: the config is a JSONB
 // document and a round trip must not drop a field this package does not model.
 //
-// All three sources are cleared, because provisioning resolves them in the order
-// git_token_secret_ref → git_token → env_vars (sandbox.ResolveGitTokenForConfig).
+// All three credential sources are cleared, because provisioning resolves them
+// in the order git_token_secret_ref → git_token → env_vars
+// (sandbox.ResolveGitTokenForConfig). git_credential_source_id is deliberately
+// kept: it is a reference to an admin-written project source, not a credential
+// value, and the run's read-only path mints a contents:read token from it
+// (issue #1680). Dropping it would leave a plan run unable to read a private
+// fixed repository.
 func stripSandboxCredentials(cfg map[string]any) map[string]any {
 	if len(cfg) == 0 {
 		return cfg

@@ -920,6 +920,42 @@ func (h *Handler) RestoreObject(c echo.Context) error {
 	return c.JSON(http.StatusOK, result)
 }
 
+// ReclassifyObject moves an `_unclassified` root-typed object to the type its
+// marker proposes, once that type is installed in the project's schema.
+// @Summary      Reclassify an unclassified object
+// @Description  Retype a `thing`-fallback object to the type recorded under its `_unclassified` marker, once that type is installed. Writes a new object version; refuses when the object carries no marker, the proposed type is not installed, or the target identity already exists.
+// @Tags         graph
+// @Produce      json
+// @Param        id path string true "Object ID (physical or canonical UUID)"
+// @Param        X-Project-ID header string true "Project ID"
+// @Success      200 {object} GraphObject
+// @Failure      400 {object} apperror.Error "Invalid ID or the object's properties do not satisfy the target type"
+// @Failure      404 {object} apperror.Error "Object not found"
+// @Failure      409 {object} apperror.Error "Object is not unclassified, the proposed type is not installed, or the target identity already exists"
+// @Failure      401 {object} apperror.Error "Unauthorized"
+// @Router       /api/graph/objects/{id}/reclassify [post]
+// @Security     bearerAuth
+func (h *Handler) ReclassifyObject(c echo.Context) error {
+
+	projectID, err := auth.GetProjectUUID(c)
+	if err != nil {
+		return apperror.NewBadRequest("invalid project_id")
+	}
+
+	id, err := parsePathID(c.Param("id"))
+	if err != nil {
+		return err
+	}
+
+	actorID, _ := getUserID(c)
+	result, err := h.svc.ReclassifyObject(c.Request().Context(), projectID, id, actorID)
+	if err != nil {
+		return err
+	}
+
+	return c.JSON(http.StatusOK, result)
+}
+
 // GetObjectHistory returns version history for a graph object.
 // @Summary      Get object version history
 // @Description  Retrieve all versions of a graph object ordered by creation time

@@ -931,6 +931,36 @@ func (r *Repository) GetHeadByCanonicalID(ctx context.Context, db bun.IDB, proje
 	return &obj, nil
 }
 
+// GetHeadByCanonicalIDAnyBranch returns the live HEAD of a canonical regardless
+// of which branch carries it, preferring the main branch when the canonical has
+// forked. It is the read a merge-ledger pointer needs: applyMerge publishes a
+// source-branch object as a NEW canonical on the target branch, so a caller
+// holding the source row's physical id can follow merged_to_canonical_id and
+// must not assume the target is main (a branch merge targets that branch).
+// Tombstoned HEADs are not returned.
+func (r *Repository) GetHeadByCanonicalIDAnyBranch(ctx context.Context, db bun.IDB, projectID, canonicalID uuid.UUID) (*GraphObject, error) {
+	var obj GraphObject
+	err := db.NewSelect().
+		Model(&obj).
+		Column(graphObjectDetailColumns...).
+		ColumnExpr(embeddingStatusExpr+" AS embedding_status").
+		Where("canonical_id = ?", canonicalID).
+		Where("project_id = ?", projectID).
+		Where("supersedes_id IS NULL").
+		Where("deleted_at IS NULL").
+		OrderExpr("branch_id ASC NULLS FIRST, id ASC").
+		Limit(1).
+		Scan(ctx)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, apperror.ErrNotFound
+		}
+		r.log.Error("failed to get graph object by canonical ID across branches", logger.Error(err))
+		return nil, apperror.NewInternal("failed to get graph object by canonical ID across branches", err)
+	}
+	return &obj, nil
+}
+
 // initGraphObject sets default fields on a new (version 1) GraphObject.
 // Must be called before inserting a new object.
 func initGraphObject(obj *GraphObject) {
