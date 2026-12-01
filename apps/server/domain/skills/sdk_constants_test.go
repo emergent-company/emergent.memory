@@ -48,3 +48,19 @@ func TestSDKImportConstantsMatchTheServer(t *testing.T) {
 		}
 	}
 }
+
+// TestImportRequestBudgetFitsInsideTheSDKClientTimeout pins the cross-module
+// half of D4's invariant. The server bounds one import request
+// (importRequestBudget) and the SDK bounds the call it makes
+// (sdkskills.ImportClientTimeout); the client bound has to stay the larger of
+// the two, or every import through the SDK times out client-side on a request
+// the server is still completing — a failure the caller reports as a broken
+// source. Neither number can reference the other in production code (the SDK is
+// a separate Go module), so the assertion lives here, where both are importable.
+func TestImportRequestBudgetFitsInsideTheSDKClientTimeout(t *testing.T) {
+	if importRequestBudget >= sdkskills.ImportClientTimeout {
+		t.Fatalf("importRequestBudget %s must stay below the SDK's import client timeout %s: "+
+			"an import that outlives the client is a client-side failure for a request the server is still completing",
+			importRequestBudget, sdkskills.ImportClientTimeout)
+	}
+}
