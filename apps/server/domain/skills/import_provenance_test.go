@@ -723,13 +723,23 @@ func mutableWellKnown(t *testing.T, f *importHarness, entryID, first string) (*a
 	return &body, stub.indexURL() + "#" + entryID
 }
 
+// importSkillMDNamed keeps the description, the license and the body fixed and
+// varies only the frontmatter name, so a rename test can prove the name alone is
+// what moved: every other field the anchor reads is byte-identical, and the
+// content digest is unchanged.
+func importSkillMDNamed(name string) string {
+	return "---\nname: " + name + "\ndescription: a portable skill\nlicense: MIT\n---\n\n# portable\n\nbody of the portable skill\n"
+}
+
 // TestImport_UpstreamRenameReplacesTheRow: the origin_id is the identity and the
 // name is a value the source owns. A rename therefore moves the row that already
 // holds the origin — in one transaction — instead of leaving the old name behind
-// and inserting a second row carrying the same origin_id.
+// and inserting a second row carrying the same origin_id. Everything but the name
+// is held constant, so this test isolates the name term of the anchor: if the
+// predicate stopped comparing names it would report unchanged here and fail.
 func TestImport_UpstreamRenameReplacesTheRow(t *testing.T) {
 	f := newImportHarness(t)
-	body, source := mutableWellKnown(t, f, "pdf", importSkillMD("pdf", "MIT"))
+	body, source := mutableWellKnown(t, f, "pdf", importSkillMDNamed("pdf"))
 	member := seedOrgMember(t, f.db, f.orgID)
 
 	confirm := func() ImportInstallResponse {
@@ -749,8 +759,9 @@ func TestImport_UpstreamRenameReplacesTheRow(t *testing.T) {
 	require.Equal(t, "pdf", first.Name)
 	before := f.skillRow(t, first.ID)
 
-	// Upstream renames the skill. The entry — and so the origin — is unchanged.
-	body.Store(importSkillMD("pdf-lib", "MIT"))
+	// Upstream renames the skill. The entry — and so the origin — is unchanged,
+	// and so is everything the anchor compares except the name.
+	body.Store(importSkillMDNamed("pdf-lib"))
 
 	planRec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
 		Source: source, Scope: "org", ScopeID: f.orgID,
@@ -770,6 +781,9 @@ func TestImport_UpstreamRenameReplacesTheRow(t *testing.T) {
 
 	after := f.skillRow(t, first.ID)
 	assert.Equal(t, "pdf-lib", after.Name, "the row follows the source")
+	assert.Equal(t, before.Metadata.ContentHash, after.Metadata.ContentHash,
+		"only the name moved, which is why the name has to be part of the anchor")
+	assert.Equal(t, before.Description, after.Description)
 	assert.NotEqual(t, before.UpdatedAt, after.UpdatedAt)
 	assert.Equal(t, 1, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID),
 		"no second row carries the same origin")
@@ -959,4 +973,226 @@ func TestImport_UnchangedReportsTheStoredCommit(t *testing.T) {
 	after := f.skillRow(t, first.Installed[0].ID)
 	assert.Equal(t, installedAt, after.Metadata.OriginCommit)
 	assert.Equal(t, before.UpdatedAt, after.UpdatedAt)
+}
+
+// multiSkillArchive is an archive holding two skill directories: the shape the
+// archive form has to refuse, because both candidates would record the source's
+// one identity (archive:<url>) and the second request could never find a single
+// row for it.
+func multiSkillArchive(t *testing.T) []byte {
+	t.Helper()
+	return importTarGz(t, map[string]importTarEntry{
+		"pdf/SKILL.md":  {body: importSkillMD("pdf", "MIT"), mode: 0o644},
+		"xlsx/SKILL.md": {body: importSkillMD("xlsx", "MIT"), mode: 0o644},
+	})
+}
+
+// TestImport_ArchiveWithTwoSkillsIsRefused: the archive form installs one skill
+// per archive, so a tree holding several is refused before anything is written —
+// as a plan, as a confirm, and even when select narrows to one skill (the tree is
+// the problem, not the selection).
+func TestImport_ArchiveWithTwoSkillsIsRefused(t *testing.T) {
+	archive := multiSkillArchive(t)
+	stub := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(archive)
+	})
+	f := newImportHarness(t)
+	f.useArchive(t, stub)
+	member := seedOrgMember(t, f.db, f.orgID)
+	source := stub.server.URL + "/artifacts/two.tar.gz"
+
+	requests := []struct {
+		name string
+		req  ImportSkillRequest
+	}{
+		{"plan", ImportSkillRequest{Source: source, Scope: "org", ScopeID: f.orgID}},
+		{"confirm", ImportSkillRequest{Source: source, Scope: "org", ScopeID: f.orgID, Confirm: true}},
+		{"confirm one selected", ImportSkillRequest{
+			Source: source, Scope: "org", ScopeID: f.orgID, Confirm: true, Select: []string{"pdf"},
+		}},
+		{"plan one selected", ImportSkillRequest{
+			Source: source, Scope: "org", ScopeID: f.orgID, Select: []string{"pdf"},
+		}},
+	}
+	for _, tc := range requests {
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, tc.req)
+		_ = rec
+
+		var appErr *apperror.Error
+		require.ErrorAs(t, err, &appErr, tc.name)
+		assert.Equal(t, http.StatusUnprocessableEntity, appErr.HTTPStatus, tc.name)
+		assert.Equal(t, CodeSourceInvalidTree, appErr.Code, tc.name)
+		assert.Contains(t, appErr.Message, "pdf", tc.name)
+		assert.Contains(t, appErr.Message, "xlsx", tc.name)
+		assert.Contains(t, appErr.Message, "one skill per archive", tc.name)
+		assert.Contains(t, appErr.Message, "repository source", tc.name,
+			"the refusal says which form installs several")
+		assert.Zero(t, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID),
+			"a multi-skill archive writes no row (%s)", tc.name)
+	}
+}
+
+// TestImport_WellKnownArchiveWithTwoSkillsIsRefused: a well-known entry whose
+// advertised archive holds two skills is the same refusal, because the archive is
+// the artifact and the entry names one skill.
+func TestImport_WellKnownArchiveWithTwoSkillsIsRefused(t *testing.T) {
+	archive := multiSkillArchive(t)
+	stub := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == wellKnownIndexPath {
+			writeJSON(t, w, indexJSON(t,
+				entry("pdf", string(WellKnownArchive), "/artifacts/pdf.tar.gz", digestOf(string(archive))),
+			))
+			return
+		}
+		_, _ = w.Write(archive)
+	})
+	f := newImportHarness(t)
+	f.useWellKnown(t, stub)
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	_, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+		Source:  stub.indexURL() + "#pdf",
+		Scope:   "org",
+		ScopeID: f.orgID,
+		Confirm: true,
+	})
+
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, http.StatusUnprocessableEntity, appErr.HTTPStatus)
+	assert.Equal(t, CodeSourceInvalidTree, appErr.Code)
+	assert.Contains(t, appErr.Message, "one skill per archive")
+	assert.Zero(t, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID))
+}
+
+// TestImport_OneSkillArchiveInstallsAndIsUnchanged: the one-skill archive the form
+// is for still installs, and re-installing it is still a no-op — the refusal above
+// is about the tree, not about archives.
+func TestImport_OneSkillArchiveInstallsAndIsUnchanged(t *testing.T) {
+	archive := importTarGz(t, map[string]importTarEntry{
+		"pdf/SKILL.md":          {body: importSkillMD("pdf", "MIT"), mode: 0o644},
+		"pdf/references/api.md": {body: "# API\n", mode: 0o644},
+	})
+	stub := newIndexStub(t, "", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(archive)
+	})
+	f := newImportHarness(t)
+	f.useArchive(t, stub)
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	confirm := func() ImportInstallResponse {
+		t.Helper()
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source:  stub.server.URL + "/artifacts/pdf.tar.gz",
+			Scope:   "org",
+			ScopeID: f.orgID,
+			Confirm: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		return decodeResponse[ImportInstallResponse](t, rec)
+	}
+
+	first := confirm()
+	require.Len(t, first.Installed, 1)
+	require.True(t, first.Installed[0].Created)
+	before := f.skillRow(t, first.Installed[0].ID)
+	require.Equal(t, SourceArchive, before.Metadata.Source)
+
+	second := confirm()
+	require.Len(t, second.Installed, 1)
+	assert.False(t, second.Installed[0].Created, "the same archive is a no-op")
+	assert.Equal(t, before.UpdatedAt, f.skillRow(t, first.Installed[0].ID).UpdatedAt)
+	assert.Equal(t, 1, countRows(t, f.db, `SELECT count(*) FROM kb.skills WHERE org_id = ?`, f.orgID))
+}
+
+// importSkillMDFields is a SKILL.md whose frontmatter fields the test chooses over
+// a fixed body, so a test can move exactly one value and leave the content digest
+// untouched.
+func importSkillMDFields(name, description, license, version, compatibility string) string {
+	out := "---\nname: " + name + "\ndescription: " + description + "\n"
+	if license != "" {
+		out += "license: " + license + "\n"
+	}
+	if version != "" {
+		out += "version: " + version + "\n"
+	}
+	if compatibility != "" {
+		out += "compatibility: " + compatibility + "\n"
+	}
+	return out + "---\n\n# pdf\n\nbody of pdf\n"
+}
+
+// installThenChange installs one GitHub skill, points the same commit at a second
+// body and installs again, returning the stored row either side of the second
+// install. It is the shape every "one field moved" test below needs.
+func installThenChange(t *testing.T, first, second string) (before, after *Skill, replaced ImportInstalledSkill) {
+	t.Helper()
+	const commit = "dddddddddddddddddddddddddddddddddddddddd"
+	f := newImportHarness(t)
+	tree := func(body string) map[string]importTarEntry {
+		return map[string]importTarEntry{"pdf/SKILL.md": {body: body, mode: 0o644}}
+	}
+	f.useGitHubAt(t, commit, tree(first))
+	member := seedOrgMember(t, f.db, f.orgID)
+
+	confirm := func() ImportInstalledSkill {
+		t.Helper()
+		rec, err := f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+			Source: "github:acme/skills@v1", Scope: "org", ScopeID: f.orgID, Confirm: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		out := decodeResponse[ImportInstallResponse](t, rec)
+		require.Len(t, out.Installed, 1)
+		return out.Installed[0]
+	}
+
+	installed := confirm()
+	require.True(t, installed.Created)
+	before = f.skillRow(t, installed.ID)
+
+	f.useGitHubAt(t, commit, tree(second))
+	replaced = confirm()
+	return before, f.skillRow(t, installed.ID), replaced
+}
+
+// TestImport_DescriptionOnlyEditReplaces pins the description term of the anchor.
+func TestImport_DescriptionOnlyEditReplaces(t *testing.T) {
+	before, after, replaced := installThenChange(t,
+		importSkillMDFields("pdf", "the pdf skill", "MIT", "", ""),
+		importSkillMDFields("pdf", "the better pdf skill", "MIT", "", ""))
+
+	assert.False(t, replaced.Created)
+	assert.Equal(t, "the pdf skill", before.Description)
+	assert.Equal(t, "the better pdf skill", after.Description)
+	assert.Equal(t, before.Metadata.ContentHash, after.Metadata.ContentHash,
+		"the body did not move, which is why the description has to be compared")
+	assert.NotEqual(t, before.UpdatedAt, after.UpdatedAt)
+}
+
+// TestImport_VersionOnlyEditReplaces pins the version term of the anchor.
+func TestImport_VersionOnlyEditReplaces(t *testing.T) {
+	before, after, replaced := installThenChange(t,
+		importSkillMDFields("pdf", "the pdf skill", "MIT", "1.0.0", ""),
+		importSkillMDFields("pdf", "the pdf skill", "MIT", "1.1.0", ""))
+
+	assert.False(t, replaced.Created)
+	assert.Equal(t, "1.0.0", before.Metadata.Version)
+	assert.Equal(t, "1.1.0", after.Metadata.Version)
+	assert.Equal(t, before.Metadata.ContentHash, after.Metadata.ContentHash)
+	assert.NotEqual(t, before.UpdatedAt, after.UpdatedAt)
+}
+
+// TestImport_CompatibilityOnlyEditReplaces pins the compatibility term.
+func TestImport_CompatibilityOnlyEditReplaces(t *testing.T) {
+	before, after, replaced := installThenChange(t,
+		importSkillMDFields("pdf", "the pdf skill", "MIT", "", "requires python 3.11"),
+		importSkillMDFields("pdf", "the pdf skill", "MIT", "", "requires python 3.12"))
+
+	assert.False(t, replaced.Created)
+	assert.Equal(t, "requires python 3.11", before.Metadata.Compatibility)
+	assert.Equal(t, "requires python 3.12", after.Metadata.Compatibility)
+	assert.Equal(t, before.Metadata.ContentHash, after.Metadata.ContentHash)
+	assert.NotEqual(t, before.UpdatedAt, after.UpdatedAt)
 }

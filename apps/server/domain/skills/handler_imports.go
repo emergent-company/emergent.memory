@@ -223,6 +223,11 @@ type ImportFilePlan struct {
 }
 
 // ImportCandidatePlan is one skill a plan offers.
+//
+// A plan is a claim about the source, not a promise about the write: when any
+// candidate conflicts, the confirm refuses the whole request before writing
+// anything, so every candidate's Action in that response is counterfactual. Render
+// Conflict first.
 type ImportCandidatePlan struct {
 	Path          string           `json:"path"`
 	Name          string           `json:"name"`
@@ -233,15 +238,16 @@ type ImportCandidatePlan struct {
 	TotalBytes    int              `json:"total_bytes"`
 	HasExecutable bool             `json:"has_executable"`
 	// Conflict is true when a confirm would refuse this candidate: the name is
-	// held by a skill that is not this source. It is a separate flag from Action
-	// because a conflicted candidate is not installed at all; Action then
-	// describes the write that would have happened had the name been free.
+	// held by a skill that is not this source. The confirm is all-or-nothing, so
+	// one conflicted candidate refuses the request and every Action in the same
+	// response is then counterfactual.
 	Conflict bool `json:"conflict"`
-	// Action is what a confirm does for this candidate: ImportActionCreate for a
-	// new row, ImportActionReplace when the scope already holds this origin at
-	// different content, ImportActionUnchanged when it holds this exact skill so
-	// the install writes nothing. It comes from the same decision the confirm
-	// acts on, so the plan cannot promise a write the confirm does not perform.
+	// Action is the action the confirm would take for this candidate if the plan
+	// is applied: ImportActionCreate for a new row, ImportActionReplace when the
+	// scope already holds this origin at different content (or under another name),
+	// ImportActionUnchanged when it holds this exact skill so the install writes
+	// nothing. It comes from the same decision the confirm acts on, but it is
+	// per-candidate: a Conflict on any candidate means no candidate is written.
 	Action   string   `json:"action"`
 	Warnings []string `json:"warnings"`
 }
@@ -275,7 +281,7 @@ type ImportInstallResponse struct {
 
 // ImportSkill handles POST /api/skills/import.
 // @Summary      Plan or confirm a skill import from a source
-// @Description  Resolves a GitHub, archive or well-known source; returns a plan (200) and writes nothing, or installs the selected candidates (201) when confirm is set. Authorization for the body-supplied scope is applied before any fetch.
+// @Description  Resolves a GitHub, archive or well-known source; returns a plan (200) and writes nothing, or installs the selected candidates (201) when confirm is set. Authorization for the body-supplied scope is applied before any fetch. A plan candidate's action is per-candidate (create | replace | unchanged) and assumes the plan is applied: if any candidate reports a conflict the confirm refuses the whole request with 409 and writes nothing, so no action in that response happens.
 // @Tags         skills
 // @Accept       json
 // @Produce      json
@@ -841,9 +847,17 @@ func walkFetchedSkillRoot(root string, transportNamed bool) (*Bundle, []string, 
 	return WalkSkillDir(os.DirFS(staging), parsed.Frontmatter.Name)
 }
 
-// candidatesFromTree materialises every outermost skill directory in an
-// extracted archive tree. A directory that holds a SKILL.md is one skill and its
-// subtree is that skill's bundle, so the walk does not descend into it.
+// candidatesFromTree materialises the skill an extracted archive tree holds, and
+// refuses a tree that holds more than one.
+//
+// The archive form is one skill per archive: design D2 fixes its identity as
+// archive:<url> with no per-candidate component, and the source therefore has to
+// resolve to one skill whose SKILL.md is at the archive's root (or in one skill
+// directory the wrapper names). Installing several would write several rows that
+// all claim that one origin_id, and the next request — a re-install, a plan, even
+// one narrowed with select — would find two rows for the origin and refuse it for
+// good. A repository source is the form that carries several skills, because each
+// GitHub candidate has its own identity.
 func (h *Handler) candidatesFromTree(root string) ([]importCandidate, error) {
 	if _, err := os.Stat(filepath.Join(root, SkillDirFile)); err == nil {
 		bundle, warnings, err := walkFetchedSkillRoot(root, true)
@@ -899,7 +913,40 @@ func (h *Handler) candidatesFromTree(root string) ([]importCandidate, error) {
 		}
 		candidates = append(candidates, newImportCandidate(rel, bundle, warnings))
 	}
+	if err := rejectMultiSkillTree(candidates); err != nil {
+		return nil, err
+	}
 	return candidates, nil
+}
+
+// rejectMultiSkillTree refuses an archive that resolves more than one skill. It
+// runs where the candidates are materialised, which is the one place every archive
+// form goes through — a bare archive URL and a well-known entry's advertised
+// archive alike — so no caller can install a tree the rule forbids, and the refusal
+// happens before anything is written.
+func rejectMultiSkillTree(candidates []importCandidate) error {
+	if len(candidates) < 2 {
+		return nil
+	}
+	paths := make([]string, 0, len(candidates))
+	for _, cand := range candidates {
+		path := cand.path
+		if path == "" {
+			path = "(the archive root)"
+		}
+		paths = append(paths, path)
+	}
+	shown := paths
+	if len(shown) > maxNamedPaths {
+		shown = shown[:maxNamedPaths]
+	}
+	found := strings.Join(shown, ", ")
+	if extra := len(paths) - len(shown); extra > 0 {
+		found += fmt.Sprintf(" and %d more", extra)
+	}
+	return invalidTree(fmt.Sprintf(
+		"the archive holds %d skills (%s); the archive form installs one skill per archive, whose SKILL.md is at its root — a repository source is the form that installs several",
+		len(paths), found))
 }
 
 // fetchWellKnownSkillMD fetches one advertised SKILL.md and verifies the digest
@@ -1311,8 +1358,10 @@ type importDecision struct {
 	row *Skill
 	// conflict is the refusal a confirm answers instead of writing: the name is
 	// held by a skill that is not this origin. It is a value rather than an error
-	// because a plan reports it per candidate instead of refusing the request;
-	// action still says which write the confirm would have made.
+	// because a plan reports it per candidate instead of refusing the request.
+	// action still says which write this candidate would have taken, but the confirm
+	// is all-or-nothing: one conflict refuses the request, so no candidate's action
+	// in that response happens.
 	conflict error
 }
 
