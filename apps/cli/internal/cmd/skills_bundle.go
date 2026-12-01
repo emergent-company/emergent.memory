@@ -231,7 +231,7 @@ full replacement — files removed since the last export do not linger.`,
 				"files":     count,
 			})
 		}
-		fmt.Fprintf(out, "Exported %s to %s (%d file(s))\n", skill.Name, target, count)
+		_, _ = fmt.Fprintf(out, "Exported %s to %s (%d file(s))\n", skill.Name, target, count)
 		return nil
 	},
 }
@@ -407,7 +407,7 @@ when any error was found; warnings alone do not fail.`,
 			return fmt.Errorf("%d error(s) across %d skill director%s", errors, skillDirs, plural(skillDirs))
 		}
 		if !skillJSONFlag && output != "json" && warnings == 0 {
-			fmt.Fprintf(out, "%d skill director%s OK\n", skillDirs, plural(skillDirs))
+			_, _ = fmt.Fprintf(out, "%d skill director%s OK\n", skillDirs, plural(skillDirs))
 		}
 		return nil
 	},
@@ -454,16 +454,16 @@ func printValidateIssues(out io.Writer, issues []validateIssue) {
 	lastSkill := ""
 	for _, issue := range issues {
 		if issue.Skill != lastSkill {
-			fmt.Fprintf(out, "%s\n", issue.Skill)
+			_, _ = fmt.Fprintf(out, "%s\n", issue.Skill)
 			lastSkill = issue.Skill
 		}
 		if issue.Path != "" {
-			fmt.Fprintf(out, "  %s: %s: %s\n", issue.Severity, issue.Path, issue.Message)
+			_, _ = fmt.Fprintf(out, "  %s: %s: %s\n", issue.Severity, issue.Path, issue.Message)
 		} else {
-			fmt.Fprintf(out, "  %s: %s\n", issue.Severity, issue.Message)
+			_, _ = fmt.Fprintf(out, "  %s: %s\n", issue.Severity, issue.Message)
 		}
 	}
-	fmt.Fprintf(out, "\n")
+	_, _ = fmt.Fprintf(out, "\n")
 }
 
 func countValidateIssues(issues []validateIssue) (errors, warnings int) {

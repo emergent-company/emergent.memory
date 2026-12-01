@@ -308,12 +308,15 @@ client.skills.delete("skill_id")
 
 # Skill bundle files: a skill is a directory (SKILL.md plus scripts/,
 # references/, assets/), and these address its file set.
-files = client.skills.list_files("skill_id")          # metadata: path, size, mode, sha256
-script = client.skills.get_file("skill_id", "scripts/run.sh")   # raw bytes
-client.skills.replace_files("skill_id", [             # the complete set; omissions are deleted
-    client.skills.bundle_file("scripts/run.sh", b"#!/bin/sh\necho hi\n", 0o755),
-    client.skills.bundle_file("references/api.md", b"# API\n"),
-])
+files = client.skills.list_files("skill_id")  # metadata: path, size, mode, sha256
+script = client.skills.get_file("skill_id", "scripts/run.sh")  # raw bytes
+client.skills.replace_files(
+    "skill_id",
+    [  # the complete set; omissions are deleted
+        client.skills.bundle_file("scripts/run.sh", b"#!/bin/sh\necho hi\n", 0o755),
+        client.skills.bundle_file("references/api.md", b"# API\n"),
+    ],
+)
 ```
 
 ### Agent Definitions

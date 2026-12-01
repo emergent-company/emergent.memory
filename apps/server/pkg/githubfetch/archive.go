@@ -222,32 +222,14 @@ func (f *ArchiveFetcher) validateSource(ctx context.Context, rawURL string) (*ur
 	return u, nil
 }
 
-// httpClient builds the guarded client for one fetch: outbound owns the
-// dial-time address check and the redirect policy, and this fetcher adds only
-// what outbound cannot know — that a hop must stay on https and on a host the
-// operator allowlisted. The allowlist wrap extends the shared redirect check; it
-// does not replace or re-derive it.
+// httpClient builds the guarded client for one fetch. The allowlisted hop is
+// outbound's NewAllowlistedClient: the shared dial-time address guard and
+// redirect rule, plus "a hop must stay on https and on an operator-allowlisted
+// host". That condition used to live here and was re-derived, weaker, at the
+// well-known index hop; it is one helper now so the archive and the index cannot
+// disagree about it.
 func (f *ArchiveFetcher) httpClient(rawURL string) *http.Client {
-	c := outbound.NewClientWithTransport(rawURL, f.policy, f.transport)
-	c.Timeout = f.timeout
-
-	guard := c.CheckRedirect
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if guard != nil {
-			if err := guard(req, via); err != nil {
-				return err
-			}
-		}
-		if !strings.EqualFold(req.URL.Scheme, "https") {
-			return fmt.Errorf("refusing redirect to non-https scheme %q", req.URL.Scheme)
-		}
-		host := strings.ToLower(req.URL.Hostname())
-		if !outbound.HostAllowed(host, f.policy.AllowedHosts) {
-			return fmt.Errorf("refusing redirect to non-allowlisted host %q", req.URL.Host)
-		}
-		return nil
-	}
-	return c
+	return outbound.NewAllowlistedClient(rawURL, f.policy, f.transport, f.timeout)
 }
 
 // errArchiveTooLarge is the in-flight signal of copyBounded. It never escapes a
