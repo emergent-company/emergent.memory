@@ -113,6 +113,7 @@ objectTypeSchemas:
   labels:
   - dataset
   - data_set
+  - data
   ui:
     icon: tabler--database
     color: '#14B8A6'
@@ -1868,5 +1869,471 @@ objectTypeSchemas:
     text:
       type: string
       description: The action to take.
+  required:
+  - name
+
+- name: DataCatalog
+  label: Data Catalog
+  description: A collection of datasets published together, with the metadata needed to find and reuse them.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - data catalog
+  - dataset catalog
+  - data collection
+  ui:
+    icon: tabler--database
+    color: '#14B8A6'
+  properties:
+    name:
+      type: string
+      description: Catalog name.
+    description:
+      type: string
+      description: What the catalog covers and who publishes it.
+    url:
+      type: url
+      description: Where the catalog is published.
+    dataset:
+      type: string
+      title: Datasets
+      description: Datasets or dataset identifiers the catalog lists.
+    publisher:
+      type: string
+      description: Organization that publishes the catalog.
+  required:
+  - name
+- name: DataFeed
+  label: Data Feed
+  description: A single feed that carries structured information about one or more entities or topics.
+  category: knowledge
+  parent: Dataset
+  labels:
+  - data feed
+  - feed
+  - syndication feed
+  ui:
+    icon: tabler--list-check
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Feed name.
+    description:
+      type: string
+      description: What the feed carries and how often it is refreshed.
+    url:
+      type: url
+      description: Endpoint the feed is fetched from.
+    format:
+      type: string
+      title: Format
+      description: Serialisation the feed is published in.
+      enum:
+      - rss
+      - atom
+      - json
+      - csv
+      - xml
+  required:
+  - name
+- name: CompleteDataFeed
+  label: Complete Data Feed
+  description: A data feed whose standard representation includes content for every item currently in it.
+  category: knowledge
+  parent: DataFeed
+  labels:
+  - complete data feed
+  - complete feed
+  - paged feed
+  ui:
+    icon: tabler--list-check
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: Feed name.
+    url:
+      type: url
+      description: Endpoint the feed is fetched from.
+    description:
+      type: string
+      description: What the feed carries and how complete it is.
+  required:
+  - name
+- name: CategoryCodeSet
+  label: Category Code Set
+  description: A set of category code values that classify items within a scheme.
+  category: knowledge
+  parent: DefinedTermSet
+  labels:
+  - category code set
+  - category codes
+  - code list
+  ui:
+    icon: tabler--category
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Name of the code set.
+    description:
+      type: string
+      description: What the codes classify and which scheme defines them.
+    code_count:
+      type: integer
+      title: Code count
+      description: Number of codes in the set.
+      minimum: 0
+    url:
+      type: url
+      description: Where the code set is published.
+  required:
+  - name
+- name: ArchiveComponent
+  label: Archive Component
+  description: An item or collection held by an archive, described by the archive that holds it and where it sits.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - archive component
+  - archival item
+  - archive item
+  ui:
+    icon: tabler--file-text
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Title of the archived item.
+    description:
+      type: string
+      description: What the item is and what it documents.
+    holding_archive:
+      type: string
+      title: Holding archive
+      description: Archive or repository that holds the item.
+    item_location:
+      type: string
+      title: Item location
+      description: Shelf mark, box or folder that locates it in the archive.
+    url:
+      type: url
+      description: Catalogue record for the item.
+  required:
+  - name
+- name: HyperToc
+  label: HyperToc
+  description: A hypertext table of contents for a complex media object such as a long video or audio recording.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - hyper toc
+  - hypertext table of contents
+  - interactive toc
+  ui:
+    icon: tabler--list-check
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Table-of-contents title.
+    description:
+      type: string
+      description: What the table of contents indexes.
+    associated_media:
+      type: string
+      title: Associated media
+      description: Media object the entries point into.
+    toc_entry:
+      type: string
+      title: Entries
+      description: Entries of the table of contents, in order.
+  required:
+  - name
+- name: HyperTocEntry
+  label: HyperToc Entry
+  description: One entry of a hypertext table of contents, pointing at a section of the media it indexes.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - toc entry
+  - table of contents entry
+  - hyper toc entry
+  ui:
+    icon: tabler--list-check
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Entry label.
+    associated_media:
+      type: string
+      title: Associated media
+      description: Media object the entry points into.
+    start_offset:
+      type: string
+      title: Start offset
+      description: Where in the media the section begins, as a timestamp or a fragment.
+    end_offset:
+      type: string
+      title: End offset
+      description: Where in the media the section ends.
+  required:
+  - name
+- name: MathSolver
+  label: Math Solver
+  description: A solver that answers a subset of mathematical problems, optionally showing its working.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - math solver
+  - equation solver
+  - maths solver
+  ui:
+    icon: lucide--puzzle
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: Solver name.
+    description:
+      type: string
+      description: Which problems the solver handles and how it presents the answer.
+    math_expression:
+      type: string
+      title: Math expression
+      description: Expression the solver evaluates, in a machine-readable mathematical form.
+    url:
+      type: url
+      description: Where the solver is reached.
+  required:
+  - name
+- name: Quiz
+  label: Quiz
+  description: A test of knowledge, skills or abilities drawn from a set of questions.
+  category: knowledge
+  parent: LearningResource
+  labels:
+  - knowledge test
+  - quiz sheet
+  ui:
+    icon: tabler--list-check
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: Quiz title.
+    description:
+      type: string
+      description: What the quiz assesses.
+    question_count:
+      type: integer
+      title: Question count
+      description: Number of questions in the quiz.
+      minimum: 0
+    educational_level:
+      type: string
+      title: Educational level
+      description: Level the quiz is written for.
+  required:
+  - name
+- name: Syllabus
+  label: Syllabus
+  description: A syllabus describing the material a course or course section covers.
+  category: knowledge
+  parent: LearningResource
+  labels:
+  - course outline
+  - course syllabus
+  - course description
+  ui:
+    icon: lucide--book-open
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Syllabus title.
+    description:
+      type: string
+      description: Material the syllabus covers.
+    time_required:
+      type: string
+      title: Time required
+      description: Effort the section is expected to take, e.g. '3 weeks'.
+    url:
+      type: url
+      description: Where the syllabus is published.
+  required:
+  - name
+- name: Credential
+  label: Credential
+  description: A certificate that verifies a person's or an organization's identity, qualification or authorisation.
+  category: creative
+  parent: CreativeWork
+  labels:
+  - certificate of achievement
+  - qualification
+  - authorisation
+  ui:
+    icon: tabler--id-badge
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Credential name.
+    description:
+      type: string
+      description: What the credential attests and who may hold it.
+    credential_category:
+      type: string
+      title: Credential category
+      description: Kind of credential, e.g. a licence, a degree or a badge.
+    recognized_by:
+      type: string
+      title: Recognized by
+      description: Body that recognises or issues the credential.
+    valid_from:
+      type: date
+      title: Valid from
+      description: Start of the validity period (YYYY-MM-DD).
+    valid_until:
+      type: date
+      title: Valid until
+      description: End of the validity period (YYYY-MM-DD).
+  required:
+  - name
+- name: EducationalOccupationalCredential
+  label: Educational or Occupational Credential
+  description: A diploma, degree, certification, qualification or badge awarded for meeting defined requirements.
+  category: creative
+  parent: Credential
+  labels:
+  - educational credential
+  - diploma
+  - degree
+  - occupational credential
+  ui:
+    icon: tabler--school
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: Name of the credential awarded.
+    description:
+      type: string
+      description: Requirements the holder had to meet.
+    educational_level:
+      type: string
+      title: Educational level
+      description: Level the credential sits at, e.g. a secondary diploma or a master's degree.
+    competency_required:
+      type: string
+      title: Competency required
+      description: Competency or skill the credential certifies.
+    recognized_by:
+      type: string
+      title: Recognized by
+      description: Institution or body that awards it.
+  required:
+  - name
+- name: AskPublicNewsArticle
+  label: Ask Public News Article
+  description: A news article that issues an open call to the public for information on a subject under reporting.
+  category: media
+  parent: NewsArticle
+  labels:
+  - public call article
+  - call for information
+  - call for evidence
+  ui:
+    icon: tabler--article
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Article title.
+    headline:
+      type: string
+      description: Headline as published.
+    article_body:
+      type: string
+      title: Body
+      description: Body of the article and what it asks for.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    url:
+      type: url
+      description: Where the article is published.
+  required:
+  - name
+- name: MedicalScholarlyArticle
+  label: Medical Scholarly Article
+  description: A peer-reviewed scholarly article reporting research in the medical domain.
+  category: creative
+  parent: ScholarlyArticle
+  labels:
+  - medical paper
+  - medical scholarly article
+  - clinical paper
+  ui:
+    icon: tabler--stethoscope
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Article title.
+    headline:
+      type: string
+      description: Headline as published.
+    article_body:
+      type: string
+      title: Body
+      description: Body of the article.
+    publication_type:
+      type: string
+      title: Publication type
+      description: Kind of medical publication, e.g. a trial report or a review.
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+  required:
+  - name
+- name: ReviewNewsArticle
+  label: Review News Article
+  description: A news article carrying a professional critic's assessment of a service, product, performance or work.
+  category: commerce
+  parent: CriticReview
+  labels:
+  - review article
+  - critic news article
+  - review news piece
+  ui:
+    icon: tabler--message-star
+    color: '#EAB308'
+  properties:
+    name:
+      type: string
+      description: Article title.
+    review_body:
+      type: string
+      title: Review
+      description: Review text or summary.
+    review_rating:
+      type: integer
+      title: Rating
+      description: Numeric rating, typically 1-5.
+      minimum: 1
+      maximum: 10
+    date_published:
+      type: date
+      title: Published
+      description: Publication date (YYYY-MM-DD).
+    url:
+      type: url
+      description: Where the article is published.
   required:
   - name
