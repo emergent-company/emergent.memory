@@ -119,6 +119,12 @@ type TreeReconcileResult struct {
 	ProjectID string
 	// ParentsSet counts rows whose parent this run filled in.
 	ParentsSet int
+	// AdoptedRoots lists the rows this run parented to the reserved root because
+	// the project holds no catalogue entry to place them under. The names are
+	// reported, not just counted: adopting a tenant-defined type under the root
+	// changes its effective property set, and the design asks the run to say
+	// which types it did that to.
+	AdoptedRoots []string
 	// ParentsRepaired counts parent edges this run had to rewrite because they
 	// did not resolve: a parent whose row was deleted (the child is adopted by
 	// the root), or a root row that declared one (cleared).
@@ -130,6 +136,14 @@ type TreeReconcileResult struct {
 	// DefinitionsMerged lists rows that gained catalogue-declared properties
 	// (a Thing row adopting the catalogue Thing definition).
 	DefinitionsMerged []string
+	// CaseMatches lists live rows whose spelling differs from the catalogue's
+	// for the same folded name (`person` where the catalogue spells `Person`),
+	// one sentence each. The migration cannot report these -- the catalogue is
+	// embedded in Go, not in the database -- so the reconciliation, which can
+	// read it, does. The row keeps its spelling and every object keeps its
+	// type: the unique index is satisfied, and canonicalising a live name is an
+	// operator decision, not something a startup pass may do.
+	CaseMatches []string
 	// RootMergeError is set when the catalogue root definition could not be
 	// merged into the project's root row. It is reported and skipped, never
 	// fatal: the tree is valid without it, and one project's definition must not
@@ -235,6 +249,25 @@ func (r *TreeReconcileReport) ReservedRootPacksRefreshed() int {
 	n := 0
 	for _, p := range r.Projects {
 		n += len(p.ReservedRootPacksRefreshed)
+	}
+	return n
+}
+
+// CaseMatchCount totals the live rows whose spelling differs from the
+// catalogue's only in case across projects.
+func (r *TreeReconcileReport) CaseMatchCount() int {
+	n := 0
+	for _, p := range r.Projects {
+		n += len(p.CaseMatches)
+	}
+	return n
+}
+
+// AdoptedRootCount totals the rows adopted by the reserved root across projects.
+func (r *TreeReconcileReport) AdoptedRootCount() int {
+	n := 0
+	for _, p := range r.Projects {
+		n += len(p.AdoptedRoots)
 	}
 	return n
 }
@@ -374,6 +407,8 @@ func (r *TreeReconciler) reconcileOne(ctx context.Context, projectID string) (*T
 	}
 	sort.Strings(result.Projected)
 	sort.Strings(result.DefinitionsMerged)
+	sort.Strings(result.AdoptedRoots)
+	sort.Strings(result.CaseMatches)
 	sort.Strings(result.RepairedParents)
 	sort.Strings(result.ReservedRootRowsRemoved)
 	sort.Strings(result.ReservedRootPacksRefreshed)
@@ -405,6 +440,9 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 
 	for i := range rows {
 		row := &rows[i]
+		if match, ok := r.caseMatch(*row); ok {
+			result.CaseMatches = append(result.CaseMatches, match)
+		}
 		declared := row.parent()
 		if row.TypeName == catalog.RootTypeName {
 			// The reserved root is implicit and has no parent. A root row that
@@ -518,9 +556,28 @@ func (r *TreeReconciler) reconcileTx(ctx context.Context, tx bun.Tx, projectID s
 		}
 		if changed {
 			result.ParentsSet++
+			if parent == catalog.RootTypeName {
+				result.AdoptedRoots = append(result.AdoptedRoots, row.TypeName)
+			}
 		}
 	}
 	return r.liftPolicy(ctx, tx, projectID, result)
+}
+
+// caseMatch reports a live row whose spelling differs from the catalogue's for
+// the same folded name (`person` beside catalogue `Person`), as the sentence an
+// operator reads. It is not a failure and the row is never renamed: the unique
+// index is satisfied and nothing is broken yet. Reporting it is the half the
+// migration cannot do -- SQL cannot read the embedded catalogue, which lives in
+// Go -- so the reconciliation, which can, is where the finding comes from
+// (#1664).
+func (r *TreeReconciler) caseMatch(row treeRow) (string, bool) {
+	ct, ok := r.byFolded[row.Folded]
+	if !ok || ct.spelling == row.TypeName {
+		return "", false
+	}
+	return fmt.Sprintf("%s: stored spelling differs from catalogue %q only in case; left unchanged",
+		row.TypeName, ct.spelling), true
 }
 
 // liveType resolves name to the spelling the project uses for it. A name is
@@ -940,8 +997,25 @@ func RegisterTreeReconcile(db bun.IDB, catalogue Catalogue, log *slog.Logger) er
 		"policies_lifted", report.PoliciesLifted(),
 		"reserved_root_rows_removed", report.ReservedRootRowsRemoved(),
 		"reserved_root_packs_refreshed", report.ReservedRootPacksRefreshed(),
+		"adopted_roots", report.AdoptedRootCount(),
+		"case_matches", report.CaseMatchCount(),
 	)
 	for _, project := range report.Projects {
+		// A case-only spelling difference is reported by name on every boot: it
+		// is the one finding the migration could not raise, and it stays true
+		// until an operator decides to canonicalise the spelling.
+		if len(project.AdoptedRoots) > 0 {
+			log.Info("object types adopted by the reserved root",
+				"project", project.ProjectID, "types", project.AdoptedRoots)
+		}
+		for _, match := range project.CaseMatches {
+			log.Info("object-type spelling differs from the catalogue only in case; left unchanged",
+				"project", project.ProjectID, "finding", match)
+		}
+		if project.PolicyLifted {
+			log.Info("lifted the legacy discovery.max_total_types default",
+				"project", project.ProjectID, "from", legacyMaxTotalTypes, "to", raisedMaxTotalTypes)
+		}
 		// The backfill changed the project's type set, so the ids are logged by
 		// name: an operator reading the boot log can tell which project
 		// converged and which pack was rewritten, without a query.

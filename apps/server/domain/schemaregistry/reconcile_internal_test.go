@@ -65,3 +65,38 @@ func TestCheckTreeTreatsAWhitespaceOnlyParentAsUnset(t *testing.T) {
 	rootRows := []treeRow{{ID: "3", TypeName: catalog.RootTypeName, Folded: "thing", ParentType: &whitespace}}
 	require.Empty(t, checkTree(rootRows))
 }
+
+// TestCaseMatchReportsALoneSpellingDifference is the reporting half of issue
+// #1664 without a database: a row spelled `person` where the catalogue spells
+// `Person` is reported as a case match, not renamed and not a violation. The
+// migration cannot raise this notice (SQL cannot read the embedded catalogue),
+// so the reconciliation is the reporter the archived scenario should name.
+func TestCaseMatchReportsALoneSpellingDifference(t *testing.T) {
+	r := &TreeReconciler{
+		byFolded: map[string]catalogType{
+			"person": {spelling: "Person"},
+			"thing":  {spelling: catalog.RootTypeName},
+			"movie":  {spelling: "Movie"},
+		},
+	}
+
+	match, ok := r.caseMatch(treeRow{TypeName: "person", Folded: "person"})
+	require.True(t, ok, "a lone case-matching spelling must be reported")
+	require.Contains(t, match, "person:")
+	require.Contains(t, match, `catalogue "Person"`)
+	require.Contains(t, match, "left unchanged")
+
+	// The exact catalogue spelling is not a finding.
+	_, ok = r.caseMatch(treeRow{TypeName: "Movie", Folded: "movie"})
+	require.False(t, ok)
+
+	// A project-only type is not compared with the catalogue at all.
+	_, ok = r.caseMatch(treeRow{TypeName: "Loner", Folded: "loner"})
+	require.False(t, ok)
+
+	// A case variant of the reserved root is a project type, so it is reported
+	// like any other below-catalogue spelling difference.
+	match, ok = r.caseMatch(treeRow{TypeName: "thing", Folded: "thing"})
+	require.True(t, ok)
+	require.Contains(t, match, `catalogue "Thing"`)
+}

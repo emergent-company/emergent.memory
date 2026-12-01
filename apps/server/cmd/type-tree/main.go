@@ -246,8 +246,8 @@ func run(args []string, getenv func(string) string) int {
 		report.Projects = append(report.Projects, res)
 		printResult(res)
 	}
-	fmt.Printf("\n%d project(s) checked, %d changed, %d parent(s) set, %d parent(s) repaired, %d ancestor(s) projected, %d policy lifted.\n",
-		len(report.Projects), report.Changed(), report.ParentsSet(), report.ParentsRepaired(), report.ProjectedCount(), report.PoliciesLifted())
+	fmt.Printf("\n%d project(s) checked, %d changed, %d parent(s) set, %d parent(s) repaired, %d ancestor(s) projected, %d policy lifted, %d adopted by the root, %d case match(es).\n",
+		len(report.Projects), report.Changed(), report.ParentsSet(), report.ParentsRepaired(), report.ProjectedCount(), report.PoliciesLifted(), report.AdoptedRootCount(), report.CaseMatchCount())
 	if report.ReservedRootRowsRemoved() > 0 || report.ReservedRootPacksRefreshed() > 0 {
 		fmt.Printf("%d legacy reserved root row(s) removed, %d pack(s) that declared it refreshed.\n",
 			report.ReservedRootRowsRemoved(), report.ReservedRootPacksRefreshed())
@@ -374,12 +374,15 @@ func printResult(res *schemaregistry.TreeReconcileResult) {
 	if res.RootMergeError != "" {
 		fmt.Fprintf(os.Stderr, "  warning: project %s: catalogue root definition left unchanged: %s\n", res.ProjectID, res.RootMergeError)
 	}
-	if !res.Changed() {
+	if !res.Changed() && len(res.CaseMatches) == 0 {
 		return
 	}
 	fmt.Printf("project %s\n", res.ProjectID)
 	if res.ParentsSet > 0 {
 		fmt.Printf("  parents set: %d\n", res.ParentsSet)
+	}
+	if len(res.AdoptedRoots) > 0 {
+		fmt.Printf("  adopted by the reserved root: %s\n", strings.Join(res.AdoptedRoots, ", "))
 	}
 	if res.ParentsRepaired > 0 {
 		fmt.Printf("  parents repaired: %d\n", res.ParentsRepaired)
@@ -392,6 +395,12 @@ func printResult(res *schemaregistry.TreeReconcileResult) {
 	}
 	if len(res.DefinitionsMerged) > 0 {
 		fmt.Printf("  catalogue Thing definition merged into: %s\n", strings.Join(res.DefinitionsMerged, ", "))
+	}
+	if len(res.CaseMatches) > 0 {
+		fmt.Printf("  case match(es) left unchanged:\n")
+		for _, match := range res.CaseMatches {
+			fmt.Printf("    %s\n", match)
+		}
 	}
 	if len(res.ReservedRootRowsRemoved) > 0 {
 		fmt.Printf("  legacy reserved root rows removed: %s\n", strings.Join(res.ReservedRootRowsRemoved, ", "))
