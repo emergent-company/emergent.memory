@@ -42,6 +42,11 @@ final class MemorySessionController: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
 
+    /// What the voice bar says about a dropped or recovering room, resolved
+    /// from the LiveKit room by `syncVoiceConnection()` (`internal` so that
+    /// extension can write it).
+    @Published var voiceConnection: VoiceConnectionState = .live
+
     /// The Memory conversation id learned from a worker `conversation` event
     /// (sent once when the server first reveals it). Nil until learned.
     @Published var liveConversationID: String?
@@ -149,6 +154,7 @@ final class MemorySessionController: ObservableObject {
         lastMessageCount = 0
         agentJoinedTraced = false
         liveConversationID = nil
+        voiceConnection = .live
         // Fresh session: drop any messages retained from a previous connect.
         session.restoreMessageHistory([])
         lastTracedMessageCount = 0
@@ -185,6 +191,9 @@ final class MemorySessionController: ObservableObject {
         scanTranscripts() // final sweep before leaving the room
         speechSynthesizer.stopSpeaking(at: .immediate)
         phase = .idle
+        // An explicit end is not a drop: clear any reconnect/dropped strip
+        // before the room's own disconnect events arrive.
+        voiceConnection = .live
         seenTranscriptIDs.removeAll()
         lastMessageCount = 0
         chatActivity.reset()
@@ -218,19 +227,9 @@ final class MemorySessionController: ObservableObject {
             .sink { [weak self] _ in
                 self?.scheduleTranscriptScan()
                 self?.scheduleMessageTrace()
-                self?.resetPhaseIfDisconnected()
+                self?.syncVoiceConnection()
             }
             .store(in: &cancellables)
-    }
-
-    /// Returns to idle when the room disconnects (e.g. the user hangs up via
-    /// the control bar) so "Connect" works again. The agent often closes with
-    /// error == nil rather than `.left`, so this can't rely on
-    /// `handleAgentChange` alone.
-    private func resetPhaseIfDisconnected() {
-        if !session.isConnected, phase == .connected {
-            phase = .idle
-        }
     }
 
     private func handleAgentChange(_ agent: LiveKit.Agent) {
