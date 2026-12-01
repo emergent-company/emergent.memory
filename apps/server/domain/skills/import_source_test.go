@@ -14,6 +14,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/internal/outbound"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
+	"github.com/emergent-company/emergent.memory/pkg/githubfetch"
 )
 
 // allowArtifacts is the operator allowlist most tests use: one exact host and
@@ -1066,4 +1067,133 @@ func TestResolveGitHub_EmptyRepository(t *testing.T) {
 	assert.Equal(t, CodeSourceUpstream, appErr.Code)
 	assert.Contains(t, appErr.Message, "409")
 	assert.Equal(t, 1, stub.callCount(), "an empty repository must not be probed further")
+}
+
+// resolverWithCaps points a resolver at the stub and tightens the extraction caps
+// the resolution predicts, so a small tree exercises the boundary a real
+// 20000-entry / 200 MiB repository would.
+func resolverWithCaps(stub *apiStub, maxFiles int, maxBytes int64) *SourceResolver {
+	return NewSourceResolver(SourceResolverConfig{
+		APIBaseURL:        stub.server.URL,
+		Policy:            allowArtifacts,
+		HTTPClient:        stub.server.Client(),
+		MaxArchiveFiles:   maxFiles,
+		MaxExtractedBytes: maxBytes,
+	})
+}
+
+// treeStub answers the ref and tree hops for acme/skills@v1 with tree.
+func treeStub(t *testing.T, tree string) *apiStub {
+	t.Helper()
+	return newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/skills/commits/v1":
+			_, _ = w.Write([]byte(testCommit))
+		case "/repos/acme/skills/git/trees/" + testCommit:
+			writeJSON(t, w, tree)
+		default:
+			t.Errorf("unexpected request %s", r.URL.RequestURI())
+		}
+	})
+}
+
+// TestResolveGitHub_PredictsEntryCap pins the first half of the plan-time
+// prediction: a candidate whose subtree carries more entries than the extraction
+// cap is refused when the source is resolved, with the same 413 archive_too_large
+// the install would answer, naming the skill.
+func TestResolveGitHub_PredictsEntryCap(t *testing.T) {
+	t.Parallel()
+
+	const tree = `{"truncated":false,"tree":[
+		{"path":"skills/pdf/SKILL.md","type":"blob","sha":"a","size":1},
+		{"path":"skills/pdf/references/one.md","type":"blob","sha":"b","size":1},
+		{"path":"skills/pdf/references/two.md","type":"blob","sha":"c","size":1},
+		{"path":"skills/pdf/examples/three.md","type":"blob","sha":"d","size":1}
+	]}`
+	stub := treeStub(t, tree)
+	resolver := resolverWithCaps(stub, 3, 0)
+
+	src, err := resolver.Parse("acme/skills@v1")
+	require.NoError(t, err)
+	_, err = resolver.ResolveGitHub(context.Background(), src, "")
+
+	appErr := requireAppError(t, err, http.StatusRequestEntityTooLarge)
+	assert.Equal(t, githubfetch.CodeArchiveTooLarge, appErr.Code)
+	assert.Contains(t, appErr.Message, `"pdf"`, "the refusal names the skill that is too large")
+	assert.Contains(t, appErr.Message, "4 entries")
+	assert.Contains(t, appErr.Message, "3-entry extraction cap")
+}
+
+// TestResolveGitHub_PredictsExtractedByteCap pins the second half: a candidate
+// whose blobs total more than the uncompressed-byte cap is refused at resolution
+// with 413, not promised and then refused at confirm.
+func TestResolveGitHub_PredictsExtractedByteCap(t *testing.T) {
+	t.Parallel()
+
+	const tree = `{"truncated":false,"tree":[
+		{"path":"skills/pdf/SKILL.md","type":"blob","sha":"a","size":60},
+		{"path":"skills/pdf/references/big.md","type":"blob","sha":"b","size":60}
+	]}`
+	stub := treeStub(t, tree)
+	resolver := resolverWithCaps(stub, 0, 100)
+
+	src, err := resolver.Parse("acme/skills@v1")
+	require.NoError(t, err)
+	_, err = resolver.ResolveGitHub(context.Background(), src, "")
+
+	appErr := requireAppError(t, err, http.StatusRequestEntityTooLarge)
+	assert.Equal(t, githubfetch.CodeArchiveTooLarge, appErr.Code)
+	assert.Contains(t, appErr.Message, `"pdf"`)
+	assert.Contains(t, appErr.Message, "120 bytes")
+	assert.Contains(t, appErr.Message, "100-byte extraction cap")
+}
+
+// TestResolveGitHub_CapsAreScopedToTheCandidate proves the prediction follows the
+// install: the fetch extracts only the requested subtree, so a large directory
+// outside the candidate does not count against the skill's caps.
+func TestResolveGitHub_CapsAreScopedToTheCandidate(t *testing.T) {
+	t.Parallel()
+
+	const tree = `{"truncated":false,"tree":[
+		{"path":"skills/pdf/SKILL.md","type":"blob","sha":"a","size":1},
+		{"path":"docs/one.md","type":"blob","sha":"b","size":1},
+		{"path":"docs/two.md","type":"blob","sha":"c","size":1},
+		{"path":"docs/three.md","type":"blob","sha":"d","size":1},
+		{"path":"docs/four.md","type":"blob","sha":"e","size":1}
+	]}`
+	stub := treeStub(t, tree)
+	resolver := resolverWithCaps(stub, 3, 0)
+
+	src, err := resolver.Parse("acme/skills@v1#skills/pdf")
+	require.NoError(t, err)
+	resolved, err := resolver.ResolveGitHub(context.Background(), src, "")
+	require.NoError(t, err, "the repository is over the cap but the installed subtree is not")
+	require.Len(t, resolved.Candidates, 1)
+	assert.Equal(t, "skills/pdf", resolved.Candidates[0].Path)
+}
+
+// TestResolveGitHub_CapBoundaryIsAccepted pins the comparison: a tree exactly at
+// the caps is accepted (the fetch refuses only what exceeds them), and a resolved
+// source carries the one caveat no plan can compute — the compressed size.
+func TestResolveGitHub_CapBoundaryIsAccepted(t *testing.T) {
+	t.Parallel()
+
+	const tree = `{"truncated":false,"tree":[
+		{"path":"skills/pdf/SKILL.md","type":"blob","sha":"a","size":40},
+		{"path":"skills/pdf/references/a.md","type":"blob","sha":"b","size":30},
+		{"path":"skills/pdf/references/b.md","type":"blob","sha":"c","size":30}
+	]}`
+	stub := treeStub(t, tree)
+	resolver := resolverWithCaps(stub, 3, 100)
+
+	src, err := resolver.Parse("acme/skills@v1")
+	require.NoError(t, err)
+	resolved, err := resolver.ResolveGitHub(context.Background(), src, "")
+	require.NoError(t, err)
+	require.Len(t, resolved.Candidates, 1)
+	assert.Equal(t, "skills/pdf", resolved.Candidates[0].Path)
+	require.Len(t, resolved.Warnings, 1)
+	assert.Equal(t, InstallCapsCaveat, resolved.Warnings[0])
+	assert.Contains(t, resolved.Warnings[0], "compressed archive size",
+		"the caveat is the one cap a plan cannot predict")
 }

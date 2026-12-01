@@ -36,11 +36,18 @@ import (
 // GitHub tarball fetch limits. These bound the resources a single fetch can
 // consume: the compressed download, the total uncompressed bytes, and the
 // number of archive entries. Exceeding any of them aborts the fetch with 413.
+//
+// They are exported because a caller that can see the archive's contents before
+// downloading it — the skill import plan reads the repository tree — has to
+// predict the same refusal instead of promising an install the fetch then
+// answers 413 for. The compressed size is the exception: it is only known once
+// the archive is downloaded, so no plan can predict it.
 const (
-	maxArchiveBytes   int64 = 50 << 20  // 50 MiB compressed tarball
-	maxExtractedBytes int64 = 200 << 20 // 200 MiB total uncompressed
-	maxArchiveFiles         = 20000
-	fetchTimeout            = 60 * time.Second
+	MaxArchiveBytes   int64 = 50 << 20  // 50 MiB compressed tarball
+	MaxExtractedBytes int64 = 200 << 20 // 200 MiB total uncompressed
+	MaxArchiveFiles         = 20000
+
+	fetchTimeout = 60 * time.Second
 
 	codeloadHost = "codeload.github.com"
 )
@@ -109,13 +116,13 @@ func NewWith(cfg Config) *Fetcher {
 		cfg.AllowedHost = codeloadHost
 	}
 	if cfg.MaxArchiveBytes == 0 {
-		cfg.MaxArchiveBytes = maxArchiveBytes
+		cfg.MaxArchiveBytes = MaxArchiveBytes
 	}
 	if cfg.MaxExtractedBytes == 0 {
-		cfg.MaxExtractedBytes = maxExtractedBytes
+		cfg.MaxExtractedBytes = MaxExtractedBytes
 	}
 	if cfg.MaxFiles == 0 {
-		cfg.MaxFiles = maxArchiveFiles
+		cfg.MaxFiles = MaxArchiveFiles
 	}
 	f := &Fetcher{
 		baseURL:         cfg.BaseURL,
@@ -317,7 +324,7 @@ func invalidRepoPrefix(p string) *apperror.Error {
 // is responsible for removing it. It exists for a consumer that already holds
 // the archive bytes (a marketplace canonical bundle) rather than a URL.
 func ExtractArchive(r io.Reader, dest string) error {
-	return extractArchiveSafe(r, dest, maxArchiveFiles, maxExtractedBytes)
+	return extractArchiveSafe(r, dest, MaxArchiveFiles, MaxExtractedBytes)
 }
 
 // extractArchiveSafe extracts a whole archive stream under dest. It is the
@@ -569,11 +576,25 @@ func findTopLevelDir(dir string) (string, error) {
 	return dir, nil
 }
 
+// CodeArchiveTooLarge is the error code a cap breach carries. It is exported so
+// a caller that predicts a breach before downloading (the skill import plan)
+// answers with the exact classification the fetch would, rather than inventing a
+// lookalike.
+const CodeArchiveTooLarge = "archive_too_large"
+
+// ArchiveTooLargef returns the 413 a cap breach carries, with a message the
+// caller can make specific (which candidate, which cap, how much over). Both
+// fetchers and a plan that predicts their refusal use it, so the status and code
+// cannot drift.
+func ArchiveTooLargef(format string, args ...any) *apperror.Error {
+	return apperror.New(http.StatusRequestEntityTooLarge, CodeArchiveTooLarge, fmt.Sprintf(format, args...))
+}
+
 // archiveTooLarge maps archive/extraction limit breaches to HTTP 413. The
 // message is format- and consumer-neutral because both the GitHub tarball and a
 // generic archive source reach it.
 func archiveTooLarge() *apperror.Error {
-	return apperror.New(http.StatusRequestEntityTooLarge, "archive_too_large", "archive exceeds the size limit")
+	return ArchiveTooLargef("archive exceeds the size limit")
 }
 
 // unsafeArchiveEntry names the offending entry, so a refusal says which path in
