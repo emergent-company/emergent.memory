@@ -1,5 +1,8 @@
 import LiveKitComponents
 import SwiftUI
+#if canImport(UIKit)
+    import UIKit
+#endif
 
 /// What Return and the send button mean right now.
 ///
@@ -24,10 +27,17 @@ struct ChatInputView: View {
     @EnvironmentObject private var session: Session
     @EnvironmentObject private var controller: MemorySessionController
     @Environment(ChatActivityStore.self) private var store
+    @Environment(\.openURL) private var openURL
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @FocusState.Binding var keyboardFocus: Bool
     @Binding var text: String
+
+    #if os(iOS)
+        /// Dictation is iOS-only (SFSpeech / AVAudioSession), and only ever
+        /// driven on a text turn, so the voice surfaces below never touch it.
+        @State private var dictation = DictationModel()
+    #endif
 
     /// Overrides the default (LiveKit room) send behaviour.
     private let onSend: ((String) async -> Void)?
@@ -63,41 +73,66 @@ struct ChatInputView: View {
     }
 
     var body: some View {
-        // Center the button on the composer: its 44pt hit target sits around a
-        // 32pt circle, so bottom-aligning it (with extra bottom padding) made
-        // the circle ride visibly high against a one-line text field.
-        HStack(alignment: .center, spacing: 3 * .grid) {
-            textField()
-            // While a turn runs both buttons are live: the stop interrupts,
-            // the send stages the follow-up instead of dropping it.
-            if showsStopButton {
-                stopButton()
+        VStack(alignment: .leading, spacing: 0) {
+            // Center the button on the composer: its 44pt hit target sits around
+            // a 32pt circle, so bottom-aligning it (with extra bottom padding)
+            // made the circle ride visibly high against a one-line text field.
+            HStack(alignment: .center, spacing: 3 * .grid) {
+                textField()
+                #if os(iOS)
+                    if showsDictationMic {
+                        dictationButton()
+                    }
+                #endif
+                // While a turn runs both buttons are live: the stop interrupts,
+                // the send stages the follow-up instead of dropping it.
+                if showsStopButton {
+                    stopButton()
+                }
+                if mode == .running || !showsStopButton {
+                    sendButton()
+                }
+                queueShortcut
             }
-            if mode == .running || !showsStopButton {
-                sendButton()
-            }
-            queueShortcut
+            .frame(minHeight: 12 * .grid)
+            .frame(maxWidth: horizontalSizeClass == .regular ? 128 * .grid : 92 * .grid)
+            #if !os(visionOS)
+                // A single rounded surface carries both the fill and the border,
+                // so the stroke is not clipped by the shape mask. `strokeBorder`
+                // keeps the hairline inside the corner radius. While dictation
+                // records, the border tints accent to read as "listening".
+                .background(
+                    RoundedRectangle(cornerRadius: .cornerRadiusLarge)
+                        .fill(.bg2)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: .cornerRadiusLarge)
+                                .strokeBorder(composerBorder, lineWidth: 1)
+                        )
+                )
+            #endif
+                .clipShape(RoundedRectangle(cornerRadius: .cornerRadiusLarge))
+                .safeAreaPadding(.horizontal, 4 * .grid)
+                .safeAreaPadding(.bottom, 4 * .grid)
+
+            #if os(iOS)
+                if showsDictationMic, dictation.state != .idle {
+                    DictationHint(state: dictation.state, onOpenSettings: openSettings)
+                        .padding(.horizontal, 4 * .grid)
+                        .padding(.top, 2 * .grid)
+                }
+            #endif
         }
-        .frame(minHeight: 12 * .grid)
-        .frame(maxWidth: horizontalSizeClass == .regular ? 128 * .grid : 92 * .grid)
-        #if !os(visionOS)
-            // A single rounded surface carries both the fill and the border, so
-            // the stroke is not clipped by the shape mask. `strokeBorder` keeps
-            // the hairline inside the corner radius.
-            .background(
-                RoundedRectangle(cornerRadius: .cornerRadiusLarge)
-                    .fill(.bg2)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: .cornerRadiusLarge)
-                            .strokeBorder(.separator1.opacity(0.4), lineWidth: 1)
-                    )
-            )
-        #endif
-            .clipShape(RoundedRectangle(cornerRadius: .cornerRadiusLarge))
-            .safeAreaPadding(.horizontal, 4 * .grid)
-            .safeAreaPadding(.bottom, 4 * .grid)
         #if os(iOS)
-            .sensoryFeedback(.impact(weight: .light), trigger: sendFeedback)
+        .sensoryFeedback(.impact(weight: .light), trigger: sendFeedback)
+        .onAppear {
+            // Dictation writes transcribed text back into the composer; the
+            // model never sends. Capture the binding (not the value) so the
+            // append reaches the parent-owned text.
+            let binding = $text
+            dictation.onTranscription = { transcribed in
+                binding.wrappedValue = transcribed
+            }
+        }
         #endif
     }
 
@@ -290,6 +325,47 @@ struct ChatInputView: View {
             await session.send(text: message)
         }
     }
+}
+
+/// Dictation wiring lives outside the composer's body so the `ChatInputView`
+/// declaration stays under the `type_body_length` budget. It reads the
+/// composer's private transport/state members, which a same-file extension may.
+extension ChatInputView {
+    /// Dictation is offered only on a text turn: a text transport stages a
+    /// queue (`onEnqueue`) and cancels a run (`onStop`); a voice surface leaves
+    /// both nil because the room already holds the microphone.
+    var showsDictationMic: Bool {
+        onEnqueue != nil && onStop != nil
+    }
+
+    /// The composer's hairline border: accent while dictation records (reading
+    /// as "listening"), the default separator otherwise.
+    var composerBorder: Color {
+        #if os(iOS)
+            if dictation.state == .recording {
+                return .separatorAccent
+            }
+        #endif
+        return .separator1.opacity(0.4)
+    }
+
+    #if os(iOS)
+        /// The mic affordance left of the send button. Tapping toggles dictation,
+        /// passing the current composer text as the baseline for appends.
+        func dictationButton() -> some View {
+            DictationMicButton(state: dictation.state) {
+                Task { await dictation.toggle(baseline: text) }
+            }
+        }
+
+        /// Opens the app's entry in the system Settings, the way-forward from the
+        /// denied hint. Uses `openURL` (not a direct `UIApplication.open`) so the
+        /// handoff stays inside the app's URL-handling surface.
+        func openSettings() {
+            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+            openURL(url)
+        }
+    #endif
 }
 
 /// The stop button (filled circle with a tinted border, distinct from the

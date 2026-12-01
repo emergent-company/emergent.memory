@@ -25,6 +25,8 @@
 	<string>Memory connects to your Memory server on your private network (Tailscale) to talk to the Memory voice agent.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Memory uses your microphone so you can talk to the Memory voice agent.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Memory uses on-device speech recognition to dictate into the message box.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
