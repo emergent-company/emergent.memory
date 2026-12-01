@@ -291,7 +291,7 @@ func TestParseSource_Forms(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got, err := ParseSource(tc.raw, tc.policy)
-			requireAppError(t, err, http.StatusBadRequest)
+			_ = requireAppError(t, err, http.StatusBadRequest)
 			assert.True(t, got.Form == "", "a refused source must not be returned: %+v", got)
 			assert.Equal(t, tc.wantNotSource, errors.Is(err, ErrNotASource),
 				"ErrNotASource must be set exactly for inputs that are not sources")
@@ -473,7 +473,7 @@ func TestParseSource_RefusesWithoutRequest(t *testing.T) {
 	} {
 		t.Run(raw, func(t *testing.T) {
 			_, err := resolver.Parse(raw)
-			requireAppError(t, err, http.StatusBadRequest)
+			_ = requireAppError(t, err, http.StatusBadRequest)
 			assert.Equal(t, 0, stub.callCount(), "a refused source must not make a request")
 		})
 	}
@@ -482,7 +482,7 @@ func TestParseSource_RefusesWithoutRequest(t *testing.T) {
 		src, err := resolver.Parse("https://artifacts.example.com/pdf.tar.gz")
 		require.NoError(t, err)
 		_, err = resolver.ResolveGitHub(context.Background(), src, "ghp_secret")
-		requireAppError(t, err, http.StatusBadRequest)
+		_ = requireAppError(t, err, http.StatusBadRequest)
 		assert.Equal(t, 0, stub.callCount(), "a token must not travel to a generic host")
 	})
 }
@@ -501,10 +501,10 @@ func TestResolveGitHub_MultipleSkills(t *testing.T) {
 		{"path":"skills","type":"tree","sha":"f"}
 	]}`
 	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/repos/acme/skills/commits/v1.2.0":
+		switch r.URL.Path {
+		case "/repos/acme/skills/commits/v1.2.0":
 			_, _ = w.Write([]byte(testCommit + "\n"))
-		case r.URL.Path == "/repos/acme/skills/git/trees/"+testCommit:
+		case "/repos/acme/skills/git/trees/" + testCommit:
 			assert.Equal(t, "1", r.URL.Query().Get("recursive"), "the walk must be recursive")
 			writeJSON(t, w, tree)
 		default:
@@ -544,13 +544,13 @@ func TestResolveGitHub_RequestedRoot(t *testing.T) {
 		{"path":"examples/SKILL.md","type":"blob","sha":"c","size":1}
 	]}`
 	stub := newAPIStub(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/repos/acme/skills/commits/main",
-			r.URL.Path == "/repos/acme/solo/commits/main":
+		switch r.URL.Path {
+		case "/repos/acme/skills/commits/main",
+			"/repos/acme/solo/commits/main":
 			_, _ = w.Write([]byte(testCommit))
-		case r.URL.Path == "/repos/acme/skills/git/trees/"+testCommit:
+		case "/repos/acme/skills/git/trees/" + testCommit:
 			writeJSON(t, w, repoTree)
-		case r.URL.Path == "/repos/acme/solo/git/trees/"+testCommit:
+		case "/repos/acme/solo/git/trees/" + testCommit:
 			writeJSON(t, w, skillTree)
 		default:
 			t.Errorf("unexpected request %s", r.URL.RequestURI())

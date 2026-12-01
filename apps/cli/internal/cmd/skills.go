@@ -256,13 +256,13 @@ JSON response instead.`,
 			scope = "org (" + *skill.OrgID + ")"
 		}
 
-		fmt.Fprintf(out, "ID:          %s\n", skill.ID)
-		fmt.Fprintf(out, "Name:        %s\n", skill.Name)
-		fmt.Fprintf(out, "Description: %s\n", skill.Description)
-		fmt.Fprintf(out, "Scope:       %s\n", scope)
-		fmt.Fprintf(out, "Created:     %s\n", fmtTime(skill.CreatedAt))
-		fmt.Fprintf(out, "Updated:     %s\n", fmtTime(skill.UpdatedAt))
-		fmt.Fprintf(out, "\n--- Content ---\n%s\n", skill.Content)
+		_, _ = fmt.Fprintf(out, "ID:          %s\n", skill.ID)
+		_, _ = fmt.Fprintf(out, "Name:        %s\n", skill.Name)
+		_, _ = fmt.Fprintf(out, "Description: %s\n", skill.Description)
+		_, _ = fmt.Fprintf(out, "Scope:       %s\n", scope)
+		_, _ = fmt.Fprintf(out, "Created:     %s\n", fmtTime(skill.CreatedAt))
+		_, _ = fmt.Fprintf(out, "Updated:     %s\n", fmtTime(skill.UpdatedAt))
+		_, _ = fmt.Fprintf(out, "\n--- Content ---\n%s\n", skill.Content)
 		return nil
 	},
 }
@@ -326,9 +326,9 @@ var skillCreateCmd = &cobra.Command{
 			return json.NewEncoder(out).Encode(skill)
 		}
 
-		fmt.Fprintf(out, "Skill created!\n")
-		fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
-		fmt.Fprintf(out, "  Name: %s\n", skill.Name)
+		_, _ = fmt.Fprintf(out, "Skill created!\n")
+		_, _ = fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
+		_, _ = fmt.Fprintf(out, "  Name: %s\n", skill.Name)
 		return nil
 	},
 }
@@ -391,9 +391,9 @@ Use --json to receive the full updated skill as JSON instead.`,
 			return json.NewEncoder(out).Encode(skill)
 		}
 
-		fmt.Fprintf(out, "Skill updated.\n")
-		fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
-		fmt.Fprintf(out, "  Name: %s\n", skill.Name)
+		_, _ = fmt.Fprintf(out, "Skill updated.\n")
+		_, _ = fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
+		_, _ = fmt.Fprintf(out, "  Name: %s\n", skill.Name)
 		return nil
 	},
 }
@@ -422,7 +422,7 @@ unless the --confirm flag is provided.`,
 		}
 
 		if !skillConfirmFlag {
-			fmt.Fprintf(cmd.OutOrStdout(), "Delete skill %s? [y/N]: ", skillID)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Delete skill %s? [y/N]: ", skillID)
 			scanner := bufio.NewScanner(os.Stdin)
 			scanner.Scan()
 			answer := strings.TrimSpace(scanner.Text())
@@ -436,7 +436,7 @@ unless the --confirm flag is provided.`,
 			return fmt.Errorf("failed to delete skill: %w", err)
 		}
 
-		fmt.Fprintf(cmd.OutOrStdout(), "Skill %s deleted.\n", skillID)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Skill %s deleted.\n", skillID)
 		return nil
 	},
 }
@@ -522,7 +522,7 @@ Import built-in skills including experimental ones:
 				return fmt.Errorf("scanning directory: %w", err)
 			}
 			if len(skills) == 0 {
-				fmt.Fprintf(cmd.OutOrStdout(), "No SKILL.md files found in %s\n", skillImportFromDirFlag)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "No SKILL.md files found in %s\n", skillImportFromDirFlag)
 				return nil
 			}
 			return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag)
@@ -534,7 +534,7 @@ Import built-in skills including experimental ones:
 			for _, dir := range knownSkillDirs() {
 				found, err := discoverSkillsInDir(dir)
 				if err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: skipping %s: %v\n", dir, err)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: skipping %s: %v\n", dir, err)
 					continue
 				}
 				all = append(all, found...)
@@ -618,7 +618,7 @@ func importSkillPath(cmd *cobra.Command, c *client.Client, projectID, orgID, pat
 		// A 409 conflict means a skill with this name already exists in the
 		// target scope — treat the re-run as idempotent (no duplicate).
 		if sdkerrors.IsConflict(err) {
-			fmt.Fprintf(cmd.OutOrStdout(), "Skill %q already exists on the server — nothing to import.\n", fm.Name)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Skill %q already exists on the server — nothing to import.\n", fm.Name)
 			return nil
 		}
 		return fmt.Errorf("failed to import skill: %w", err)
@@ -630,9 +630,9 @@ func importSkillPath(cmd *cobra.Command, c *client.Client, projectID, orgID, pat
 		return json.NewEncoder(out).Encode(skill)
 	}
 
-	fmt.Fprintf(out, "Skill imported!\n")
-	fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
-	fmt.Fprintf(out, "  Name: %s\n", skill.Name)
+	_, _ = fmt.Fprintf(out, "Skill imported!\n")
+	_, _ = fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
+	_, _ = fmt.Fprintf(out, "  Name: %s\n", skill.Name)
 	return nil
 }
 
@@ -664,12 +664,12 @@ func warnUnimportedSiblings(cmd *cobra.Command, skillPath string) {
 		return
 	}
 	sort.Strings(siblings)
-	fmt.Fprintf(cmd.ErrOrStderr(),
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 		"Warning: %s has sibling entries that are NOT imported: %s\n",
 		skillPath, strings.Join(siblings, ", "))
-	fmt.Fprintf(cmd.ErrOrStderr(), "  A single-file import stores that file's body only.\n")
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "  A single-file import stores that file's body only.\n")
 	if base == "SKILL.md" {
-		fmt.Fprintf(cmd.ErrOrStderr(),
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 			"  To import the whole skill directory, run: memory skills import --from-dir %s\n", dir)
 	}
 }
@@ -678,7 +678,7 @@ func warnUnimportedSiblings(cmd *cobra.Command, skillPath string) {
 // If all is true, imports without prompting. Otherwise prompts for each.
 func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID string, skills []FoundSkill, all bool) error {
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Found %d skill(s):\n", len(skills))
+	_, _ = fmt.Fprintf(out, "Found %d skill(s):\n", len(skills))
 	for _, s := range skills {
 		ver := ""
 		if s.Version != "" {
@@ -688,7 +688,7 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 		if s.Experimental {
 			label = s.Name + " [experimental]"
 		}
-		fmt.Fprintf(out, "  • %s%s — %s\n", label, ver, truncate(s.Description, 60))
+		_, _ = fmt.Fprintf(out, "  • %s%s — %s\n", label, ver, truncate(s.Description, 60))
 	}
 	fmt.Fprintln(out)
 
@@ -697,7 +697,7 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 	// conflict path below still guards against duplicates.
 	existing := map[string]bool{}
 	if listErr := listExistingSkillNames(c, projectID, orgID, existing); listErr != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not list existing skills (%v); relying on server-side conflict detection\n", listErr)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not list existing skills (%v); relying on server-side conflict detection\n", listErr)
 	}
 
 	imported := 0
@@ -706,7 +706,7 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 
 	for _, s := range skills {
 		if existing[s.Name] {
-			fmt.Fprintf(out, "Skipped '%s' (already exists)\n", s.Name)
+			_, _ = fmt.Fprintf(out, "Skipped '%s' (already exists)\n", s.Name)
 			skipped++
 			continue
 		}
@@ -720,7 +720,7 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 				return fmt.Errorf("reading input: %w", err)
 			}
 			if !ok {
-				fmt.Fprintf(out, "Skipped '%s'\n", s.Name)
+				_, _ = fmt.Fprintf(out, "Skipped '%s'\n", s.Name)
 				skipped++
 				continue
 			}
@@ -731,12 +731,12 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 		// a single SKILL.md has no Dir and therefore no files.
 		body, files, warnings, err := skillBundleFor(s)
 		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
 			errors++
 			continue
 		}
 		for _, w := range bundleWarnings(s.Name, warnings) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", w)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", w)
 		}
 
 		req := &sdkskills.CreateSkillRequest{
@@ -756,32 +756,32 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 		if err != nil {
 			// Name already exists (matched by name) — idempotent re-run.
 			if sdkerrors.IsConflict(err) {
-				fmt.Fprintf(out, "Skipped '%s' (already exists)\n", s.Name)
+				_, _ = fmt.Fprintf(out, "Skipped '%s' (already exists)\n", s.Name)
 				skipped++
 				continue
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
 			errors++
 			continue
 		}
 
 		if err := uploadSkillBundle(context.Background(), c, created, files); err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
 			errors++
 			continue
 		}
 
 		if len(files) > 0 {
-			fmt.Fprintf(out, "Imported '%s' (%d file(s))\n", s.Name, len(files))
+			_, _ = fmt.Fprintf(out, "Imported '%s' (%d file(s))\n", s.Name, len(files))
 		} else {
-			fmt.Fprintf(out, "Imported '%s'\n", s.Name)
+			_, _ = fmt.Fprintf(out, "Imported '%s'\n", s.Name)
 		}
 		imported++
 	}
 
-	fmt.Fprintf(out, "\nDone: %d imported, %d skipped", imported, skipped)
+	_, _ = fmt.Fprintf(out, "\nDone: %d imported, %d skipped", imported, skipped)
 	if errors > 0 {
-		fmt.Fprintf(out, ", %d error(s)", errors)
+		_, _ = fmt.Fprintf(out, ", %d error(s)", errors)
 	}
 	fmt.Fprintln(out)
 

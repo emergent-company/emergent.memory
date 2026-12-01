@@ -408,11 +408,11 @@ func runGetAgentDef(cmd *cobra.Command, args []string) error {
 // dump itself is unchanged: Config is the stored payload, and the flag is
 // derived from it, not a replacement for it.
 func printAgentDefinitionHuman(w io.Writer, d agentdefinitions.AgentDefinition) {
-	fmt.Fprintf(w, "Agent Definition: %s\n", d.Name)
-	fmt.Fprintf(w, "  ID:              %s\n", d.ID)
-	fmt.Fprintf(w, "  Project ID:      %s\n", d.ProjectID)
-	fmt.Fprintf(w, "  Visibility:      %s\n", d.Visibility)
-	fmt.Fprintf(w, "  Default:         %v\n", d.IsDefault)
+	_, _ = fmt.Fprintf(w, "Agent Definition: %s\n", d.Name)
+	_, _ = fmt.Fprintf(w, "  ID:              %s\n", d.ID)
+	_, _ = fmt.Fprintf(w, "  Project ID:      %s\n", d.ProjectID)
+	_, _ = fmt.Fprintf(w, "  Visibility:      %s\n", d.Visibility)
+	_, _ = fmt.Fprintf(w, "  Default:         %v\n", d.IsDefault)
 	if d.ObjectTypesNeedsMigration {
 		// The CLI cannot rewrite Config: `agent-definitions update` exposes no
 		// object-types or config flag (see init()), so the line names the web UI
@@ -420,60 +420,60 @@ func printAgentDefinitionHuman(w io.Writer, d agentdefinitions.AgentDefinition) 
 		// command that cannot carry this value. Work → Settings → Agent defaults
 		// is where the picker renders; the legacy /agents/:id/settings/graph
 		// subpage 308-redirects there.
-		fmt.Fprintf(w, "  Object Types:    needs migration (stored objectTypes names the reserved root; fix it in the web UI under Work → Settings → Agent defaults)\n")
+		_, _ = fmt.Fprintf(w, "  Object Types:    needs migration (stored objectTypes names the reserved root; fix it in the web UI under Work → Settings → Agent defaults)\n")
 	}
 	if d.Description != nil && *d.Description != "" {
-		fmt.Fprintf(w, "  Description:     %s\n", *d.Description)
+		_, _ = fmt.Fprintf(w, "  Description:     %s\n", *d.Description)
 	}
 	if d.SystemPrompt != nil && *d.SystemPrompt != "" {
 		prompt := *d.SystemPrompt
 		if len(prompt) > 200 {
 			prompt = prompt[:200] + "..."
 		}
-		fmt.Fprintf(w, "  System Prompt:   %s\n", prompt)
+		_, _ = fmt.Fprintf(w, "  System Prompt:   %s\n", prompt)
 	}
 	if d.Model != nil {
-		fmt.Fprintf(w, "  Model:\n")
+		_, _ = fmt.Fprintf(w, "  Model:\n")
 		if d.Model.Name != "" {
-			fmt.Fprintf(w, "    Name:          %s\n", d.Model.Name)
+			_, _ = fmt.Fprintf(w, "    Name:          %s\n", d.Model.Name)
 		}
 		if d.Model.Temperature != nil {
-			fmt.Fprintf(w, "    Temperature:   %.2f\n", *d.Model.Temperature)
+			_, _ = fmt.Fprintf(w, "    Temperature:   %.2f\n", *d.Model.Temperature)
 		}
 		if d.Model.MaxTokens != nil {
-			fmt.Fprintf(w, "    Max Tokens:    %d\n", *d.Model.MaxTokens)
+			_, _ = fmt.Fprintf(w, "    Max Tokens:    %d\n", *d.Model.MaxTokens)
 		}
 	}
 	if len(d.Tools) > 0 {
-		fmt.Fprintf(w, "  Tools:           %s\n", strings.Join(d.Tools, ", "))
+		_, _ = fmt.Fprintf(w, "  Tools:           %s\n", strings.Join(d.Tools, ", "))
 	}
 	if len(d.Skills) > 0 {
-		fmt.Fprintf(w, "  Skills:          %s\n", strings.Join(d.Skills, ", "))
+		_, _ = fmt.Fprintf(w, "  Skills:          %s\n", strings.Join(d.Skills, ", "))
 	}
 	if d.MaxSteps != nil {
-		fmt.Fprintf(w, "  Max Steps:       %d\n", *d.MaxSteps)
+		_, _ = fmt.Fprintf(w, "  Max Steps:       %d\n", *d.MaxSteps)
 	}
 	if d.DefaultTimeout != nil {
-		fmt.Fprintf(w, "  Default Timeout: %d\n", *d.DefaultTimeout)
+		_, _ = fmt.Fprintf(w, "  Default Timeout: %d\n", *d.DefaultTimeout)
 	}
 	if d.ACPConfig != nil {
-		fmt.Fprintf(w, "  ACP Config:\n")
+		_, _ = fmt.Fprintf(w, "  ACP Config:\n")
 		if d.ACPConfig.DisplayName != "" {
-			fmt.Fprintf(w, "    Display Name:  %s\n", d.ACPConfig.DisplayName)
+			_, _ = fmt.Fprintf(w, "    Display Name:  %s\n", d.ACPConfig.DisplayName)
 		}
 		if d.ACPConfig.Description != "" {
-			fmt.Fprintf(w, "    Description:   %s\n", d.ACPConfig.Description)
+			_, _ = fmt.Fprintf(w, "    Description:   %s\n", d.ACPConfig.Description)
 		}
 		if len(d.ACPConfig.Capabilities) > 0 {
-			fmt.Fprintf(w, "    Capabilities:  %s\n", strings.Join(d.ACPConfig.Capabilities, ", "))
+			_, _ = fmt.Fprintf(w, "    Capabilities:  %s\n", strings.Join(d.ACPConfig.Capabilities, ", "))
 		}
 	}
-	fmt.Fprintf(w, "  Created At:      %s\n", fmtTime(d.CreatedAt))
-	fmt.Fprintf(w, "  Updated At:      %s\n", fmtTime(d.UpdatedAt))
+	_, _ = fmt.Fprintf(w, "  Created At:      %s\n", fmtTime(d.CreatedAt))
+	_, _ = fmt.Fprintf(w, "  Updated At:      %s\n", fmtTime(d.UpdatedAt))
 
 	if len(d.Config) > 0 {
 		configJSON, _ := json.MarshalIndent(d.Config, "  ", "  ")
-		fmt.Fprintf(w, "  Config:          %s\n", string(configJSON))
+		_, _ = fmt.Fprintf(w, "  Config:          %s\n", string(configJSON))
 	}
 }
 

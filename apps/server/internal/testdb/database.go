@@ -323,6 +323,33 @@ func (t *TestDB) HasTx() bool {
 	return t.hasTx
 }
 
+// testDBIdentifierSuffix reduces a caller suffix to characters PostgreSQL
+// accepts unquoted in an identifier. The test database name is built by
+// concatenation and used in `CREATE DATABASE %s`, so a suffix carrying a
+// hyphen — a subtest name such as "two-type cycle" — was a syntax error rather
+// than a new database, and every DB test under that name failed as "test
+// database unavailable". Sanitising here fixes the class, not one caller.
+func testDBIdentifierSuffix(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+			continue
+		}
+		b.WriteByte('_')
+	}
+	out := b.String()
+	if out == "" {
+		return "test"
+	}
+	// Leave room for the go_test_ prefix and the nanosecond stamp inside
+	// PostgreSQL's 63-byte identifier limit.
+	if len(out) > 32 {
+		out = out[:32]
+	}
+	return out
+}
+
 // SetupTestDB creates an isolated test database for Go e2e tests.
 // It uses a template database pattern for maximum speed:
 //   - First call: Creates template DB with schema (~1s)
@@ -359,8 +386,13 @@ func SetupTestDB(ctx context.Context, suffix string) (*TestDB, error) {
 		return nil, fmt.Errorf("ensure template db: %w", err)
 	}
 
-	// Create unique database name with go_test prefix
-	testDBName := fmt.Sprintf("go_test_%s_%d", suffix, time.Now().UnixNano())
+	// Create unique database name with go_test prefix. The suffix reaches
+	// `CREATE DATABASE` unquoted (see copyTestDBFromTemplate), so it is reduced
+	// to an identifier-safe tail here rather than at every caller: a subtest
+	// name like "two-type cycle" produced `go_test_..._two-type_cycle_...`,
+	// which PostgreSQL rejected with a syntax error and every DB test under
+	// that name failed with "test database unavailable" (promotion, v0.110.0).
+	testDBName := fmt.Sprintf("go_test_%s_%d", testDBIdentifierSuffix(suffix), time.Now().UnixNano())
 
 	// Create the test database from the template (very fast - just copies file
 	// pointers). The copy takes the shared template advisory lock, and a copy
