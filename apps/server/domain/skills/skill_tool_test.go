@@ -193,11 +193,11 @@ func TestBuildSkillListXML_NamesMaterialisedPath(t *testing.T) {
 		}},
 	}
 
-	withLayout := buildSkillListXML([]*Skill{sk}, 1, layout)
+	withLayout := buildSkillListXML([]*Skill{sk}, 1, layout, nil)
 	assert.Contains(t, withLayout, "/home/a/.memory/skills/deploy-checklist")
 	assert.Contains(t, withLayout, "scripts/greet.sh")
 
-	withoutLayout := buildSkillListXML([]*Skill{sk}, 1, nil)
+	withoutLayout := buildSkillListXML([]*Skill{sk}, 1, nil, nil)
 	assert.NotContains(t, withoutLayout, "/home/a/.memory/skills")
 	assert.Contains(t, withoutLayout, "<name>deploy-checklist</name>")
 }
