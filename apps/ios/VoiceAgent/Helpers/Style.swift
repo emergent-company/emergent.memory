@@ -2,34 +2,40 @@ import SwiftUI
 
 /// Semantic type ramp for the app's primary surfaces.
 ///
-/// Every role maps to a `Font.TextStyle`, so it scales with the user's Dynamic
-/// Type setting. Prefer these over `.font(.system(size:))`; the remaining
-/// fixed-size call sites are a known migration backlog (see the P0 UI pass).
+/// Sizes are authored in `mockups/app-flows/src/app.css` — the app-specific
+/// ramp, which is finer than the generic `MemoryBrand.Text` token scale (a
+/// 12–48pt web ramp). Each role is a fixed base size at the default Dynamic
+/// Type setting; `ScreenHeader` adds a scaled title size for accessibility.
+/// Prefer these over `.font(.system(size:))`; the remaining fixed-size call
+/// sites are a known migration backlog (see the P0 UI pass).
 enum MemoryFont {
-    /// Screen / page title in pushed-detail chrome.
-    static let screenTitle: Font = .system(.title3, weight: .semibold)
-    /// Chat bubble and session-timeline turn body copy.
-    ///
-    /// One step below `.body`: a 17pt body reads as oversized for a bubble that
-    /// already carries its own padding, and long agent replies fit far more per
-    /// screen at 16pt without dropping below the accessibility floor.
-    static let conversationBody: Font = .callout
-    /// Card and row headers (tool names, question prompts, settings rows).
-    static let cardHeader: Font = .system(.subheadline, weight: .semibold)
-    /// Secondary descriptive copy under a header.
-    static let bodySmall: Font = .subheadline
-    /// Small label / chip (option rows, suggested-prompt chips).
-    static let label: Font = .system(.footnote, weight: .medium)
-    /// Emphasised small label (action buttons, outcome labels).
-    static let labelEmphasis: Font = .system(.footnote, weight: .semibold)
-    /// Secondary meta / caption text (timestamps, helper copy).
-    static let meta: Font = .caption
-    /// Emphasised meta (outcome labels, thinking header).
-    static let metaEmphasis: Font = .system(.caption, weight: .semibold)
-    /// Monospaced meta (room ids, argument dumps, thinking text).
-    static let metaMono: Font = .system(.caption, design: .monospaced)
-    /// Uppercased prominent-button label.
-    static let buttonLabel: Font = .system(.subheadline, design: .monospaced, weight: .semibold)
+    /// Screen / page title in pushed-detail chrome — `.headtxt .h` (21 / 700).
+    static let screenTitle: Font = .system(size: 21, weight: .bold)
+    /// Chat bubble and session-timeline turn body copy — `.ub`/`.ab`/`.ai .md`
+    /// (15 / 400). One step below the 17pt default body so long agent replies
+    /// fit more per screen.
+    static let conversationBody: Font = .system(size: 15)
+    /// Card and row headers (tool names, question prompts, settings rows) —
+    /// `.acard .hd .t` / `.setrow .n` (14 / 600).
+    static let cardHeader: Font = .system(size: 14, weight: .semibold)
+    /// Secondary descriptive copy under a header — `.a2v`/`.sugrow` (13 / 400).
+    static let bodySmall: Font = .system(size: 13)
+    /// Small label / chip (option rows, suggested-prompt chips) — (13 / 500).
+    static let label: Font = .system(size: 13, weight: .medium)
+    /// Emphasised small label (action buttons, outcome labels) — `.dbtn`
+    /// (13 / 600).
+    static let labelEmphasis: Font = .system(size: 13, weight: .semibold)
+    /// Secondary meta / caption text (timestamps, helper copy) — `.row .time`
+    /// (10.5 / 400).
+    static let meta: Font = .system(size: 10.5)
+    /// Emphasised meta (outcome labels, thinking header, the uppercase eyebrow
+    /// section labels) — (10.5 / 600). The uppercase eyebrows add `.tracking`.
+    static let metaEmphasis: Font = .system(size: 10.5, weight: .semibold)
+    /// Monospaced meta (room ids, argument dumps, thinking text) — `.trd span`
+    /// (11 / 400 mono).
+    static let metaMono: Font = .system(size: 11, design: .monospaced)
+    /// Uppercased prominent-button label — `.startcta` (15 / 600 mono).
+    static let buttonLabel: Font = .system(size: 15, weight: .semibold, design: .monospaced)
 }
 
 /// The two speakers in a conversation, shared by the live chat (`ChatView`) and
@@ -133,6 +139,7 @@ struct ProminentButtonStyle: ButtonStyle {
         configuration.label
             .textCase(.uppercase)
             .font(MemoryFont.buttonLabel)
+            .tracking(0.3)
             .foregroundStyle(.fgOnPrimary)
             .background(.fgAccent.opacity(configuration.isPressed ? 0.75 : 1))
             .cornerRadius(.cornerRadiusSmall)
