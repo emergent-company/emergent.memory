@@ -1,6 +1,6 @@
-// Command refresh-skill-catalog regenerates the embedded curated skill catalog
-// (apps/server/pkg/skillbundle/catalog/curated/catalog.json) from a reviewed
-// source list (sources.txt).
+// Command refresh-skill-catalog regenerates the embedded curated skill snapshot
+// (apps/server/pkg/skillbundle/catalog/curated — one file per row plus the
+// index that orders them) from a reviewed source list (sources.txt).
 //
 // Each line of the source list is a pinned locator:
 //
@@ -17,7 +17,7 @@
 //
 //	go run ./cmd/refresh-skill-catalog
 //
-// The resulting catalog.json is reviewed via PR alongside sources.txt, the same
+// The resulting snapshot is reviewed via PR alongside sources.txt, the same
 // route the curated MCP registry takes (domain/mcpregistry + cmd/refresh-mcp-catalog).
 package main
 
@@ -42,7 +42,7 @@ import (
 
 const (
 	defaultSources = "pkg/skillbundle/catalog/curated/sources.txt"
-	defaultOut     = "pkg/skillbundle/catalog/curated/catalog.json"
+	defaultOut     = "pkg/skillbundle/catalog/curated"
 	defaultAPIBase = "https://api.github.com"
 	defaultRawBase = "https://raw.githubusercontent.com"
 )
@@ -58,7 +58,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	var (
 		sourcesPath = fs.String("sources", defaultSources, "path to the curated source list")
-		outPath     = fs.String("out", defaultOut, "path to write the generated catalog JSON")
+		outPath     = fs.String("out", defaultOut, "directory to write the generated snapshot (index.json + entries/)")
 		apiBase     = fs.String("api-base", defaultAPIBase, "base URL of the GitHub API")
 		rawBase     = fs.String("raw-base", defaultRawBase, "base URL for raw file downloads")
 	)
@@ -295,24 +295,82 @@ func getRaw(ctx context.Context, client *http.Client, url string) ([]byte, error
 	return io.ReadAll(io.LimitReader(resp.Body, skillbundle.MaxFileBytesCeiling+1))
 }
 
-// writeCatalog atomically replaces outPath with the reviewed snapshot.
-func writeCatalog(outPath string, entries []catalog.Entry) error {
-	data, err := json.MarshalIndent(struct {
-		Entries []catalog.Entry `json:"entries"`
-	}{Entries: entries}, "", "  ")
+// writeCatalog atomically replaces the reviewed snapshot under outDir: one file
+// per row in entries/, then index.json naming their order. One file per row
+// keeps every reviewed artifact small enough for GitHub's diff API to return it
+// (a single ~300 KB blob is reviewed as an unreadable gap, product #1821).
+//
+// Entry files are written before the index, and a file the new snapshot no
+// longer lists is removed after it: a crash mid-write leaves the old index and
+// a stale entry (which the loader rejects loudly) rather than an index naming a
+// row that was never written.
+func writeCatalog(outDir string, entries []catalog.Entry) error {
+	entriesDir := filepath.Join(outDir, "entries")
+	if err := os.MkdirAll(entriesDir, 0o755); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(entries))
+	seen := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if e.Name == "" || strings.ContainsAny(e.Name, `/\`) || e.Name == "." || e.Name == ".." {
+			return fmt.Errorf("entry name %q is not usable as a file name", e.Name)
+		}
+		if seen[e.Name] {
+			return fmt.Errorf("entry %q is listed twice", e.Name)
+		}
+		seen[e.Name] = true
+		data, err := json.MarshalIndent(e, "", "  ")
+		if err != nil {
+			return err
+		}
+		data = append(data, '\n')
+		if err := writeFileAtomic(filepath.Join(entriesDir, e.Name+".json"), data); err != nil {
+			return err
+		}
+		names = append(names, e.Name)
+	}
+
+	index, err := json.MarshalIndent(struct {
+		Entries []string `json:"entries"`
+	}{Entries: names}, "", "  ")
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
+	index = append(index, '\n')
+	if err := writeFileAtomic(filepath.Join(outDir, "index.json"), index); err != nil {
+		return err
+	}
 
-	dir := filepath.Dir(outPath)
-	tmp, err := os.CreateTemp(dir, ".skill-catalog-*.json")
+	// A row dropped from sources.txt must not linger as an unlisted snapshot:
+	// the loader refuses a file the index does not name, so leaving it behind
+	// would fail every build instead of shrinking the catalog.
+	files, err := os.ReadDir(entriesDir)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+			continue
+		}
+		if name := strings.TrimSuffix(f.Name(), ".json"); !seen[name] {
+			if err := os.Remove(filepath.Join(entriesDir, f.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// writeFileAtomic writes data to path through a temp file in the same directory,
+// so a reader never sees a half-written artifact.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".skill-catalog-*")
 	if err != nil {
 		return err
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
-
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
@@ -320,5 +378,5 @@ func writeCatalog(outPath string, entries []catalog.Entry) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, outPath)
+	return os.Rename(tmpName, path)
 }

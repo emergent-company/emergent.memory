@@ -74,21 +74,26 @@ func TestRunWritesPinnedSnapshot(t *testing.T) {
 	defer srv.Close()
 
 	sources := writeSources(t, dir, "acme/skills@"+testSHA+"#skills/sample-skill")
-	out := filepath.Join(dir, "catalog.json")
+	out := filepath.Join(dir, "curated")
 
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"-sources", sources, "-out", out, "-api-base", srv.URL, "-raw-base", srv.URL}, &stdout, &stderr)
 	require.Equal(t, 0, code, stderr.String())
 
-	var doc struct {
-		Entries []catalog.Entry `json:"entries"`
+	// The snapshot is one file per row plus an index naming their order, so
+	// every reviewed artifact stays small enough for a diff to be returned.
+	var idx struct {
+		Entries []string `json:"entries"`
 	}
-	data, err := os.ReadFile(out)
+	data, err := os.ReadFile(filepath.Join(out, "index.json"))
 	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(data, &doc))
-	require.Len(t, doc.Entries, 1)
+	require.NoError(t, json.Unmarshal(data, &idx))
+	require.Equal(t, []string{"sample-skill"}, idx.Entries)
 
-	e := doc.Entries[0]
+	var e catalog.Entry
+	data, err = os.ReadFile(filepath.Join(out, "entries", "sample-skill.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &e))
 	assert.Equal(t, "sample-skill", e.Name)
 	assert.Equal(t, "MIT", e.License)
 	assert.Equal(t, "acme/skills@"+testSHA+"#skills/sample-skill", e.Ref)
@@ -108,13 +113,13 @@ func TestRunRefusesNonPermissiveLicence(t *testing.T) {
 			defer srv.Close()
 
 			sources := writeSources(t, dir, "acme/skills@"+testSHA+"#skills/sample-skill")
-			out := filepath.Join(dir, "catalog.json")
+			out := filepath.Join(dir, "curated")
 
 			var stdout, stderr bytes.Buffer
 			code := run([]string{"-sources", sources, "-out", out, "-api-base", srv.URL, "-raw-base", srv.URL}, &stdout, &stderr)
 			assert.Equal(t, 1, code)
 			assert.Contains(t, stderr.String(), "licence")
-			_, err := os.Stat(out)
+			_, err := os.Stat(filepath.Join(out, "index.json"))
 			assert.True(t, os.IsNotExist(err), "a refused run must not write a catalog")
 		})
 	}
@@ -123,13 +128,13 @@ func TestRunRefusesNonPermissiveLicence(t *testing.T) {
 func TestRunRefusesBranchRef(t *testing.T) {
 	dir := t.TempDir()
 	sources := writeSources(t, dir, "acme/skills@main#skills/sample-skill")
-	out := filepath.Join(dir, "catalog.json")
+	out := filepath.Join(dir, "curated")
 
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"-sources", sources, "-out", out}, &stdout, &stderr)
 	assert.Equal(t, 1, code)
 	assert.Contains(t, stderr.String(), "40-hex")
-	_, err := os.Stat(out)
+	_, err := os.Stat(filepath.Join(out, "index.json"))
 	assert.True(t, os.IsNotExist(err))
 }
 
@@ -161,13 +166,15 @@ func TestRunNeverOverwritesOnDownloadFailure(t *testing.T) {
 	defer broken.Close()
 
 	sources := writeSources(t, dir, "acme/skills@"+testSHA+"#skills/sample-skill")
-	out := filepath.Join(dir, "catalog.json")
-	require.NoError(t, os.WriteFile(out, []byte("keep me"), 0o644))
+	out := filepath.Join(dir, "curated")
+	require.NoError(t, os.MkdirAll(out, 0o755))
+	index := filepath.Join(out, "index.json")
+	require.NoError(t, os.WriteFile(index, []byte("keep me"), 0o644))
 
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"-sources", sources, "-out", out, "-api-base", broken.URL, "-raw-base", broken.URL}, &stdout, &stderr)
 	assert.Equal(t, 1, code)
-	data, err := os.ReadFile(out)
+	data, err := os.ReadFile(index)
 	require.NoError(t, err)
-	assert.Equal(t, "keep me", string(data))
+	assert.Equal(t, "keep me", string(data), "a failed run must leave the reviewed snapshot untouched")
 }

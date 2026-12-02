@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Curated skill catalog drift check (issue #1689).
 #
-# apps/server/pkg/skillbundle/catalog/curated/catalog.json is a reviewed
-# snapshot: a curated row may only point at content that went through
-# cmd/refresh-skill-catalog and a PR. This gate re-validates the committed
-# snapshot against its own guardrails:
+# apps/server/pkg/skillbundle/catalog/curated (index.json + one entry file per
+# row) is a reviewed snapshot: a curated row may only point at content that went
+# through cmd/refresh-skill-catalog and a PR. This gate re-validates the
+# committed snapshot against its own guardrails:
 #
 #   - every curated row records a permissive SPDX licence (missing licence is
 #     refused, not listed),
@@ -12,7 +12,9 @@
 #   - every row's digest matches the bytes it ships, so a hand-edited SKILL.md
 #     or supporting file cannot ride along with the reviewed ref,
 #   - the snapshot and curated/sources.txt name the same skills in the same
-#     order, pinned to the same commits,
+#     order, pinned to the same commits, and index.json lists every entry file
+#     exactly once (an unlisted file fails rather than being committed and never
+#     shipped),
 #   - every embedded built-in skill still parses under the shared bundle rules.
 #
 # The judgements live in catalog_test.go so they run in the nested module's

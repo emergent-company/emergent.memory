@@ -107,8 +107,22 @@ var refPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{4
 //go:embed builtin
 var builtinFS embed.FS
 
-//go:embed curated/catalog.json
-var curatedJSON []byte
+// The curated snapshot is one file per row, in a reviewed order:
+//
+//	curated/index.json          {"entries": ["<name>", ...]}
+//	curated/entries/<name>.json one catalog.Entry
+//
+// One file per row keeps every reviewed artifact small enough that GitHub's
+// diff API returns it. A single 300 KB blob is not reviewable at all: GitHub
+// withholds the patch, and the review gate refuses a verdict for content no
+// read can render (product #1821).
+const (
+	curatedIndexFile = "curated/index.json"
+	curatedEntryDir  = "curated/entries"
+)
+
+//go:embed curated/index.json curated/entries/*.json
+var curatedFS embed.FS
 
 var (
 	loadOnce  sync.Once
@@ -222,7 +236,7 @@ func build() ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	curated, err := curatedEntries(curatedJSON)
+	curated, err := curatedEntries(curatedFS)
 	if err != nil {
 		return nil, err
 	}
@@ -293,48 +307,105 @@ func entryFromFS(fsys fs.FS, dir, source, ref string) (Entry, error) {
 	}, nil
 }
 
-// curatedDoc is the on-disk shape of curated/catalog.json.
-type curatedDoc struct {
-	Entries []Entry `json:"entries"`
+// curatedIndex is the on-disk shape of curated/index.json: the reviewed order
+// of the curated rows. The rows themselves live one per file in curated/entries
+// so each reviewed artifact stays small enough for a diff to be returned.
+type curatedIndex struct {
+	Entries []string `json:"entries"`
 }
 
 // curatedEntries parses and validates the embedded curated snapshot. Every
 // guardrail is enforced here, at load time, so a bad row cannot be listed,
 // shown or installed: a missing licence, an unpinned ref, a name that disagrees
 // with its SKILL.md, or a digest that does not match the bytes all fail closed.
-func curatedEntries(data []byte) ([]Entry, error) {
-	if len(data) == 0 {
+//
+// The index is the reviewed order; a snapshot file it does not list is an error
+// rather than a silently unshipped skill, and a listed row with no file is an
+// error rather than a silently missing one.
+func curatedEntries(fsys fs.FS) ([]Entry, error) {
+	if fsys == nil {
 		return nil, errors.New("catalog: curated catalog is empty")
 	}
-	var doc curatedDoc
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("catalog: parsing curated catalog: %w", err)
+	data, err := fs.ReadFile(fsys, curatedIndexFile)
+	if err != nil {
+		return nil, fmt.Errorf("catalog: reading %s: %w", curatedIndexFile, err)
 	}
-	entries := make([]Entry, 0, len(doc.Entries))
-	for i, e := range doc.Entries {
-		if err := ValidateCurated(e); err != nil {
+	var idx curatedIndex
+	if err := json.Unmarshal(data, &idx); err != nil {
+		return nil, fmt.Errorf("catalog: parsing %s: %w", curatedIndexFile, err)
+	}
+	if len(idx.Entries) == 0 {
+		return nil, errors.New("catalog: curated catalog is empty")
+	}
+	listed := make(map[string]bool, len(idx.Entries))
+	entries := make([]Entry, 0, len(idx.Entries))
+	for i, name := range idx.Entries {
+		name = strings.TrimSpace(name)
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			return nil, fmt.Errorf("catalog: curated index row %d has an unusable name %q", i, name)
+		}
+		if listed[name] {
+			return nil, fmt.Errorf("catalog: curated index lists %q twice", name)
+		}
+		listed[name] = true
+
+		file := path.Join(curatedEntryDir, name+".json")
+		body, err := fs.ReadFile(fsys, file)
+		if err != nil {
+			return nil, fmt.Errorf("catalog: curated entry %q is listed in %s but has no snapshot at %s; run cmd/refresh-skill-catalog", name, curatedIndexFile, file)
+		}
+		var e Entry
+		if err := json.Unmarshal(body, &e); err != nil {
+			return nil, fmt.Errorf("catalog: parsing %s: %w", file, err)
+		}
+		if e.Name != name {
+			return nil, fmt.Errorf("catalog: curated entry file %s carries %q, not the index row %q", file, e.Name, name)
+		}
+		validated, err := validateCuratedRow(e)
+		if err != nil {
 			return nil, fmt.Errorf("catalog: curated entry %d (%q): %w", i, e.Name, err)
 		}
-		e.Source = SourceCurated
-		bundle, err := skillbundle.ParseSkillMarkdown([]byte(e.SkillMD))
-		if err != nil {
-			return nil, fmt.Errorf("catalog: curated entry %q: %w", e.Name, err)
+		entries = append(entries, validated)
+	}
+
+	files, err := fs.ReadDir(fsys, curatedEntryDir)
+	if err != nil {
+		return nil, fmt.Errorf("catalog: reading %s: %w", curatedEntryDir, err)
+	}
+	for _, f := range files {
+		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+			continue
 		}
-		if bundle.Name() != e.Name {
-			return nil, fmt.Errorf("catalog: curated entry %q: SKILL.md name is %q", e.Name, bundle.Name())
+		if name := strings.TrimSuffix(f.Name(), ".json"); !listed[name] {
+			return nil, fmt.Errorf("catalog: curated snapshot %s/%s is not listed in %s; it would be committed and never shipped", curatedEntryDir, f.Name(), curatedIndexFile)
 		}
-		e.Description = bundle.Frontmatter.Description
-		e.Version = bundle.Frontmatter.Version
-		computed := ComputeDigest(e.SkillMD, e.Files)
-		if e.Digest == "" {
-			return nil, fmt.Errorf("catalog: curated entry %q: digest is required; run cmd/refresh-skill-catalog", e.Name)
-		}
-		if e.Digest != computed {
-			return nil, fmt.Errorf("catalog: curated entry %q: digest mismatch (%s, snapshot is %s); the snapshot was edited without running cmd/refresh-skill-catalog", e.Name, e.Digest, computed)
-		}
-		entries = append(entries, e)
 	}
 	return entries, nil
+}
+
+// validateCuratedRow parses one curated row against its SKILL.md and its digest.
+func validateCuratedRow(e Entry) (Entry, error) {
+	if err := ValidateCurated(e); err != nil {
+		return Entry{}, err
+	}
+	e.Source = SourceCurated
+	bundle, err := skillbundle.ParseSkillMarkdown([]byte(e.SkillMD))
+	if err != nil {
+		return Entry{}, err
+	}
+	if bundle.Name() != e.Name {
+		return Entry{}, fmt.Errorf("SKILL.md name is %q", bundle.Name())
+	}
+	e.Description = bundle.Frontmatter.Description
+	e.Version = bundle.Frontmatter.Version
+	computed := ComputeDigest(e.SkillMD, e.Files)
+	if e.Digest == "" {
+		return Entry{}, fmt.Errorf("digest is required; run cmd/refresh-skill-catalog")
+	}
+	if e.Digest != computed {
+		return Entry{}, fmt.Errorf("digest mismatch (%s, snapshot is %s); the snapshot was edited without running cmd/refresh-skill-catalog", e.Digest, computed)
+	}
+	return e, nil
 }
 
 // ValidateCurated enforces every guardrail on one curated row. It is exported

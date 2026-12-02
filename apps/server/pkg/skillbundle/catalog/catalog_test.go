@@ -3,8 +3,10 @@ package catalog
 import (
 	"encoding/json"
 	"os"
+	"path"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -129,14 +131,19 @@ func TestParseRefRejectsBranches(t *testing.T) {
 	assert.Equal(t, "skills/brainstorming", dir)
 }
 
-func curatedDocJSON(t *testing.T, entry Entry) []byte {
+func curatedEntryFS(t *testing.T, entry Entry) fstest.MapFS {
 	t.Helper()
 	entry.Source = ""
 	entry.Description = ""
 	entry.Version = ""
-	data, err := json.Marshal(curatedDoc{Entries: []Entry{entry}})
+	body, err := json.Marshal(entry)
 	require.NoError(t, err)
-	return data
+	index, err := json.Marshal(curatedIndex{Entries: []string{entry.Name}})
+	require.NoError(t, err)
+	return fstest.MapFS{
+		curatedIndexFile: {Data: index},
+		path.Join(curatedEntryDir, entry.Name+".json"): {Data: body},
+	}
 }
 
 func validCuratedEntry() Entry {
@@ -153,31 +160,31 @@ func validCuratedEntry() Entry {
 func TestCuratedEntryRequiresPermissiveLicence(t *testing.T) {
 	entry := validCuratedEntry()
 	entry.License = ""
-	_, err := curatedEntries(curatedDocJSON(t, entry))
+	_, err := curatedEntries(curatedEntryFS(t, entry))
 	assert.ErrorContains(t, err, "no licence recorded")
 
 	entry.License = "GPL-3.0"
-	_, err = curatedEntries(curatedDocJSON(t, entry))
+	_, err = curatedEntries(curatedEntryFS(t, entry))
 	assert.ErrorContains(t, err, "not permissive")
 }
 
 func TestCuratedEntryRequiresPinnedRef(t *testing.T) {
 	entry := validCuratedEntry()
 	entry.Ref = "obra/superpowers@main#skills/sample-skill"
-	_, err := curatedEntries(curatedDocJSON(t, entry))
+	_, err := curatedEntries(curatedEntryFS(t, entry))
 	assert.ErrorContains(t, err, "40-hex")
 }
 
 func TestCuratedEntryDigestMustMatchSnapshot(t *testing.T) {
 	entry := validCuratedEntry()
 	entry.SkillMD += "\nsmuggled change\n"
-	_, err := curatedEntries(curatedDocJSON(t, entry))
+	_, err := curatedEntries(curatedEntryFS(t, entry))
 	assert.ErrorContains(t, err, "digest mismatch")
 }
 
 func TestCuratedEntryNameMustMatchSkillMD(t *testing.T) {
 	entry := validCuratedEntry()
 	entry.Name = "different-name"
-	_, err := curatedEntries(curatedDocJSON(t, entry))
+	_, err := curatedEntries(curatedEntryFS(t, entry))
 	assert.ErrorContains(t, err, "SKILL.md name")
 }
