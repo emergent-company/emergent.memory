@@ -70,7 +70,9 @@ func TestComputeWorkItemStats_OneItemThroughAllPhases(t *testing.T) {
 	require.Equal(t, 1, stats.CycleTime.Completed)
 	require.Equal(t, 10.0, stats.CycleTime.MeanHours)
 	require.Equal(t, 10.0, stats.CycleTime.P50Hours)
-	require.InDelta(t, 1.0/4.2857142857, stats.CycleTime.ThroughputPerWeek, 1e-9)
+	// Throughput: one completion over the aligned 30d window, which at noon is
+	// 29d12h = 708h of history (not the nominal 720h), so 708/168 weeks.
+	require.InDelta(t, 168.0/708.0, stats.CycleTime.ThroughputPerWeek, 1e-9)
 
 	// Dwell: ready 2h, review 8h.
 	require.Len(t, stats.Dwell.Phases, 2)
@@ -391,43 +393,112 @@ func TestComputeWorkItemStats_ActivitySlotCount(t *testing.T) {
 	}
 }
 
-// TestComputeWorkItemStats_ActivityWindowBoundaries pins both edges of the window.
-// The bounds are spelled out here rather than taken from the code under test, so
-// a wall-clock start (now-window = 2026-11-02T12:00Z for a 30d window at
-// 2026-12-02T12:00Z) fails the low edge: aligning the axis to midnights would
-// otherwise still record 2026-11-02T23:59Z into a bucket no slot renders.
+// TestComputeWorkItemStats_ActivityWindowBoundaries pins both edges of the window
+// — for the activity series and for the completion-gated metrics (cycle time,
+// dwell, rework), which share the same windowStart. The bounds are spelled out
+// here rather than taken from the code under test, so a wall-clock start
+// (now-window = 2026-11-02T12:00Z for a 30d window at 2026-12-02T12:00Z) fails the
+// low edge: it admits completions and transitions from before the first emitted
+// slot.
 func TestComputeWorkItemStats_ActivityWindowBoundaries(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000021"
 	// A 30d window at statsNow is the 30 calendar days 2026-11-03 .. 2026-12-02.
 	windowStart := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
 
 	cases := []struct {
-		name     string
-		at       time.Time
-		inWindow bool
+		name      string
+		at        time.Time
+		inWindow  bool
+		completes bool // the version at `at` moves the item to done
 	}{
-		{"one second before window start", windowStart.Add(-time.Second), false},
-		{"one second after window start", windowStart.Add(time.Second), true},
-		{"one second before now", statsNow.Add(-time.Second), true},
-		{"exactly now", statsNow, false},
+		{"one second before window start", windowStart.Add(-time.Second), false, false},
+		{"one second after window start", windowStart.Add(time.Second), true, false},
+		// The completion-gated metrics must agree with the series at both edges:
+		// a completion just outside must not count toward cycle time, dwell or
+		// rework, and one just inside must.
+		{"completion one second before window start", windowStart.Add(-time.Second), false, true},
+		{"completion one second after window start", windowStart.Add(time.Second), true, true},
+		{"one second before now", statsNow.Add(-time.Second), true, false},
+		{"exactly now", statsNow, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			versions := []*graph.GraphObject{ver(id, 1, strptr("ready"), tc.at)}
+			// The item is open from before the window, so version 2's own
+			// transition is the only one the window can contain. Its status must
+			// differ from version 1's, or it is not a transition at all.
+			status := "review"
+			if tc.completes {
+				status = "done"
+			}
+			versions := []*graph.GraphObject{
+				ver(id, 1, strptr("ready"), windowStart.Add(-time.Hour)),
+				ver(id, 2, strptr(status), tc.at),
+			}
 			stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
 
+			want := 0
+			if tc.inWindow {
+				want = 1
+			}
 			sum := 0
 			for _, d := range stats.Activity.Days {
 				sum += d.Transitioned
 			}
 			_, _, transitioned := dayCount(stats.Activity.Days, dayKey(tc.at))
-			if tc.inWindow {
-				require.Equal(t, 1, sum, "the transition must be in the summed series")
-				require.Equal(t, 1, transitioned, "and in its own day's slot")
-			} else {
-				require.Equal(t, 0, sum, "a transition outside the window must not be counted")
-				require.Equal(t, 0, transitioned)
+			require.Equal(t, want, sum, "transitions in the summed series")
+			require.Equal(t, want, transitioned, "and in the right day's slot")
+
+			// Cycle time counts only completions inside the window; the low edge
+			// is where a wall-clock windowStart over-counts.
+			completedWant := 0
+			if tc.completes && tc.inWindow {
+				completedWant = 1
 			}
+			require.Equal(t, completedWant, stats.CycleTime.Completed, "completions counted must match the window")
+			require.Equal(t, completedWant, stats.Rework.Completed, "and so must rework, which shares the flag")
+		})
+	}
+}
+
+// TestComputeWorkItemStats_ThroughputUsesAlignedWindow pins the throughput
+// denominator to the window's actual elapsed length rather than the nominal
+// selector value: the aligned window is up to a day shorter, so a nominal
+// divisor (720h for 30d, 168h for 7d) reads low — worst for 7d just after
+// midnight, where only 144h of history are scored as 168h.
+func TestComputeWorkItemStats_ThroughputUsesAlignedWindow(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000022"
+
+	cases := []struct {
+		name   string
+		now    time.Time
+		window time.Duration
+		days   int
+	}{
+		{"30d at noon", statsNow, 30 * 24 * time.Hour, 30},
+		{"7d just after midnight", time.Date(2026, 12, 2, 0, 10, 0, 0, time.UTC), 7 * 24 * time.Hour, 7},
+		{"90d at noon", statsNow, 90 * 24 * time.Hour, 90},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := tc.now.UTC()
+			start := time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(tc.days - 1))
+			elapsedHours := tc.now.Sub(start).Hours()
+
+			// One completion, well inside the window.
+			versions := []*graph.GraphObject{
+				ver(id, 1, strptr("ready"), start.Add(2*time.Hour)),
+				ver(id, 2, strptr("done"), start.Add(3*time.Hour)),
+			}
+			stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, tc.now, tc.window)
+
+			require.Equal(t, 1, stats.CycleTime.Completed)
+			require.InDelta(t, 168.0/elapsedHours, stats.CycleTime.ThroughputPerWeek, 1e-9,
+				"throughput must divide by the aligned window's real length")
+
+			// The aligned window is never longer than the nominal one, so the
+			// real rate can only read higher than a nominal-denominator rate.
+			require.Greater(t, stats.CycleTime.ThroughputPerWeek, 168.0/tc.window.Hours(),
+				"a nominal denominator would understate the rate")
 		})
 	}
 }

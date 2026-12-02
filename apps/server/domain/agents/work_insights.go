@@ -269,6 +269,9 @@ func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusC
 	phases = phases.withDefaults()
 	windowDays := workItemWindowDays(window)
 	windowStart := workItemWindowStart(now, window)
+	// The count covers the aligned window, so the throughput denominator is that
+	// window's real length, not the nominal selector value.
+	windowDuration := now.Sub(windowStart)
 
 	byCanonical := map[uuid.UUID][]*graph.GraphObject{}
 	for _, v := range versions {
@@ -318,7 +321,7 @@ func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusC
 	}
 
 	return WorkItemStats{
-		CycleTime: buildCycleTime(completedCycleHours, window),
+		CycleTime: buildCycleTime(completedCycleHours, windowDuration),
 		Dwell:     buildDwell(dwellHours, completedCycleHours),
 		Steps:     buildSteps(completedStepCounts, openStepCounts),
 		Activity:  buildActivity(activity, windowStart, windowDays),
@@ -466,11 +469,17 @@ func recordActivity(activity map[string]*workItemActivityAcc, createdAt time.Tim
 	}
 }
 
-func buildCycleTime(cycleHours []float64, window time.Duration) WorkItemCycleTime {
+// buildCycleTime summarises the cycle times of items completed in the window.
+// windowDuration is that window's actual elapsed length — the aligned calendar
+// window (see workItemWindowStart), which is at most a day shorter than the
+// nominal selector value — so the throughput rate and the completion count
+// describe the same period. Dividing by the nominal window instead would
+// understate the rate: 29-30 days of history scored as if it were 30.
+func buildCycleTime(cycleHours []float64, windowDuration time.Duration) WorkItemCycleTime {
 	out := WorkItemCycleTime{Completed: len(cycleHours)}
 	out.MeanHours = meanFloats(cycleHours)
 	out.P50Hours = medianFloats(cycleHours)
-	weeks := window.Hours() / 168
+	weeks := windowDuration.Hours() / 168
 	if weeks > 0 {
 		out.ThroughputPerWeek = float64(len(cycleHours)) / weeks
 	}
