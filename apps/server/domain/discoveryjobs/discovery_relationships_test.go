@@ -180,6 +180,32 @@ func TestRelationshipDiscoveryKeepsPartialGroups(t *testing.T) {
 	}
 }
 
+// TestDescribeRelationshipFailureKeepsLostOutputAndStorageErrorsApart pins the
+// wording the Schema page inherits: a group that did not answer is reported as a
+// partial result, while a failed write is not dressed up as lost model output.
+func TestDescribeRelationshipFailureKeepsLostOutputAndStorageErrorsApart(t *testing.T) {
+	lost := &relationshipPhaseError{msg: "relationship discovery incomplete (1 of 2 groups failed): group 2/2 (5 types): timeout"}
+	logMessage, warning := describeRelationshipFailure(lost)
+	if logMessage != "relationship discovery incomplete" {
+		t.Errorf("log message = %q, want the partial-result wording", logMessage)
+	}
+	if warning != lost.msg {
+		t.Errorf("warning = %q, want the phase error's own message", warning)
+	}
+
+	storage := errors.New("insert into kb.discovery_jobs: connection reset")
+	logMessage, warning = describeRelationshipFailure(storage)
+	if logMessage != "failed to persist discovered relationships" {
+		t.Errorf("log message = %q, want the storage wording", logMessage)
+	}
+	if strings.Contains(warning, "discovery incomplete") {
+		t.Errorf("warning = %q, a storage failure must not read as lost discovery output", warning)
+	}
+	if !strings.Contains(warning, "connection reset") {
+		t.Errorf("warning = %q, want the storage cause kept", warning)
+	}
+}
+
 // TestRelationshipDiscoveryReportsEveryGroupFailing pins the reported symptom
 // itself: when no group answers, the phase returns the zero relationship count
 // *and* a failure, so the caller can record a warning instead of completing as a

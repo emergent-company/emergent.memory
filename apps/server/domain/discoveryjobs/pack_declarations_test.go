@@ -1,6 +1,7 @@
 package discoveryjobs
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -87,9 +88,9 @@ func TestReconcileInheritedDeclarationsKeepsCompatibleOverrides(t *testing.T) {
 // verbatim rather than editing it to make the pack installable.
 func TestReconcileInheritedDeclarationsLeavesRegisteredTypes(t *testing.T) {
 	svc := &Service{log: quietLogger()}
-	registered := map[string]JSONMap{
-		"component": {"type": "object", "parent": "Product"},
-	}
+	registered := registeredAncestryFrom([]RegisteredType{
+		{Name: "Component", Parent: "Product", Definition: json.RawMessage(`{"type":"object"}`)},
+	})
 	objects := JSONMap{
 		"Product":   packDef("", map[string]any{"part_of": map[string]any{"type": "array"}}),
 		"Component": packDef("Product", map[string]any{"part_of": map[string]any{"type": "string"}}),

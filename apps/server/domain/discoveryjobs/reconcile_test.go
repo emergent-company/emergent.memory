@@ -214,10 +214,21 @@ func TestReconcileDiscoveredSchemaDropsInheritedConflictEndToEnd(t *testing.T) {
 			"name":       map[string]any{"type": "string"},
 		}},
 	}, nil)
-	registered := []RegisteredType{{
-		Name:       "BaseType",
-		Definition: json.RawMessage(`{"type":"object","properties":{"code":{"type":"string"}}}`),
-	}}
+	registered := []RegisteredType{
+		{
+			Name:       "BaseType",
+			Definition: json.RawMessage(`{"type":"object","properties":{"code":{"type":"string"}}}`),
+		},
+		{
+			// A registered row whose own parent is a catalogue type, and whose
+			// definition carries no `parent` key — the shape the registry stores,
+			// where the edge lives in the parent_type column. Its effective
+			// schema inherits Thing's identifier: array.
+			Name:       "Widget",
+			Parent:     "Thing",
+			Definition: json.RawMessage(`{"type":"object","properties":{}}`),
+		},
+	}
 
 	types := []DiscoveredType{
 		{TypeName: "Product", Parent: "Thing", Properties: map[string]any{
@@ -237,6 +248,12 @@ func TestReconcileDiscoveredSchemaDropsInheritedConflictEndToEnd(t *testing.T) {
 		// a string.
 		{TypeName: "Sub", Parent: "BaseType", Properties: map[string]any{
 			"code": map[string]any{"type": "number"},
+		}},
+		// A registered ancestor two hops up: Widget's definition is silent about
+		// its edge, so only the row's parent_type column leads on to Thing.
+		{TypeName: "Gizmo", Parent: "Widget", Properties: map[string]any{
+			"identifier": map[string]any{"type": "string"},
+			"serial":     map[string]any{"type": "string"},
 		}},
 	}
 
@@ -258,6 +275,13 @@ func TestReconcileDiscoveredSchemaDropsInheritedConflictEndToEnd(t *testing.T) {
 	if _, still := sub["properties"].(map[string]any)["code"]; still {
 		t.Error("Sub kept a code that contradicts the registered ancestor")
 	}
+
+	gizmo := got.ObjectTypeSchemas["Gizmo"].(map[string]any)
+	gizmoProps := gizmo["properties"].(map[string]any)
+	if _, still := gizmoProps["identifier"]; still {
+		t.Error("Gizmo kept an identifier that contradicts Thing, the parent of its registered ancestor")
+	}
+	require.Contains(t, gizmoProps, "serial", "an own property is not inherited and must stay")
 
 	product := got.ObjectTypeSchemas["Product"].(map[string]any)
 	require.Contains(t, product["properties"], "part_of",

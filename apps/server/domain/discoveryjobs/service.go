@@ -1543,8 +1543,10 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 			// Partial results are kept: the type list is the job's primary
 			// output and a failed relationship group must not discard the edges
 			// the other groups found. The error still names what was lost.
-			s.log.Warn("relationship discovery incomplete", logger.Error(err), slog.Int("relationships", len(relationships)))
-			relationshipWarning = err.Error()
+			//
+			logMessage, warning := describeRelationshipFailure(err)
+			s.log.Warn(logMessage, logger.Error(err), slog.Int("relationships", len(relationships)))
+			relationshipWarning = warning
 			err = nil
 		}
 		// Symmetric with refineAndMergeTypes: a relationship the model is not
@@ -2846,7 +2848,7 @@ func (s *Service) discoverRelationships(ctx context.Context, jobID uuid.UUID, ty
 	if len(failures) > 0 {
 		msg := relationshipIncompleteMessage(failures, len(chunkTypes(types, discoveryRelationshipTypesPerCall)))
 		span.SetAttributes(attribute.String("error", msg))
-		return relationships, errors.New(msg)
+		return relationships, &relationshipPhaseError{msg: msg}
 	}
 	return relationships, nil
 }
@@ -2891,6 +2893,26 @@ func (s *Service) discoverRelationshipEdges(ctx context.Context, types []Discove
 	}
 	return relationships, failures, promptChars, responseChars
 }
+
+// describeRelationshipFailure words a relationship-phase error for the log and
+// for the job's warning. A lost group is a result the person reviewing the pack
+// has to judge; a failed write is a storage error, and calling it "discovery
+// incomplete" would send the reader looking for model output that was never
+// lost.
+func describeRelationshipFailure(err error) (logMessage, warning string) {
+	if _, isPhaseError := errors.AsType[*relationshipPhaseError](err); isPhaseError {
+		return "relationship discovery incomplete", err.Error()
+	}
+	return "failed to persist discovered relationships", "discovered relationships could not be saved: " + err.Error()
+}
+
+// relationshipPhaseError reports a relationship phase that lost edges — a group
+// that did not answer, or answered with a truncated response — as opposed to a
+// storage failure. The caller records its message as the job's warning, so the
+// distinction decides what the Schema page tells the reviewer.
+type relationshipPhaseError struct{ msg string }
+
+func (e *relationshipPhaseError) Error() string { return e.msg }
 
 // relationshipIncompleteMessage names how much of the relationship phase was
 // lost. It is the text a completed-but-warned job carries, so it says both the
@@ -3469,7 +3491,7 @@ func (s *Service) reconcileDiscoveredSchema(
 	// properties, so a child can contradict an inherited declaration. The install
 	// gate refuses such a pack as a whole, so reconcile the pack here instead of
 	// handing the user an install that cannot succeed.
-	s.reconcileInheritedDeclarations(objectSchemas, registeredDefs)
+	s.reconcileInheritedDeclarations(objectSchemas, registeredAncestryFrom(registered))
 
 	return reconciledDiscoveredSchema{
 		Types:                   mergedTypes,

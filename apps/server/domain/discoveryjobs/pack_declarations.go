@@ -1,6 +1,7 @@
 package discoveryjobs
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -34,12 +35,21 @@ import (
 // compared here or the pack refuses to install after this ran clean. A parent
 // that is none of the three carries no declaration and the walk stops there.
 //
-// authoritative holds the folded names whose definition is not this run's to
-// change — a registered type's row. Those are carried verbatim even when they
-// conflict, so a refusal names the project's row instead of a silent edit. The
-// same map is the ancestor source for a registered parent outside the pack; it
-// being authoritative stops the walk from *editing* it, not from reading it.
-func (s *Service) reconcileInheritedDeclarations(objects JSONMap, authoritative map[string]JSONMap) []string {
+// registered holds the project's own rows, which are not this run's to change:
+// those definitions are carried verbatim even when they conflict, so a refusal
+// names the project's row instead of a silent edit. Being authoritative stops the
+// walk from *editing* one, not from reading it — a pack type can be parented on a
+// project type registered earlier, and the gate compares it against that row's
+// *effective* schema, i.e. including what the row itself inherits.
+//
+// The row's declared edge is not in its definition. A registry row stores the
+// parent in `parent_type` and the definition in `json_schema`, and the definition
+// carries no `parent` key (schemas/type_tree_install.go says so where it renders a
+// registered row). Reading the hop out of the definition would therefore always
+// end the walk at the first registered ancestor, and a contradiction two hops up
+// — a registered Product whose own parent is a catalogue Thing — would reach
+// install unreconciled. The ancestry index below keeps the column's edge.
+func (s *Service) reconcileInheritedDeclarations(objects JSONMap, registered registeredAncestry) []string {
 	if len(objects) < 2 {
 		return nil
 	}
@@ -51,7 +61,7 @@ func (s *Service) reconcileInheritedDeclarations(objects JSONMap, authoritative 
 
 	var dropped []string
 	for _, name := range sortedMapKeys(objects) {
-		if _, isAuthoritative := authoritative[strings.ToLower(strings.TrimSpace(name))]; isAuthoritative {
+		if _, isAuthoritative := registered[strings.ToLower(strings.TrimSpace(name))]; isAuthoritative {
 			continue
 		}
 		def := objects[name]
@@ -72,11 +82,12 @@ func (s *Service) reconcileInheritedDeclarations(objects JSONMap, authoritative 
 				ancestorDef := objects[packName]
 				ancestorProps = definitionProperties(ancestorDef)
 				ancestor = definitionParent(ancestorDef)
-			} else if registered, isRegistered := authoritative[key]; isRegistered {
-				// The registered row holds a JSONMap, not a plain map: convert it
-				// so the shared definition readers see the shape they assert on.
-				ancestorProps = definitionProperties(map[string]any(registered))
-				ancestor = definitionParent(map[string]any(registered))
+			} else if row, isRegistered := registered[key]; isRegistered {
+				// The row holds a JSONMap, not a plain map: convert it so the
+				// shared definition readers see the shape they assert on. Its edge
+				// comes from the separate column, never from the definition.
+				ancestorProps = definitionProperties(map[string]any(row.definition))
+				ancestor = row.parent
 			} else if catType, inCatalogue := catalogue[key]; inCatalogue {
 				ancestorProps = catType.Properties
 				ancestor = catType.Parent
@@ -84,7 +95,7 @@ func (s *Service) reconcileInheritedDeclarations(objects JSONMap, authoritative 
 				break
 			}
 
-			label := ancestorName(key, catalogue, folded, authoritative)
+			label := ancestorName(key, catalogue, folded, registered)
 			for prop, decl := range props {
 				ancestorDecl, ok := ancestorProps[prop]
 				if !ok || declarationsAgree(decl, ancestorDecl) {
@@ -127,13 +138,13 @@ func (s *Service) catalogueAncestry() map[string]catalog.Type {
 // ancestorName resolves a folded ancestor key back to a spelling for the report:
 // the pack's own spelling when it has one, otherwise the project's registered
 // spelling, otherwise the catalogue's.
-func ancestorName(foldedName string, catalogue map[string]catalog.Type, packNames map[string]string, registered map[string]JSONMap) string {
+func ancestorName(foldedName string, catalogue map[string]catalog.Type, packNames map[string]string, registered registeredAncestry) string {
 	if name, ok := packNames[foldedName]; ok {
 		return name
 	}
-	if def, ok := registered[foldedName]; ok {
-		if name, ok := def["name"].(string); ok && strings.TrimSpace(name) != "" {
-			return strings.TrimSpace(name)
+	if row, ok := registered[foldedName]; ok {
+		if name := strings.TrimSpace(row.name); name != "" {
+			return name
 		}
 		return foldedName
 	}
@@ -141,6 +152,44 @@ func ancestorName(foldedName string, catalogue map[string]catalog.Type, packName
 		return t.Name
 	}
 	return foldedName
+}
+
+// registeredAncestry is the project's registered types as the reconcile walks
+// them: folded name → the row's declared definition and its separate parent edge.
+// One map so a caller cannot pass a definition without the edge it inherits
+// through, which is the mistake this type exists to prevent.
+type registeredAncestry map[string]registeredAncestor
+
+type registeredAncestor struct {
+	name       string
+	definition JSONMap
+	parent     string
+}
+
+// registeredAncestryFrom indexes the project's registered types by folded name.
+// A row without a definition still carries its edge: discovery compares against
+// the properties, and a row that declares none inherits whatever its ancestors
+// declare, so the walk must continue through it.
+func registeredAncestryFrom(registered []RegisteredType) registeredAncestry {
+	index := make(registeredAncestry, len(registered))
+	for _, reg := range registered {
+		key := strings.ToLower(strings.TrimSpace(reg.Name))
+		if key == "" {
+			continue
+		}
+		def := JSONMap{}
+		if len(reg.Definition) > 0 {
+			if err := json.Unmarshal(reg.Definition, &def); err != nil {
+				def = JSONMap{}
+			}
+		}
+		index[key] = registeredAncestor{
+			name:       strings.TrimSpace(reg.Name),
+			definition: def,
+			parent:     strings.TrimSpace(reg.Parent),
+		}
+	}
+	return index
 }
 
 // definitionProperties returns the mutable property map of a pack definition, or
