@@ -2,40 +2,43 @@ import SwiftUI
 
 /// Semantic type ramp for the app's primary surfaces.
 ///
-/// Sizes are authored in `mockups/app-flows/src/app.css` — the app-specific
-/// ramp, which is finer than the generic `MemoryBrand.Text` token scale (a
-/// 12–48pt web ramp). Each role is a fixed base size at the default Dynamic
-/// Type setting; `ScreenHeader` adds a scaled title size for accessibility.
-/// Prefer these over `.font(.system(size:))`; the remaining fixed-size call
-/// sites are a known migration backlog (see the P0 UI pass).
+/// Each role maps to the system text style whose size and weight match the
+/// mockup's point scale (`mockups/app-flows/src/app.css`), so the ramp scales
+/// with Dynamic Type and the accessibility text-size behaviour the app relies
+/// on is preserved. A few mockup sizes have no exact text-style match (21px →
+/// title3 20, 14px → subheadline 15, 10.5px → caption2 11) and land a point
+/// off rather than dropping the scaling. Prefer these over
+/// `.font(.system(size:))`; the remaining fixed-size call sites are a known
+/// migration backlog (see the P0 UI pass).
 enum MemoryFont {
-    /// Screen / page title in pushed-detail chrome — `.headtxt .h` (21 / 700).
-    static let screenTitle: Font = .system(size: 21, weight: .bold)
+    /// Screen / page title in pushed-detail chrome — `.headtxt .h` (21 / 700);
+    /// title3's 20pt is the nearest scaling style.
+    static let screenTitle: Font = .system(.title3, weight: .bold)
     /// Chat bubble and session-timeline turn body copy — `.ub`/`.ab`/`.ai .md`
-    /// (15 / 400). One step below the 17pt default body so long agent replies
-    /// fit more per screen.
-    static let conversationBody: Font = .system(size: 15)
+    /// (15 / 400).
+    static let conversationBody: Font = .subheadline
     /// Card and row headers (tool names, question prompts, settings rows) —
-    /// `.acard .hd .t` / `.setrow .n` (14 / 600).
-    static let cardHeader: Font = .system(size: 14, weight: .semibold)
+    /// `.acard .hd .t` / `.setrow .n` (14 / 600); subheadline's 15pt is the
+    /// nearest scaling style.
+    static let cardHeader: Font = .system(.subheadline, weight: .semibold)
     /// Secondary descriptive copy under a header — `.a2v`/`.sugrow` (13 / 400).
-    static let bodySmall: Font = .system(size: 13)
+    static let bodySmall: Font = .footnote
     /// Small label / chip (option rows, suggested-prompt chips) — (13 / 500).
-    static let label: Font = .system(size: 13, weight: .medium)
+    static let label: Font = .system(.footnote, weight: .medium)
     /// Emphasised small label (action buttons, outcome labels) — `.dbtn`
     /// (13 / 600).
-    static let labelEmphasis: Font = .system(size: 13, weight: .semibold)
+    static let labelEmphasis: Font = .system(.footnote, weight: .semibold)
     /// Secondary meta / caption text (timestamps, helper copy) — `.row .time`
-    /// (10.5 / 400).
-    static let meta: Font = .system(size: 10.5)
+    /// (10.5 / 400); caption2's 11pt is the nearest scaling style.
+    static let meta: Font = .caption2
     /// Emphasised meta (outcome labels, thinking header, the uppercase eyebrow
-    /// section labels) — (10.5 / 600). The uppercase eyebrows add `.tracking`.
-    static let metaEmphasis: Font = .system(size: 10.5, weight: .semibold)
+    /// section labels) — (10.5 / 600).
+    static let metaEmphasis: Font = .system(.caption2, weight: .semibold)
     /// Monospaced meta (room ids, argument dumps, thinking text) — `.trd span`
     /// (11 / 400 mono).
-    static let metaMono: Font = .system(size: 11, design: .monospaced)
+    static let metaMono: Font = .system(.caption2, design: .monospaced)
     /// Uppercased prominent-button label — `.startcta` (15 / 600 mono).
-    static let buttonLabel: Font = .system(size: 15, weight: .semibold, design: .monospaced)
+    static let buttonLabel: Font = .system(.subheadline, design: .monospaced, weight: .semibold)
 }
 
 /// The two speakers in a conversation, shared by the live chat (`ChatView`) and
@@ -139,7 +142,6 @@ struct ProminentButtonStyle: ButtonStyle {
         configuration.label
             .textCase(.uppercase)
             .font(MemoryFont.buttonLabel)
-            .tracking(0.3)
             .foregroundStyle(.fgOnPrimary)
             .background(.fgAccent.opacity(configuration.isPressed ? 0.75 : 1))
             .cornerRadius(.cornerRadiusSmall)
