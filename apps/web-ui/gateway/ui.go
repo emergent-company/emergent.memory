@@ -269,6 +269,10 @@ func sidebarGroupsWithMarket(base string, isOrgAdmin bool, warns sidebarWarns) [
 			Label: "Work",
 			Items: []layout.SidebarItem{
 				{Label: "Board", Href: base + "/work/board", Icon: "lucide--kanban-square"},
+				// Insights is the board's peer: same Work group, stats instead of
+				// items. lucide--chart-column matches the "numbers over time"
+				// reading and is already used elsewhere in the gateway.
+				{Label: "Insights", Href: base + "/work/insights", Icon: "lucide--chart-column"},
 				// "Work Settings": the Project group's landing entry is also
 				// labelled "Settings", and two nav links sharing one accessible
 				// name is ambiguous for screen readers and role-name selectors.

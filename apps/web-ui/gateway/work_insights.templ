@@ -1,0 +1,410 @@
+package main
+
+import (
+	"strconv"
+
+	"github.com/emergent-company/go-daisy/components/table"
+	ui "github.com/emergent-company/go-daisy/components/ui"
+)
+
+// workInsightsRegion renders the Work → Insights body (#1811): the window
+// switcher, the four headline figures, where the cycle time is spent, the daily
+// flow, what is ageing, and the paged day-by-day feed.
+//
+// It is also the htmx swap root. A window switch, a feed page and the error
+// retry all request the page URL and name this element in HX-Target, so only the
+// section is replaced — the shell, page header and nav stay put and the pushed
+// URL stays reloadable.
+templ workInsightsRegion(data workData) {
+	<section
+		id={ workInsightsRegionID }
+		data-testid="work-insights"
+		aria-label="Work insights"
+		class="flex flex-col gap-6"
+	>
+		@workInsightsToolbar(data)
+		if data.InsightsErr != nil {
+			@workInsightsError(data)
+		} else if workInsightsIsEmpty(data.Insights) {
+			@workInsightsEmpty(data)
+		} else {
+			@workInsightsStats(data)
+			<div class="grid gap-6 lg:grid-cols-2">
+				@workInsightsDwellSection(data)
+				@workInsightsActivitySection(data)
+			</div>
+			<div class="grid gap-6 lg:grid-cols-2">
+				@workInsightsBacklogSection(data)
+				@workInsightsFeedSection(data)
+			</div>
+		}
+	</section>
+}
+
+// workInsightsToolbar is the window switcher (7d / 30d / 90d) and the window's
+// headline totals. It sits inside the swap region so the active window's state
+// comes from the same render as the data under it.
+templ workInsightsToolbar(data workData) {
+	<div class="flex flex-wrap items-center justify-between gap-3">
+		<div class="flex flex-wrap items-center gap-2">
+			<div class="join" role="group" aria-label="Insights window">
+				for _, w := range workInsightsWindows {
+					{{ variant := ui.ButtonGhost
+					if w == data.InsightsWindow {
+						variant = ui.ButtonPrimary
+					} }}
+					@ui.Button(ui.ButtonProps{
+						Type:       ui.ButtonTypeLink,
+						Href:       insightsWindowHref(w, 1),
+						Variant:    variant,
+						Size:       ui.ButtonSM,
+						ExtraClass: "join-item",
+						Attrs:      insightsWindowAttrs(w, data.InsightsWindow),
+					}) {
+						{ w }
+					}
+				}
+			</div>
+			<span id={ workInsightsLoadingID } class="htmx-indicator loading loading-spinner loading-sm" aria-hidden="true"></span>
+		</div>
+		if data.Insights != nil {
+			{{ created, completed, transitioned := workInsightsActivityTotals(data.Insights.Activity.Days) }}
+			@ui.EmptyNote(ui.EmptyNoteProps{Attrs: templ.Attributes{"data-testid": "work-insights-caption"}}) {
+				{ workInsightsWindowLabel(data.InsightsWindow) } · <b>{ strconv.Itoa(created) }</b> created · <b>{ strconv.Itoa(completed) }</b> completed · <b>{ strconv.Itoa(transitioned) }</b> transitions
+			}
+		}
+	</div>
+}
+
+// workInsightsError is the section-local failure state: the header and nav stay,
+// the panel says what failed in user-facing terms, and a retry re-requests the
+// same window rather than leaving a blank region or a 500 page.
+templ workInsightsError(data workData) {
+	<div data-testid="work-insights-error" class="flex flex-col gap-3">
+		@pageErrorNotice("Insights unavailable", data.InsightsErr)
+		<div>
+			@ui.Button(ui.ButtonProps{
+				Type:    ui.ButtonTypeLink,
+				Href:    insightsWindowHref(data.InsightsWindow, 1),
+				Variant: ui.ButtonOutline,
+				Size:    ui.ButtonSM,
+				Icon:    "lucide--refresh-cw",
+				Attrs:   insightsRegionAttrs(insightsWindowHref(data.InsightsWindow, 1)),
+			}) {
+				Try again
+			}
+		</div>
+	</div>
+}
+
+// workInsightsEmpty is the empty state — nothing completed and no recorded
+// movement in the window. The switcher stays above it so the reader can widen the
+// window; the default numbers are deliberately absent (there is nothing to
+// average).
+templ workInsightsEmpty(data workData) {
+	<div data-testid="work-insights-empty">
+		@ui.EmptyState(ui.EmptyStateProps{
+			Icon:        "lucide--chart-column",
+			Title:       "Nothing has moved in this window",
+			Description: "No work item was completed in the last " + workInsightsWindowLabel(data.InsightsWindow) + ". Widen the window, or wait for items to reach done.",
+			Bordered:    true,
+		}) {
+			if data.InsightsWindow != workInsightsWindow90d {
+				@ui.Button(ui.ButtonProps{
+					Type:    ui.ButtonTypeLink,
+					Href:    insightsWindowHref(workInsightsWindow90d, 1),
+					Variant: ui.ButtonPrimary,
+					Size:    ui.ButtonSM,
+					Icon:    "lucide--arrow-right",
+					Attrs:   insightsRegionAttrs(insightsWindowHref(workInsightsWindow90d, 1)),
+				}) {
+					Widen to 90 days
+				}
+			}
+		}
+	</div>
+}
+
+// workInsightsStats is the four headline figures: average cycle time,
+// throughput, steps per item as done / open, and first-pass yield.
+templ workInsightsStats(data workData) {
+	{{ s := data.Insights }}
+	if s != nil {
+		<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="work-insights-stats">
+			@ui.StatCard(ui.StatCardProps{
+				Label:     "Avg cycle time",
+				Value:     formatStatsDays(s.CycleTime.MeanHours),
+				Helper:    "p50 " + formatStatsDays(s.CycleTime.P50Hours) + " · " + strconv.Itoa(s.CycleTime.Completed) + " completed",
+				Icon:      "lucide--timer",
+				IconColor: "text-primary",
+				Layout:    ui.StatCardLayoutMetric,
+				Attrs:     templ.Attributes{"data-stat": "cycle-time"},
+			})
+			@ui.StatCard(ui.StatCardProps{
+				Label:     "Throughput",
+				Value:     formatStatsRate(s.CycleTime.ThroughputPerWeek),
+				Helper:    "items / week · " + strconv.Itoa(s.CycleTime.Completed) + " completed",
+				Icon:      "lucide--chart-column",
+				IconColor: "text-secondary",
+				Layout:    ui.StatCardLayoutMetric,
+				Attrs:     templ.Attributes{"data-stat": "throughput"},
+			})
+			@ui.StatCard(ui.StatCardProps{
+				Label:     "Steps per item",
+				Value:     formatStatsSteps(s.Steps.Completed, s.Steps.Open),
+				Helper:    "mean steps · done / open",
+				Icon:      "lucide--arrow-right-left",
+				IconColor: "text-accent",
+				Layout:    ui.StatCardLayoutMetric,
+				Attrs:     templ.Attributes{"data-stat": "steps"},
+			})
+			@ui.StatCard(ui.StatCardProps{
+				Label:     "First-pass yield",
+				Value:     formatStatsShare(s.Rework.FirstPassYield),
+				Helper:    strconv.Itoa(s.Rework.Completed-s.Rework.Reworked) + " of " + strconv.Itoa(s.Rework.Completed) + " shipped without rework",
+				Icon:      "lucide--check-circle",
+				IconColor: "text-success",
+				Layout:    ui.StatCardLayoutMetric,
+				Attrs:     templ.Attributes{"data-stat": "first-pass-yield"},
+			})
+		</div>
+	}
+}
+
+// workInsightsDwellSection is "Where the time goes": per phase, mean dwell,
+// median, item count and share of the mean cycle. The widest share is the
+// bottleneck. The desktop table and the narrow-screen list render from the same
+// formatted rows, and the table is hidden below md so 390px never scrolls
+// sideways (ui-rule-mobile-ready).
+templ workInsightsDwellSection(data workData) {
+	{{ s := data.Insights
+	phases := insightsPhaseSummaries(s.Dwell.Phases)
+	bottleneck := workInsightsBottleneck(s) }}
+	@ui.Section("Where the time goes", ui.SectionProps{CardClass: "h-full", BodyClass: "p-0"}) {
+		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "px-4 pb-2 pt-3", Attrs: templ.Attributes{"data-testid": "work-insights-dwell-caption"}}) {
+			{ strconv.Itoa(len(phases)) } phases · shares of the { formatStatsDays(s.CycleTime.MeanHours) } mean cycle · { strconv.Itoa(insightsDwellTotal(s.Dwell.Phases)) } item-visits
+		}
+		@table.TableWithProps(table.TableProps{
+			Size:         table.TableSizeSM,
+			WrapperClass: "hidden md:block",
+			Attrs:        templ.Attributes{"data-testid": "work-insights-dwell"},
+		}) {
+			<thead>
+				<tr>
+					<th>Phase</th>
+					<th class="text-right">Avg dwell</th>
+					<th class="text-right">p50</th>
+					<th class="text-right">Items</th>
+					<th class="text-right">Share</th>
+				</tr>
+			</thead>
+			<tbody>
+				for i, p := range phases {
+					<tr>
+						<td>
+							<span class="inline-flex items-center gap-2">
+								{ p.Label }
+								if i == bottleneck && p.Share != "0%" {
+									@ui.Badge(ui.BadgeProps{Label: "bottleneck", Variant: ui.BadgeWarning, Size: ui.BadgeSizeXS})
+								}
+							</span>
+						</td>
+						<td class="text-right tabular-nums">{ p.Mean }</td>
+						<td class="text-right tabular-nums">{ p.P50 }</td>
+						<td class="text-right tabular-nums">{ strconv.Itoa(p.Count) }</td>
+						<td class="text-right">
+							<span class="inline-flex items-center justify-end gap-2">
+								<span class="h-1.5 w-16 overflow-hidden rounded-full bg-base-content/10">
+									<span class={ "block h-full rounded-full bg-primary " + p.Width }></span>
+								</span>
+								<span class="tabular-nums">{ p.Share }</span>
+							</span>
+						</td>
+					</tr>
+				}
+			</tbody>
+		}
+		<ul class="divide-y divide-line md:hidden" data-testid="work-insights-dwell-mobile">
+			for i, p := range phases {
+				<li class="flex flex-col gap-1 px-4 py-3">
+					<div class="flex items-center justify-between gap-2">
+						<span class="inline-flex items-center gap-2 font-medium">
+							{ p.Label }
+							if i == bottleneck && p.Share != "0%" {
+								@ui.Badge(ui.BadgeProps{Label: "bottleneck", Variant: ui.BadgeWarning, Size: ui.BadgeSizeXS})
+							}
+						</span>
+						<span class="text-sm tabular-nums">{ p.Share }</span>
+					</div>
+					<div class="grid grid-cols-3 gap-2 text-xs text-muted">
+						<span><span class="block text-muted-faint">Avg dwell</span>{ p.Mean }</span>
+						<span><span class="block text-muted-faint">p50</span>{ p.P50 }</span>
+						<span><span class="block text-muted-faint">Items</span>{ strconv.Itoa(p.Count) }</span>
+					</div>
+				</li>
+			}
+		</ul>
+	}
+}
+
+// workInsightsActivitySection is the flow strip: one slot per day, three series
+// (created, completed, transitions) on one shared scale, with the window totals
+// and a legend. Bars are server-rendered from the day series; there is no chart
+// script and no client state.
+templ workInsightsActivitySection(data workData) {
+	{{ s := data.Insights
+	days := s.Activity.Days
+	max := workInsightsActivityMax(days)
+	created, completed, transitioned := workInsightsActivityTotals(days) }}
+	@ui.Section("Flow", ui.SectionProps{CardClass: "h-full"}) {
+		<div data-testid="work-insights-activity">
+			<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+				<span class="text-muted">{ strconv.Itoa(created) } created · { strconv.Itoa(completed) } completed · { strconv.Itoa(transitioned) } transitions</span>
+				<span class="flex flex-wrap items-center gap-3 text-muted-strong">
+					<span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-secondary"></span>created</span>
+					<span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-accent"></span>completed</span>
+					<span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-info"></span>transitions/day</span>
+				</span>
+			</div>
+			<div class="mt-3 flex h-28 items-end gap-px" role="img" aria-label="Daily created, completed and transitioned work-item counts">
+				for _, d := range days {
+					<div class="flex h-full min-w-0 flex-1 items-end justify-center gap-px overflow-hidden" data-testid="insights-activity-day" data-date={ d.Date } title={ insightsDayTitle(d) }>
+						<span class={ "min-w-0 flex-1 rounded-t-sm bg-secondary " + workInsightsBarHeight(d.Created, max) }></span>
+						<span class={ "min-w-0 flex-1 rounded-t-sm bg-accent " + workInsightsBarHeight(d.Completed, max) }></span>
+						<span class={ "min-w-0 flex-1 rounded-t-sm bg-info " + workInsightsBarHeight(d.Transitioned, max) }></span>
+					</div>
+				}
+			</div>
+			if len(days) > 1 {
+				<div class="mt-1 flex justify-between text-xs text-muted-faint">
+					<span>{ insightsDayLabel(days[0].Date) }</span>
+					<span>{ insightsDayLabel(days[len(days)-1].Date) }</span>
+				</div>
+			}
+		</div>
+	}
+}
+
+// workInsightsBacklogSection is "Backlog age": open items per phase, bucketed by
+// how long they have waited. A 90d+ item is tinted so the tail is visible without
+// reading every number.
+templ workInsightsBacklogSection(data workData) {
+	{{ s := data.Insights
+	phases := s.Backlog.Phases }}
+	@ui.Section("Backlog age", ui.SectionProps{CardClass: "h-full"}) {
+		<div data-testid="work-insights-backlog">
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "mb-1"}) {
+				{ strconv.Itoa(insightsTotalOpen(phases)) } open across { strconv.Itoa(len(phases)) } phases
+			}
+			<ul class="divide-y divide-line">
+				for _, p := range phases {
+					<li class="flex flex-wrap items-center justify-between gap-2 py-2" data-testid="insights-backlog-phase" data-phase={ p.Phase }>
+						<span class="text-sm font-medium">{ insightsPhaseLabel(p.Phase) }</span>
+						<span class="flex flex-wrap items-center gap-1">
+							for _, b := range p.Buckets {
+								{{ variant := ui.BadgeGhost
+								if b.Bucket == "90+" && b.Count > 0 {
+									variant = ui.BadgeWarning
+								} }}
+								@ui.Badge(ui.BadgeProps{
+									Label:   insightsBucketLabel(b.Bucket) + " · " + strconv.Itoa(b.Count),
+									Variant: variant,
+									Size:    ui.BadgeSizeSM,
+								})
+							}
+						</span>
+					</li>
+				}
+			</ul>
+		</div>
+	}
+}
+
+// workInsightsFeedSection is the paged activity feed: one row per UTC day,
+// newest first, with created / completed / transitions. Paging is server-side —
+// the handler slices the returned day series and renders "Page N of M" with
+// boundary-aware prev/next links that re-request the region — so there is no
+// client-side page state.
+templ workInsightsFeedSection(data workData) {
+	{{ rows := insightsDayRows(data.InsightsDays)
+	prev := data.InsightsPage - 1
+	next := data.InsightsPage + 1 }}
+	@ui.Section("Daily activity", ui.SectionProps{CardClass: "h-full", BodyClass: "p-0"}) {
+		@table.TableWithProps(table.TableProps{
+			Size:  table.TableSizeSM,
+			Attrs: templ.Attributes{"data-testid": "work-insights-feed"},
+		}) {
+			<thead>
+				<tr>
+					<th>Day</th>
+					<th class="text-right">Created</th>
+					<th class="text-right">Completed</th>
+					<th class="text-right">Transitions</th>
+				</tr>
+			</thead>
+			<tbody>
+				for _, r := range rows {
+					<tr data-testid="insights-feed-day" data-date={ r.Date }>
+						<td>{ r.Label }</td>
+						<td class="text-right tabular-nums">{ strconv.Itoa(r.Created) }</td>
+						<td class="text-right tabular-nums">{ strconv.Itoa(r.Completed) }</td>
+						<td class="text-right tabular-nums">{ strconv.Itoa(r.Transitioned) }</td>
+					</tr>
+				}
+			</tbody>
+		}
+		<div class="flex flex-wrap items-center justify-between gap-2 border-t border-base-content/10 px-4 py-2" data-testid="work-insights-feed-pager">
+			<span class="text-xs text-muted">Page { strconv.Itoa(data.InsightsPage) } of { strconv.Itoa(data.InsightsTotalPages) } · { strconv.Itoa(data.InsightsTotalDays) } days</span>
+			<div class="flex items-center gap-1">
+				if data.InsightsPage > 1 {
+					@ui.Button(ui.ButtonProps{
+						Type:      ui.ButtonTypeLink,
+						Href:      insightsWindowHref(data.InsightsWindow, prev),
+						Variant:   ui.ButtonGhost,
+						Size:      ui.ButtonSM,
+						Icon:      "lucide--arrow-left",
+						AriaLabel: "Previous page",
+						Attrs:     insightsPagerAttrs(insightsWindowHref(data.InsightsWindow, prev), "work-insights-feed-prev"),
+					}) {
+						Previous
+					}
+				} else {
+					@ui.Button(ui.ButtonProps{
+						Type:      ui.ButtonTypeButton,
+						Variant:   ui.ButtonGhost,
+						Size:      ui.ButtonSM,
+						Icon:      "lucide--arrow-left",
+						AriaLabel: "Previous page",
+						Attrs:     templ.Attributes{"disabled": "disabled", "data-testid": "work-insights-feed-prev"},
+					}) {
+						Previous
+					}
+				}
+				if data.InsightsPage < data.InsightsTotalPages {
+					@ui.Button(ui.ButtonProps{
+						Type:      ui.ButtonTypeLink,
+						Href:      insightsWindowHref(data.InsightsWindow, next),
+						Variant:   ui.ButtonGhost,
+						Size:      ui.ButtonSM,
+						Icon:      "lucide--arrow-right",
+						AriaLabel: "Next page",
+						Attrs:     insightsPagerAttrs(insightsWindowHref(data.InsightsWindow, next), "work-insights-feed-next"),
+					}) {
+						Next
+					}
+				} else {
+					@ui.Button(ui.ButtonProps{
+						Type:      ui.ButtonTypeButton,
+						Variant:   ui.ButtonGhost,
+						Size:      ui.ButtonSM,
+						Icon:      "lucide--arrow-right",
+						AriaLabel: "Next page",
+						Attrs:     templ.Attributes{"disabled": "disabled", "data-testid": "work-insights-feed-next"},
+					}) {
+						Next
+					}
+				}
+			</div>
+		</div>
+	}
+}
