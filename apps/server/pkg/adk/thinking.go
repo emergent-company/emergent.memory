@@ -17,9 +17,27 @@ import "google.golang.org/adk/v2/model"
 //
 // The model may be wrapped (e.g. provider.TrackingModel), which implements the
 // toggle by delegating to the model it wraps.
+//
+// An explicit setting already on the model wins: if an operator turned thinking
+// on for this job (a ModelWrapper, a per-definition toggle), the reasoning is
+// what they asked for and this helper does not silently overrule it. The opt-out
+// is a default for jobs that have no opinion, not a mandate.
 func DisableThinking(llm model.LLM) {
-	if tc, ok := llm.(ThinkingConfigurator); ok {
-		off := false
-		tc.SetEnableThinking(&off)
+	tc, ok := llm.(ThinkingConfigurator)
+	if !ok {
+		return
 	}
+	if st, ok := llm.(ThinkingState); ok && st.ThinkingEnabled() != nil {
+		return
+	}
+	off := false
+	tc.SetEnableThinking(&off)
+}
+
+// ThinkingState is implemented alongside ThinkingConfigurator by models that
+// report their current setting. A nil value means "no explicit preference" (the
+// per-request default applies); a non-nil value is a deliberate choice, and
+// DisableThinking leaves it alone.
+type ThinkingState interface {
+	ThinkingEnabled() *bool
 }

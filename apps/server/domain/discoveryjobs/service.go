@@ -1028,6 +1028,10 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		if llmErr != nil {
 			s.log.Warn("enrich: could not create LLM model, skipping property enrichment", slog.Any("err", llmErr))
 		} else {
+			// A closed schema answer, not an analysis of it: see
+			// adk.DisableThinking. This path caps output at 4096 tokens, so a
+			// reasoning pass would eat the schema itself.
+			adk.DisableThinking(llm)
 			enriched, enrichErr := extraction.EnrichSchemaProperties(ctx, docText, kbPurpose, existingPack.ObjectTypeSchemas, llm)
 			if enrichErr != nil {
 				s.log.Warn("enrich: property enrichment failed, using existing schema", slog.Any("err", enrichErr))
@@ -1096,6 +1100,8 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		if llmErr != nil {
 			return nil, fmt.Errorf("create_rich: could not create LLM model: %w", llmErr)
 		}
+		// A closed schema answer, not an analysis of it (#1833).
+		adk.DisableThinking(llm)
 		generated, genErr := extraction.GenerateSchemaFromDocument(ctx, docText, kbPurpose, llm)
 		if genErr != nil {
 			return nil, fmt.Errorf("create_rich: schema generation failed: %w", genErr)
@@ -1174,6 +1180,9 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		if llmErr != nil {
 			return nil, fmt.Errorf("create_rich_combined: could not create LLM model: %w", llmErr)
 		}
+		// One closed JSON answer for object and relationship types together
+		// (#1833): this is exactly the prompt shape discovery lost its budget to.
+		adk.DisableThinking(llm)
 		generated, genErr := extraction.GenerateSchemaWithRelationships(ctx, docText, kbPurpose, llm)
 		if genErr != nil {
 			return nil, fmt.Errorf("create_rich_combined: schema generation failed: %w", genErr)
@@ -1252,6 +1261,9 @@ func (s *Service) FinalizeDiscovery(ctx context.Context, jobID, projectID uuid.U
 		if llmErr != nil {
 			return nil, fmt.Errorf("create_rich_sequential: could not create LLM model: %w", llmErr)
 		}
+		// Both calls below ask for closed schema JSON on the same model
+		// instance, so one opt-out covers them (#1833).
+		adk.DisableThinking(llm)
 
 		// Call 1: object types with properties.
 		generatedObjects, genErr := extraction.GenerateSchemaFromDocument(ctx, docText, kbPurpose, llm)

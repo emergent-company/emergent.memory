@@ -1,6 +1,10 @@
 package adk
 
-import "testing"
+import (
+	"testing"
+
+	"google.golang.org/adk/v2/model"
+)
 
 // TestDisableThinking_SetsTheOptOut pins the helper the discovery and
 // extraction jobs share: an explicit "off" reaches the model that owns the
@@ -27,4 +31,39 @@ func TestDisableThinking_LeavesNonReasoningModelsAlone(t *testing.T) {
 	m := newTestModel("test-model", TestLLMResponse{Final: "ok"})
 
 	DisableThinking(m) // must not panic or change anything
+}
+
+// TestDisableThinking_KeepsAnExplicitChoice pins that the opt-out is a default,
+// not a mandate: an operator (or a ModelWrapper, as the classifier's live test
+// uses) that turned thinking ON keeps it on. Otherwise this helper would
+// silently neuter a deliberate setting at every JSON site.
+func TestDisableThinking_KeepsAnExplicitChoice(t *testing.T) {
+	on := true
+	m := &openaiCompatibleModel{modelName: "deepseek-v4-flash", enableThinking: &on}
+
+	DisableThinking(m)
+
+	if m.enableThinking == nil || !*m.enableThinking {
+		t.Fatal("enableThinking was overridden; an explicit true must win")
+	}
+}
+
+// TestDisableThinking_AppliesWithoutAStateReporter pins the fallback: a model
+// that can be toggled but cannot report its setting is still disabled, because
+// nothing on it says the caller asked otherwise.
+type toggleOnlyModel struct {
+	model.LLM
+	got *bool
+}
+
+func (m *toggleOnlyModel) SetEnableThinking(v *bool) { m.got = v }
+
+func TestDisableThinking_AppliesWithoutAStateReporter(t *testing.T) {
+	m := &toggleOnlyModel{}
+
+	DisableThinking(m)
+
+	if m.got == nil || *m.got {
+		t.Fatalf("SetEnableThinking(%v), want an explicit false", m.got)
+	}
 }
