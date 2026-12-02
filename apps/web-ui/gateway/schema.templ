@@ -233,6 +233,16 @@ templ schemaDiscoveryJobState(job *discoveryJob) {
 				}
 			</form>
 		}
+		if job.Status == "completed" && job.Progress.Warning != "" {
+			<div class="mt-2" data-testid="schema-discovery-warning">
+				@ui.Alert(ui.AlertProps{
+					Type:    ui.AlertWarning,
+					Style:   ui.AlertStyleSoft,
+					Icon:    "lucide--alert-triangle",
+					Message: job.Progress.Warning,
+				})
+			</div>
+		}
 		if job.Status == "completed" && job.SchemaID != "" {
 			<a class="link link-primary mt-2 inline-block text-sm" href={ templ.URL("/schema/packs/" + url.PathEscape(job.SchemaID)) }>
 				Review pack

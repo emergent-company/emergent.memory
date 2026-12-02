@@ -592,6 +592,64 @@ func ensureToolCallResponsePairs(messages []openaiMessage) []openaiMessage {
 	return result
 }
 
+// applyThinkingToggle sets the vendor's thinking/CoT toggle on a request body.
+//
+// Precedence: an explicit SetEnableThinking wins in both directions; otherwise a
+// graded ReasoningEffort implies thinking is wanted (sending `thinking: disabled`
+// beside it would contradict it); otherwise thinking is disabled when the
+// request carries tools and left alone when it does not.
+func (m *openaiCompatibleModel) applyThinkingToggle(body *openaiRequest, hasTools bool) {
+	wantThinking := true
+	switch {
+	case m.enableThinking != nil:
+		wantThinking = *m.enableThinking
+	case m.reasoningEffort != "":
+		wantThinking = true
+	default:
+		wantThinking = !hasTools
+	}
+	if wantThinking {
+		return
+	}
+
+	// A tool-less request only gets a toggle when something says the model
+	// actually reasons: an explicit vendor compat, or a model name the default
+	// heuristic recognises. Before the toggle was hoisted out of the tools
+	// branch a tool-less request never carried one, and guessing
+	// chat_template_kwargs for an unrelated provider's model would send a field
+	// that provider may reject.
+	if !hasTools && m.compat.ThinkingStyle == "" && !isDeepSeekModel(m.modelName) {
+		return
+	}
+
+	// Resolve the vendor's thinking-toggle mechanism. The zero value reproduces
+	// the legacy model-name heuristic (deepseek → top-level "thinking", otherwise
+	// chat_template_kwargs).
+	style := m.compat.ThinkingStyle
+	if style == "" {
+		if isDeepSeekModel(m.modelName) {
+			style = "thinking"
+		} else {
+			style = "chat_template_kwargs"
+		}
+	}
+	switch style {
+	case "thinking", "thinking_type":
+		// DeepSeek (and other vendors using a top-level `thinking` object) toggle
+		// thinking via `{"type":"disabled"}`; they ignore chat_template_kwargs.
+		// Without this they stay in thinking mode, emit reasoning_content, and —
+		// when tools are present — require it echoed back on every turn, else 400.
+		body.Thinking = map[string]any{"type": "disabled"}
+	case "chat_template_kwargs":
+		// vLLM/Qwen3 toggles thinking via chat_template_kwargs. NOTE: must use
+		// chat_template_kwargs (vLLM-level) not top-level enable_thinking — the
+		// top-level field empties the content field.
+		body.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
+	case "none":
+		// No toggle mechanism — leave the request unchanged.
+	}
+}
+
 // GenerateContent implements model.LLM by calling the OpenAI Chat Completions API,
 // including full function/tool calling support.
 func (m *openaiCompatibleModel) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
@@ -641,51 +699,16 @@ func (m *openaiCompatibleModel) GenerateContent(ctx context.Context, req *model.
 					body.ToolChoice = "required"
 				}
 			}
-			// Disable thinking mode when tools are present — thinking mode
-			// causes the model to reason independently and ignore system prompt
-			// instructions about which tools/agents to use.
-			// If the agent definition explicitly sets EnableThinking, honour that
-			// instead of the default (disable) behaviour.
-			wantThinking := true // default: allow thinking when no tools
-			if m.enableThinking != nil {
-				wantThinking = *m.enableThinking
-			} else if m.reasoningEffort != "" {
-				// An explicit effort implies thinking is wanted; sending
-				// `thinking: disabled` alongside reasoning_effort is contradictory.
-				wantThinking = true
-			} else {
-				wantThinking = false // default: disable when tools present
-			}
-			if !wantThinking {
-				// Resolve the vendor's thinking-toggle mechanism. The zero value
-				// reproduces the legacy model-name heuristic (deepseek → top-level
-				// "thinking", otherwise chat_template_kwargs).
-				style := m.compat.ThinkingStyle
-				if style == "" {
-					if isDeepSeekModel(m.modelName) {
-						style = "thinking"
-					} else {
-						style = "chat_template_kwargs"
-					}
-				}
-				switch style {
-				case "thinking", "thinking_type":
-					// DeepSeek (and other vendors using a top-level `thinking`
-					// object) toggle thinking via `{"type":"disabled"}`; they ignore
-					// chat_template_kwargs. Without this, they stay in thinking mode,
-					// emit reasoning_content, and — because tools are present —
-					// require it echoed back on every turn, else 400.
-					body.Thinking = map[string]any{"type": "disabled"}
-				case "chat_template_kwargs":
-					// vLLM/Qwen3 toggles thinking via chat_template_kwargs. NOTE:
-					// must use chat_template_kwargs (vLLM-level) not top-level
-					// enable_thinking — the top-level field empties the content field.
-					body.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
-				case "none":
-					// No toggle mechanism — leave the request unchanged.
-				}
-			}
 		}
+
+		// Thinking toggle. The default disables chain-of-thought when tools are
+		// present — thinking mode makes the model reason independently and ignore
+		// system-prompt instructions about which tools to use. An explicit
+		// SetEnableThinking override must apply to a tool-less request as well:
+		// schema discovery sends no tools, and a reasoning model otherwise writes
+		// its chain-of-thought into the content stream and consumes the whole
+		// output budget, truncating the JSON it was asked for.
+		m.applyThinkingToggle(&body, req.Config != nil && len(req.Config.Tools) > 0)
 
 		// Apply generation config.
 		if req.Config != nil {

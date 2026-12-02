@@ -175,14 +175,15 @@ func wireTaxonomy(svc *Service) {
 // modelFactory is injected by the adk.Module registered in main.go.
 func NewService(repo *Repository, docSvc *documents.Service, cfg *config.Config, modelFactory *adk.ModelFactory, log *slog.Logger) *Service {
 	return &Service{
-		repo:         repo,
-		docSvc:       docSvc,
-		cfg:          cfg,
-		modelFactory: modelFactory,
-		log:          log.With(slog.String("scope", "discoveryjobs.svc")),
-		maxDocuments: maxDocumentsFromEnv(),
-		staleAfter:   staleJobAfterFromEnv(),
-		catalogHints: catalogHintsFromEnv(),
+		repo:          repo,
+		docSvc:        docSvc,
+		cfg:           cfg,
+		modelFactory:  modelFactory,
+		log:           log.With(slog.String("scope", "discoveryjobs.svc")),
+		maxDocuments:  maxDocumentsFromEnv(),
+		maxInputChars: maxInputCharsFromEnv(),
+		staleAfter:    staleJobAfterFromEnv(),
+		catalogHints:  catalogHintsFromEnv(),
 	}
 }
 
@@ -216,6 +217,22 @@ func maxDocumentsFromEnv() int {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
 		return DefaultDiscoveryMaxDocuments
+	}
+	return n
+}
+
+// maxInputCharsFromEnv reads the per-prompt document character budget,
+// defaulting to DefaultDiscoveryMaxInputChars. Same tolerance as
+// maxDocumentsFromEnv: a bad value falls back to the default instead of
+// failing startup.
+func maxInputCharsFromEnv() int {
+	raw := strings.TrimSpace(os.Getenv("DISCOVERY_MAX_INPUT_CHARS"))
+	if raw == "" {
+		return DefaultDiscoveryMaxInputChars
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return DefaultDiscoveryMaxInputChars
 	}
 	return n
 }
