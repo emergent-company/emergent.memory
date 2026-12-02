@@ -652,3 +652,290 @@ objectTypeSchemas:
       title: Venue Name
   required:
   - name
+# Publication and sale event kinds (batch 21). PublicationEvent carries the two
+# publication sub-kinds, so BroadcastEvent and OnDemandEvent hang off it rather
+# than off Event. ConferenceEvent and PerformingArtsEvent are schema.org
+# **pending** classes: they are in the vocabulary snapshot and resolve to Event
+# upstream, so a reader should not take them for catalogue inventions.
+- name: PublicationEvent
+  label: Publication Event
+  description: A release, broadcast or streaming event that makes a work available to an audience.
+  category: event
+  parent: Event
+  labels:
+  - publication event
+  - release event
+  - publishing event
+  ui:
+    icon: tabler--article
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: The publication event's name.
+    start_date:
+      type: date
+      description: When the publication is released (YYYY-MM-DD).
+      title: Start date
+    end_date:
+      type: date
+      description: When the publication is withdrawn (YYYY-MM-DD), if applicable.
+      title: End date
+    free:
+      type: boolean
+      description: Whether the publication is free of charge.
+    published_on:
+      type: string
+      title: Published on
+      description: Broadcast service or channel the publication is carried on, as a name.
+    url:
+      type: url
+      description: Publication or release page URL.
+  required:
+  - name
+- name: BroadcastEvent
+  label: Broadcast Event
+  description: A publication event in which a work is broadcast live or as scheduled programming.
+  category: event
+  parent: PublicationEvent
+  labels:
+  - broadcast event
+  - live broadcast
+  - tv broadcast
+  ui:
+    icon: tabler--device-tv
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The broadcast's name.
+    start_date:
+      type: date
+      description: When the broadcast starts (YYYY-MM-DD).
+      title: Start date
+    end_date:
+      type: date
+      description: When the broadcast ends (YYYY-MM-DD).
+      title: End date
+    is_live:
+      type: boolean
+      title: Live
+      description: Whether the broadcast is transmitted live.
+    broadcast_of:
+      type: string
+      title: Broadcast of
+      description: Event or programme the broadcast covers, as a name.
+    subtitle_language:
+      type: string
+      title: Subtitle language
+      description: Subtitle language, when subtitled.
+    video_format:
+      type: string
+      title: Video format
+      description: Video format or resolution the broadcast is delivered in.
+  required:
+  - name
+- name: OnDemandEvent
+  label: On-Demand Event
+  description: A publication event in which a work is available to watch or listen on demand rather than at a scheduled time.
+  category: event
+  parent: PublicationEvent
+  labels:
+  - on demand event
+  - video on demand
+  - streaming event
+  ui:
+    icon: tabler--video
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The on-demand title's name.
+    free:
+      type: boolean
+      description: Whether the title is free of charge.
+    published_on:
+      type: string
+      title: Published on
+      description: Streaming service or catalogue the title is published on, as a name.
+    url:
+      type: url
+      description: Catalogue or stream page URL.
+  required:
+  - name
+- name: ConferenceEvent
+  label: Conference Event
+  description: A conference, convention or symposium where people gather to present and discuss a field.
+  category: event
+  parent: Event
+  labels:
+  - conference event
+  - convention
+  - symposium
+  ui:
+    icon: tabler--microphone
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The conference's name.
+    start_date:
+      type: date
+      description: When the conference starts (YYYY-MM-DD).
+      title: Start date
+    end_date:
+      type: date
+      description: When the conference ends (YYYY-MM-DD).
+      title: End date
+    attendance_mode:
+      type: string
+      title: Attendance mode
+      description: How attendees participate.
+      enum:
+      - in_person
+      - online
+      - hybrid
+    venue_name:
+      type: string
+      title: Venue name
+      description: Venue or host location.
+    url:
+      type: url
+      description: Conference page or programme URL.
+  required:
+  - name
+- name: DanceEvent
+  label: Dance Event
+  description: A dance performance, recital or social dance gathering.
+  category: event
+  parent: Event
+  labels:
+  - dance event
+  - dance performance
+  - ballet
+  ui:
+    icon: tabler--music
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The dance event's name.
+    start_date:
+      type: date
+      description: When the event starts (YYYY-MM-DD).
+      title: Start date
+    end_date:
+      type: date
+      description: When the event ends (YYYY-MM-DD).
+      title: End date
+    dance_style:
+      type: string
+      title: Dance style
+      description: Dance style or tradition performed.
+    venue_name:
+      type: string
+      title: Venue name
+      description: Theatre, studio or venue name.
+  required:
+  - name
+- name: DeliveryEvent
+  label: Delivery Event
+  description: An event in which goods are delivered to a person or place.
+  category: event
+  parent: Event
+  labels:
+  - delivery event
+  - goods delivery
+  - home delivery
+  ui:
+    icon: tabler--package
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The delivery's name or reference.
+    start_date:
+      type: date
+      description: First date the delivery is available (YYYY-MM-DD).
+      title: Available from
+    end_date:
+      type: date
+      description: Last date the delivery is available (YYYY-MM-DD).
+      title: Available through
+    delivery_method:
+      type: string
+      title: Delivery method
+      description: How the goods reach the recipient.
+      enum:
+      - parcel_service
+      - locker_delivery
+      - on_site_pickup
+  required:
+  - name
+- name: PerformingArtsEvent
+  label: Performing Arts Event
+  description: A live performing-arts event such as theatre, dance or a music performance.
+  category: event
+  parent: Event
+  labels:
+  - performing arts event
+  - performing arts
+  - live performance
+  ui:
+    icon: tabler--palette
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The performance's name.
+    start_date:
+      type: date
+      description: When the performance starts (YYYY-MM-DD).
+      title: Start date
+    end_date:
+      type: date
+      description: When the performance run ends (YYYY-MM-DD).
+      title: End date
+    art_form:
+      type: string
+      title: Art form
+      description: Performing art presented, such as theatre, dance or music.
+    venue_name:
+      type: string
+      title: Venue name
+      description: Theatre, hall or venue name.
+  required:
+  - name
+- name: SaleEvent
+  label: Sale Event
+  description: An event at which goods or assets are offered for sale.
+  category: event
+  parent: Event
+  labels:
+  - sale event
+  - clearance sale
+  - discount sale
+  ui:
+    icon: tabler--tag
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The sale's name.
+    start_date:
+      type: date
+      description: When the sale starts (YYYY-MM-DD).
+      title: Start date
+    end_date:
+      type: date
+      description: When the sale ends (YYYY-MM-DD).
+      title: End date
+    venue_name:
+      type: string
+      title: Venue name
+      description: Shop, showroom or place the sale is held at.
+    url:
+      type: url
+      description: Sale page or catalogue URL.
+  required:
+  - name
