@@ -1,0 +1,611 @@
+name: schemaorg
+# The Intangible branch: the shapes that are described rather than held. A
+# channel, a role, a program, a permit and a service all exist as an agreement or
+# an entitlement, not as a physical thing, and that is why schema.org puts every
+# one of them under Intangible.
+#
+# They share a file because they are read together — a broadcast service owns the
+# channels it transmits on, an employee is a person in an organization role, a
+# membership is a person in a program tier — and because the branch had no file.
+# Three of the four groups do not hang off Intangible in this catalogue: Service is
+# anchored directly at Thing and Role is anchored directly at Thing, so only the
+# channels, the programs and the permits inherit Intangible here. Each type's
+# parent below is its schema.org parent, and the batch test pins that against the
+# vocabulary snapshot.
+objectTypeSchemas:
+- name: BroadcastChannel
+  label: Broadcast Channel
+  description: A physical or virtual channel over which a television or radio broadcast is transmitted.
+  category: media
+  parent: Intangible
+  labels:
+  - broadcast channel
+  - broadcast medium
+  ui:
+    icon: tabler--world-www
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Channel name or call sign.
+    description:
+      type: string
+      description: What the channel carries and who operates it.
+    broadcast_frequency:
+      type: string
+      title: Broadcast frequency
+      description: Frequency or channel number, e.g. '101.5 FM'.
+    url:
+      type: url
+      description: Where the channel can be listened to or watched.
+  required:
+  - name
+- name: RadioChannel
+  label: Radio Channel
+  description: A radio-frequency channel, such as a broadcast band position or a dedicated radio link.
+  category: media
+  parent: BroadcastChannel
+  labels:
+  - radio channel
+  - radio frequency
+  ui:
+    icon: tabler--microphone
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: Channel name or call sign.
+    description:
+      type: string
+      description: What the channel carries.
+    frequency:
+      type: string
+      title: Frequency
+      description: Carrier frequency, e.g. '89.9 MHz'.
+    modulation:
+      type: string
+      title: Modulation
+      description: Modulation scheme, e.g. amplitude or frequency.
+  required:
+  - name
+- name: TelevisionChannel
+  label: Television Channel
+  description: A television channel, identified by its number, call sign or network.
+  category: media
+  parent: BroadcastChannel
+  labels:
+  - television channel
+  - tv channel
+  ui:
+    icon: tabler--device-tv
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: Channel name or call sign.
+    description:
+      type: string
+      description: What the channel broadcasts.
+    channel_number:
+      type: string
+      title: Channel number
+      description: Channel number or virtual channel, e.g. '7.2'.
+    network:
+      type: string
+      title: Network
+      description: Network or owner the channel belongs to.
+  required:
+  - name
+- name: AMRadioChannel
+  label: AM Radio Channel
+  description: A radio channel that transmits on the amplitude-modulation band.
+  category: media
+  parent: RadioChannel
+  labels:
+  - am radio channel
+  - am band
+  ui:
+    icon: tabler--music
+    color: '#0369A1'
+  properties:
+    name:
+      type: string
+      description: Channel name or call sign.
+    description:
+      type: string
+      description: What the channel carries.
+    frequency:
+      type: string
+      title: Frequency
+      description: Carrier frequency in kilohertz, e.g. '1010 kHz'.
+  required:
+  - name
+- name: FMRadioChannel
+  label: FM Radio Channel
+  description: A radio channel that transmits on the frequency-modulation band.
+  category: media
+  parent: RadioChannel
+  labels:
+  - fm radio channel
+  - fm band
+  ui:
+    icon: tabler--music
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      description: Channel name or call sign.
+    description:
+      type: string
+      description: What the channel carries.
+    frequency:
+      type: string
+      title: Frequency
+      description: Carrier frequency in megahertz, e.g. '101.5 MHz'.
+  required:
+  - name
+- name: BroadcastService
+  label: Broadcast Service
+  description: A service that delivers broadcast programming to an audience over a channel or network.
+  category: commerce
+  parent: Service
+  labels:
+  - broadcast service
+  - broadcaster
+  ui:
+    icon: tabler--browser
+    color: '#2563EB'
+  properties:
+    name:
+      type: string
+      description: Service name.
+    description:
+      type: string
+      description: What the service broadcasts and to whom.
+    provider:
+      type: string
+      title: Provider
+      description: Operator or broadcaster that runs the service.
+    coverage_area:
+      type: string
+      title: Coverage area
+      description: Area or market the service reaches.
+  required:
+  - name
+- name: RadioBroadcastService
+  label: Radio Broadcast Service
+  description: A broadcast service that delivers its programming by radio.
+  category: commerce
+  parent: BroadcastService
+  labels:
+  - radio broadcast service
+  - radio broadcaster
+  ui:
+    icon: tabler--microphone
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Service name.
+    description:
+      type: string
+      description: What the service broadcasts.
+    frequency:
+      type: string
+      title: Frequency
+      description: Frequency or band the service transmits on.
+    call_sign:
+      type: string
+      title: Call sign
+      description: Licensed call sign, where the regulator assigns one.
+  required:
+  - name
+- name: CableOrSatelliteService
+  label: Cable or Satellite Service
+  description: A subscription service that delivers programming over cable or satellite infrastructure.
+  category: commerce
+  parent: Service
+  labels:
+  - cable service
+  - satellite service
+  - cable tv
+  ui:
+    icon: lucide--server
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: Service name.
+    description:
+      type: string
+      description: What the service delivers.
+    delivery_technology:
+      type: string
+      title: Delivery technology
+      description: How programming reaches the subscriber.
+      enum:
+      - cable
+      - satellite
+      - internet
+    provider:
+      type: string
+      title: Provider
+      description: Operator that runs the service.
+  required:
+  - name
+- name: LinkRole
+  label: Link Role
+  description: A role played by a link, describing what the linked resource means in context.
+  category: work
+  parent: Role
+  labels:
+  - link role
+  - hyperlink role
+  ui:
+    icon: lucide--link
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: Role name.
+    description:
+      type: string
+      description: What the link stands for.
+    target_url:
+      type: url
+      title: Target URL
+      description: Address the link points at.
+    link_text:
+      type: string
+      title: Link text
+      description: Visible text of the link.
+  required:
+  - name
+- name: OrganizationRole
+  label: Organization Role
+  description: A role a person holds within an organization, such as a board seat or a staff position.
+  category: work
+  parent: Role
+  labels:
+  - organization role
+  - org role
+  ui:
+    icon: tabler--users
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: Role name.
+    description:
+      type: string
+      description: What the role is responsible for.
+    organization:
+      type: string
+      title: Organization
+      description: Organization the role is held in.
+    start_date:
+      type: date
+      title: Start date
+      description: Date the role began (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: End date
+      description: Date the role ended (YYYY-MM-DD).
+  required:
+  - name
+- name: EmployeeRole
+  label: Employee Role
+  description: An organization role held by an employee, carrying a job title and pay.
+  category: work
+  parent: OrganizationRole
+  labels:
+  - employee role
+  - job role
+  ui:
+    icon: tabler--id-badge
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Role name.
+    description:
+      type: string
+      description: What the job entails.
+    job_title:
+      type: string
+      title: Job title
+      description: Title the employee holds.
+    salary:
+      type: string
+      title: Salary
+      description: Pay for the role, e.g. 'EUR 72,000 per year'.
+    start_date:
+      type: date
+      title: Start date
+      description: Date the employment began (YYYY-MM-DD).
+  required:
+  - name
+- name: PerformanceRole
+  label: Performance Role
+  description: A role a person performs in a creative work, such as a character in a film.
+  category: work
+  parent: Role
+  labels:
+  - performance role
+  - performer role
+  ui:
+    icon: tabler--star-half
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: Role name.
+    description:
+      type: string
+      description: What the part is.
+    character_name:
+      type: string
+      title: Character name
+      description: Character played, where the part is fictional.
+    performer:
+      type: string
+      title: Performer
+      description: Person who plays the role.
+  required:
+  - name
+- name: MemberProgram
+  label: Member Program
+  description: A program run by an organization that people or businesses can join.
+  category: work
+  parent: Intangible
+  labels:
+  - membership program
+  - member program
+  - loyalty program
+  ui:
+    icon: tabler--category
+    color: '#DB2777'
+  properties:
+    name:
+      type: string
+      description: Program name.
+    description:
+      type: string
+      description: What membership gives the member.
+    provider:
+      type: string
+      title: Provider
+      description: Organization that runs the program.
+    url:
+      type: url
+      description: Where to join.
+  required:
+  - name
+- name: MemberProgramTier
+  label: Member Program Tier
+  description: A tier within a member program, carrying the benefits and requirements of that level.
+  category: work
+  parent: Intangible
+  labels:
+  - membership tier
+  - member tier
+  - program tier
+  ui:
+    icon: lucide--layers
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: Tier name, e.g. silver or gold.
+    description:
+      type: string
+      description: What the tier gives the member.
+    program:
+      type: string
+      title: Program
+      description: Program the tier belongs to.
+    qualifying_criteria:
+      type: string
+      title: Qualifying criteria
+      description: What a member must do to reach the tier.
+  required:
+  - name
+- name: ProgramMembership
+  label: Program Membership
+  description: A member's enrolment in a program, optionally at a named tier.
+  category: work
+  parent: Intangible
+  labels:
+  - program membership
+  - membership
+  ui:
+    icon: lucide--check-circle
+    color: '#F43F5E'
+  properties:
+    name:
+      type: string
+      description: Membership name or number.
+    description:
+      type: string
+      description: What the membership entitles the member to.
+    program:
+      type: string
+      title: Program
+      description: Program the member joined.
+    member:
+      type: string
+      title: Member
+      description: Person or organization holding the membership.
+    member_id:
+      type: string
+      title: Member ID
+      description: Identifier the program issued to the member.
+  required:
+  - name
+- name: EducationalOccupationalProgram
+  label: Educational or Occupational Program
+  description: A program of study or training that prepares a person for an occupation.
+  category: education
+  parent: Intangible
+  labels:
+  - educational program
+  - occupational program
+  - training program
+  ui:
+    icon: tabler--school
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: Program name.
+    description:
+      type: string
+      description: What the program teaches.
+    provider:
+      type: string
+      title: Provider
+      description: School, university or employer that runs it.
+    program_type:
+      type: string
+      title: Program type
+      description: Kind of program, e.g. degree, certificate or apprenticeship.
+    time_to_complete:
+      type: string
+      title: Time to complete
+      description: Typical duration, e.g. '2 years'.
+  required:
+  - name
+- name: WorkBasedProgram
+  label: Work-Based Program
+  description: An occupational program that a participant completes while working, such as an apprenticeship.
+  category: education
+  parent: EducationalOccupationalProgram
+  labels:
+  - work-based program
+  - work based program
+  - apprenticeship
+  ui:
+    icon: tabler--briefcase
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Program name.
+    description:
+      type: string
+      description: What the participant learns on the job.
+    occupation:
+      type: string
+      title: Occupation
+      description: Occupation the program trains for.
+    training_salary:
+      type: string
+      title: Training salary
+      description: Pay the participant receives while training.
+    program_duration:
+      type: string
+      title: Program duration
+      description: Expected length of the program.
+  required:
+  - name
+- name: GovernmentService
+  label: Government Service
+  description: A service a government body provides to the public, such as issuing a document or running a program.
+  category: government
+  parent: Service
+  labels:
+  - government service
+  - public service
+  ui:
+    icon: tabler--building-bank
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Service name.
+    description:
+      type: string
+      description: What the service provides and to whom.
+    service_operator:
+      type: string
+      title: Service operator
+      description: Agency or office that delivers the service.
+    jurisdiction:
+      type: string
+      title: Jurisdiction
+      description: Level or area of government responsible, e.g. 'City of Vienna'.
+    url:
+      type: url
+      description: Official page for the service.
+  required:
+  - name
+- name: GovernmentPermit
+  label: Government Permit
+  description: A permit a government body issues to allow a specific activity.
+  category: government
+  parent: Permit
+  labels:
+  - government permit
+  - public permit
+  ui:
+    icon: lucide--shield-check
+    color: '#A16207'
+  properties:
+    name:
+      type: string
+      description: Permit name.
+    description:
+      type: string
+      description: What the permit allows.
+    issuing_authority:
+      type: string
+      title: Issuing authority
+      description: Body that granted the permit.
+    permit_number:
+      type: string
+      title: Permit number
+      description: Reference the authority assigned.
+    valid_until:
+      type: date
+      title: Valid until
+      description: Date the permit expires (YYYY-MM-DD).
+  required:
+  - name
+- name: Permit
+  label: Permit
+  description: An official entitlement to carry out an activity, granted by an authority.
+  category: government
+  parent: Intangible
+  labels:
+  - permit
+  - licence
+  - license
+  ui:
+    icon: lucide--file-text
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: Permit name.
+    description:
+      type: string
+      description: What the permit authorises.
+    issuing_authority:
+      type: string
+      title: Issuing authority
+      description: Authority that granted it.
+    valid_until:
+      type: date
+      title: Valid until
+      description: Date the permit expires (YYYY-MM-DD).
+    status:
+      type: string
+      title: Status
+      description: Current standing of the permit.
+      enum:
+      - active
+      - expired
+      - revoked
+      - pending
+  required:
+  - name
