@@ -15,9 +15,8 @@ import (
 )
 
 var (
-	statsNow         = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	statsWindow      = 30 * 24 * time.Hour
-	statsWindowStart = statsNow.Add(-statsWindow)
+	statsNow    = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	statsWindow = 30 * 24 * time.Hour
 )
 
 // ver builds a single version row for a work item.
@@ -336,6 +335,140 @@ func TestComputeWorkItemStats_OutOfOrderVersions(t *testing.T) {
 	require.Equal(t, 2.0, stats.Dwell.Phases[0].MeanHours)
 	require.Equal(t, "review", stats.Dwell.Phases[1].Phase)
 	require.Equal(t, 8.0, stats.Dwell.Phases[1].MeanHours)
+}
+
+// TestComputeWorkItemStats_ActivityTodayInSeriesAndTotals pins issue #1827: a
+// wall-clock window start ended the series at yesterday's clock time, so today's
+// events were accumulated into a slot the response never rendered and vanished
+// from both the series and every total summed from it. Both assertions matter —
+// one applied only to the slot list would still drop them from the totals.
+func TestComputeWorkItemStats_ActivityTodayInSeriesAndTotals(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000020"
+	// Both transitions are today: statsNow is noon UTC.
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), statsNow.Add(-2*time.Hour)),
+		ver(id, 2, strptr("review"), statsNow.Add(-time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	last := stats.Activity.Days[len(stats.Activity.Days)-1]
+	require.Equal(t, dayKey(statsNow), last.Date, "the last slot must be today")
+
+	_, _, transitioned := dayCount(stats.Activity.Days, dayKey(statsNow))
+	require.Equal(t, 2, transitioned, "today's transitions must be in today's slot")
+
+	sum := 0
+	for _, d := range stats.Activity.Days {
+		sum += d.Transitioned
+	}
+	require.Equal(t, 2, sum, "today's transitions must be in the summed series, not only a date lookup")
+}
+
+// TestComputeWorkItemStats_ActivitySlotCount pins the axis the consuming page was
+// designed against: N slots for an N-day window (it pages 10 days at a time, so a
+// short axis also gives it a ragged final page), ending on today.
+func TestComputeWorkItemStats_ActivitySlotCount(t *testing.T) {
+	cases := []struct {
+		name   string
+		window time.Duration
+		days   int
+	}{
+		{"7d", 7 * 24 * time.Hour, 7},
+		{"30d", 30 * 24 * time.Hour, 30},
+		{"90d", 90 * 24 * time.Hour, 90},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stats := computeWorkItemStats(nil, AgentWorkStatusConfig{}, statsNow, tc.window)
+
+			require.Len(t, stats.Activity.Days, tc.days)
+			require.Equal(t, "2026-12-02", stats.Activity.Days[tc.days-1].Date, "last slot is today")
+
+			first := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(tc.days - 1))
+			require.Equal(t, first.Format("2006-01-02"), stats.Activity.Days[0].Date, "first slot begins the aligned window")
+		})
+	}
+}
+
+// TestComputeWorkItemStats_ActivityWindowBoundaries pins both edges of the window.
+// The bounds are spelled out here rather than taken from the code under test, so
+// a wall-clock start (now-window = 2026-11-02T12:00Z for a 30d window at
+// 2026-12-02T12:00Z) fails the low edge: aligning the axis to midnights would
+// otherwise still record 2026-11-02T23:59Z into a bucket no slot renders.
+func TestComputeWorkItemStats_ActivityWindowBoundaries(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000021"
+	// A 30d window at statsNow is the 30 calendar days 2026-11-03 .. 2026-12-02.
+	windowStart := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name     string
+		at       time.Time
+		inWindow bool
+	}{
+		{"one second before window start", windowStart.Add(-time.Second), false},
+		{"one second after window start", windowStart.Add(time.Second), true},
+		{"one second before now", statsNow.Add(-time.Second), true},
+		{"exactly now", statsNow, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			versions := []*graph.GraphObject{ver(id, 1, strptr("ready"), tc.at)}
+			stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+			sum := 0
+			for _, d := range stats.Activity.Days {
+				sum += d.Transitioned
+			}
+			_, _, transitioned := dayCount(stats.Activity.Days, dayKey(tc.at))
+			if tc.inWindow {
+				require.Equal(t, 1, sum, "the transition must be in the summed series")
+				require.Equal(t, 1, transitioned, "and in its own day's slot")
+			} else {
+				require.Equal(t, 0, sum, "a transition outside the window must not be counted")
+				require.Equal(t, 0, transitioned)
+			}
+		})
+	}
+}
+
+// TestWorkItemWindowStart pins the derived window start, so a refactor cannot
+// reintroduce a wall-clock start: it must be UTC midnight, and the series it
+// drives must be exactly N slots from that midnight to today — at any clock time,
+// including exactly UTC midnight where a d.Before(now) loop loses a slot.
+func TestWorkItemWindowStart(t *testing.T) {
+	cases := []struct {
+		name   string
+		now    time.Time
+		window time.Duration
+		days   int
+	}{
+		{"7d at noon", statsNow, 7 * 24 * time.Hour, 7},
+		{"30d at noon", statsNow, 30 * 24 * time.Hour, 30},
+		{"90d at noon", statsNow, 90 * 24 * time.Hour, 90},
+		{"30d on the last second of the day", time.Date(2026, 12, 2, 23, 59, 59, 0, time.UTC), 30 * 24 * time.Hour, 30},
+		{"30d exactly at UTC midnight", time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC), 30 * 24 * time.Hour, 30},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := tc.now.UTC()
+			today := time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+			want := today.AddDate(0, 0, -(tc.days - 1))
+
+			start := workItemWindowStart(tc.now, tc.window)
+			require.Equal(t, want, start)
+			require.Equal(t, time.UTC, start.Location())
+			require.Zero(t, start.Hour())
+			require.Zero(t, start.Minute())
+			require.Zero(t, start.Second())
+			require.Zero(t, start.Nanosecond())
+
+			stats := computeWorkItemStats(nil, AgentWorkStatusConfig{}, tc.now, tc.window)
+			require.Len(t, stats.Activity.Days, tc.days)
+			require.Equal(t, dayKey(start), stats.Activity.Days[0].Date)
+			require.Equal(t, dayKey(tc.now), stats.Activity.Days[tc.days-1].Date)
+		})
+	}
 }
 
 func TestResolveWorkPhases(t *testing.T) {
