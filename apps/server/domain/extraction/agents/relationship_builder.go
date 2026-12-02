@@ -193,7 +193,7 @@ func (f *RelationshipBuilderFactory) CreateAgent(ctx context.Context) (agent.Age
 // CreateAgentWithSchema creates a relationship builder agent with a dynamic schema from template pack.
 // If relationshipSchemas is nil or empty, falls back to the static RelationshipExtractionSchema().
 func (f *RelationshipBuilderFactory) CreateAgentWithSchema(ctx context.Context, relationshipSchemas map[string]RelationshipSchema) (agent.Agent, error) {
-	llm, err := f.modelFactory.CreateModel(ctx)
+	llm, err := createExtractionModel(ctx, f.modelFactory)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create LLM model: %w", err)
 	}

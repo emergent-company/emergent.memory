@@ -88,6 +88,8 @@ func (j *decisionMergeJudge) JudgeSameEntity(ctx context.Context, req graph.Merg
 	if err != nil {
 		return graph.MergeJudgeVerdict{}, fmt.Errorf("create model: %w", err)
 	}
+	// A closed JSON answer, not an analysis of it: see adk.DisableThinking.
+	adk.DisableThinking(llm)
 
 	raw, err := j.completeJSON(ctx, llm, buildMergeJudgePrompt(req))
 	if err != nil {

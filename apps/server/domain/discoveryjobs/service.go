@@ -30,6 +30,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/extraction"
 	"github.com/emergent-company/emergent.memory/domain/mcp"
 	"github.com/emergent-company/emergent.memory/internal/config"
+	"github.com/emergent-company/emergent.memory/pkg/adk"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 	"github.com/emergent-company/emergent.memory/pkg/llmjson"
@@ -136,30 +137,6 @@ type modelFactory interface {
 	CreateModel(ctx context.Context) (model.LLM, error)
 }
 
-// thinkingConfigurator is the provider-neutral chain-of-thought toggle,
-// implemented by the OpenAI-compatible model in pkg/adk and by its tracking
-// wrapper. It is declared structurally here so this package does not import
-// the vendor adapter.
-type thinkingConfigurator interface {
-	SetEnableThinking(v *bool)
-}
-
-// disableThinking turns chain-of-thought off when the model supports the
-// toggle, and leaves a model that does not untouched.
-//
-// The provider layer only sends its thinking toggle on a request that carries
-// tools (pkg/adk/openai_model.go), and discovery carries none, so a reasoning
-// model reasons by default. That reasoning is returned as content and consumes
-// the whole output budget: measured on deepseek-v4-flash, 33k of a 35k-character
-// response was chain-of-thought and the JSON array was cut off after four
-// types, which forced a split retry on nearly every batch.
-func disableThinking(llm model.LLM) {
-	if tc, ok := llm.(thinkingConfigurator); ok {
-		off := false
-		tc.SetEnableThinking(&off)
-	}
-}
-
 // Service handles business logic for discovery jobs
 type Service struct {
 	repo         *Repository
@@ -252,8 +229,8 @@ func (s *Service) completeWithLLM(ctx context.Context, prompt string) (string, e
 		span.SetAttributes(attribute.String("error", err.Error()))
 		return "", fmt.Errorf("create model: %w", err)
 	}
-	// Ask for the JSON, not for an analysis of it: see disableThinking.
-	disableThinking(llmModel)
+	// Ask for the JSON, not for an analysis of it: see adk.DisableThinking.
+	adk.DisableThinking(llmModel)
 	req := &model.LLMRequest{
 		Contents: []*genai.Content{
 			genai.NewContentFromText(prompt, "user"),

@@ -105,7 +105,7 @@ func (p *TwoPhaseExtractionPipeline) Run(ctx context.Context, input TwoPhaseExtr
 		slog.Int("type_hints_count", len(input.TypeHints)),
 	)
 
-	llm, err := p.modelFactory.CreateModel(ctx)
+	llm, err := createExtractionModel(ctx, p.modelFactory)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create LLM model: %w", err)
 	}
