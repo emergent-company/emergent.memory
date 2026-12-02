@@ -54,6 +54,12 @@ func (r *Repository) WithSubjectLock(ctx context.Context, subject string, fn fun
 // Create inserts a new source and returns it. The encrypted_credentials column
 // is written but never selected back into the returned row.
 func (r *Repository) Create(ctx context.Context, src *Source) (*Source, error) {
+	// The column default is not applied to an INSERT that names the column, so a
+	// caller-built row with no policy would write '' and violate the CHECK. An
+	// unspecified policy is shared, the pre-#1701 behaviour (#1701).
+	if src.WritePolicy == "" {
+		src.WritePolicy = WritePolicyShared
+	}
 	_, err := r.db.NewInsert().
 		Model(src).
 		Exec(ctx)
@@ -73,7 +79,10 @@ func (r *Repository) Create(ctx context.Context, src *Source) (*Source, error) {
 // grant is nil for a session creator, who gets no row: its source is pushed by
 // the system sync worker (exempt from the grant check), and a ('session', NULL)
 // row would read back as the hidden wildcard migration 00268 forbids.
-func (r *Repository) CreateWithGrant(ctx context.Context, src *Source, grant *graph.SourceGrant) (*Source, error) {
+func (r *Repository) CreateWithGrant(ctx context.Context, src *Source, grant *graph.SourceGrant, principals []graph.SourceWritePrincipal) (*Source, error) {
+	if src.WritePolicy == "" {
+		src.WritePolicy = WritePolicyShared
+	}
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.NewInsert().Model(src).Exec(ctx); err != nil {
 			r.log.Error("failed to create source", logger.Error(err))
@@ -84,12 +93,42 @@ func (r *Repository) CreateWithGrant(ctx context.Context, src *Source, grant *gr
 				return err
 			}
 		}
+		if len(principals) > 0 {
+			if err := graph.ReplaceSourceWritePrincipals(ctx, tx, src.ProjectID, src.ID, principals); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return src, nil
+}
+
+// ReplaceWritePrincipals replaces a source's write-principal list (#1701). A nil
+// slice clears it. The source must exist in the project; a missing source is
+// reported as not-found rather than silently writing orphans.
+func (r *Repository) ReplaceWritePrincipals(ctx context.Context, projectID, sourceID uuid.UUID, principals []graph.SourceWritePrincipal) error {
+	return r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		ok, err := tx.NewSelect().Model((*Source)(nil)).
+			Where("id = ?", sourceID).
+			Where("project_id = ?", projectID).
+			Exists(ctx)
+		if err != nil {
+			return apperror.NewDatabase("failed to read source", err)
+		}
+		if !ok {
+			return apperror.ErrNotFound
+		}
+		return graph.ReplaceSourceWritePrincipals(ctx, tx, projectID, sourceID, principals)
+	})
+}
+
+// ListWritePrincipals returns the write principals of each requested source,
+// grouped by source, for response shaping.
+func (r *Repository) ListWritePrincipals(ctx context.Context, projectID uuid.UUID, sourceIDs []uuid.UUID) (map[uuid.UUID][]graph.SourceWritePrincipal, error) {
+	return graph.ListSourceWritePrincipals(ctx, r.db, projectID, sourceIDs)
 }
 
 // GetByID retrieves a source by id, scoped to projectID. encrypted_credentials
@@ -163,12 +202,49 @@ func (r *Repository) List(ctx context.Context, projectID uuid.UUID) ([]*Source, 
 // dead-grant source to the scheduler; the error columns would be cleared with it.
 // An explicit enable/disable is a transition and goes through UpdateStatus.
 func (r *Repository) Update(ctx context.Context, src *Source) (*Source, error) {
-	q := r.db.NewUpdate().
+	return r.update(ctx, r.db, src)
+}
+
+// UpdateWithWritePrincipals applies a settings save and, when the request named
+// a principal list, replaces it in the same transaction (#1701). The two are one
+// unit on purpose: a save that sets the exclusive policy but fails to store its
+// principals would leave a mirror nobody but the source can change — the exact
+// edit that locked the owner out in #1701. A nil principals pointer leaves the
+// stored list alone, which is what a partial form (or an API client that only
+// changed the policy) expects.
+func (r *Repository) UpdateWithWritePrincipals(ctx context.Context, src *Source, principals *[]graph.SourceWritePrincipal) (*Source, error) {
+	if principals == nil {
+		return r.Update(ctx, src)
+	}
+	var out *Source
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		updated, err := r.update(ctx, tx, src)
+		if err != nil {
+			return err
+		}
+		if err := graph.ReplaceSourceWritePrincipals(ctx, tx, src.ProjectID, src.ID, *principals); err != nil {
+			return err
+		}
+		out = updated
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// update writes the editable fields of a source. It runs on the caller's
+// connection so a caller inside a transaction gets atomicity with the rest of
+// its write.
+func (r *Repository) update(ctx context.Context, db bun.IDB, src *Source) (*Source, error) {
+	q := db.NewUpdate().
 		Model((*Source)(nil)).
 		Set("display_name = ?", src.DisplayName).
 		Set("config = ?", src.Config).
 		Set("sync_policy = ?", src.SyncPolicy).
 		Set("sync_interval_minutes = ?", src.SyncIntervalMinutes).
+		Set("write_policy = ?", src.WritePolicy).
 		Set("credential_id = ?", src.CredentialID).
 		Set("oauth_app_id = ?", src.OAuthAppID).
 		Set("updated_at = now()").

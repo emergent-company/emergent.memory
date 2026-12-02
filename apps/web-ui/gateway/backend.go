@@ -363,6 +363,12 @@ type MemoryBackend interface {
 	GetSkillCaptureProposal(ctx context.Context, id string) (*SkillCaptureProposal, error)
 	ApproveSkillCaptureProposal(ctx context.Context, id string) error
 	RejectSkillCaptureProposal(ctx context.Context, id string) error
+	// PlanSkillImport resolves a source and returns what an install would do,
+	// writing nothing.
+	PlanSkillImport(ctx context.Context, req SkillImportRequest) (*SkillImportPlan, error)
+	// InstallSkillSource confirms a plan. req.Commit is the commit the plan
+	// reported and is forwarded so memory can refuse a source that moved.
+	InstallSkillSource(ctx context.Context, req SkillImportRequest) (*SkillImportResult, error)
 	ListBackups(ctx context.Context, orgID string) ([]Backup, int, error)
 	GetBackup(ctx context.Context, orgID, backupID string) (*Backup, error)
 	CreateBackup(ctx context.Context, includeDeleted, includeChat bool, retentionDays int) (*Backup, error)

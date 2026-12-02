@@ -105,6 +105,61 @@ func TestWorkPickupMatch(t *testing.T) {
 	assert.False(t, workPickupMatch(EventTypeUpdated, declared, def, map[string]any{"properties": []string{"/body"}}))
 }
 
+// TestMatchWorkPickupIssueCreatedLane pins the created-event half of the issue
+// start gate for a *legacy* definition (no per-type work rules). The legacy
+// 4-way signal matches every created object, but a new GitHub issue is created
+// by a source delivery in the lane that delivery chose — the pack's initial
+// `backlog` lane — so `created always matches` would start a run for an issue the
+// dispatcher deliberately left idle, and the claim/start decisions would
+// disagree. A rules-based definition already matches on (objectType, status);
+// both must answer "the lane move starts it", and an assignment stays a start
+// signal for every definition.
+func TestMatchWorkPickupIssueCreatedLane(t *testing.T) {
+	legacy := makeTestAgent("a1", "coding", "p1", &ReactionConfig{ObjectTypes: []string{"GitHubIssue"}, Events: []ReactionEventType{EventTypeCreated}})
+	legacyDef := &AgentDefinition{ID: "d1", WorkConfig: AgentWorkConfig{}}
+	ruled := &AgentDefinition{ID: "d2", WorkConfig: AgentWorkConfig{ObjectRules: []AgentObjectRule{
+		{ObjectType: "GitHubIssue", Triggers: []AgentWorkTrigger{{Status: "ready"}}},
+	}}}
+	autoStart := &AgentDefinition{ID: "d3", WorkConfig: AgentWorkConfig{ObjectRules: []AgentObjectRule{
+		{ObjectType: "GitHubIssue", Triggers: []AgentWorkTrigger{{Status: "backlog"}}},
+	}}}
+
+	tests := []struct {
+		name       string
+		def        *AgentDefinition
+		objectType string
+		eventType  ReactionEventType
+		data       map[string]any
+		want       bool
+	}{
+		{"legacy waits in backlog", legacyDef, "GitHubIssue", EventTypeCreated, map[string]any{"status": "backlog"}, false},
+		{"legacy starts in ready", legacyDef, "GitHubIssue", EventTypeCreated, map[string]any{"status": "ready"}, true},
+		{"legacy does not start a review lane", legacyDef, "GitHubIssue", EventTypeCreated, map[string]any{"status": "review"}, false},
+		{"legacy unknown status is not blocked", legacyDef, "GitHubIssue", EventTypeCreated, map[string]any{}, true},
+		{"legacy other type still matches created", legacyDef, "Task", EventTypeCreated, map[string]any{"status": "backlog"}, true},
+		{"legacy assignment still starts", legacyDef, "GitHubIssue", EventTypeAssigned, map[string]any{"assignee": "coding"}, true},
+		{"no definition waits in backlog", nil, "GitHubIssue", EventTypeCreated, map[string]any{"status": "backlog"}, false},
+		{"no definition starts in ready", nil, "GitHubIssue", EventTypeCreated, map[string]any{"status": "ready"}, true},
+		{"ready rule waits in backlog", ruled, "GitHubIssue", EventTypeCreated, map[string]any{"status": "backlog"}, false},
+		{"ready rule starts in ready", ruled, "GitHubIssue", EventTypeCreated, map[string]any{"status": "ready"}, true},
+		{"backlog rule auto-starts", autoStart, "GitHubIssue", EventTypeCreated, map[string]any{"status": "backlog"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, ok := matchWorkPickup(tt.eventType, legacy, tt.def, tt.objectType, tt.data)
+			assert.Equal(t, tt.want, ok)
+		})
+	}
+
+	// A legacy definition whose declared trigger statuses name the landing lane
+	// is the opt-in: it starts on ingest exactly as before this gate.
+	opted := &AgentDefinition{ID: "d4", WorkConfig: AgentWorkConfig{TriggerStatuses: []string{"backlog"}}}
+	_, ok := matchWorkPickup(EventTypeCreated, legacy, opted, "GitHubIssue", map[string]any{"status": "backlog"})
+	assert.True(t, ok, "triggerStatuses naming backlog restores auto-start on ingest")
+	_, ok = matchWorkPickup(EventTypeStatusChanged, legacy, opted, "GitHubIssue", map[string]any{"status": "backlog"})
+	assert.True(t, ok, "a board move into the declared lane still dispatches")
+}
+
 func TestWorkPickupTriggerMetadata(t *testing.T) {
 	assert.Equal(t, map[string]any{"work_trigger_event": "created"}, workPickupTriggerMetadata(EventTypeCreated, map[string]any{}))
 	assert.Equal(t, map[string]any{"work_trigger_event": "status_changed", "work_claim_status": "todo"}, workPickupTriggerMetadata(EventTypeStatusChanged, map[string]any{"status": "todo"}))

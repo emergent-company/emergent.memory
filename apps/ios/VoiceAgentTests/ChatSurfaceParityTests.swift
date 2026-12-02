@@ -152,7 +152,7 @@ struct ChatUISurfaceTests {
     /// The `sources` card resolves its items like the reply footer resolves a
     /// citation: name from `label`, then `title`/`key`/`id`, and a link when the
     /// row names an object. Nameless items are skipped, as on the web.
-    @Test func sourcesCardItemsResolveAsSourceCitations() throws {
+    @Test func sourcesCardItemsResolveAsSourceCitations() {
         let objectID = "11111111-1111-1111-1111-111111111111"
         let items = ChatUIPropValue.array([
             .object([

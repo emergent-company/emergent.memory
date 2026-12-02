@@ -278,16 +278,21 @@ struct ChatsView: View {
             onUnarchive: { unarchive(summary) },
             onDelete: { pendingDelete = summary },
             content: {
-                NavigationLink(value: route(for: summary)) {
-                    ChatRow(summary: summary)
-                }
-                .buttonStyle(.plain)
+                // Tap and long-press live on the same view so SwiftUI keeps the
+                // two mutually exclusive: a quick tap opens the room, a hold
+                // opens the session sheet, and neither swallows the other. A
+                // `NavigationLink` here was eaten by the swipe row's
+                // simultaneous drag gesture and the row's long-press, so the
+                // room is pushed programmatically instead (the same route the
+                // session sheet's "Open" action takes).
+                ChatRow(summary: summary)
+                    .contentShape(Rectangle())
+                    .onTapGesture { open(summary) }
+                    .onLongPressGesture { sheetSummary = summary }
+                    .accessibilityAddTraits(.isButton)
             }
         )
         .listRowBackground(Color.clear)
-        .onLongPressGesture {
-            sheetSummary = summary
-        }
     }
 
     /// Opens the branch containing the chat the user currently has open, so a

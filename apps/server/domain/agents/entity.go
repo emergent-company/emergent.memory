@@ -866,18 +866,29 @@ func (d *AgentDefinition) TriggerAllowsStatus(objectType, status string) bool {
 	}
 	wc := d.WorkConfig
 	if len(wc.ObjectRules) == 0 {
-		if status == wc.ReadyStatus() {
-			return true
-		}
-		for _, s := range wc.TriggerStatusValues() {
-			if s == status {
-				return true
-			}
-		}
-		return false
+		return wc.allowsLegacyStatus(status)
 	}
 	r := wc.RuleFor(objectType)
 	return r != nil && r.MatchTrigger(status) != nil
+}
+
+// allowsLegacyStatus is the legacy pickup predicate: the ready lane is always a
+// pickup lane, and any declared trigger status joins it. It is the agent-level
+// signal a definition without per-type rules uses, and the one the sources issue
+// ingest gate applies to the lane it lands an issue in.
+func (w AgentWorkConfig) allowsLegacyStatus(status string) bool {
+	if status == "" {
+		return false
+	}
+	if status == w.ReadyStatus() {
+		return true
+	}
+	for _, s := range w.TriggerStatusValues() {
+		if s == status {
+			return true
+		}
+	}
+	return false
 }
 
 type AgentDefinition struct {

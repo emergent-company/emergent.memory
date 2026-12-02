@@ -116,11 +116,21 @@ type Client struct {
 
 // Config holds configuration for the SDK client.
 type Config struct {
-	ServerURL  string
-	Auth       AuthConfig
-	OrgID      string       // Optional: default organization ID
-	ProjectID  string       // Optional: default project ID
-	HTTPClient *http.Client // Optional: custom HTTP client (defaults to 30s timeout)
+	ServerURL string
+	Auth      AuthConfig
+	OrgID     string // Optional: default organization ID
+	ProjectID string // Optional: default project ID
+	// HTTPClient is an optional custom HTTP client; nil means the SDK default
+	// (a 30 s timeout with the credential-safe redirect policy).
+	//
+	// Its Timeout does not apply to the skill-import calls (Skills.PlanImport and
+	// Skills.ImportSource): those are sent through a client derived from this
+	// one's Transport and CheckRedirect under skills.ImportClientTimeout (120 s),
+	// which is above the server's 90 s import budget so a slow but successful
+	// source still answers with its plan instead of a client-side timeout.
+	// Lowering this field's Timeout therefore has no effect on an import; the
+	// caller's context is the bound that applies.
+	HTTPClient *http.Client
 }
 
 // AuthConfig holds authentication configuration.

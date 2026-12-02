@@ -20,6 +20,11 @@ final class HTTPChatTransport {
     /// The last turn-level failure, surfaced at the composer. The stream and
     /// ``stop()`` (in its own file) write it; the view only reads it.
     var errorMessage: String?
+    /// The last turn that failed outright (a refused request, or a `serverFailed`
+    /// frame) and cannot be recovered by waiting. The turn machinery writes it;
+    /// the view renders a failure card and restores the draft, and ``send()`` /
+    /// ``reset()`` clear it.
+    var failedTurn: FailedTurn?
     /// The open conversation: the launched one, or the id the `meta` frame
     /// reported for a new chat.
     private(set) var conversationID: String?
@@ -52,8 +57,9 @@ final class HTTPChatTransport {
     /// the view waits for that record and swaps it in
     /// (``ChatSessionView/recoverInterruptedTurn()``) instead of reloading the
     /// same truncated one. Empty text leaves this `nil`: a refused request has
-    /// nothing to recover.
-    private(set) var interruptedTurn: InterruptedTurn?
+    /// nothing to recover. Written by the turn machinery
+    /// (``recordStreamFailure(_:state:)`` and ``finishTurn``); the view reads it.
+    var interruptedTurn: InterruptedTurn?
 
     /// The last turn that ended without a reply this client could show, set once
     /// the stream is over. Nothing was ever on screen, so the recorded reply is
@@ -111,6 +117,7 @@ final class HTTPChatTransport {
             self.conversationID = conversationID
         }
         errorMessage = nil
+        failedTurn = nil
         // A newer turn owns the transcript now: a wait for the previous turn's
         // record must not reload it under this one.
         unansweredTurn = nil
@@ -166,6 +173,7 @@ final class HTTPChatTransport {
         turnTask = nil
         isStreaming = false
         errorMessage = nil
+        failedTurn = nil
         interruptedTurn = nil
         unansweredTurn = nil
         liveMessages.removeAll()
@@ -207,7 +215,8 @@ final class HTTPChatTransport {
     ) async {
         var state = TurnState(
             assistantMessageID: "http-assistant-\(UUID().uuidString)",
-            anchorMessageID: plan.anchorMessageID
+            anchorMessageID: plan.anchorMessageID,
+            userText: plan.message
         )
         var failure: Error?
         // The turn owns the run id only while it streams: once it ends (by
@@ -248,20 +257,7 @@ final class HTTPChatTransport {
         } catch {
             guard !Task.isCancelled else { return }
             failure = error
-            let message = ChatTurnFailure.message(for: error)
-            errorMessage = message
-            // Text on screen means the run got going: it is still going
-            // server-side and will be recorded when it ends, so the view can
-            // wait for the finished reply keeping what it already shows.
-            if !state.text.isEmpty {
-                interruptedTurn = InterruptedTurn(
-                    liveMessageID: state.assistantMessageID,
-                    partialText: state.text,
-                    // Remembered so settling this drop does not clear a banner a
-                    // later turn raised over the same slot.
-                    failureMessage: message
-                )
-            }
+            recordStreamFailure(ChatTurnFailure.message(for: error), state: state)
         }
         guard !Task.isCancelled else { return }
         finishTurn(state: state, failure: failure, activity: activity)
@@ -363,6 +359,9 @@ final class HTTPChatTransport {
             state.completed = true
             state.serverFailed = true
             errorMessage = message
+            // The run failed server-side: there is no record to wait for, so the
+            // failure is retryable — the card reports it and restores the draft.
+            failedTurn = FailedTurn(messageText: state.userText, errorMessage: message)
             activity.markReplyFinished()
         case let .refresh(runState): applyRunRefresh(runState)
         case .done:

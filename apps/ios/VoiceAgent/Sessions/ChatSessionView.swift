@@ -59,8 +59,10 @@ struct ChatSessionView: View {
     /// cancelled request cannot mark a conversation as loaded and leave its
     /// failure banner with no retry.
     @State var history = ChatSessionHistoryLoader()
-    @State private var messageText = ""
-    @FocusState private var keyboardFocus: Bool
+    // `internal` (not `private`) because `restoreFailedDraft(_:)` in the
+    // +Decisions extension writes both when a failed turn restores its draft.
+    @State var messageText = ""
+    @FocusState var keyboardFocus: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,6 +93,9 @@ struct ChatSessionView: View {
             .onChange(of: transport.unansweredTurn) { _, turn in
                 guard turn != nil else { return }
                 Task { await recoverUnansweredTurn() }
+            }
+            .onChange(of: transport.failedTurn) { _, turn in
+                restoreFailedDraft(turn)
             }
             .onReceive(session.objectWillChange) { _ in
                 // Only the voice room feeds the transcript from LiveKit; a text
@@ -217,15 +222,11 @@ extension ChatSessionView {
     /// must never broadcast room audio, voice sessions must be audible.
     private func applyCaptureForMode() async {
         guard session.isConnected else { return }
-        switch activeSession.mode {
-        case .voice:
-            if !localMedia.isMicrophoneEnabled {
-                await localMedia.toggleMicrophone()
-            }
-        case .text:
-            if localMedia.isMicrophoneEnabled {
-                await localMedia.toggleMicrophone()
-            }
+        // Microphone follows the mode: voice must be audible, text must never
+        // broadcast room audio.
+        let wantsMicrophone = activeSession.mode == .voice
+        if localMedia.isMicrophoneEnabled != wantsMicrophone {
+            await localMedia.toggleMicrophone()
         }
     }
 
@@ -282,7 +283,11 @@ extension ChatSessionView {
                         .padding(.horizontal, 4 * .grid)
                         .padding(.bottom, 1 * .grid)
                 }
-                if let error = transport.errorMessage {
+                if let failed = transport.failedTurn {
+                    ChatTurnFailureCard(failed: failed, onRetry: retryFailedTurn)
+                        .padding(.horizontal, 4 * .grid)
+                        .padding(.bottom, 1 * .grid)
+                } else if let error = transport.errorMessage {
                     Text(error)
                         .font(MemoryFont.meta)
                         .foregroundStyle(.fgSerious)
@@ -302,7 +307,9 @@ extension ChatSessionView {
                 ChatInputView(
                     keyboardFocus: $keyboardFocus,
                     text: $messageText,
-                    onSend: sendText,
+                    onSend: { text in
+                        _ = sendText(text)
+                    },
                     onEnqueue: enqueueText,
                     // A text turn can be cancelled: the `meta` frame or a
                     // refresh gives the run id and the transport cancels it.

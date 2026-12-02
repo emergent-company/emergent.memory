@@ -939,6 +939,17 @@ func buildChangesetObjectVersion(head *GraphObject, item *ChangesetObjectItem, s
 		version.Properties = normaliseDateProperties(version.Properties, schema)
 	}
 
+	// A push is authoritative for the record, not for the fields a person
+	// edited on it: a pinned property keeps the value the person wrote and the
+	// record is carried forward, and a pinned title keeps the head's name
+	// (#1750).
+	if sourceMirrored(head) {
+		version.Properties = preserveLocalEdits(head.Properties, version.Properties)
+		if item.Name != nil && titleIsLocallyEdited(head.Properties) {
+			version.Name = head.Name
+		}
+	}
+
 	// A source push is authoritative for its own record: the row stays
 	// source-classified with the caller as owner. A cross-owner write that holds
 	// a grant for the previous owner is an adoption instead — the caller becomes

@@ -2179,6 +2179,10 @@ routes:
       path: /api/skills
       level: auth
       note: RequireAuth
+    - method: POST
+      path: /api/skills/import
+      level: auth
+      note: RequireAuth
     - method: DELETE
       path: /api/skills/:id
       level: auth

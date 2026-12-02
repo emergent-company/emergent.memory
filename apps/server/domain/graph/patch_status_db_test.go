@@ -44,7 +44,7 @@ func patchVersionCount(t *testing.T, db bun.IDB, projectID, canonicalID uuid.UUI
 // status the object already carries must write no version at all.
 func TestPatchExplicitStatusOverridesSourceMirror(t *testing.T) {
 	ctx, svc, db, _, projectID := setupInitialStatusTest(t)
-	sourceID := uuid.New()
+	sourceID := createTestSource(t, ctx, db, projectID, "external mirror")
 	ref := graph.NewExternalRef(sourceID, "acme/repo#1506", "")
 
 	pending := "pending"
@@ -92,7 +92,7 @@ func TestPatchExplicitStatusOverridesSourceMirror(t *testing.T) {
 // over the top-level field (#2241).
 func TestPatchPropertiesStatusStillWins(t *testing.T) {
 	ctx, svc, db, _, projectID := setupInitialStatusTest(t)
-	sourceID := uuid.New()
+	sourceID := createTestSource(t, ctx, db, projectID, "external mirror")
 	ref := graph.NewExternalRef(sourceID, "acme/repo#1507", "")
 
 	pending := "pending"

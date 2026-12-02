@@ -210,14 +210,46 @@ extension ChatSessionView {
     /// A send while a turn is streaming parks the message in the queue, armed
     /// for release when that turn ends (`emergent.memory#438`); the transport
     /// would otherwise drop it.
-    func sendText(_ text: String) {
+    ///
+    /// Returns whether the text was taken — sent, or staged in the queue. A
+    /// caller that owns the composer draft (Retry) keeps it on `false` rather
+    /// than clearing text that never left.
+    @discardableResult
+    func sendText(_ text: String) -> Bool {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else { return }
+        guard !message.isEmpty else { return false }
         guard !transport.isStreaming, !transport.isRunning else {
             enqueueText(message)
-            return
+            return true
         }
-        _ = dispatchQueuedText(message)
+        return dispatchQueuedText(message)
+    }
+
+    /// Re-sends the failed turn's draft. Retry is offered only for an outright
+    /// failure (a refused request or a `serverFailed` frame) — those have no
+    /// run to wait for — and only when the turn carried text, so a
+    /// surface-action failure (no draft) is never offered a send that would drop.
+    ///
+    /// The draft is read from the composer, not from the failed turn: the
+    /// failure restored it there and the user may have edited it before tapping
+    /// Retry, so the edit is what the tap means (`emergent.memory#1742`). The
+    /// turn's own text is only the fallback for a composer that no longer holds
+    /// the draft.
+    func retryFailedTurn() {
+        messageText = ChatFailedTurnRetry.run(
+            composerText: messageText,
+            failedTurn: transport.failedTurn,
+            send: sendText
+        )
+    }
+
+    /// An outright failure restores the draft, so Retry costs no retyping. A
+    /// surface action has no draft (empty text) to hand back, so only a text
+    /// turn writes the composer and refocuses it.
+    func restoreFailedDraft(_ turn: HTTPChatTransport.FailedTurn?) {
+        guard let turn, !turn.messageText.isEmpty else { return }
+        messageText = turn.messageText
+        keyboardFocus = true
     }
 
     /// Stops the text turn in flight: the working line and spinners stop now,
@@ -227,5 +259,34 @@ extension ChatSessionView {
     func stopTextTurn() async {
         activity.stopGenerating()
         await transport.stop()
+    }
+}
+
+/// Retry on a failed-turn card: what to send, and what the composer keeps.
+///
+/// The failure restored the sent draft into the composer, which is where the
+/// user's intent lives: they may have edited it before tapping Retry
+/// (`emergent.memory#1742`), and re-sending the frozen text of the failed turn
+/// would silently ignore that edit. The turn's own text is only the fallback
+/// for a composer that no longer holds a draft.
+@MainActor
+enum ChatFailedTurnRetry {
+    /// Sends the draft (the composer's text, or the failed turn's when the
+    /// composer is empty) and returns the composer text that remains.
+    ///
+    /// A refused send — `send` returns false — leaves the composer untouched: a
+    /// retry that cleared it would cost the user the very text it was meant to
+    /// re-send. A taken one clears it, so the sent text does not sit on screen
+    /// as if it had never gone (`emergent.memory#1742`).
+    static func run(
+        composerText: String,
+        failedTurn: HTTPChatTransport.FailedTurn?,
+        send: @MainActor (String) -> Bool
+    ) -> String {
+        guard let failedTurn else { return composerText }
+        let draft = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = draft.isEmpty ? failedTurn.messageText : draft
+        guard !message.isEmpty, send(message) else { return composerText }
+        return ""
     }
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"reflect"
 	"testing"
 
 	"github.com/labstack/echo/v5"
@@ -804,5 +805,42 @@ func TestRequireAPITokenScopes_OAuthSession_BypassesCheck(t *testing.T) {
 	}
 	if !called {
 		t.Error("RequireAPITokenScopes() did not call next for OAuth session")
+	}
+}
+
+// TestCheckProjectTokenScope_RefusesIdenticallyToMiddleware proves the extracted
+// helper and the route middleware refuse a mismatched project with the same
+// payload. skills import calls the helper directly because its addressed project
+// arrives in the JSON body, not a :projectId path param (issue #1558); a drift
+// between the two refusals would make the same token mismatch answer differently
+// depending on which surface it reached.
+func TestCheckProjectTokenScope_RefusesIdenticallyToMiddleware(t *testing.T) {
+	m := &Middleware{}
+	user := &AuthUser{
+		ID:                "user-1",
+		APITokenID:        "token-1",
+		APITokenProjectID: "project-bound",
+		Scopes:            []string{"data:read"},
+	}
+
+	handler := m.RequireProjectTokenScope()(func(c *echo.Context) error { return nil })
+	c := makeEchoCtx("project-other", user)
+	mwErr := handler(c)
+
+	helperErr := CheckProjectTokenScope(user, "project-other")
+
+	mwHTTP, ok := mwErr.(*apperror.StructuredHTTPError)
+	if !ok {
+		t.Fatalf("middleware error = %T %v, want *StructuredHTTPError", mwErr, mwErr)
+	}
+	helperHTTP, ok := helperErr.(*apperror.StructuredHTTPError)
+	if !ok {
+		t.Fatalf("helper error = %T %v, want *StructuredHTTPError", helperErr, helperErr)
+	}
+	if mwHTTP.HTTPStatus != http.StatusForbidden || helperHTTP.HTTPStatus != http.StatusForbidden {
+		t.Fatalf("statuses = %d/%d, want 403/403", mwHTTP.HTTPStatus, helperHTTP.HTTPStatus)
+	}
+	if !reflect.DeepEqual(mwHTTP.Body, helperHTTP.Body) {
+		t.Fatalf("payloads differ:\n middleware: %#v\n helper:     %#v", mwHTTP.Body, helperHTTP.Body)
 	}
 }

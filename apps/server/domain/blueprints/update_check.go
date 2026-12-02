@@ -561,7 +561,7 @@ func (s *Service) fetchUpstreamManifest(ctx context.Context, projectID string, s
 	if fetcher == nil {
 		fetcher = githubfetch.New()
 	}
-	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, token)
+	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, token, "")
 	if err != nil {
 		if token == "" && isRepoNotFound(err) {
 			err = fmt.Errorf("no GitHub credential configured (repository may be private): %w", err)
@@ -638,7 +638,7 @@ func (s *Service) checkBlueprint(ctx context.Context, projectID, blueprintName s
 	if fetcher == nil {
 		fetcher = githubfetch.New()
 	}
-	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, token)
+	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, token, "")
 	if err != nil {
 		if token == "" && isRepoNotFound(err) {
 			err = fmt.Errorf("no GitHub credential configured (repository may be private): %w", err)

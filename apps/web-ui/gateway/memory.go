@@ -23,13 +23,32 @@ import (
 // address space by streaming an unbounded body.
 const maxMemoryResponseBytes = 64 << 20
 
+// memoryRequestTimeout bounds one ordinary (non-streaming) memory call. It is
+// the same number as the server's single-tarball fetch bound, which is why the
+// import call does not use it — see memoryImportRequestTimeout.
+const memoryRequestTimeout = 60 * time.Second
+
+// memoryImportRequestTimeout bounds one skill plan/install call. Design D4: the
+// server bounds the whole import request at 90 s while its tarball hop keeps a
+// 60 s ceiling, so a gateway client that expired with either would turn a slow
+// but successful import into a client-side error the person sees instead of the
+// 201 the server did manage to write. Equality is not headroom, so this must be
+// strictly greater than the server's request budget; a test pins that (and the
+// gap against the shared client), because the two numbers live in different
+// repositories and nothing else compares them.
+const memoryImportRequestTimeout = 120 * time.Second
+
 // MemoryClient is a thin HTTP client for the Memory REST API.
 // It holds no process-global credential: every request's bearer token and
 // project scope are resolved from the request's session context.
 type MemoryClient struct {
-	baseURL    string
-	projectID  string
-	http       *http.Client // non-streaming requests — short timeout
+	baseURL   string
+	projectID string
+	http      *http.Client // non-streaming requests — short timeout
+	// importHTTP is the skill plan/install client. It is separate on purpose:
+	// one import re-resolves a ref, fetches a tree and writes rows under one
+	// server-side budget, so it needs more headroom than an ordinary call.
+	importHTTP *http.Client
 	streamHTTP *http.Client // streaming (SSE) requests — no timeout; caller ctx governs lifetime
 	// shareRefSecret is the HMAC key for the X-End-User-Ref-Sig header on
 	// public share calls. Set once at construction from SHARE_REF_SECRET.
@@ -40,7 +59,8 @@ func NewMemoryClient(baseURL, projectID string) *MemoryClient {
 	return &MemoryClient{
 		baseURL:    baseURL,
 		projectID:  projectID,
-		http:       &http.Client{Timeout: 60 * time.Second},
+		http:       &http.Client{Timeout: memoryRequestTimeout},
+		importHTTP: &http.Client{Timeout: memoryImportRequestTimeout},
 		streamHTTP: &http.Client{}, // no timeout — SSE streams stay open for the run
 	}
 }
@@ -400,7 +420,7 @@ func (m *MemoryClient) do(ctx context.Context, method, path string, body any, ou
 // endpoint needs). It retries transient failures under the default policy; see
 // doWithPolicy.
 func (m *MemoryClient) doH(ctx context.Context, method, path string, body any, hdrs map[string]string, out any) error {
-	_, err := m.doWithPolicy(ctx, method, path, body, hdrs, out, memoryRetryDefault)
+	_, err := m.doWithPolicy(ctx, method, path, body, hdrs, out, memoryRetryDefault, nil)
 	return err
 }
 
@@ -408,7 +428,7 @@ func (m *MemoryClient) doH(ctx context.Context, method, path string, body any, h
 // read transport-level hints (e.g. X-Resources-Truncated) without disturbing the
 // shared retry machinery. The headers come from the last attempt.
 func (m *MemoryClient) doHResp(ctx context.Context, method, path string, body any, hdrs map[string]string, out any) (http.Header, error) {
-	return m.doWithPolicy(ctx, method, path, body, hdrs, out, memoryRetryDefault)
+	return m.doWithPolicy(ctx, method, path, body, hdrs, out, memoryRetryDefault, nil)
 }
 
 // doNoRetry issues a request exactly once, without the generic 502/503/504
@@ -416,12 +436,26 @@ func (m *MemoryClient) doHResp(ctx context.Context, method, path string, body an
 // upstream is slow or hanging — the official MCP registry — where a 502 is not
 // a transient blip worth replaying and a retry only multiplies page latency.
 func (m *MemoryClient) doNoRetry(ctx context.Context, method, path string, body any, out any) error {
-	_, err := m.doWithPolicy(ctx, method, path, body, nil, out, memoryRetryNone)
+	_, err := m.doWithPolicy(ctx, method, path, body, nil, out, memoryRetryNone, nil)
+	return err
+}
+
+// doImport issues one request on the import client (memoryImportRequestTimeout,
+// design D4). Only the client differs: the retry policy, the error parsing and
+// the session headers are the shared ones. A POST is never replayed by
+// doWithPolicy, so a confirm cannot be applied twice.
+func (m *MemoryClient) doImport(ctx context.Context, method, path string, body any, out any) error {
+	_, err := m.doWithPolicy(ctx, method, path, body, nil, out, memoryRetryDefault, m.importHTTP)
 	return err
 }
 
 // doWithPolicy performs one or more attempts of a memory request and unmarshals
 // a 2xx response into out.
+//
+// hc selects the HTTP client: nil means the shared client (m.http), and the
+// import path passes its own longer-bounded one. Everything else is shared, so a
+// caller cannot accidentally opt out of the retry or error-parsing contract by
+// choosing a client.
 //
 // Transient upstream failures — 502/503/504 responses and transport errors
 // (connection reset, EOF, TLS handshake) — are retried up to maxMemoryAttempts
@@ -430,7 +464,7 @@ func (m *MemoryClient) doNoRetry(ctx context.Context, method, path string, body 
 // classes are retried; memoryRetryNone retries neither, so a request is made
 // exactly once. The returned error is wrapped in memoryAttemptError so callers
 // can report how many attempts were made.
-func (m *MemoryClient) doWithPolicy(ctx context.Context, method, path string, body any, hdrs map[string]string, out any, policy memoryRetryPolicy) (http.Header, error) {
+func (m *MemoryClient) doWithPolicy(ctx context.Context, method, path string, body any, hdrs map[string]string, out any, policy memoryRetryPolicy, hc *http.Client) (http.Header, error) {
 	// Marshal the body once; a fresh reader is rebuilt per attempt in doOnce so
 	// a *bytes.Reader consumed by an earlier attempt can never be replayed
 	// empty.
@@ -457,7 +491,7 @@ func (m *MemoryClient) doWithPolicy(ctx context.Context, method, path string, bo
 	for attempt := range maxMemoryAttempts {
 		attempts = attempt + 1
 		var retryAfter time.Duration
-		status, raw, retryAfter, hdr, lastErr = m.doOnce(ctx, method, path, rdBuf, body != nil, hdrs)
+		status, raw, retryAfter, hdr, lastErr = m.doOnceWith(ctx, hc, method, path, rdBuf, body != nil, hdrs)
 		if lastErr != nil {
 			// A transport error is transient: retry it for an idempotent
 			// request on the same terms as a 5xx status, but fail fast for
@@ -518,14 +552,22 @@ func (m *MemoryClient) doWithPolicy(ctx context.Context, method, path string, bo
 	return hdr, json.Unmarshal(raw, out)
 }
 
-// doOnce performs one HTTP attempt and returns the response status, body and
+// doOnce performs one HTTP attempt with the shared client. It is the form the
+// rest of the client (and its tests) use; a caller that needs a different bound
+// for one class of request calls doOnceWith.
+func (m *MemoryClient) doOnce(ctx context.Context, method, path string, body []byte, hasBody bool, hdrs map[string]string) (status int, raw []byte, retryAfter time.Duration, hdr http.Header, err error) {
+	return m.doOnceWith(ctx, nil, method, path, body, hasBody, hdrs)
+}
+
+// doOnceWith performs one HTTP attempt and returns the response status, body and
 // any Retry-After delay. The response body is always closed before returning,
 // so retries never leak connections.
 //
-// body is the already-marshalled request payload (nil when the request has
-// none); a fresh bytes.Reader is built here for every call, so each retry
-// attempt sends the complete payload rather than a consumed one.
-func (m *MemoryClient) doOnce(ctx context.Context, method, path string, body []byte, hasBody bool, hdrs map[string]string) (status int, raw []byte, retryAfter time.Duration, hdr http.Header, err error) {
+// hc selects the client (nil = the shared one). body is the already-marshalled
+// request payload (nil when the request has none); a fresh bytes.Reader is built
+// here for every call, so each retry attempt sends the complete payload rather
+// than a consumed one.
+func (m *MemoryClient) doOnceWith(ctx context.Context, hc *http.Client, method, path string, body []byte, hasBody bool, hdrs map[string]string) (status int, raw []byte, retryAfter time.Duration, hdr http.Header, err error) {
 	var rd io.Reader
 	if hasBody {
 		rd = bytes.NewReader(body)
@@ -544,8 +586,17 @@ func (m *MemoryClient) doOnce(ctx context.Context, method, path string, body []b
 	for k, v := range sessionHeaders(ctx) {
 		req.Header.Set(k, v)
 	}
+	client := hc
+	if client == nil {
+		client = m.http
+	}
+	if client == nil {
+		// A zero-value client (a test that only exercises token/project
+		// resolution) still gets a usable transport rather than a nil panic.
+		client = http.DefaultClient
+	}
 	span := sentry.StartSpan(ctx, "http.client", sentry.WithDescription(method+" "+path))
-	resp, err := m.http.Do(req)
+	resp, err := client.Do(req)
 	span.Finish()
 	if err != nil {
 		return 0, nil, 0, nil, err

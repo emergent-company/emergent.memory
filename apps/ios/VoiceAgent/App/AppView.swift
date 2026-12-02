@@ -32,9 +32,14 @@ struct AppView: View {
         .environment(\.namespace, namespace)
         #if os(visionOS)
             .ornament(attachmentAnchor: .scene(.bottom)) {
-                if session.isConnected {
-                    ControlBar(chat: $chat)
-                        .glassBackgroundEffect()
+                VStack(spacing: 4 * .grid) {
+                    VoiceConnectionBar(state: controller.voiceConnection) {
+                        await controller.retry()
+                    }
+                    if session.isConnected {
+                        ControlBar(chat: $chat)
+                            .glassBackgroundEffect()
+                    }
                 }
             }
             .alert(
@@ -45,13 +50,19 @@ struct AppView: View {
             }
         #else
             .safeAreaInset(edge: .bottom) {
-                if session.isConnected, !keyboardFocus {
-                    ControlBar(chat: $chat)
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .bottom).combined(with: .opacity),
-                            removal: .opacity
-                        ))
+                VStack(spacing: 4 * .grid) {
+                    VoiceConnectionBar(state: controller.voiceConnection) {
+                        await controller.retry()
+                    }
+                    if session.isConnected, !keyboardFocus {
+                        ControlBar(chat: $chat)
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .opacity
+                            ))
+                    }
                 }
+                .animation(.default, value: controller.voiceConnection)
             }
         #endif
             .background(.bg1)

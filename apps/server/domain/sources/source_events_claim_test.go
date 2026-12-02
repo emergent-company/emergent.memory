@@ -309,3 +309,104 @@ func TestIssueClaimGate(t *testing.T) {
 		})
 	}
 }
+
+// TestClaimIssueForRunStartClaimsAnIdempotentIssue is the run-start half of
+// issue #1729: the agents domain calls this core when a source-dispatched board
+// item starts its run, with the source's own App rather than a webhook payload.
+// The first call performs the claim (the issue the ingest path left free is
+// claimed now); a second call on the now-claimed issue writes nothing.
+func TestClaimIssueForRunStartClaimsAnIdempotentIssue(t *testing.T) {
+	keyHex, err := cryptoutil.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes, err := hex.DecodeString(keyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedKey, err := SealSourceBlob(keyBytes, claimTestRSAKeyPEM(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sourceID := uuid.New()
+	claimed := false
+	writes := 0
+	var writePaths []string
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			writePaths = append(writePaths, r.URL.Path)
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/42/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/issues/7":
+			labels := `[]`
+			assignees := `[]`
+			if claimed {
+				labels = `[{"name":"status: in-progress"},{"name":"manager: memory-coding"},{"name":"claimed-by: ` + sourceID.String() + `"}]`
+				assignees = `[{"login":"mkucharz"}]`
+			}
+			_, _ = w.Write([]byte(`{"number":7,"title":"fix","state":"open","labels":` + labels + `,"assignees":` + assignees + `}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/7/labels":
+			writes++
+			claimed = true
+			_, _ = w.Write([]byte(`[{"name":"status: in-progress"},{"name":"manager: memory-coding"},{"name":"claimed-by: ` + sourceID.String() + `"}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/7/assignees":
+			writes++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/7/comments":
+			writes++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":1}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/labels/"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/labels":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+
+	d := NewSourceEventDispatcher(nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.key = keyBytes
+	d.apiBaseURL = fake.URL
+	d.minter = githubapp.NewTokenMinter(fake.URL, fake.Client())
+	d.newClient = func(_, token string) *githubapp.Client {
+		return githubapp.NewClient(fake.URL, token, fake.Client())
+	}
+
+	src := &Source{Config: map[string]any{"assignee_login": "mkucharz"}}
+	src.ID = sourceID
+	app := &SourceApp{AppID: 99, PrivateKeyEncrypted: sealedKey}
+
+	claim, err := d.claimIssueFor(context.Background(), src, app, 42, "owner/repo", 7, "coding-agent", true, nil)
+	if err != nil {
+		t.Fatalf("run-start claim: %v", err)
+	}
+	if claim.foreign || claim.degraded != "" {
+		t.Fatalf("claim = %+v, want a healthy own claim", claim)
+	}
+	if writes != 3 {
+		t.Fatalf("claim writes = %d (%v), want assign + labels + receipt", writes, writePaths)
+	}
+
+	// A second dispatch of the same item must observe the claim and write
+	// nothing: the claim is idempotent.
+	before := writes
+	claim, err = d.claimIssueFor(context.Background(), src, app, 42, "owner/repo", 7, "coding-agent", true, nil)
+	if err != nil {
+		t.Fatalf("idempotent run-start claim: %v", err)
+	}
+	if !claim.ours {
+		t.Fatal("the second claim must observe the issue as ours")
+	}
+	if writes != before {
+		t.Fatalf("claim writes = %d after the second claim, want no write", writes-before)
+	}
+}

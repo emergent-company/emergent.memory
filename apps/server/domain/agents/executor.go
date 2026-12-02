@@ -859,6 +859,16 @@ type ExecuteRequest struct {
 	// through the store. Callers never set it.
 	SkillLayout *skills.SkillLayout
 
+	// SkillNeedsSandbox names the matched skills whose stored file set contains
+	// an executable, for a run that has NO workspace: their scripts cannot run
+	// here, so the <available_skills> block, the skill tool's description and
+	// the skill tool's result all say so. It is computed once per run by
+	// runPipeline from one file-metadata read (skills.SkillsNeedingSandbox) and
+	// is nil whenever the run has a workspace, where the scripts do run. Keeping
+	// it on the request is what makes the two catalog builders — built at two
+	// points of one runPipeline — agree about a skill. Callers never set it.
+	SkillNeedsSandbox map[string]bool
+
 	// UserID is the authenticated user who initiated this run (empty for system/background runs).
 	// Passed to ask_user tool so notifications target the correct user.
 	UserID string
@@ -3812,6 +3822,13 @@ func (ae *AgentExecutor) runPipeline(
 	// happened to carry — a resume or re-wake must never upgrade trust.
 	req.TrustedInternal = run.TrustedInternal
 
+	// Which of this run's skills cannot run their scripts is decided ONCE, here,
+	// before either catalog builder: the skill tool's description (built from
+	// the tool resolution below) and the system instruction (built by
+	// resolveInstruction) would otherwise each read the file map, and a skill
+	// that changed between the two reads would be advertised two ways.
+	req.SkillNeedsSandbox = ae.resolveSkillNeedsSandbox(ctx, req, wsResult)
+
 	// Expose the parent stream's subagent emitter to tools that dispatch child
 	// runs (trigger_agent), so their lifecycle can be projected onto the same
 	// chat stream as spawned children.
@@ -6114,6 +6131,9 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 		Skills:           skillNames,
 		AutoLoadSkills:   req.AgentDefinition.AutoLoadSkills,
 		Layout:           req.SkillLayout,
+		// The run's one file-map read: nil for a run with a workspace, otherwise
+		// the skills whose scripts cannot run here (see runPipeline).
+		NeedsSandbox: req.SkillNeedsSandbox,
 	}
 
 	return skills.BuildSkillTool(ctx, deps)
@@ -6780,6 +6800,11 @@ func (ae *AgentExecutor) buildSkillsSystemPrompt(req ExecuteRequest) string {
 		fmt.Fprintf(&b, "  - %s: %s\n", s.Name, s.Description)
 		if dir := req.SkillLayout.PathFor(s.Name); dir != "" {
 			fmt.Fprintf(&b, "    supporting files are on disk at %s: %s\n", dir, req.SkillLayout.FileList(s.Name, 20))
+		}
+		// The same note, in the same words, as this run's skill tool
+		// description carries: both read req.SkillNeedsSandbox.
+		if req.SkillNeedsSandbox[s.Name] {
+			fmt.Fprintf(&b, "    scripts: %s\n", skills.SandboxUnavailableNote)
 		}
 	}
 	b.WriteString("</available_skills>\n\n")

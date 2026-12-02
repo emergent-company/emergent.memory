@@ -51,11 +51,19 @@ struct AudioOptionsSheet: View {
         .onAppear { selectedMode = audioOptions.voiceProcessingMode }
     }
 
+    /// Applies the selection and closes only when it took effect: a failure
+    /// keeps the popover open so its error row is readable instead of being
+    /// dismissed unread.
+    private func applySelection() {
+        if audioOptions.apply(selectedMode) {
+            dismiss()
+        }
+    }
+
     /// Styled as the primary action, matching the start screen button.
     private func applyButton() -> some View {
         Button {
-            audioOptions.apply(selectedMode)
-            dismiss()
+            applySelection()
         } label: {
             HStack {
                 Spacer()

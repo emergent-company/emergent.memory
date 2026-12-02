@@ -563,7 +563,7 @@ func (b *Blueprinter) dryRunSkills(skills []SkillFile) []BlueprintsResult {
 		if len(sk.Files) > 0 {
 			files = fmt.Sprintf(" with %d supporting file(s)", len(sk.Files))
 		}
-		fmt.Fprintf(b.out, "[dry-run] would %s skill %q%s (%s)\n", action, sk.Name, files, sk.SourceFile)
+		_, _ = fmt.Fprintf(b.out, "[dry-run] would %s skill %q%s (%s)\n", action, sk.Name, files, sk.SourceFile)
 		results = append(results, BlueprintsResult{
 			ResourceType: "skill",
 			Name:         sk.Name,
@@ -830,7 +830,7 @@ func PrintInspect(
 		if len(sk.Files) > 0 {
 			files = fmt.Sprintf(" (%d supporting file(s))", len(sk.Files))
 		}
-		fmt.Fprintf(out, "Skill %q%s%s\n", sk.Name, desc, files)
+		_, _ = fmt.Fprintf(out, "Skill %q%s%s\n", sk.Name, desc, files)
 	}
 	if len(skills) > 0 {
 		fmt.Fprintln(out)

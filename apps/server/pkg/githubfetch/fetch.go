@@ -1,13 +1,16 @@
-// Package githubfetch downloads and safely extracts a GitHub repository
-// tarball. It exists so more than one domain can fetch a repository without
-// importing another domain: blueprints own blueprint manifests, skills own
-// skill bundles, and both need exactly the same codeload rule — a fixed
-// codeload.github.com origin, an https redirect policy bound to that host, a
-// bounded download, and an extraction that refuses symlinks and every
-// non-regular entry.
+// Package githubfetch downloads and safely extracts an archive for an import.
+// It exists so more than one domain can fetch content without importing another
+// domain: blueprints own blueprint manifests, skills own skill bundles.
 //
-// The fetch is domain-neutral: it returns the path of the extracted tree (and a
-// cleanup function) and leaves manifest and bundle parsing to the caller.
+// It has two entry points, with deliberately different rules. Fetcher is the
+// GitHub one and is unchanged: a fixed codeload.github.com origin, an https
+// redirect policy bound to that host, a bounded download, and an extraction that
+// refuses symlinks and every non-regular entry. ArchiveFetcher serves the generic
+// form — a caller-supplied .zip or .tar.gz URL — and is therefore reachable only
+// through an operator allowlist, guarded by internal/outbound.
+//
+// Both are domain-neutral: they return the path of the extracted tree (and a
+// cleanup function) and leave manifest and bundle parsing to the caller.
 package githubfetch
 
 import (
@@ -18,9 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -32,11 +37,18 @@ import (
 // GitHub tarball fetch limits. These bound the resources a single fetch can
 // consume: the compressed download, the total uncompressed bytes, and the
 // number of archive entries. Exceeding any of them aborts the fetch with 413.
+//
+// They are exported because a caller that can see the archive's contents before
+// downloading it — the skill import plan reads the repository tree — has to
+// predict the same refusal instead of promising an install the fetch then
+// answers 413 for. The compressed size is the exception: it is only known once
+// the archive is downloaded, so no plan can predict it.
 const (
-	maxArchiveBytes   int64 = 50 << 20  // 50 MiB compressed tarball
-	maxExtractedBytes int64 = 200 << 20 // 200 MiB total uncompressed
-	maxArchiveFiles         = 20000
-	fetchTimeout            = 60 * time.Second
+	MaxArchiveBytes   int64 = 50 << 20  // 50 MiB compressed tarball
+	MaxExtractedBytes int64 = 200 << 20 // 200 MiB total uncompressed
+	MaxArchiveFiles         = 20000
+
+	fetchTimeout = 60 * time.Second
 
 	codeloadHost = "codeload.github.com"
 )
@@ -105,13 +117,13 @@ func NewWith(cfg Config) *Fetcher {
 		cfg.AllowedHost = codeloadHost
 	}
 	if cfg.MaxArchiveBytes == 0 {
-		cfg.MaxArchiveBytes = maxArchiveBytes
+		cfg.MaxArchiveBytes = MaxArchiveBytes
 	}
 	if cfg.MaxExtractedBytes == 0 {
-		cfg.MaxExtractedBytes = maxExtractedBytes
+		cfg.MaxExtractedBytes = MaxExtractedBytes
 	}
 	if cfg.MaxFiles == 0 {
-		cfg.MaxFiles = maxArchiveFiles
+		cfg.MaxFiles = MaxArchiveFiles
 	}
 	f := &Fetcher{
 		baseURL:         cfg.BaseURL,
@@ -153,15 +165,33 @@ func (f *Fetcher) newClient(base *http.Client) *http.Client {
 	return c
 }
 
-// Fetch downloads the repository tarball for org/repo at ref, extracts it
-// safely underneath a fresh temp directory, and returns the root (the single
-// top-level directory of the archive, when present) plus a cleanup function.
+// Fetch downloads the repository tarball for org/repo at ref, extracts the
+// subtree at repoPath underneath a fresh temp directory, and returns that
+// subtree's root plus a cleanup function. repoPath is repository-relative and
+// "" means the whole repository, which returns the archive's single top-level
+// directory (when present) exactly as it always has.
+//
+// Scoping to a subtree is what lets a repository with a symlink anywhere outside
+// the requested path still be imported: entries outside repoPath are ignored
+// rather than refused, so a vendored tree, a `latest -> v2` docs link or a
+// `LICENSE -> ../LICENSE` elsewhere in the repository cannot block installing
+// one skill. Every entry inside repoPath keeps the strict rules — links,
+// non-regular entries, absolute/traversal paths, and the caps are all still
+// enforced there. An unsafe path anywhere is still refused rather than
+// extracted, and the whole-repository caller (repoPath "") sees exactly today's
+// behaviour.
+//
 // token, when non-empty, is sent as an Authorization header and is never
 // logged.
 //
 // The request URL is checked against the allowlisted host before any request is
 // made, so a fetch pointed at any other origin is refused rather than dialled.
-func (f *Fetcher) Fetch(ctx context.Context, org, repo, ref, token string) (string, func(), error) {
+func (f *Fetcher) Fetch(ctx context.Context, org, repo, ref, token, repoPath string) (string, func(), error) {
+	prefix, err := normalizeRepoPrefix(repoPath)
+	if err != nil {
+		return "", func() {}, err
+	}
+
 	archiveURL := f.baseURL + "/" + org + "/" + repo + "/tar.gz/" + ref
 
 	u, err := url.Parse(archiveURL)
@@ -234,7 +264,7 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, ref, token string) (stri
 		cleanup()
 		return "", func() {}, apperror.NewInternal("failed to create extraction directory", err)
 	}
-	if err := extractArchiveSafe(in, extractDir, f.maxFiles, f.maxExtractBytes); err != nil {
+	if err := extractArchiveScoped(in, extractDir, f.maxFiles, f.maxExtractBytes, prefix); err != nil {
 		cleanup()
 		return "", func() {}, err
 	}
@@ -244,7 +274,49 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, ref, token string) (stri
 		cleanup()
 		return "", func() {}, apperror.NewBadRequest("invalid repository archive: no blueprint files")
 	}
+	if prefix != "" {
+		// The requested subtree lives under the archive's wrapper directory
+		// (`<repo>-<ref>/`), so it is the wrapper root plus the prefix. A
+		// prefix with nothing extracted under it is the caller's error, not an
+		// empty install: the archive was read successfully and did not contain
+		// the path the plan named.
+		root = filepath.Join(root, filepath.FromSlash(prefix))
+		if info, statErr := os.Stat(root); statErr != nil || !info.IsDir() {
+			cleanup()
+			return "", func() {}, apperror.NewBadRequest(fmt.Sprintf(
+				"invalid repository archive: no files under %q", prefix))
+		}
+	}
 	return root, cleanup, nil
+}
+
+// normalizeRepoPrefix validates the repository-relative subtree a caller wants
+// extracted. "" (and ".") mean the whole repository. A prefix is a directory
+// path inside the repository, so an absolute path or one with a ".." segment is
+// refused before any request is made rather than resolved.
+func normalizeRepoPrefix(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(p, "/") || filepath.IsAbs(p) {
+		return "", invalidRepoPrefix(p)
+	}
+	cleaned := path.Clean(p)
+	if cleaned == "." {
+		return "", nil
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", invalidRepoPrefix(p)
+	}
+	return cleaned, nil
+}
+
+// invalidRepoPrefix names the path in the refusal, because the caller's own
+// string is the only thing it can act on.
+func invalidRepoPrefix(p string) *apperror.Error {
+	return apperror.NewBadRequest(fmt.Sprintf(
+		"invalid repository path %q: it must be a relative path inside the repository", p))
 }
 
 // ExtractArchive extracts a tar or tar.gz stream under dest with the production
@@ -253,16 +325,46 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, ref, token string) (stri
 // is responsible for removing it. It exists for a consumer that already holds
 // the archive bytes (a marketplace canonical bundle) rather than a URL.
 func ExtractArchive(r io.Reader, dest string) error {
-	return extractArchiveSafe(r, dest, maxArchiveFiles, maxExtractedBytes)
+	return extractArchiveSafe(r, dest, MaxArchiveFiles, MaxExtractedBytes)
 }
 
-// extractArchiveSafe extracts an archive stream under dest, rejecting path
-// traversal, absolute paths, links and every special entry (devices, fifos),
-// and enforcing entry-count and total-byte caps. PAX metadata headers are
-// skipped, not refused: a real GitHub tarball opens with one. It accepts
-// gzip-compressed and plain tar streams (the GitHub tarball is gzipped; a
-// marketplace canonical bundle may be either).
+// ExtractArchiveFile extracts an archive already downloaded to path under dest.
+// Unlike ExtractArchive it dispatches on the file's content — zip magic,
+// otherwise the tar path, which accepts gzip-compressed and plain tar — so a
+// caller that streams its bytes to disk while hashing them (a marketplace or
+// well-known artifact, verified against an advertised digest before anything is
+// extracted) gets the same behaviour ArchiveFetcher applies to a downloaded
+// archive, without holding it in memory. The caps are the production import
+// limits, and the caller owns dest.
+func ExtractArchiveFile(path, dest string) error {
+	return extractFileSafe(path, dest, MaxArchiveFiles, MaxExtractedBytes)
+}
+
+// extractArchiveSafe extracts a whole archive stream under dest. It is the
+// whole-repository form of extractArchiveScoped: every entry is in scope.
 func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) error {
+	return extractArchiveScoped(r, dest, maxFiles, maxBytes, "")
+}
+
+// extractArchiveScoped extracts an archive stream under dest, rejecting path
+// traversal, absolute paths, links and every special entry (devices, fifos) in
+// scope, and enforcing entry-count and total-byte caps over what it extracts.
+// prefix is a repository-relative subtree ("" = the whole archive); an entry
+// outside it is ignored, so a link elsewhere in the repository does not block an
+// import that does not name it.
+//
+// Every entry's path is still checked for absolute/traversal names before the
+// scope test: a hostile entry is refused wherever it sits in the archive, not
+// silently skipped because the caller asked for another subtree.
+//
+// A codeload archive wraps every entry in one `<repo>-<ref>/` directory, which a
+// caller's prefix never names, so the scope comparison strips exactly one
+// leading segment (see repoRelativeEntryPath).
+//
+// PAX metadata headers are skipped, not refused: a real GitHub tarball opens
+// with one. It accepts gzip-compressed and plain tar streams (the GitHub tarball
+// is gzipped; a marketplace canonical bundle may be either).
+func extractArchiveScoped(r io.Reader, dest string, maxFiles int, maxBytes int64, prefix string) error {
 	br := bufio.NewReader(r)
 	var stream io.Reader = br
 	if magic, err := br.Peek(2); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
@@ -305,12 +407,18 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 			continue
 		}
 		// Reject absolute paths and any traversal outside the extraction root.
-		if filepath.IsAbs(hdr.Name) || !filepath.IsLocal(name) {
-			return apperror.NewBadRequest("unsafe archive: path traversal")
+		target, ok, err := archiveEntryTarget(dest, hdr.Name)
+		if err != nil {
+			return err
 		}
-		target := filepath.Join(dest, name)
-		if target != dest && !strings.HasPrefix(target, dest+string(os.PathSeparator)) {
-			return apperror.NewBadRequest("unsafe archive: path traversal")
+		if !ok {
+			continue
+		}
+		if !withinRepoPrefix(repoRelativeEntryPath(hdr.Name), prefix) {
+			// Out of scope: nothing is written and nothing counts against the
+			// caps. The path checks above still applied, so a traversal or an
+			// absolute name cannot hide out here.
+			continue
 		}
 
 		entries++
@@ -320,6 +428,9 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
+			if err := checkEntryCollision(dest, target, hdr.Name, true); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return apperror.NewInternal("failed to create archive directory", err)
 			}
@@ -331,10 +442,13 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 			if total > maxBytes {
 				return archiveTooLarge()
 			}
+			if err := checkEntryCollision(dest, target, hdr.Name, false); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return apperror.NewInternal("failed to create archive parent directory", err)
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, extractedFileMode(fs.FileMode(hdr.Mode)))
 			if err != nil {
 				return apperror.NewInternal("failed to create extracted file", err)
 			}
@@ -346,15 +460,112 @@ func extractArchiveSafe(r io.Reader, dest string, maxFiles int, maxBytes int64) 
 				return apperror.NewInternal("failed to close extracted file", err)
 			}
 		case tar.TypeSymlink, tar.TypeLink:
-			// No links at all: an escaping symlink/hardlink is the classic
-			// archive-escape vector.
-			return apperror.NewBadRequest("unsafe archive: links are not allowed")
+			// No links at all in scope: an escaping symlink/hardlink is the
+			// classic archive-escape vector. The refusal names the entry so the
+			// caller can say which path in the archive caused it.
+			return unsafeArchiveEntry("link", hdr.Name)
 		default:
 			// Char/block devices, fifos and every other non-regular entry are
 			// refused rather than silently skipped: a canonical bundle is
 			// files and directories only.
-			return apperror.NewBadRequest("unsafe archive: non-regular entries are not allowed")
+			return unsafeArchiveEntry("non-regular entry", hdr.Name)
 		}
+	}
+	return nil
+}
+
+// repoRelativeEntryPath maps one archive entry name to the repository-relative
+// path the scope comparison uses. A codeload tarball wraps every entry in a
+// single `<repo>-<ref>/` directory; a caller's prefix names a path inside that
+// wrapper, so exactly one leading segment is removed. The wrapper's own entry
+// (`repo-HEAD/`, or the bare `repo-HEAD`) maps to "", which is outside every
+// non-empty prefix.
+func repoRelativeEntryPath(rawName string) string {
+	name := filepath.ToSlash(strings.TrimPrefix(filepath.Clean(rawName), string(os.PathSeparator)))
+	name = strings.TrimPrefix(name, "./")
+	if i := strings.IndexByte(name, '/'); i >= 0 {
+		return name[i+1:]
+	}
+	return ""
+}
+
+// withinRepoPrefix reports whether rel is the prefix itself or under it. An
+// empty prefix is the whole repository, so every entry is in scope.
+func withinRepoPrefix(rel, prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	return rel == prefix || strings.HasPrefix(rel, prefix+"/")
+}
+
+// archiveEntryTarget resolves one archive entry name to the path it may be
+// written to under dest, refusing absolute names and any traversal outside dest.
+// ok is false for an entry that names the extraction root itself ("" or "."),
+// which is skipped rather than refused. Both the tar and the zip extractor go
+// through it, so the one rule cannot drift between the two formats.
+func archiveEntryTarget(dest, rawName string) (target string, ok bool, err error) {
+	name := strings.TrimPrefix(filepath.Clean(rawName), string(os.PathSeparator))
+	name = strings.TrimPrefix(name, "./")
+	if name == "" || name == "." {
+		return "", false, nil
+	}
+	if filepath.IsAbs(rawName) || !filepath.IsLocal(name) {
+		return "", false, apperror.NewBadRequest(fmt.Sprintf("unsafe archive: path %q escapes the extraction root", rawName))
+	}
+	target = filepath.Join(dest, name)
+	if target != dest && !strings.HasPrefix(target, dest+string(os.PathSeparator)) {
+		return "", false, apperror.NewBadRequest(fmt.Sprintf("unsafe archive: path %q escapes the extraction root", rawName))
+	}
+	return target, true, nil
+}
+
+// checkEntryCollision refuses an entry whose target collides with an entry of a
+// different type: a directory where this entry is a file, a file where it is a
+// directory, or an ancestor that is a file. Such an archive is malformed, so the
+// caller gets the bad-archive 400 instead of the 500 the failed syscall would
+// otherwise raise; a hostile archive must not shape a 500. A same-type duplicate
+// is allowed, last extraction wins.
+//
+// Both the tar and the zip extractor go through it, so the rule cannot drift
+// between the two formats (the zip path grew it first, in #1734).
+func checkEntryCollision(dest, target, name string, wantDir bool) error {
+	// Walk the ancestors of target from dest downwards. MkdirAll creates the
+	// missing levels, so a missing ancestor is not a collision — but the first
+	// one that exists and is not a directory is, including one that is not the
+	// direct parent (a/b/c under a file a), where MkdirAll fails with ENOTDIR.
+	// Walking downwards rather than statting the parent directly is what keeps
+	// that case a 400: statting "a/b" under a file "a" returns ENOTDIR, which
+	// would otherwise look like an internal failure.
+	rel, err := filepath.Rel(dest, filepath.Dir(target))
+	if err != nil {
+		return apperror.NewInternal("failed to inspect archive entry", err)
+	}
+	if rel != "." {
+		cur := dest
+		for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+			cur = filepath.Join(cur, part)
+			info, err := os.Lstat(cur)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					break // no deeper ancestor exists; MkdirAll creates them
+				}
+				return apperror.NewInternal("failed to inspect archive entry", err)
+			}
+			if !info.IsDir() {
+				return invalidArchiveCollision(name)
+			}
+		}
+	}
+
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return apperror.NewInternal("failed to inspect archive entry", err)
+	}
+	if info.IsDir() != wantDir {
+		return invalidArchiveCollision(name)
 	}
 	return nil
 }
@@ -378,9 +589,31 @@ func findTopLevelDir(dir string) (string, error) {
 	return dir, nil
 }
 
-// archiveTooLarge maps archive/extraction limit breaches to HTTP 413.
+// CodeArchiveTooLarge is the error code a cap breach carries. It is exported so
+// a caller that predicts a breach before downloading (the skill import plan)
+// answers with the exact classification the fetch would, rather than inventing a
+// lookalike.
+const CodeArchiveTooLarge = "archive_too_large"
+
+// ArchiveTooLargef returns the 413 a cap breach carries, with a message the
+// caller can make specific (which candidate, which cap, how much over). Both
+// fetchers and a plan that predicts their refusal use it, so the status and code
+// cannot drift.
+func ArchiveTooLargef(format string, args ...any) *apperror.Error {
+	return apperror.New(http.StatusRequestEntityTooLarge, CodeArchiveTooLarge, fmt.Sprintf(format, args...))
+}
+
+// archiveTooLarge maps archive/extraction limit breaches to HTTP 413. The
+// message is format- and consumer-neutral because both the GitHub tarball and a
+// generic archive source reach it.
 func archiveTooLarge() *apperror.Error {
-	return apperror.New(http.StatusRequestEntityTooLarge, "archive_too_large", "blueprint archive exceeds the size limit")
+	return ArchiveTooLargef("archive exceeds the size limit")
+}
+
+// unsafeArchiveEntry names the offending entry, so a refusal says which path in
+// the archive caused it — the one thing a caller can act on.
+func unsafeArchiveEntry(kind, name string) *apperror.Error {
+	return apperror.NewBadRequest(fmt.Sprintf("unsafe archive: %s %q is not allowed", kind, name))
 }
 
 // fetchFailed maps outbound fetch failures (including a redirect off the
