@@ -255,8 +255,9 @@ func isWorkPhase(phase string) bool {
 // computeWorkItemStats derives the six metric families from a project's
 // board-enabled work object version history. versions may be in any order and
 // may contain multiple items; each is grouped by canonical id and ordered by
-// version. `now` is the reference time and `window` the lookback (now-window,
-// now]. It is pure: it only reads its inputs.
+// version. `now` is the reference time and `window` the lookback, resolved to
+// the last N UTC calendar days ending on now's date (see workItemWindowStart).
+// It is pure: it only reads its inputs.
 //
 // Re-open rule: a work item is "completed" once it first reaches the done
 // status; completion latches and is never un-done by a later transition back
@@ -266,7 +267,11 @@ func isWorkPhase(phase string) bool {
 // no dwell.
 func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusConfig, now time.Time, window time.Duration) WorkItemStats {
 	phases = phases.withDefaults()
-	windowStart := now.Add(-window)
+	windowDays := workItemWindowDays(window)
+	windowStart := workItemWindowStart(now, window)
+	// The count covers the aligned window, so the throughput denominator is that
+	// window's real length, not the nominal selector value.
+	windowDuration := now.Sub(windowStart)
 
 	byCanonical := map[uuid.UUID][]*graph.GraphObject{}
 	for _, v := range versions {
@@ -316,10 +321,10 @@ func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusC
 	}
 
 	return WorkItemStats{
-		CycleTime: buildCycleTime(completedCycleHours, window),
+		CycleTime: buildCycleTime(completedCycleHours, windowDuration),
 		Dwell:     buildDwell(dwellHours, completedCycleHours),
 		Steps:     buildSteps(completedStepCounts, openStepCounts),
-		Activity:  buildActivity(activity, windowStart, now),
+		Activity:  buildActivity(activity, windowStart, windowDays),
 		Rework:    buildRework(reworkCompleted, reworkedCount),
 		Backlog:   buildBacklog(backlogAges),
 	}
@@ -415,6 +420,30 @@ func dayKey(t time.Time) string {
 	return t.UTC().Format("2006-01-02")
 }
 
+// workItemWindowDays is how many UTC calendar days a lookback window covers: the
+// 7d/30d/90d selector values map to 7/30/90 slots. A sub-day window rounds to the
+// nearest whole day, floored at one.
+func workItemWindowDays(window time.Duration) int {
+	days := int((window + 12*time.Hour) / (24 * time.Hour))
+	if days < 1 {
+		return 1
+	}
+	return days
+}
+
+// workItemWindowStart is the UTC midnight that begins the window: the first of
+// the N calendar days it covers, ending on now's UTC date. It is a calendar
+// boundary rather than now-window, and is the one range shared by the emitted
+// activity slots, recordActivity's filter and the completedInWindow test: a
+// recorded bucket therefore always has its slot, and an emitted slot always lies
+// inside the window. The window covers N calendar days including today's partial
+// one, so it spans between N-1 and N * 24h of history — not an exact now-window.
+func workItemWindowStart(now time.Time, window time.Duration) time.Time {
+	u := now.UTC()
+	today := time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+	return today.AddDate(0, 0, -(workItemWindowDays(window) - 1))
+}
+
 func recordActivity(activity map[string]*workItemActivityAcc, createdAt time.Time, completed bool, completedAt time.Time, transitions []time.Time, windowStart, now time.Time) {
 	inWindow := func(t time.Time) bool {
 		return !t.Before(windowStart) && t.Before(now)
@@ -440,11 +469,17 @@ func recordActivity(activity map[string]*workItemActivityAcc, createdAt time.Tim
 	}
 }
 
-func buildCycleTime(cycleHours []float64, window time.Duration) WorkItemCycleTime {
+// buildCycleTime summarises the cycle times of items completed in the window.
+// windowDuration is that window's actual elapsed length — the aligned calendar
+// window (see workItemWindowStart), which is at most a day shorter than the
+// nominal selector value — so the throughput rate and the completion count
+// describe the same period. Dividing by the nominal window instead would
+// understate the rate: 29-30 days of history scored as if it were 30.
+func buildCycleTime(cycleHours []float64, windowDuration time.Duration) WorkItemCycleTime {
 	out := WorkItemCycleTime{Completed: len(cycleHours)}
 	out.MeanHours = meanFloats(cycleHours)
 	out.P50Hours = medianFloats(cycleHours)
-	weeks := window.Hours() / 168
+	weeks := windowDuration.Hours() / 168
 	if weeks > 0 {
 		out.ThroughputPerWeek = float64(len(cycleHours)) / weeks
 	}
@@ -485,19 +520,24 @@ func buildSteps(completed, open []float64) WorkItemSteps {
 	}
 }
 
-func buildActivity(activity map[string]*workItemActivityAcc, windowStart, now time.Time) WorkItemActivity {
-	days := make([]WorkItemActivityDay, 0)
-	for d := windowStart.UTC(); d.Before(now); d = d.AddDate(0, 0, 1) {
-		key := d.Format("2006-01-02")
+// buildActivity emits exactly days slots, one per UTC calendar day from
+// windowStart (a UTC midnight) to today inclusive. The slot count comes from the
+// window, not from now's clock time, so the axis is never one or more days short
+// — an event is only ever recorded into a slot that is emitted. dayKey is the
+// same function recordActivity buckets with.
+func buildActivity(activity map[string]*workItemActivityAcc, windowStart time.Time, days int) WorkItemActivity {
+	out := make([]WorkItemActivityDay, 0, days)
+	for i := 0; i < days; i++ {
+		key := dayKey(windowStart.AddDate(0, 0, i))
 		day := WorkItemActivityDay{Date: key}
 		if a, ok := activity[key]; ok {
 			day.Created = a.created
 			day.Completed = a.completed
 			day.Transitioned = a.transitioned
 		}
-		days = append(days, day)
+		out = append(out, day)
 	}
-	return WorkItemActivity{Days: days}
+	return WorkItemActivity{Days: out}
 }
 
 func buildRework(completed, reworked int) WorkItemRework {
