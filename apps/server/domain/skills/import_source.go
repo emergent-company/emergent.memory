@@ -46,7 +46,8 @@ import (
 //	404 source_not_found     GitHub's indistinguishable 404
 //	422 source_no_skill      the subtree resolved but holds no SKILL.md
 //	422 source_invalid_tree  the tree holds a path that cannot be imported (a
-//	                         git submodule, or a symlinked SKILL.md)
+//	                         git submodule, or a symlinked SKILL.md), or it
+//	                         resolves two directories to one skill name
 //	422 source_host_not_allowed a discovery index advertises a host outside the
 //	                         operator allowlist (host class 3)
 //	422 source_entry_invalid a discovery index lists the id the caller asked for,
@@ -68,8 +69,10 @@ const (
 	// CodeSourceNoSkill is a subtree that resolved but holds no SKILL.md.
 	CodeSourceNoSkill = "source_no_skill"
 	// CodeSourceInvalidTree is a resolved tree that cannot be imported: a skill
-	// directory whose SKILL.md is a symbolic link, or a path that is a git
-	// submodule, whose content lives in another repository.
+	// directory whose SKILL.md is a symbolic link, a path that is a git
+	// submodule (whose content lives in another repository), or two directories
+	// that resolve to one skill name — the store holds one row per name in a
+	// scope, so a tree naming one skill twice cannot be installed.
 	CodeSourceInvalidTree = "source_invalid_tree"
 	// CodeSourceHostNotAllowed is an index entry that advertises a host outside
 	// SKILL_IMPORT_ALLOWED_HOSTS (host class 3: a location the index chooses

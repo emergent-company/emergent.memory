@@ -2,6 +2,7 @@
 package adk
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -177,6 +178,18 @@ type openaiRequest struct {
 	// ReasoningEffort is the graded thinking level (minimal/low/medium/high/max)
 	// understood by OpenAI-compatible reasoning models and LiteLLM relays.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// Stream requests a streamed Chat Completions response (SSE), where text,
+	// reasoning and tool-call deltas arrive incrementally and the final chunk
+	// carries finish_reason + usage. Only set when the caller asks to stream.
+	Stream bool `json:"stream"`
+	// StreamOptions configures the stream; IncludeUsage asks the provider to
+	// report token usage on the final chunk, so a streamed turn is not free.
+	StreamOptions *openaiStreamOptions `json:"stream_options,omitempty"`
+}
+
+// openaiStreamOptions configures a streamed Chat Completions request.
+type openaiStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 type responseFormat struct {
@@ -192,14 +205,54 @@ type openaiResponse struct {
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *struct {
-		PromptTokens        int32 `json:"prompt_tokens"`
-		CompletionTokens    int32 `json:"completion_tokens"`
-		TotalTokens         int32 `json:"total_tokens"`
-		PromptTokensDetails *struct {
-			CachedTokens int32 `json:"cached_tokens"`
-		} `json:"prompt_tokens_details,omitempty"`
-	} `json:"usage,omitempty"`
+	Usage *openaiUsage `json:"usage,omitempty"`
+}
+
+// openaiUsage is the token-usage block both blocking and streamed responses
+// report.
+type openaiUsage struct {
+	PromptTokens        int32 `json:"prompt_tokens"`
+	CompletionTokens    int32 `json:"completion_tokens"`
+	TotalTokens         int32 `json:"total_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int32 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details,omitempty"`
+}
+
+// openaiStreamChunk is one SSE `data:` payload of a streamed Chat Completions
+// response. Text, reasoning and tool-call deltas arrive incrementally across
+// chunks; the final chunk carries finish_reason and (with
+// stream_options.include_usage) the usage block.
+type openaiStreamChunk struct {
+	Choices []struct {
+		Delta struct {
+			Content          string                      `json:"content"`
+			ReasoningContent string                      `json:"reasoning_content,omitempty"`
+			ToolCalls        []openaiStreamToolCallDelta `json:"tool_calls,omitempty"`
+		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage *openaiUsage `json:"usage,omitempty"`
+}
+
+// openaiStreamToolCallDelta is one tool-call fragment of a streamed chunk. The
+// id and name arrive on the first fragment for a given index; the JSON
+// arguments string is then appended across subsequent fragments.
+type openaiStreamToolCallDelta struct {
+	Index    int64  `json:"index"`
+	ID       string `json:"id,omitempty"`
+	Type     string `json:"type,omitempty"`
+	Function struct {
+		Name      string `json:"name,omitempty"`
+		Arguments string `json:"arguments,omitempty"`
+	} `json:"function,omitempty"`
+}
+
+// openaiStreamToolCallAccum aggregates the fragments of one streamed tool call.
+type openaiStreamToolCallAccum struct {
+	id        string
+	name      string
+	arguments strings.Builder
 }
 
 // --- Role mapping ---
@@ -220,6 +273,23 @@ func openAIFinishReason(reason string) genai.FinishReason {
 	default:
 		return genai.FinishReasonOther
 	}
+}
+
+// usageMetadata converts an OpenAI usage block to the genai metadata shape the
+// ADK response carries. A nil usage block (a provider that omits it) yields nil.
+func usageMetadata(u *openaiUsage) *genai.GenerateContentResponseUsageMetadata {
+	if u == nil {
+		return nil
+	}
+	meta := &genai.GenerateContentResponseUsageMetadata{
+		PromptTokenCount:     u.PromptTokens,
+		CandidatesTokenCount: u.CompletionTokens,
+		TotalTokenCount:      u.TotalTokens,
+	}
+	if d := u.PromptTokensDetails; d != nil {
+		meta.CachedContentTokenCount = d.CachedTokens
+	}
+	return meta
 }
 
 func mapRole(role string) string {
@@ -675,6 +745,13 @@ func (m *openaiCompatibleModel) GenerateContent(ctx context.Context, req *model.
 			}
 		}
 
+		// A streamed call must ask the provider for SSE, and for usage on the
+		// final chunk (a streamed turn otherwise reports no token counts).
+		body.Stream = stream
+		if stream {
+			body.StreamOptions = &openaiStreamOptions{IncludeUsage: true}
+		}
+
 		bodyBytes, err := json.Marshal(body)
 		if err != nil {
 			yield(nil, fmt.Errorf("openai-compatible: failed to marshal request: %w", err))
@@ -687,10 +764,7 @@ func (m *openaiCompatibleModel) GenerateContent(ctx context.Context, req *model.
 		// Answer a rate limit here rather than letting it reach the job that
 		// owns this call: the extraction job's retry is immediate, so a 429
 		// would otherwise consume its whole budget in seconds (#237).
-		var (
-			resp     *http.Response
-			respBody []byte
-		)
+		var resp *http.Response
 		for attempt := 0; ; attempt++ {
 			httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost,
 				requestURL,
@@ -712,16 +786,23 @@ func (m *openaiCompatibleModel) GenerateContent(ctx context.Context, req *model.
 				return
 			}
 
-			respBody, err = io.ReadAll(resp.Body)
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				break // success — the body is consumed below (streamed or read whole)
+			}
+
+			// Non-2xx: read the body to surface the provider error and decide
+			// whether the status earns another attempt before it is closed.
+			respBody, readErr := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			if err != nil {
-				yield(nil, fmt.Errorf("openai-compatible: failed to read response: %w", err))
+			if readErr != nil {
+				yield(nil, fmt.Errorf("openai-compatible: failed to read response: %w", readErr))
 				return
 			}
 
 			wait, retry := providerRetryWait(attempt, resp.StatusCode, resp.Header.Get("Retry-After"))
 			if !retry {
-				break
+				yield(nil, fmt.Errorf("openai-compatible: endpoint returned %d (url=%s model=%s req_bytes=%d): %s", resp.StatusCode, m.baseURL, m.modelName, len(bodyBytes), string(respBody)))
+				return
 			}
 			if !sleepWithContext(ctx, wait) {
 				yield(nil, retryContextError("openai-compatible", ctx))
@@ -729,8 +810,15 @@ func (m *openaiCompatibleModel) GenerateContent(ctx context.Context, req *model.
 			}
 		}
 
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			yield(nil, fmt.Errorf("openai-compatible: endpoint returned %d (url=%s model=%s req_bytes=%d): %s", resp.StatusCode, m.baseURL, m.modelName, len(bodyBytes), string(respBody)))
+		if stream {
+			m.streamResponse(resp, yield)
+			return
+		}
+
+		respBody, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			yield(nil, fmt.Errorf("openai-compatible: failed to read response: %w", err))
 			return
 		}
 
@@ -796,17 +884,133 @@ func (m *openaiCompatibleModel) GenerateContent(ctx context.Context, req *model.
 			Partial:      false,
 			FinishReason: openAIFinishReason(choice.FinishReason),
 		}
-		if result.Usage != nil {
-			meta := &genai.GenerateContentResponseUsageMetadata{
-				PromptTokenCount:     result.Usage.PromptTokens,
-				CandidatesTokenCount: result.Usage.CompletionTokens,
-				TotalTokenCount:      result.Usage.TotalTokens,
-			}
-			if d := result.Usage.PromptTokensDetails; d != nil {
-				meta.CachedContentTokenCount = d.CachedTokens
-			}
-			llmResp.UsageMetadata = meta
-		}
+		llmResp.UsageMetadata = usageMetadata(result.Usage)
 		yield(llmResp, nil)
 	}
+}
+
+// streamResponse reads a streamed Chat Completions response (SSE) and yields a
+// partial LLMResponse per text/reasoning delta, then one final response that
+// carries the accumulated content, finish reason and usage. This mirrors the
+// ADK streaming contract: partial events stream downstream for display while
+// only the final non-partial event is fully processed.
+func (m *openaiCompatibleModel) streamResponse(resp *http.Response, yield func(*model.LLMResponse, error) bool) {
+	defer resp.Body.Close()
+
+	var (
+		textBuf      strings.Builder
+		reasoningBuf strings.Builder
+		finishReason string
+		usage        *openaiUsage
+	)
+	// Tool-call fragments arrive by index; the id and name come first, then the
+	// JSON arguments string is appended across later fragments.
+	toolCallOrder := make([]int64, 0, 2)
+	toolCalls := make(map[int64]*openaiStreamToolCallAccum)
+
+	reader := bufio.NewReader(resp.Body)
+streamLoop:
+	for {
+		line, err := reader.ReadString('\n')
+		if trimmed, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "data:"); ok {
+			data := strings.TrimSpace(trimmed)
+			if data == "[DONE]" {
+				break streamLoop
+			}
+			if data != "" {
+				var chunk openaiStreamChunk
+				if uerr := json.Unmarshal([]byte(data), &chunk); uerr != nil {
+					yield(nil, fmt.Errorf("openai-compatible: failed to decode stream chunk: %w", uerr))
+					return
+				}
+				for _, choice := range chunk.Choices {
+					if choice.FinishReason != "" {
+						finishReason = choice.FinishReason
+					}
+					if choice.Delta.Content != "" {
+						textBuf.WriteString(choice.Delta.Content)
+						if !yield(&model.LLMResponse{
+							Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: choice.Delta.Content}}},
+							Partial: true,
+						}, nil) {
+							return
+						}
+					}
+					if choice.Delta.ReasoningContent != "" {
+						reasoningBuf.WriteString(choice.Delta.ReasoningContent)
+						if !yield(&model.LLMResponse{
+							Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: choice.Delta.ReasoningContent, Thought: true}}},
+							Partial: true,
+						}, nil) {
+							return
+						}
+					}
+					for _, tc := range choice.Delta.ToolCalls {
+						acc, ok := toolCalls[tc.Index]
+						if !ok {
+							acc = &openaiStreamToolCallAccum{}
+							toolCalls[tc.Index] = acc
+							toolCallOrder = append(toolCallOrder, tc.Index)
+						}
+						if tc.ID != "" {
+							acc.id = tc.ID
+						}
+						if tc.Function.Name != "" {
+							acc.name = tc.Function.Name
+						}
+						if tc.Function.Arguments != "" {
+							acc.arguments.WriteString(tc.Function.Arguments)
+						}
+					}
+				}
+				if chunk.Usage != nil {
+					usage = chunk.Usage
+				}
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			yield(nil, fmt.Errorf("openai-compatible: failed to read stream: %w", err))
+			return
+		}
+	}
+
+	// Assemble the final response from the accumulated turn.
+	var parts []*genai.Part
+	if reasoningBuf.Len() > 0 {
+		parts = append(parts, &genai.Part{Text: reasoningBuf.String(), Thought: true})
+	}
+	if textBuf.Len() > 0 {
+		parts = append(parts, &genai.Part{Text: textBuf.String()})
+	}
+	for _, idx := range toolCallOrder {
+		acc := toolCalls[idx]
+		var args map[string]any
+		if acc.arguments.Len() > 0 {
+			if aerr := json.Unmarshal([]byte(acc.arguments.String()), &args); aerr != nil {
+				// Fallback: wrap the raw string as {"_raw": "..."}.
+				args = map[string]any{"_raw": acc.arguments.String()}
+			}
+		}
+		parts = append(parts, &genai.Part{
+			FunctionCall: &genai.FunctionCall{
+				ID:   acc.id,
+				Name: acc.name,
+				Args: args,
+			},
+		})
+	}
+
+	if len(parts) == 0 {
+		yield(nil, fmt.Errorf("openai-compatible: streamed response had no content or tool calls"))
+		return
+	}
+
+	yield(&model.LLMResponse{
+		Content:       &genai.Content{Role: "model", Parts: parts},
+		FinishReason:  openAIFinishReason(finishReason),
+		UsageMetadata: usageMetadata(usage),
+	}, nil)
 }

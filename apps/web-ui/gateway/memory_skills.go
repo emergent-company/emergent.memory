@@ -72,7 +72,11 @@ type SkillMetadata struct {
 	SourceURL   string `json:"source_url,omitempty"`
 	OriginID    string `json:"origin_id,omitempty"`
 	ContentHash string `json:"content_hash,omitempty"`
-	Location    string `json:"location,omitempty"`
+	// OriginCommit is the 40-hex commit a source import resolved when the
+	// source has a revision identity (a GitHub source does; an archive or a
+	// well-known raw file does not, so it stays empty for those).
+	OriginCommit string `json:"origin_commit,omitempty"`
+	Location     string `json:"location,omitempty"`
 	// LifecycleState is maintained by memory's curator for agent-created
 	// skills: active | stale | archived. Archived skills are not auto-loaded
 	// or semantically retrieved; they remain readable by name.
@@ -115,6 +119,21 @@ func (s Skill) Archived() bool { return s.LifecycleState() == "archived" }
 
 // IsPinned reports whether the curator is barred from ageing this skill.
 func (s Skill) IsPinned() bool { return s.Metadata != nil && s.Metadata.Pinned }
+
+// InstalledFromSource reports whether this row came from a source import
+// (GitHub, an archive, or a well-known index) rather than being written by
+// hand. An import always records at least one of origin_id, origin_commit or
+// source_url; a hand-written row records none of them, which is the same
+// distinction memory uses to refuse adopting a hand-written skill on re-import.
+// The detail page gates its provenance block on this, so a hand-written skill
+// shows no provenance table rather than an empty one.
+func (s Skill) InstalledFromSource() bool {
+	if s.Metadata == nil {
+		return false
+	}
+	m := s.Metadata
+	return m.OriginID != "" || m.OriginCommit != "" || m.SourceURL != ""
+}
 
 // ListSkills lists the project's skills merged with org- and global-scope
 // skills (GET /api/projects/{projectID}/skills).
@@ -311,4 +330,150 @@ func (m *MemoryClient) ApproveSkillCaptureProposal(ctx context.Context, id strin
 func (m *MemoryClient) RejectSkillCaptureProposal(ctx context.Context, id string) error {
 	path := "/api/projects/" + m.projectIDFor(ctx) + "/skills/proposals/" + url.PathEscape(id) + "/reject"
 	return m.do(ctx, http.MethodPost, path, map[string]any{}, nil)
+}
+
+// --- skill import from a source ---
+
+// Skill-import candidate actions, as memory reports them. A plan's action is the
+// action its confirm would take, derived from the same predicate, so the review
+// panel can promise the outcome it renders.
+const (
+	skillImportActionCreate    = "create"
+	skillImportActionReplace   = "replace"
+	skillImportActionUnchanged = "unchanged"
+)
+
+// SkillImportRequest mirrors memory's skills.ImportSkillRequest: the body of
+// POST /api/skills/import.
+//
+// Token is a GitHub credential. It is sent only to memory (which forwards it to
+// the GitHub hops and nothing else) and is never rendered, put in the URL, or
+// logged by the gateway — see skills_install.go.
+type SkillImportRequest struct {
+	// Source is one of the four accepted forms: the github:owner/repo[@ref][#path]
+	// shorthand, a github.com tree URL, an https archive URL on an allowed host,
+	// or a well-known index URL with the entry id in the fragment.
+	Source string `json:"source"`
+	// Scope is "project", "org" or "global". Empty derives the organisation of
+	// the caller's resolved project, which is what the gateway always asks for.
+	Scope string `json:"scope,omitempty"`
+	// ScopeID is the project or organisation id for a scope of project/org.
+	ScopeID string `json:"scope_id,omitempty"`
+	// Confirm installs. Without it memory only plans; the two client methods
+	// below set it, so a caller cannot ask for a plan and get a write.
+	Confirm bool `json:"confirm"`
+	// Select narrows the install to the named candidate names. Absent installs
+	// every candidate the plan offered.
+	Select []string `json:"select,omitempty"`
+	// Name renames the skill, legal only when exactly one candidate is selected.
+	Name string `json:"name,omitempty"`
+	// Commit is the commit the plan reported. Sending it back on confirm is what
+	// makes the plan enforceable (design D3): memory refuses with 409 when the
+	// source no longer resolves to it. A client that drops it silently loses
+	// that guarantee, so InstallSkillSource always forwards it.
+	Commit string `json:"commit,omitempty"`
+	// Token is a GitHub credential. See the type comment.
+	Token string `json:"token,omitempty"`
+}
+
+// SkillImportSource names what was resolved, with no revision detail beyond the
+// commit. Identity is stable across revisions.
+type SkillImportSource struct {
+	Kind     string `json:"kind"`
+	Identity string `json:"identity"`
+	Commit   string `json:"commit,omitempty"`
+	URL      string `json:"url,omitempty"`
+}
+
+// SkillImportFile is one file as the install would store it.
+type SkillImportFile struct {
+	Path string `json:"path"`
+	Size int    `json:"size"`
+	Mode int    `json:"mode"`
+}
+
+// SkillImportCandidate is one skill a plan offers. Conflict is true when a
+// confirm would refuse this candidate (the name belongs to a skill that is not
+// this source); the confirm is all-or-nothing, so one conflicted candidate
+// refuses the request and every Action in that response is then counterfactual.
+// Render Conflict first.
+type SkillImportCandidate struct {
+	Path          string            `json:"path"`
+	Name          string            `json:"name"`
+	Description   string            `json:"description"`
+	License       string            `json:"license"`
+	Files         []SkillImportFile `json:"files"`
+	FileCount     int               `json:"file_count"`
+	TotalBytes    int               `json:"total_bytes"`
+	HasExecutable bool              `json:"has_executable"`
+	Conflict      bool              `json:"conflict"`
+	// Action is what the confirm would do: create, replace or unchanged.
+	Action   string   `json:"action"`
+	Warnings []string `json:"warnings"`
+}
+
+// SkillImportScope is the tier an install targets. Derived is true when the body
+// named no scope and memory took the organisation from the caller's project.
+type SkillImportScope struct {
+	Kind    string `json:"kind"`
+	ID      string `json:"id,omitempty"`
+	Derived bool   `json:"derived,omitempty"`
+}
+
+// SkillImportPlan is the 200 a plan answers with. Plan is always true, so a
+// caller can tell the two response bodies apart without reading the request it
+// made.
+type SkillImportPlan struct {
+	Plan       bool                   `json:"plan"`
+	Source     SkillImportSource      `json:"source"`
+	Commit     string                 `json:"commit,omitempty"`
+	Scope      SkillImportScope       `json:"scope"`
+	Candidates []SkillImportCandidate `json:"candidates"`
+	Warnings   []string               `json:"warnings"`
+}
+
+// SkillImportInstalled is one skill a confirm created, replaced or left alone.
+type SkillImportInstalled struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Created bool   `json:"created"`
+}
+
+// SkillImportResult is the 201 a confirm answers with.
+type SkillImportResult struct {
+	Installed []SkillImportInstalled `json:"installed"`
+	Scope     SkillImportScope       `json:"scope"`
+	Source    SkillImportSource      `json:"source"`
+	Commit    string                 `json:"commit,omitempty"`
+}
+
+// PlanSkillImport resolves a source and returns what an install would do, without
+// writing anything (POST /api/skills/import, confirm=false). It runs on the
+// longer-bounded import client: one call re-resolves a ref, fetches and extracts
+// a tree.
+func (m *MemoryClient) PlanSkillImport(ctx context.Context, req SkillImportRequest) (*SkillImportPlan, error) {
+	req.Confirm = false
+	var out SkillImportPlan
+	if err := m.doImport(ctx, http.MethodPost, "/api/skills/import", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// InstallSkillSource confirms a plan (POST /api/skills/import, confirm=true) and
+// returns the installed rows.
+//
+// req.Commit is forwarded verbatim: memory compares it with what the source
+// resolves to now and refuses with 409 naming the new commit, so a ref that moved
+// between the plan and this call installs nothing (design D3). Dropping the field
+// would silently degrade that into "install whatever the ref points at now", so
+// this method never clears it.
+func (m *MemoryClient) InstallSkillSource(ctx context.Context, req SkillImportRequest) (*SkillImportResult, error) {
+	req.Confirm = true
+	var out SkillImportResult
+	if err := m.doImport(ctx, http.MethodPost, "/api/skills/import", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

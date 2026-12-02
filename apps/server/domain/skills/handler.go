@@ -26,6 +26,11 @@ type Handler struct {
 	// feature is disabled. A nil module FAILS CLOSED — absence of the dependency
 	// is not permission, so global mutations are denied rather than let through.
 	superadmin *superadmin.Repository
+	// imports is the outbound half of POST /api/skills/import: the source
+	// resolver and the fetch hops it needs. It is wired by configureImports so a
+	// process (or a test of another route) that does not build it answers 503 on
+	// that one endpoint rather than failing to construct the handler.
+	imports *ImportSupport
 }
 
 // NewHandler creates a new skills handler.

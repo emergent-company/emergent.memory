@@ -76,6 +76,13 @@ type Repository struct {
 	agentDisabledSkipMu        sync.RWMutex
 	agentDisabledSkipListeners []AgentDisabledSkipListener
 
+	// runTerminalListeners are invoked when a run reaches a terminal status.
+	// They release the source-event claim the run bound and settle any head-bound
+	// required check a review run left waiting for a verdict (issue #1768).
+	// Registered once at construction by the sources module; nil-safe.
+	runTerminalMu        sync.RWMutex
+	runTerminalListeners []RunTerminalListener
+
 	// instanceID identifies the process executing runs (see
 	// SetRunRecoveryIdentity); runLeaseTTL is the liveness lease it renews.
 	instanceID  string
@@ -485,41 +492,59 @@ func (r *Repository) CreateRun(ctx context.Context, agentID string) (*AgentRun, 
 // stopped (issue #1266).
 func (r *Repository) CompleteRun(ctx context.Context, runID string, summary map[string]any) error {
 	now := time.Now()
-	_, err := guardTerminalTransition(durableCancelReasonSet(preserveCancelledRunSummary(setTerminalStatus(r.db.NewUpdate().
+	res, err := guardTerminalTransition(durableCancelReasonSet(preserveCancelledRunSummary(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
 		Where("id = ?", runID), RunStatusSuccess), summary))).
 		Exec(ctx)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.finalizeRunSideEffects(ctx, runID)
+	}
+	return nil
 }
 
 // SkipRun marks a run as skipped. A durable cancel committed while the run was
 // in flight wins: the run finalizes as cancelled instead (issue #1166).
 func (r *Repository) SkipRun(ctx context.Context, runID string, reason string) error {
 	now := time.Now()
-	_, err := guardTerminalTransition(durableCancelReasonSet(setTerminalStatus(r.db.NewUpdate().
+	res, err := guardTerminalTransition(durableCancelReasonSet(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
 		Set("skip_reason = ?", reason).
 		Where("id = ?", runID), RunStatusSkipped))).
 		Exec(ctx)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.finalizeRunSideEffects(ctx, runID)
+	}
+	return nil
 }
 
 // FailRun marks a run as failed. A durable cancel committed while the run was
 // in flight wins: the run finalizes as cancelled instead (issue #1166).
 func (r *Repository) FailRun(ctx context.Context, runID string, errorMessage string) error {
 	now := time.Now()
-	_, err := guardTerminalTransition(setTerminalStatus(r.db.NewUpdate().
+	res, err := guardTerminalTransition(setTerminalStatus(r.db.NewUpdate().
 		Model((*AgentRun)(nil)).
 		Set("completed_at = ?", now).
 		Set("duration_ms = (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::int").
 		Set("error_message = CASE WHEN status = ? THEN ? ELSE ? END", RunStatusCancelling, userCancelReason, errorMessage).
 		Where("id = ?", runID), RunStatusError)).
 		Exec(ctx)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		r.finalizeRunSideEffects(ctx, runID)
+	}
+	return nil
 }
 
 // MarkOrphanedRunsAsError finds all runs stuck in "running" status and marks
@@ -2950,6 +2975,9 @@ func (r *Repository) CancelRun(ctx context.Context, runID string, opts ...Cancel
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		r.finalizeRunSideEffects(ctx, runID)
+	}
 	return n > 0, nil
 }
 
@@ -2979,7 +3007,7 @@ func (r *Repository) CancelRunWithSteps(ctx context.Context, runID, reason strin
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
-		r.terminalRunOutcome(ctx, runID)
+		r.finalizeRunSideEffects(ctx, runID)
 	}
 	return n > 0, nil
 }
@@ -3015,6 +3043,9 @@ func (r *Repository) CancelRunIfPausedWithReason(ctx context.Context, runID, rea
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		r.finalizeRunSideEffects(ctx, runID)
+	}
 	return n > 0, nil
 }
 
@@ -3149,7 +3180,7 @@ func (r *Repository) FailRunWithSteps(ctx context.Context, runID string, errorMe
 		return err
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
-		r.terminalRunOutcome(ctx, runID)
+		r.finalizeRunSideEffects(ctx, runID)
 	}
 	return nil
 }
@@ -3221,7 +3252,7 @@ func (r *Repository) CompleteRunWithSteps(ctx context.Context, runID string, sum
 		return err
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
-		r.terminalRunOutcome(ctx, runID)
+		r.finalizeRunSideEffects(ctx, runID)
 	}
 	return nil
 }
