@@ -77,11 +77,18 @@ Requirements: **Go 1.26+**, **Docker with Compose v2**, **Task**, **Node 20+**
 
 - Published documentation: **https://docs.memory.emergent-company.ai/**
 - API reference: **[interactive](https://docs.memory.emergent-company.ai/api-reference/)** · [`swagger.json`](https://emergent-company.github.io/emergent.memory/swagger.json)
-- Database schema: [`docs/schema.dbml`](docs/schema.dbml)
+- Database schema: build output, not a checked-in file — render it with
+  `task schema:dbml` (see below)
 
 The OpenAPI spec is build output, not a checked-in file: generate it locally
 with `task server:swagger` (or it is produced by `task build`, both Dockerfiles
 and the docs workflow). It is served at `/openapi.json` by a running server.
+
+The database schema is build output the same way. `task schema:dbml` renders it
+as DBML to `apps/server/dist/schema.dbml` against a migrated database — it uses
+`DATABASE_URL` when that is set and otherwise starts a throwaway Postgres, so it
+needs no setup. `task schema:dbml:check` exits 1 when that file is stale against
+the migrations.
 
 ## License
 

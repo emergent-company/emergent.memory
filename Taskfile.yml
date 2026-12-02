@@ -76,6 +76,16 @@ tasks:
     cmds:
       - task: server:migrate:status
 
+  schema:dbml:
+    desc: Render the database schema to apps/server/dist/schema.dbml (ad hoc; not committed)
+    cmds:
+      - task: server:schema:dbml
+
+  schema:dbml:check:
+    desc: Exit 1 when apps/server/dist/schema.dbml is stale against the migrations
+    cmds:
+      - task: server:schema:dbml:check
+
   swagger:
     desc: Generate swagger docs
     cmds:

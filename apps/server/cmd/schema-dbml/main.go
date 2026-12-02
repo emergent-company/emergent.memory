@@ -1,4 +1,17 @@
-// Command schema-dbml renders docs/schema.dbml from a live PostgreSQL catalog.
+// Command schema-dbml renders the database schema as DBML by introspecting a
+// live PostgreSQL catalog.
+//
+// The output is build output, not a repository artefact, the same way the
+// OpenAPI spec is (#270). Generate it when you want to read or diff the schema:
+//
+//	task schema:dbml        # -> apps/server/dist/schema.dbml
+//	task schema:dbml:check  # exit 1 when dist/schema.dbml is stale
+//
+// It used to write a checked-in docs/schema.dbml that a CI guard kept in step
+// with the migrations. That guard upgraded and migrated a database and
+// regenerated a 141 KB file on every migration PR, and a migration merged
+// without the regen left every later PR red until someone carried the fix
+// (#2500, #2501). Removing the artefact removes that class of failure.
 //
 // It replaces the Nx-era `npm run db:docs:generate`; that tooling is long gone,
 // and the checked-in DBML had been frozen at 36 tables until this command
@@ -10,10 +23,12 @@
 //
 // Usage:
 //
-//	go run ./apps/server/cmd/schema-dbml -database-url "$DATABASE_URL"
-//	go run ./apps/server/cmd/schema-dbml -database-url "$DATABASE_URL" -check
+//	go run ./cmd/schema-dbml -database-url "$DATABASE_URL" -out /tmp/schema.dbml
+//	go run ./cmd/schema-dbml -database-url "$DATABASE_URL" -check -out /tmp/schema.dbml
 //
-// -check exits 1 when the file on disk differs from the catalog.
+// -check exits 1 when the output path differs from the catalog (a missing file
+// counts as stale). It is an ad-hoc helper for "did my migration change the
+// schema?", not a gate.
 package main
 
 import (
@@ -28,7 +43,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-const defaultOutput = "docs/schema.dbml"
+const defaultOutput = "dist/schema.dbml"
 
 // schemas documents the namespaces the product owns. pg_catalog,
 // information_schema and extension-owned schemas are excluded.
