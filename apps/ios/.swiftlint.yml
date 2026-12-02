@@ -1,3 +1,10 @@
+# Generated files are owned by design-system/build.py (their contents are
+# validated by `brand:check`, not by hand); SwiftLint's identifier/tuple rules
+# flag the emitted two-character scale names (`s1`…`s8`) and the adaptive colour
+# helper's (r, g, b) tuples, which are deliberate generated shapes.
+excluded:
+  - VoiceAgent/DesignSystem/MemoryBrand.swift
+
 disabled_rules:
   # SwiftFormat conflicts
   - trailing_comma

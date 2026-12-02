@@ -437,6 +437,20 @@ def tokens_css() -> str:
     return "\n".join(lines)
 
 
+# The semantic roles every platform emitter outputs. Dark and light both declare
+# the full set (the `mode_gap` check above asserts that), so each role gets a
+# fixed `darkX`/`lightX` pair and — in the Swift emitter — one adaptive accessor.
+SEMANTIC_ROLES = [
+    "surface.page", "surface.base", "surface.raised", "surface.deep",
+    "content.body", "content.strong",
+    "interactive.primary", "interactive.onPrimary",
+    "interactive.secondary", "interactive.onSecondary",
+    "interactive.accent", "interactive.onAccent",
+    "status.info", "status.success", "status.warning", "status.error",
+    "border.line", "border.strong", "focus.ring",
+]
+
+
 def swift() -> str:
     c = roles("dark")
     light = roles("light")
@@ -444,24 +458,24 @@ def swift() -> str:
         "// " + HEADER,
         "//",
         "// Resolved sRGB values (OKLCH is converted at build time so the platform",
-        "// never needs a colour-space shim). Import SwiftUI or UIKit as needed.",
+        "// never needs a colour-space shim). Each role is emitted twice — the fixed",
+        "// `darkX`/`lightX` halves, then one adaptive accessor that resolves through",
+        "// the platform colour class so light and dark re-resolve at runtime on iOS",
+        "// and macOS alike.",
         "",
         "import SwiftUI",
+        "#if canImport(UIKit)",
+        "import UIKit",
+        "#elseif canImport(AppKit)",
+        "import AppKit",
+        "#endif",
         "",
         "public enum MemoryBrand {",
         "    public enum Palette {",
     ]
     for mode, colors in (("dark", c), ("light", light)):
         out.append(f"        // MARK: {mode}")
-        for key in [
-            "surface.page", "surface.base", "surface.raised", "surface.deep",
-            "content.body", "content.strong",
-            "interactive.primary", "interactive.onPrimary",
-            "interactive.secondary", "interactive.onSecondary",
-            "interactive.accent", "interactive.onAccent",
-            "status.info", "status.success", "status.warning", "status.error",
-            "border.line", "border.strong", "focus.ring",
-        ]:
+        for key in SEMANTIC_ROLES:
             col: Color = colors[key]
             name = mode + "".join(p.capitalize() for p in key.replace(".", " ").split())
             r, g, b = col.srgb
@@ -473,7 +487,44 @@ def swift() -> str:
         col = COLOR[f"color.data.{i}"]
         r, g, b = col.srgb
         out.append(f"            SwiftUI.Color(.sRGB, red: {r:.4f}, green: {g:.4f}, blue: {b:.4f}, opacity: 1),")
-    out += ["        ]", "    }", ""]
+    out += [
+        "        ]",
+        "",
+        "        // Adaptive accessors — one per role. Each wraps its dark/light",
+        "        // halves in a dynamic provider: a `UIColor` on UIKit platforms and",
+        "        // an `NSColor` appearance provider on macOS, so a surface tracks",
+        "        // light and dark mode without a second token set.",
+        "        private static func adaptive(",
+        "            light: (r: CGFloat, g: CGFloat, b: CGFloat),",
+        "            dark: (r: CGFloat, g: CGFloat, b: CGFloat)",
+        "        ) -> SwiftUI.Color {",
+        "            #if canImport(UIKit)",
+        "                let lightColor = UIColor(red: light.r, green: light.g, blue: light.b, alpha: 1)",
+        "                let darkColor = UIColor(red: dark.r, green: dark.g, blue: dark.b, alpha: 1)",
+        "                return SwiftUI.Color(uiColor: UIColor { traits in",
+        "                    traits.userInterfaceStyle == .dark ? darkColor : lightColor",
+        "                })",
+        "            #else",
+        "                let lightColor = NSColor(srgbRed: light.r, green: light.g, blue: light.b, alpha: 1)",
+        "                let darkColor = NSColor(srgbRed: dark.r, green: dark.g, blue: dark.b, alpha: 1)",
+        "                return SwiftUI.Color(nsColor: NSColor(name: nil) { appearance in",
+        "                    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? darkColor : lightColor",
+        "                })",
+        "            #endif",
+        "        }",
+        "",
+    ]
+    for key in SEMANTIC_ROLES:
+        # `interactive.onPrimary` → `interactiveOnPrimary`. The first segment stays
+        # lowercased; each later segment is capitalised, preserving its inner case
+        # (the fixed halves above use `.capitalize()` and therefore lower "Primary").
+        role = key.split(".")[0] + "".join(p[:1].upper() + p[1:] for p in key.split(".")[1:])
+        dr, dg, db = c[key].srgb
+        lr, lg, lb = light[key].srgb
+        out.append(
+            f"        public static let {role} = adaptive(light: ({lr:.4f}, {lg:.4f}, {lb:.4f}), dark: ({dr:.4f}, {dg:.4f}, {db:.4f}))"
+        )
+    out += ["    }", ""]
 
     # Type: sizes are rem-based tokens; 1rem = 16pt at the platform default.
     sizes = {k.split("type.size.")[1]: float(SEM[k]["value"]) * 16 for k in SEM if k.startswith("type.size.")}
@@ -537,15 +588,7 @@ def go() -> str:
         out += [f"\t{name.ljust(width)} = {value}" for name, value in entries]
         return out
 
-    dark_keys = [
-        "surface.page", "surface.base", "surface.raised", "surface.deep",
-        "content.body", "content.strong",
-        "interactive.primary", "interactive.onPrimary",
-        "interactive.secondary", "interactive.onSecondary",
-        "interactive.accent", "interactive.onAccent",
-        "status.info", "status.success", "status.warning", "status.error",
-        "border.line", "border.strong", "focus.ring",
-    ]
+    dark_keys = SEMANTIC_ROLES
     light_keys = ["surface.base", "content.body", "interactive.primary", "status.error"]
 
     lines = [
@@ -1682,6 +1725,12 @@ def outputs() -> dict[Path, str]:
         DIST / "css" / "brand.theme.light.css": daisy_theme("light"),
         DIST / "css" / "brand.tokens.css": tokens_css(),
         DIST / "swift" / "MemoryBrand.swift": swift(),
+        # The iOS app compiles the same generated file out of its own tree (the
+        # Xcode project synchronises files by folder, so a file under apps/ios is
+        # picked up without a project edit), and the mac build host syncs only
+        # apps/ios. Keeping a second committed copy there means the app never
+        # depends on design-system/dist/ at build time.
+        ROOT.parent / "apps" / "ios" / "VoiceAgent" / "DesignSystem" / "MemoryBrand.swift": swift(),
         ROOT / "brand.go": go(),
         DIST / "json" / "memory.tokens.flat.json": flat_json(),
         DIST / "js" / "brand.js": js(),

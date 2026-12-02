@@ -206,7 +206,7 @@ enum ObjectTypeAppearance {
         case "success": .fgSuccess
         case "warning": .fgModerate
         case "error": .fgSerious
-        case "info": .blue
+        case "info": .fgInfo
         case "accent": .fgAccent
         default: .fg2
         }

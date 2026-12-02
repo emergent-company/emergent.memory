@@ -105,25 +105,27 @@ extension View {
 }
 
 extension CGFloat {
-    /// The grid spacing used as a design unit.
-    static let grid: Self = 4
+    /// The grid spacing used as a design unit — the brand's 4pt base (`Space.s1`),
+    /// so every `N * .grid` spacing in the app follows the brand scale.
+    static let grid: Self = MemoryBrand.Space.s1
 
     #if os(visionOS)
         /// The corner radius for the platform-specific UI elements.
         static let cornerRadiusPerPlatform: Self = 11.5 * grid
     #else
         /// The corner radius for the platform-specific UI elements.
-        static let cornerRadiusPerPlatform: Self = 2 * grid
+        static let cornerRadiusPerPlatform: Self = MemoryBrand.Radius.box
     #endif
 
     /// The corner radius for the small UI elements (cards, chips, buttons).
-    static let cornerRadiusSmall: Self = 2 * grid
+    static let cornerRadiusSmall: Self = MemoryBrand.Radius.box
 
     /// The corner radius for the medium UI elements (bubbles, tool cards).
-    static let cornerRadiusMedium: Self = 4 * grid
+    static let cornerRadiusMedium: Self = MemoryBrand.Radius.selector
 
-    /// The corner radius for the large UI elements (the composer).
-    static let cornerRadiusLarge: Self = 6 * grid
+    /// The corner radius for the large UI elements (the composer). The mockup's
+    /// `.box` is a `selector`-radius surface, so the composer matches.
+    static let cornerRadiusLarge: Self = MemoryBrand.Radius.selector
 }
 
 struct ProminentButtonStyle: ButtonStyle {
@@ -131,7 +133,7 @@ struct ProminentButtonStyle: ButtonStyle {
         configuration.label
             .textCase(.uppercase)
             .font(MemoryFont.buttonLabel)
-            .foregroundStyle(.white)
+            .foregroundStyle(.fgOnPrimary)
             .background(.fgAccent.opacity(configuration.isPressed ? 0.75 : 1))
             .cornerRadius(.cornerRadiusSmall)
     }
@@ -143,7 +145,7 @@ struct RoundButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(.caption, weight: .semibold))
-            .foregroundStyle(isEnabled ? .white : .fgDisabled)
+            .foregroundStyle(isEnabled ? .fgOnPrimary : .fgDisabled)
             .background(isEnabled ? .fgAccent.opacity(configuration.isPressed ? 0.75 : 1) : .bgDisabled)
             .clipShape(Circle())
             // Expand the hit target to 44pt without growing the 32pt circle.

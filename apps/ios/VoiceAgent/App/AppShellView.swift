@@ -236,7 +236,7 @@ struct AppShellView: View {
             } label: {
                 Image(systemName: shareInbox.hasFailures ? "tray.full.fill" : "tray.full")
                     .font(.title3)
-                    .foregroundStyle(shareInbox.hasFailures ? .orange : .fg2)
+                    .foregroundStyle(shareInbox.hasFailures ? .fgModerate : .fg2)
                     .padding(1.5 * .grid)
                     .background(.bg2, in: Circle())
                     .overlay(alignment: .topTrailing) {

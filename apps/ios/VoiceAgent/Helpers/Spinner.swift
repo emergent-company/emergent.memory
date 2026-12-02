@@ -11,7 +11,7 @@ struct Spinner: View {
 
     @State private var rotation: Double = 0
 
-    /// Stroke tint. Defaults to the accent token; pass `.white` when the
+    /// Stroke tint. Defaults to the accent token; pass `.fgOnPrimary` when the
     /// spinner sits on an accent-filled surface (e.g. the connect button).
     var tint: Color = .fgAccent
 

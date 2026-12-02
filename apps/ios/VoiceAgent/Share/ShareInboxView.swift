@@ -114,7 +114,7 @@ struct ShareInboxView: View {
                 HStack(spacing: 0.5 * .grid) {
                     Text("share.inbox.failed")
                         .font(MemoryFont.metaEmphasis)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.fgModerate)
                     // A capture that has failed on every launch must not look
                     // like one that failed once (`attempts` is persisted).
                     if capture.showsAttemptCount {
