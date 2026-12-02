@@ -152,3 +152,40 @@ objectTypeSchemas:
       description: Energy per unit mass or volume, with unit.
   required:
   - name
+- name: EnergyConsumptionDetails
+  label: Energy Consumption Details
+  description: The measured energy use of a product or building, with its efficiency class where rated.
+  category: energy
+  parent: Intangible
+  labels:
+  - energy consumption details
+  - energy consumption
+  - energy use
+  ui:
+    icon: lucide--zap
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: What the consumption figure describes.
+    description:
+      type: string
+      description: How the figure was measured and under which conditions.
+    energy_consumption:
+      type: string
+      description: Consumption stated with a unit, e.g. '120 kWh per year'.
+      title: Energy consumption
+    energy_efficiency_category:
+      type: string
+      description: Efficiency class, e.g. 'A+++'.
+      title: Efficiency category
+    annual_cost:
+      type: number
+      description: Estimated annual running cost.
+      minimum: 0
+      title: Annual cost
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name

@@ -324,3 +324,338 @@ objectTypeSchemas:
       minimum: 0
   required:
   - round_type
+- name: InvestmentOrDeposit
+  label: Investment or Deposit
+  description: Money placed with a financial institution as an investment or a deposit.
+  category: finance
+  parent: FinancialProduct
+  labels:
+  - investment
+  - deposit
+  - investment product
+  ui:
+    icon: tabler--building-bank
+    color: '#15803D'
+  properties:
+    name:
+      type: string
+      description: Product name.
+    investment_type:
+      type: string
+      description: Kind of investment or deposit.
+      enum:
+      - deposit
+      - fund
+      - equity
+      - bond
+      - other
+      title: Investment Type
+    institution_name:
+      type: string
+      description: Bank or institution holding the money.
+      title: Institution Name
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name
+- name: BrokerageAccount
+  label: Brokerage Account
+  description: A securities account through which investments are bought, held and sold.
+  category: finance
+  parent: InvestmentOrDeposit
+  labels:
+  - brokerage account
+  - brokerage
+  - trading account
+  ui:
+    icon: lucide--layers
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: Account name.
+    institution_name:
+      type: string
+      description: Broker or institution holding the account.
+      title: Institution Name
+    account_number_last4:
+      type: string
+      description: Last four digits of the account number.
+      title: Account Number Last 4
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name
+- name: DepositAccount
+  label: Deposit Account
+  description: A deposit held at a financial institution for a fixed term or on call.
+  category: finance
+  parent: BankAccount
+  labels:
+  - deposit account
+  - term deposit
+  - time deposit
+  ui:
+    icon: tabler--building-bank
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: Account name.
+    term_months:
+      type: integer
+      description: Term length in months, zero when the deposit is on call.
+      minimum: 0
+      title: Term (months)
+    interest_rate:
+      type: number
+      description: Annual interest rate as a percentage.
+      minimum: 0
+      maximum: 100
+      title: Interest Rate
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name
+- name: MortgageLoan
+  label: Mortgage Loan
+  description: A loan secured against real property.
+  category: finance
+  parent: LoanOrCredit
+  labels:
+  - mortgage loan
+  - home loan
+  - residential mortgage
+  ui:
+    icon: lucide--home
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: Name of the mortgage.
+    property_type:
+      type: string
+      description: Kind of property securing the loan, e.g. house or apartment.
+      title: Property Type
+    principal_amount:
+      type: number
+      description: Amount borrowed.
+      minimum: 0
+      title: Principal Amount
+    interest_rate:
+      type: number
+      description: Annual interest rate as a percentage.
+      minimum: 0
+      maximum: 100
+      title: Interest Rate
+    term_months:
+      type: integer
+      description: Term length in months.
+      minimum: 0
+      title: Term (months)
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name
+- name: CurrencyConversionService
+  label: Currency Conversion Service
+  description: A service that converts one currency into another at a stated rate.
+  category: finance
+  parent: FinancialProduct
+  labels:
+  - currency conversion
+  - foreign exchange
+  - fx service
+  ui:
+    icon: lucide--globe
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: Service name.
+    base_currency:
+      type: currency
+      description: Currency converted from.
+      title: Base Currency
+    quote_currency:
+      type: currency
+      description: Currency converted to.
+      title: Quote Currency
+    fee_percent:
+      type: number
+      description: Conversion fee as a percentage of the amount.
+      minimum: 0
+      maximum: 100
+      title: Fee (%)
+  required:
+  - name
+- name: PaymentMethod
+  label: Payment Method
+  description: A way of paying, such as a card, a transfer or a wallet.
+  category: finance
+  parent: Intangible
+  labels:
+  - payment method
+  - payment instrument
+  - means of payment
+  ui:
+    icon: lucide--key
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: Method name.
+    method_type:
+      type: string
+      description: Kind of payment method.
+      enum:
+      - card
+      - bank_transfer
+      - direct_debit
+      - wallet
+      - cash
+      - other
+      title: Method Type
+    provider_name:
+      type: string
+      description: Provider that offers the method.
+      title: Provider Name
+  required:
+  - name
+- name: PaymentService
+  label: Payment Service
+  description: A service that moves money between payer and payee on behalf of a merchant.
+  category: finance
+  parent: FinancialProduct
+  labels:
+  - payment service
+  - payment provider
+  - payment processor
+  ui:
+    icon: tabler--world-www
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Service name.
+    provider_name:
+      type: string
+      description: Company operating the service.
+      title: Provider Name
+    supported_methods:
+      type: array
+      description: Payment methods the service accepts.
+      items:
+        type: string
+    url:
+      type: url
+      description: Service or documentation URL.
+  required:
+  - name
+- name: FinancialIncentive
+  label: Financial Incentive
+  description: A payment, rebate or tax benefit offered to encourage an action.
+  category: finance
+  parent: Intangible
+  labels:
+  - financial incentive
+  - incentive scheme
+  ui:
+    icon: lucide--sparkles
+    color: '#A16207'
+  properties:
+    name:
+      type: string
+      description: Incentive name.
+    incentive_type:
+      type: string
+      description: Kind of incentive, e.g. rebate, tax credit or bonus.
+      title: Incentive Type
+    incentive_amount:
+      type: number
+      description: Value of the incentive.
+      minimum: 0
+      title: Incentive Amount
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+    eligibility:
+      type: string
+      description: Who qualifies for the incentive.
+  required:
+  - name
+- name: MonetaryGrant
+  label: Monetary Grant
+  description: A grant of money awarded to a person or organization for a stated purpose.
+  category: finance
+  parent: Grant
+  labels:
+  - monetary grant
+  - cash grant
+  - funding award
+  ui:
+    icon: tabler--file-text
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: Grant title.
+    amount:
+      type: number
+      description: Amount awarded.
+      minimum: 0
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+    funder_name:
+      type: string
+      description: Organization or agency providing the money.
+      title: Funder Name
+    purpose:
+      type: string
+      description: What the money may be spent on.
+  required:
+  - name
+- name: HealthInsurancePlan
+  label: Health Insurance Plan
+  description: A health insurance plan offered by an insurer, with its network and premium.
+  category: finance
+  parent: Intangible
+  labels:
+  - health insurance plan
+  - health plan
+  - medical insurance
+  ui:
+    icon: tabler--first-aid-kit
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: Plan name.
+    plan_type:
+      type: string
+      description: Network model of the plan.
+      enum:
+      - hmo
+      - ppo
+      - epo
+      - hdhp
+      - other
+      title: Plan Type
+    provider_name:
+      type: string
+      description: Insurer offering the plan.
+      title: Provider Name
+    premium:
+      type: number
+      description: Premium charged per period.
+      minimum: 0
+    currency:
+      type: currency
+      description: ISO 4217 currency code.
+  required:
+  - name
