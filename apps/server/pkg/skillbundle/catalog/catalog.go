@@ -107,22 +107,65 @@ var refPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{4
 //go:embed builtin
 var builtinFS embed.FS
 
-// The curated snapshot is one file per row, in a reviewed order:
+// The curated snapshot is a reviewed tree, one directory per row:
 //
-//	curated/index.json          {"entries": ["<name>", ...]}
-//	curated/entries/<name>.json one catalog.Entry
+//	curated/index.json                    {"entries": ["<name>", ...]}
+//	curated/entries/<name>/meta.json      name, licence, pinned ref, digest, file manifest
+//	curated/entries/<name>/SKILL.md       the reviewed skill body
+//	curated/entries/<name>/files/<path>   each supporting file, verbatim
 //
-// One file per row keeps every reviewed artifact small enough that GitHub's
-// diff API returns it. A single 300 KB blob is not reviewable at all: GitHub
-// withholds the patch, and the review gate refuses a verdict for content no
-// read can render (product #1821).
+// The files stay separate and verbatim so every reviewable artifact is small
+// and readable. A single blob is not reviewable at all: GitHub withholds the
+// patch above a size limit (a 315 KB JSON row, and even a 114 KB one, come back
+// with no patch), and the review gate refuses a verdict for content no read can
+// render (product #1821). Escaped JSON also hid the markdown from review; here
+// the reviewed content is the markdown itself.
 const (
 	curatedIndexFile = "curated/index.json"
 	curatedEntryDir  = "curated/entries"
+	curatedMetaFile  = "meta.json"
+	curatedSkillFile = "SKILL.md"
+	curatedFilesDir  = "files"
 )
 
-//go:embed curated/index.json curated/entries/*.json
+//go:embed curated/index.json curated/entries
 var curatedFS embed.FS
+
+// curatedMeta is the on-disk shape of curated/entries/<name>/meta.json. The
+// skill body and the supporting files are not duplicated here: they are the
+// SKILL.md and files/<path> next to it, and the digest covers exactly those
+// bytes.
+type curatedMeta struct {
+	Name     string        `json:"name"`
+	License  string        `json:"license"`
+	Ref      string        `json:"ref"`
+	Digest   string        `json:"digest"`
+	Manifest []curatedFile `json:"files,omitempty"`
+
+	// SkillMD and Files are loaded from the bytes beside meta.json; they are
+	// never stored in it.
+	SkillMD string `json:"-"`
+	Files   []File `json:"-"`
+}
+
+// toEntry assembles the catalog row this directory describes.
+func (m curatedMeta) toEntry() Entry {
+	return Entry{
+		Name:    m.Name,
+		License: m.License,
+		Ref:     m.Ref,
+		Digest:  m.Digest,
+		SkillMD: m.SkillMD,
+		Files:   m.Files,
+	}
+}
+
+// curatedFile is one manifest row: the path under files/ and the mode to
+// restore when the skill is installed.
+type curatedFile struct {
+	Path string `json:"path"`
+	Mode int    `json:"mode,omitempty"`
+}
 
 var (
 	loadOnce  sync.Once
@@ -308,8 +351,9 @@ func entryFromFS(fsys fs.FS, dir, source, ref string) (Entry, error) {
 }
 
 // curatedIndex is the on-disk shape of curated/index.json: the reviewed order
-// of the curated rows. The rows themselves live one per file in curated/entries
-// so each reviewed artifact stays small enough for a diff to be returned.
+// of the curated rows. The rows themselves live one directory each in
+// curated/entries so every reviewed artifact stays small and readable instead of
+// one blob whose patch GitHub withholds.
 type curatedIndex struct {
 	Entries []string `json:"entries"`
 }
@@ -319,9 +363,9 @@ type curatedIndex struct {
 // shown or installed: a missing licence, an unpinned ref, a name that disagrees
 // with its SKILL.md, or a digest that does not match the bytes all fail closed.
 //
-// The index is the reviewed order; a snapshot file it does not list is an error
-// rather than a silently unshipped skill, and a listed row with no file is an
-// error rather than a silently missing one.
+// The index is the reviewed order; an entry directory it does not list is an
+// error rather than a silently unshipped skill, and a listed row with no
+// directory is an error rather than a silently missing one.
 func curatedEntries(fsys fs.FS) ([]Entry, error) {
 	if fsys == nil {
 		return nil, errors.New("catalog: curated catalog is empty")
@@ -349,21 +393,17 @@ func curatedEntries(fsys fs.FS) ([]Entry, error) {
 		}
 		listed[name] = true
 
-		file := path.Join(curatedEntryDir, name+".json")
-		body, err := fs.ReadFile(fsys, file)
+		dir := path.Join(curatedEntryDir, name)
+		meta, err := readCuratedEntry(fsys, dir)
 		if err != nil {
-			return nil, fmt.Errorf("catalog: curated entry %q is listed in %s but has no snapshot at %s; run cmd/refresh-skill-catalog", name, curatedIndexFile, file)
+			return nil, fmt.Errorf("catalog: curated entry %q: %w", name, err)
 		}
-		var e Entry
-		if err := json.Unmarshal(body, &e); err != nil {
-			return nil, fmt.Errorf("catalog: parsing %s: %w", file, err)
+		if meta.Name != name {
+			return nil, fmt.Errorf("catalog: curated entry %s/%s carries %q, not the index row %q", dir, curatedMetaFile, meta.Name, name)
 		}
-		if e.Name != name {
-			return nil, fmt.Errorf("catalog: curated entry file %s carries %q, not the index row %q", file, e.Name, name)
-		}
-		validated, err := validateCuratedRow(e)
+		validated, err := validateCuratedRow(meta.toEntry())
 		if err != nil {
-			return nil, fmt.Errorf("catalog: curated entry %d (%q): %w", i, e.Name, err)
+			return nil, fmt.Errorf("catalog: curated entry %d (%q): %w", i, meta.Name, err)
 		}
 		entries = append(entries, validated)
 	}
@@ -373,14 +413,73 @@ func curatedEntries(fsys fs.FS) ([]Entry, error) {
 		return nil, fmt.Errorf("catalog: reading %s: %w", curatedEntryDir, err)
 	}
 	for _, f := range files {
-		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
-			continue
+		if !f.IsDir() {
+			return nil, fmt.Errorf("catalog: %s/%s is a stray file; a curated row is a directory named for its skill", curatedEntryDir, f.Name())
 		}
-		if name := strings.TrimSuffix(f.Name(), ".json"); !listed[name] {
+		if !listed[f.Name()] {
 			return nil, fmt.Errorf("catalog: curated snapshot %s/%s is not listed in %s; it would be committed and never shipped", curatedEntryDir, f.Name(), curatedIndexFile)
 		}
 	}
 	return entries, nil
+}
+
+// readCuratedEntry loads one entry directory: meta.json, SKILL.md and every
+// manifest file, and refuses a directory holding anything the manifest does not
+// name. A file nobody listed would be committed and never installed, so it is a
+// generation error rather than dead weight.
+func readCuratedEntry(fsys fs.FS, dir string) (curatedMeta, error) {
+	metaJSON, err := fs.ReadFile(fsys, path.Join(dir, curatedMetaFile))
+	if err != nil {
+		return curatedMeta{}, fmt.Errorf("reading %s: %w", curatedMetaFile, err)
+	}
+	var meta curatedMeta
+	if err := json.Unmarshal(metaJSON, &meta); err != nil {
+		return curatedMeta{}, fmt.Errorf("parsing %s: %w", curatedMetaFile, err)
+	}
+	skillMD, err := fs.ReadFile(fsys, path.Join(dir, curatedSkillFile))
+	if err != nil {
+		return curatedMeta{}, fmt.Errorf("reading %s: %w", curatedSkillFile, err)
+	}
+	meta.SkillMD = string(skillMD)
+	meta.Files = make([]File, 0, len(meta.Manifest))
+
+	named := map[string]bool{
+		curatedMetaFile:  true,
+		curatedSkillFile: true,
+	}
+	for _, f := range meta.Manifest {
+		if f.Path == "" || path.IsAbs(f.Path) || f.Path != path.Clean(f.Path) || f.Path == ".." || strings.HasPrefix(f.Path, "../") {
+			return curatedMeta{}, fmt.Errorf("manifest path %q is not a clean relative path", f.Path)
+		}
+		rel := path.Join(curatedFilesDir, f.Path)
+		if named[rel] {
+			return curatedMeta{}, fmt.Errorf("manifest lists %q twice", f.Path)
+		}
+		named[rel] = true
+		data, err := fs.ReadFile(fsys, path.Join(dir, rel))
+		if err != nil {
+			return curatedMeta{}, fmt.Errorf("manifest lists %q but %s is missing: %w", f.Path, rel, err)
+		}
+		meta.Files = append(meta.Files, File{Path: f.Path, Mode: f.Mode, Content: string(data)})
+	}
+
+	err = fs.WalkDir(fsys, dir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel := strings.TrimPrefix(p, dir+"/")
+		if !named[rel] {
+			return fmt.Errorf("%s is not named by %s; regenerate the snapshot", rel, curatedMetaFile)
+		}
+		return nil
+	})
+	if err != nil {
+		return curatedMeta{}, err
+	}
+	return meta, nil
 }
 
 // validateCuratedRow parses one curated row against its SKILL.md and its digest.

@@ -1,0 +1,12 @@
+{
+  "name": "test-driven-development",
+  "license": "MIT",
+  "ref": "obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/test-driven-development",
+  "digest": "sha256:2f2f67591182a845e29efba34ea791b402d48221dc9969e9f1f9eeb216d97889",
+  "files": [
+    {
+      "path": "writing-good-tests.md",
+      "mode": 420
+    }
+  ]
+}

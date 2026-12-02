@@ -1,5 +1,5 @@
 // Command refresh-skill-catalog regenerates the embedded curated skill snapshot
-// (apps/server/pkg/skillbundle/catalog/curated — one file per row plus the
+// (apps/server/pkg/skillbundle/catalog/curated — one directory per row plus the
 // index that orders them) from a reviewed source list (sources.txt).
 //
 // Each line of the source list is a pinned locator:
@@ -295,14 +295,15 @@ func getRaw(ctx context.Context, client *http.Client, url string) ([]byte, error
 	return io.ReadAll(io.LimitReader(resp.Body, skillbundle.MaxFileBytesCeiling+1))
 }
 
-// writeCatalog atomically replaces the reviewed snapshot under outDir: one file
-// per row in entries/, then index.json naming their order. One file per row
-// keeps every reviewed artifact small enough for GitHub's diff API to return it
-// (a single ~300 KB blob is reviewed as an unreadable gap, product #1821).
+// writeCatalog atomically replaces the reviewed snapshot under outDir: one
+// directory per row in entries/, then index.json naming their order. Each
+// directory holds meta.json, the skill's SKILL.md and every supporting file
+// verbatim, so a reviewed artifact is small and readable instead of one large
+// escaped-JSON blob GitHub withholds the patch for (product #1821).
 //
-// Entry files are written before the index, and a file the new snapshot no
-// longer lists is removed after it: a crash mid-write leaves the old index and
-// a stale entry (which the loader rejects loudly) rather than an index naming a
+// Entry directories are written before the index, and a row the new snapshot no
+// longer lists is removed after it: a crash mid-write leaves the old index and a
+// stale entry (which the loader rejects loudly) rather than an index naming a
 // row that was never written.
 func writeCatalog(outDir string, entries []catalog.Entry) error {
 	entriesDir := filepath.Join(outDir, "entries")
@@ -312,19 +313,14 @@ func writeCatalog(outDir string, entries []catalog.Entry) error {
 	names := make([]string, 0, len(entries))
 	seen := make(map[string]bool, len(entries))
 	for _, e := range entries {
-		if e.Name == "" || strings.ContainsAny(e.Name, `/\`) || e.Name == "." || e.Name == ".." {
-			return fmt.Errorf("entry name %q is not usable as a file name", e.Name)
+		if e.Name == "" || strings.ContainsAny(e.Name, `/\\`) || e.Name == "." || e.Name == ".." {
+			return fmt.Errorf("entry name %q is not usable as a directory name", e.Name)
 		}
 		if seen[e.Name] {
 			return fmt.Errorf("entry %q is listed twice", e.Name)
 		}
 		seen[e.Name] = true
-		data, err := json.MarshalIndent(e, "", "  ")
-		if err != nil {
-			return err
-		}
-		data = append(data, '\n')
-		if err := writeFileAtomic(filepath.Join(entriesDir, e.Name+".json"), data); err != nil {
+		if err := writeEntry(filepath.Join(entriesDir, e.Name), e); err != nil {
 			return err
 		}
 		names = append(names, e.Name)
@@ -337,23 +333,20 @@ func writeCatalog(outDir string, entries []catalog.Entry) error {
 		return err
 	}
 	index = append(index, '\n')
-	if err := writeFileAtomic(filepath.Join(outDir, "index.json"), index); err != nil {
+	if err := writeFileAtomic(filepath.Join(outDir, "index.json"), index, 0o644); err != nil {
 		return err
 	}
 
 	// A row dropped from sources.txt must not linger as an unlisted snapshot:
-	// the loader refuses a file the index does not name, so leaving it behind
-	// would fail every build instead of shrinking the catalog.
-	files, err := os.ReadDir(entriesDir)
+	// the loader refuses a directory the index does not name, so leaving it
+	// behind would fail every build instead of shrinking the catalog.
+	stale, err := os.ReadDir(entriesDir)
 	if err != nil {
 		return err
 	}
-	for _, f := range files {
-		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
-			continue
-		}
-		if name := strings.TrimSuffix(f.Name(), ".json"); !seen[name] {
-			if err := os.Remove(filepath.Join(entriesDir, f.Name())); err != nil {
+	for _, f := range stale {
+		if !seen[f.Name()] {
+			if err := os.RemoveAll(filepath.Join(entriesDir, f.Name())); err != nil {
 				return err
 			}
 		}
@@ -361,9 +354,62 @@ func writeCatalog(outDir string, entries []catalog.Entry) error {
 	return nil
 }
 
+// writeEntry replaces one entry directory with the reviewed bytes. The
+// directory is cleared first so a file the new revision drops, or a skill that
+// changes from a bundle to a single document, cannot linger and be rejected by
+// the loader's manifest check.
+func writeEntry(dir string, e catalog.Entry) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(filepath.Join(dir, "SKILL.md"), []byte(e.SkillMD), 0o644); err != nil {
+		return err
+	}
+	manifest := make([]manifestFile, 0, len(e.Files))
+	for _, f := range e.Files {
+		rel := filepath.FromSlash(f.Path)
+		if rel == "" || filepath.IsAbs(rel) || rel != filepath.Clean(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("entry %q: file path %q escapes the skill directory", e.Name, f.Path)
+		}
+		target := filepath.Join(dir, "files", rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		mode := os.FileMode(f.Mode)
+		if mode == 0 {
+			mode = 0o644
+		}
+		if err := writeFileAtomic(target, []byte(f.Content), mode.Perm()); err != nil {
+			return err
+		}
+		manifest = append(manifest, manifestFile{Path: f.Path, Mode: f.Mode})
+	}
+	meta, err := json.MarshalIndent(struct {
+		Name    string         `json:"name"`
+		License string         `json:"license"`
+		Ref     string         `json:"ref"`
+		Digest  string         `json:"digest"`
+		Files   []manifestFile `json:"files,omitempty"`
+	}{Name: e.Name, License: e.License, Ref: e.Ref, Digest: e.Digest, Files: manifest}, "", "  ")
+	if err != nil {
+		return err
+	}
+	meta = append(meta, '\n')
+	return writeFileAtomic(filepath.Join(dir, "meta.json"), meta, 0o644)
+}
+
+// manifestFile is one row of meta.json's file manifest.
+type manifestFile struct {
+	Path string `json:"path"`
+	Mode int    `json:"mode,omitempty"`
+}
+
 // writeFileAtomic writes data to path through a temp file in the same directory,
 // so a reader never sees a half-written artifact.
-func writeFileAtomic(path string, data []byte) error {
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".skill-catalog-*")
 	if err != nil {
@@ -376,6 +422,9 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, mode); err != nil {
 		return err
 	}
 	return os.Rename(tmpName, path)

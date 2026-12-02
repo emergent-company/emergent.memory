@@ -80,8 +80,8 @@ func TestRunWritesPinnedSnapshot(t *testing.T) {
 	code := run([]string{"-sources", sources, "-out", out, "-api-base", srv.URL, "-raw-base", srv.URL}, &stdout, &stderr)
 	require.Equal(t, 0, code, stderr.String())
 
-	// The snapshot is one file per row plus an index naming their order, so
-	// every reviewed artifact stays small enough for a diff to be returned.
+	// The snapshot is one directory per row plus an index naming their order,
+	// so every reviewed artifact stays small enough for a diff to be returned.
 	var idx struct {
 		Entries []string `json:"entries"`
 	}
@@ -90,10 +90,37 @@ func TestRunWritesPinnedSnapshot(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &idx))
 	require.Equal(t, []string{"sample-skill"}, idx.Entries)
 
-	var e catalog.Entry
-	data, err = os.ReadFile(filepath.Join(out, "entries", "sample-skill.json"))
+	var meta struct {
+		Name    string `json:"name"`
+		License string `json:"license"`
+		Ref     string `json:"ref"`
+		Digest  string `json:"digest"`
+		Files   []struct {
+			Path string `json:"path"`
+			Mode int    `json:"mode"`
+		} `json:"files"`
+	}
+	data, err = os.ReadFile(filepath.Join(out, "entries", "sample-skill", "meta.json"))
 	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(data, &e))
+	require.NoError(t, json.Unmarshal(data, &meta))
+
+	skillMD, err := os.ReadFile(filepath.Join(out, "entries", "sample-skill", "SKILL.md"))
+	require.NoError(t, err)
+	script, err := os.ReadFile(filepath.Join(out, "entries", "sample-skill", "files", "scripts", "a.sh"))
+	require.NoError(t, err)
+
+	files := make([]catalog.File, 0, len(meta.Files))
+	for _, f := range meta.Files {
+		files = append(files, catalog.File{Path: f.Path, Mode: f.Mode, Content: string(script)})
+	}
+	e := catalog.Entry{
+		Name:    meta.Name,
+		License: meta.License,
+		Ref:     meta.Ref,
+		Digest:  meta.Digest,
+		SkillMD: string(skillMD),
+		Files:   files,
+	}
 	assert.Equal(t, "sample-skill", e.Name)
 	assert.Equal(t, "MIT", e.License)
 	assert.Equal(t, "acme/skills@"+testSHA+"#skills/sample-skill", e.Ref)
