@@ -1,0 +1,44 @@
+{
+  "name": "writing-skills",
+  "license": "MIT",
+  "ref": "obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/writing-skills",
+  "digest": "sha256:71fb84de908df61f89cf7875d8629c072d30bf4391099526fe57cf320a1172d3",
+  "files": [
+    {
+      "path": "references/CLAUDE_MD_TESTING.md",
+      "mode": 420
+    },
+    {
+      "path": "references/anthropic-best-practices.md",
+      "mode": 420
+    },
+    {
+      "path": "references/bulletproofing.md",
+      "mode": 420
+    },
+    {
+      "path": "references/discovery.md",
+      "mode": 420
+    },
+    {
+      "path": "references/flowcharts.md",
+      "mode": 420
+    },
+    {
+      "path": "references/graphviz-conventions.dot",
+      "mode": 420
+    },
+    {
+      "path": "references/persuasion-principles.md",
+      "mode": 420
+    },
+    {
+      "path": "references/testing-skills-with-subagents.md",
+      "mode": 420
+    },
+    {
+      "path": "render-graphs.js",
+      "mode": 493
+    }
+  ]
+}
