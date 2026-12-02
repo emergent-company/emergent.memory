@@ -14,7 +14,7 @@ func TestRelationshipPromptIncludesCatalogVocabulary(t *testing.T) {
 		{Name: "works_for", Label: "Works for", SourceType: "Person", TargetType: "Organization"},
 		{Name: "home_location", Label: "Home location", SourceType: "Person", TargetType: "Place"},
 	})
-	prompt := svc.buildRelationshipDiscoveryPrompt([]DiscoveredType{{TypeName: "Person"}}, "test")
+	prompt := svc.buildRelationshipDiscoveryPrompt([]DiscoveredType{{TypeName: "Person"}}, nil, "test")
 	for _, want := range []string{"works_for", "home_location", "Person -> Organization", "reuse the exact name"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("relationship prompt missing %q", want)

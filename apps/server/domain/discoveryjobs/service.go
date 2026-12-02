@@ -1532,6 +1532,11 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 
 	// Step 4: Discover relationships (if enabled and we have types)
 	var relationships []DiscoveredRelationship
+	// relationshipWarning records a relationship phase that lost edges, so a run
+	// that completed without them does not read as a clean success. It is
+	// persisted on the job, because a log line is not visible to the person
+	// reviewing the pack.
+	var relationshipWarning string
 	if relationshipDiscoveryEnabled(config.IncludeRelationships, len(refinedTypes)) {
 		relationships, err = s.discoverRelationships(ctx, jobID, refinedTypes, job.KBPurpose)
 		if err != nil {
@@ -1539,6 +1544,7 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 			// output and a failed relationship group must not discard the edges
 			// the other groups found. The error still names what was lost.
 			s.log.Warn("relationship discovery incomplete", logger.Error(err), slog.Int("relationships", len(relationships)))
+			relationshipWarning = err.Error()
 			err = nil
 		}
 		// Symmetric with refineAndMergeTypes: a relationship the model is not
@@ -1656,6 +1662,14 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 				s.log.Warn("failed to save extraction prompts", slog.String("error", updateErr.Error()))
 			}
 		}
+	}
+
+	// Record what was lost before the job completes: the completion write is the
+	// last one, so this is the only point where a warning survives on a finished
+	// job. The types and the pack are still the run's result — failing the job
+	// would discard them — but "completed" no longer implies nothing was lost.
+	if relationshipWarning != "" {
+		s.recordJobWarning(ctx, jobID, relationshipWarning)
 	}
 
 	// Step 6: Complete. This write is fenced too: if the job was cancelled while
@@ -2794,50 +2808,17 @@ func (s *Service) discoverRelationships(ctx context.Context, jobID uuid.UUID, ty
 		return nil, nil
 	}
 
-	// One call per group of types, not one call for the project. The prompt
-	// lists every type with its properties and the answer must name an edge for
-	// each related pair, so the response grows with the square of the type
-	// count: a single call over 77 types exceeded the 8k output budget, and
-	// because the whole call failed the job completed with 77 types and zero
-	// relationships.
-	groups := chunkTypes(types, discoveryRelationshipTypesPerCall)
-	s.log.Info("discovering relationships in groups", slog.Int("groups", len(groups)))
-
-	relationships := make([]DiscoveredRelationship, 0, len(types))
-	seen := make(map[string]struct{}, len(types))
-	var failures []string
-	var promptChars, responseChars int
-	for i, group := range groups {
-		// The prompt names each type's properties: they are the evidence that
-		// links two types. A table whose Episode rows carry a Guest column is
-		// what makes "a guest appears in an episode" inferable from a prompt
-		// that never sees the document text (#234).
-		prompt := s.buildRelationshipDiscoveryPrompt(group, kbPurpose)
-		promptChars += len(prompt)
-		response, err := s.completeWithLLM(ctx, prompt)
-		if err != nil {
-			// A failed group must not discard the edges the others found: the
-			// type list comes from an earlier step and is already saved.
-			failures = append(failures, fmt.Sprintf("group %d/%d (%d types): %v", i+1, len(groups), len(group), err))
-			continue
-		}
-		responseChars += len(response)
-		parsed, err := s.parseRelationshipDiscoveryResponse(response)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("group %d/%d (%d types): parse: %v", i+1, len(groups), len(group), err))
-			continue
-		}
-		for _, r := range parsed {
-			// Groups do not overlap, but the same edge can be proposed from
-			// either end, so key on the full triple.
-			key := strings.ToLower(r.SourceType) + "\x00" + strings.ToLower(r.RelationType) + "\x00" + strings.ToLower(r.TargetType)
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
-			relationships = append(relationships, r)
-		}
-	}
+	// One call per group of types, not one call for the project. The answer must
+	// name an edge for each related pair, so it grows with the square of the type
+	// count while the output budget does not: a single call over 77 types
+	// exceeded the 8k output budget, and because the whole call failed the job
+	// completed with 77 types and zero relationships.
+	//
+	// Every call still names every type in the project, with properties only for
+	// its own group. Groups partition the type set, so a call that only knew its
+	// own group could never see an edge whose endpoints landed in different
+	// groups — for 77 types that is three quarters of all pairs, lost silently.
+	relationships, failures, promptChars, responseChars := s.discoverRelationshipEdges(ctx, types, kbPurpose)
 	span.SetAttributes(
 		attribute.Int("prompt_length", promptChars),
 		attribute.Int("response_length", responseChars),
@@ -2863,11 +2844,60 @@ func (s *Service) discoverRelationships(ctx context.Context, jobID uuid.UUID, ty
 
 	s.log.Info("discovered relationships", slog.Int("count", len(relationships)))
 	if len(failures) > 0 {
-		msg := fmt.Sprintf("relationship discovery incomplete (%d of %d groups failed): %s", len(failures), len(groups), strings.Join(failures, "; "))
+		msg := relationshipIncompleteMessage(failures, len(chunkTypes(types, discoveryRelationshipTypesPerCall)))
 		span.SetAttributes(attribute.String("error", msg))
 		return relationships, errors.New(msg)
 	}
 	return relationships, nil
+}
+
+// discoverRelationshipEdges runs the per-group relationship calls and returns
+// every edge discovered plus one failure description per group that did not
+// answer. It is separate from discoverRelationships so the partial-outcome
+// behaviour (keep the edges, name what was lost) is testable without a database:
+// the caller persists, and turns a non-empty failure list into an error without
+// discarding the edges.
+func (s *Service) discoverRelationshipEdges(ctx context.Context, types []DiscoveredType, kbPurpose string) (edges []DiscoveredRelationship, failures []string, promptChars, responseChars int) {
+	groups := chunkTypes(types, discoveryRelationshipTypesPerCall)
+	known := make([]string, 0, len(types))
+	for _, t := range types {
+		known = append(known, t.TypeName)
+	}
+	s.log.Info("discovering relationships in groups", slog.Int("groups", len(groups)))
+
+	relationships := make([]DiscoveredRelationship, 0, len(types))
+	seen := make(map[string]struct{}, len(types))
+	for i, group := range groups {
+		// The prompt names each type's properties: they are the evidence that
+		// links two types. A table whose Episode rows carry a Guest column is
+		// what makes "a guest appears in an episode" inferable from a prompt
+		// that never sees the document text (#234).
+		prompt := s.buildRelationshipDiscoveryPrompt(group, known, kbPurpose)
+		promptChars += len(prompt)
+		response, err := s.completeWithLLM(ctx, prompt)
+		if err != nil {
+			// A failed group must not discard the edges the others found: the
+			// type list comes from an earlier step and is already saved.
+			failures = append(failures, fmt.Sprintf("group %d/%d (%d types): %v", i+1, len(groups), len(group), err))
+			continue
+		}
+		responseChars += len(response)
+		parsed, err := s.parseRelationshipDiscoveryResponse(response)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("group %d/%d (%d types): parse: %v", i+1, len(groups), len(group), err))
+			continue
+		}
+		relationships = mergeDiscoveredRelationships(relationships, seen, parsed)
+	}
+	return relationships, failures, promptChars, responseChars
+}
+
+// relationshipIncompleteMessage names how much of the relationship phase was
+// lost. It is the text a completed-but-warned job carries, so it says both the
+// count and which groups failed rather than only "incomplete".
+func relationshipIncompleteMessage(failures []string, groups int) string {
+	return fmt.Sprintf("relationship discovery incomplete (%d of %d groups failed): %s",
+		len(failures), groups, strings.Join(failures, "; "))
 }
 
 // discoveryRelationshipTypesPerCall bounds how many entity types one
@@ -2890,6 +2920,25 @@ func chunkTypes(types []DiscoveredType, size int) [][]DiscoveredType {
 		groups = append(groups, types[start:end])
 	}
 	return groups
+}
+
+// mergeDiscoveredRelationships appends the edges a group returned, dropping a
+// repeat of one already discovered. Groups partition the types but an edge
+// between two types in the same group can be proposed from either end, and an
+// edge whose endpoint is in another group can be found by that group's own call
+// too, so the key is the full triple rather than the pair.
+func mergeDiscoveredRelationships(dst []DiscoveredRelationship, seen map[string]struct{}, incoming []DiscoveredRelationship) []DiscoveredRelationship {
+	for _, r := range incoming {
+		key := strings.ToLower(strings.TrimSpace(r.SourceType)) + "\x00" +
+			strings.ToLower(strings.TrimSpace(r.RelationType)) + "\x00" +
+			strings.ToLower(strings.TrimSpace(r.TargetType))
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		dst = append(dst, r)
+	}
+	return dst
 }
 
 // relationshipTypeAliases maps common invented/legacy edge names onto the
@@ -2984,21 +3033,24 @@ func (s *Service) buildRelationshipVocabulary() string {
 	return b.String()
 }
 
-func (s *Service) buildRelationshipDiscoveryPrompt(types []DiscoveredType, kbPurpose string) string {
+func (s *Service) buildRelationshipDiscoveryPrompt(types []DiscoveredType, known []string, kbPurpose string) string {
 	return fmt.Sprintf(`You are analyzing a knowledge base with the following purpose:
 
 %s
 
-We have discovered the following entity types:
+We have discovered the following entity types, with their properties:
 %s
 %s
-Discover important relationships between these types. Treat a property that
-names another discovered type (for example an Episode's "guest" property) as
+%s
+
+Discover important relationships involving the types detailed above. Treat a
+property that names another type (for example an Episode's "guest" property) as
 evidence of a relationship rather than a plain attribute.
 
 For each relationship, provide ONLY:
-- from_type: The source type (must be one of the types above)
-- to_type: The target type (must be one of the types above)
+- from_type: A type detailed above, or one of the known types listed
+- to_type: A type detailed above, or one of the known types listed
+- At least one of from_type and to_type must be a type detailed above
 - relationship_name: A clear name for the relationship (reuse a canonical relationship name above when one fits)
 - description: At most 8 words describing the relationship
 - confidence: How confident you are about this relationship (0-1)
@@ -3017,7 +3069,37 @@ Return ONLY a JSON object with this structure (no markdown, no code blocks):
 }
 
 Do not include cardinality. Keep each description to at most 8 words.
-Focus on the most important relationships.`, kbPurpose, s.buildRelationshipDiscoveryTypes(types), s.buildRelationshipVocabulary())
+Focus on the most important relationships.`, kbPurpose, s.buildRelationshipDiscoveryTypes(types), s.buildRelationshipKnownTypes(types, known), s.buildRelationshipVocabulary())
+}
+
+// buildRelationshipKnownTypes renders the type names outside this call's detailed
+// group, so a group's answer can still name the type at the other end of an edge.
+//
+// Without it the calls partition the type set, and a relationship between two
+// types that land in different groups is unreachable: for 77 types only the
+// within-group quarter of pairs would ever be considered. The properties stay
+// with the detailed group; names are what the other endpoint needs.
+func (s *Service) buildRelationshipKnownTypes(group []DiscoveredType, known []string) string {
+	if len(known) == 0 {
+		return ""
+	}
+	detailed := make(map[string]bool, len(group))
+	for _, t := range group {
+		detailed[strings.ToLower(strings.TrimSpace(t.TypeName))] = true
+	}
+	var others []string
+	for _, name := range known {
+		if name == "" || detailed[strings.ToLower(strings.TrimSpace(name))] {
+			continue
+		}
+		others = append(others, name)
+	}
+	if len(others) == 0 {
+		return ""
+	}
+	sort.Strings(others)
+	return "Other types in this knowledge base (no properties listed here, but they are valid endpoints):\n" +
+		strings.Join(others, ", ")
 }
 
 // buildRelationshipDiscoveryTypes renders one bullet per type: its name, its
@@ -3143,6 +3225,22 @@ func (s *Service) updateProgress(ctx context.Context, jobID uuid.UUID, current, 
 		"message":      message,
 	}
 	_ = s.repo.UpdateProgress(ctx, jobID, progress)
+}
+
+// recordJobWarning stores a non-fatal outcome on the job's progress, so a run
+// that finished with a lost step is visible in the discovery card instead of
+// reading as a clean completion. The key is separate from "message" because the
+// card shows the message only while the run is in flight.
+func (s *Service) recordJobWarning(ctx context.Context, jobID uuid.UUID, warning string) {
+	progress := JSONMap{
+		"current_step": 0,
+		"total_steps":  0,
+		"message":      "Discovery finished with a warning.",
+		"warning":      warning,
+	}
+	if err := s.repo.UpdateProgress(ctx, jobID, progress); err != nil {
+		s.log.Warn("failed to record discovery warning", slog.String("error", err.Error()))
+	}
 }
 
 // reconciledDiscoveredSchema is the converged shape discovery writes back to

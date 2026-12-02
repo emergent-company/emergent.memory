@@ -175,6 +175,45 @@ func TestTypeDiscoveryPromptBudgetCoversContextSections(t *testing.T) {
 	if !strings.Contains(prompt, "RegisteredType199") {
 		t.Fatalf("the existing-types section was dropped from the prompt")
 	}
+	// The floor is what binds here — a context section that alone fills the
+	// budget is a configuration error the run reports rather than hides by
+	// sending a one-character document — so the whole prompt may exceed the
+	// budget, but only by that floor and the per-document filename chrome. The
+	// assertion is on the assembled prompt, not on one section: trimming the
+	// documents while letting the context section through is the failure mode.
+	shell := len(fmt.Sprintf(discoveryTypePromptTemplate, "test purpose", svc.effectiveTypeBudget(10), "", "", ""))
+	fixed := shell + len(buildExistingTypesSection(existing))
+	if limit := fixed + discoveryMinDocumentChars + 64; len(prompt) > limit {
+		t.Fatalf("assembled prompt is %d characters, over the %d-character floor allowance", len(prompt), limit)
+	}
+}
+
+// TestTypeDiscoveryPromptBudgetAppliesToTheWholePrompt is the companion case
+// where the context leaves room: the assembled prompt — instructions, context
+// sections and documents together — must fit the configured budget, not just the
+// document portion of it.
+func TestTypeDiscoveryPromptBudgetAppliesToTheWholePrompt(t *testing.T) {
+	svc := &Service{log: quietLogger(), maxInputChars: 20_000}
+	existing := []ExistingType{{Name: "Organization", Description: "A company."}}
+	docs := make([]DocumentContent, 0, 5)
+	for i := 0; i < 5; i++ {
+		docs = append(docs, DocumentContent{
+			ID:       uuid.New(),
+			Filename: fmt.Sprintf("doc-%d.md", i),
+			Content:  strings.Repeat("y", 50_000),
+		})
+	}
+
+	prompt := svc.buildTypeDiscoveryPrompt(docs, "test purpose", 10, existing, nil)
+
+	// Five per-document filename markers and their newlines are the only text
+	// the budget does not account for.
+	if limit := svc.maxInputChars + 256; len(prompt) > limit {
+		t.Fatalf("assembled prompt is %d characters, over the %d-character budget", len(prompt), limit)
+	}
+	if !strings.Contains(prompt, "doc-4.md") {
+		t.Fatalf("the last document was dropped instead of truncated")
+	}
 }
 
 // TestTruncateForPromptIsRuneSafe proves a cut never splits a multi-byte
