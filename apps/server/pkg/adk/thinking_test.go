@@ -48,6 +48,21 @@ func TestDisableThinking_KeepsAnExplicitChoice(t *testing.T) {
 	}
 }
 
+// TestDisableThinking_LeavesAGradedReasoningEffortAlone pins the other explicit
+// signal: a graded reasoning effort means the caller wants thinking, and
+// applyThinkingToggle would send the disable field *and* the effort if this
+// helper set false. Reporting the effort as an explicit choice keeps them
+// consistent.
+func TestDisableThinking_LeavesAGradedReasoningEffortAlone(t *testing.T) {
+	m := &openaiCompatibleModel{modelName: "gpt-5", reasoningEffort: "max"}
+
+	DisableThinking(m)
+
+	if m.enableThinking != nil {
+		t.Fatalf("enableThinking = %v, want nil beside a graded effort", *m.enableThinking)
+	}
+}
+
 // TestDisableThinking_AppliesWithoutAStateReporter pins the fallback: a model
 // that can be toggled but cannot report its setting is still disabled, because
 // nothing on it says the caller asked otherwise.
