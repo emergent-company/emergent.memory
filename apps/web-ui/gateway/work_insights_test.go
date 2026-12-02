@@ -285,6 +285,145 @@ func TestWorkInsightsEmptyState(t *testing.T) {
 	}
 }
 
+// workInsightsArrivalsOnlyFixture is a window with arrivals and movements but no
+// completions: the shape that must render means as unmeasured, never as zero.
+func workInsightsArrivalsOnlyFixture() *WorkItemStatsResponse {
+	days := make([]WorkItemActivityDay, 0, 7)
+	for i := 0; i < 7; i++ {
+		days = append(days, WorkItemActivityDay{
+			Date:         time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC).AddDate(0, 0, i).Format("2006-01-02"),
+			Created:      4,
+			Completed:    0,
+			Transitioned: 6,
+		})
+	}
+	return &WorkItemStatsResponse{
+		ProjectID: "p1",
+		Window:    "7d",
+		WorkItemStats: WorkItemStats{
+			CycleTime: WorkItemCycleTime{Completed: 0, ThroughputPerWeek: 0},
+			Steps: WorkItemSteps{
+				Completed: WorkItemStepSummary{},
+				Open:      WorkItemStepSummary{Mean: 1.5, P50: 1},
+			},
+			Activity: WorkItemActivity{Days: days},
+			Rework:   WorkItemRework{Completed: 0, Reworked: 0, FirstPassYield: 0},
+			// A 0–7 bucket keeps open steps measured without introducing a
+			// "90d+" label that would collide with the "0d" absence assertion.
+			Backlog: WorkItemBacklog{Phases: []WorkItemBacklogPhase{
+				{Phase: "ready", Buckets: []WorkItemBacklogBucket{{Bucket: "0-7", Count: 3}}},
+			}},
+		},
+	}
+}
+
+// TestWorkInsightsUnmeasuredWithoutCompletions pins the count-vs-derived rule: a
+// mean, share or rate over zero items is unmeasured ("—"), never a measured zero.
+// Counts stay real, so "0 completed" is fine while "0d cycle time" and "0%
+// first-pass yield" are not.
+func TestWorkInsightsUnmeasuredWithoutCompletions(t *testing.T) {
+	f := &fakeMemory{workItemStats: workInsightsArrivalsOnlyFixture()}
+	rec := workInsightsGet(t, f, "/work/insights?window=7d", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+
+	// Scope the figure assertions to the headline cards: the document carries
+	// the compiled stylesheet and the 30d/90d window links, where "0%" and "0d"
+	// are legitimate.
+	start := strings.Index(body, `data-testid="work-insights-stats"`)
+	if start < 0 {
+		t.Fatalf("arrivals-only window lost its stats section:\n%s", body)
+	}
+	headline := body[start:]
+	if end := strings.Index(headline, "Where the time goes"); end >= 0 {
+		headline = headline[:end]
+	}
+
+	if !strings.Contains(headline, statsUnmeasured) {
+		t.Errorf("no unmeasured marker in the headline figures:\n%s", headline)
+	}
+	// The absence half matters: a page showing "—" and "0d" still claims a zero.
+	for _, unwanted := range []string{"0d", "0%"} {
+		if strings.Contains(headline, unwanted) {
+			t.Errorf("unmeasured headline figure rendered %q as if measured:\n%s", unwanted, headline)
+		}
+	}
+	// The completed mean is unmeasured; the open mean is still real.
+	if !strings.Contains(headline, statsUnmeasured+" / 1.5") {
+		t.Errorf("steps did not mark the completed mean unmeasured:\n%s", headline)
+	}
+	if !strings.Contains(body, "No completed items in this window") {
+		t.Errorf("dwell caption did not explain the missing cycle:\n%s", body)
+	}
+}
+
+// workInsightsQuietBacklogFixture is a quiet window — no created, completed or
+// transitioned day — over a non-empty backlog. Backlog is not window-scoped, so
+// this is not the empty state.
+func workInsightsQuietBacklogFixture() *WorkItemStatsResponse {
+	days := make([]WorkItemActivityDay, 0, 30)
+	for i := 0; i < 30; i++ {
+		days = append(days, WorkItemActivityDay{
+			Date: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, i).Format("2006-01-02"),
+		})
+	}
+	return &WorkItemStatsResponse{
+		ProjectID: "p1",
+		Window:    "30d",
+		WorkItemStats: WorkItemStats{
+			Steps: WorkItemSteps{
+				Completed: WorkItemStepSummary{},
+				Open:      WorkItemStepSummary{Mean: 2.5, P50: 2},
+			},
+			Activity: WorkItemActivity{Days: days},
+			Backlog: WorkItemBacklog{Phases: []WorkItemBacklogPhase{
+				{Phase: "in_progress", Buckets: []WorkItemBacklogBucket{
+					{Bucket: "0-7", Count: 2}, {Bucket: "90+", Count: 5},
+				}},
+				{Phase: "ready", Buckets: []WorkItemBacklogBucket{
+					{Bucket: "0-7", Count: 0}, {Bucket: "90+", Count: 0},
+				}},
+			}},
+		},
+	}
+}
+
+// TestWorkInsightsQuietWindowKeepsBacklog pins that a quiet window with a real
+// backlog renders the ageing section with its true numbers instead of the
+// whole-page empty state, and that the "nothing moved" message is scoped to the
+// window rather than replacing the page.
+func TestWorkInsightsQuietWindowKeepsBacklog(t *testing.T) {
+	f := &fakeMemory{workItemStats: workInsightsQuietBacklogFixture()}
+	rec := workInsightsGet(t, f, "/work/insights", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+
+	for _, want := range []string{
+		`data-testid="work-insights-backlog"`,
+		`data-testid="insights-backlog-phase"`,
+		"7 open across 2 phases",
+		"90d+ · 5", // the oldest bucket is real data, not a zero
+		`data-testid="work-insights-quiet"`,
+		`data-testid="work-insights-stats"`, // window-scoped sections still render
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("quiet window missing %q:\n%s", want, body)
+		}
+	}
+	for _, unwanted := range []string{
+		`data-testid="work-insights-empty"`,
+		"Nothing has moved in this window",
+	} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("quiet window rendered the empty state %q:\n%s", unwanted, body)
+		}
+	}
+}
+
 // TestWorkInsightsPaging pins server-side paging boundaries: the first page, the
 // last page, a one-page window, and out-of-range pages clamping instead of
 // rendering an empty feed.
@@ -403,9 +542,12 @@ func TestWorkInsightsFormatting(t *testing.T) {
 	}{
 		{"days from hours", formatStatsDays(120), "5.0d"},
 		{"days zero", formatStatsDays(0), "0d"},
+		{"measured days", formatStatsMeasuredDays(120, 3), "5.0d"},
+		{"unmeasured days over no items", formatStatsMeasuredDays(120, 0), statsUnmeasured},
 		{"share fraction", formatStatsShare(0.71), "71%"},
 		{"share clamps above one", formatStatsShare(1.2), "100%"},
 		{"share zero", formatStatsShare(0), "0%"},
+		{"unmeasured share over no items", formatStatsMeasuredShare(0.71, 0), statsUnmeasured},
 		{"bucket label", insightsBucketLabel("8-30"), "8–30d"},
 		{"bucket label open-ended", insightsBucketLabel("90+"), "90d+"},
 		{"phase label", insightsPhaseLabel("in_progress"), "In progress"},

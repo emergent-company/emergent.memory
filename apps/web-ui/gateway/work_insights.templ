@@ -28,6 +28,9 @@ templ workInsightsRegion(data workData) {
 		} else if workInsightsIsEmpty(data.Insights) {
 			@workInsightsEmpty(data)
 		} else {
+			if workInsightsWindowQuiet(data.Insights) {
+				@workInsightsQuietNote()
+			}
 			@workInsightsStats(data)
 			<div class="grid gap-6 lg:grid-cols-2">
 				@workInsightsDwellSection(data)
@@ -125,6 +128,19 @@ templ workInsightsEmpty(data workData) {
 	</div>
 }
 
+// workInsightsQuietNote scopes "nothing moved in this window" to the
+// window-scoped sections when a backlog still exists. The ageing section below
+// reflects every open item, not the window, so the page is not empty.
+templ workInsightsQuietNote() {
+	@ui.Alert(ui.AlertProps{
+		Type:    ui.AlertInfo,
+		Style:   ui.AlertStyleSoft,
+		Icon:    "lucide--info",
+		Message: "Nothing moved in this window. The backlog below reflects every open item, not just this window.",
+		Attrs:   templ.Attributes{"data-testid": "work-insights-quiet"},
+	})
+}
+
 // workInsightsStats is the four headline figures: average cycle time,
 // throughput, steps per item as done / open, and first-pass yield.
 templ workInsightsStats(data workData) {
@@ -133,8 +149,8 @@ templ workInsightsStats(data workData) {
 		<div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="work-insights-stats">
 			@ui.StatCard(ui.StatCardProps{
 				Label:     "Avg cycle time",
-				Value:     formatStatsDays(s.CycleTime.MeanHours),
-				Helper:    "p50 " + formatStatsDays(s.CycleTime.P50Hours) + " · " + strconv.Itoa(s.CycleTime.Completed) + " completed",
+				Value:     formatStatsMeasuredDays(s.CycleTime.MeanHours, s.CycleTime.Completed),
+				Helper:    insightsCycleHelper(s.CycleTime),
 				Icon:      "lucide--timer",
 				IconColor: "text-primary",
 				Layout:    ui.StatCardLayoutMetric,
@@ -151,7 +167,7 @@ templ workInsightsStats(data workData) {
 			})
 			@ui.StatCard(ui.StatCardProps{
 				Label:     "Steps per item",
-				Value:     formatStatsSteps(s.Steps.Completed, s.Steps.Open),
+				Value:     formatStatsSteps(s.Steps.Completed, s.Steps.Open, s.CycleTime.Completed, insightsTotalOpen(s.Backlog.Phases)),
 				Helper:    "mean steps · done / open",
 				Icon:      "lucide--arrow-right-left",
 				IconColor: "text-accent",
@@ -160,8 +176,8 @@ templ workInsightsStats(data workData) {
 			})
 			@ui.StatCard(ui.StatCardProps{
 				Label:     "First-pass yield",
-				Value:     formatStatsShare(s.Rework.FirstPassYield),
-				Helper:    strconv.Itoa(s.Rework.Completed-s.Rework.Reworked) + " of " + strconv.Itoa(s.Rework.Completed) + " shipped without rework",
+				Value:     formatStatsMeasuredShare(s.Rework.FirstPassYield, s.Rework.Completed),
+				Helper:    insightsFirstPassHelper(s.Rework),
 				Icon:      "lucide--check-circle",
 				IconColor: "text-success",
 				Layout:    ui.StatCardLayoutMetric,
@@ -182,8 +198,9 @@ templ workInsightsDwellSection(data workData) {
 	bottleneck := workInsightsBottleneck(s) }}
 	@ui.Section("Where the time goes", ui.SectionProps{BodyClass: "p-0"}) {
 		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "px-4 pb-2 pt-3", Attrs: templ.Attributes{"data-testid": "work-insights-dwell-caption"}}) {
-			{ strconv.Itoa(len(phases)) } phases · shares of the { formatStatsDays(s.CycleTime.MeanHours) } mean cycle · { strconv.Itoa(insightsDwellTotal(s.Dwell.Phases)) } item-visits
+			{ insightsDwellCaption(s) }
 		}
+		if len(phases) > 0 {
 		@table.TableWithProps(table.TableProps{
 			Size:         table.TableSizeSM,
 			WrapperClass: "hidden md:block",
@@ -204,7 +221,7 @@ templ workInsightsDwellSection(data workData) {
 						<td>
 							<span class="inline-flex items-center gap-2">
 								{ p.Label }
-								if i == bottleneck && p.Share != "0%" {
+								if i == bottleneck && p.Measured && p.Share != "0%" {
 									@ui.Badge(ui.BadgeProps{Label: "bottleneck", Variant: ui.BadgeWarning, Size: ui.BadgeSizeXS})
 								}
 							</span>
@@ -230,7 +247,7 @@ templ workInsightsDwellSection(data workData) {
 					<div class="flex items-center justify-between gap-2">
 						<span class="inline-flex items-center gap-2 font-medium">
 							{ p.Label }
-							if i == bottleneck && p.Share != "0%" {
+							if i == bottleneck && p.Measured && p.Share != "0%" {
 								@ui.Badge(ui.BadgeProps{Label: "bottleneck", Variant: ui.BadgeWarning, Size: ui.BadgeSizeXS})
 							}
 						</span>
@@ -244,6 +261,7 @@ templ workInsightsDwellSection(data workData) {
 				</li>
 			}
 		</ul>
+		}
 	}
 }
 
@@ -331,8 +349,9 @@ templ workInsightsFeedSection(data workData) {
 	next := data.InsightsPage + 1 }}
 	@ui.Section("Daily activity", ui.SectionProps{BodyClass: "p-0"}) {
 		@table.TableWithProps(table.TableProps{
-			Size:  table.TableSizeSM,
-			Attrs: templ.Attributes{"data-testid": "work-insights-feed"},
+			Size:         table.TableSizeSM,
+			WrapperClass: "hidden md:block",
+			Attrs:        templ.Attributes{"data-testid": "work-insights-feed"},
 		}) {
 			<thead>
 				<tr>
@@ -353,6 +372,18 @@ templ workInsightsFeedSection(data workData) {
 				}
 			</tbody>
 		}
+		<ul class="divide-y divide-line md:hidden" data-testid="work-insights-feed-mobile">
+			for _, r := range rows {
+				<li class="flex flex-col gap-1 px-4 py-3" data-testid="insights-feed-day-mobile" data-date={ r.Date }>
+					<div class="text-sm font-medium">{ r.Label }</div>
+					<div class="grid grid-cols-3 gap-2 text-xs text-muted">
+						<span><span class="block text-muted-faint">Created</span>{ strconv.Itoa(r.Created) }</span>
+						<span><span class="block text-muted-faint">Completed</span>{ strconv.Itoa(r.Completed) }</span>
+						<span><span class="block text-muted-faint">Transitions</span>{ strconv.Itoa(r.Transitioned) }</span>
+					</div>
+				</li>
+			}
+		</ul>
 		<div class="flex flex-wrap items-center justify-between gap-2 border-t border-base-content/10 px-4 py-2" data-testid="work-insights-feed-pager">
 			<span class="text-xs text-muted">Page { strconv.Itoa(data.InsightsPage) } of { strconv.Itoa(data.InsightsTotalPages) } · { strconv.Itoa(data.InsightsTotalDays) } days</span>
 			<div class="flex items-center gap-1">

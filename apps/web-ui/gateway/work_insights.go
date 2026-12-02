@@ -185,10 +185,22 @@ func workInsightsWindowLabel(window string) string {
 	}
 }
 
-// workInsightsIsEmpty reports the empty state: nothing completed in the window
-// and no recorded movement at all. A window with arrivals but no completions is
-// not empty — it is a backlog, and the page must say so with real numbers.
+// workInsightsIsEmpty reports the genuine empty state: no recorded movement in
+// the window *and* no backlog. Backlog is not window-scoped — the server returns
+// every open item regardless of `since` — so a quiet window over a real backlog
+// is not empty: the ageing section is the answer the page exists to give.
 func workInsightsIsEmpty(stats *WorkItemStatsResponse) bool {
+	if stats == nil {
+		return true
+	}
+	return workInsightsWindowQuiet(stats) && insightsTotalOpen(stats.Backlog.Phases) == 0
+}
+
+// workInsightsWindowQuiet reports a window with no recorded movement: nothing
+// completed and no created/transitioned day. The window-scoped sections still
+// render in this state with their true zeros and an unmeasured cycle; only the
+// whole-page empty state requires the backlog to be empty too.
+func workInsightsWindowQuiet(stats *WorkItemStatsResponse) bool {
 	if stats == nil {
 		return true
 	}
@@ -326,6 +338,12 @@ func workInsightsBottleneck(stats *WorkItemStatsResponse) int {
 	return best
 }
 
+// statsUnmeasured is what a mean, share or rate renders as when its denominator
+// is zero. A mean over no items is not zero — it is unmeasured — and printing
+// "0" would claim a measurement the server never made. Counts stay real: "0
+// completed" is a true count, "0d mean cycle" is not.
+const statsUnmeasured = "—"
+
 // formatStatsDays renders an hour count as days, one decimal.
 func formatStatsDays(hours float64) string {
 	if hours <= 0 {
@@ -344,6 +362,24 @@ func formatStatsShare(fraction float64) string {
 		pct = 100
 	}
 	return fmt.Sprintf("%.0f%%", pct)
+}
+
+// formatStatsMeasuredDays renders an hour mean as days, but only when it was
+// measured over at least one item. n is the count the mean was taken over.
+func formatStatsMeasuredDays(hours float64, n int) string {
+	if n <= 0 {
+		return statsUnmeasured
+	}
+	return formatStatsDays(hours)
+}
+
+// formatStatsMeasuredShare renders a fraction, but only when it was measured
+// over at least one item.
+func formatStatsMeasuredShare(fraction float64, n int) string {
+	if n <= 0 {
+		return statsUnmeasured
+	}
+	return formatStatsShare(fraction)
 }
 
 // insightsDayLabel formats a "2006-01-02" activity date for the feed. An
@@ -401,6 +437,9 @@ type insightsPhaseSummary struct {
 	Count int
 	Share string
 	Width string
+	// Measured is false when the phase has no item-visits, so its mean, median
+	// and share are unmeasured rather than zero.
+	Measured bool
 }
 
 // insightsPhaseSummaries formats the dwell phases once for the desktop table and
@@ -409,12 +448,13 @@ func insightsPhaseSummaries(phases []WorkItemPhaseDwell) []insightsPhaseSummary 
 	out := make([]insightsPhaseSummary, 0, len(phases))
 	for _, p := range phases {
 		out = append(out, insightsPhaseSummary{
-			Label: insightsPhaseLabel(p.Phase),
-			Mean:  formatStatsDays(p.MeanHours),
-			P50:   formatStatsDays(p.P50Hours),
-			Count: p.Count,
-			Share: formatStatsShare(p.ShareOfCycle),
-			Width: workInsightsShareWidth(p.ShareOfCycle),
+			Label:    insightsPhaseLabel(p.Phase),
+			Mean:     formatStatsMeasuredDays(p.MeanHours, p.Count),
+			P50:      formatStatsMeasuredDays(p.P50Hours, p.Count),
+			Count:    p.Count,
+			Share:    formatStatsMeasuredShare(p.ShareOfCycle, p.Count),
+			Width:    workInsightsShareWidth(p.ShareOfCycle),
+			Measured: p.Count > 0,
 		})
 	}
 	return out
@@ -471,9 +511,50 @@ func formatStatsRate(v float64) string {
 	return fmt.Sprintf("%.1f", v)
 }
 
-// formatStatsSteps renders the two per-item step figures as "done / open".
-func formatStatsSteps(completed, open WorkItemStepSummary) string {
-	return formatStatsRate(completed.Mean) + " / " + formatStatsRate(open.Mean)
+// formatStatsSteps renders the two per-item step figures as "done / open". Each
+// mean is unmeasured when its own population is empty: no completed items means
+// no mean completed steps, even while open items still have a mean.
+func formatStatsSteps(completed, open WorkItemStepSummary, completedCount, openCount int) string {
+	return formatStatsMeasuredRate(completed.Mean, completedCount) + " / " +
+		formatStatsMeasuredRate(open.Mean, openCount)
+}
+
+// formatStatsMeasuredRate renders a one-decimal rate only when it was measured
+// over at least one item.
+func formatStatsMeasuredRate(v float64, n int) string {
+	if n <= 0 {
+		return statsUnmeasured
+	}
+	return formatStatsRate(v)
+}
+
+// insightsCycleHelper is the avg-cycle-time card's sub-line: the median and the
+// completed count, or the reason the mean is unmeasured.
+func insightsCycleHelper(cycle WorkItemCycleTime) string {
+	if cycle.Completed <= 0 {
+		return "no items completed in this window"
+	}
+	return fmt.Sprintf("p50 %s · %d completed", formatStatsDays(cycle.P50Hours), cycle.Completed)
+}
+
+// insightsFirstPassHelper is the first-pass-yield card's sub-line. A yield over
+// no completions is unmeasured, not 0 of 0.
+func insightsFirstPassHelper(rework WorkItemRework) string {
+	if rework.Completed <= 0 {
+		return "no items completed in this window"
+	}
+	return fmt.Sprintf("%d of %d shipped without rework", rework.Completed-rework.Reworked, rework.Completed)
+}
+
+// insightsDwellCaption explains what the dwell table's shares are shares of. A
+// window with no completions has no cycle to break down, so it says that rather
+// than inventing a "0d mean cycle".
+func insightsDwellCaption(stats *WorkItemStatsResponse) string {
+	if stats == nil || stats.CycleTime.Completed <= 0 {
+		return "No completed items in this window, so there is no cycle to break down"
+	}
+	return fmt.Sprintf("%d phases · shares of the %s mean cycle · %d item-visits",
+		len(stats.Dwell.Phases), formatStatsDays(stats.CycleTime.MeanHours), insightsDwellTotal(stats.Dwell.Phases))
 }
 
 // insightsDayTitle is a day column's hover title in the activity strip.
