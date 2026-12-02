@@ -65,6 +65,16 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	projects.GET("/:id/files/*", h.DownloadProjectSkillFile)
 	projects.PUT("/:id/files", h.PutProjectSkillFiles)
 
+	// Skill catalog browse. Read-only and independent of the current project:
+	// every authenticated user sees the same embedded built-in + curated set.
+	// Detail includes the entry's SKILL.md; install is the normal skill import
+	// (POST /api/skills, /api/orgs/:orgId/skills, .../skills), not a second
+	// ingest path.
+	skillCatalog := e.Group("/api/skill-catalog")
+	skillCatalog.Use(authMiddleware.RequireAuth())
+	skillCatalog.GET("", h.ListCatalogSkills)
+	skillCatalog.GET("/:name", h.GetCatalogSkill)
+
 	// Skill-capture proposal inbox. Kept under the skills group so project
 	// membership + token scope are enforced by the same middleware.
 	projects.GET("/proposals", h.ListSkillProposals)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The generated CLI skill reference must stay pinned to the CLI help text.
 #
-# apps/cli/internal/skillsfs/skills/memory-cli-reference/SKILL.md is produced by
+# apps/server/pkg/skillbundle/catalog/builtin/memory-cli-reference/SKILL.md is produced by
 # `go generate ./cmd/...` (see apps/cli/cmd/main.go) and committed, but nothing
 # re-ran the generator. Help-text edits therefore silently desynced the skill
 # that agents read (issue #690, item 5). This gate regenerates and fails when
@@ -19,14 +19,14 @@
 # resolves the repo root from the script's own location — not from
 # `git rev-parse --show-toplevel`, which answers the hook's cwd when a git hook
 # exports GIT_DIR. lefthook runs this job with cwd `apps/cli`, so the old form
-# diffed `apps/cli/apps/cli/internal/skillsfs`, matched nothing and reported
+# diffed `apps/cli/apps/server/pkg/skillbundle/catalog/builtin`, matched nothing and reported
 # every generated file as deleted. ui-guard.sh documents the same trap.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
-skill_dir="apps/cli/internal/skillsfs"
+skill_dir="apps/server/pkg/skillbundle/catalog/builtin"
 
 if ! command -v go >/dev/null 2>&1; then
   echo "cli-skill-pin: go not found on PATH (required to run the CLI generator)" >&2

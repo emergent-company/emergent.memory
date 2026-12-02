@@ -183,15 +183,28 @@ pre-commit:
 
     # Preflight: generated CLI skill reference (issue #690 item 5). The glob is
     # CLI-scoped so this regeneration only runs when CLI Go files or the
-    # generated skill change — it must stay fast for the pre-commit path.
+    # generated skill change — it must stay fast for the pre-commit path. The
+    # generated skill now lives in the shared skillbundle module, so the glob
+    # is repo-rooted to reach it.
     # Single source of truth: scripts/preflight/cli-skill-pin.sh (also run by
     # scripts/preflight/all.sh).
     - name: preflight-cli-skill-pin
-      root: apps/cli
       glob:
-        - "**/*.go"
-        - "internal/skillsfs/**/*.md"
-      run: bash ../../scripts/preflight/cli-skill-pin.sh
+        - "apps/cli/**/*.go"
+        - "apps/server/pkg/skillbundle/catalog/builtin/**/*.md"
+      run: bash scripts/preflight/cli-skill-pin.sh
+
+    # The curated skill catalog is a PR-reviewed snapshot (issue #1689). This
+    # re-validates the licence gate, the commit pin and the snapshot digest, and
+    # fails when the snapshot and sources.txt disagree.
+    # Single source of truth: scripts/preflight/skill-catalog-drift.sh (also run
+    # by scripts/preflight/all.sh).
+    - name: preflight-skill-catalog-drift
+      glob:
+        - "apps/server/pkg/skillbundle/catalog/**"
+        - "apps/server/cmd/refresh-skill-catalog/**"
+        - "scripts/preflight/skill-catalog-drift.sh"
+      run: bash scripts/preflight/skill-catalog-drift.sh
 
     # The well-known agent-skills discovery index and the Claude Code
     # marketplace are generated from the same built-in skill catalog as the CLI

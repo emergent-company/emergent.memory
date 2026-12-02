@@ -1,0 +1,34 @@
+# Curated skill catalog — source list
+#
+# One pinned locator per line:
+#
+#   owner/repo@<40-hex commit SHA>#path/to/skill-directory
+#
+# A branch or tag is refused: only a commit SHA is a reviewable pin. The skill
+# directory must contain SKILL.md whose frontmatter `name` matches the directory
+# name. The repository's SPDX licence must be on the permissive allowlist in
+# pkg/skillbundle/catalog (MIT, Apache-2.0, BSD, ISC, 0BSD, Unlicense, CC0,
+# MPL-2.0, CC-BY-4.0); an unlicensed entry is refused, not listed.
+#
+# To add, remove or refresh an entry: edit this file and run
+#
+#   cd apps/server && go run ./cmd/refresh-skill-catalog
+#
+# then review sources.txt and the curated snapshot (curated/index.json plus
+# curated/entries/*.json) together in the PR. CI's catalog test fails when the
+# snapshot disagrees with this list or when a snapshot's digest no longer
+# matches its bytes. Each upstream licence is
+# reproduced in NOTICE.md next to this file; add the licence text when a new
+# repository joins the list.
+#
+# obra/superpowers (MIT) — https://github.com/obra/superpowers
+obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/brainstorming
+obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/systematic-debugging
+obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/test-driven-development
+obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/writing-plans
+obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/executing-plans
+obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/requesting-code-review
+obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/receiving-code-review
+obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/verification-before-completion
+obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/using-git-worktrees
+obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/writing-skills
