@@ -1719,18 +1719,16 @@ def page_asset_problems() -> list[str]:
 # ── driver ────────────────────────────────────────────────────────────────
 
 
-def outputs() -> dict[Path, str]:
+def outputs() -> tuple[dict[Path, str], list[str]]:
+    """Generated artefacts that live inside design-system/ — the tree the
+    hermetic gate checks. design-system.test.sh copies design-system/ alone into
+    a throwaway repo and expects --check to pass, so nothing here may point
+    outside the tree."""
     out: dict[Path, str] = {
         DIST / "css" / "brand.theme.css": daisy_theme("dark"),
         DIST / "css" / "brand.theme.light.css": daisy_theme("light"),
         DIST / "css" / "brand.tokens.css": tokens_css(),
         DIST / "swift" / "MemoryBrand.swift": swift(),
-        # The iOS app compiles the same generated file out of its own tree (the
-        # Xcode project synchronises files by folder, so a file under apps/ios is
-        # picked up without a project edit), and the mac build host syncs only
-        # apps/ios. Keeping a second committed copy there means the app never
-        # depends on design-system/dist/ at build time.
-        ROOT.parent / "apps" / "ios" / "VoiceAgent" / "DesignSystem" / "MemoryBrand.swift": swift(),
         ROOT / "brand.go": go(),
         DIST / "json" / "memory.tokens.flat.json": flat_json(),
         DIST / "js" / "brand.js": js(),
@@ -1754,6 +1752,20 @@ def outputs() -> dict[Path, str]:
     return out, failures
 
 
+def mirrors() -> dict[Path, str]:
+    """Generated artefacts duplicated into a consumer's tree. The iOS app
+    compiles the Swift palette out of its own folder — the Xcode project
+    synchronises files by folder (a file under apps/ios is picked up without a
+    project edit) and the mac build host syncs only apps/ios, never
+    design-system/dist/ — so the app carries a second committed copy of
+    `dist/swift/MemoryBrand.swift`. These are outside design-system/, so --check
+    validates them only when the consumer tree is present: the hermetic gate has
+    no apps/ to drift against."""
+    return {
+        ROOT.parent / "apps" / "ios" / "VoiceAgent" / "DesignSystem" / "MemoryBrand.swift": swift(),
+    }
+
+
 def main(argv: list[str]) -> int:
     check = "--check" in argv
 
@@ -1775,6 +1787,7 @@ def main(argv: list[str]) -> int:
     }
 
     files, failures = outputs()
+    mirrored = mirrors()
 
     problems: list[str] = []
     if failures:
@@ -1788,19 +1801,30 @@ def main(argv: list[str]) -> int:
                 problems.append(f"missing generated file: {path.relative_to(ROOT.parent)}")
             elif path.read_text() != content:
                 problems.append(f"stale generated file: {path.relative_to(ROOT.parent)} (run `task brand:build`)")
+        mirrors_checked = 0
+        if (ROOT.parent / "apps" / "ios").exists():
+            for path, content in mirrored.items():
+                mirrors_checked += 1
+                if not path.exists():
+                    problems.append(f"missing mirrored file: {path.relative_to(ROOT.parent)}")
+                elif path.read_text() != content:
+                    problems.append(f"stale mirrored file: {path.relative_to(ROOT.parent)} (run `task brand:build`)")
         for p in sorted(problems):
             print(f"FAIL {p}", file=sys.stderr)
         if problems:
             return 1
-        print(f"brand: {len(files)} generated files match, {len(COLOR)} colours, contrast OK")
+        print(f"brand: {len(files) + mirrors_checked} generated files match, {len(COLOR)} colours, contrast OK")
         return 0
 
     for path, content in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
+    for path, content in mirrored.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
     for p in problems:
         print(f"WARN {p}", file=sys.stderr)
-    print(f"brand: wrote {len(files)} files, resolved {len(COLOR)} colours")
+    print(f"brand: wrote {len(files) + len(mirrored)} files, resolved {len(COLOR)} colours")
     return 1 if failures else 0
 
 
