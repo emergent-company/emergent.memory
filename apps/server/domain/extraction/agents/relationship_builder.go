@@ -213,36 +213,49 @@ func (f *RelationshipBuilderFactory) CreateAgentWithSchema(ctx context.Context, 
 
 // ParseRelationshipExtractionOutput parses the relationship extraction output from session state.
 func ParseRelationshipExtractionOutput(output any) (*RelationshipExtractionOutput, error) {
+	result, _, err := ParseRelationshipExtractionOutputWithStats(output)
+	return result, err
+}
+
+// ParseRelationshipExtractionOutputWithStats is
+// ParseRelationshipExtractionOutput plus what a lenient decode had to repair or
+// drop. Relationships are best-effort, so a bad element is skipped and counted
+// instead of emptying the document's relationship set silently (#1826).
+func ParseRelationshipExtractionOutputWithStats(output any) (*RelationshipExtractionOutput, tolerantDecodeStats, error) {
 	if output == nil {
-		return nil, fmt.Errorf("output is nil")
+		return nil, tolerantDecodeStats{}, fmt.Errorf("output is nil")
 	}
 
 	// If it's already the right type, return it
 	if result, ok := output.(*RelationshipExtractionOutput); ok {
-		return result, nil
+		return result, tolerantDecodeStats{}, nil
 	}
 
-	// Try to parse as JSON string
-	if str, ok := output.(string); ok {
-		var result RelationshipExtractionOutput
-		if err := decodeModelJSON(str, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse JSON: %w (response=%q)", err, previewModelOutput(str, 240))
+	var raw string
+	fromModelString := false
+	switch v := output.(type) {
+	case string:
+		raw = v
+		fromModelString = true
+	default:
+		data, err := json.Marshal(output)
+		if err != nil {
+			return nil, tolerantDecodeStats{}, fmt.Errorf("failed to marshal output: %w", err)
 		}
-		return &result, nil
+		raw = string(data)
 	}
 
-	// Try to marshal and unmarshal for type conversion
-	data, err := json.Marshal(output)
+	relationships, stats, err := decodeElementArray[ExtractedRelationship](raw, "relationships")
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal output: %w", err)
+		if fromModelString {
+			return nil, stats, fmt.Errorf("failed to parse JSON: %w (response=%q)", err, previewModelOutput(raw, 240))
+		}
+		// Kept distinct from the model-string path: a Go value that marshalled
+		// cleanly but does not have the shape of the output type.
+		return nil, stats, fmt.Errorf("failed to unmarshal output: %w", err)
 	}
 
-	var result RelationshipExtractionOutput
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal output: %w", err)
-	}
-
-	return &result, nil
+	return &RelationshipExtractionOutput{Relationships: relationships}, stats, nil
 }
 
 // convertToRelationshipSchema converts a generic map to RelationshipSchema.
