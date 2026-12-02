@@ -1,0 +1,12 @@
+{
+  "name": "requesting-code-review",
+  "license": "MIT",
+  "ref": "obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/requesting-code-review",
+  "digest": "sha256:c080e7e71f1c99ff3f11785f480eb795d7cd741efdd80520f19e7068e47ad074",
+  "files": [
+    {
+      "path": "code-reviewer.md",
+      "mode": 420
+    }
+  ]
+}

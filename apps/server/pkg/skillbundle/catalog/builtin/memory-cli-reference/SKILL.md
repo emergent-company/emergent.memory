@@ -6584,6 +6584,96 @@ Commands for managing skills — reusable Markdown workflow instructions for age
       --project string   Project ID (creates/lists project-scoped skill)
 ```
 
+## memory skills catalog
+
+Browse the built-in and curated skill catalog
+
+### Synopsis
+
+Browse the skills that can be installed, without importing anything.
+
+The catalog has two sources:
+
+  builtin  the memory-* skills embedded in this binary (the same copy the server
+           reads), installable offline
+  curated  a small set of third-party skills pinned to a reviewed commit and a
+           permissive licence
+
+A catalog entry is not a separate ingest path: "install" reads the entry's
+SKILL.md and bundle and runs the normal skill import.
+
+### Options
+
+```
+  -h, --help   help for catalog
+```
+
+## memory skills catalog install
+
+Install catalog skills into the current scope
+
+### Synopsis
+
+Install one or more catalog skills into the current project (or --org /
+--global) scope. The entry's SKILL.md and bundle files are imported with the
+normal skill import, so a re-run is idempotent by name.
+
+Examples:
+  memory skills catalog install memory-query
+  memory skills catalog install --source curated --all
+  memory skills catalog install brainstorming test-driven-development
+
+```
+memory skills catalog install <name>... [flags]
+```
+
+### Options
+
+```
+      --all             Install every skill in the catalog (or in --source)
+  -h, --help            help for install
+      --source string   Install every skill from this source (builtin or curated)
+```
+
+## memory skills catalog list
+
+List installable catalog skills
+
+### Synopsis
+
+List installable skills from the catalog, optionally filtered by a
+case-insensitive substring of the name or description.
+
+Examples:
+  memory skills catalog list
+  memory skills catalog list --source curated
+  memory skills catalog list review
+
+```
+memory skills catalog list [query] [flags]
+```
+
+### Options
+
+```
+  -h, --help            help for list
+      --source string   Filter by source: builtin or curated
+```
+
+## memory skills catalog show
+
+Show one catalog skill
+
+```
+memory skills catalog show <name> [flags]
+```
+
+### Options
+
+```
+  -h, --help   help for show
+```
+
 ## memory skills create
 
 Create a skill

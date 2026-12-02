@@ -2168,6 +2168,14 @@ routes:
       level: auth
       note: RequireAuth, RequireShareLink, RequireShareIdentity
     - method: GET
+      path: /api/skill-catalog
+      level: auth
+      note: RequireAuth
+    - method: GET
+      path: /api/skill-catalog/:name
+      level: auth
+      note: RequireAuth
+    - method: GET
       path: /api/skills
       level: auth
       note: RequireAuth
