@@ -378,11 +378,11 @@ func writeEntry(dir string, e catalog.Entry) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		mode := os.FileMode(f.Mode)
-		if mode == 0 {
-			mode = 0o644
-		}
-		if err := writeFileAtomic(target, []byte(f.Content), mode.Perm()); err != nil {
+		// The reviewed file is written 0644 even when it installs 0755: the
+		// executable bit is metadata in meta.json, and writing it on disk would
+		// make every regeneration a mode-only diff of the repository (git tracks
+		// only that bit).
+		if err := writeFileAtomic(target, []byte(f.Content), 0o644); err != nil {
 			return err
 		}
 		manifest = append(manifest, manifestFile{Path: f.Path, Mode: f.Mode})

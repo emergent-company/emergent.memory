@@ -130,6 +130,34 @@ func TestRunWritesPinnedSnapshot(t *testing.T) {
 	assert.Equal(t, e.Digest, catalog.ComputeDigest(e.SkillMD, e.Files))
 }
 
+func TestRunReapsRowDroppedFromSources(t *testing.T) {
+	dir := t.TempDir()
+	srv := fakeGitHub(t, "MIT", map[string]string{
+		"skills/sample-skill/SKILL.md": testSkillMD,
+	})
+	defer srv.Close()
+
+	sources := writeSources(t, dir, "acme/skills@"+testSHA+"#skills/sample-skill")
+	out := filepath.Join(dir, "curated")
+	args := []string{"-sources", sources, "-out", out, "-api-base", srv.URL, "-raw-base", srv.URL}
+
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, run(args, &stdout, &stderr), stderr.String())
+
+	// A row the source list no longer names must be removed, not left behind:
+	// the loader rejects an unlisted entry directory, so a leftover would fail
+	// every build instead of shrinking the catalog.
+	stale := filepath.Join(out, "entries", "dropped-skill")
+	require.NoError(t, os.MkdirAll(stale, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(stale, "meta.json"), []byte("{}"), 0o644))
+
+	stdout.Reset()
+	stderr.Reset()
+	require.Equal(t, 0, run(args, &stdout, &stderr), stderr.String())
+	_, err := os.Stat(stale)
+	assert.True(t, os.IsNotExist(err), "a dropped row's directory must be removed")
+}
+
 func TestRunRefusesNonPermissiveLicence(t *testing.T) {
 	for _, licence := range []string{"", "GPL-3.0", "NOASSERTION"} {
 		t.Run(licence, func(t *testing.T) {
