@@ -55,7 +55,7 @@ func TestBuildRelationshipDiscoveryPromptIsLean(t *testing.T) {
 	types := []DiscoveredType{
 		{TypeName: "Person", Description: "A person", Properties: map[string]any{"name": map[string]any{}}},
 	}
-	prompt := s.buildRelationshipDiscoveryPrompt(types, "kb purpose")
+	prompt := s.buildRelationshipDiscoveryPrompt(types, nil, "kb purpose")
 
 	if strings.Contains(prompt, "cardinality: one-to-one") || strings.Contains(prompt, "- cardinality:") {
 		t.Fatalf("relationship prompt must not request cardinality:\n%s", prompt)

@@ -889,6 +889,73 @@ func TestOpenAICompatibleModel_CancelDuringBackoffSurfacesCancellation(t *testin
 	}
 }
 
+// TestOpenAICompatibleModel_ThinkingDisabledWithoutTools covers the gap that
+// made schema discovery truncate: the default thinking toggle is only emitted
+// inside the tools branch, and discovery sends no tools, so a reasoning model
+// reasoned in the content stream and consumed the whole output budget. An
+// explicit opt-out must apply whether or not the request carries tools.
+func TestOpenAICompatibleModel_ThinkingDisabledWithoutTools(t *testing.T) {
+	// Control: without the opt-out a tool-less deepseek request carries no
+	// thinking toggle, which is the behaviour discovery has to work around.
+	control := captureOpenAIRequestWithoutTools(t, "deepseek-v4-flash", nil)
+	assert.Nil(t, control.Thinking, "a tool-less request must not disable thinking by default")
+
+	captured := captureOpenAIRequestWithoutTools(t, "deepseek-v4-flash", func(m model.LLM) {
+		tc, ok := m.(ThinkingConfigurator)
+		require.True(t, ok, "model must expose the thinking toggle")
+		off := false
+		tc.SetEnableThinking(&off)
+	})
+
+	assert.Nil(t, captured.Tools, "the request carries no tools")
+	tm, ok := captured.Thinking.(map[string]any)
+	require.True(t, ok, "deepseek must get a top-level thinking object, got %T", captured.Thinking)
+	assert.Equal(t, "disabled", tm["type"])
+	assert.Nil(t, captured.ChatTemplateKwargs, "chat_template_kwargs must not be set for deepseek")
+}
+
+// TestOpenAICompatibleModel_ThinkingOptOutIgnoredForUnknownToolLessModel pins the
+// guard that keeps the hoisted toggle from changing unrelated providers: a model
+// the heuristic does not recognise as a reasoning model, reached without vendor
+// compat, must not suddenly receive chat_template_kwargs on a tool-less request.
+func TestOpenAICompatibleModel_ThinkingOptOutIgnoredForUnknownToolLessModel(t *testing.T) {
+	captured := captureOpenAIRequestWithoutTools(t, "some-instruct-model", func(m model.LLM) {
+		tc, ok := m.(ThinkingConfigurator)
+		require.True(t, ok, "model must expose the thinking toggle")
+		off := false
+		tc.SetEnableThinking(&off)
+	})
+
+	assert.Nil(t, captured.Thinking, "no top-level thinking field for an unrecognised model")
+	assert.Nil(t, captured.ChatTemplateKwargs, "no chat_template_kwargs for an unrecognised model")
+}
+
+// captureOpenAIRequestWithoutTools posts one tool-less request to a stub
+// provider and returns the decoded body. configure, when non-nil, runs against
+// the model before the call so a test can set its thinking toggle.
+func captureOpenAIRequestWithoutTools(t *testing.T, modelName string, configure func(model.LLM)) openaiRequest {
+	t.Helper()
+	var captured openaiRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &captured)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(makeOpenAIResponse("ok")))
+	}))
+	t.Cleanup(srv.Close)
+
+	m := NewOpenAICompatibleModel(srv.URL, "", modelName)
+	if configure != nil {
+		configure(m)
+	}
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "discover types"}}}},
+	}
+	_, err := collectResponse(m.GenerateContent(context.Background(), req, false))
+	require.NoError(t, err)
+	return captured
+}
+
 // TestOpenAICompatibleModel_CachedPromptTokens verifies prompt-cache hits are
 // surfaced in usage metadata (OpenAI-compatible prompt_tokens_details).
 func TestOpenAICompatibleModel_CachedPromptTokens(t *testing.T) {
