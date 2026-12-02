@@ -141,7 +141,16 @@ func (c *Client) prepareRequest(ctx context.Context, method, reqURL string, body
 }
 
 func (c *Client) doJSON(req *http.Request, result any) error {
-	resp, err := c.http.Do(req)
+	return c.doJSONWith(c.http, req, result)
+}
+
+// doJSONWith sends req through client and decodes the JSON result. A call whose
+// bound has to differ from the client's own — an import, which must outlive the
+// server's whole-request budget — supplies a derived client here rather than
+// replacing Client.http, so the rest of the package keeps the caller's client.
+// A non-2xx is parsed into *sdkerrors.Error whoever sent the request.
+func (c *Client) doJSONWith(client *http.Client, req *http.Request, result any) error {
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("do request: %w", err)
 	}
@@ -168,6 +177,12 @@ func (c *Client) getJSON(ctx context.Context, reqURL string, result any) error {
 }
 
 func (c *Client) postJSON(ctx context.Context, reqURL string, reqBody any, result any) error {
+	return c.postJSONWithClient(ctx, c.http, reqURL, reqBody, result)
+}
+
+// postJSONWithClient is postJSON through an explicit client, for the one call
+// that needs a bound other than the SDK client's own.
+func (c *Client) postJSONWithClient(ctx context.Context, client *http.Client, reqURL string, reqBody any, result any) error {
 	body, err := json.Marshal(reqBody)
 	if err != nil {
 		return fmt.Errorf("marshal request: %w", err)
@@ -177,7 +192,7 @@ func (c *Client) postJSON(ctx context.Context, reqURL string, reqBody any, resul
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	return c.doJSON(req, result)
+	return c.doJSONWith(client, req, result)
 }
 
 func (c *Client) patchJSON(ctx context.Context, reqURL string, reqBody any, result any) error {

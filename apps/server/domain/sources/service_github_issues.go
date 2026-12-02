@@ -94,6 +94,12 @@ func (s *Service) upsertBackfilledIssue(ctx context.Context, projectID, sourceID
 	if title == "" {
 		title = fmt.Sprintf("%s#%d", repo, issue.Number)
 	}
+	// A backfilled issue is a historical import, not a delivery, so it keeps the
+	// pickup lane and stays unassigned: the agents-side backfill guard
+	// (skipUnassignedIssue) holds it idle until a human assigns it, and assigning
+	// it is the start signal. Webhook-ingested issues take the other path — they
+	// land in the pack's initial `backlog` lane and start only on a human board
+	// move (applyIssueSource).
 	status := "ready"
 	if existing, err := s.graph.FindHeadObjectByExternalRef(ctx, projectID.String(), "GitHubIssue", ref); err == nil && existing != nil && existing.Status != nil {
 		status = *existing.Status

@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
 
 	ui "github.com/emergent-company/go-daisy/components/ui"
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 )
 
@@ -2633,6 +2635,166 @@ func dsFormError(err error) error {
 	return redactBackendError(err)
 }
 
+// Write-policy values a source may declare. Kept as constants so the settings
+// form and its handler cannot disagree on the spelling.
+const (
+	dsWritePolicyShared    = "shared"
+	dsWritePolicyExclusive = "exclusive"
+)
+
+// dsWritePolicyTestID is the settings form's field test id; the e2e and unit
+// tests select on it rather than on the visible label.
+const dsWritePolicyTestID = "ds-field-write-policy"
+
+// dsPrincipalOption is one selectable principal in the source settings form.
+type dsPrincipalOption struct {
+	Kind     string // user | agent
+	ID       string
+	Label    string
+	Selected bool
+}
+
+// dsWriteRoleOption is one project-role principal option.
+type dsWriteRoleOption struct {
+	Role     string
+	Label    string
+	Selected bool
+}
+
+// dsWriteAccessView is the write-access block of a source's settings card: the
+// policy preset plus the principal list, rendered so every principal kind the
+// API accepts round-trips through the form. A form that could only express
+// users would silently delete a role or project principal on save.
+type dsWriteAccessView struct {
+	Policy   string
+	Everyone bool
+	Roles    []dsWriteRoleOption
+	People   []dsPrincipalOption
+	Agents   []dsPrincipalOption
+}
+
+// dsWriteAccessViewFor projects a source's stored policy and principals onto the
+// settings form, resolving the project's people and agents as options.
+func (s *Server) dsWriteAccessViewFor(ctx context.Context, src *DSIntegration) dsWriteAccessView {
+	view := dsWriteAccessView{Policy: cmp.Or(src.WritePolicy, dsWritePolicyShared)}
+	users := map[string]bool{}
+	agents := map[string]bool{}
+	roles := map[string]bool{}
+	for _, p := range src.WritePrincipals {
+		switch p.Kind {
+		case "project":
+			view.Everyone = true
+		case "role":
+			roles[p.Role] = true
+		case "user":
+			if p.PrincipalID != nil {
+				users[*p.PrincipalID] = true
+			}
+		case "agent":
+			if p.PrincipalID != nil {
+				agents[*p.PrincipalID] = true
+			}
+		}
+	}
+	// A role nothing in the project holds yet is still a valid principal: the
+	// option list is the server's vocabulary, not the current roster.
+	for _, r := range []dsWriteRoleOption{
+		{Role: "project_admin", Label: "Project admins"},
+		{Role: "project_user", Label: "Project members"},
+		{Role: "project_viewer", Label: "Project viewers"},
+	} {
+		r.Selected = roles[r.Role]
+		view.Roles = append(view.Roles, r)
+	}
+	listed := map[string]bool{}
+	for _, opt := range s.objectActorIdentities(ctx, true, true) {
+		listed[opt.Type+":"+opt.ID] = true
+		switch opt.Type {
+		case "user":
+			view.People = append(view.People, dsPrincipalOption{Kind: "user", ID: opt.ID, Label: opt.Label, Selected: users[opt.ID]})
+		case "agent":
+			view.Agents = append(view.Agents, dsPrincipalOption{Kind: "agent", ID: opt.ID, Label: opt.Label, Selected: agents[opt.ID]})
+		}
+	}
+	// A stored principal the roster no longer resolves — someone who left the
+	// organisation, or an agent that was deleted — still gets an option. The form
+	// replaces the whole list on save, so dropping it here would silently revoke
+	// a grant the operator never touched, and they would have no way to see it
+	// happened.
+	view.People = appendUnlistedPrincipals(view.People, users, "user", "Former member")
+	view.Agents = appendUnlistedPrincipals(view.Agents, agents, "agent", "Unknown agent")
+	return view
+}
+
+// appendUnlistedPrincipals adds an option for every selected id the roster did
+// not resolve, ordered by id so the page is stable between renders.
+func appendUnlistedPrincipals(opts []dsPrincipalOption, selected map[string]bool, kind, label string) []dsPrincipalOption {
+	known := make(map[string]bool, len(opts))
+	for _, opt := range opts {
+		known[opt.ID] = true
+	}
+	missing := make([]string, 0, len(selected))
+	for id := range selected {
+		if !known[id] {
+			missing = append(missing, id)
+		}
+	}
+	sort.Strings(missing)
+	for _, id := range missing {
+		// A uuid is what the API stores; the slice is guarded anyway so a legacy
+		// or hand-edited value cannot panic the page.
+		short := id
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		opts = append(opts, dsPrincipalOption{Kind: kind, ID: id, Label: label + " (" + short + ")", Selected: true})
+	}
+	return opts
+}
+
+// dsWritePrincipalsFromForm parses the settings form's principal checkboxes. A
+// malformed value is an error, never a silent skip: a dropped entry in a
+// permission list is a wrong grant, and the person who submitted it would have
+// no way to tell it was ignored.
+func dsWritePrincipalsFromForm(c echo.Context) ([]DSWritePrincipal, error) {
+	values := c.Request().Form["write_principals"]
+	out := make([]DSWritePrincipal, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		kind, target, _ := strings.Cut(strings.TrimSpace(raw), ":")
+		var principal DSWritePrincipal
+		switch kind {
+		case "project":
+			principal = DSWritePrincipal{Kind: "project"}
+		case "role":
+			switch target {
+			case "project_admin", "project_user", "project_viewer":
+			default:
+				return nil, fmt.Errorf("unknown write principal role %q", target)
+			}
+			principal = DSWritePrincipal{Kind: "role", Role: target}
+		case "user", "agent":
+			id := strings.TrimSpace(target)
+			if _, err := uuid.Parse(id); err != nil {
+				return nil, fmt.Errorf("write principal %s must name a UUID", kind)
+			}
+			principal = DSWritePrincipal{Kind: kind, PrincipalID: &id}
+		default:
+			return nil, fmt.Errorf("unknown write principal %q", raw)
+		}
+		key := principal.Kind + ":" + principal.Role
+		if principal.PrincipalID != nil {
+			key = principal.Kind + ":" + *principal.PrincipalID
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, principal)
+	}
+	return out, nil
+}
+
 // uiDataSourceDetail renders a source's detail/edit page: connection test,
 // settings, and sync-job history.
 func (s *Server) uiDataSourceDetail(c echo.Context) error {
@@ -2640,7 +2802,7 @@ func (s *Server) uiDataSourceDetail(c echo.Context) error {
 	id := c.Param("id")
 	src, err := s.memory.GetDSIntegration(ctx, id)
 	if err != nil {
-		return s.page(c, pageTitle("Data Source"), DataSourceDetailPage(nil, "", nil, nil, dsSavedCredentialPicker{}, nil, userFacingError(err), nil, nil, nil, "", nil))
+		return s.page(c, pageTitle("Data Source"), DataSourceDetailPage(nil, "", nil, nil, dsSavedCredentialPicker{}, nil, userFacingError(err), nil, nil, nil, dsWriteAccessView{}, "", nil))
 	}
 	providerName := dsProviderLabel(dsProviderNameMap(nil), src.ProviderType)
 	var providers []DSProvider
@@ -2689,8 +2851,9 @@ func (s *Server) uiDataSourceDetail(c echo.Context) error {
 	// Trigger bindings exist only for the event-driven github_app provider; any
 	// other provider gets no panel (the API would have nothing to list).
 	triggers := s.dsDataSourceTriggers(c, src)
+	writeAccess := s.dsWriteAccessViewFor(ctx, src)
 	return s.page(c, pageTitle(dsSourceName(*src)),
-		DataSourceDetailPage(src, providerName, configFields, credentialFields, picker, jobs, nil, resourcePrompt, credentialSummary, triggers, flashMsg, flashErr))
+		DataSourceDetailPage(src, providerName, configFields, credentialFields, picker, jobs, nil, resourcePrompt, credentialSummary, triggers, writeAccess, flashMsg, flashErr))
 }
 
 // uiDataSourceUpdate handles the settings form (PRG). The config is rebuilt from
@@ -2754,6 +2917,21 @@ func (s *Server) uiDataSourceUpdate(c echo.Context) error {
 		}
 	}
 	req.CredentialID = strings.TrimSpace(c.FormValue("credential_id"))
+	// Write access (#1701). The settings form always carries the policy, so an
+	// absent value means an older cached page and leaves the stored policy
+	// alone. The principal list is only replaced when the form carried the
+	// section marker, so a partial form cannot silently clear a list set
+	// through the API.
+	if policy := strings.TrimSpace(c.FormValue("write_policy")); policy != "" {
+		req.WritePolicy = &policy
+	}
+	if c.FormValue("write_principals_present") != "" {
+		principals, perr := dsWritePrincipalsFromForm(c)
+		if perr != nil {
+			return redirectWithError(c, detailPath, perr)
+		}
+		req.WritePrincipals = &principals
+	}
 	if _, err := s.memory.UpdateDSIntegration(ctx, id, req); err != nil {
 		return redirectWithError(c, detailPath, dsFormError(err))
 	}

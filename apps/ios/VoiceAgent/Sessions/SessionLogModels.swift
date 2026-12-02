@@ -120,8 +120,15 @@ struct SessionPendingApproval: Codable, Equatable, Sendable {
 
 /// One session's detail (`GET /api/session?room=...`): conversation metadata,
 /// pending approvals, and the chronological timeline records.
+///
+/// `conversationID` is the conversation the room resolved to, present only when
+/// the server could resolve one (a run-backed room has no conversation). It is
+/// what keys the recorded detail's plan (`GET /api/conversations/:id/todos`),
+/// mirroring the live chat's plan card (`emergent.memory#1739`).
 struct SessionDetail: Equatable, Sendable {
     let room: String
+    /// The conversation the room resolved to, when the server knew one.
+    let conversationID: String?
     /// Agent definition that owns the conversation, when known.
     let agentDefinitionID: String?
     /// Conversation title, when the server has one.
@@ -131,12 +138,14 @@ struct SessionDetail: Equatable, Sendable {
 
     init(
         room: String,
+        conversationID: String? = nil,
         agentDefinitionID: String? = nil,
         title: String? = nil,
         pendingApprovals: [SessionPendingApproval] = [],
         records: [SessionRecord] = []
     ) {
         self.room = room
+        self.conversationID = conversationID
         self.agentDefinitionID = agentDefinitionID
         self.title = title
         self.pendingApprovals = pendingApprovals
@@ -147,6 +156,7 @@ struct SessionDetail: Equatable, Sendable {
 extension SessionDetail: Decodable {
     private enum CodingKeys: String, CodingKey {
         case room, title, records
+        case conversationID = "conversation_id"
         case agentDefinitionID = "agent_definition_id"
         case pendingApprovals = "pending_approvals"
     }
@@ -154,6 +164,7 @@ extension SessionDetail: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         room = (try? container.decodeIfPresent(String.self, forKey: .room)) ?? ""
+        conversationID = (try? container.decodeIfPresent(String.self, forKey: .conversationID)) ?? nil
         agentDefinitionID = (try? container.decodeIfPresent(String.self, forKey: .agentDefinitionID)) ?? nil
         title = (try? container.decodeIfPresent(String.self, forKey: .title)) ?? nil
         pendingApprovals = (try? container.decodeIfPresent([SessionPendingApproval].self, forKey: .pendingApprovals)) ?? []

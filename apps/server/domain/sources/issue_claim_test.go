@@ -51,6 +51,60 @@ func TestIssueClaimConflict(t *testing.T) {
 	}
 }
 
+// TestGitHubIssueStartAllowed pins the ingest start gate: a delivery may only
+// start work on a lane the bound agent's work rule picks up. A new issue lands
+// in the pack's initial `backlog` lane, and the shipped `coding` rule triggers on
+// `ready`, so ingest starts nothing until a human moves the item. A rule that
+// names `backlog` is the explicit opt-in to the old auto-start-on-ingest
+// behaviour, and a definition that cannot be read must fail closed: the method's
+// own nil default is "allowed", so the guard is what keeps a missing definition
+// from starting work.
+func TestGitHubIssueStartAllowed(t *testing.T) {
+	rule := func(objectType string, statuses ...string) agents.AgentObjectRule {
+		r := agents.AgentObjectRule{ObjectType: objectType}
+		for _, s := range statuses {
+			r.Triggers = append(r.Triggers, agents.AgentWorkTrigger{Status: s})
+		}
+		return r
+	}
+	def := func(rules ...agents.AgentObjectRule) *agents.AgentDefinition {
+		return &agents.AgentDefinition{WorkConfig: agents.AgentWorkConfig{ObjectRules: rules}}
+	}
+	tests := []struct {
+		name string
+		def  *agents.AgentDefinition
+		lane string
+		want bool
+	}{
+		{name: "no definition starts nothing", def: nil, lane: GitHubIssueInitialStatus},
+		{name: "no definition starts nothing in ready", def: nil, lane: GitHubIssueReadyStatus},
+		{name: "shipped rule waits in backlog", def: def(rule("GitHubIssue", "ready")), lane: GitHubIssueInitialStatus},
+		{name: "shipped rule starts a ready item", def: def(rule("GitHubIssue", "ready")), lane: GitHubIssueReadyStatus, want: true},
+		{name: "shipped rule starts nothing in progress", def: def(rule("GitHubIssue", "ready")), lane: "in_progress"},
+		{name: "backlog rule auto-starts on ingest", def: def(rule("GitHubIssue", "backlog")), lane: GitHubIssueInitialStatus, want: true},
+		{name: "backlog rule does not start ready", def: def(rule("GitHubIssue", "backlog")), lane: GitHubIssueReadyStatus},
+		{name: "backlog and ready rule starts both", def: def(rule("GitHubIssue", "backlog", "ready")), lane: GitHubIssueInitialStatus, want: true},
+		// A rule for another type says nothing about issues: the per-type rule
+		// replaces the agent-level default rather than adding to it.
+		{name: "other type only does not start issues", def: def(rule("GitHubReviewLane", "ready")), lane: GitHubIssueInitialStatus},
+		{name: "other type only does not start issues in ready", def: def(rule("GitHubReviewLane", "ready")), lane: GitHubIssueReadyStatus},
+		{name: "rule without triggers starts nothing", def: def(rule("GitHubIssue")), lane: GitHubIssueReadyStatus},
+		// Legacy definitions keep the agent-level triggerStatuses behaviour, which
+		// defaults to the ready lane — unchanged for a project with no per-type
+		// rules.
+		{name: "legacy definition defaults to ready", def: &agents.AgentDefinition{}, lane: GitHubIssueReadyStatus, want: true},
+		{name: "legacy definition does not start backlog", def: &agents.AgentDefinition{}, lane: GitHubIssueInitialStatus},
+		{name: "legacy definition respects triggerStatuses", def: &agents.AgentDefinition{WorkConfig: agents.AgentWorkConfig{TriggerStatuses: []string{"backlog"}}}, lane: GitHubIssueInitialStatus, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := githubIssueStartAllowed(tc.def, tc.lane); got != tc.want {
+				t.Fatalf("githubIssueStartAllowed(lane=%q) = %v, want %v", tc.lane, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSourceAssigneeLogin(t *testing.T) {
 	if got := sourceAssigneeLogin(&Source{Config: map[string]any{"assignee_login": " mkucharz "}}); got != "mkucharz" {
 		t.Fatalf("assignee = %q", got)

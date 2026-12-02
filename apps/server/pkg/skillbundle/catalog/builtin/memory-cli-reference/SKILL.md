@@ -6778,7 +6778,7 @@ memory skills get [id] [flags]
 
 ## memory skills import
 
-Import skills from a SKILL.md file or directory
+Import skills from a SKILL.md file, a directory or a source
 
 ### Synopsis
 
@@ -6806,8 +6806,26 @@ Import built-in Memory skills from the embedded catalog:
 Import built-in skills including experimental ones:
   memory skills import --builtin --experimental
 
+Install a skill from where it lives (the server fetches it, this client does not):
+  memory skills import github:anthropics/skills@v1.2.0#skills/pdf
+  memory skills import https://github.com/anthropics/skills/tree/main/skills/pdf --yes
+  memory skills import github:anthropics/skills --select pdf,docx
+  memory skills import github:private/skills#skills/pdf --token "$GITHUB_TOKEN"
+  memory skills import https://skills.example.com/pdf.tar.gz --org <org-id>
+
+A source is one of: github:owner/repo[@ref][#path], a github.com tree URL, an
+https archive URL (.zip or .tar.gz) on a host the server allows, or a well-known
+index URL with #id. A local path is still read and uploaded by this client and
+never fetched by the server.
+
+A source import prints the plan — the resolved commit, the license, each
+candidate's action, the files with their modes, the sandbox note and any
+conflict — and asks before installing. --dry-run prints the plan and writes
+nothing. With no scope flag it installs into the organisation of your project and
+says which; a local path keeps today's project scope.
+
 ```
-memory skills import [path] [flags]
+memory skills import [path|source] [flags]
 ```
 
 ### Options
@@ -6816,9 +6834,15 @@ memory skills import [path] [flags]
       --all               Import all found skills without prompting
       --builtin           Import from the built-in embedded Memory skill catalog
       --discover          Auto-discover skills from well-known locations (.agents/skills/, ~/.claude/skills/, etc.)
+      --dry-run           Print the plan for a source import and stop without installing
       --experimental      Include experimental skills when importing from the built-in catalog (--builtin)
       --from-dir string   Scan a directory for SKILL.md files and import all found skills
   -h, --help              help for import
+      --name string       Rename the installed skill (only when exactly one candidate is selected)
+      --ref string        Ref (branch, tag or commit) for a GitHub shorthand source
+      --select string     Install only these candidates from a source (comma-separated names or paths)
+      --token string      GitHub token for a private source; sent only to GitHub, never stored or echoed
+      --yes               Install without the confirmation prompt (also implies --all for a local import)
 ```
 
 ## memory skills list

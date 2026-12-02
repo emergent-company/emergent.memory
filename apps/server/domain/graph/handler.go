@@ -2109,7 +2109,14 @@ func (h *Handler) MergeBranch(c *echo.Context) error {
 		return apperror.ErrBadRequest.WithMessage("source_branch_id is required")
 	}
 
-	result, err := h.svc.MergeBranch(c.Request().Context(), projectID, targetBranchID, &req)
+	// A merge versions the objects it applies, so the write-policy guard needs
+	// the acting user: the request context carries no actor stamp of its own
+	// (#1701).
+	ctx := c.Request().Context()
+	if actorID, _ := getUserID(c); actorID != nil {
+		ctx = auth.WithActor(ctx, ActorUser, actorID)
+	}
+	result, err := h.svc.MergeBranch(ctx, projectID, targetBranchID, &req)
 	if err != nil {
 		return err
 	}

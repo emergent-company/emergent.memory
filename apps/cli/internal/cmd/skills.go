@@ -55,6 +55,13 @@ var (
 	skillImportDiscoverFlag     bool
 	skillImportAllFlag          bool
 	skillImportExperimentalFlag bool
+	// import source flags (the positional slot also accepts a source string)
+	skillImportSelectFlag string
+	skillImportRefFlag    string
+	skillImportTokenFlag  string
+	skillImportNameFlag   string
+	skillImportYesFlag    bool
+	skillImportDryRunFlag bool
 )
 
 // slug regex must match server-side validation
@@ -256,13 +263,13 @@ JSON response instead.`,
 			scope = "org (" + *skill.OrgID + ")"
 		}
 
-		fmt.Fprintf(out, "ID:          %s\n", skill.ID)
-		fmt.Fprintf(out, "Name:        %s\n", skill.Name)
-		fmt.Fprintf(out, "Description: %s\n", skill.Description)
-		fmt.Fprintf(out, "Scope:       %s\n", scope)
-		fmt.Fprintf(out, "Created:     %s\n", fmtTime(skill.CreatedAt))
-		fmt.Fprintf(out, "Updated:     %s\n", fmtTime(skill.UpdatedAt))
-		fmt.Fprintf(out, "\n--- Content ---\n%s\n", skill.Content)
+		_, _ = fmt.Fprintf(out, "ID:          %s\n", skill.ID)
+		_, _ = fmt.Fprintf(out, "Name:        %s\n", skill.Name)
+		_, _ = fmt.Fprintf(out, "Description: %s\n", skill.Description)
+		_, _ = fmt.Fprintf(out, "Scope:       %s\n", scope)
+		_, _ = fmt.Fprintf(out, "Created:     %s\n", fmtTime(skill.CreatedAt))
+		_, _ = fmt.Fprintf(out, "Updated:     %s\n", fmtTime(skill.UpdatedAt))
+		_, _ = fmt.Fprintf(out, "\n--- Content ---\n%s\n", skill.Content)
 		return nil
 	},
 }
@@ -326,9 +333,9 @@ var skillCreateCmd = &cobra.Command{
 			return json.NewEncoder(out).Encode(skill)
 		}
 
-		fmt.Fprintf(out, "Skill created!\n")
-		fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
-		fmt.Fprintf(out, "  Name: %s\n", skill.Name)
+		_, _ = fmt.Fprintf(out, "Skill created!\n")
+		_, _ = fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
+		_, _ = fmt.Fprintf(out, "  Name: %s\n", skill.Name)
 		return nil
 	},
 }
@@ -391,9 +398,9 @@ Use --json to receive the full updated skill as JSON instead.`,
 			return json.NewEncoder(out).Encode(skill)
 		}
 
-		fmt.Fprintf(out, "Skill updated.\n")
-		fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
-		fmt.Fprintf(out, "  Name: %s\n", skill.Name)
+		_, _ = fmt.Fprintf(out, "Skill updated.\n")
+		_, _ = fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
+		_, _ = fmt.Fprintf(out, "  Name: %s\n", skill.Name)
 		return nil
 	},
 }
@@ -422,7 +429,7 @@ unless the --confirm flag is provided.`,
 		}
 
 		if !skillConfirmFlag {
-			fmt.Fprintf(cmd.OutOrStdout(), "Delete skill %s? [y/N]: ", skillID)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Delete skill %s? [y/N]: ", skillID)
 			scanner := bufio.NewScanner(os.Stdin)
 			scanner.Scan()
 			answer := strings.TrimSpace(scanner.Text())
@@ -436,7 +443,7 @@ unless the --confirm flag is provided.`,
 			return fmt.Errorf("failed to delete skill: %w", err)
 		}
 
-		fmt.Fprintf(cmd.OutOrStdout(), "Skill %s deleted.\n", skillID)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Skill %s deleted.\n", skillID)
 		return nil
 	},
 }
@@ -471,8 +478,8 @@ func (f *skillFrontmatter) EffectiveVersion() string {
 }
 
 var skillImportCmd = &cobra.Command{
-	Use:   "import [path]",
-	Short: "Import skills from a SKILL.md file or directory",
+	Use:   "import [path|source]",
+	Short: "Import skills from a SKILL.md file, a directory or a source",
 	Long: `Import one or more skills and register them on the server so agents can use them.
 
 Import a single SKILL.md file (body only — sibling files are not read, and the
@@ -495,14 +502,31 @@ Import built-in Memory skills from the embedded catalog:
   memory skills import --builtin
 
 Import built-in skills including experimental ones:
-  memory skills import --builtin --experimental`,
+  memory skills import --builtin --experimental
+
+Install a skill from where it lives (the server fetches it, this client does not):
+  memory skills import github:anthropics/skills@v1.2.0#skills/pdf
+  memory skills import https://github.com/anthropics/skills/tree/main/skills/pdf --yes
+  memory skills import github:anthropics/skills --select pdf,docx
+  memory skills import github:private/skills#skills/pdf --token "$GITHUB_TOKEN"
+  memory skills import https://skills.example.com/pdf.tar.gz --org <org-id>
+
+A source is one of: github:owner/repo[@ref][#path], a github.com tree URL, an
+https archive URL (.zip or .tar.gz) on a host the server allows, or a well-known
+index URL with #id. A local path is still read and uploaded by this client and
+never fetched by the server.
+
+A source import prints the plan — the resolved commit, the license, each
+candidate's action, the files with their modes, the sandbox note and any
+conflict — and asks before installing. --dry-run prints the plan and writes
+nothing. With no scope flag it installs into the organisation of your project and
+says which; a local path keeps today's project scope.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		projectID, orgID, err := resolveSkillScope(cmd)
 		if err != nil {
 			return err
 		}
-		_ = orgID // used below when routing to org-scoped import
 
 		c, err := getClient(cmd)
 		if err != nil {
@@ -512,29 +536,38 @@ Import built-in skills including experimental ones:
 		// --- built-in embedded catalog ---
 		builtinFlag, _ := cmd.Flags().GetBool("builtin")
 		if builtinFlag {
+			if err := rejectSourceOnlyFlags(); err != nil {
+				return err
+			}
 			return importFromEmbeddedCatalog(cmd, c, projectID, orgID)
 		}
 
 		// --- directory scan ---
 		if skillImportFromDirFlag != "" {
+			if err := rejectSourceOnlyFlags(); err != nil {
+				return err
+			}
 			skills, err := discoverSkillsInDir(skillImportFromDirFlag)
 			if err != nil {
 				return fmt.Errorf("scanning directory: %w", err)
 			}
 			if len(skills) == 0 {
-				fmt.Fprintf(cmd.OutOrStdout(), "No SKILL.md files found in %s\n", skillImportFromDirFlag)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "No SKILL.md files found in %s\n", skillImportFromDirFlag)
 				return nil
 			}
-			return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag)
+			return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag || skillImportYesFlag)
 		}
 
 		// --- auto-discover from known locations ---
 		if skillImportDiscoverFlag {
+			if err := rejectSourceOnlyFlags(); err != nil {
+				return err
+			}
 			var all []FoundSkill
 			for _, dir := range knownSkillDirs() {
 				found, err := discoverSkillsInDir(dir)
 				if err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "Warning: skipping %s: %v\n", dir, err)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: skipping %s: %v\n", dir, err)
 					continue
 				}
 				all = append(all, found...)
@@ -544,15 +577,73 @@ Import built-in skills including experimental ones:
 				fmt.Fprintln(cmd.OutOrStdout(), "Searched:", strings.Join(knownSkillDirs(), ", "))
 				return nil
 			}
-			return importFoundSkills(cmd, c, projectID, orgID, all, skillImportAllFlag)
+			return importFoundSkills(cmd, c, projectID, orgID, all, skillImportAllFlag || skillImportYesFlag)
 		}
 
-		// --- single path import: a directory takes the whole-bundle path ---
+		// --- positional: a local path keeps today's client-side import; anything
+		// else spelled as a source goes to the server-fetching branch ---
 		if len(args) == 0 {
-			return fmt.Errorf("provide a SKILL.md path, --from-dir, --discover, or --builtin")
+			if err := rejectSourceOnlyFlags(); err != nil {
+				return err
+			}
+			return fmt.Errorf("provide a SKILL.md path, a skill source, --from-dir, --discover, or --builtin")
 		}
-		return importSkillPath(cmd, c, projectID, orgID, args[0])
+		return importSkillArg(cmd, c, projectID, orgID, args[0])
 	},
+}
+
+// importSkillArg dispatches the positional argument. os.Stat is the
+// discriminator: a path that exists is imported exactly as it always was — the
+// client reads it and uploads it, and the server fetches nothing — while
+// anything else spelled as one of the four source forms takes the plan/confirm
+// branch. A path that does not exist is never silently sent as a source: the
+// refusal names both interpretations and which one failed.
+func importSkillArg(cmd *cobra.Command, c *client.Client, projectID, orgID, arg string) error {
+	_, statErr := os.Stat(arg)
+	if statErr == nil {
+		if err := rejectSourceOnlyFlags(); err != nil {
+			return err
+		}
+		return importSkillPath(cmd, c, projectID, orgID, arg)
+	}
+	if !os.IsNotExist(statErr) {
+		// The path exists in name but cannot be read (a permission, a symlink
+		// loop): report that, because it is neither a missing path nor a source.
+		return fmt.Errorf("failed to read %s: %w", arg, statErr)
+	}
+	if isSkillSource(arg) {
+		return importSkillSource(cmd, c, projectID, arg)
+	}
+	return fmt.Errorf(
+		"%q is neither a local path (%v) nor a skill source; sources are %s",
+		arg, statErr, skillSourceForms)
+}
+
+// rejectSourceOnlyFlags refuses the flags that only mean something for a source
+// import rather than ignoring them on a local one. A silently ignored --select
+// or --dry-run would report success for something the user did not ask for.
+func rejectSourceOnlyFlags() error {
+	var set []string
+	if skillImportSelectFlag != "" {
+		set = append(set, "--select")
+	}
+	if skillImportRefFlag != "" {
+		set = append(set, "--ref")
+	}
+	if skillImportTokenFlag != "" {
+		set = append(set, "--token")
+	}
+	if skillImportNameFlag != "" {
+		set = append(set, "--name")
+	}
+	if skillImportDryRunFlag {
+		set = append(set, "--dry-run")
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s only apply to a skill source import; a local import has no plan (sources are %s)",
+		strings.Join(set, ", "), skillSourceForms)
 }
 
 // importSkillPath is the positional form of `skills import`. A directory is a
@@ -573,7 +664,9 @@ func importSkillPath(cmd *cobra.Command, c *client.Client, projectID, orgID, pat
 		if len(skills) == 0 {
 			return fmt.Errorf("no SKILL.md file found in %s", path)
 		}
-		return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag)
+		// --yes means "no prompt" everywhere, so it also skips the per-skill
+		// prompt a local bundle import would otherwise show.
+		return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag || skillImportYesFlag)
 	}
 
 	data, err := os.ReadFile(path)
@@ -618,7 +711,7 @@ func importSkillPath(cmd *cobra.Command, c *client.Client, projectID, orgID, pat
 		// A 409 conflict means a skill with this name already exists in the
 		// target scope — treat the re-run as idempotent (no duplicate).
 		if sdkerrors.IsConflict(err) {
-			fmt.Fprintf(cmd.OutOrStdout(), "Skill %q already exists on the server — nothing to import.\n", fm.Name)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Skill %q already exists on the server — nothing to import.\n", fm.Name)
 			return nil
 		}
 		return fmt.Errorf("failed to import skill: %w", err)
@@ -630,9 +723,9 @@ func importSkillPath(cmd *cobra.Command, c *client.Client, projectID, orgID, pat
 		return json.NewEncoder(out).Encode(skill)
 	}
 
-	fmt.Fprintf(out, "Skill imported!\n")
-	fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
-	fmt.Fprintf(out, "  Name: %s\n", skill.Name)
+	_, _ = fmt.Fprintf(out, "Skill imported!\n")
+	_, _ = fmt.Fprintf(out, "  ID:   %s\n", skill.ID)
+	_, _ = fmt.Fprintf(out, "  Name: %s\n", skill.Name)
 	return nil
 }
 
@@ -664,12 +757,12 @@ func warnUnimportedSiblings(cmd *cobra.Command, skillPath string) {
 		return
 	}
 	sort.Strings(siblings)
-	fmt.Fprintf(cmd.ErrOrStderr(),
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 		"Warning: %s has sibling entries that are NOT imported: %s\n",
 		skillPath, strings.Join(siblings, ", "))
-	fmt.Fprintf(cmd.ErrOrStderr(), "  A single-file import stores that file's body only.\n")
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "  A single-file import stores that file's body only.\n")
 	if base == "SKILL.md" {
-		fmt.Fprintf(cmd.ErrOrStderr(),
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 			"  To import the whole skill directory, run: memory skills import --from-dir %s\n", dir)
 	}
 }
@@ -678,7 +771,7 @@ func warnUnimportedSiblings(cmd *cobra.Command, skillPath string) {
 // If all is true, imports without prompting. Otherwise prompts for each.
 func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID string, skills []FoundSkill, all bool) error {
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Found %d skill(s):\n", len(skills))
+	_, _ = fmt.Fprintf(out, "Found %d skill(s):\n", len(skills))
 	for _, s := range skills {
 		ver := ""
 		if s.Version != "" {
@@ -688,7 +781,7 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 		if s.Experimental {
 			label = s.Name + " [experimental]"
 		}
-		fmt.Fprintf(out, "  • %s%s — %s\n", label, ver, truncate(s.Description, 60))
+		_, _ = fmt.Fprintf(out, "  • %s%s — %s\n", label, ver, truncate(s.Description, 60))
 	}
 	fmt.Fprintln(out)
 
@@ -697,7 +790,7 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 	// conflict path below still guards against duplicates.
 	existing := map[string]bool{}
 	if listErr := listExistingSkillNames(c, projectID, orgID, existing); listErr != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not list existing skills (%v); relying on server-side conflict detection\n", listErr)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not list existing skills (%v); relying on server-side conflict detection\n", listErr)
 	}
 
 	imported := 0
@@ -706,7 +799,7 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 
 	for _, s := range skills {
 		if existing[s.Name] {
-			fmt.Fprintf(out, "Skipped '%s' (already exists)\n", s.Name)
+			_, _ = fmt.Fprintf(out, "Skipped '%s' (already exists)\n", s.Name)
 			skipped++
 			continue
 		}
@@ -720,7 +813,7 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 				return fmt.Errorf("reading input: %w", err)
 			}
 			if !ok {
-				fmt.Fprintf(out, "Skipped '%s'\n", s.Name)
+				_, _ = fmt.Fprintf(out, "Skipped '%s'\n", s.Name)
 				skipped++
 				continue
 			}
@@ -731,12 +824,12 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 		// a single SKILL.md has no Dir and therefore no files.
 		body, files, warnings, err := skillBundleFor(s)
 		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
 			errors++
 			continue
 		}
 		for _, w := range bundleWarnings(s.Name, warnings) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", w)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", w)
 		}
 
 		req := &sdkskills.CreateSkillRequest{
@@ -756,32 +849,32 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 		if err != nil {
 			// Name already exists (matched by name) — idempotent re-run.
 			if sdkerrors.IsConflict(err) {
-				fmt.Fprintf(out, "Skipped '%s' (already exists)\n", s.Name)
+				_, _ = fmt.Fprintf(out, "Skipped '%s' (already exists)\n", s.Name)
 				skipped++
 				continue
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
 			errors++
 			continue
 		}
 
 		if err := uploadSkillBundle(context.Background(), c, created, files); err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
 			errors++
 			continue
 		}
 
 		if len(files) > 0 {
-			fmt.Fprintf(out, "Imported '%s' (%d file(s))\n", s.Name, len(files))
+			_, _ = fmt.Fprintf(out, "Imported '%s' (%d file(s))\n", s.Name, len(files))
 		} else {
-			fmt.Fprintf(out, "Imported '%s'\n", s.Name)
+			_, _ = fmt.Fprintf(out, "Imported '%s'\n", s.Name)
 		}
 		imported++
 	}
 
-	fmt.Fprintf(out, "\nDone: %d imported, %d skipped", imported, skipped)
+	_, _ = fmt.Fprintf(out, "\nDone: %d imported, %d skipped", imported, skipped)
 	if errors > 0 {
-		fmt.Fprintf(out, ", %d error(s)", errors)
+		_, _ = fmt.Fprintf(out, ", %d error(s)", errors)
 	}
 	fmt.Fprintln(out)
 
@@ -847,7 +940,7 @@ func importFromEmbeddedCatalog(cmd *cobra.Command, c *client.Client, projectID, 
 		return nil
 	}
 
-	return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag)
+	return importFoundSkills(cmd, c, projectID, orgID, skills, skillImportAllFlag || skillImportYesFlag)
 }
 
 // ─────────────────────────────────────────────
@@ -997,6 +1090,14 @@ func init() {
 	skillImportCmd.Flags().BoolVar(&skillImportAllFlag, "all", false, "Import all found skills without prompting")
 	skillImportCmd.Flags().Bool("builtin", false, "Import from the built-in embedded Memory skill catalog")
 	skillImportCmd.Flags().BoolVar(&skillImportExperimentalFlag, "experimental", false, "Include experimental skills when importing from the built-in catalog (--builtin)")
+
+	// import source flags
+	skillImportCmd.Flags().StringVar(&skillImportSelectFlag, "select", "", "Install only these candidates from a source (comma-separated names or paths)")
+	skillImportCmd.Flags().StringVar(&skillImportRefFlag, "ref", "", "Ref (branch, tag or commit) for a GitHub shorthand source")
+	skillImportCmd.Flags().StringVar(&skillImportTokenFlag, "token", "", "GitHub token for a private source; sent only to GitHub, never stored or echoed")
+	skillImportCmd.Flags().StringVar(&skillImportNameFlag, "name", "", "Rename the installed skill (only when exactly one candidate is selected)")
+	skillImportCmd.Flags().BoolVar(&skillImportYesFlag, "yes", false, "Install without the confirmation prompt (also implies --all for a local import)")
+	skillImportCmd.Flags().BoolVar(&skillImportDryRunFlag, "dry-run", false, "Print the plan for a source import and stop without installing")
 
 	// export / validate flags
 	skillExportCmd.Flags().StringVar(&skillExportDirFlag, "dir", ".", "Parent directory to write <dir>/<name>/ into")

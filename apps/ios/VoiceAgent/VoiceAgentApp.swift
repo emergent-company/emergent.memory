@@ -187,7 +187,7 @@ private struct AgentSessionRoot: View {
             session.learnConversationID(conversationID)
         }
         self.controller = controller
-        audioOptions = AudioOptions(localMedia: controller.localMedia)
+        audioOptions = AudioOptions(tracks: controller.localMedia)
 
         if let previous, previous !== controller {
             Task { await previous.endSession() }

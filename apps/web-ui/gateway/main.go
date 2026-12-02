@@ -597,6 +597,12 @@ func main() {
 	e.POST("/blueprints/migrate/rollback", s.uiRollbackMigration)
 	e.GET("/skills", s.uiSkills)
 	e.GET("/skills/new", s.uiNewSkill)
+	// Install-from-source: the plan form posts to its own page URL (it writes
+	// nothing), and only the confirm writes. Both are registered before
+	// /skills/:id so "install" is never read as a skill id.
+	e.GET("/skills/install", s.uiInstallSkill)
+	e.POST("/skills/install", s.uiPlanSkillImport)
+	e.POST("/skills/install/confirm", s.uiInstallSkillConfirm)
 	e.GET("/skills/:id", s.uiSkill)
 	e.GET("/skills/:id/files/*", s.uiSkillFile)
 	e.GET("/skills/:id/file-preview/*", s.uiSkillFilePreview)

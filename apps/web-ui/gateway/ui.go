@@ -2297,6 +2297,8 @@ func (s *Server) uiSkills(c echo.Context) error {
 		flashMsg = "Proposal approved and applied."
 	case c.QueryParam("proposalRejected") != "":
 		flashMsg = "Proposal rejected."
+	case c.QueryParam("installed") != "":
+		flashMsg = "Skills installed."
 	}
 	captureError(agentErr)
 	captureError(proposalsErr)
@@ -2329,6 +2331,9 @@ func (s *Server) uiSkill(c echo.Context) error {
 	}
 	if c.QueryParam("restored") != "" {
 		flashMsg = "Skill restored."
+	}
+	if c.QueryParam("installed") != "" {
+		flashMsg = "Skill installed from its source."
 	}
 	if err != nil {
 		return s.page(c, pageTitle("Skill"), SkillDetailPage(nil, nil, nil, userFacingError(err), "", nil))

@@ -469,6 +469,53 @@ func TestGetSessionRecords(t *testing.T) {
 	}
 }
 
+// TestGetSessionExposesConversationID pins the field a recorded session uses to
+// reach its plan (/api/conversations/:id/todos, emergent.memory#1739): a room
+// that resolves to a conversation carries the conversation's id.
+func TestGetSessionExposesConversationID(t *testing.T) {
+	f := &fakeMemory{histories: map[string]*ConversationHistory{"conv_1": sampleHistory()}}
+	_, e := newClientEcho(f, Config{})
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/session?room=conv_1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Room           string `json:"room"`
+		ConversationID string `json:"conversation_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ConversationID != "conv_1" {
+		t.Errorf("conversation_id = %q, want conv_1", got.ConversationID)
+	}
+}
+
+// TestGetSessionOmitsConversationIDForNonConversation pins the other half: a
+// room with no conversation (a recorded run, or an unknown id) has no
+// conversation to key a plan by, so the field stays absent instead of echoing
+// the room back as a plan key (#1739).
+func TestGetSessionOmitsConversationIDForNonConversation(t *testing.T) {
+	f := &fakeMemory{
+		histories:  map[string]*ConversationHistory{"run_1": {ConversationID: "run_1", Items: []json.RawMessage{}}},
+		detailErrs: map[string]error{"run_1": fmt.Errorf("memory 404 not_found: conversation not found")},
+	}
+	_, e := newClientEcho(f, Config{})
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/session?room=run_1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if raw, ok := got["conversation_id"]; ok {
+		t.Errorf("conversation_id = %s, want the field absent for a run-backed room", raw)
+	}
+}
+
 func TestGetSessionFallsBackToMessages(t *testing.T) {
 	f := &fakeMemory{details: map[string]*ConversationDetail{
 		"conv_2": {ID: "conv_2", Messages: []Message{{Role: "user", Content: "The user really likes ice cream."}}},

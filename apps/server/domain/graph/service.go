@@ -1493,6 +1493,13 @@ func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uui
 	reqCopy := *req
 	reqCopy.Properties = props
 	req = &reqCopy
+	// The record's author is the source the reference names, not whichever
+	// credential relayed the delivery (#1701). Stamping here covers every
+	// external-ref writer — webhook dispatch, review lanes, backfills — with one
+	// rule, and it is what lets the write-policy guard recognise the owner.
+	if sourceID, err := uuid.Parse(ref.SourceID); err == nil {
+		ctx = WithSourceActor(ctx, sourceID)
+	}
 	return s.upsertObject(ctx, projectID, req, actorID, upsertIdentity{
 		find: func(db bun.IDB) (*GraphObject, error) {
 			return s.repo.FindHeadByExternalRef(ctx, db, projectID, req.BranchID, req.Type, ref)
@@ -1500,6 +1507,12 @@ func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uui
 		lock: func(tx bun.Tx) error {
 			return s.repo.AcquireObjectUpsertLock(ctx, tx, projectID, req.Type, ref.LockKey())
 		},
+		// The record belongs to the source the reference names, and the push is
+		// that source writing its own object, not a third party: it may version
+		// an exclusive source-owned HEAD (#1701) and it is the one writer that
+		// leaves fields a person pinned locally alone (#1750).
+		sourceID:   &ref.SourceID,
+		sourcePush: true,
 	})
 }
 
@@ -1508,6 +1521,15 @@ func (s *Service) CreateOrUpdateByExternalRef(ctx context.Context, projectID uui
 type upsertIdentity struct {
 	find func(bun.IDB) (*GraphObject, error)
 	lock func(bun.Tx) error
+	// sourceID is the source the identity belongs to, when the identity is a
+	// source record (external reference). It lets a source-owned HEAD be written
+	// by its owner; it is nil for a key-based upsert, which names no source.
+	sourceID *string
+	// sourcePush marks an upsert driven by a registered source's sync. Only a
+	// source push applies the local-edit overlay: an ordinary write is the
+	// person editing, so it records pins instead of being held back by them
+	// (#1750).
+	sourcePush bool
 }
 
 // upsertObject is the shared body of the upserts. The identity decides which
@@ -1536,6 +1558,14 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 	// Check if object already exists
 	existing, err := ident.find(tx.Tx)
 	if err != nil {
+		return nil, false, err
+	}
+
+	// An upsert that lands on a source-owned object under the exclusive policy
+	// is refused exactly like a PATCH unless the upsert is the owner writing its
+	// own record: otherwise the edit is silently overwritten on the source's next
+	// push (#1701).
+	if err := s.repo.GuardSourceOwnedWriteForSource(ctx, tx.Tx, projectID, existing, ident.sourceID, actorID); err != nil {
 		return nil, false, err
 	}
 
@@ -1578,6 +1608,8 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 			ActorID:         actorID,
 			ExtractionJobID: req.ExtractionJobID,
 		}
+		// A source-identity upsert creates source-owned content (#1701).
+		applySourceOwnership(obj, ident.sourceID)
 		if schemaVersion != "" {
 			obj.SchemaVersion = &schemaVersion
 		}
@@ -1607,19 +1639,23 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 			restoreName = trimName(*req.Name)
 		}
 		newVersion := &GraphObject{
-			Type:            req.Type,
-			Name:            restoreName,
-			Key:             req.Key,
-			Status:          statusForWrite(validatedProps, req.Status),
-			Assignee:        req.Assignee,
-			Namespace:       existing.Namespace,
-			Properties:      validatedProps,
+			Type:      req.Type,
+			Name:      restoreName,
+			Key:       req.Key,
+			Status:    statusForWrite(validatedProps, req.Status),
+			Assignee:  req.Assignee,
+			Namespace: existing.Namespace,
+			// A restore must not erase what a person pinned while the row was
+			// live; the source's push is still overlaid below.
+			Properties:      carryLocalEdits(existing.Properties, validatedProps),
 			Labels:          req.Labels,
 			DeletedAt:       nil,
 			ActorType:       &actorType,
 			ActorID:         actorID,
 			ExtractionJobID: req.ExtractionJobID,
 		}
+		// Restoring through a source identity restores source-owned content.
+		applySourceOwnership(newVersion, ident.sourceID)
 		newVersion.ChangeSummary = computeChangeSummary(existing.Properties, validatedProps)
 		if schemaVersion != "" {
 			newVersion.SchemaVersion = &schemaVersion
@@ -1649,6 +1685,19 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 	// existing object before diffing/versioning so a later source document does
 	// not clobber the ones already recorded.
 	newProps = mergeProvenanceProps(existing.Properties, newProps)
+
+	// A source-mirrored record can be overwritten by its next sync, so record
+	// what this write pinned — or, on a source push, leave the pinned fields
+	// alone (#1750). The distinction matters: an ordinary write is the person
+	// editing and records pins; a source push is the one that honours them.
+	if sourceMirrored(existing) {
+		if ident.sourcePush {
+			newProps = preserveLocalEdits(existing.Properties, newProps)
+		} else {
+			newProps = carryLocalEdits(existing.Properties, newProps)
+			newProps = recordLocalPropertyEdits(newProps, changedPropertyKeys(existing.Properties, newProps))
+		}
+	}
 
 	// Check if status changed. properties["status"] is authoritative, so an
 	// upsert that sets it must update the column even when the top-level field
@@ -1687,6 +1736,15 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 		newName = trimName(*req.Name)
 	}
 	nameChanged := !namesEqual(newName, existing.Name)
+	if sourceMirrored(existing) {
+		if ident.sourcePush && titleIsLocallyEdited(existing.Properties) {
+			// The title is pinned: the source's push leaves the person's title.
+			newName = existing.Name
+			nameChanged = false
+		} else if !ident.sourcePush && nameChanged {
+			newProps = recordLocalTitleEdit(newProps)
+		}
+	}
 
 	// Cheap property-change probe. When status and labels are unchanged the
 	// stored ContentHash isolates the properties (it hashes props+status+key+
@@ -1750,6 +1808,8 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 		ActorID:         actorID,
 		ExtractionJobID: req.ExtractionJobID,
 	}
+	// Promote an unowned mirror to source-owned; never move an owner (#1701).
+	applySourceOwnershipIfUnowned(newVersion, existing, ident.sourceID)
 	newVersion.ChangeSummary = diff
 	if schemaVersion != "" {
 		newVersion.SchemaVersion = &schemaVersion
@@ -1835,6 +1895,18 @@ func (s *Service) Patch(ctx context.Context, projectID, id uuid.UUID, req *Patch
 	// this preserves the previous branch-scoped "cannot patch deleted object").
 	if current.DeletedAt != nil {
 		return nil, apperror.ErrBadRequest.WithMessage("cannot patch deleted object")
+	}
+
+	// A source-owned object whose owner opted into exclusive writes is a mirror
+	// of the source, not a document this endpoint may version (#1701). The
+	// refusal happens under the advisory lock so it cannot race a changeset.
+	//
+	// Work state is the exception: a patch that only moves status and/or assignee
+	// writes platform-owned fields and is always allowed (#1701).
+	if !sourceWorkLocalPatch(req) {
+		if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, current, actorID); err != nil {
+			return nil, err
+		}
 	}
 
 	actorType, actorID := actorFromContext(ctx, actorID)
@@ -2015,6 +2087,19 @@ func (s *Service) Patch(ctx context.Context, projectID, id uuid.UUID, req *Patch
 		return resp, nil
 	}
 
+	// A person's edit of a source-mirrored record is pinned before the version
+	// is written: the next sync from the owning source leaves these fields
+	// alone instead of silently replacing them (#1750). The change summary above
+	// deliberately omits the pin — it records the content change, not the
+	// bookkeeping that protects it.
+	if sourceMirrored(current) {
+		newProps = recordLocalPropertyEdits(newProps, changedPropertyKeys(current.Properties, newProps))
+		if nameChanged {
+			newProps = recordLocalTitleEdit(newProps)
+		}
+		newVersion.Properties = newProps
+	}
+
 	// Only the assignee changed (no props/status/labels/key) → the stored content
 	// hash still describes this version; reuse it instead of re-marshalling.
 	if newVersion.ChangeSummary == nil && !statusChanged && !labelsChanged && !keyChanged && !nameChanged {
@@ -2094,6 +2179,11 @@ func (s *Service) Delete(ctx context.Context, projectID, id uuid.UUID, actorID *
 		return err
 	}
 
+	// Tombstoning is a version write like any other, so an exclusive source's
+	// object cannot be deleted by a non-source writer (#1701). The check runs
+	// after the lock and against the HEAD that is actually tombstoned: reading it
+	// before the lock would let a concurrent write change the head (and its
+	// owner) under the decision.
 	if branchID != nil {
 		// Branch-scoped delete: try to get branch-local HEAD first.
 		// If none exists, fall back to main HEAD and create a branch-local tombstone.
@@ -2108,11 +2198,17 @@ func (s *Service) Delete(ctx context.Context, projectID, id uuid.UUID, actorID *
 			if merr != nil {
 				return merr
 			}
+			if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, mainHead, actorID); err != nil {
+				return err
+			}
 			if err := s.repo.SoftDeleteOnBranch(ctx, tx.Tx, mainHead, branchID, actorType, actorID, reason); err != nil {
 				return err
 			}
 			current = mainHead
 		} else {
+			if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, branchHead, actorID); err != nil {
+				return err
+			}
 			if err := s.repo.SoftDelete(ctx, tx.Tx, branchHead, actorType, actorID, reason); err != nil {
 				return err
 			}
@@ -2122,6 +2218,9 @@ func (s *Service) Delete(ctx context.Context, projectID, id uuid.UUID, actorID *
 		// Main branch delete: re-fetch HEAD after lock.
 		current, err = s.repo.GetHeadByCanonicalID(ctx, tx.Tx, projectID, current.CanonicalID, nil)
 		if err != nil {
+			return err
+		}
+		if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, current, actorID); err != nil {
 			return err
 		}
 		if err := s.repo.SoftDelete(ctx, tx.Tx, current, actorType, actorID, reason); err != nil {
@@ -2197,6 +2296,12 @@ func (s *Service) Restore(ctx context.Context, projectID, id uuid.UUID, actorID 
 	// Re-fetch HEAD after lock
 	current, err = s.repo.GetHeadByCanonicalID(ctx, tx.Tx, projectID, current.CanonicalID, current.BranchID)
 	if err != nil {
+		return nil, err
+	}
+
+	// Restoring versions the tombstoned row, so it is refused for an exclusive
+	// source-owned object like any other non-source write (#1701).
+	if err := s.repo.GuardSourceOwnedWrite(ctx, tx.Tx, projectID, current, actorID); err != nil {
 		return nil, err
 	}
 
@@ -4022,6 +4127,10 @@ func (s *Service) BulkUpdateStatus(ctx context.Context, projectID uuid.UUID, req
 		}
 		return -1
 	}
+	// Bulk status writes are work-state writes: status is platform-owned, so the
+	// source write policy does not apply, even to an exclusive source's objects
+	// (#1701). The batch path below only moves the status column and its
+	// properties mirror.
 	boardObjects := make([]objectHeadRef, 0, len(refs))
 	nonBoardIDs := make([]uuid.UUID, 0, len(refs))
 	anyBoardEnabled := false
@@ -5581,8 +5690,23 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 		Relationships:                 responseRelSummaries,
 	}
 
+	// A block merge with a conflict applies nothing at all — it answers with the
+	// conflict report so a caller can choose a strategy. The write-policy guard
+	// must agree, or it would turn that report into 409 source_owned over a
+	// written-on-nothing merge (#1701).
+	appliesMerge := conflictCount == 0 && relConflict == 0 || strategy != "block"
+
+	// A merge that would version a target object owned by an exclusive source is
+	// refused before anything is written (#1701). A dry run still reports the
+	// plan — previewing is how a caller discovers the conflict.
+	if req.Execute && appliesMerge {
+		if err := s.RefuseMergeOverExclusiveSourceObjects(ctx, projectID, strategy, settings.SimilarityAction, objectSummaries, targetObjects); err != nil {
+			return nil, err
+		}
+	}
+
 	// If execute is requested, apply merge transactionally.
-	if req.Execute && (conflictCount == 0 && relConflict == 0 || strategy != "block") {
+	if req.Execute && appliesMerge {
 		var reconcileLeft int
 		appliedCount, err := s.applyMerge(ctx, projectID, targetBranchID, settings, objectSummaries, relSummaries, sourceObjects, targetObjects, sourceRels, targetRels, &reconcileLeft) //nolint:staticcheck
 		if err != nil {

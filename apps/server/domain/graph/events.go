@@ -19,10 +19,15 @@ const (
 )
 
 // Actor type constants.
+//
+// A source registration is an actor in its own right: a source-synced object is
+// authored by the source, not by whichever credential happened to carry the
+// write (#1701). ActorID then holds the kb.sources id.
 const (
 	ActorUser   = "user"
 	ActorAgent  = "agent"
 	ActorSystem = "system"
+	ActorSource = "source"
 )
 
 // Entity type constants.

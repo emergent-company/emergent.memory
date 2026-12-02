@@ -47,6 +47,10 @@ var Module = fx.Module("skills",
 		),
 	),
 	fx.Provide(NewCurator),
+	// The import endpoint's outbound half: the source resolver and the two fetch
+	// hops. It is built from config, so every process that registers the skills
+	// routes gets it.
+	fx.Provide(NewImportSupport),
 	fx.Provide(func(repo *Repository, mf *adk.ModelFactory, proposals *ProposalService, log *slog.Logger) *CaptureService {
 		cs := NewCaptureService(repo, mf, log)
 		cs.SetProposalService(proposals)
@@ -59,11 +63,12 @@ var Module = fx.Module("skills",
 	// when the notifications domain is present.
 	fx.Provide(
 		fx.Annotate(
-			func(repo *Repository, log *slog.Logger, superadmin *superadmin.Repository, resolver ProposalResolver) *Handler {
+			func(repo *Repository, log *slog.Logger, superadmin *superadmin.Repository, resolver ProposalResolver, imports *ImportSupport) *Handler {
 				h := NewHandler(repo, log, superadmin)
 				// The handler owns its own ProposalService (tests build a handler
 				// without the fx graph), so install the resolver on that instance.
 				h.proposals.SetResolver(resolver)
+				h.configureImports(imports)
 				return h
 			},
 			fx.ParamTags(``, ``, `optional:"true"`, `optional:"true"`),

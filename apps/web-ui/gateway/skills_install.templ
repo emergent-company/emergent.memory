@@ -1,0 +1,395 @@
+package main
+
+import (
+	"strings"
+
+	"github.com/emergent-company/go-daisy/components/form"
+	"github.com/emergent-company/go-daisy/components/layout"
+	"github.com/emergent-company/go-daisy/components/nav"
+	"github.com/emergent-company/go-daisy/components/table"
+	ui "github.com/emergent-company/go-daisy/components/ui"
+)
+
+// --- Install a skill from a source ---
+//
+// The page has two steps and two requests, and only the second one writes: the
+// source form plans (memory re-resolves the ref, fetches the tree and reports
+// what an install would do), the review panel it renders carries the plan, and
+// the install control is the only thing that confirms. A plan is a POST because
+// it carries a token and a source, not because it mutates — a GET that planned
+// would put the token in the URL.
+//
+// The plan travels to the confirm in the review form's hidden fields (the
+// public source and commit, which the person already sees) — never the token.
+// See skills_install.go for the token carrier.
+
+// skillInstallPageData is the install page and review-region state. Source and
+// Ref are what the person submitted (echoed back so a failed plan does not lose
+// their input); Plan is the 200 a plan returned, and PlanErr its refusal. The
+// two are exclusive.
+type skillInstallPageData struct {
+	Source string
+	Ref    string
+	Plan   *SkillImportPlan
+	// PlanErr is the refusal copy. It is already a person-facing sentence: the
+	// handler maps the source machine codes to copy naming the fix, because
+	// "Something went wrong." is not actionable for a refused host.
+	PlanErr error
+	// HeldToken reports that a GitHub token from an earlier plan is being kept
+	// for the confirm. The token itself is never rendered.
+	HeldToken bool
+	// FlashErr is the reason a confirm was refused (?err=), rendered as a toast
+	// above the form.
+	FlashErr error
+}
+
+// SkillInstallPage renders the install flow: the source form and the review
+// region. The region starts empty and is replaced in place by the plan's
+// response, so a plan never navigates.
+templ SkillInstallPage(d skillInstallPageData) {
+	@layout.Container(layout.ContainerLG, nil) {
+		@detailHeader(crumbsActive(nav.Crumbs("Skills", "/skills", "Install skill")), "", "Install skill", "Install a skill from a GitHub repository, a GitHub tree URL, or an HTTPS archive on an allowed host. Nothing is written until you review the plan and confirm.")
+		@flashToasts("", d.FlashErr)
+		@skillImportSourceForm(d)
+		@skillImportReviewRegion(d)
+	}
+}
+
+// skillImportSourceForm is the plan form. It requests the page's own URL (never
+// a /partial route), so the same request answers a whole page when JavaScript
+// is off and a region swap when htmx sends HX-Target (ui-rule-htmx-fragment-scope).
+//
+// The token field is never pre-filled: a token typed here is carried to the
+// confirm by a short-lived signed cookie, so it appears in no markup and in no
+// URL. A blank field on the second view keeps the held token; a token typed
+// here replaces it.
+templ skillImportSourceForm(d skillInstallPageData) {
+	@ui.Section("Source", ui.SectionProps{
+		Margin:    "mb-6",
+		BodyClass: "memory-density-comfortable",
+	}) {
+		<form class="flex flex-col gap-4" id="skill-import-form" method="post" action="/skills/install"
+			hx-post="/skills/install" hx-target="#skill-import-review" hx-swap="outerHTML" hx-indicator="#skill-import-review-loading">
+			@form.FormControl("skill-import-source", "Source", form.LabelAbove, "github:owner/repo[@ref][#path], https://github.com/owner/repo[/tree/<ref>[/<path>]], or an HTTPS .zip or .tar.gz URL on an allowed host.", "", nil) {
+				<input id="skill-import-source" name="source" type="text" required maxlength="2048" placeholder="github:anthropics/skills#skills/pdf" value={ d.Source } class="input w-full font-mono" autocomplete="off"/>
+			}
+			@form.FormControl("skill-import-ref", "Ref (optional)", form.LabelAbove, "A branch, tag or commit. It fills the github:owner/repo shorthand's @ref or a bare https://github.com/owner/repo URL's /tree/<ref>; a source that already names its ref keeps it.", "", nil) {
+				<input id="skill-import-ref" name="ref" type="text" maxlength="255" placeholder="v1.2.0" value={ d.Ref } class="input w-full font-mono" autocomplete="off"/>
+			}
+			@form.FormControl("skill-import-token", "GitHub token (optional)", form.LabelAbove, "Only needed for a private repository. It is sent to memory, is never stored with the skill, and is never shown back to you or placed in a URL.", "", nil) {
+				<input id="skill-import-token" name="token" type="password" placeholder="ghp_…" class="input w-full" autocomplete="off"/>
+			}
+			if d.HeldToken {
+				@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Icon: "lucide--key-round"}) {
+					A GitHub token from this review is held for the install step. Leave the field blank to keep using it.
+				}
+			}
+			<div class="flex items-center justify-end gap-2 pt-2">
+				<span id="skill-import-review-loading" class="htmx-indicator loading loading-spinner loading-xs" aria-hidden="true"></span>
+				@ui.Button(ui.ButtonProps{
+					Type:    ui.ButtonTypeSubmit,
+					Variant: ui.ButtonPrimary,
+					Size:    ui.ButtonSM,
+					Icon:    "lucide--search",
+				}) {
+					Review source
+				}
+			</div>
+		</form>
+	}
+}
+
+// skillImportReviewRegion is the swap target. Its id is the element the plan
+// form names in hx-target and the region the handler answers with, so the whole
+// state on screen after a plan is the one the handler rendered.
+templ skillImportReviewRegion(d skillInstallPageData) {
+	<div id="skill-import-review" data-testid="skill-import-review">
+		@skillImportReview(d)
+	</div>
+}
+
+templ skillImportReview(d skillInstallPageData) {
+	if d.PlanErr != nil {
+		@ui.Alert(ui.AlertProps{
+			Type:    ui.AlertError,
+			Style:   ui.AlertStyleOutline,
+			Icon:    "lucide--alert-triangle",
+			Message: d.PlanErr.Error(),
+		})
+	} else if d.Plan != nil {
+		@skillImportPlanPanel(d)
+	}
+}
+
+// skillImportPlanPanel renders the review step: what was resolved, what would
+// be written, and the one control that writes. A conflict is rendered before
+// any candidate because a conflicted plan is refused as a whole — every action
+// below it would then be counterfactual, and the install control is withheld
+// rather than rendered disabled (nothing can make it succeed).
+templ skillImportPlanPanel(d skillInstallPageData) {
+	{{ plan := d.Plan }}
+	@ui.Section("Review install", ui.SectionProps{
+		Margin:    "mb-6",
+		BodyClass: "memory-density-comfortable",
+		Rows:      true,
+	}) {
+		<div class="flex flex-wrap items-center gap-2">
+			@ui.Badge(ui.BadgeProps{
+				Label:   skillImportSourceLabel(plan.Source.Kind),
+				Variant: ui.BadgeNeutral,
+				Size:    ui.BadgeSizeXS,
+				Icon:    "lucide--package",
+			})
+			@monoMeta(plan.Source.Identity, "text-muted")
+			if plan.Scope.Kind != "" {
+				@ui.Badge(ui.BadgeProps{
+					Label:   skillImportScopeLabel(plan.Scope),
+					Variant: ui.BadgeGhost,
+					Size:    ui.BadgeSizeXS,
+					Icon:    "lucide--target",
+				})
+			}
+		</div>
+		<dl class="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+			<div>
+				<dt class="text-muted text-xs">Resolved commit</dt>
+				<dd class="text-xs" data-testid="skill-import-commit">{ skillImportCommitLabel(plan.Commit) }</dd>
+			</div>
+			<div>
+				<dt class="text-muted text-xs">Licence</dt>
+				<dd class="text-xs" data-testid="skill-import-license">{ skillImportLicenseLabel(plan) }</dd>
+			</div>
+		</dl>
+		@skillImportPlanNotes(plan)
+		@skillImportConflictNotice(plan)
+		for _, cand := range plan.Candidates {
+			@skillImportCandidateBlock(cand)
+		}
+		if !skillImportHasConflict(plan) {
+			@skillImportInstallForm(d)
+		}
+	}
+}
+
+// skillImportPlanNotes renders the plan-level warnings and any candidate-level
+// warnings that are about the source rather than one bundle. They are advisory:
+// an unknown licence is reported, never invented.
+templ skillImportPlanNotes(plan *SkillImportPlan) {
+	if len(plan.Warnings) > 0 {
+		<div class="flex flex-col gap-1">
+			for _, w := range plan.Warnings {
+				@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Icon: "lucide--info", IconClass: "size-3.5 shrink-0 text-warning"}) {
+					{ w }
+				}
+			}
+		</div>
+	}
+}
+
+templ skillImportConflictNotice(plan *SkillImportPlan) {
+	{{ conflicts := skillImportConflictNames(plan) }}
+	if len(conflicts) > 0 {
+		@ui.Alert(ui.AlertProps{
+			Type:  ui.AlertWarning,
+			Style: ui.AlertStyleOutline,
+			Icon:  "lucide--shield-alert",
+			Body:  skillImportConflictBody(conflicts),
+		})
+	}
+}
+
+templ skillImportConflictBody(names []string) {
+	<div class="flex flex-col gap-1">
+		<span>A name this plan would install belongs to a skill this scope already holds from another source. An import never adopts a hand-written skill, and while any candidate conflicts nothing is installed at all.</span>
+		<span class="font-mono text-xs">{ strings.Join(names, ", ") }</span>
+		<span class="text-xs">Rename the existing skill, or install from a source with a different name.</span>
+	</div>
+}
+
+// skillImportCandidateBlock is one candidate's review: what it would be called,
+// what the confirm would do to it, its licence, its bundle, whether its scripts
+// are executable, and every file it would store with its size and mode.
+templ skillImportCandidateBlock(c SkillImportCandidate) {
+	<div class="flex flex-col gap-3">
+		<div class="flex flex-wrap items-center gap-2">
+			<span class="text-sm font-medium">{ c.Name }</span>
+			@skillImportActionBadge(c.Action)
+			if c.Conflict {
+				@ui.Badge(ui.BadgeProps{Label: "name conflict", Variant: ui.BadgeError, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--alert-octagon"})
+			}
+			if c.License != "" {
+				@ui.Badge(ui.BadgeProps{Label: c.License, Variant: ui.BadgeNeutral, Size: ui.BadgeSizeXS})
+			} else {
+				@ui.Badge(ui.BadgeProps{Label: "licence unknown", Variant: ui.BadgeWarning, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS})
+			}
+			@ui.Badge(ui.BadgeProps{Label: skillImportBundleSummary(c), Variant: ui.BadgeGhost, Size: ui.BadgeSizeXS, Icon: "lucide--files"})
+		</div>
+		if c.Path != "" {
+			@monoMeta(c.Path, "text-muted-faint")
+		}
+		if c.Description != "" {
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS}) {
+				{ c.Description }
+			}
+		}
+		@skillImportSandboxNote(c)
+		if len(c.Files) > 0 {
+			@skillImportFileTable(c.Files)
+		}
+		for _, w := range c.Warnings {
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Icon: "lucide--info", IconClass: "size-3.5 shrink-0 text-warning"}) {
+				{ w }
+			}
+		}
+	</div>
+}
+
+// skillImportActionBadge states what the confirm would do, in the plan's own
+// vocabulary: create, replace or unchanged.
+templ skillImportActionBadge(action string) {
+	switch action {
+		case skillImportActionCreate:
+			@ui.Badge(ui.BadgeProps{Label: "create", Variant: ui.BadgeSuccess, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--plus"})
+		case skillImportActionReplace:
+			@ui.Badge(ui.BadgeProps{Label: "replace", Variant: ui.BadgeInfo, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--refresh-cw"})
+		case skillImportActionUnchanged:
+			@ui.Badge(ui.BadgeProps{Label: "unchanged", Variant: ui.BadgeGhost, Style: ui.BadgeStyleSoft, Size: ui.BadgeSizeXS, Icon: "lucide--check"})
+		default:
+			@ui.Badge(ui.BadgeProps{Label: action, Variant: ui.BadgeNeutral, Size: ui.BadgeSizeXS})
+	}
+}
+
+// skillImportSandboxNote is the sandbox disclosure the plan owes a bundle that
+// carries executables: the scripts run, but only inside the agent sandbox.
+templ skillImportSandboxNote(c SkillImportCandidate) {
+	if c.HasExecutable {
+		@ui.Alert(ui.AlertProps{
+			Type:    ui.AlertWarning,
+			Style:   ui.AlertStyleSoft,
+			Icon:    "lucide--terminal",
+			Message: "This bundle contains executable files. They never run on the host — only inside the agent sandbox.",
+		})
+	} else {
+		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Icon: "lucide--file-text"}) {
+			No executable files.
+		}
+	}
+}
+
+// skillImportFileTable is the file list with the size and mode the install
+// would store. The mode is the whole reason the table exists: 0755 is the
+// difference between data and a script.
+templ skillImportFileTable(files []SkillImportFile) {
+	@table.TableWithProps(table.TableProps{
+		Bordered:     false,
+		WrapperClass: "stacked-table",
+		Attrs:        templ.Attributes{"style": "--h1:'File';--h2:'Size';--h3:'Mode';--h4:''"},
+	}) {
+		@table.TableHead() {
+			@table.TableHeadRow() {
+				@table.TableHeadCell("File")
+				@table.TableHeadCell("Size")
+				@table.TableHeadCell("Mode")
+			}
+		}
+		@table.TableBody() {
+			for _, f := range files {
+				@table.TableRow("", true, nil) {
+					@table.TableCell("", nil) {
+						<span class="font-mono text-xs break-all">{ f.Path }</span>
+					}
+					@table.TableCell("", nil) {
+						<span class="text-muted text-xs whitespace-nowrap">{ formatFileSize(f.Size) }</span>
+					}
+					@table.TableCell("", nil) {
+						<span class="font-mono text-xs">{ skillImportFileMode(f.Mode) }</span>
+					}
+				}
+			}
+		}
+	}
+}
+
+// skillImportInstallForm is the only writer in the flow. It carries the source
+// the plan resolved and the commit it resolved to, so memory refuses the
+// install with 409 when the ref moved in between (design D3), and it names every
+// candidate the person just reviewed, so a tree that grew another skill between
+// the plan and the confirm cannot install one nobody saw.
+//
+// The token is not here: it lives in a short-lived signed cookie the confirm
+// handler reads, so it is in neither the markup nor the URL.
+templ skillImportInstallForm(d skillInstallPageData) {
+	<form method="post" action="/skills/install/confirm" class="flex flex-wrap items-center justify-end gap-2">
+		<input type="hidden" name="source" value={ d.Source }/>
+		if d.Plan.Commit != "" {
+			<input type="hidden" name="commit" value={ d.Plan.Commit }/>
+		}
+		for _, cand := range d.Plan.Candidates {
+			<input type="hidden" name="select" value={ cand.Name }/>
+		}
+		@ui.Button(ui.ButtonProps{
+			Type:    ui.ButtonTypeSubmit,
+			Variant: ui.ButtonPrimary,
+			Size:    ui.ButtonSM,
+			Icon:    "lucide--download",
+		}) {
+			{
+			skillImportInstallLabel(d.Plan)
+		}
+		}
+	</form>
+}
+
+// --- Provenance of an installed skill ---
+
+// skillProvenanceSection is the provenance block on a skill's detail page, next
+// to the Files panel: where the skill came from, the commit it was installed at,
+// the licence its source declared, and whether its bundle carries executables.
+//
+// It renders only for a skill an import installed — a hand-written skill has no
+// origin at all, and an empty provenance table would read as "unknown source"
+// rather than "no source". The caller gates on Skill.InstalledFromSource.
+//
+// filesErr is the Files panel's failure, and it reaches the sandbox line: a
+// read that failed says the executable status is unknown rather than claiming
+// nothing runs code.
+templ skillProvenanceSection(s *Skill, files []SkillFileMeta, filesErr error) {
+	{{ m := s.Metadata }}
+	@ui.Section("Provenance", ui.SectionProps{
+		Margin:    "mb-6",
+		BodyClass: "memory-density-comfortable",
+	}) {
+		<dl class="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2" data-testid="skill-provenance">
+			<div>
+				<dt class="text-muted text-xs">Source</dt>
+				<dd class="text-xs">
+					@ui.Badge(ui.BadgeProps{Label: skillImportSourceLabel(m.Source), Variant: ui.BadgeNeutral, Size: ui.BadgeSizeXS, Icon: "lucide--package"})
+				</dd>
+			</div>
+			if m.OriginID != "" {
+				<div>
+					<dt class="text-muted text-xs">Identity</dt>
+					<dd class="font-mono text-xs break-all">{ m.OriginID }</dd>
+				</div>
+			}
+			<div>
+				<dt class="text-muted text-xs">Commit</dt>
+				<dd class="text-xs" data-testid="skill-provenance-commit">{ skillImportCommitLabel(m.OriginCommit) }</dd>
+			</div>
+			<div>
+				<dt class="text-muted text-xs">Licence</dt>
+				<dd class="text-xs" data-testid="skill-provenance-license">{ skillImportMetadataLicense(m.License) }</dd>
+			</div>
+			if m.SourceURL != "" {
+				<div class="sm:col-span-2">
+					<dt class="text-muted text-xs">Source location</dt>
+					<dd class="text-xs"><a class="link break-all" href={ templ.URL(m.SourceURL) } rel="noreferrer noopener" target="_blank">{ m.SourceURL }</a></dd>
+				</div>
+			}
+			<div class="sm:col-span-2">
+				<dt class="text-muted text-xs">Sandbox requirement</dt>
+				<dd class="text-xs" data-testid="skill-provenance-sandbox">{ skillProvenanceSandbox(files, filesErr) }</dd>
+			</div>
+		</dl>
+	}
+}
