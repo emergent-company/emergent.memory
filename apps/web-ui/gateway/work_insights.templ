@@ -180,7 +180,7 @@ templ workInsightsDwellSection(data workData) {
 	{{ s := data.Insights
 	phases := insightsPhaseSummaries(s.Dwell.Phases)
 	bottleneck := workInsightsBottleneck(s) }}
-	@ui.Section("Where the time goes", ui.SectionProps{CardClass: "h-full", BodyClass: "p-0"}) {
+	@ui.Section("Where the time goes", ui.SectionProps{BodyClass: "p-0"}) {
 		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "px-4 pb-2 pt-3", Attrs: templ.Attributes{"data-testid": "work-insights-dwell-caption"}}) {
 			{ strconv.Itoa(len(phases)) } phases · shares of the { formatStatsDays(s.CycleTime.MeanHours) } mean cycle · { strconv.Itoa(insightsDwellTotal(s.Dwell.Phases)) } item-visits
 		}
@@ -256,7 +256,7 @@ templ workInsightsActivitySection(data workData) {
 	days := s.Activity.Days
 	max := workInsightsActivityMax(days)
 	created, completed, transitioned := workInsightsActivityTotals(days) }}
-	@ui.Section("Flow", ui.SectionProps{CardClass: "h-full"}) {
+	@ui.Section("Flow", ui.SectionProps{}) {
 		<div data-testid="work-insights-activity">
 			<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
 				<span class="text-muted">{ strconv.Itoa(created) } created · { strconv.Itoa(completed) } completed · { strconv.Itoa(transitioned) } transitions</span>
@@ -291,7 +291,7 @@ templ workInsightsActivitySection(data workData) {
 templ workInsightsBacklogSection(data workData) {
 	{{ s := data.Insights
 	phases := s.Backlog.Phases }}
-	@ui.Section("Backlog age", ui.SectionProps{CardClass: "h-full"}) {
+	@ui.Section("Backlog age", ui.SectionProps{}) {
 		<div data-testid="work-insights-backlog">
 			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Class: "mb-1"}) {
 				{ strconv.Itoa(insightsTotalOpen(phases)) } open across { strconv.Itoa(len(phases)) } phases
@@ -329,7 +329,7 @@ templ workInsightsFeedSection(data workData) {
 	{{ rows := insightsDayRows(data.InsightsDays)
 	prev := data.InsightsPage - 1
 	next := data.InsightsPage + 1 }}
-	@ui.Section("Daily activity", ui.SectionProps{CardClass: "h-full", BodyClass: "p-0"}) {
+	@ui.Section("Daily activity", ui.SectionProps{BodyClass: "p-0"}) {
 		@table.TableWithProps(table.TableProps{
 			Size:  table.TableSizeSM,
 			Attrs: templ.Attributes{"data-testid": "work-insights-feed"},
