@@ -12,7 +12,7 @@ import (
 // GetWorkItemStats handles GET /api/projects/:projectId/work-items/stats.
 //
 // @Summary      Work item insights
-// @Description  Returns six metric families derived from board-enabled work object version history — cycle time/throughput, dwell per phase, steps per item, daily activity, rework/first-pass yield, and backlog age — over a `window` of 7d, 30d (default) or 90d. No aggregate is stored; metrics are recomputed from version history on each read.
+// @Description  Returns six metric families derived from board-enabled work object version history — cycle time/throughput, dwell per phase, steps per item, daily activity, rework/first-pass yield, and backlog age — over a `window` of 7d, 30d (default) or 90d. No aggregate is stored; metrics are recomputed from version history on each read. Completion latches at the first transition to the project's done status: a work item re-opened after completion still counts as completed (not backlogged), and its post-re-open dwell is dropped.
 // @Tags         agents
 // @Produce      json
 // @Param        projectId path string true "Project ID"

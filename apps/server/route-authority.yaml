@@ -1976,6 +1976,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(agents:read)
     - method: GET
+      path: /api/projects/:projectId/work-items/stats
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(agents:read)
+    - method: GET
       path: /api/projects/current
       level: auth
       note: RequireAuth

@@ -225,6 +225,91 @@ func TestComputeWorkItemStats_RenamedPhases(t *testing.T) {
 	require.Equal(t, 1, stats.Rework.Completed)
 }
 
+func TestComputeWorkItemStats_OpenItemMultipleTransitions(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000006"
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), statsNow.Add(-10*24*time.Hour)),
+		ver(id, 2, strptr("review"), statsNow.Add(-9*24*time.Hour)),
+		ver(id, 3, strptr("in_progress"), statsNow.Add(-8*24*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	// Open: no completion, three transitions counted.
+	require.Equal(t, 0, stats.CycleTime.Completed)
+	require.Equal(t, 3.0, stats.Steps.Open.Mean)
+	require.Equal(t, 3.0, stats.Steps.Open.P50)
+	require.Equal(t, 0.0, stats.Steps.Completed.Mean)
+
+	// Backlogged in its current phase (in_progress, entered 8 days ago).
+	require.Len(t, stats.Backlog.Phases, 1)
+	phase := stats.Backlog.Phases[0]
+	require.Equal(t, "in_progress", phase.Phase)
+	require.Equal(t, 1, phase.Buckets[1].Count) // "8-30"
+}
+
+func TestComputeWorkItemStats_ReopenedItem(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000007"
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), statsNow.Add(-10*24*time.Hour)),
+		ver(id, 2, strptr("done"), statsNow.Add(-8*24*time.Hour)),
+		ver(id, 3, strptr("blocked"), statsNow.Add(-6*24*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	// Completion latches at the first done: cycle time is created→done (2d),
+	// and the item is NOT backlogged despite the trailing blocked re-open.
+	require.Equal(t, 1, stats.CycleTime.Completed)
+	require.Equal(t, 48.0, stats.CycleTime.MeanHours)
+	require.Equal(t, 3.0, stats.Steps.Completed.Mean)
+	require.Equal(t, 0.0, stats.Steps.Open.Mean)
+	require.Empty(t, stats.Backlog.Phases)
+
+	// The trailing blocked dwell segment is dropped: only "ready" remains.
+	require.Len(t, stats.Dwell.Phases, 1)
+	require.Equal(t, "ready", stats.Dwell.Phases[0].Phase)
+	require.Equal(t, 48.0, stats.Dwell.Phases[0].MeanHours)
+}
+
+func TestComputeWorkItemStats_CustomStatusBacklogBucket(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000008"
+	// A status that matches no configured phase surfaces under its own name.
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("triaged"), statsNow.Add(-5*24*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	require.Equal(t, 0, stats.CycleTime.Completed)
+	require.Len(t, stats.Backlog.Phases, 1)
+	phase := stats.Backlog.Phases[0]
+	require.Equal(t, "triaged", phase.Phase)
+	require.Equal(t, 1, phase.Buckets[0].Count) // "0-7"
+}
+
+func TestComputeWorkItemStats_OutOfOrderVersions(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000009"
+	t0 := statsNow.Add(-10 * 24 * time.Hour)
+	// Deliberately scrambled: the function must group and order by version.
+	versions := []*graph.GraphObject{
+		ver(id, 3, strptr("done"), t0.Add(10*time.Hour)),
+		ver(id, 1, strptr("ready"), t0),
+		ver(id, 2, strptr("review"), t0.Add(2*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	require.Equal(t, 1, stats.CycleTime.Completed)
+	require.Equal(t, 10.0, stats.CycleTime.MeanHours)
+	require.Equal(t, 3.0, stats.Steps.Completed.Mean)
+	require.Len(t, stats.Dwell.Phases, 2)
+	require.Equal(t, "ready", stats.Dwell.Phases[0].Phase)
+	require.Equal(t, 2.0, stats.Dwell.Phases[0].MeanHours)
+	require.Equal(t, "review", stats.Dwell.Phases[1].Phase)
+	require.Equal(t, 8.0, stats.Dwell.Phases[1].MeanHours)
+}
+
 func TestResolveWorkPhases(t *testing.T) {
 	t.Run("empty defaults", func(t *testing.T) {
 		m := resolveWorkPhases(nil)

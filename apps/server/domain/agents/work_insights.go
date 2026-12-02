@@ -257,6 +257,14 @@ func isWorkPhase(phase string) bool {
 // may contain multiple items; each is grouped by canonical id and ordered by
 // version. `now` is the reference time and `window` the lookback (now-window,
 // now]. It is pure: it only reads its inputs.
+//
+// Re-open rule: a work item is "completed" once it first reaches the done
+// status; completion latches and is never un-done by a later transition back
+// into a work phase. A re-opened item therefore counts as completed (cycle time,
+// steps, dwell, rework), is not backlogged, and the dwell segment after the
+// re-open is dropped. This is deliberate: version history cannot distinguish a
+// deliberate re-open from an out-of-band correction, and letting a later status
+// rewind the completion would silently deflate cycle time and inflate backlog.
 func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusConfig, now time.Time, window time.Duration) WorkItemStats {
 	phases = phases.withDefaults()
 	windowStart := now.Add(-window)

@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -702,17 +703,16 @@ func (s *Service) ListWorkObjectsByStatus(ctx context.Context, projectID, status
 // objects in a project whose canonical id is relevant to a stats window:
 // currently open (HEAD status != doneStatus) or last written at/after since.
 // Ordered by canonical id then version ascending. It backs the work-insights
-// stats endpoint (issue #1811).
+// stats endpoint (issue #1811). Unlike the list-status siblings, an empty
+// projectID is an error here rather than "all projects": the endpoint is always
+// project-scoped, and the all-projects shape is the multi-tenant leak
+// listBoardEnabledTypeRefs warns about.
 func (s *Service) ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*GraphObject, error) {
-	var pid *uuid.UUID
-	if projectID != "" {
-		p, err := uuid.Parse(projectID)
-		if err != nil {
-			return nil, err
-		}
-		pid = &p
+	pid, err := uuid.Parse(projectID)
+	if err != nil {
+		return nil, fmt.Errorf("list work item versions: invalid project id: %w", err)
 	}
-	boardRefs, err := s.repo.listBoardEnabledTypeRefs(ctx, pid)
+	boardRefs, err := s.repo.listBoardEnabledTypeRefs(ctx, &pid)
 	if err != nil {
 		return nil, err
 	}
