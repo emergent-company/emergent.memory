@@ -157,6 +157,14 @@ func resolveMergedOwner(srcClass string, srcOwner *uuid.UUID, tgtClass string, t
 	return DataClassSynthesized, nil, nil
 }
 
+// WithSourceActor stamps ctx so the write is attributed to a source
+// registration rather than to the credential that carried it (#1701). A
+// source-synced record's author is the source: the delivery is relayed, not
+// authored, by whoever holds the App key or API token.
+func WithSourceActor(ctx context.Context, sourceID uuid.UUID) context.Context {
+	return auth.WithActor(ctx, ActorSource, &sourceID)
+}
+
 // actorFromContext resolves the acting actor for a graph mutation.
 //
 // When the context carries a WithActor-stamped actor (stamped at the agent run

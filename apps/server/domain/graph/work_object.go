@@ -445,6 +445,13 @@ func (s *Service) transitionWorkObject(ctx context.Context, projectID, canonical
 		return false, nil
 	}
 
+	// Work state is deliberately not gated by the source write policy (#1701):
+	// status, assignee and the review fields belong to the platform, not to the
+	// mirrored content, and a work item whose content is read-only must stay
+	// claimable, blockable and completable. A transition writes only those
+	// fields — never a property the source owns — so it cannot overwrite the
+	// mirror.
+
 	if t.FromStatus != "" {
 		status := ""
 		if lockedHead.Status != nil {

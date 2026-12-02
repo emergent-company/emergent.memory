@@ -852,23 +852,47 @@ func (m *Middleware) RequireProjectTokenScope() echo.MiddlewareFunc {
 				return next(c)
 			}
 
-			// Validate the addressed project matches the token's project
-			if projectID != user.APITokenProjectID {
-				return apperror.NewHTTPError(http.StatusForbidden, map[string]any{
-					"error": map[string]any{
-						"code":    "forbidden",
-						"message": "API token is scoped to a different project",
-						"details": map[string]any{
-							"token_project_id":     user.APITokenProjectID,
-							"requested_project_id": projectID,
-						},
-					},
-				})
+			if err := CheckProjectTokenScope(user, projectID); err != nil {
+				return err
 			}
 
 			return next(c)
 		}
 	}
+}
+
+// CheckProjectTokenScope enforces the API-token project-binding rule that
+// RequireProjectTokenScope applies: a project-bound emt_* token may only act on
+// the project it was minted for. It is exported because two callers need the
+// same rule and must refuse identically — the route middleware above, and a
+// handler whose addressed project is carried in the request body rather than a
+// :projectId path param (skills import, whose scope_id is JSON).
+//
+// For a non-API-token user (APITokenProjectID == "") it is a NO-OP pass-through
+// (nil), because it is a token-binding check and never a membership check. It
+// also passes when no project is addressed. A mismatch returns the exact 403
+// payload the middleware returns; both callers share this function so the code,
+// message and details cannot drift.
+func CheckProjectTokenScope(user *AuthUser, projectID string) error {
+	if user == nil {
+		return apperror.ErrUnauthorized
+	}
+	if user.APITokenProjectID == "" || projectID == "" {
+		return nil
+	}
+	if projectID != user.APITokenProjectID {
+		return apperror.NewHTTPError(http.StatusForbidden, map[string]any{
+			"error": map[string]any{
+				"code":    "forbidden",
+				"message": "API token is scoped to a different project",
+				"details": map[string]any{
+					"token_project_id":     user.APITokenProjectID,
+					"requested_project_id": projectID,
+				},
+			},
+		})
+	}
+	return nil
 }
 
 // RequireProjectMember returns middleware that enforces real project membership

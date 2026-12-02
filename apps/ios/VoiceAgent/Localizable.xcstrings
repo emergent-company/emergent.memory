@@ -1893,6 +1893,39 @@
         }
       }
     },
+    "warning.dropped.detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The connection to the agent was lost."
+          }
+        }
+      }
+    },
+    "warning.dropped.reconnect": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect"
+          }
+        }
+      }
+    },
+    "warning.dropped.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Call dropped"
+          }
+        }
+      }
+    },
     "warning.reconnecting": {
       "extractionState": "manual",
       "localizations": {
@@ -1900,6 +1933,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Trying to reconnect"
+          }
+        }
+      }
+    },
+    "warning.reconnecting.detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The call is recovering. Audio resumes when the room reconnects."
           }
         }
       }
@@ -3986,6 +4030,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Copied"
+          }
+        }
+      }
+    },
+    "chat.failure.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The run failed"
+          }
+        }
+      }
+    },
+    "chat.failure.retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        }
+      }
+    },
+    "chat.failure.copy.details": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy details"
           }
         }
       }

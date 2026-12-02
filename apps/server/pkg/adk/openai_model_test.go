@@ -962,3 +962,144 @@ func TestOpenAICompatibleModel_ReasoningEffort(t *testing.T) {
 		assert.NotNil(t, captured.Thinking)
 	})
 }
+
+// collectAllResponses drains the iterator returned by GenerateContent and returns
+// every yielded response (in order) and the first error encountered.
+func collectAllResponses(seq func(yield func(*model.LLMResponse, error) bool)) ([]*model.LLMResponse, error) {
+	var resps []*model.LLMResponse
+	var firstErr error
+	seq(func(r *model.LLMResponse, err error) bool {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if r != nil {
+			resps = append(resps, r)
+		}
+		return true
+	})
+	return resps, firstErr
+}
+
+// concatPartialText returns the concatenation of every partial response's first
+// text part, for asserting the streamed delta sequence.
+func concatPartialText(resps []*model.LLMResponse) string {
+	var b strings.Builder
+	for _, r := range resps {
+		if !r.Partial || r.Content == nil {
+			continue
+		}
+		for _, p := range r.Content.Parts {
+			if p != nil {
+				b.WriteString(p.Text)
+			}
+		}
+	}
+	return b.String()
+}
+
+// TestOpenAICompatibleModel_StreamText verifies a streamed request sets the
+// stream + stream_options fields and yields partial deltas followed by a single
+// final non-partial response carrying the full text, finish reason and usage.
+func TestOpenAICompatibleModel_StreamText(t *testing.T) {
+	var captured openaiRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &captured)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(
+			"data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"finish_reason\":null}]}\n\n" +
+				"data: {\"choices\":[{\"delta\":{\"content\":\" world\"},\"finish_reason\":null}]}\n\n" +
+				"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n" +
+				"data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	m := NewOpenAICompatibleModel(srv.URL, "", "llama3")
+	req := &model.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hi"}}}}}
+
+	resps, err := collectAllResponses(m.GenerateContent(context.Background(), req, true))
+	require.NoError(t, err)
+
+	// Request must ask for streaming and usage on the final chunk.
+	require.True(t, captured.Stream, "request stream must be true")
+	require.NotNil(t, captured.StreamOptions, "stream_options must be set")
+	require.True(t, captured.StreamOptions.IncludeUsage, "stream_options.include_usage must be true")
+
+	// Partial deltas stream in order, then a single final response.
+	require.Len(t, resps, 3, "two partial deltas + one final response")
+	require.Equal(t, "Hello world", concatPartialText(resps), "partial deltas must concatenate to the full text")
+
+	final := resps[2]
+	require.False(t, final.Partial, "final response must not be partial")
+	require.NotNil(t, final.Content)
+	require.Len(t, final.Content.Parts, 1)
+	require.Equal(t, "Hello world", final.Content.Parts[0].Text, "final response carries the full accumulated text")
+	require.Equal(t, genai.FinishReasonStop, final.FinishReason)
+	require.NotNil(t, final.UsageMetadata)
+	require.EqualValues(t, 10, final.UsageMetadata.PromptTokenCount)
+	require.EqualValues(t, 2, final.UsageMetadata.CandidatesTokenCount)
+	require.EqualValues(t, 12, final.UsageMetadata.TotalTokenCount)
+}
+
+// TestOpenAICompatibleModel_StreamToolCall verifies streamed tool-call fragments
+// are aggregated by index into a single FunctionCall on the final response.
+func TestOpenAICompatibleModel_StreamToolCall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(
+			"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\n" +
+				"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}}]},\"finish_reason\":null}]}\n\n" +
+				"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+				"data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	m := NewOpenAICompatibleModel(srv.URL, "", "llama3")
+	req := &model.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "weather?"}}}}}
+
+	resps, err := collectAllResponses(m.GenerateContent(context.Background(), req, true))
+	require.NoError(t, err)
+	require.NotEmpty(t, resps, "expected a final response")
+
+	final := resps[len(resps)-1]
+	require.False(t, final.Partial)
+	require.NotNil(t, final.Content)
+	require.Len(t, final.Content.Parts, 1, "one aggregated function call part")
+	fc := final.Content.Parts[0].FunctionCall
+	require.NotNil(t, fc, "part must be a function call")
+	require.Equal(t, "call_1", fc.ID)
+	require.Equal(t, "get_weather", fc.Name)
+	require.Equal(t, map[string]any{"city": "Paris"}, fc.Args)
+}
+
+// TestOpenAICompatibleModel_StreamReasoning verifies reasoning_content deltas are
+// streamed as Thought partials and accumulated into a Thought part on the final
+// response, ahead of the text part.
+func TestOpenAICompatibleModel_StreamReasoning(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(
+			"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Let me think\"},\"finish_reason\":null}]}\n\n" +
+				"data: {\"choices\":[{\"delta\":{\"content\":\"Answer\"},\"finish_reason\":null}]}\n\n" +
+				"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+				"data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	m := NewOpenAICompatibleModel(srv.URL, "", "deepseek-reasoner")
+	req := &model.LLMRequest{Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "think"}}}}}
+
+	resps, err := collectAllResponses(m.GenerateContent(context.Background(), req, true))
+	require.NoError(t, err)
+	require.NotEmpty(t, resps)
+
+	final := resps[len(resps)-1]
+	require.NotNil(t, final.Content)
+	require.Len(t, final.Content.Parts, 2, "reasoning thought part + text part")
+	require.True(t, final.Content.Parts[0].Thought, "first part must be the reasoning Thought")
+	require.Equal(t, "Let me think", final.Content.Parts[0].Text)
+	require.Equal(t, "Answer", final.Content.Parts[1].Text)
+}

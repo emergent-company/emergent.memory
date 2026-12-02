@@ -568,6 +568,16 @@ type fakeMemory struct {
 	skillFileListCalls     int               // ListSkillFiles invocations
 	skillFileDownloadCalls int               // DownloadSkillFile invocations
 
+	// Skill import: the fake serves one plan/result and records the requests, so
+	// a handler test can assert what the gateway sent (the plan's commit in
+	// particular) as well as what it rendered.
+	skillImportPlan     *SkillImportPlan   // returned by PlanSkillImport
+	skillImportErr      error              // failure for PlanSkillImport only
+	skillImportResult   *SkillImportResult // returned by InstallSkillSource
+	skillImportInstall  error              // failure for InstallSkillSource only
+	skillImportPlans    []SkillImportRequest
+	skillImportInstalls []SkillImportRequest
+
 	skillProposals     []SkillCaptureProposal // returned by ListSkillCaptureProposals
 	skillProposalErr   error                  // failure for any proposal read/action
 	proposalListStatus string                 // last status passed to ListSkillCaptureProposals
@@ -2606,6 +2616,35 @@ func (f *fakeMemory) RestoreSkill(ctx context.Context, id string, pin bool) (*Sk
 		}
 	}
 	return &Skill{ID: id, Name: "restored"}, nil
+}
+
+// PlanSkillImport and InstallSkillSource mirror memory's import endpoint on the
+// fake: they record the request the gateway sent (so a test can assert the
+// plan's commit round-trips into the confirm) and serve the canned plan or
+// result. A nil plan/result with no error yields a one-candidate plan/result so
+// a route test does not have to build one.
+func (f *fakeMemory) PlanSkillImport(ctx context.Context, req SkillImportRequest) (*SkillImportPlan, error) {
+	f.skillImportPlans = append(f.skillImportPlans, req)
+	if f.skillImportErr != nil {
+		return nil, f.skillImportErr
+	}
+	if f.skillImportPlan != nil {
+		return f.skillImportPlan, nil
+	}
+	return defaultTestImportPlan(), nil
+}
+
+func (f *fakeMemory) InstallSkillSource(ctx context.Context, req SkillImportRequest) (*SkillImportResult, error) {
+	f.skillImportInstalls = append(f.skillImportInstalls, req)
+	if f.skillImportInstall != nil {
+		return nil, f.skillImportInstall
+	}
+	if f.skillImportResult != nil {
+		return f.skillImportResult, nil
+	}
+	sk := &Skill{ID: "imported-skill-id", Name: "pdf", Scope: "org"}
+	f.skills = append(f.skills, *sk)
+	return &SkillImportResult{Installed: []SkillImportInstalled{{ID: sk.ID, Name: sk.Name, Created: true}}}, nil
 }
 
 // ListSkillFiles and DownloadSkillFile mirror memory's bundle read routes. The

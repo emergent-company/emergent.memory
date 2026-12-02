@@ -3,6 +3,7 @@ package sandbox
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v5"
@@ -590,6 +591,133 @@ func TestNormalizeSandboxConfigForWrite_DropsEmptyCredentialSourceID(t *testing.
 	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
 	_, kept := in["git_credential_source_id"]
 	assert.False(t, kept, "an empty value clears the field rather than persisting an empty string")
+}
+
+// Validate() rejects an unknown repo_source type, "fixed" with no url and a url
+// on a non-fixed type, but only the PUT …/sandbox-config handler calls it. The
+// other four writers persist through this funnel, so the rules must hold here too
+// or the malformed source is stored and the run silently provisions with the
+// deployment-global PAT (#1696).
+func TestNormalizeSandboxConfigForWrite_RejectsMalformedRepoSource(t *testing.T) {
+	cases := map[string]struct {
+		raw  any
+		want string
+	}{
+		"unknown type":        {map[string]any{"type": "nonsense"}, `invalid repo_source.type: "nonsense"`},
+		"non-string type":     {map[string]any{"type": 42}, "invalid repo_source.type: 42"},
+		"missing type":        {map[string]any{"url": "https://github.com/acme/repo"}, `invalid repo_source.type: ""`},
+		"fixed without url":   {map[string]any{"type": "fixed"}, "repo_source.url is required when type is 'fixed'"},
+		"url on task_context": {map[string]any{"type": "task_context", "url": "https://github.com/acme/repo"}, `repo_source.url should not be set when type is "task_context"`},
+		"non-string url":      {map[string]any{"type": "fixed", "url": 42}, "repo_source.url must be a string"},
+		"not an object":       {"fixed", "repo_source must be an object"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := map[string]any{"enabled": true, "repo_source": tc.raw}
+			errs := NormalizeSandboxConfigForWrite(in, nil)
+			assert.Contains(t, strings.Join(errs, "; "), tc.want)
+			_, kept := in["repo_source"]
+			assert.False(t, kept, "a rejected source must not be persisted by a caller that ignores errs")
+		})
+	}
+}
+
+func TestNormalizeSandboxConfigForWrite_KeepsAndTrimsValidRepoSource(t *testing.T) {
+	in := map[string]any{
+		"repo_source": map[string]any{"type": " fixed ", "url": "  https://github.com/acme/repo  "},
+	}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	src := in["repo_source"].(map[string]any)
+	assert.Equal(t, "fixed", src["type"], "a padded type must be stored trimmed or provisioning misreads it")
+	assert.Equal(t, "https://github.com/acme/repo", src["url"])
+}
+
+func TestNormalizeSandboxConfigForWrite_DropsNullRepoSource(t *testing.T) {
+	in := map[string]any{"repo_source": nil}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["repo_source"]
+	assert.False(t, kept, "an explicit null clears the field rather than storing null")
+}
+
+// A non-GitHub fixed url is legitimate when no GitHub App credential is bound:
+// the credential only ever scopes a github.com owner/name repository.
+func TestNormalizeSandboxConfigForWrite_KeepsNonGitHubFixedURLWithoutCredential(t *testing.T) {
+	in := map[string]any{
+		"repo_source": map[string]any{"type": "fixed", "url": "https://gitlab.com/acme/repo"},
+	}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["repo_source"]
+	assert.True(t, kept)
+}
+
+// With a git_credential_source_id configured, a fixed url the minter cannot
+// reduce to owner/name is a save-time error: configuredCredentialTarget returns
+// no repository, the run falls back to the deployment-global PAT, and nothing
+// tells the operator who saved the binding.
+func TestNormalizeSandboxConfigForWrite_RejectsRepoURLTheCredentialCannotScope(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	cases := map[string]string{
+		"path beyond owner/name": "https://github.com/acme/repo/tree/dev",
+		"non-GitHub host":        "https://gitlab.com/acme/repo",
+	}
+	for name, url := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := map[string]any{
+				"git_credential_source_id": id,
+				"repo_source":              map[string]any{"type": "fixed", "url": url},
+			}
+			errs := NormalizeSandboxConfigForWrite(in, nil)
+			require.NotEmpty(t, errs)
+			assert.Contains(t, strings.Join(errs, "; "), "repo_source.url must name a GitHub repository")
+			_, kept := in["repo_source"]
+			assert.False(t, kept)
+		})
+	}
+}
+
+func TestNormalizeSandboxConfigForWrite_AcceptsScopeableRepoURLWithCredential(t *testing.T) {
+	in := map[string]any{
+		"git_credential_source_id": "11111111-1111-1111-1111-111111111111",
+		"repo_source":              map[string]any{"type": "fixed", "url": "https://github.com/acme/repo"},
+	}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["repo_source"]
+	assert.True(t, kept)
+}
+
+// Validate() checks that git_token_secret_ref names the allowlisted server
+// secret, but only the PUT handler reaches it. A malformed reference is stored
+// by the other writers and then refused by ResolveGitTokenSecretRef at provision
+// time, so the run provisions with no git token (#1696).
+func TestNormalizeSandboxConfigForWrite_RejectsMalformedGitTokenSecretRef(t *testing.T) {
+	cases := map[string]any{
+		"not allowlisted": "DATABASE_PASSWORD",
+		"legacy env name": "GH_TOKEN",
+		"non-string":      42,
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := map[string]any{"git_token_secret_ref": value}
+			errs := NormalizeSandboxConfigForWrite(in, nil)
+			require.Len(t, errs, 1)
+			assert.Contains(t, errs[0], `git_token_secret_ref must be "SANDBOX_GIT_TOKEN"`)
+			_, kept := in["git_token_secret_ref"]
+			assert.False(t, kept, "a rejected reference must not be persisted by a caller that ignores errs")
+		})
+	}
+}
+
+func TestNormalizeSandboxConfigForWrite_NormalizesGitTokenSecretRef(t *testing.T) {
+	in := map[string]any{"git_token_secret_ref": "  " + GitTokenSecretRefEnv + "  "}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	assert.Equal(t, GitTokenSecretRefEnv, in["git_token_secret_ref"])
+}
+
+func TestNormalizeSandboxConfigForWrite_DropsEmptyGitTokenSecretRef(t *testing.T) {
+	in := map[string]any{"git_token_secret_ref": "   "}
+	assert.Empty(t, NormalizeSandboxConfigForWrite(in, nil))
+	_, kept := in["git_token_secret_ref"]
+	assert.False(t, kept, "an empty value clears the field rather than persisting whitespace")
 }
 
 func TestNormalizeSandboxConfigForWrite_DropsPlaceholderWithNoStored(t *testing.T) {

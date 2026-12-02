@@ -17,6 +17,7 @@ import (
 	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
+	"github.com/emergent-company/emergent.memory/pkg/githubfetch"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
 
@@ -558,9 +559,9 @@ func (s *Service) fetchUpstreamManifest(ctx context.Context, projectID string, s
 
 	fetcher := s.fetcher
 	if fetcher == nil {
-		fetcher = newGitHubFetcher()
+		fetcher = githubfetch.New()
 	}
-	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, token)
+	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, token, "")
 	if err != nil {
 		if token == "" && isRepoNotFound(err) {
 			err = fmt.Errorf("no GitHub credential configured (repository may be private): %w", err)
@@ -635,9 +636,9 @@ func (s *Service) checkBlueprint(ctx context.Context, projectID, blueprintName s
 
 	fetcher := s.fetcher
 	if fetcher == nil {
-		fetcher = newGitHubFetcher()
+		fetcher = githubfetch.New()
 	}
-	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, token)
+	root, cleanup, err := fetcher.Fetch(ctx, org, repo, ref, token, "")
 	if err != nil {
 		if token == "" && isRepoNotFound(err) {
 			err = fmt.Errorf("no GitHub credential configured (repository may be private): %w", err)

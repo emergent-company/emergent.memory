@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"log"
@@ -407,14 +408,23 @@ func (s *Server) getSession(c echo.Context) error {
 	return c.JSON(http.StatusOK, s.sessionResponse(ctx, room, records))
 }
 
-// sessionResponse builds the /api/session payload. Agent metadata is fetched
-// best-effort from the conversation (a scheduled-run room id is not a UUID and
-// simply yields no metadata); pending approvals are filtered from the project
-// audit trail to this room. Both failures degrade to an absent field and never
-// fail the session response.
+// sessionResponse builds the /api/session payload. Conversation metadata is
+// fetched best-effort from the conversation (a scheduled-run room id is not a
+// UUID and simply yields no metadata); pending approvals are filtered from the
+// project audit trail to this room. Every failure degrades to an absent field
+// and never fails the session response.
+//
+// conversation_id names the conversation the room resolved to, so a client can
+// reach the conversation-keyed routes — the ACP plan at
+// /api/conversations/:id/todos — from a recorded session (emergent.memory#1739).
+// It is present only when the room resolves to a conversation (a run-backed room
+// has no conversation, hence no plan) and is omitted otherwise.
 func (s *Server) sessionResponse(ctx context.Context, room string, records []sessionRecord) map[string]any {
 	out := map[string]any{"room": room, "records": records}
 	if detail, err := s.memory.GetConversation(ctx, room); err == nil && detail != nil {
+		if id := cmp.Or(detail.ID, room); id != "" {
+			out["conversation_id"] = id
+		}
 		if detail.AgentDefinitionID != "" {
 			out["agent_definition_id"] = detail.AgentDefinitionID
 		}

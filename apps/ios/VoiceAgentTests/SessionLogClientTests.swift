@@ -138,13 +138,14 @@ struct SessionLogClientTests {
 
     @Test func decodesDetailPendingApprovalsAndRecords() throws {
         let json = #"""
-        {"room":"conv-1","agent_definition_id":"agent-a","title":"Greeting",
+        {"room":"conv-1","conversation_id":"conv-1","agent_definition_id":"agent-a","title":"Greeting",
          "pending_approvals":[{"questionId":"q1","tool":"search","input":{"query":"x","limit":3}}],
          "records":[{"kind":"turn","role":"user","text":"hello"},
                     {"kind":"tools_executed","calls":[{"name":"search","args":{"query":"x"}}],"outputs":["ok"]}]}
         """#
         let detail = try JSONDecoder().decode(SessionDetail.self, from: Data(json.utf8))
         #expect(detail.room == "conv-1")
+        #expect(detail.conversationID == "conv-1")
         #expect(detail.agentDefinitionID == "agent-a")
         #expect(detail.title == "Greeting")
         #expect(detail.pendingApprovals.count == 1)
@@ -157,11 +158,13 @@ struct SessionLogClientTests {
     }
 
     @Test func decodesDetailToleratingAbsentPendingApprovals() throws {
-        let json = #"{"room":"conv-1","records":[]}"#
+        let json = #"{"room":"run-1","records":[]}"#
         let detail = try JSONDecoder().decode(SessionDetail.self, from: Data(json.utf8))
         #expect(detail.pendingApprovals.isEmpty)
         #expect(detail.records.isEmpty)
         #expect(detail.agentDefinitionID == nil)
+        // A run-backed room has no conversation, so no plan key either.
+        #expect(detail.conversationID == nil)
     }
 }
 

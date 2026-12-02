@@ -44,7 +44,7 @@ func reclassifySchemas() *graph.ExtractionSchemas {
 	}}
 }
 
-func setupReclassifyTest(t *testing.T) (context.Context, *graph.Service, bun.IDB, uuid.UUID) {
+func setupReclassifyTest(t *testing.T) (context.Context, *graph.Service, *graph.Repository, bun.IDB, uuid.UUID) {
 	t.Helper()
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
@@ -67,7 +67,7 @@ func setupReclassifyTest(t *testing.T) (context.Context, *graph.Service, bun.IDB
 	repo := graph.NewRepository(db, slog.Default(), &cfg)
 	svc := graph.NewService(repo, slog.Default(), reclassifySchemaProvider{schemas: reclassifySchemas()},
 		nil, nil, nil, nil, graph.NoopEventSink{}, nil, nil)
-	return ctx, svc, db, uuid.MustParse(projectID)
+	return ctx, svc, repo, db, uuid.MustParse(projectID)
 }
 
 // unclassifiedProps is what the `thing` fallback stores: the root-declared
@@ -85,13 +85,17 @@ func unclassifiedProps(name, proposedType string, proposed map[string]any) map[s
 	}
 }
 
-func createUnclassified(t *testing.T, ctx context.Context, svc *graph.Service, projectID uuid.UUID, name, proposedType string) *graph.GraphObjectResponse {
+// createUnclassified writes a `thing`-fallback object. A nil branchID writes to
+// main; a branch writes an isolated staging copy, which is where a default
+// extraction lands.
+func createUnclassified(t *testing.T, ctx context.Context, svc *graph.Service, projectID uuid.UUID, branchID *uuid.UUID, name, proposedType string) *graph.GraphObjectResponse {
 	t.Helper()
 	key := name + " [" + proposedType + "]"
 	obj, err := svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
 		Type:       catalog.RootTypeName,
 		Key:        &key,
 		Name:       &name,
+		BranchID:   branchID,
 		Properties: unclassifiedProps(name, proposedType, map[string]any{"role": "analyst"}),
 	}, nil)
 	require.NoError(t, err)
@@ -115,9 +119,9 @@ func headType(t *testing.T, db bun.IDB, projectID, canonicalID uuid.UUID) (strin
 // new version, with the proposed content recovered and the bookkeeping marker
 // gone.
 func TestReclassifyUnclassifiedObject(t *testing.T) {
-	ctx, svc, db, projectID := setupReclassifyTest(t)
+	ctx, svc, _, db, projectID := setupReclassifyTest(t)
 
-	obj := createUnclassified(t, ctx, svc, projectID, "Ada", "Personage")
+	obj := createUnclassified(t, ctx, svc, projectID, nil, "Ada", "Personage")
 
 	got, err := svc.ReclassifyObject(ctx, projectID, obj.ID, nil)
 	require.NoError(t, err)
@@ -150,9 +154,9 @@ func TestReclassifyUnclassifiedObject(t *testing.T) {
 // TestReclassifyRefusesUninstalledType keeps the precondition honest: the
 // action is for a proposed type the project has since installed.
 func TestReclassifyRefusesUninstalledType(t *testing.T) {
-	ctx, svc, db, projectID := setupReclassifyTest(t)
+	ctx, svc, _, db, projectID := setupReclassifyTest(t)
 
-	obj := createUnclassified(t, ctx, svc, projectID, "Grace", "Ghost")
+	obj := createUnclassified(t, ctx, svc, projectID, nil, "Grace", "Ghost")
 
 	_, err := svc.ReclassifyObject(ctx, projectID, obj.ID, nil)
 	require.Error(t, err)
@@ -167,7 +171,7 @@ func TestReclassifyRefusesUninstalledType(t *testing.T) {
 // path also refuses: retyping into a key that already exists would leave two
 // objects claiming the same identity.
 func TestReclassifyRefusesExistingIdentity(t *testing.T) {
-	ctx, svc, db, projectID := setupReclassifyTest(t)
+	ctx, svc, _, db, projectID := setupReclassifyTest(t)
 
 	existingKey := "Grace"
 	existingName := "Grace Hopper"
@@ -179,7 +183,7 @@ func TestReclassifyRefusesExistingIdentity(t *testing.T) {
 	}, nil)
 	require.NoError(t, err)
 
-	obj := createUnclassified(t, ctx, svc, projectID, "Grace", "Personage")
+	obj := createUnclassified(t, ctx, svc, projectID, nil, "Grace", "Personage")
 
 	_, err = svc.ReclassifyObject(ctx, projectID, obj.ID, nil)
 	require.Error(t, err)
@@ -194,10 +198,18 @@ func TestReclassifyRefusesExistingIdentity(t *testing.T) {
 // a new canonical. The action must retype the live published object, not the
 // stale source row.
 func TestReclassifyFollowsMergePointer(t *testing.T) {
-	ctx, svc, db, projectID := setupReclassifyTest(t)
+	ctx, svc, repo, db, projectID := setupReclassifyTest(t)
 
-	source := createUnclassified(t, ctx, svc, projectID, "Ada", "Personage")
-	target := createUnclassified(t, ctx, svc, projectID, "Ada", "Personage")
+	// Default extraction writes its fallback object on a staging branch, and a
+	// merge publishes the content under a new main-branch canonical. The two
+	// rows legitimately share type+key because they live in different branch
+	// scopes; writing both on main would collide with
+	// IDX_graph_objects_upsert_main for no reason the scenario needs.
+	branch := &graph.Branch{ID: uuid.New(), ProjectID: projectID, Name: "extraction/ada/1", Origin: "extraction"}
+	require.NoError(t, repo.CreateBranch(ctx, branch))
+
+	source := createUnclassified(t, ctx, svc, projectID, &branch.ID, "Ada", "Personage")
+	target := createUnclassified(t, ctx, svc, projectID, nil, "Ada", "Personage")
 
 	// Simulate applyMerge's ledger stamp: the source row now points at the
 	// target-branch canonical that carries the merged content.

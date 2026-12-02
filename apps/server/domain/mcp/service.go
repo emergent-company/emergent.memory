@@ -5044,6 +5044,18 @@ func (s *Service) executeGraphBranchMerge(ctx context.Context, projectID string,
 		Policy:           policy,
 		ConflictStrategy: conflictStrategy,
 	}
+	// A merge versions the objects it applies, so the write-policy guard needs
+	// the acting identity (#1701). A per-agent MCP endpoint already stamps the
+	// agent; an ordinary MCP tool call carries only the authenticated user, which
+	// would otherwise read as an unidentified writer and be refused even when it
+	// is a listed principal.
+	if _, _, ok := auth.ActorFromContext(ctx); !ok {
+		if u := auth.UserFromContext(ctx); u != nil {
+			if userID, parseErr := uuid.Parse(u.ID); parseErr == nil {
+				ctx = auth.WithActor(ctx, graph.ActorUser, &userID)
+			}
+		}
+	}
 	result, err := s.graphService.MergeBranch(ctx, projectUUID, targetBranchID, req)
 	if err != nil {
 		return nil, fmt.Errorf("merge branch: %w", err)
