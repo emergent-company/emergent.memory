@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
@@ -52,6 +53,20 @@ const (
 	discoveryDefaultMaxTypes = 20
 	discoveryReducedMaxTypes = 5
 )
+
+// DefaultDiscoveryMaxInputChars bounds the document text one type-discovery
+// prompt carries. Discovery sends document bodies whole, and the model behind
+// it advertises a 32k-token input limit (~128k characters): a batch of five
+// 30k-character documents already exceeds it, and a single 1 MB document is
+// roughly 250k tokens, which fails outright. The budget is expressed in
+// characters because that is what the prompt is assembled from, and it is per
+// run rather than per document so one large document cannot starve the rest of
+// its batch. DISCOVERY_MAX_INPUT_CHARS overrides it.
+const DefaultDiscoveryMaxInputChars = 96_000
+
+// discoveryMaxDocumentChars is the most one document may contribute to a
+// prompt, so a single-document batch cannot spend the whole budget on itself.
+const discoveryMaxDocumentChars = 48_000
 
 // Bounded retry for one LLM call. A transient gateway fault (EOF, timeout,
 // 429/5xx) is worth another attempt, but not indefinitely: after the attempts
@@ -114,6 +129,30 @@ type modelFactory interface {
 	CreateModel(ctx context.Context) (model.LLM, error)
 }
 
+// thinkingConfigurator is the provider-neutral chain-of-thought toggle,
+// implemented by the OpenAI-compatible model in pkg/adk and by its tracking
+// wrapper. It is declared structurally here so this package does not import
+// the vendor adapter.
+type thinkingConfigurator interface {
+	SetEnableThinking(v *bool)
+}
+
+// disableThinking turns chain-of-thought off when the model supports the
+// toggle, and leaves a model that does not untouched.
+//
+// The provider layer only sends its thinking toggle on a request that carries
+// tools (pkg/adk/openai_model.go), and discovery carries none, so a reasoning
+// model reasons by default. That reasoning is returned as content and consumes
+// the whole output budget: measured on deepseek-v4-flash, 33k of a 35k-character
+// response was chain-of-thought and the JSON array was cut off after four
+// types, which forced a split retry on nearly every batch.
+func disableThinking(llm model.LLM) {
+	if tc, ok := llm.(thinkingConfigurator); ok {
+		off := false
+		tc.SetEnableThinking(&off)
+	}
+}
+
 // Service handles business logic for discovery jobs
 type Service struct {
 	repo         *Repository
@@ -124,6 +163,10 @@ type Service struct {
 	// maxDocuments caps a project-wide run. Zero falls back to
 	// DefaultDiscoveryMaxDocuments (tests build a Service literal).
 	maxDocuments int
+	// maxInputChars bounds the document text one type-discovery prompt carries
+	// (DISCOVERY_MAX_INPUT_CHARS, default DefaultDiscoveryMaxInputChars). Zero
+	// falls back to the default.
+	maxInputChars int
 	// staleAfter is how long a non-terminal job may report no progress before a
 	// new start supersedes it. Zero disables takeover (every active job holds
 	// its claim); the module wires DefaultStaleJobAfter.
@@ -202,6 +245,8 @@ func (s *Service) completeWithLLM(ctx context.Context, prompt string) (string, e
 		span.SetAttributes(attribute.String("error", err.Error()))
 		return "", fmt.Errorf("create model: %w", err)
 	}
+	// Ask for the JSON, not for an analysis of it: see disableThinking.
+	disableThinking(llmModel)
 	req := &model.LLMRequest{
 		Contents: []*genai.Content{
 			genai.NewContentFromText(prompt, "user"),
@@ -1751,12 +1796,16 @@ func (s *Service) extractTypesFromBatch(ctx context.Context, jobID uuid.UUID, do
 				InferredSchema:     t.Properties,
 				RequiredProperties: toJSONStringArray(t.RequiredProperties),
 				ExampleInstances:   toJSONArray(t.ExampleInstances),
-				Frequency:          len(t.ExampleInstances),
-				SourceDocumentIDs:  group.DocumentIDs,
-				ExtractionContext:  strPtr(fmt.Sprintf("Batch %d: Discovered from %d documents", batchNum, len(group.DocumentIDs))),
-				Status:             CandidateStatusCandidate,
-				CreatedAt:          time.Now(),
-				UpdatedAt:          time.Now(),
+				// Frequency is the example count on purpose: gateApplyTypes
+				// declines a type with no grounding example (Frequency < 1).
+				// The model's occurring-count estimate is dropped, which is the
+				// known limitation tracked separately.
+				Frequency:         len(t.ExampleInstances),
+				SourceDocumentIDs: group.DocumentIDs,
+				ExtractionContext: strPtr(fmt.Sprintf("Batch %d: Discovered from %d documents", batchNum, len(group.DocumentIDs))),
+				Status:            CandidateStatusCandidate,
+				CreatedAt:         time.Now(),
+				UpdatedAt:         time.Now(),
 			}
 			if err := s.repo.CreateTypeCandidate(ctx, candidate); err != nil {
 				s.log.Error("failed to store type candidate", logger.Error(err))
@@ -1922,12 +1971,15 @@ func (s *Service) effectiveTypeBudget(typeBudget int) int {
 // existingTypes are the project's already-installed types: the prompt names them
 // so the model reuses a name for the same concept instead of minting a near
 // duplicate (e.g. "Person" beside "Character") that would split the graph, and
-// shows each type's parent where it has one.
+// shows each type's parent where it has one. Document text is truncated by
+// documentCharBudget so one large document cannot push the prompt past the
+// model's input limit.
 func (s *Service) buildTypeDiscoveryPrompt(docs []DocumentContent, kbPurpose string, typeBudget int, existingTypes, hints []ExistingType) string {
 	budget := s.effectiveTypeBudget(typeBudget)
+	perDoc := s.documentCharBudget(len(docs))
 	var combinedContent strings.Builder
 	for _, doc := range docs {
-		fmt.Fprintf(&combinedContent, "=== %s ===\n%s\n\n", doc.Filename, doc.Content)
+		fmt.Fprintf(&combinedContent, "=== %s ===\n%s\n\n", doc.Filename, truncateForPrompt(doc.Content, perDoc))
 	}
 
 	existingSection := ""
@@ -1987,7 +2039,7 @@ Rules for type discovery:
 %s
 For each type, provide:
 - type_name: A clear, singular name (e.g., "Customer", "Product", "Issue")
-- description: What this type represents
+- description: One sentence, at most 20 words, saying what this type represents
 - inferred_schema: A JSON schema describing the properties of this type. Properties that reference another entity type should use {"type": "string", "description": "reference to <TypeName>"} — do NOT embed the full object inline.
 - example_instances: 2-3 example instances from the documents
 - confidence: How confident you are about this type (0-1)
@@ -1996,6 +2048,7 @@ For each type, provide:
 Documents:
 %s
 
+Answer with the JSON object only — no analysis, no prose before or after it.
 Return ONLY a JSON object with this structure (no markdown, no code blocks):
 {
   "discovered_types": [
@@ -2009,6 +2062,74 @@ Return ONLY a JSON object with this structure (no markdown, no code blocks):
     }
   ]
 }`, kbPurpose, budget, existingSection, hintSection, combinedContent.String())
+}
+
+// documentCharBudget is how many characters of each document a prompt may
+// carry: the run budget split evenly across the batch, capped so a single
+// document cannot spend the whole of it.
+func (s *Service) documentCharBudget(docs int) int {
+	budget := s.maxInputChars
+	if budget <= 0 {
+		budget = DefaultDiscoveryMaxInputChars
+	}
+	if docs < 1 {
+		return budget
+	}
+	per := budget / docs
+	if per > discoveryMaxDocumentChars {
+		per = discoveryMaxDocumentChars
+	}
+	if per < 1 {
+		per = 1
+	}
+	return per
+}
+
+// truncateForPrompt cuts content to at most budget bytes, keeping the head and
+// the tail (three quarters to one quarter) and marking what was dropped, so a
+// document's opening and its conclusions both survive and the model can see
+// that the text is incomplete. Content shorter than the budget is returned
+// unchanged.
+func truncateForPrompt(content string, budget int) string {
+	if budget <= 0 || len(content) <= budget {
+		return content
+	}
+	const markerReserve = 48
+	keep := budget - markerReserve
+	if keep < 2 {
+		return clipStart(content, budget)
+	}
+	head := keep * 3 / 4
+	tail := keep - head
+	omitted := len(content) - head - tail
+	return clipStart(content, head) +
+		fmt.Sprintf("\n\n[... %d characters omitted ...]\n\n", omitted) +
+		clipEnd(content, tail)
+}
+
+// clipStart returns the first n bytes of s, backing off to a rune boundary so a
+// multi-byte character is never split.
+func clipStart(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// clipEnd returns the last n bytes of s, advancing to a rune boundary for the
+// same reason.
+func clipEnd(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	start := len(s) - n
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
 }
 
 // extractJSON strips prose and markdown fences, returning the JSON object found.
