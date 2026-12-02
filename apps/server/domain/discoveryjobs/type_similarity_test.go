@@ -393,7 +393,7 @@ func TestRelationshipPhaseSeesCanonicalTypeNames(t *testing.T) {
 		},
 		[]string{"Organization"}, nil)
 
-	prompt := svc.buildRelationshipDiscoveryPrompt(merged, "test purpose")
+	prompt := svc.buildRelationshipDiscoveryPrompt(merged, nil, "test purpose")
 	// The installed canonical name stays the endpoint...
 	for _, want := range []string{"Organization", "Movie", "properties: title"} {
 		if !strings.Contains(prompt, want) {
