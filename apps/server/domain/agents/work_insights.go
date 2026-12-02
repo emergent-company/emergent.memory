@@ -260,11 +260,10 @@ func isWorkPhase(phase string) bool {
 //
 // Re-open rule: a work item is "completed" once it first reaches the done
 // status; completion latches and is never un-done by a later transition back
-// into a work phase. A re-opened item therefore counts as completed (cycle time,
-// steps, dwell, rework), is not backlogged, and the dwell segment after the
-// re-open is dropped. This is deliberate: version history cannot distinguish a
-// deliberate re-open from an out-of-band correction, and letting a later status
-// rewind the completion would silently deflate cycle time and inflate backlog.
+// into a work phase, so a re-opened item still counts as completed and is not
+// backlogged. dwell accrues only up to the first completion; transitions after
+// it count toward steps, activity, rework and first-pass yield, but contribute
+// no dwell.
 func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusConfig, now time.Time, window time.Duration) WorkItemStats {
 	phases = phases.withDefaults()
 	windowStart := now.Add(-window)
@@ -365,8 +364,12 @@ func scanWorkItem(versions []*graph.GraphObject, phases AgentWorkStatusConfig, n
 		}
 		phase := workPhaseOf(phases, raw)
 		if !inPhase || phase != currentPhase {
-			// Leave the previous phase.
-			if inPhase && isWorkPhase(currentPhase) {
+			// Leave the previous phase. Dwell accrues only up to the first
+			// completion: once m.completed is set, later transitions (a re-open
+			// and any second completion) count toward steps/activity/rework but
+			// contribute no dwell, so a re-opened item cannot inflate
+			// shareOfCycle past 1.
+			if inPhase && isWorkPhase(currentPhase) && !m.completed {
 				m.dwell[currentPhase] = append(m.dwell[currentPhase], v.CreatedAt.Sub(enteredAt).Hours())
 			}
 			// Enter the new phase.

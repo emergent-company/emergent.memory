@@ -272,6 +272,34 @@ func TestComputeWorkItemStats_ReopenedItem(t *testing.T) {
 	require.Equal(t, 48.0, stats.Dwell.Phases[0].MeanHours)
 }
 
+func TestComputeWorkItemStats_ReopenedAndCompletedAgain(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000010"
+	// ready@d0 → done@d0+1h → blocked@d1 → done@d1+100d. The second completion
+	// is after the first done, so the post-re-open blocked dwell must be dropped;
+	// otherwise shareOfCycle would balloon to ~2400.
+	d0 := statsNow.Add(-24 * time.Hour)
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), d0),
+		ver(id, 2, strptr("done"), d0.Add(time.Hour)),
+		ver(id, 3, strptr("blocked"), d0.Add(2*time.Hour)),
+		ver(id, 4, strptr("done"), d0.Add(2*time.Hour).Add(100*24*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	// Cycle time is creation → first done (1h), not the second done.
+	require.Equal(t, 1, stats.CycleTime.Completed)
+	require.Equal(t, 1.0, stats.CycleTime.MeanHours)
+
+	// All four transitions count as steps, but only the pre-completion dwell
+	// (ready, 1h) is kept: no "blocked" phase, and share of cycle sums to 1.
+	require.Equal(t, 4.0, stats.Steps.Completed.Mean)
+	require.Len(t, stats.Dwell.Phases, 1)
+	require.Equal(t, "ready", stats.Dwell.Phases[0].Phase)
+	require.Equal(t, 1.0, stats.Dwell.Phases[0].MeanHours)
+	require.Equal(t, 1.0, stats.Dwell.Phases[0].ShareOfCycle)
+}
+
 func TestComputeWorkItemStats_CustomStatusBacklogBucket(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000008"
 	// A status that matches no configured phase surfaces under its own name.
