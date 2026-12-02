@@ -617,7 +617,7 @@ func (p *ExtractionPipeline) readRelationshipsFromState(span trace.Span, state s
 			slog.String("problem", problem))
 		span.SetAttributes(attribute.Bool("memory.extraction.relationship_output_invalid", true))
 	}
-	logTolerantDecode(p.log, span, "relationships", stats)
+	logTolerantDecode(p.log, span, "relationship", stats)
 	return relationships
 }
 

@@ -120,6 +120,7 @@ func decodeEntitiesFromAny(raw any) ([]ExtractedEntity, tolerantDecodeStats, err
 	}
 }
 
+// repairPropertiesString rewrites an element whose `properties` value is a JSON
 // string into one whose `properties` is an object, which is the only field shape
 // observed to break a whole document.
 //
