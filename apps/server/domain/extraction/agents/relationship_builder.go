@@ -255,6 +255,15 @@ func ParseRelationshipExtractionOutputWithStats(output any) (*RelationshipExtrac
 		return nil, stats, fmt.Errorf("failed to unmarshal output: %w", err)
 	}
 
+	// Zero usable relationships from a non-empty response is a parse failure the
+	// caller must see, not a clean empty set: it degrades to no relationships
+	// either way, but the warn and the span attribute are the difference between
+	// "this document had none" and "we lost them" (#1826).
+	if len(relationships) == 0 && stats.Dropped > 0 {
+		return nil, stats, fmt.Errorf("model output had %d unusable relationships and no usable ones (response=%q)",
+			stats.Dropped, previewModelOutput(raw, 240))
+	}
+
 	return &RelationshipExtractionOutput{Relationships: relationships}, stats, nil
 }
 

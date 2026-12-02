@@ -88,7 +88,38 @@ func decodeElementArray[T any](raw, key string) ([]T, tolerantDecodeStats, error
 	return out, stats, nil
 }
 
-// repairPropertiesString rewrites an element whose `properties` value is a JSON
+// decodeEntitiesFromAny normalises the several shapes the entity output takes in
+// session state — the raw model string, an already-parsed value, or a map the
+// ADK session re-encoded — into one decode path.
+//
+// Each shape used to have its own rule: the string path failed the document on a
+// bad element while the map path silently skipped it. One shape must not be
+// laxer than another, so all of them go through the tolerant decoder (#1826).
+func decodeEntitiesFromAny(raw any) ([]ExtractedEntity, tolerantDecodeStats, error) {
+	switch v := raw.(type) {
+	case *EntityExtractionOutput:
+		return v.Entities, tolerantDecodeStats{}, nil
+	case []ExtractedEntity:
+		return v, tolerantDecodeStats{}, nil
+	case string:
+		out, stats, err := ParseEntityExtractionOutputWithStats(v)
+		if err != nil {
+			return nil, stats, err
+		}
+		return out.Entities, stats, nil
+	default:
+		data, err := json.Marshal(v)
+		if err != nil {
+			return nil, tolerantDecodeStats{}, fmt.Errorf("marshal %T: %w", v, err)
+		}
+		out, stats, err := ParseEntityExtractionOutputWithStats(string(data))
+		if err != nil {
+			return nil, stats, err
+		}
+		return out.Entities, stats, nil
+	}
+}
+
 // string into one whose `properties` is an object, which is the only field shape
 // observed to break a whole document.
 //

@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -144,6 +145,65 @@ func TestParseRelationships_RecoverableOutputReportsNoProblem(t *testing.T) {
 	}
 	if len(rels) != 2 {
 		t.Fatalf("relationships = %d, want 2", len(rels))
+	}
+}
+
+// TestParseEntityExtractionOutput_AllElementsDroppedStillFails pins the guard the
+// first version of this fix lost: if every element is malformed, the document must
+// fail and retry — returning an empty success would mark it complete with
+// total_items=0, which is exactly the outcome the ticket is about.
+func TestParseEntityExtractionOutput_AllElementsDroppedStillFails(t *testing.T) {
+	raw := `{"entities": ["not an entity", {"name": 42}, "still not one"]}`
+
+	out, stats, err := ParseEntityExtractionOutputWithStats(raw)
+	if err == nil {
+		t.Fatalf("parse = %+v, nil error; want a failure so the job retries", out)
+	}
+	if stats.Dropped != 3 {
+		t.Fatalf("stats = %+v, want 3 dropped", stats)
+	}
+	if !strings.Contains(err.Error(), "no usable ones") {
+		t.Fatalf("error = %q, want it to name the unusable-element case", err)
+	}
+}
+
+// TestParseRelationshipExtractionOutput_AllElementsDroppedReportsProblem is the
+// relationship half: the pipeline degrades to zero relationships either way, but a
+// total loss must be visible as a problem rather than look like a clean empty set.
+func TestParseRelationshipExtractionOutput_AllElementsDroppedReportsProblem(t *testing.T) {
+	raw := `{"relationships": ["nope", {"source_ref": 1}]}`
+
+	if _, _, err := ParseRelationshipExtractionOutputWithStats(raw); err == nil {
+		t.Fatal("parse = nil error; want a problem so the caller warns")
+	}
+	if _, problem := parseRelationships(raw); problem == "" {
+		t.Fatal("parseRelationships problem = \"\"; want the loss reported")
+	}
+}
+
+// TestDecodeEntitiesFromAny_MapShapeUsesTheSameDecoder pins the divergence the
+// review found: the `map[string]any` branch used to hand-decode and silently drop
+// the prod entity, while the string path repaired it.
+func TestDecodeEntitiesFromAny_MapShapeUsesTheSameDecoder(t *testing.T) {
+	state := map[string]any{
+		"entities": []any{
+			map[string]any{"name": "Huma", "type": "Organization", "properties": "founded 2018"},
+			map[string]any{"name": "Vox", "type": "Product"},
+		},
+	}
+
+	entities, stats, err := decodeEntitiesFromAny(state)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got, want := len(entities), 2; got != want {
+		t.Fatalf("entities = %d, want %d (the map shape must not drop what the string shape repairs)", got, want)
+	}
+	if stats.PropertiesRepaired != 1 {
+		t.Fatalf("stats = %+v, want 1 repaired", stats)
+	}
+	if entities[0].Properties["text"] != "founded 2018" {
+		t.Fatalf("properties = %+v, want the prose preserved", entities[0].Properties)
 	}
 }
 

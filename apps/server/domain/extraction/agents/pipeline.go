@@ -414,44 +414,19 @@ func (p *ExtractionPipeline) createEntityProcessorAgent() (agent.Agent, error) {
 				)
 
 				// Parse the raw output
-				var entities []ExtractedEntity
-				switch v := rawEntitiesAny.(type) {
-				case string:
+				if v, ok := rawEntitiesAny.(string); ok {
 					p.log.Debug("raw entity string",
 						slog.Int("length", len(v)),
 						slog.String("first_500", v[:min(500, len(v))]),
 						slog.String("last_200", v[max(0, len(v)-200):]),
 					)
-					output, stats, err := ParseEntityExtractionOutputWithStats(v)
-					if err != nil {
-						yield(nil, fmt.Errorf("failed to parse entity output: %w", err))
-						return
-					}
-					logTolerantDecode(p.log, span, "entities", stats)
-					entities = output.Entities
-				case *EntityExtractionOutput:
-					entities = v.Entities
-				case map[string]any:
-					// Try to extract entities array from map
-					if entArr, ok := v["entities"].([]any); ok {
-						for _, e := range entArr {
-							data, _ := json.Marshal(e)
-							var entity ExtractedEntity
-							if err := json.Unmarshal(data, &entity); err == nil {
-								entities = append(entities, entity)
-							}
-						}
-					}
-				default:
-					data, _ := json.Marshal(v)
-					output, stats, err := ParseEntityExtractionOutputWithStats(string(data))
-					if err != nil {
-						yield(nil, fmt.Errorf("failed to parse entity output from %T: %w", v, err))
-						return
-					}
-					logTolerantDecode(p.log, span, "entities", stats)
-					entities = output.Entities
 				}
+				entities, decodeStats, err := decodeEntitiesFromAny(rawEntitiesAny)
+				if err != nil {
+					yield(nil, fmt.Errorf("failed to parse entity output: %w", err))
+					return
+				}
+				logTolerantDecode(p.log, span, "entity", decodeStats)
 
 				// Generate temp_ids for entities
 				existingIDs := make(map[string]bool)

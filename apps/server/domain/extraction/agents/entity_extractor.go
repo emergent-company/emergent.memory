@@ -266,10 +266,17 @@ func ParseEntityExtractionOutputWithStats(output any) (*EntityExtractionOutput, 
 		return nil, stats, fmt.Errorf("failed to unmarshal output: %w", err)
 	}
 
-	// A truncated response that repairs to zero entities means the model stopped
-	// before producing any usable object. Treat it as a failure so the job
-	// retries instead of silently indexing nothing.
-	if stats.Truncated && len(entities) == 0 {
+	// A response that yields no usable entity is a failure the job must retry,
+	// never a document to index empty. Two ways to get here with nothing:
+	// the model stopped mid-value (truncation), or every element was malformed
+	// and skipped. Both previously failed — the second one dead-lettered — and
+	// returning an empty success instead would mark the document complete with
+	// total_items=0 and no retry.
+	if len(entities) == 0 && (stats.Truncated || stats.Dropped > 0) {
+		if stats.Dropped > 0 {
+			return nil, stats, fmt.Errorf("model output had %d unusable entities and no usable ones (truncated=%t) (response=%q)",
+				stats.Dropped, stats.Truncated, previewModelOutput(raw, 240))
+		}
 		return nil, stats, fmt.Errorf("model output was truncated before any entities were parsed (response=%q)", previewModelOutput(raw, 240))
 	}
 
