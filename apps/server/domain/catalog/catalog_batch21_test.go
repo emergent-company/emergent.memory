@@ -3,6 +3,7 @@ package catalog
 import (
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/stretchr/testify/require"
 
@@ -104,10 +105,10 @@ func TestBatch21Flattenings(t *testing.T) {
 }
 
 // batch21Aliases is every alias the batch introduces, mapped to its canonical
-// type. Two words the batch deliberately does not take: "conference" belongs to
-// BusinessEvent, and "parcel delivery" and "shipment" belong to ParcelDelivery.
-// "publication" is not claimed either -- it is the CreativeWork side of the
-// relation, not a publication event.
+// type. Four words the batch deliberately does not take: "conference" belongs to
+// BusinessEvent, "parcel delivery" and "shipment" belong to ParcelDelivery, and
+// "publication" is the CreativeWork side of the relation, not a publication
+// event.
 var batch21Aliases = map[string]string{
 	"publication event":     "PublicationEvent",
 	"release event":         "PublicationEvent",
@@ -364,6 +365,126 @@ func TestBatch21AliasOwnership(t *testing.T) {
 		got := ResolveTypes(cat, query, 3)
 		require.NotEmpty(t, got, "no match for %q", query)
 		require.Equal(t, want, got[0].Name, "query %q resolved to %s, want %s", query, got[0].Name, want)
+	}
+}
+
+// batch21CredentialWords is the closed set of words that make a property name a
+// credential capture surface. A catalogue property is not a comment: discovery
+// aligns extracted facts against these types, and the loader turns every
+// declared property into a field a record may carry, so anything named here
+// becomes full-text and vector indexed, returned by entity reads and pulled into
+// LLM prompts. The platform has no sensitive-field mechanism yet -- nothing
+// marks a field sensitive, keeps it out of extraction, search, embeddings or
+// exports, or masks it on read -- so a credential-shaped property cannot be
+// shipped at all.
+//
+// This is an exposure rule, not a fidelity rule. schema.org does define
+// accessCode with DeliveryEvent in its domain, and batch 21 shipped it as a
+// plain string before review caught it; it was removed because of what a
+// catalogue property *does*, not because the vocabulary lacked it.
+var batch21CredentialWords = []string{
+	"access", "accesscode", "code", "passcode", "pincode",
+	"pin", "password", "passphrase", "passwd", "secret",
+	"token", "otp", "totp", "cvv", "cvc", "card", "cardnumber",
+	"credential", "unlock", "key",
+}
+
+// batch21NonCredentialCodeFields is the allowlist of names that contain one of
+// the words above without being a credential. The shape is genuinely ambiguous
+// -- "postal_code" is an address, "gate_code" is a credential -- and only a
+// human can tell the two apart, so an entry here is a conscious edit and the
+// guard fails closed without one.
+var batch21NonCredentialCodeFields = map[string]bool{
+	"postal_code":   true,
+	"country_code":  true,
+	"currency_code": true,
+	"language_code": true,
+	"area_code":     true,
+	"iso_code":      true,
+}
+
+// batch21PropertyTokens folds a property name into lowercase words, splitting on
+// '_', '-', '.' and camelCase, so "accessCode", "access_code" and "gateCode" all
+// expose the word "code".
+func batch21PropertyTokens(name string) []string {
+	runes := []rune(name)
+	var tokens []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens = append(tokens, strings.ToLower(cur.String()))
+			cur.Reset()
+		}
+	}
+	for i, r := range runes {
+		switch {
+		case r == '_' || r == '-' || r == '.' || r == ' ':
+			flush()
+		case unicode.IsUpper(r):
+			// Split before a capital that follows a lower-case letter or digit,
+			// so "accessCode" splits while an acronym run such as "OTP" stays one
+			// token.
+			if i > 0 {
+				prev := runes[i-1]
+				if unicode.IsLower(prev) || unicode.IsDigit(prev) {
+					flush()
+				}
+			}
+			cur.WriteRune(r)
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	flush()
+	return tokens
+}
+
+// TestBatch21NoCredentialProperties is the guard for the DeliveryEvent
+// access_code removal. It walks every property of every batch-21 row, so the
+// same shape cannot come back through this batch quietly -- and the next batch
+// is expected to carry the same test over its own rows.
+//
+// DeliveryEvent is pinned separately because it is the row that shipped the
+// field: a reader looking for the history finds the assertion here rather than
+// having to search the diff.
+func TestBatch21NoCredentialProperties(t *testing.T) {
+	cat := loadCat(t)
+	byName := make(map[string]Type, len(cat.Types))
+	for _, ty := range cat.Types {
+		byName[ty.Name] = ty
+	}
+
+	const why = "a catalogue property is an extraction target, so it becomes " +
+		"searchable, embedded and prompt-visible, and the platform has no " +
+		"sensitive-field mechanism to exclude it"
+
+	delivery, ok := byName["DeliveryEvent"]
+	require.True(t, ok, "missing batch-21 type DeliveryEvent")
+	require.NotContains(t, delivery.Properties, "access_code",
+		"DeliveryEvent must not declare access_code: %s", why)
+	require.Contains(t, delivery.Properties, "delivery_method",
+		"DeliveryEvent must keep its non-credential properties")
+	require.Contains(t, delivery.Properties, "start_date",
+		"DeliveryEvent must keep its non-credential properties")
+
+	words := make(map[string]bool, len(batch21CredentialWords))
+	for _, word := range batch21CredentialWords {
+		words[word] = true
+	}
+
+	for _, name := range batch21Types {
+		ty, ok := byName[name]
+		require.True(t, ok, "missing batch-21 type %s", name)
+		for property := range ty.Properties {
+			if batch21NonCredentialCodeFields[property] {
+				continue
+			}
+			for _, token := range batch21PropertyTokens(property) {
+				require.False(t, words[token],
+					"%s declares credential-shaped property %q (word %q): %s",
+					name, property, token, why)
+			}
+		}
 	}
 }
 

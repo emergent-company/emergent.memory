@@ -870,10 +870,6 @@ objectTypeSchemas:
       - parcel_service
       - locker_delivery
       - on_site_pickup
-    access_code:
-      type: string
-      title: Access code
-      description: Code the recipient needs to collect or unlock the delivery.
   required:
   - name
 - name: PerformingArtsEvent
