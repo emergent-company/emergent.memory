@@ -395,6 +395,8 @@ Respond with ONLY a JSON object (no markdown):
 	if err != nil {
 		return ClassificationResult{}, fmt.Errorf("create model: %w", err)
 	}
+	// A closed JSON answer, not an analysis of it: see adk.DisableThinking.
+	adk.DisableThinking(llmModel)
 
 	req := &model.LLMRequest{
 		Contents: []*genai.Content{

@@ -159,7 +159,7 @@ func (p *ExtractionPipeline) Run(ctx context.Context, input ExtractionPipelineIn
 	}
 
 	// Create the LLM model
-	llm, err := p.modelFactory.CreateModel(ctx)
+	llm, err := createExtractionModel(ctx, p.modelFactory)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create LLM model: %w", err)
 	}

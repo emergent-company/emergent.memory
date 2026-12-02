@@ -111,6 +111,23 @@ func (m *openaiCompatibleModel) SetEnableThinking(v *bool) {
 	m.enableThinking = v
 }
 
+// ThinkingEnabled implements ThinkingState: nil means no explicit preference,
+// so a caller that wants a JSON answer may still opt out of reasoning. It
+// mirrors applyThinkingToggle's precedence exactly, since that is what the
+// request will do: an explicit toggle wins, and a graded reasoning effort means
+// thinking is wanted (sending `thinking: disabled` beside it would contradict
+// it), so it is reported as an explicit choice too.
+func (m *openaiCompatibleModel) ThinkingEnabled() *bool {
+	if m.enableThinking != nil {
+		return m.enableThinking
+	}
+	if m.reasoningEffort != "" {
+		on := true
+		return &on
+	}
+	return nil
+}
+
 // SetReasoningEffort implements ReasoningEffortConfigurator. Pass "" to omit
 // the field and fall back to the thinking default.
 func (m *openaiCompatibleModel) SetReasoningEffort(effort string) {

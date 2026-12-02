@@ -51,6 +51,7 @@ import (
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 
+	"github.com/emergent-company/emergent.memory/pkg/adk"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
 
@@ -145,6 +146,10 @@ func (ae *AgentExecutor) compressSession(
 			slog.String("model", modelName), logger.Error(err))
 		return nil, nil
 	}
+	// A summary, not an analysis of it: see adk.DisableThinking. The budget here
+	// is 2048 tokens, so chain-of-thought would crowd out the summary itself
+	// (#1833).
+	adk.DisableThinking(llm)
 
 	summaryReq := &model.LLMRequest{
 		Contents: []*genai.Content{

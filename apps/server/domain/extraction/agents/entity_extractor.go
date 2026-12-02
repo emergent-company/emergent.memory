@@ -201,7 +201,7 @@ func (f *EntityExtractorFactory) CreateAgent(ctx context.Context) (agent.Agent, 
 // CreateAgentWithSchema creates an entity extractor agent with a dynamic schema from template pack.
 // If objectSchemas is nil or empty, falls back to the static EntityExtractionSchema().
 func (f *EntityExtractorFactory) CreateAgentWithSchema(ctx context.Context, objectSchemas map[string]ObjectSchema) (agent.Agent, error) {
-	llm, err := f.modelFactory.CreateModel(ctx)
+	llm, err := createExtractionModel(ctx, f.modelFactory)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create LLM model: %w", err)
 	}
