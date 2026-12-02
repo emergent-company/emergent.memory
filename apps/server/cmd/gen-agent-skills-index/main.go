@@ -1,15 +1,18 @@
 // Command gen-agent-skills-index regenerates the public agent-skills discovery
 // artifacts from the built-in skill catalog:
 //
-//   - apps/server/domain/skills/agent_skills/ — the v0.2.0 discovery index
-//     served at /.well-known/agent-skills/index.json, plus the SKILL.md (or
-//     tar.gz) artifact it points at; and
+//   - apps/server/domain/skills/agent_skills/index.json — the v0.2.0 discovery
+//     index served at /.well-known/agent-skills/index.json; and
 //   - .claude-plugin/marketplace.json — the Claude Code marketplace whose
 //     plugin entry lists the same built-in skill directories.
 //
-// Both come from one snapshot of apps/cli/internal/skillsfs/skills, so they
-// cannot disagree about which skills ship. The committed copies are build
-// artifacts: run
+// Both come from one snapshot of skillbundle/catalog.Builtin, so they cannot
+// disagree about which skills ship. The skill bodies are not copied into the
+// server tree: the server serves each entry's artifact from that same embedded
+// catalog, so a 200 KB skill document is committed once, not twice (a duplicate
+// that size is not reviewable through GitHub's diff API — product #1821).
+//
+// The committed index and marketplace are build artifacts: run
 //
 //	go run ./cmd/gen-agent-skills-index
 //
@@ -17,8 +20,8 @@
 // built-in skill.
 //
 // The -check flag verifies the committed artifacts without writing and is what
-// scripts/preflight/cli-skill-pin.sh runs, so a stale copy fails the required
-// `ci` job instead of publishing an index that names the wrong skills.
+// scripts/preflight/cli-skill-pin.sh runs, so a stale index fails the required
+// `ci` job instead of publishing an index that names the wrong content.
 package main
 
 import (
@@ -26,14 +29,19 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
+	"github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle/catalog"
 	"github.com/emergent-company/emergent.memory/pkg/agentskills"
 )
 
 const (
-	defaultSkillDir    = "apps/cli/internal/skillsfs/skills"
+	// defaultSkillsRoot is the repository-relative directory the marketplace
+	// points at. It is also the location a human edits a built-in skill in; the
+	// index is built from the catalog's embedded copy of that same directory.
+	defaultSkillsRoot  = "apps/server/pkg/skillbundle/catalog/builtin"
 	defaultOutDir      = "apps/server/domain/skills/agent_skills"
 	defaultMarketplace = agentskills.MarketplaceFileName
 	defaultOwnerName   = "Emergent Company"
@@ -47,12 +55,18 @@ func main() {
 // run executes the generator and returns a process exit code. The streams are
 // injected so tests can exercise the CLI end to end.
 func run(args []string, stdout, stderr io.Writer) int {
+	return runWithCatalog(args, stdout, stderr, catalog.Builtin())
+}
+
+// runWithCatalog is run against an injected catalog snapshot, so a test does
+// not have to edit the real embedded skills.
+func runWithCatalog(args []string, stdout, stderr io.Writer, catalogFS fs.FS) int {
 	flags := flag.NewFlagSet("gen-agent-skills-index", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var (
 		root        = flags.String("root", ".", "repository root")
-		skillDir    = flags.String("skills", defaultSkillDir, "built-in skill catalog, relative to -root")
-		outDir      = flags.String("out", defaultOutDir, "discovery artifact directory, relative to -root")
+		skillsRoot  = flags.String("skills-root", defaultSkillsRoot, "built-in skill directory the marketplace points at, relative to -root")
+		outDir      = flags.String("out", defaultOutDir, "discovery index directory, relative to -root")
 		marketplace = flags.String("marketplace", defaultMarketplace, "Claude Code marketplace path, relative to -root")
 		ownerName   = flags.String("owner-name", defaultOwnerName, "marketplace owner name")
 		ownerURL    = flags.String("owner-url", defaultOwnerURL, "marketplace owner URL")
@@ -62,19 +76,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	snapshot, err := agentskills.Build(os.DirFS(*root), filepath.ToSlash(*skillDir))
+	// Build from the embedded catalog, not from -root: the bytes the index
+	// digests are exactly the bytes the server serves.
+	snapshot, err := agentskills.Build(catalogFS, ".")
 	if err != nil {
 		fmt.Fprintf(stderr, "gen-agent-skills-index: %v\n", err)
 		return 1
 	}
-	marketplaceJSON, err := agentskills.BuildMarketplace(snapshot.Index, filepath.ToSlash(*skillDir), *ownerName, *ownerURL)
+	marketplaceJSON, err := agentskills.BuildMarketplace(snapshot.Index, filepath.ToSlash(*skillsRoot), *ownerName, *ownerURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "gen-agent-skills-index: %v\n", err)
 		return 1
 	}
 
 	if *check {
-		if err := agentskills.Verify(snapshot, os.DirFS(*root), filepath.ToSlash(*outDir)); err != nil {
+		if err := agentskills.VerifyIndex(snapshot, os.DirFS(*root), filepath.ToSlash(*outDir)); err != nil {
 			fmt.Fprintf(stderr, "gen-agent-skills-index: %s: %v\n", *outDir, err)
 			return 1
 		}
@@ -91,7 +107,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	if err := writeSnapshot(snapshot, filepath.Join(*root, *outDir)); err != nil {
+	if err := writeIndex(snapshot, filepath.Join(*root, *outDir)); err != nil {
 		fmt.Fprintf(stderr, "gen-agent-skills-index: %v\n", err)
 		return 1
 	}
@@ -110,21 +126,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// writeSnapshot replaces dir with the snapshot's files. Removing the directory
-// first is what makes a skill deleted from the catalog disappear from the
-// served artifacts instead of lingering as an unreferenced copy.
-func writeSnapshot(snapshot *agentskills.Snapshot, dir string) error {
+// writeIndex replaces dir with just the generated index. Removing the directory
+// first is deliberate: an older build committed a copy of every skill body
+// beside the index, and a regeneration must leave that copy gone rather than
+// keep serving (and committing) a stale duplicate.
+func writeIndex(snapshot *agentskills.Snapshot, dir string) error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("clearing %s: %w", dir, err)
 	}
-	for name, data := range snapshot.Files {
-		target := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return fmt.Errorf("creating directory for %s: %w", name, err)
-		}
-		if err := os.WriteFile(target, data, 0o644); err != nil {
-			return fmt.Errorf("writing %s: %w", name, err)
-		}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+	data, ok := snapshot.Files[agentskills.IndexFile]
+	if !ok {
+		return fmt.Errorf("snapshot has no %s", agentskills.IndexFile)
+	}
+	if err := os.WriteFile(filepath.Join(dir, agentskills.IndexFile), data, 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", agentskills.IndexFile, err)
 	}
 	return nil
 }

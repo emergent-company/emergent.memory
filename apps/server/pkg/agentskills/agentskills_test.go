@@ -126,7 +126,7 @@ func TestBuildMarketplace(t *testing.T) {
 		Schema: DiscoverySchemaURL,
 		Skills: []Entry{{Name: "alpha"}, {Name: "beta"}},
 	}
-	data, err := BuildMarketplace(index, "apps/cli/internal/skillsfs/skills", "Emergent Company", "https://example.com")
+	data, err := BuildMarketplace(index, "catalog/builtin", "Emergent Company", "https://example.com")
 	require.NoError(t, err)
 
 	var marketplace Marketplace
@@ -135,8 +135,8 @@ func TestBuildMarketplace(t *testing.T) {
 	assert.Equal(t, "memory", marketplace.Plugins[0].Name)
 	assert.Equal(t, "./", marketplace.Plugins[0].Source)
 	assert.Equal(t, []string{
-		"./apps/cli/internal/skillsfs/skills/alpha",
-		"./apps/cli/internal/skillsfs/skills/beta",
+		"./catalog/builtin/alpha",
+		"./catalog/builtin/beta",
 	}, marketplace.Plugins[0].Skills)
 }
 
@@ -165,4 +165,36 @@ func TestVerify(t *testing.T) {
 		assert.Contains(t, err.Error(), "missing alpha/SKILL.md")
 		assert.Contains(t, err.Error(), "unexpected extra/note.md")
 	})
+}
+
+func TestVerifyIndex(t *testing.T) {
+	catalog := fstest.MapFS{
+		"alpha/SKILL.md": &fstest.MapFile{Data: []byte(skillMarkdown("alpha", "Alpha skill."))},
+	}
+	snapshot, err := Build(catalog, ".")
+	require.NoError(t, err)
+	index := snapshot.Files[IndexFile]
+
+	ok := fstest.MapFS{"out/" + IndexFile: &fstest.MapFile{Data: index}}
+	require.NoError(t, VerifyIndex(snapshot, ok, "out"))
+
+	// A committed skill body is not what this snapshot ships any more: only the
+	// index is on disk, so a leftover copy is a stale artifact.
+	withCopy := fstest.MapFS{
+		"out/" + IndexFile:   &fstest.MapFile{Data: index},
+		"out/alpha/SKILL.md": &fstest.MapFile{Data: []byte("x")},
+	}
+	err = VerifyIndex(snapshot, withCopy, "out")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unexpected alpha/SKILL.md")
+
+	stale := fstest.MapFS{"out/" + IndexFile: &fstest.MapFile{Data: []byte("{}")}}
+	err = VerifyIndex(snapshot, stale, "out")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "out of date "+IndexFile)
+
+	missing := fstest.MapFS{}
+	err = VerifyIndex(snapshot, missing, "out")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "missing "+IndexFile)
 }

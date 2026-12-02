@@ -17,16 +17,26 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle/catalog"
 	"github.com/emergent-company/emergent.memory/pkg/agentskills"
 )
 
 func embeddedIndex(t *testing.T) (agentskills.Index, []byte) {
 	t.Helper()
-	indexJSON, err := fs.ReadFile(agentSkillsArtifacts, "agent_skills/index.json")
+	indexJSON, err := fs.ReadFile(agentSkillsIndex, "agent_skills/index.json")
 	require.NoError(t, err)
 	var index agentskills.Index
 	require.NoError(t, json.Unmarshal(indexJSON, &index))
 	return index, indexJSON
+}
+
+// catalogSnapshot is the served artifact set: the same snapshot the generator
+// built the index from.
+func catalogSnapshot(t *testing.T) *agentskills.Snapshot {
+	t.Helper()
+	snapshot, err := agentskills.Build(catalog.Builtin(), ".")
+	require.NoError(t, err)
+	return snapshot
 }
 
 func TestEmbeddedDiscoveryIndexIsInstallable(t *testing.T) {
@@ -52,8 +62,8 @@ func TestEmbeddedDiscoveryIndexIsInstallable(t *testing.T) {
 			t.Errorf("skill %q has unsupported artifact type %q", entry.Name, entry.Type)
 		}
 
-		data, err := fs.ReadFile(agentSkillsArtifacts, path.Join("agent_skills", entry.URL))
-		require.NoError(t, err, "artifact %q must be embedded", entry.URL)
+		data, ok := catalogSnapshot(t).Files[entry.URL]
+		require.True(t, ok, "the catalog must provide artifact %q", entry.URL)
 		assert.Equal(t, agentskills.Digest(data), entry.Digest)
 	}
 }
@@ -83,8 +93,8 @@ func TestAgentSkillsArtifactHandler(t *testing.T) {
 	}
 	require.NotEmpty(t, skillMDEntry.Name, "the catalog must contain a SKILL.md skill")
 
-	want, err := fs.ReadFile(agentSkillsArtifacts, path.Join("agent_skills", skillMDEntry.URL))
-	require.NoError(t, err)
+	want, ok := catalogSnapshot(t).Files[skillMDEntry.URL]
+	require.True(t, ok)
 
 	c, rec := discoveryContext(t, http.MethodGet,
 		"/.well-known/agent-skills/"+skillMDEntry.Name+"/SKILL.md",
@@ -141,32 +151,38 @@ func TestAgentSkillsRoutesServePublicly(t *testing.T) {
 
 func TestParseDiscoveryValidatesArtifacts(t *testing.T) {
 	skillMD := []byte("---\nname: alpha\ndescription: Alpha skill.\n---\n# alpha\n")
+	betaSkillMD := []byte("---\nname: beta\ndescription: Beta skill.\n---\n# beta\n")
 	archive := []byte("archive bytes")
-	index := agentskills.Index{
-		Schema: agentskills.DiscoverySchemaURL,
-		Skills: []agentskills.Entry{
-			{Name: "alpha", Type: agentskills.ArtifactTypeSkillMD, Description: "Alpha skill.", URL: "alpha/SKILL.md", Digest: agentskills.Digest(skillMD)},
-			{Name: "beta", Type: agentskills.ArtifactTypeArchive, Description: "Beta skill.", URL: "beta.tar.gz", Digest: agentskills.Digest(archive)},
-		},
-	}
-	indexJSON, err := json.Marshal(index)
-	require.NoError(t, err)
-
 	t.Run("valid snapshot", func(t *testing.T) {
-		catalog, err := parseDiscovery(fstest.MapFS{
-			"agent_skills/index.json":     &fstest.MapFile{Data: indexJSON},
-			"agent_skills/alpha/SKILL.md": &fstest.MapFile{Data: skillMD},
-			"agent_skills/beta.tar.gz":    &fstest.MapFile{Data: archive},
-		})
+		catalogFS := fstest.MapFS{
+			"alpha/SKILL.md": &fstest.MapFile{Data: skillMD},
+			"beta/SKILL.md":  &fstest.MapFile{Data: betaSkillMD},
+			"beta/notes.md":  &fstest.MapFile{Data: archive},
+		}
+		// The index a client installs is the one the catalog itself builds: a
+		// bundle skill is served as its tar.gz, so a hand-written digest of the
+		// raw files would not match.
+		snapshot, err := agentskills.Build(catalogFS, ".")
 		require.NoError(t, err)
-		assert.Equal(t, skillMD, catalog.artifacts["alpha/SKILL.md"])
-		assert.Equal(t, archive, catalog.artifacts["beta.tar.gz"])
+		builtIndex, err := json.Marshal(snapshot.Index)
+		require.NoError(t, err)
+
+		disc, err := parseDiscovery(
+			fstest.MapFS{"agent_skills/index.json": &fstest.MapFile{Data: builtIndex}},
+			catalogFS,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, skillMD, disc.artifacts["alpha/SKILL.md"])
+		assert.Equal(t, snapshot.Files["beta.tar.gz"], disc.artifacts["beta.tar.gz"])
 	})
 
 	t.Run("wrong schema", func(t *testing.T) {
 		bad, err := json.Marshal(agentskills.Index{Schema: "https://example.com/other.json"})
 		require.NoError(t, err)
-		_, err = parseDiscovery(fstest.MapFS{"agent_skills/index.json": &fstest.MapFile{Data: bad}})
+		_, err = parseDiscovery(
+			fstest.MapFS{"agent_skills/index.json": &fstest.MapFile{Data: bad}},
+			fstest.MapFS{},
+		)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "schema")
 	})
@@ -177,10 +193,10 @@ func TestParseDiscoveryValidatesArtifacts(t *testing.T) {
 			Skills: []agentskills.Entry{{Name: "alpha", Type: agentskills.ArtifactTypeSkillMD, URL: "alpha/SKILL.md", Digest: agentskills.Digest([]byte("something else"))}},
 		})
 		require.NoError(t, err)
-		_, err = parseDiscovery(fstest.MapFS{
-			"agent_skills/index.json":     &fstest.MapFile{Data: bad},
-			"agent_skills/alpha/SKILL.md": &fstest.MapFile{Data: skillMD},
-		})
+		_, err = parseDiscovery(
+			fstest.MapFS{"agent_skills/index.json": &fstest.MapFile{Data: bad}},
+			fstest.MapFS{"alpha/SKILL.md": &fstest.MapFile{Data: skillMD}},
+		)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "digest")
 	})
@@ -191,8 +207,12 @@ func TestParseDiscoveryValidatesArtifacts(t *testing.T) {
 			Skills: []agentskills.Entry{{Name: "alpha", Type: agentskills.ArtifactTypeSkillMD, URL: "alpha/SKILL.md", Digest: agentskills.Digest(skillMD)}},
 		})
 		require.NoError(t, err)
-		_, err = parseDiscovery(fstest.MapFS{"agent_skills/index.json": &fstest.MapFile{Data: bad}})
+		_, err = parseDiscovery(
+			fstest.MapFS{"agent_skills/index.json": &fstest.MapFile{Data: bad}},
+			fstest.MapFS{},
+		)
 		require.Error(t, err)
+		assert.Contains(t, err.Error(), "no artifact")
 	})
 }
 
@@ -202,14 +222,15 @@ func TestParseDiscoveryValidatesArtifacts(t *testing.T) {
 // check with the generator's -check flag.
 func TestEmbeddedDiscoverySnapshotMatchesCatalog(t *testing.T) {
 	root := repoRoot(t)
-	const catalogDir = "apps/cli/internal/skillsfs/skills"
+	const catalogDir = "apps/server/pkg/skillbundle/catalog/builtin"
 
-	snapshot, err := agentskills.Build(os.DirFS(root), catalogDir)
-	require.NoError(t, err)
+	snapshot := catalogSnapshot(t)
 
-	embedded, err := fs.Sub(agentSkillsArtifacts, "agent_skills")
+	// Only the index is committed: the skill bodies are served from the
+	// catalog, so the index is the whole drift surface on disk.
+	embedded, err := fs.Sub(agentSkillsIndex, "agent_skills")
 	require.NoError(t, err)
-	require.NoError(t, agentskills.Verify(snapshot, embedded, "."))
+	require.NoError(t, agentskills.VerifyIndex(snapshot, embedded, "."))
 
 	wantMarketplace, err := agentskills.BuildMarketplace(snapshot.Index, catalogDir,
 		"Emergent Company", "https://github.com/emergent-company")

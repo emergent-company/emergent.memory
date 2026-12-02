@@ -11,17 +11,19 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle/catalog"
 	"github.com/emergent-company/emergent.memory/pkg/agentskills"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
-// agentSkillsArtifacts is the generated discovery snapshot: index.json plus
-// each skill's SKILL.md (or tar.gz) artifact. It is written by
-// cmd/gen-agent-skills-index from apps/cli/internal/skillsfs/skills, so the
-// served catalog is the same built-in catalog the CLI embeds.
+// agentSkillsIndex is the generated discovery index. It is written by
+// cmd/gen-agent-skills-index from the built-in skill catalog. The skill bodies
+// are not committed here: they are served from that same embedded catalog
+// (skillbundle/catalog.Builtin), so a large SKILL.md is committed once and the
+// index is the only artifact a reviewer has to read (product #1821).
 //
-//go:embed agent_skills
-var agentSkillsArtifacts embed.FS
+//go:embed agent_skills/index.json
+var agentSkillsIndex embed.FS
 
 // discoveryPaths are the public routes the discovery index advertises. They are
 // registered without authentication: the skills client fetches them before a
@@ -51,13 +53,13 @@ var (
 // fails the endpoint loudly instead of serving a partial catalog.
 func loadDiscovery() (discoveryCatalog, error) {
 	discoveryOnce.Do(func() {
-		discoveryData, discoveryErr = parseDiscovery(agentSkillsArtifacts)
+		discoveryData, discoveryErr = parseDiscovery(agentSkillsIndex, catalog.Builtin())
 	})
 	return discoveryData, discoveryErr
 }
 
-func parseDiscovery(fsys fs.FS) (discoveryCatalog, error) {
-	indexJSON, err := fs.ReadFile(fsys, "agent_skills/index.json")
+func parseDiscovery(indexFS, catalogFS fs.FS) (discoveryCatalog, error) {
+	indexJSON, err := fs.ReadFile(indexFS, "agent_skills/index.json")
 	if err != nil {
 		return discoveryCatalog{}, fmt.Errorf("reading embedded agent-skills index: %w", err)
 	}
@@ -69,23 +71,31 @@ func parseDiscovery(fsys fs.FS) (discoveryCatalog, error) {
 		return discoveryCatalog{}, fmt.Errorf("embedded agent-skills index has schema %q, want %q", index.Schema, agentskills.DiscoverySchemaURL)
 	}
 
-	catalog := discoveryCatalog{
+	// The artifacts are the catalog's own bytes: building the same snapshot the
+	// generator built is what makes the served SKILL.md match the digest the
+	// committed index names.
+	snapshot, err := agentskills.Build(catalogFS, ".")
+	if err != nil {
+		return discoveryCatalog{}, fmt.Errorf("building the built-in skill catalog: %w", err)
+	}
+
+	served := discoveryCatalog{
 		indexJSON: indexJSON,
 		skills:    make(map[string]agentskills.Entry, len(index.Skills)),
 		artifacts: make(map[string][]byte, len(index.Skills)),
 	}
 	for _, entry := range index.Skills {
-		data, err := fs.ReadFile(fsys, path.Join("agent_skills", entry.URL))
-		if err != nil {
-			return discoveryCatalog{}, fmt.Errorf("reading artifact for skill %q: %w", entry.Name, err)
+		data, ok := snapshot.Files[entry.URL]
+		if !ok {
+			return discoveryCatalog{}, fmt.Errorf("the built-in catalog has no artifact %q for skill %q", entry.URL, entry.Name)
 		}
 		if got := agentskills.Digest(data); got != entry.Digest {
 			return discoveryCatalog{}, fmt.Errorf("artifact for skill %q has digest %s, want %s", entry.Name, got, entry.Digest)
 		}
-		catalog.skills[entry.Name] = entry
-		catalog.artifacts[entry.URL] = data
+		served.skills[entry.Name] = entry
+		served.artifacts[entry.URL] = data
 	}
-	return catalog, nil
+	return served, nil
 }
 
 // AgentSkillsIndex handles GET /.well-known/agent-skills/index.json.
@@ -97,11 +107,11 @@ func parseDiscovery(fsys fs.FS) (discoveryCatalog, error) {
 // @Failure      500 {object} apperror.Error
 // @Router       /.well-known/agent-skills/index.json [get]
 func (h *Handler) AgentSkillsIndex(c *echo.Context) error {
-	catalog, err := loadDiscovery()
+	disc, err := loadDiscovery()
 	if err != nil {
 		return apperror.NewInternal("agent-skills discovery index is unavailable", err)
 	}
-	return c.Blob(http.StatusOK, "application/json; charset=utf-8", catalog.indexJSON)
+	return c.Blob(http.StatusOK, "application/json; charset=utf-8", disc.indexJSON)
 }
 
 // AgentSkillsArtifact handles GET /.well-known/agent-skills/:name/:file, the
@@ -120,16 +130,16 @@ func (h *Handler) AgentSkillsArtifact(c *echo.Context) error {
 	name := c.Param("name")
 	file := c.Param("file")
 
-	catalog, err := loadDiscovery()
+	disc, err := loadDiscovery()
 	if err != nil {
 		return apperror.NewInternal("agent-skills discovery index is unavailable", err)
 	}
 
-	entry, ok := catalog.skills[name]
+	entry, ok := disc.skills[name]
 	if !ok || path.Base(entry.URL) != file {
 		return apperror.NewNotFound("agent skill artifact", name+"/"+file)
 	}
-	data, ok := catalog.artifacts[entry.URL]
+	data, ok := disc.artifacts[entry.URL]
 	if !ok {
 		return apperror.NewNotFound("agent skill artifact", name+"/"+file)
 	}

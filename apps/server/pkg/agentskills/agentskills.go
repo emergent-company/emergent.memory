@@ -11,6 +11,12 @@
 // disagree about which skills ship in a release. They are build artifacts, not
 // hand-maintained files: cmd/gen-agent-skills-index writes them and
 // scripts/preflight/cli-skill-pin.sh fails when the committed copies drift.
+//
+// Only the index and the marketplace are committed. The skill bodies are not
+// copied into the server tree: the server serves them from the same embedded
+// catalog the CLI installs (skillbundle/catalog.Builtin), so a 200 KB skill
+// document is never committed a second time — a duplicated copy of that size is
+// not reviewable through GitHub's diff API (product #1821).
 package agentskills
 
 import (
@@ -20,6 +26,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -150,6 +157,50 @@ func Digest(data []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// VerifyIndex reports whether dir in fsys holds exactly the snapshot's index
+// and nothing else. This is what the generator's -check flag runs, because the
+// skill bodies are not committed: they are served from the embedded catalog, so
+// index.json is the only artifact on disk to compare.
+func VerifyIndex(snapshot *Snapshot, fsys fs.FS, dir string) error {
+	want, ok := snapshot.Files[IndexFile]
+	if !ok {
+		return fmt.Errorf("snapshot has no %s", IndexFile)
+	}
+	indexPath := path.Join(dir, IndexFile)
+
+	var problems []string
+	got, err := fs.ReadFile(fsys, indexPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		problems = append(problems, "missing "+IndexFile)
+	case err != nil:
+		return fmt.Errorf("reading %q: %w", indexPath, err)
+	case !bytes.Equal(got, want):
+		problems = append(problems, "out of date "+IndexFile)
+	}
+
+	// Only the index belongs on disk. A leftover skill body or archive is a
+	// stale artifact from a build that copied them into the tree.
+	walkErr := fs.WalkDir(fsys, dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || p == indexPath {
+			return nil
+		}
+		problems = append(problems, "unexpected "+strings.TrimPrefix(p, dir+"/"))
+		return nil
+	})
+	if walkErr != nil && !errors.Is(walkErr, fs.ErrNotExist) {
+		return fmt.Errorf("reading %q: %w", dir, walkErr)
+	}
+	if len(problems) > 0 {
+		sort.Strings(problems)
+		return fmt.Errorf("generated artifacts are stale: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
 // Verify reports whether the files under dir in fsys are exactly the snapshot's
 // artifacts. It reports every missing, extra and differing path so a stale
 // committed copy names what to regenerate.
@@ -205,7 +256,7 @@ func Verify(snapshot *Snapshot, fsys fs.FS, dir string) error {
 
 // BuildMarketplace generates the Claude Code marketplace from the same index,
 // pointing each plugin skill at a directory under skillsRoot (repository
-// relative, e.g. "apps/cli/internal/skillsfs/skills").
+// relative, e.g. "apps/server/pkg/skillbundle/catalog/builtin").
 func BuildMarketplace(index Index, skillsRoot, ownerName, ownerURL string) ([]byte, error) {
 	marketplace := Marketplace{
 		Name:  "emergent-memory",

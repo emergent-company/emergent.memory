@@ -214,7 +214,7 @@ pre-commit:
     - name: preflight-agent-skills-index
       tags: [sandbox]
       glob:
-        - "apps/cli/internal/skillsfs/**/*.md"
+        - "apps/server/pkg/skillbundle/catalog/builtin/**/*.md"
         - "apps/server/pkg/agentskills/**/*.go"
         - "apps/server/cmd/gen-agent-skills-index/**/*.go"
         - "apps/server/domain/skills/agent_skills/**"

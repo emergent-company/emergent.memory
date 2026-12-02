@@ -10,17 +10,17 @@
       "source": "./",
       "description": "Built-in Memory skills: graph, query, schemas, agents, blueprints, branches, journal, providers, onboarding, CLI reference, and issue reporting.",
       "skills": [
-        "./apps/cli/internal/skillsfs/skills/memory-agents",
-        "./apps/cli/internal/skillsfs/skills/memory-blueprints",
-        "./apps/cli/internal/skillsfs/skills/memory-branches",
-        "./apps/cli/internal/skillsfs/skills/memory-cli-reference",
-        "./apps/cli/internal/skillsfs/skills/memory-graph",
-        "./apps/cli/internal/skillsfs/skills/memory-issue-report",
-        "./apps/cli/internal/skillsfs/skills/memory-journal",
-        "./apps/cli/internal/skillsfs/skills/memory-onboard",
-        "./apps/cli/internal/skillsfs/skills/memory-providers",
-        "./apps/cli/internal/skillsfs/skills/memory-query",
-        "./apps/cli/internal/skillsfs/skills/memory-schemas"
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-agents",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-blueprints",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-branches",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-cli-reference",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-graph",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-issue-report",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-journal",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-onboard",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-providers",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-query",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-schemas"
       ]
     }
   ]
