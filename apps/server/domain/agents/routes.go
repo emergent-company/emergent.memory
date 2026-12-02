@@ -92,6 +92,7 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	workItemsRead.Use(authMiddleware.RequireAPITokenScopes("agents:read"))
 	workItemsRead.GET("", h.ListWorkItems)
 	workItemsRead.GET("/runs", h.ListBoardRuns)
+	workItemsRead.GET("/stats", h.GetWorkItemStats)
 	workItemsRead.GET("/:canonicalId", h.GetWorkItem)
 
 	workItemsWrite := workItems.Group("")

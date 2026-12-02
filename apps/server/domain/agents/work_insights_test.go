@@ -1,0 +1,312 @@
+package agents
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/labstack/echo/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/emergent-company/emergent.memory/domain/graph"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
+)
+
+var (
+	statsNow         = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	statsWindow      = 30 * 24 * time.Hour
+	statsWindowStart = statsNow.Add(-statsWindow)
+)
+
+// ver builds a single version row for a work item.
+func ver(canonical string, version int, status *string, at time.Time) *graph.GraphObject {
+	return &graph.GraphObject{
+		CanonicalID: uuid.MustParse(canonical),
+		Version:     version,
+		Status:      status,
+		CreatedAt:   at,
+		UpdatedAt:   at,
+	}
+}
+
+func dayCount(days []WorkItemActivityDay, date string) (created, completed, transitioned int) {
+	for _, d := range days {
+		if d.Date == date {
+			return d.Created, d.Completed, d.Transitioned
+		}
+	}
+	return 0, 0, 0
+}
+
+func TestComputeWorkItemStats_EmptyHistory(t *testing.T) {
+	stats := computeWorkItemStats(nil, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	require.Equal(t, 0, stats.CycleTime.Completed)
+	require.Equal(t, 0.0, stats.CycleTime.MeanHours)
+	require.Equal(t, 0.0, stats.CycleTime.P50Hours)
+	require.Equal(t, 0.0, stats.CycleTime.ThroughputPerWeek)
+	require.Empty(t, stats.Dwell.Phases)
+	require.Equal(t, 0.0, stats.Steps.Completed.Mean)
+	require.Equal(t, 0.0, stats.Steps.Open.Mean)
+	require.Len(t, stats.Activity.Days, 30)
+	require.Equal(t, 0, stats.Rework.Completed)
+	require.Equal(t, 0.0, stats.Rework.FirstPassYield)
+	require.Empty(t, stats.Backlog.Phases)
+}
+
+func TestComputeWorkItemStats_OneItemThroughAllPhases(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000001"
+	t0 := statsNow.Add(-10 * 24 * time.Hour)
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), t0),
+		ver(id, 2, strptr("review"), t0.Add(2*time.Hour)),
+		ver(id, 3, strptr("done"), t0.Add(10*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	// Cycle time: created→done = 10h, one completion.
+	require.Equal(t, 1, stats.CycleTime.Completed)
+	require.Equal(t, 10.0, stats.CycleTime.MeanHours)
+	require.Equal(t, 10.0, stats.CycleTime.P50Hours)
+	require.InDelta(t, 1.0/4.2857142857, stats.CycleTime.ThroughputPerWeek, 1e-9)
+
+	// Dwell: ready 2h, review 8h.
+	require.Len(t, stats.Dwell.Phases, 2)
+	ready := stats.Dwell.Phases[0]
+	require.Equal(t, "ready", ready.Phase)
+	require.Equal(t, 2.0, ready.MeanHours)
+	require.Equal(t, 1, ready.Count)
+	require.InDelta(t, 0.2, ready.ShareOfCycle, 1e-9)
+	review := stats.Dwell.Phases[1]
+	require.Equal(t, "review", review.Phase)
+	require.Equal(t, 8.0, review.MeanHours)
+	require.InDelta(t, 0.8, review.ShareOfCycle, 1e-9)
+
+	// Steps: 3 transitions (ready, review, done).
+	require.Equal(t, 3.0, stats.Steps.Completed.Mean)
+	require.Equal(t, 3.0, stats.Steps.Completed.P50)
+	require.Equal(t, 0.0, stats.Steps.Open.Mean)
+
+	// Rework: first pass.
+	require.Equal(t, 1, stats.Rework.Completed)
+	require.Equal(t, 0, stats.Rework.Reworked)
+	require.Equal(t, 1.0, stats.Rework.FirstPassYield)
+
+	// Activity: all events land on t0's date.
+	created, completed, transitioned := dayCount(stats.Activity.Days, t0.UTC().Format("2006-01-02"))
+	require.Equal(t, 1, created)
+	require.Equal(t, 1, completed)
+	require.Equal(t, 3, transitioned)
+
+	require.Empty(t, stats.Backlog.Phases)
+}
+
+func TestComputeWorkItemStats_Rework(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000002"
+	t0 := statsNow.Add(-5 * 24 * time.Hour)
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), t0),
+		ver(id, 2, strptr("review"), t0.Add(2*time.Hour)),
+		ver(id, 3, strptr("revision"), t0.Add(4*time.Hour)),
+		ver(id, 4, strptr("review"), t0.Add(6*time.Hour)),
+		ver(id, 5, strptr("done"), t0.Add(10*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	require.Equal(t, 5.0, stats.Steps.Completed.Mean)
+	require.Equal(t, 1, stats.Rework.Reworked)
+	require.Equal(t, 0.0, stats.Rework.FirstPassYield)
+
+	// Review visited twice: 2h then 4h.
+	var reviewDwell *WorkItemPhaseDwell
+	for i := range stats.Dwell.Phases {
+		if stats.Dwell.Phases[i].Phase == "review" {
+			reviewDwell = &stats.Dwell.Phases[i]
+		}
+	}
+	require.NotNil(t, reviewDwell)
+	require.Equal(t, 2, reviewDwell.Count)
+	require.Equal(t, 3.0, reviewDwell.MeanHours)
+	require.Equal(t, 3.0, reviewDwell.P50Hours)
+}
+
+func TestComputeWorkItemStats_OpenItemsAndBacklogBuckets(t *testing.T) {
+	const a = "00000000-0000-0000-0000-00000000000a"
+	const b = "00000000-0000-0000-0000-00000000000b"
+	versions := []*graph.GraphObject{
+		ver(a, 1, strptr("ready"), statsNow.Add(-100*24*time.Hour)),
+		ver(b, 1, strptr("review"), statsNow.Add(-10*24*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	// No completions in window.
+	require.Equal(t, 0, stats.CycleTime.Completed)
+
+	// Open steps: each has a single transition.
+	require.Equal(t, 1.0, stats.Steps.Open.Mean)
+	require.Equal(t, 1.0, stats.Steps.Open.P50)
+
+	// Backlog: ready has a 100-day-old item (90+), review a 10-day-old (8-30).
+	require.Len(t, stats.Backlog.Phases, 2)
+	ready := stats.Backlog.Phases[0]
+	require.Equal(t, "ready", ready.Phase)
+	require.Equal(t, 4, len(ready.Buckets))
+	require.Equal(t, 1, ready.Buckets[3].Count) // "90+"
+	review := stats.Backlog.Phases[1]
+	require.Equal(t, "review", review.Phase)
+	require.Equal(t, 1, review.Buckets[1].Count) // "8-30"
+}
+
+func TestComputeWorkItemStats_WindowUsesFullHistoryForCycleTime(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000003"
+	// Created 100d ago, moved to review 40d ago, done 5d ago: the done event is
+	// in-window, so the item counts, and its cycle time spans the full history.
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), statsNow.Add(-100*24*time.Hour)),
+		ver(id, 2, strptr("review"), statsNow.Add(-40*24*time.Hour)),
+		ver(id, 3, strptr("done"), statsNow.Add(-5*24*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	require.Equal(t, 1, stats.CycleTime.Completed)
+	require.Equal(t, 95.0*24.0, stats.CycleTime.MeanHours)
+
+	// The ready dwell spans the pre-window history (60 days).
+	require.Len(t, stats.Dwell.Phases, 2)
+	require.Equal(t, "ready", stats.Dwell.Phases[0].Phase)
+	require.Equal(t, 60.0*24.0, stats.Dwell.Phases[0].MeanHours)
+}
+
+func TestComputeWorkItemStats_CompletedOutsideWindowExcluded(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000004"
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), statsNow.Add(-100*24*time.Hour)),
+		ver(id, 2, strptr("done"), statsNow.Add(-60*24*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+	require.Equal(t, 0, stats.CycleTime.Completed)
+	require.Equal(t, 0.0, stats.Steps.Completed.Mean)
+	// Completed outside the window → not open either.
+	require.Equal(t, 0.0, stats.Steps.Open.Mean)
+	require.Empty(t, stats.Backlog.Phases)
+}
+
+func TestComputeWorkItemStats_RenamedPhases(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000005"
+	phases := AgentWorkStatusConfig{
+		Ready:      "ready",
+		InProgress: "in_progress",
+		Review:     "checking",
+		Revision:   "revision",
+		Blocked:    "blocked",
+		Done:       "closed",
+	}
+	t0 := statsNow.Add(-3 * 24 * time.Hour)
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), t0),
+		ver(id, 2, strptr("checking"), t0.Add(time.Hour)),
+		ver(id, 3, strptr("closed"), t0.Add(3*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, phases, statsNow, statsWindow)
+
+	// "closed" is recognised as done, "checking" as review — no hardcoding.
+	require.Equal(t, 1, stats.CycleTime.Completed)
+	require.Len(t, stats.Dwell.Phases, 2)
+	require.Equal(t, "ready", stats.Dwell.Phases[0].Phase)
+	require.Equal(t, "review", stats.Dwell.Phases[1].Phase)
+	require.Equal(t, 1, stats.Rework.Completed)
+}
+
+func TestResolveWorkPhases(t *testing.T) {
+	t.Run("empty defaults", func(t *testing.T) {
+		m := resolveWorkPhases(nil)
+		require.Equal(t, "done", m.Done)
+		require.Equal(t, "ready", m.Ready)
+		require.Equal(t, "review", m.Review)
+	})
+
+	t.Run("unanimous override", func(t *testing.T) {
+		defs := []*AgentDefinition{
+			{WorkConfig: AgentWorkConfig{Status: AgentWorkStatusConfig{Done: "closed", Review: "checking"}}},
+			{WorkConfig: AgentWorkConfig{Status: AgentWorkStatusConfig{Done: "closed", Review: "checking"}}},
+		}
+		m := resolveWorkPhases(defs)
+		require.Equal(t, "closed", m.Done)
+		require.Equal(t, "checking", m.Review)
+		require.Equal(t, "ready", m.Ready) // undeclared keeps default
+	})
+
+	t.Run("disagreement keeps default", func(t *testing.T) {
+		defs := []*AgentDefinition{
+			{WorkConfig: AgentWorkConfig{Status: AgentWorkStatusConfig{Done: "done"}}},
+			{WorkConfig: AgentWorkConfig{Status: AgentWorkStatusConfig{Done: "closed"}}},
+		}
+		m := resolveWorkPhases(defs)
+		require.Equal(t, "done", m.Done)
+	})
+}
+
+func TestParseWorkItemWindow(t *testing.T) {
+	d, err := parseWorkItemWindow("")
+	require.NoError(t, err)
+	require.Equal(t, 30*24*time.Hour, d)
+
+	for _, tc := range []struct {
+		in   string
+		want time.Duration
+	}{
+		{"7d", 7 * 24 * time.Hour},
+		{"30d", 30 * 24 * time.Hour},
+		{"90d", 90 * 24 * time.Hour},
+	} {
+		d, err := parseWorkItemWindow(tc.in)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, d)
+		require.Equal(t, tc.in, formatWorkItemWindow(d))
+	}
+
+	_, err = parseWorkItemWindow("nope")
+	require.Error(t, err)
+}
+
+// TestGetWorkItemStatsHandler_Validation pins the route sliver of the stats
+// endpoint: a missing project id and an invalid window are rejected with a 400
+// before the work-action service is reached (the handler has no workActions).
+func TestGetWorkItemStatsHandler_Validation(t *testing.T) {
+	t.Run("missing project id", func(t *testing.T) {
+		h := &Handler{}
+		e := echo.New()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		err := h.GetWorkItemStats(c)
+		require.Error(t, err)
+		var appErr *apperror.Error
+		require.ErrorAs(t, err, &appErr)
+		require.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
+	})
+
+	t.Run("invalid window", func(t *testing.T) {
+		h := &Handler{}
+		e := echo.New()
+		req := httptest.NewRequest(http.MethodGet, "/?window=99d", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		c.SetPathValues(echo.PathValues{{Name: "projectId", Value: "p1"}})
+
+		err := h.GetWorkItemStats(c)
+		require.Error(t, err)
+		var appErr *apperror.Error
+		require.ErrorAs(t, err, &appErr)
+		require.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
+	})
+}

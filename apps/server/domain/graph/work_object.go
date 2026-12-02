@@ -698,6 +698,27 @@ func (s *Service) ListWorkObjectsByStatus(ctx context.Context, projectID, status
 	return heads, nil
 }
 
+// ListWorkItemVersions returns every non-deleted version of board-enabled work
+// objects in a project whose canonical id is relevant to a stats window:
+// currently open (HEAD status != doneStatus) or last written at/after since.
+// Ordered by canonical id then version ascending. It backs the work-insights
+// stats endpoint (issue #1811).
+func (s *Service) ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*GraphObject, error) {
+	var pid *uuid.UUID
+	if projectID != "" {
+		p, err := uuid.Parse(projectID)
+		if err != nil {
+			return nil, err
+		}
+		pid = &p
+	}
+	boardRefs, err := s.repo.listBoardEnabledTypeRefs(ctx, pid)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.listBoardWorkObjectVersions(ctx, boardRefs, doneStatus, since)
+}
+
 // ListWorkItems returns the board projection of board-enabled work objects:
 // the HEAD joined to its latest run (execution status, failure class, run
 // count) via subject_object_id = canonical_id. status empty returns every

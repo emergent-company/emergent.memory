@@ -231,6 +231,10 @@ func (r *recordingWorkObjectStore) GetObjectTypeWorkConfig(ctx context.Context, 
 	return nil, nil
 }
 
+func (r *recordingWorkObjectStore) ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*graph.GraphObject, error) {
+	return nil, nil
+}
+
 func newClaimPool(store WorkObjectStore) *WorkerPool {
 	pool := NewWorkerPool(nil, nil, testAgentLogger(), 0, time.Second)
 	pool.SetWorkObjectStore(store)
