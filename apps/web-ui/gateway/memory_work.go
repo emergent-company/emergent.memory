@@ -217,6 +217,21 @@ func (m *MemoryClient) ListWorkItems(ctx context.Context, status, typeName strin
 	return env.Data, nil
 }
 
+// WorkItemStats reads the six work-item metric families — cycle time and
+// throughput, dwell per phase, steps per item, daily activity, rework and
+// backlog age — recomputed by the server from version history over window
+// (7d, 30d or 90d). Callers normalise the window first: the API answers 400 for
+// any other value.
+func (m *MemoryClient) WorkItemStats(ctx context.Context, window string) (*WorkItemStatsResponse, error) {
+	q := url.Values{}
+	q.Set("window", window)
+	var env successEnvelope[WorkItemStatsResponse]
+	if err := m.do(ctx, http.MethodGet, m.workItemsPath(ctx)+"/stats?"+q.Encode(), nil, &env); err != nil {
+		return nil, err
+	}
+	return &env.Data, nil
+}
+
 // ListWorkItemsWorkingOn returns the items an agent definition is executing
 // right now: the board projection of objects whose subject carries a live run
 // attributed to the definition, newest first. It backs the agent dashboard's

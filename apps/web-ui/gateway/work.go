@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -17,9 +18,13 @@ import (
 const (
 	workBoardSection    = "board"
 	workSettingsSection = "settings"
+	// workInsightsSection is the stats-only peer of the board: the board shows
+	// the items, this shows what happened to them (#1811). It lives under the
+	// Work group but reads a different endpoint and has its own window state.
+	workInsightsSection = "insights"
 )
 
-var workSections = []string{workBoardSection, workSettingsSection}
+var workSections = []string{workBoardSection, workInsightsSection, workSettingsSection}
 
 // workData is the payload for the global Work Board / Settings pages.
 type workData struct {
@@ -72,6 +77,19 @@ type workData struct {
 	// queue (the same "unknown is not healthy" rule the banner already follows
 	// for a failed agent read).
 	Queues []AgentQueueStat
+	// Insights is the Work → Insights payload: the six metric families over the
+	// selected window. The day series is split into InsightsDays (the current
+	// feed page) at load time, so paging is server-side and the template holds no
+	// page arithmetic or client-side state.
+	Insights           *WorkItemStatsResponse
+	InsightsWindow     string
+	InsightsPage       int
+	InsightsTotalPages int
+	InsightsTotalDays  int
+	InsightsDays       []WorkItemActivityDay
+	// InsightsErr is section-local: a failed stats read degrades the insights
+	// panel (with a retry affordance) instead of replacing the whole page.
+	InsightsErr error
 }
 
 // workRuleRow is one (agent, object type) rule in the aggregated table.
@@ -87,7 +105,7 @@ func (s *Server) uiWork(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, "/work/"+workBoardSection)
 }
 
-// uiWorkSection renders Work → Board or Work → Settings.
+// uiWorkSection renders Work → Board, Insights or Settings.
 func (s *Server) uiWorkSection(c echo.Context) error {
 	section := c.Param("section")
 	if !containsString(workSections, section) {
@@ -101,7 +119,18 @@ func (s *Server) uiWorkSection(c echo.Context) error {
 	if err := s.loadWorkData(c.Request().Context(), c, &data); err != nil {
 		data.LoadErr = userFacingError(err)
 	}
-	return s.page(c, pageTitle("Work"), WorkPage(data))
+	// A window switch or a feed page is a region swap, not a navigation: htmx
+	// asks the page URL (so the pushed address is reloadable) and names the
+	// insights region in HX-Target, and the response is that region alone.
+	if section == workInsightsSection && targetsResultsRegion(c.Request(), workInsightsRegionID) {
+		renderPartial(c.Response().Writer, c.Request(), workInsightsRegion(data))
+		return nil
+	}
+	title := "Work"
+	if section == workInsightsSection {
+		title = "Insights"
+	}
+	return s.page(c, pageTitle(title), WorkPage(data))
 }
 
 // loadWorkData loads the Work section's data. Board and Settings need different
@@ -111,10 +140,37 @@ func (s *Server) uiWorkSection(c echo.Context) error {
 // agent on every board render — and, once the board has a live stream, on every
 // re-render — so the two paths are separate.
 func (s *Server) loadWorkData(ctx context.Context, c echo.Context, data *workData) error {
-	if data.Section == workBoardSection {
+	switch data.Section {
+	case workBoardSection:
 		return s.loadWorkBoard(ctx, c, data)
+	case workInsightsSection:
+		return s.loadWorkInsights(ctx, c, data)
 	}
 	return s.loadWorkSettings(ctx, c, data)
+}
+
+// loadWorkInsights loads the stats payload for one window and slices its day
+// series into the requested feed page. The read is deliberately section-local: a
+// failure lands in InsightsErr so the page keeps its header and nav (and offers a
+// retry) rather than being swallowed by the page-level error state, which exists
+// for a section whose data IS the page.
+func (s *Server) loadWorkInsights(ctx context.Context, c echo.Context, data *workData) error {
+	data.InsightsWindow = normalizeWorkInsightsWindow(strings.TrimSpace(c.QueryParam("window")))
+	// A malformed page is page 1; workInsightsPage clamps it to the real range
+	// once the day count is known.
+	page, _ := strconv.Atoi(strings.TrimSpace(c.QueryParam("page")))
+	stats, err := s.memory.WorkItemStats(ctx, data.InsightsWindow)
+	if err != nil {
+		data.InsightsErr = userFacingError(err)
+		return nil
+	}
+	data.Insights = stats
+	days, page, total := workInsightsPage(stats.Activity.Days, page)
+	data.InsightsDays = days
+	data.InsightsPage = page
+	data.InsightsTotalPages = total
+	data.InsightsTotalDays = len(stats.Activity.Days)
+	return nil
 }
 
 // loadWorkSettings loads the aggregated rules and agent defaults.

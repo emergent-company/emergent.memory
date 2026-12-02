@@ -110,6 +110,16 @@ var sweptPages = []sweepPage{
 		},
 	},
 	{
+		name:   "work insights",
+		path:   "/work/insights",
+		setErr: func(f *fakeMemory, err error) { f.workItemStatsErr = err },
+		mount: func(s *Server) *echo.Echo {
+			e := echo.New()
+			e.GET("/work/:section", s.uiWorkSection)
+			return e
+		},
+	},
+	{
 		name:   "usage",
 		path:   "/usage",
 		setErr: func(f *fakeMemory, err error) { f.usageErr = err },

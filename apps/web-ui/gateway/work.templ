@@ -12,8 +12,8 @@ import (
 	ui "github.com/emergent-company/go-daisy/components/ui"
 )
 
-// WorkPage renders the global Work section: Board (matrix) and Settings
-// (aggregated rules + agent defaults).
+// WorkPage renders the global Work section: Board (matrix), Insights (stats) and
+// Settings (aggregated rules + agent defaults).
 templ WorkPage(data workData) {
 	if data.LoadErr != nil {
 		@layout.Container(layout.ContainerLG, nil) {
@@ -21,10 +21,19 @@ templ WorkPage(data workData) {
 		}
 	} else {
 		@layout.Container(layout.ContainerFull, nil) {
-			@pageHeader("Work", "Work", "How agents pick up and move work items across every object type.")
+			// The group must be a literal (header_contract_test): the sidebar
+			// owns the label, and a stale one renders a crumb with no
+			// destination.
+			if data.Section == workInsightsSection {
+				@pageHeader("Work", "Insights", "Cycle time, where it is spent, and what is ageing — read from the transitions recorded in each item's history.")
+			} else {
+				@pageHeader("Work", "Work", "How agents pick up and move work items across every object type.")
+			}
 			@flashToasts(data.FlashMsg, data.FlashErr)
 			if data.Section == workBoardSection {
 				@workBoardView(data)
+			} else if data.Section == workInsightsSection {
+				@workInsightsRegion(data)
 			} else {
 				@workSettingsView(data)
 			}
