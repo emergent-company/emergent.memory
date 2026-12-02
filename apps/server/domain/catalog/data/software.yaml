@@ -245,3 +245,69 @@ objectTypeSchemas:
       description: Project or vendor page.
   required:
   - name
+- name: GameServer
+  label: Game Server
+  description: A server that hosts a multiplayer game session that players connect to.
+  category: software
+  parent: Intangible
+  labels:
+  - game server
+  - multiplayer server
+  ui:
+    icon: tabler--device-gamepad
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Server name.
+    description:
+      type: string
+      description: What the server hosts and who plays on it.
+    game:
+      type: string
+      description: Game the server runs.
+    region:
+      type: string
+      description: Geographic region the server is hosted in.
+    max_players:
+      type: integer
+      description: Player capacity of the server.
+      minimum: 0
+      title: Max players
+    url:
+      type: url
+      description: Connection address or status page.
+  required:
+  - name
+- name: WebAPI
+  label: Web API
+  description: A programmatic interface exposed over HTTP for other software to call.
+  category: software
+  parent: Service
+  labels:
+  - web api
+  - web service
+  - http api
+  ui:
+    icon: lucide--code
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: API name.
+    description:
+      type: string
+      description: What the API exposes and what it is for.
+    api_version:
+      type: string
+      description: Version of the interface the record describes.
+      title: API version
+    url:
+      type: url
+      description: Base URL of the API.
+    documentation_url:
+      type: url
+      title: Documentation URL
+      description: Reference or specification page.
+  required:
+  - name
