@@ -512,3 +512,207 @@ objectTypeSchemas:
       description: Name of the organization reviewed as an employer.
   required:
   - name
+- name: MerchantReturnPolicy
+  label: Merchant Return Policy
+  description: A merchant's terms for returning purchased goods.
+  category: commerce
+  parent: Intangible
+  labels:
+  - return policy
+  - merchant return policy
+  - returns policy
+  ui:
+    icon: tabler--shopping-cart
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: Policy name.
+    return_days:
+      type: integer
+      description: Days after delivery within which a return is accepted.
+      minimum: 0
+      title: Return Window (days)
+    return_method:
+      type: string
+      description: How the return may be made.
+      enum:
+      - mail
+      - in_store
+      - both
+      title: Return Method
+    return_shipping_fee:
+      type: number
+      description: Fee charged for return shipping.
+      minimum: 0
+      title: Return Shipping Fee
+    price_currency:
+      type: currency
+      title: Currency
+      description: ISO 4217 currency code.
+  required:
+  - name
+- name: MerchantReturnPolicySeasonalOverride
+  label: Seasonal Return Policy Override
+  description: A temporary change to a merchant's return policy, such as an extended holiday window.
+  category: commerce
+  parent: Intangible
+  labels:
+  - seasonal return policy
+  - seasonal override
+  - holiday return policy
+  ui:
+    icon: tabler--calendar
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: Override name.
+    start_date:
+      type: date
+      title: Start date
+      description: First day the override applies (YYYY-MM-DD).
+    end_date:
+      type: date
+      title: End date
+      description: Last day the override applies (YYYY-MM-DD).
+    return_days:
+      type: integer
+      description: Days after delivery within which a return is accepted.
+      minimum: 0
+      title: Return Window (days)
+  required:
+  - name
+- name: OfferForLease
+  label: Offer for Lease
+  description: An offer to lease a property or product for a term rather than to buy it.
+  category: commerce
+  parent: Offer
+  labels:
+  - lease offer
+  - offer for lease
+  - rental offer
+  ui:
+    icon: lucide--key
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: Offer name.
+    price:
+      type: number
+      description: Rent charged per period.
+      minimum: 0
+    price_currency:
+      type: currency
+      title: Currency
+      description: ISO 4217 currency code.
+    lease_term:
+      type: string
+      description: Term of the lease, e.g. '12 months'.
+      title: Lease Term
+  required:
+  - name
+- name: OfferForPurchase
+  label: Offer for Purchase
+  description: An offer to sell a property or product outright.
+  category: commerce
+  parent: Offer
+  labels:
+  - purchase offer
+  - offer for purchase
+  - sale offer
+  ui:
+    icon: tabler--tag
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: Offer name.
+    price:
+      type: number
+      description: Sale price.
+      minimum: 0
+    price_currency:
+      type: currency
+      title: Currency
+      description: ISO 4217 currency code.
+    availability:
+      type: string
+      description: Stock availability.
+      enum:
+      - in_stock
+      - out_of_stock
+      - preorder
+      - discontinued
+  required:
+  - name
+- name: Demand
+  label: Demand
+  description: A need for a product or service that a person or organization wants met.
+  category: commerce
+  parent: Intangible
+  labels:
+  - demand
+  - market demand
+  ui:
+    icon: lucide--search
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Short statement of what is wanted.
+    description:
+      type: string
+      description: Why the demand exists and what would satisfy it.
+    demand_type:
+      type: string
+      description: Kind of demand, e.g. purchase, lease or subscription.
+      title: Demand Type
+    quantity:
+      type: number
+      description: How much is wanted.
+      minimum: 0
+    unit_text:
+      type: string
+      description: Unit the quantity is stated in.
+      title: Unit
+  required:
+  - name
+- name: MediaSubscription
+  label: Media Subscription
+  description: A recurring agreement that gives the subscriber access to a media service or collection.
+  category: commerce
+  parent: Intangible
+  labels:
+  - media subscription
+  - subscription
+  - content subscription
+  ui:
+    icon: lucide--bell
+    color: '#EC4899'
+  properties:
+    name:
+      type: string
+      description: Subscription name.
+    description:
+      type: string
+      description: What the subscription gives access to.
+    provider_name:
+      type: string
+      description: Company offering the subscription.
+      title: Provider Name
+    subscription_period:
+      type: string
+      description: Billing period, e.g. 'monthly' or 'annual'.
+      title: Subscription Period
+    price:
+      type: number
+      description: Amount charged per period.
+      minimum: 0
+    price_currency:
+      type: currency
+      title: Currency
+      description: ISO 4217 currency code.
+  required:
+  - name

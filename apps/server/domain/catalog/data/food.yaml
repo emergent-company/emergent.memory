@@ -177,3 +177,40 @@ objectTypeSchemas:
       description: Short description of the section.
   required:
   - name
+- name: FoodService
+  label: Food Service
+  description: A service that prepares or supplies food, such as a caterer or a meal delivery operation.
+  category: food
+  parent: Service
+  labels:
+  - food service
+  - catering service
+  - food provider
+  ui:
+    icon: tabler--chef-hat
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: Service name.
+    description:
+      type: string
+      description: What the service prepares and for whom.
+    service_type:
+      type: string
+      description: Kind of food service.
+      enum:
+      - catering
+      - delivery
+      - canteen
+      - other
+      title: Service Type
+    provider_name:
+      type: string
+      description: Business or organization running the service.
+      title: Provider Name
+    url:
+      type: url
+      description: Service or menu page.
+  required:
+  - name
