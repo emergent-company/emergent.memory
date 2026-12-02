@@ -594,6 +594,36 @@ func TestSchemaDiscoveryCardRendersStates(t *testing.T) {
 	}
 }
 
+// TestSchemaDiscoveryCardShowsCompletedRunWarning pins that a run which lost
+// part of its result is not presented as a clean completion. The server records
+// a failed relationship group as a warning on a completed job; the card must
+// show it, because the counts alone ("77 object types and 0 relationships
+// proposed") read like a normal result.
+func TestSchemaDiscoveryCardShowsCompletedRunWarning(t *testing.T) {
+	html := renderHTMLDev(t, schemaDiscoveryCard(&SchemaDiscoveryView{
+		Latest: &discoveryJob{
+			ID:       "j-warn",
+			Status:   "completed",
+			SchemaID: "pack-1",
+			Progress: discoveryProgress{
+				Warning: "relationship discovery incomplete (1 of 4 groups failed): group 4/4 (17 types): LLM call failed: model output truncated at the output token limit",
+			},
+			DiscoveredTypes:         []json.RawMessage{json.RawMessage(`{}`)},
+			DiscoveredRelationships: []json.RawMessage{},
+		},
+		DocumentCount: 3,
+	}))
+	for _, want := range []string{
+		`data-testid="schema-discovery-warning"`,
+		"relationship discovery incomplete",
+		"1 of 4 groups failed",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("completed card with a warning missing %q", want)
+		}
+	}
+}
+
 // TestSchemaDiscoveryCardDegradesOnLoadError pins that a failed job list only
 // disables that part of the card: the start action stays available.
 func TestSchemaDiscoveryCardDegradesOnLoadError(t *testing.T) {

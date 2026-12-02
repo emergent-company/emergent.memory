@@ -198,3 +198,92 @@ func TestReconcileComposesClassifierAndNormaliser(t *testing.T) {
 	require.Contains(t, film["properties"], "title",
 		"the spelling-only variant keeps its payload under the singular name")
 }
+
+// TestReconcileDiscoveredSchemaDropsInheritedConflictEndToEnd pins the whole path
+// a real run takes: discovered types (with the parent the catalogue assigned) →
+// the pack definitions → the inherited-declaration reconciliation. The three
+// ancestor sources are covered in one pack, because all three refused install
+// before it existed: an ancestor in the pack, one the pack does not carry but the
+// catalogue does (the install projects it), and one registered by the project.
+func TestReconcileDiscoveredSchemaDropsInheritedConflictEndToEnd(t *testing.T) {
+	svc := &Service{log: quietLogger()}
+	svc.SetTaxonomy([]ExistingType{
+		{Name: "Product", Parent: "Thing", Properties: map[string]any{"part_of": map[string]any{"type": "array"}}},
+		{Name: "Thing", Properties: map[string]any{
+			"identifier": map[string]any{"type": "array"},
+			"name":       map[string]any{"type": "string"},
+		}},
+	}, nil)
+	registered := []RegisteredType{
+		{
+			Name:       "BaseType",
+			Definition: json.RawMessage(`{"type":"object","properties":{"code":{"type":"string"}}}`),
+		},
+		{
+			// A registered row whose own parent is a catalogue type, and whose
+			// definition carries no `parent` key — the shape the registry stores,
+			// where the edge lives in the parent_type column. Its effective
+			// schema inherits Thing's identifier: array.
+			Name:       "Widget",
+			Parent:     "Thing",
+			Definition: json.RawMessage(`{"type":"object","properties":{}}`),
+		},
+	}
+
+	types := []DiscoveredType{
+		{TypeName: "Product", Parent: "Thing", Properties: map[string]any{
+			"part_of": map[string]any{"type": "array"},
+		}},
+		// In-pack ancestor: Product declares part_of as an array.
+		{TypeName: "Component", Parent: "Product", Properties: map[string]any{
+			"part_of": map[string]any{"type": "string"},
+			"mass":    map[string]any{"type": "number"},
+		}},
+		// Catalogue ancestor the pack does not carry: Thing declares identifier
+		// as an array.
+		{TypeName: "Gadget", Parent: "Thing", Properties: map[string]any{
+			"identifier": map[string]any{"type": "string"},
+		}},
+		// Registered ancestor the pack does not carry: BaseType declares code as
+		// a string.
+		{TypeName: "Sub", Parent: "BaseType", Properties: map[string]any{
+			"code": map[string]any{"type": "number"},
+		}},
+		// A registered ancestor two hops up: Widget's definition is silent about
+		// its edge, so only the row's parent_type column leads on to Thing.
+		{TypeName: "Gizmo", Parent: "Widget", Properties: map[string]any{
+			"identifier": map[string]any{"type": "string"},
+			"serial":     map[string]any{"type": "string"},
+		}},
+	}
+
+	got := svc.reconcileDiscoveredSchema(registered, nil, types, nil)
+
+	component := got.ObjectTypeSchemas["Component"].(map[string]any)
+	componentProps := component["properties"].(map[string]any)
+	if _, still := componentProps["part_of"]; still {
+		t.Error("Component kept a part_of that contradicts the in-pack ancestor")
+	}
+	require.Contains(t, componentProps, "mass", "an own property is not inherited and must stay")
+
+	gadget := got.ObjectTypeSchemas["Gadget"].(map[string]any)
+	if _, still := gadget["properties"].(map[string]any)["identifier"]; still {
+		t.Error("Gadget kept an identifier that contradicts the catalogue ancestor")
+	}
+
+	sub := got.ObjectTypeSchemas["Sub"].(map[string]any)
+	if _, still := sub["properties"].(map[string]any)["code"]; still {
+		t.Error("Sub kept a code that contradicts the registered ancestor")
+	}
+
+	gizmo := got.ObjectTypeSchemas["Gizmo"].(map[string]any)
+	gizmoProps := gizmo["properties"].(map[string]any)
+	if _, still := gizmoProps["identifier"]; still {
+		t.Error("Gizmo kept an identifier that contradicts Thing, the parent of its registered ancestor")
+	}
+	require.Contains(t, gizmoProps, "serial", "an own property is not inherited and must stay")
+
+	product := got.ObjectTypeSchemas["Product"].(map[string]any)
+	require.Contains(t, product["properties"], "part_of",
+		"the ancestor went through the pack as a definition of its own, so it is not touched")
+}

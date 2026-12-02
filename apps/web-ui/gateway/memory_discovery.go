@@ -15,6 +15,11 @@ type discoveryProgress struct {
 	CurrentStep int    `json:"current_step"`
 	TotalSteps  int    `json:"total_steps"`
 	Message     string `json:"message"`
+	// Warning is a non-fatal outcome the run recorded when it finished, such as
+	// a relationship phase that lost some of its groups. It is separate from
+	// Message because the card shows Message only while the run is in flight,
+	// and a completed run that lost part of its result must not read as clean.
+	Warning string `json:"warning,omitempty"`
 }
 
 // discoveryJob mirrors memory's JobListItem (GET
