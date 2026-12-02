@@ -200,8 +200,13 @@ func TestBatch19TypesAndFacets(t *testing.T) {
 	require.Len(t, batch19Types, 20)
 
 	names := make(map[string]bool, len(cat.Types))
+	// lowerNames answers the alias check the way the resolver does: the loader
+	// folds case, so an alias that differs from a type name only in case is still
+	// the same word.
+	lowerNames := make(map[string]bool, len(cat.Types))
 	for _, ty := range cat.Types {
 		names[ty.Name] = true
+		lowerNames[strings.ToLower(ty.Name)] = true
 	}
 
 	byName := make(map[string]Type, len(cat.Types))
@@ -237,7 +242,11 @@ func TestBatch19TypesAndFacets(t *testing.T) {
 		for _, alias := range ty.Labels {
 			require.Equal(t, strings.ToLower(alias), alias,
 				"%s alias %q must be lowercase", name, alias)
-			require.False(t, names[alias],
+			lowered := strings.ToLower(alias)
+			// An alias identical to its own type's name is redundant but harmless
+			// (the exact type name wins in the resolver anyway); the hazard is an
+			// alias that takes a word *another* installed type answers to.
+			require.False(t, lowerNames[lowered] && lowered != strings.ToLower(name),
 				"%s alias %q is also a type name; that word needs a migration", name, alias)
 		}
 

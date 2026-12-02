@@ -7,7 +7,7 @@ name: schemaorg
 # They share a file because they are read together — a broadcast service owns the
 # channels it transmits on, an employee is a person in an organization role, a
 # membership is a person in a program tier — and because the branch had no file.
-# Three of the four groups do not hang off Intangible in this catalogue: Service is
+# Two of the five groups do not hang off Intangible in this catalogue: Service is
 # anchored directly at Thing and Role is anchored directly at Thing, so only the
 # channels, the programs and the permits inherit Intangible here. Each type's
 # parent below is its schema.org parent, and the batch test pins that against the
@@ -526,9 +526,9 @@ objectTypeSchemas:
     description:
       type: string
       description: What the service provides and to whom.
-    service_operator:
+    provider_name:
       type: string
-      title: Service operator
+      title: Provider name
       description: Agency or office that delivers the service.
     jurisdiction:
       type: string
@@ -606,6 +606,7 @@ objectTypeSchemas:
       - active
       - expired
       - revoked
+      - suspended
       - pending
   required:
   - name
