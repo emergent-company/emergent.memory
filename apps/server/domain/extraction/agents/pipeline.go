@@ -414,42 +414,19 @@ func (p *ExtractionPipeline) createEntityProcessorAgent() (agent.Agent, error) {
 				)
 
 				// Parse the raw output
-				var entities []ExtractedEntity
-				switch v := rawEntitiesAny.(type) {
-				case string:
+				if v, ok := rawEntitiesAny.(string); ok {
 					p.log.Debug("raw entity string",
 						slog.Int("length", len(v)),
 						slog.String("first_500", v[:min(500, len(v))]),
 						slog.String("last_200", v[max(0, len(v)-200):]),
 					)
-					output, err := ParseEntityExtractionOutput(v)
-					if err != nil {
-						yield(nil, fmt.Errorf("failed to parse entity output: %w", err))
-						return
-					}
-					entities = output.Entities
-				case *EntityExtractionOutput:
-					entities = v.Entities
-				case map[string]any:
-					// Try to extract entities array from map
-					if entArr, ok := v["entities"].([]any); ok {
-						for _, e := range entArr {
-							data, _ := json.Marshal(e)
-							var entity ExtractedEntity
-							if err := json.Unmarshal(data, &entity); err == nil {
-								entities = append(entities, entity)
-							}
-						}
-					}
-				default:
-					data, _ := json.Marshal(v)
-					output, err := ParseEntityExtractionOutput(string(data))
-					if err != nil {
-						yield(nil, fmt.Errorf("failed to parse entity output from %T: %w", v, err))
-						return
-					}
-					entities = output.Entities
 				}
+				entities, decodeStats, err := decodeEntitiesFromAny(rawEntitiesAny)
+				if err != nil {
+					yield(nil, fmt.Errorf("failed to parse entity output: %w", err))
+					return
+				}
+				logTolerantDecode(p.log, span, "entity", decodeStats)
 
 				// Generate temp_ids for entities
 				existingIDs := make(map[string]bool)
@@ -634,39 +611,68 @@ func (p *ExtractionPipeline) readRelationshipsFromState(span trace.Span, state s
 		return nil
 	}
 
-	relationships, problem := parseRelationships(relsRaw)
+	relationships, problem, stats := parseRelationshipsWithStats(relsRaw)
 	if problem != "" {
 		p.log.Warn("relationship output unusable; continuing with zero relationships",
 			slog.String("problem", problem))
 		span.SetAttributes(attribute.Bool("memory.extraction.relationship_output_invalid", true))
 	}
+	logTolerantDecode(p.log, span, "relationship", stats)
 	return relationships
+}
+
+// logTolerantDecode reports a lenient decode that had to repair or drop elements.
+// A no-op on a clean response, so the log stays quiet in the normal case; when it
+// does fire it names exactly what was lost, which is the difference between "this
+// document produced 40 entities" and "it produced 39 and we know why" (#1826).
+func logTolerantDecode(log *slog.Logger, span trace.Span, kind string, stats tolerantDecodeStats) {
+	if stats.Empty() {
+		return
+	}
+	log.Warn("model output contained malformed elements; kept the rest",
+		slog.String("array", kind),
+		slog.Int("repaired_properties", stats.PropertiesRepaired),
+		slog.Int("dropped_elements", stats.Dropped),
+		slog.Bool("truncated", stats.Truncated),
+	)
+	span.SetAttributes(
+		attribute.Int("memory.extraction."+kind+".repaired_properties", stats.PropertiesRepaired),
+		attribute.Int("memory.extraction."+kind+".dropped_elements", stats.Dropped),
+	)
 }
 
 // parseRelationships normalises the relationship builder output. A non-empty
 // problem string means the output was unusable and the caller should degrade to
 // an empty set rather than failing the pipeline.
 func parseRelationships(relsRaw any) ([]ExtractedRelationship, string) {
+	rels, problem, _ := parseRelationshipsWithStats(relsRaw)
+	return rels, problem
+}
+
+// parseRelationshipsWithStats is parseRelationships plus the lenient-decode
+// counters, so a partially recovered relationship set is visible in the log
+// instead of looking like a clean empty one (#1826).
+func parseRelationshipsWithStats(relsRaw any) ([]ExtractedRelationship, string, tolerantDecodeStats) {
 	switch v := relsRaw.(type) {
 	case nil:
-		return nil, "output is nil"
+		return nil, "output is nil", tolerantDecodeStats{}
 	case []ExtractedRelationship:
-		return v, ""
+		return v, "", tolerantDecodeStats{}
 	case *RelationshipExtractionOutput:
-		return v.Relationships, ""
+		return v.Relationships, "", tolerantDecodeStats{}
 	case string:
-		output, err := ParseRelationshipExtractionOutput(v)
+		output, stats, err := ParseRelationshipExtractionOutputWithStats(v)
 		if err != nil {
-			return nil, "parse failed: " + err.Error()
+			return nil, "parse failed: " + err.Error(), stats
 		}
-		return output.Relationships, ""
+		return output.Relationships, "", stats
 	default:
 		data, _ := json.Marshal(v)
-		var output RelationshipExtractionOutput
-		if err := json.Unmarshal(data, &output); err != nil {
-			return nil, fmt.Sprintf("unmarshal %T: %v", v, err)
+		output, stats, err := ParseRelationshipExtractionOutputWithStats(string(data))
+		if err != nil {
+			return nil, fmt.Sprintf("unmarshal %T: %v", v, err), stats
 		}
-		return output.Relationships, ""
+		return output.Relationships, "", stats
 	}
 }
 

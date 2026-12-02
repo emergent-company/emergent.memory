@@ -221,43 +221,66 @@ func (f *EntityExtractorFactory) CreateAgentWithSchema(ctx context.Context, obje
 
 // ParseEntityExtractionOutput parses the entity extraction output from session state.
 func ParseEntityExtractionOutput(output any) (*EntityExtractionOutput, error) {
+	result, _, err := ParseEntityExtractionOutputWithStats(output)
+	return result, err
+}
+
+// ParseEntityExtractionOutputWithStats is ParseEntityExtractionOutput plus what a
+// lenient decode had to repair or drop. The pipeline logs those counts: without
+// them a document that lost one entity looks identical to one that lost them all
+// (#1826).
+func ParseEntityExtractionOutputWithStats(output any) (*EntityExtractionOutput, tolerantDecodeStats, error) {
 	if output == nil {
-		return nil, fmt.Errorf("output is nil")
+		return nil, tolerantDecodeStats{}, fmt.Errorf("output is nil")
 	}
 
 	// If it's already the right type, return it
 	if result, ok := output.(*EntityExtractionOutput); ok {
-		return result, nil
+		return result, tolerantDecodeStats{}, nil
 	}
 
-	// Try to parse as JSON string
-	if str, ok := output.(string); ok {
-		var result EntityExtractionOutput
-		_, truncated, err := decodeModelJSONMeta(str, &result)
+	// A raw model string and a re-marshalled value are decoded the same way —
+	// element by element — so one malformed entity costs itself, not the
+	// document.
+	var raw string
+	fromModelString := false
+	switch v := output.(type) {
+	case string:
+		raw = v
+		fromModelString = true
+	default:
+		data, err := json.Marshal(output)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse JSON: %w (response=%q)", err, previewModelOutput(str, 240))
+			return nil, tolerantDecodeStats{}, fmt.Errorf("failed to marshal output: %w", err)
 		}
-		// A truncated response that repairs to zero entities means the model
-		// stopped before producing any usable object. Treat it as a failure so
-		// the job retries instead of silently indexing nothing.
-		if truncated && len(result.Entities) == 0 {
-			return nil, fmt.Errorf("model output was truncated before any entities were parsed (response=%q)", previewModelOutput(str, 240))
-		}
-		return &result, nil
+		raw = string(data)
 	}
 
-	// Try to marshal and unmarshal for type conversion
-	data, err := json.Marshal(output)
+	entities, stats, err := decodeElementArray[ExtractedEntity](raw, "entities")
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal output: %w", err)
+		if fromModelString {
+			return nil, stats, fmt.Errorf("failed to parse JSON: %w (response=%q)", err, previewModelOutput(raw, 240))
+		}
+		// Kept distinct from the model-string path: this is a Go value that
+		// marshalled cleanly but does not have the shape of the output type.
+		return nil, stats, fmt.Errorf("failed to unmarshal output: %w", err)
 	}
 
-	var result EntityExtractionOutput
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal output: %w", err)
+	// A response that yields no usable entity is a failure the job must retry,
+	// never a document to index empty. Two ways to get here with nothing:
+	// the model stopped mid-value (truncation), or every element was malformed
+	// and skipped. Both previously failed — the second one dead-lettered — and
+	// returning an empty success instead would mark the document complete with
+	// total_items=0 and no retry.
+	if len(entities) == 0 && (stats.Truncated || stats.Dropped > 0) {
+		if stats.Dropped > 0 {
+			return nil, stats, fmt.Errorf("model output had %d unusable entities and no usable ones (truncated=%t) (response=%q)",
+				stats.Dropped, stats.Truncated, previewModelOutput(raw, 240))
+		}
+		return nil, stats, fmt.Errorf("model output was truncated before any entities were parsed (response=%q)", previewModelOutput(raw, 240))
 	}
 
-	return &result, nil
+	return &EntityExtractionOutput{Entities: entities}, stats, nil
 }
 
 // convertToObjectSchema converts a generic map to ObjectSchema.
