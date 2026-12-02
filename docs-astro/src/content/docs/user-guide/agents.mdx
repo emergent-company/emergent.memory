@@ -292,8 +292,81 @@ When that directory holds any of them, the command names them and prints the
 `--from-dir` command that imports the whole bundle, so a body-only import is
 never a silent loss.
 
-Any of these accepts `--project <project-id>` for a project-scoped skill, or
-`--org <org-id>` for an organization-scoped one.
+Any of these local forms accepts `--project <project-id>` for a project-scoped
+skill, or `--org <org-id>` for an organization-scoped one.
+
+**Install from where it lives**
+
+`import` also takes a source instead of a path. The server fetches it; your
+machine does not.
+
+```bash
+# GitHub shorthand: owner/repo, an optional @ref and an optional #path
+memory skills import github:anthropics/skills@v1.2.0#skills/pdf
+
+# The tree URL you already have open in a browser
+memory skills import https://github.com/anthropics/skills/tree/main/skills/pdf
+
+# An https archive (.zip or .tar.gz) on a host the server allows
+memory skills import https://skills.example.com/pdf.tar.gz
+
+# One entry in a well-known discovery index
+memory skills import https://skills.example.com/.well-known/agent-skills/index.json#pdf
+```
+
+Only GitHub and hosts an operator has allowlisted are supported. The shorthand
+and tree forms reach GitHub; the archive and index forms need a host on the
+server's allowlist, described below. The index format is the
+[agentskills.io](https://agentskills.io) discovery index.
+
+A source import is a review, not a write. The command resolves the source and
+prints the plan first: the commit, the license, each candidate's `action`
+(`create`, `replace` or `unchanged`), the files with their sizes and modes, the
+sandbox note when a bundle carries an executable, and any conflict. Nothing is
+written until you confirm.
+
+```bash
+# Print the plan and stop without installing
+memory skills import github:anthropics/skills#skills/pdf --dry-run
+
+# Skip the confirmation prompt
+memory skills import github:anthropics/skills#skills/pdf --yes
+```
+
+A run without `--yes` on a non-interactive terminal is refused rather than
+defaulted to yes. `unchanged` means the scope already holds this exact content
+and nothing is written, so re-running the same import is harmless. The same
+source at a newer commit is `replace`: the row is updated, not duplicated.
+
+A plan with a name conflict is refused as a whole, because the install is
+all-or-nothing. A ref that moves between the plan and the confirm is refused with
+both commits named, rather than installing a commit you did not review.
+
+`--select pdf,docx` narrows a tree holding several skills to the candidates you
+name, `--ref` names a branch, tag or commit for a shorthand source, and `--name`
+renames the result when exactly one candidate is selected.
+
+A source import with no scope flag installs into the **organisation** of the
+resolved project, and the plan says which; a local directory import keeps project
+scope. `--project <project-id>` and `--org <org-id>` name a destination
+explicitly either way.
+
+**Authentication and allowed hosts**
+
+`--token` is a GitHub credential. It reaches GitHub only, is never stored and
+appears in no output, and it is what a private repository needs — without one
+GitHub answers `404`, and the error names the token as the likely missing piece.
+A token on an archive or index source is refused locally rather than sent
+anywhere else.
+
+Archive and index sources are refused until an operator sets
+`SKILL_IMPORT_ALLOWED_HOSTS` on the server. It is empty by default, and it is a
+server setting, not a per-command flag. The refusal is a `400` and no request is
+made. An index entry that advertises another host is checked against the same
+list and refused with `422`.
+
+The server fetches a source, so the deployment's egress must reach GitHub or the
+allowlisted host; a local path is still read and uploaded by your client.
 
 **The frontmatter**
 
