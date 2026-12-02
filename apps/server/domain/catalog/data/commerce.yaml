@@ -716,3 +716,36 @@ objectTypeSchemas:
       description: ISO 4217 currency code.
   required:
   - name
+# Batch 21: a batch of like products, modelled as the placeholder Product
+# subclass schema.org uses when a document means "these units" rather than one
+# sellable good.
+- name: SomeProducts
+  label: Some Products
+  description: A batch or stock of products of the same kind, described as a group rather than one unit.
+  category: commerce
+  parent: Product
+  labels:
+  - some products
+  - product batch
+  - product lot
+  - stock lot
+  ui:
+    icon: tabler--package
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: Name of the batch or product group.
+    description:
+      type: string
+      description: What the batch contains and where it came from.
+    sku:
+      type: string
+      description: Stock-keeping unit or internal product code.
+    inventory_level:
+      type: integer
+      title: Inventory level
+      description: Units of the product currently in stock.
+      minimum: 0
+  required:
+  - name
