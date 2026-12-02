@@ -2,6 +2,7 @@ package discoveryjobs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -66,8 +67,8 @@ func TestTypeDiscoveryPromptKeepsExampleInstances(t *testing.T) {
 			t.Fatalf("prompt no longer requests example instances (%q)", want)
 		}
 	}
-	if !strings.Contains(prompt, "occurrences") {
-		t.Fatalf("prompt dropped the occurrence estimate")
+	if strings.Contains(prompt, "occurrences") {
+		t.Fatalf("prompt still asks for an occurrence estimate, which discovery discards")
 	}
 	if !strings.Contains(prompt, "no analysis, no prose") {
 		t.Fatalf("prompt does not forbid reasoning prose")
@@ -79,7 +80,7 @@ func TestTypeDiscoveryPromptKeepsExampleInstances(t *testing.T) {
 // proves the head and tail of a truncated document both survive, so a document
 // still contributes its opening and its conclusions.
 func TestTypeDiscoveryPromptTruncatesOversizeBatch(t *testing.T) {
-	svc := &Service{log: quietLogger(), maxInputChars: 2000}
+	svc := &Service{log: quietLogger(), maxInputChars: 9000}
 	doc := func(name string) DocumentContent {
 		return DocumentContent{
 			ID:       uuid.New(),
@@ -96,11 +97,14 @@ func TestTypeDiscoveryPromptTruncatesOversizeBatch(t *testing.T) {
 			t.Fatalf("prompt missing %q", want)
 		}
 	}
-	// Two documents share a 2000-character budget, so the bodies together stay
-	// near it; the rest of the prompt is instructions and headings. Untruncated
-	// bodies would add 10,000 characters and push the prompt past 5000.
-	if len(prompt) > 5000 {
-		t.Fatalf("prompt is %d characters, budget was 2000 for the document bodies", len(prompt))
+	// The 9000-character budget covers the whole prompt, so the two document
+	// bodies share what the instructions leave over. Untruncated bodies would
+	// add 10,000 characters on their own.
+	if len(prompt) > 9000 {
+		t.Fatalf("prompt is %d characters against a 9000-character budget", len(prompt))
+	}
+	if got := strings.Count(prompt, "x"); got > 9000 {
+		t.Fatalf("document bodies carried %d characters", got)
 	}
 }
 
@@ -121,25 +125,55 @@ func TestTypeDiscoveryPromptKeepsShortDocumentsWhole(t *testing.T) {
 }
 
 func TestDocumentCharBudget(t *testing.T) {
+	// fixed is the prompt's non-document spend: instructions plus the context
+	// sections. The budget covers the whole prompt, so it is subtracted first.
 	cases := []struct {
 		name  string
 		svc   *Service
 		docs  int
+		fixed int
 		want  int
 		label string
 	}{
-		{"default single document", &Service{}, 1, discoveryMaxDocumentChars, "one document is capped"},
-		{"default two documents", &Service{}, 2, discoveryMaxDocumentChars, "still capped"},
-		{"default five documents", &Service{}, 5, DefaultDiscoveryMaxInputChars / 5, "split evenly"},
-		{"override five documents", &Service{maxInputChars: 50_000}, 5, 10_000, "env override honoured"},
-		{"no documents", &Service{}, 0, DefaultDiscoveryMaxInputChars, "no batch uses the whole budget"},
+		{"default single document", &Service{}, 1, 0, discoveryMaxDocumentChars, "one document is capped"},
+		{"default two documents", &Service{}, 2, 0, discoveryMaxDocumentChars, "still capped"},
+		{"default five documents", &Service{}, 5, 0, DefaultDiscoveryMaxInputChars / 5, "split evenly"},
+		{"override five documents", &Service{maxInputChars: 50_000}, 5, 0, 10_000, "env override honoured"},
+		{"no documents", &Service{}, 0, 0, DefaultDiscoveryMaxInputChars, "no batch uses the whole budget"},
+		{"fixed context is subtracted", &Service{maxInputChars: 60_000}, 2, 20_000, 20_000, "context sections spend the budget too"},
+		{"context over budget is floored", &Service{maxInputChars: 10_000}, 2, 50_000, discoveryMinDocumentChars, "a floor, not a one-character document"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.svc.documentCharBudget(tc.docs); got != tc.want {
-				t.Fatalf("documentCharBudget(%d) = %d, want %d (%s)", tc.docs, got, tc.want, tc.label)
+			if got := tc.svc.documentCharBudget(tc.docs, tc.fixed); got != tc.want {
+				t.Fatalf("documentCharBudget(%d, %d) = %d, want %d (%s)", tc.docs, tc.fixed, got, tc.want, tc.label)
 			}
 		})
+	}
+}
+
+// TestTypeDiscoveryPromptBudgetCoversContextSections pins that a large
+// existing-types list eats into the document budget instead of pushing the whole
+// prompt past the model's window. A project with a few hundred registered types
+// is the realistic case: the prompt is assembled from the registry, not just
+// from documents.
+func TestTypeDiscoveryPromptBudgetCoversContextSections(t *testing.T) {
+	svc := &Service{log: quietLogger(), maxInputChars: 20_000}
+	existing := make([]ExistingType, 0, 200)
+	for i := 0; i < 200; i++ {
+		existing = append(existing, ExistingType{Name: fmt.Sprintf("RegisteredType%03d", i), Parent: "Thing", Description: "A registered type with a description of realistic length."})
+	}
+	doc := DocumentContent{ID: uuid.New(), Filename: "big.md", Content: strings.Repeat("z", 200_000)}
+
+	prompt := svc.buildTypeDiscoveryPrompt([]DocumentContent{doc}, "test purpose", 10, existing, nil)
+
+	// The context section alone is ~20k characters here, so the document body
+	// must be cut to the floor rather than spend the whole 20k itself.
+	if got := strings.Count(prompt, "z"); got >= 2000 {
+		t.Fatalf("document body kept %d characters despite a 20000-character total budget", got)
+	}
+	if !strings.Contains(prompt, "RegisteredType199") {
+		t.Fatalf("the existing-types section was dropped from the prompt")
 	}
 }
 
@@ -156,5 +190,52 @@ func TestTruncateForPromptIsRuneSafe(t *testing.T) {
 		if len(got) > budget {
 			t.Fatalf("budget %d produced %d bytes", budget, len(got))
 		}
+	}
+}
+
+// TestChunkTypesBoundsRelationshipCalls pins the relationship-discovery fix:
+// the answer's size grows with the type count, so a 77-type run (a real one)
+// must become several bounded calls instead of one call that overflows the
+// output budget and yields no relationships at all.
+func TestChunkTypesBoundsRelationshipCalls(t *testing.T) {
+	types := make([]DiscoveredType, 77)
+	for i := range types {
+		types[i] = DiscoveredType{TypeName: fmt.Sprintf("Type%02d", i)}
+	}
+
+	groups := chunkTypes(types, discoveryRelationshipTypesPerCall)
+
+	if want := 4; len(groups) != want {
+		t.Fatalf("77 types became %d groups, want %d", len(groups), want)
+	}
+	seen := make(map[string]bool, len(types))
+	for i, group := range groups {
+		if len(group) > discoveryRelationshipTypesPerCall {
+			t.Fatalf("group %d carries %d types, cap is %d", i, len(group), discoveryRelationshipTypesPerCall)
+		}
+		if len(group) == 0 {
+			t.Fatalf("group %d is empty", i)
+		}
+		for _, ty := range group {
+			if seen[ty.TypeName] {
+				t.Fatalf("type %q appears in more than one group", ty.TypeName)
+			}
+			seen[ty.TypeName] = true
+		}
+	}
+	if len(seen) != len(types) {
+		t.Fatalf("groups cover %d types, want %d", len(seen), len(types))
+	}
+}
+
+func TestChunkTypesHandlesEdges(t *testing.T) {
+	if got := chunkTypes(nil, 20); len(got) != 0 {
+		t.Fatalf("nil slice produced %d groups", len(got))
+	}
+	if got := chunkTypes([]DiscoveredType{{TypeName: "A"}}, 20); len(got) != 1 || len(got[0]) != 1 {
+		t.Fatalf("one type produced %d groups", len(got))
+	}
+	if got := chunkTypes([]DiscoveredType{{TypeName: "A"}}, 0); len(got) != 1 {
+		t.Fatalf("a non-positive size must still bound progress, got %d groups", len(got))
 	}
 }

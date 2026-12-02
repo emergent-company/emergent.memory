@@ -542,6 +542,16 @@ func (m *openaiCompatibleModel) applyThinkingToggle(body *openaiRequest, hasTool
 		return
 	}
 
+	// A tool-less request only gets a toggle when something says the model
+	// actually reasons: an explicit vendor compat, or a model name the default
+	// heuristic recognises. Before the toggle was hoisted out of the tools
+	// branch a tool-less request never carried one, and guessing
+	// chat_template_kwargs for an unrelated provider's model would send a field
+	// that provider may reject.
+	if !hasTools && m.compat.ThinkingStyle == "" && !isDeepSeekModel(m.modelName) {
+		return
+	}
+
 	// Resolve the vendor's thinking-toggle mechanism. The zero value reproduces
 	// the legacy model-name heuristic (deepseek → top-level "thinking", otherwise
 	// chat_template_kwargs).

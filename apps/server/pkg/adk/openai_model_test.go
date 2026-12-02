@@ -914,6 +914,22 @@ func TestOpenAICompatibleModel_ThinkingDisabledWithoutTools(t *testing.T) {
 	assert.Nil(t, captured.ChatTemplateKwargs, "chat_template_kwargs must not be set for deepseek")
 }
 
+// TestOpenAICompatibleModel_ThinkingOptOutIgnoredForUnknownToolLessModel pins the
+// guard that keeps the hoisted toggle from changing unrelated providers: a model
+// the heuristic does not recognise as a reasoning model, reached without vendor
+// compat, must not suddenly receive chat_template_kwargs on a tool-less request.
+func TestOpenAICompatibleModel_ThinkingOptOutIgnoredForUnknownToolLessModel(t *testing.T) {
+	captured := captureOpenAIRequestWithoutTools(t, "some-instruct-model", func(m model.LLM) {
+		tc, ok := m.(ThinkingConfigurator)
+		require.True(t, ok, "model must expose the thinking toggle")
+		off := false
+		tc.SetEnableThinking(&off)
+	})
+
+	assert.Nil(t, captured.Thinking, "no top-level thinking field for an unrecognised model")
+	assert.Nil(t, captured.ChatTemplateKwargs, "no chat_template_kwargs for an unrecognised model")
+}
+
 // captureOpenAIRequestWithoutTools posts one tool-less request to a stub
 // provider and returns the decoded body. configure, when non-nil, runs against
 // the model before the call so a test can set its thinking toggle.

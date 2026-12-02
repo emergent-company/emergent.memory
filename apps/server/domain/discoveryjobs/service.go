@@ -68,6 +68,13 @@ const DefaultDiscoveryMaxInputChars = 96_000
 // prompt, so a single-document batch cannot spend the whole budget on itself.
 const discoveryMaxDocumentChars = 48_000
 
+// discoveryMinDocumentChars is the floor below which one document is not
+// truncated further. It only binds when the instruction and context sections
+// alone already fill DISCOVERY_MAX_INPUT_CHARS, which is a configuration error:
+// the prompt then exceeds the model window and fails loudly, rather than
+// silently sending one-character documents and discovering nothing.
+const discoveryMinDocumentChars = 2_000
+
 // Bounded retry for one LLM call. A transient gateway fault (EOF, timeout,
 // 429/5xx) is worth another attempt, but not indefinitely: after the attempts
 // below are spent the error surfaces and the batch is counted failed. The
@@ -1528,16 +1535,18 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	if relationshipDiscoveryEnabled(config.IncludeRelationships, len(refinedTypes)) {
 		relationships, err = s.discoverRelationships(ctx, jobID, refinedTypes, job.KBPurpose)
 		if err != nil {
-			s.log.Warn("relationship discovery failed, continuing without relationships", logger.Error(err))
-			relationships = []DiscoveredRelationship{}
-		} else {
-			// Symmetric with refineAndMergeTypes: a relationship the model is not
-			// confident about is not grounded enough to auto-apply, so it is left
-			// out of the refined output rather than installed as fact.
-			relationships = filterRelationshipsByConfidence(relationships, config.MinConfidence)
-			// Snap invented edge names onto the catalog relationship vocabulary.
-			relationships = s.normalizeRelationshipTypes(relationships)
+			// Partial results are kept: the type list is the job's primary
+			// output and a failed relationship group must not discard the edges
+			// the other groups found. The error still names what was lost.
+			s.log.Warn("relationship discovery incomplete", logger.Error(err), slog.Int("relationships", len(relationships)))
+			err = nil
 		}
+		// Symmetric with refineAndMergeTypes: a relationship the model is not
+		// confident about is not grounded enough to auto-apply, so it is left
+		// out of the refined output rather than installed as fact.
+		relationships = filterRelationshipsByConfidence(relationships, config.MinConfidence)
+		// Snap invented edge names onto the catalog relationship vocabulary.
+		relationships = s.normalizeRelationshipTypes(relationships)
 	}
 
 	// Step 5: Create memory schema
@@ -1976,54 +1985,28 @@ func (s *Service) effectiveTypeBudget(typeBudget int) int {
 // model's input limit.
 func (s *Service) buildTypeDiscoveryPrompt(docs []DocumentContent, kbPurpose string, typeBudget int, existingTypes, hints []ExistingType) string {
 	budget := s.effectiveTypeBudget(typeBudget)
-	perDoc := s.documentCharBudget(len(docs))
+	existingSection := buildExistingTypesSection(existingTypes)
+	hintSection := buildTypeHintsSection(hints)
+	// The budget bounds the whole prompt, not the documents alone: the
+	// instruction block, the project's existing types and the catalogue hints
+	// are input the model pays for too, and a project with a large registry can
+	// fill the model's window before a single document is attached. Measuring
+	// the shell with empty sections leaves exactly the remainder for document
+	// text.
+	shell := len(fmt.Sprintf(discoveryTypePromptTemplate, kbPurpose, budget, "", "", ""))
+	perDoc := s.documentCharBudget(len(docs), shell+len(existingSection)+len(hintSection))
+
 	var combinedContent strings.Builder
 	for _, doc := range docs {
 		fmt.Fprintf(&combinedContent, "=== %s ===\n%s\n\n", doc.Filename, truncateForPrompt(doc.Content, perDoc))
 	}
 
-	existingSection := ""
-	if len(existingTypes) > 0 {
-		var eb strings.Builder
-		eb.WriteString("The knowledge base already tracks these entity types. Reuse one of these names when the documents describe the same kind of entity; only propose a NEW type name for a genuinely new kind of entity:\n")
-		for _, e := range existingTypes {
-			// The parent is context, not an instruction: the model is told where
-			// an existing type already sits, and still never chooses a parent for
-			// a type it proposes (the catalogue owns that edge — applyCatalogParents).
-			switch {
-			case e.Parent != "" && e.Description != "":
-				fmt.Fprintf(&eb, "- %s (parent: %s): %s\n", e.Name, e.Parent, e.Description)
-			case e.Parent != "":
-				fmt.Fprintf(&eb, "- %s (parent: %s)\n", e.Name, e.Parent)
-			case e.Description != "":
-				fmt.Fprintf(&eb, "- %s: %s\n", e.Name, e.Description)
-			default:
-				fmt.Fprintf(&eb, "- %s\n", e.Name)
-			}
-		}
-		existingSection = eb.String()
-	}
+	return fmt.Sprintf(discoveryTypePromptTemplate, kbPurpose, budget, existingSection, hintSection, combinedContent.String())
+}
 
-	hintSection := ""
-	if len(hints) > 0 {
-		var hb strings.Builder
-		hb.WriteString("\nThese canonical types are available and lexically match these documents. When the documents describe one of them, reuse the exact name and do not invent a synonym; propose a new name only when none of them fits:\n")
-		for _, h := range hints {
-			switch {
-			case h.Parent != "" && h.Description != "":
-				fmt.Fprintf(&hb, "- %s (parent: %s): %s\n", h.Name, h.Parent, h.Description)
-			case h.Parent != "":
-				fmt.Fprintf(&hb, "- %s (parent: %s)\n", h.Name, h.Parent)
-			case h.Description != "":
-				fmt.Fprintf(&hb, "- %s: %s\n", h.Name, h.Description)
-			default:
-				fmt.Fprintf(&hb, "- %s\n", h.Name)
-			}
-		}
-		hintSection = hb.String()
-	}
-
-	return fmt.Sprintf(`You are analyzing a knowledge base with the following purpose:
+// discoveryTypePromptTemplate is the type-discovery instruction block, kept out
+// of the builder so its own length can be measured against the input budget.
+const discoveryTypePromptTemplate = `You are analyzing a knowledge base with the following purpose:
 
 %s
 
@@ -2043,7 +2026,6 @@ For each type, provide:
 - inferred_schema: A JSON schema describing the properties of this type. Properties that reference another entity type should use {"type": "string", "description": "reference to <TypeName>"} — do NOT embed the full object inline.
 - example_instances: 2-3 example instances from the documents
 - confidence: How confident you are about this type (0-1)
-- occurrences: Estimate how many times this type appears
 
 Documents:
 %s
@@ -2057,25 +2039,31 @@ Return ONLY a JSON object with this structure (no markdown, no code blocks):
       "description": "...",
       "inferred_schema": {...},
       "example_instances": [...],
-      "confidence": 0.9,
-      "occurrences": 5
+      "confidence": 0.9
     }
   ]
-}`, kbPurpose, budget, existingSection, hintSection, combinedContent.String())
-}
+}`
 
 // documentCharBudget is how many characters of each document a prompt may
-// carry: the run budget split evenly across the batch, capped so a single
-// document cannot spend the whole of it.
-func (s *Service) documentCharBudget(docs int) int {
+// carry. fixedChars is everything the prompt already spends on instructions and
+// context sections: the run budget is the whole prompt's, so only what is left
+// may go to document text. The result is capped so a single document cannot
+// spend the whole of it, and floored so a prompt is never built with unusable
+// document stubs (a context section that alone fills the budget is a
+// configuration error, and sending a one-character document hides it).
+func (s *Service) documentCharBudget(docs, fixedChars int) int {
 	budget := s.maxInputChars
 	if budget <= 0 {
 		budget = DefaultDiscoveryMaxInputChars
 	}
-	if docs < 1 {
-		return budget
+	available := budget - fixedChars
+	if available < discoveryMinDocumentChars*docs {
+		available = discoveryMinDocumentChars * docs
 	}
-	per := budget / docs
+	if docs < 1 {
+		return available
+	}
+	per := available / docs
 	if per > discoveryMaxDocumentChars {
 		per = discoveryMaxDocumentChars
 	}
@@ -2083,6 +2071,55 @@ func (s *Service) documentCharBudget(docs int) int {
 		per = 1
 	}
 	return per
+}
+
+// buildExistingTypesSection renders the project's already-registered types as
+// prompt context: the model is told which names it should reuse. The parent is
+// context, not an instruction — the model still never chooses a parent for a
+// type it proposes (the catalogue owns that edge — applyCatalogParents).
+func buildExistingTypesSection(existingTypes []ExistingType) string {
+	if len(existingTypes) == 0 {
+		return ""
+	}
+	var eb strings.Builder
+	eb.WriteString("The knowledge base already tracks these entity types. Reuse one of these names when the documents describe the same kind of entity; only propose a NEW type name for a genuinely new kind of entity:\n")
+	for _, e := range existingTypes {
+		switch {
+		case e.Parent != "" && e.Description != "":
+			fmt.Fprintf(&eb, "- %s (parent: %s): %s\n", e.Name, e.Parent, e.Description)
+		case e.Parent != "":
+			fmt.Fprintf(&eb, "- %s (parent: %s)\n", e.Name, e.Parent)
+		case e.Description != "":
+			fmt.Fprintf(&eb, "- %s: %s\n", e.Name, e.Description)
+		default:
+			fmt.Fprintf(&eb, "- %s\n", e.Name)
+		}
+	}
+	return eb.String()
+}
+
+// buildTypeHintsSection renders the catalogue types whose names lexically match
+// the batch, so the model reuses a canonical name instead of inventing a
+// synonym for a type the catalogue already has.
+func buildTypeHintsSection(hints []ExistingType) string {
+	if len(hints) == 0 {
+		return ""
+	}
+	var hb strings.Builder
+	hb.WriteString("\nThese canonical types are available and lexically match these documents. When the documents describe one of them, reuse the exact name and do not invent a synonym; propose a new name only when none of them fits:\n")
+	for _, h := range hints {
+		switch {
+		case h.Parent != "" && h.Description != "":
+			fmt.Fprintf(&hb, "- %s (parent: %s): %s\n", h.Name, h.Parent, h.Description)
+		case h.Parent != "":
+			fmt.Fprintf(&hb, "- %s (parent: %s)\n", h.Name, h.Parent)
+		case h.Description != "":
+			fmt.Fprintf(&hb, "- %s: %s\n", h.Name, h.Description)
+		default:
+			fmt.Fprintf(&hb, "- %s\n", h.Name)
+		}
+	}
+	return hb.String()
 }
 
 // truncateForPrompt cuts content to at most budget bytes, keeping the head and
@@ -2094,9 +2131,14 @@ func truncateForPrompt(content string, budget int) string {
 	if budget <= 0 || len(content) <= budget {
 		return content
 	}
-	const markerReserve = 48
+	// markerReserve covers the omission marker itself, whose longest form
+	// carries a 19-digit count, plus the newlines around it, so the returned
+	// string never exceeds budget.
+	const markerReserve = 64
 	keep := budget - markerReserve
 	if keep < 2 {
+		// Too small for a marker and two bodies: return the head alone and let
+		// the caller's floor (discoveryMinDocumentChars) prevent this in practice.
 		return clipStart(content, budget)
 	}
 	head := keep * 3 / 4
@@ -2193,7 +2235,6 @@ func (s *Service) parseTypeDiscoveryResponse(response string) ([]DiscoveredType,
 			InferredSchema   map[string]any `json:"inferred_schema"`
 			ExampleInstances []any          `json:"example_instances"`
 			Confidence       float32        `json:"confidence"`
-			Occurrences      int            `json:"occurrences"`
 		} `json:"discovered_types"`
 	}
 
@@ -2218,7 +2259,13 @@ func (s *Service) parseTypeDiscoveryResponse(response string) ([]DiscoveredType,
 			Properties:         properties,
 			RequiredProperties: required,
 			ExampleInstances:   t.ExampleInstances,
-			Frequency:          t.Occurrences,
+			// The model is no longer asked for an occurrence estimate: it was
+			// requested and then discarded when the pack is written, and each
+			// field it emits costs output budget the answer already overruns.
+			// The example count is what the pack stores, so ranking by it here
+			// keeps discovery's own ordering consistent with what it installs
+			// (#1791).
+			Frequency: len(t.ExampleInstances),
 		})
 	}
 
@@ -2743,30 +2790,62 @@ func (s *Service) discoverRelationships(ctx context.Context, jobID uuid.UUID, ty
 		span.SetAttributes(attribute.String("error", "modelFactory is nil"))
 		return nil, fmt.Errorf("LLM provider not configured")
 	}
-
-	// The prompt names each type's properties: they are the evidence that links
-	// two types. A table whose Episode rows carry a Guest column is what makes
-	// "a guest appears in an episode" inferable from a prompt that never sees
-	// the document text (#234).
-	prompt := s.buildRelationshipDiscoveryPrompt(types, kbPurpose)
-
-	span.SetAttributes(attribute.Int("prompt_length", len(prompt)))
-	response, err := s.completeWithLLM(ctx, prompt)
-	if err != nil {
-		span.SetAttributes(attribute.String("error", err.Error()))
-		return nil, fmt.Errorf("LLM call failed: %w", err)
+	if len(types) == 0 {
+		return nil, nil
 	}
-	span.SetAttributes(attribute.Int("response_length", len(response)))
 
-	// Parse response
-	relationships, err := s.parseRelationshipDiscoveryResponse(response)
-	if err != nil {
-		span.SetAttributes(attribute.String("error", fmt.Sprintf("parse: %s", err.Error())))
-		return nil, fmt.Errorf("failed to parse LLM response: %w", err)
+	// One call per group of types, not one call for the project. The prompt
+	// lists every type with its properties and the answer must name an edge for
+	// each related pair, so the response grows with the square of the type
+	// count: a single call over 77 types exceeded the 8k output budget, and
+	// because the whole call failed the job completed with 77 types and zero
+	// relationships.
+	groups := chunkTypes(types, discoveryRelationshipTypesPerCall)
+	s.log.Info("discovering relationships in groups", slog.Int("groups", len(groups)))
+
+	relationships := make([]DiscoveredRelationship, 0, len(types))
+	seen := make(map[string]struct{}, len(types))
+	var failures []string
+	var promptChars, responseChars int
+	for i, group := range groups {
+		// The prompt names each type's properties: they are the evidence that
+		// links two types. A table whose Episode rows carry a Guest column is
+		// what makes "a guest appears in an episode" inferable from a prompt
+		// that never sees the document text (#234).
+		prompt := s.buildRelationshipDiscoveryPrompt(group, kbPurpose)
+		promptChars += len(prompt)
+		response, err := s.completeWithLLM(ctx, prompt)
+		if err != nil {
+			// A failed group must not discard the edges the others found: the
+			// type list comes from an earlier step and is already saved.
+			failures = append(failures, fmt.Sprintf("group %d/%d (%d types): %v", i+1, len(groups), len(group), err))
+			continue
+		}
+		responseChars += len(response)
+		parsed, err := s.parseRelationshipDiscoveryResponse(response)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("group %d/%d (%d types): parse: %v", i+1, len(groups), len(group), err))
+			continue
+		}
+		for _, r := range parsed {
+			// Groups do not overlap, but the same edge can be proposed from
+			// either end, so key on the full triple.
+			key := strings.ToLower(r.SourceType) + "\x00" + strings.ToLower(r.RelationType) + "\x00" + strings.ToLower(r.TargetType)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			relationships = append(relationships, r)
+		}
 	}
-	span.SetAttributes(attribute.Int("relationship_count_discovered", len(relationships)))
+	span.SetAttributes(
+		attribute.Int("prompt_length", promptChars),
+		attribute.Int("response_length", responseChars),
+		attribute.Int("relationship_count_discovered", len(relationships)),
+	)
 
-	// Save relationships
+	// Save what was found even when a group failed: the failed group's edges
+	// are missing, but the others are real and the job report should show them.
 	relsArray := make(JSONArray, len(relationships))
 	for i, r := range relationships {
 		relsArray[i] = map[string]any{
@@ -2779,11 +2858,38 @@ func (s *Service) discoverRelationships(ctx context.Context, jobID uuid.UUID, ty
 		}
 	}
 	if err := s.repo.SaveDiscoveredRelationships(ctx, jobID, relsArray); err != nil {
-		return nil, err
+		return relationships, err
 	}
 
 	s.log.Info("discovered relationships", slog.Int("count", len(relationships)))
+	if len(failures) > 0 {
+		msg := fmt.Sprintf("relationship discovery incomplete (%d of %d groups failed): %s", len(failures), len(groups), strings.Join(failures, "; "))
+		span.SetAttributes(attribute.String("error", msg))
+		return relationships, errors.New(msg)
+	}
 	return relationships, nil
+}
+
+// discoveryRelationshipTypesPerCall bounds how many entity types one
+// relationship-discovery call is asked about. It is a bound on the *answer*:
+// every type pair is a candidate edge, so the response grows with the type
+// count while the output budget does not.
+const discoveryRelationshipTypesPerCall = 20
+
+// chunkTypes splits types into consecutive groups of at most size.
+func chunkTypes(types []DiscoveredType, size int) [][]DiscoveredType {
+	if size < 1 {
+		size = 1
+	}
+	groups := make([][]DiscoveredType, 0, (len(types)+size-1)/size)
+	for start := 0; start < len(types); start += size {
+		end := start + size
+		if end > len(types) {
+			end = len(types)
+		}
+		groups = append(groups, types[start:end])
+	}
+	return groups
 }
 
 // relationshipTypeAliases maps common invented/legacy edge names onto the
@@ -3260,6 +3366,12 @@ func (s *Service) reconcileDiscoveredSchema(
 		}
 		relationshipSchemas[name] = schema
 	}
+
+	// A catalogue parent is assigned after the model has written a type's
+	// properties, so a child can contradict an inherited declaration. The install
+	// gate refuses such a pack as a whole, so reconcile the pack here instead of
+	// handing the user an install that cannot succeed.
+	s.reconcileInheritedDeclarations(objectSchemas, registeredDefs)
 
 	return reconciledDiscoveredSchema{
 		Types:                   mergedTypes,
