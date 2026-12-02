@@ -1264,6 +1264,12 @@ func (h *Handler) StreamChat(c *echo.Context) error {
 					},
 				},
 			}
+			// A streaming model yields partial deltas followed by one final
+			// non-partial response carrying the full accumulated text. Stream the
+			// partials as they arrive and accumulate only the final response; a
+			// model that ignores the stream flag returns a single non-partial
+			// response, which is then both streamed and accumulated.
+			streamedAny := false
 			for resp, iterErr := range llmModel.GenerateContent(llmCtx, llmReq, true) {
 				if iterErr != nil {
 					llmErr = iterErr
@@ -1273,12 +1279,22 @@ func (h *Handler) StreamChat(c *echo.Context) error {
 					continue
 				}
 				for _, part := range resp.Content.Parts {
-					if part != nil && part.Text != "" {
-						fullResponse.WriteString(part.Text)
+					if part == nil || part.Text == "" {
+						continue
+					}
+					if resp.Partial {
+						streamedAny = true
 						if writeErr == nil {
 							if werr := sseWriter.WriteData(sse.NewTokenEvent(part.Text)); werr != nil {
 								writeErr = werr
 							}
+						}
+						continue
+					}
+					fullResponse.WriteString(part.Text)
+					if !streamedAny && writeErr == nil {
+						if werr := sseWriter.WriteData(sse.NewTokenEvent(part.Text)); werr != nil {
+							writeErr = werr
 						}
 					}
 				}
