@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -131,4 +132,14 @@ func TestClaimWorkObject_NotReadyNotClaimed(t *testing.T) {
 	head, err := svc.GetHeadObject(ctx, projectID.String(), obj.CanonicalID.String())
 	require.NoError(t, err)
 	require.Equal(t, "blocked", head.Status)
+}
+
+// TestListWorkItemVersions_EmptyProjectID pins the service-boundary guard: an
+// empty project id is an error, not "all projects" (the multi-tenant leak).
+// The parse fails before the repository is touched, so a nil-repo Service is
+// enough to exercise the boundary.
+func TestListWorkItemVersions_EmptyProjectID(t *testing.T) {
+	svc := &graph.Service{}
+	_, err := svc.ListWorkItemVersions(context.Background(), "", "done", time.Now())
+	require.Error(t, err)
 }

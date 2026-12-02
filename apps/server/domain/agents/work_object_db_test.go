@@ -332,6 +332,10 @@ func (f *fakeWorkObjectStore) GetObjectTypeWorkConfig(ctx context.Context, proje
 	return nil, nil
 }
 
+func (f *fakeWorkObjectStore) ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*graph.GraphObject, error) {
+	return nil, nil
+}
+
 // TestWorkerPoolClaim_LostRaceSkipsRun verifies that a worker whose claim finds
 // the work object already taken marks the run skipped and completes the job —
 // without executing the agent or touching the failure breaker.
