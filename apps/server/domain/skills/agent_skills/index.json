@@ -1,0 +1,82 @@
+{
+  "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+  "skills": [
+    {
+      "name": "memory-agents",
+      "type": "skill-md",
+      "description": "Run, inspect, and configure AI agents in a Memory project — trigger runs, monitor status, list runs, respond to questions, manage agent definitions and schedules.",
+      "url": "memory-agents/SKILL.md",
+      "digest": "sha256:5c24c74b538539dd8be6dda6fd9cd268c72738fa405914396392175c3f045141"
+    },
+    {
+      "name": "memory-blueprints",
+      "type": "skill-md",
+      "description": "Apply or export declarative Blueprint directories — YAML/JSON packs of schemas, agent definitions, skills, and JSONL seed files — using `memory blueprints`. Use when working with a blueprint repo or exporting a project's graph as seed files.",
+      "url": "memory-blueprints/SKILL.md",
+      "digest": "sha256:a56a4e1c302e1d18d6c6fce07933dd1b05bedb6787008e6f7a1db51801bbb965"
+    },
+    {
+      "name": "memory-branches",
+      "type": "skill-md",
+      "description": "Create and manage graph branches — isolated workspaces for staging changes before merging to main. Use for what-if analysis, planning, or any work that should not immediately affect the main graph.",
+      "url": "memory-branches/SKILL.md",
+      "digest": "sha256:a387df1243f88d40e7c99522af88ddc72e8ec96430c5e55c5e7f993a739c0fea"
+    },
+    {
+      "name": "memory-cli-reference",
+      "type": "skill-md",
+      "description": "Full Memory CLI command reference with all subcommands and flags. Use when you need exact command syntax, flag names, or usage examples for any `memory` CLI command.",
+      "url": "memory-cli-reference/SKILL.md",
+      "digest": "sha256:bda703151cdb279bfe1805b8263a38e31e34ee302091a1c26125de4d2a137f61"
+    },
+    {
+      "name": "memory-graph",
+      "type": "skill-md",
+      "description": "Create, update, or delete graph objects and relationships imperatively — including batch inserts from parsed source files. Use for any direct write to the knowledge graph after the project is set up.",
+      "url": "memory-graph/SKILL.md",
+      "digest": "sha256:b1cb8d36605e3aefe34f1de420250f395b3c188bbada4ac46343c00df14ba976"
+    },
+    {
+      "name": "memory-issue-report",
+      "type": "skill-md",
+      "description": "Diagnose a problem with the Memory platform (server, CLI, or agents), gather environment and log diagnostics, and file a GitHub issue with structured context. Use when something is broken, behaving unexpectedly, or producing errors.",
+      "url": "memory-issue-report/SKILL.md",
+      "digest": "sha256:2d734e5f6ff48633890296ca842fe3e0e16690dbf7fccf8cc5e91228a41166fe"
+    },
+    {
+      "name": "memory-journal",
+      "type": "skill-md",
+      "description": "Query and annotate the project journal — an automatic server-side log of all graph mutations (create, update, delete, batch, merge) plus manual notes. Use when you want to understand what changed in the knowledge graph, add context to a change, or review recent activity.",
+      "url": "memory-journal/SKILL.md",
+      "digest": "sha256:f9b8e5f6d773cbd7b27d721c09668bade827a55a9ee3334e6b9d737294118da7"
+    },
+    {
+      "name": "memory-onboard",
+      "type": "skill-md",
+      "description": "First-time setup only — connect a codebase to Memory, design a schema from scratch, and configure the project. Use once per project, not for ongoing graph population.",
+      "url": "memory-onboard/SKILL.md",
+      "digest": "sha256:c6338f3e7e485956124ae64aacb0400c5af99fa3d7f1ef29c7c459b7ad5ad584"
+    },
+    {
+      "name": "memory-providers",
+      "type": "skill-md",
+      "description": "Configure LLM provider credentials (Google AI, Vertex AI) and browse available models. Use when setting up or changing the AI provider for a Memory project.",
+      "url": "memory-providers/SKILL.md",
+      "digest": "sha256:05365dabebede084832b46b7ca62d672855439ce2170a553ab3d758a7c7f14d8"
+    },
+    {
+      "name": "memory-query",
+      "type": "skill-md",
+      "description": "Read from the knowledge graph — natural language questions, semantic search, or hybrid search over objects and documents.",
+      "url": "memory-query/SKILL.md",
+      "digest": "sha256:affad7b4409a9eda51c0ff0c24e0a133662ad6f5e6b359fac2f1a1d73b483217"
+    },
+    {
+      "name": "memory-schemas",
+      "type": "skill-md",
+      "description": "Install, list, or remove schemas (object and relationship type definitions) in an existing project. Use after onboarding when managing or updating the type registry.",
+      "url": "memory-schemas/SKILL.md",
+      "digest": "sha256:7287a68c39c23a10e5efcbf267ab8a11b7801240801d64ac2602d907abc28a27"
+    }
+  ]
+}

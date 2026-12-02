@@ -1,0 +1,27 @@
+{
+  "name": "emergent-memory",
+  "owner": {
+    "name": "Emergent Company",
+    "url": "https://github.com/emergent-company"
+  },
+  "plugins": [
+    {
+      "name": "memory",
+      "source": "./",
+      "description": "Built-in Memory skills: graph, query, schemas, agents, blueprints, branches, journal, providers, onboarding, CLI reference, and issue reporting.",
+      "skills": [
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-agents",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-blueprints",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-branches",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-cli-reference",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-graph",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-issue-report",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-journal",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-onboard",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-providers",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-query",
+        "./apps/server/pkg/skillbundle/catalog/builtin/memory-schemas"
+      ]
+    }
+  ]
+}
