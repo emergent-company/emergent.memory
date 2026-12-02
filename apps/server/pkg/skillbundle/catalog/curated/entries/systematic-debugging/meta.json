@@ -1,0 +1,28 @@
+{
+  "name": "systematic-debugging",
+  "license": "MIT",
+  "ref": "obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/systematic-debugging",
+  "digest": "sha256:a9adea35a591a6b9c75cb349985af955e9fb731cadca28c7a31bfbaed5b693bd",
+  "files": [
+    {
+      "path": "condition-based-waiting-example.ts",
+      "mode": 420
+    },
+    {
+      "path": "condition-based-waiting.md",
+      "mode": 420
+    },
+    {
+      "path": "defense-in-depth.md",
+      "mode": 420
+    },
+    {
+      "path": "find-polluter.sh",
+      "mode": 493
+    },
+    {
+      "path": "root-cause-tracing.md",
+      "mode": 420
+    }
+  ]
+}

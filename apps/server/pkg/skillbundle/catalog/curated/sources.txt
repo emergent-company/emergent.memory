@@ -15,9 +15,9 @@
 #   cd apps/server && go run ./cmd/refresh-skill-catalog
 #
 # then review sources.txt and the curated snapshot (curated/index.json plus
-# curated/entries/*.json) together in the PR. CI's catalog test fails when the
-# snapshot disagrees with this list or when a snapshot's digest no longer
-# matches its bytes. Each upstream licence is
+# curated/entries/<name>/ — meta.json, SKILL.md and files/) together in the PR.
+# CI's catalog test fails when the snapshot disagrees with this list or when a
+# snapshot's digest no longer matches its bytes. Each upstream licence is
 # reproduced in NOTICE.md next to this file; add the licence text when a new
 # repository joins the list.
 #

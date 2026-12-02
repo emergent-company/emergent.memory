@@ -80,8 +80,8 @@ func TestRunWritesPinnedSnapshot(t *testing.T) {
 	code := run([]string{"-sources", sources, "-out", out, "-api-base", srv.URL, "-raw-base", srv.URL}, &stdout, &stderr)
 	require.Equal(t, 0, code, stderr.String())
 
-	// The snapshot is one file per row plus an index naming their order, so
-	// every reviewed artifact stays small enough for a diff to be returned.
+	// The snapshot is one directory per row plus an index naming their order,
+	// so every reviewed artifact stays small enough for a diff to be returned.
 	var idx struct {
 		Entries []string `json:"entries"`
 	}
@@ -90,10 +90,37 @@ func TestRunWritesPinnedSnapshot(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &idx))
 	require.Equal(t, []string{"sample-skill"}, idx.Entries)
 
-	var e catalog.Entry
-	data, err = os.ReadFile(filepath.Join(out, "entries", "sample-skill.json"))
+	var meta struct {
+		Name    string `json:"name"`
+		License string `json:"license"`
+		Ref     string `json:"ref"`
+		Digest  string `json:"digest"`
+		Files   []struct {
+			Path string `json:"path"`
+			Mode int    `json:"mode"`
+		} `json:"files"`
+	}
+	data, err = os.ReadFile(filepath.Join(out, "entries", "sample-skill", "meta.json"))
 	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(data, &e))
+	require.NoError(t, json.Unmarshal(data, &meta))
+
+	skillMD, err := os.ReadFile(filepath.Join(out, "entries", "sample-skill", "SKILL.md"))
+	require.NoError(t, err)
+	script, err := os.ReadFile(filepath.Join(out, "entries", "sample-skill", "files", "scripts", "a.sh"))
+	require.NoError(t, err)
+
+	files := make([]catalog.File, 0, len(meta.Files))
+	for _, f := range meta.Files {
+		files = append(files, catalog.File{Path: f.Path, Mode: f.Mode, Content: string(script)})
+	}
+	e := catalog.Entry{
+		Name:    meta.Name,
+		License: meta.License,
+		Ref:     meta.Ref,
+		Digest:  meta.Digest,
+		SkillMD: string(skillMD),
+		Files:   files,
+	}
 	assert.Equal(t, "sample-skill", e.Name)
 	assert.Equal(t, "MIT", e.License)
 	assert.Equal(t, "acme/skills@"+testSHA+"#skills/sample-skill", e.Ref)
@@ -101,6 +128,34 @@ func TestRunWritesPinnedSnapshot(t *testing.T) {
 	assert.Equal(t, "scripts/a.sh", e.Files[0].Path)
 	assert.Equal(t, 0o755, e.Files[0].Mode)
 	assert.Equal(t, e.Digest, catalog.ComputeDigest(e.SkillMD, e.Files))
+}
+
+func TestRunReapsRowDroppedFromSources(t *testing.T) {
+	dir := t.TempDir()
+	srv := fakeGitHub(t, "MIT", map[string]string{
+		"skills/sample-skill/SKILL.md": testSkillMD,
+	})
+	defer srv.Close()
+
+	sources := writeSources(t, dir, "acme/skills@"+testSHA+"#skills/sample-skill")
+	out := filepath.Join(dir, "curated")
+	args := []string{"-sources", sources, "-out", out, "-api-base", srv.URL, "-raw-base", srv.URL}
+
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, run(args, &stdout, &stderr), stderr.String())
+
+	// A row the source list no longer names must be removed, not left behind:
+	// the loader rejects an unlisted entry directory, so a leftover would fail
+	// every build instead of shrinking the catalog.
+	stale := filepath.Join(out, "entries", "dropped-skill")
+	require.NoError(t, os.MkdirAll(stale, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(stale, "meta.json"), []byte("{}"), 0o644))
+
+	stdout.Reset()
+	stderr.Reset()
+	require.Equal(t, 0, run(args, &stdout, &stderr), stderr.String())
+	_, err := os.Stat(stale)
+	assert.True(t, os.IsNotExist(err), "a dropped row's directory must be removed")
 }
 
 func TestRunRefusesNonPermissiveLicence(t *testing.T) {

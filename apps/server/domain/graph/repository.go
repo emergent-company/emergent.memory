@@ -1947,6 +1947,61 @@ func (r *Repository) listBoardWorkObjects(ctx context.Context, refs []boardEnabl
 	return objs, nil
 }
 
+// listBoardWorkObjectVersions returns every non-deleted version of board-enabled
+// work objects on the main graph whose canonical id is relevant to a stats
+// window: currently open (HEAD status != doneStatus) or last written at/after
+// since. Rows are ordered by canonical id then version ascending so the caller
+// can reconstruct each item's history in one pass. It backs the work-insights
+// stats endpoint (issue #1811), which re-derives its metrics from version
+// history rather than a stored aggregate.
+func (r *Repository) listBoardWorkObjectVersions(ctx context.Context, refs []boardEnabledTypeRef, doneStatus string, since time.Time) ([]*GraphObject, error) {
+	if len(refs) == 0 {
+		return []*GraphObject{}, nil
+	}
+
+	cols := make([]string, 0, len(graphObjectDetailColumns))
+	for _, c := range graphObjectDetailColumns {
+		cols = append(cols, "go."+c)
+	}
+	values := make([]string, 0, len(refs))
+	args := make([]any, 0, len(refs)*2+2)
+	for _, ref := range refs {
+		values = append(values, "(?::uuid, ?)")
+		args = append(args, ref.ProjectID.String(), ref.Type)
+	}
+	for _, ref := range refs {
+		args = append(args, ref.ProjectID.String(), ref.Type)
+	}
+
+	query := fmt.Sprintf(`
+		SELECT %s
+		FROM kb.graph_objects go
+		JOIN (VALUES %s) AS bt(project_id, type)
+		  ON go.project_id = bt.project_id AND go.type = bt.type
+		WHERE go.branch_id IS NULL
+		  AND go.deleted_at IS NULL
+		  AND go.canonical_id IN (
+		      SELECT g2.canonical_id
+		      FROM kb.graph_objects g2
+		      JOIN (VALUES %s) AS bt2(project_id, type)
+		        ON g2.project_id = bt2.project_id AND g2.type = bt2.type
+		      WHERE g2.branch_id IS NULL
+		        AND g2.deleted_at IS NULL
+		      GROUP BY g2.canonical_id
+		      HAVING bool_or(g2.supersedes_id IS NULL AND g2.status IS DISTINCT FROM ?)
+		          OR bool_or(g2.updated_at >= ?)
+		  )
+		ORDER BY go.canonical_id ASC, go.version ASC`,
+		strings.Join(cols, ", "), strings.Join(values, ", "), strings.Join(values, ", "))
+	args = append(args, doneStatus, since)
+
+	objs := make([]*GraphObject, 0)
+	if err := r.db.NewRaw(query, args...).Scan(ctx, &objs); err != nil {
+		return nil, fmt.Errorf("list board work object versions: %w", err)
+	}
+	return objs, nil
+}
+
 // listWorkingWorkObjects returns the HEAD rows of board-enabled work objects an
 // agent definition currently owns — the objects with at least one live run on
 // their subject attributed to it. Attribution is

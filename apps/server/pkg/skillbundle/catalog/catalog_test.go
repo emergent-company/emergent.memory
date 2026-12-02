@@ -131,19 +131,26 @@ func TestParseRefRejectsBranches(t *testing.T) {
 	assert.Equal(t, "skills/brainstorming", dir)
 }
 
+// curatedEntryFS builds the reviewed tree for one entry exactly as the refresh
+// tool writes it: index.json, entries/<name>/meta.json, SKILL.md and one file
+// per manifest row.
 func curatedEntryFS(t *testing.T, entry Entry) fstest.MapFS {
 	t.Helper()
-	entry.Source = ""
-	entry.Description = ""
-	entry.Version = ""
-	body, err := json.Marshal(entry)
+	dir := path.Join(curatedEntryDir, entry.Name)
+	meta := curatedMeta{Name: entry.Name, License: entry.License, Ref: entry.Ref, Digest: entry.Digest}
+	mfs := fstest.MapFS{}
+	for _, f := range entry.Files {
+		meta.Manifest = append(meta.Manifest, curatedFile{Path: f.Path, Mode: f.Mode})
+		mfs[path.Join(dir, curatedFilesDir, f.Path)] = &fstest.MapFile{Data: []byte(f.Content)}
+	}
+	metaJSON, err := json.Marshal(meta)
 	require.NoError(t, err)
 	index, err := json.Marshal(curatedIndex{Entries: []string{entry.Name}})
 	require.NoError(t, err)
-	return fstest.MapFS{
-		curatedIndexFile: {Data: index},
-		path.Join(curatedEntryDir, entry.Name+".json"): {Data: body},
-	}
+	mfs[curatedIndexFile] = &fstest.MapFile{Data: index}
+	mfs[path.Join(dir, curatedMetaFile)] = &fstest.MapFile{Data: metaJSON}
+	mfs[path.Join(dir, curatedSkillFile)] = &fstest.MapFile{Data: []byte(entry.SkillMD)}
+	return mfs
 }
 
 func validCuratedEntry() Entry {
@@ -187,4 +194,76 @@ func TestCuratedEntryNameMustMatchSkillMD(t *testing.T) {
 	entry.Name = "different-name"
 	_, err := curatedEntries(curatedEntryFS(t, entry))
 	assert.ErrorContains(t, err, "SKILL.md name")
+}
+
+func TestCuratedSnapshotLoadsItsFiles(t *testing.T) {
+	entry := validCuratedEntry()
+	entry.Files = []File{
+		{Path: "scripts/run.sh", Mode: 0o755, Content: "#!/bin/sh\n"},
+		{Path: "notes.md", Content: "notes\n"},
+	}
+	entry.Digest = ComputeDigest(entry.SkillMD, entry.Files)
+
+	got, err := curatedEntries(curatedEntryFS(t, entry))
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, entry.Files, got[0].Files)
+	assert.Equal(t, entry.SkillMD, got[0].SkillMD)
+	assert.Equal(t, SourceCurated, got[0].Source)
+}
+
+func TestCuratedSnapshotRejectsUnlistedFile(t *testing.T) {
+	mfs := curatedEntryFS(t, validCuratedEntry())
+	mfs[path.Join(curatedEntryDir, "sample-skill", "sneaked.md")] = &fstest.MapFile{Data: []byte("x")}
+	_, err := curatedEntries(mfs)
+	assert.ErrorContains(t, err, "not named by meta.json")
+}
+
+func TestCuratedSnapshotRejectsMissingManifestFile(t *testing.T) {
+	entry := validCuratedEntry()
+	entry.Files = []File{{Path: "gone.md", Content: "gone\n"}}
+	entry.Digest = ComputeDigest(entry.SkillMD, entry.Files)
+	mfs := curatedEntryFS(t, entry)
+	delete(mfs, path.Join(curatedEntryDir, "sample-skill", curatedFilesDir, "gone.md"))
+	_, err := curatedEntries(mfs)
+	assert.ErrorContains(t, err, "gone.md is missing")
+}
+
+func TestCuratedSnapshotRejectsUnlistedEntryDirectory(t *testing.T) {
+	mfs := curatedEntryFS(t, validCuratedEntry())
+	mfs[path.Join(curatedEntryDir, "stowaway", curatedMetaFile)] = &fstest.MapFile{Data: []byte("{}")}
+	_, err := curatedEntries(mfs)
+	assert.ErrorContains(t, err, "not listed")
+}
+
+func TestCuratedSnapshotRejectsDuplicateAndUnsafeIndexRows(t *testing.T) {
+	mfs := curatedEntryFS(t, validCuratedEntry())
+
+	dup, err := json.Marshal(curatedIndex{Entries: []string{"sample-skill", "sample-skill"}})
+	require.NoError(t, err)
+	withDup := fstest.MapFS{}
+	for k, v := range mfs {
+		withDup[k] = v
+	}
+	withDup[curatedIndexFile] = &fstest.MapFile{Data: dup}
+	_, err = curatedEntries(withDup)
+	assert.ErrorContains(t, err, "twice")
+
+	unsafe, err := json.Marshal(curatedIndex{Entries: []string{"../escape"}})
+	require.NoError(t, err)
+	withUnsafe := fstest.MapFS{}
+	for k, v := range mfs {
+		withUnsafe[k] = v
+	}
+	withUnsafe[curatedIndexFile] = &fstest.MapFile{Data: unsafe}
+	_, err = curatedEntries(withUnsafe)
+	assert.ErrorContains(t, err, "unusable name")
+}
+
+func TestCuratedSnapshotRejectsUnsafeManifestPath(t *testing.T) {
+	entry := validCuratedEntry()
+	entry.Files = []File{{Path: "../escape.md", Content: "x"}}
+	entry.Digest = ComputeDigest(entry.SkillMD, entry.Files)
+	_, err := curatedEntries(curatedEntryFS(t, entry))
+	assert.ErrorContains(t, err, "not a clean relative path")
 }

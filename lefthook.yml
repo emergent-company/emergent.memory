@@ -205,7 +205,6 @@ pre-commit:
         - "apps/server/cmd/refresh-skill-catalog/**"
         - "scripts/preflight/skill-catalog-drift.sh"
       run: bash scripts/preflight/skill-catalog-drift.sh
-
     # The well-known agent-skills discovery index and the Claude Code
     # marketplace are generated from the same built-in skill catalog as the CLI
     # skill reference above. This check is otherwise only in the required `ci`
