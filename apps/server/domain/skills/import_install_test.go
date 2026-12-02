@@ -164,10 +164,10 @@ func TestImportScopeID(t *testing.T) {
 	t.Parallel()
 
 	_, err := importScopeID("  ", "project")
-	requireAppError(t, err, http.StatusBadRequest)
+	_ = requireAppError(t, err, http.StatusBadRequest)
 
 	_, err = importScopeID("not-a-uuid", "project")
-	requireAppError(t, err, http.StatusNotFound)
+	_ = requireAppError(t, err, http.StatusNotFound)
 
 	canonical := "3f2504e0-4f89-41d3-9a0c-0305e82c3301"
 	got, err := importScopeID("{"+canonical+"}", "project")

@@ -159,13 +159,6 @@ func (s *tarballStub) recordedAuth() []string {
 	return append([]string(nil), s.auth...)
 }
 
-func (s *tarballStub) transport(t *testing.T) *http.Transport {
-	t.Helper()
-	tr, ok := s.server.Client().Transport.(*http.Transport)
-	require.True(t, ok, "httptest transport = %T, want *http.Transport", s.server.Client().Transport)
-	return tr
-}
-
 // refuseGitHubFetcher fails the test if the endpoint dials the GitHub hop. An
 // archive or well-known source must not reach it.
 type refuseGitHubFetcher struct{ t *testing.T }
@@ -476,7 +469,7 @@ func TestImport_PlanReportsConflictAndConfirmRefuses(t *testing.T) {
 	assert.True(t, byName["pdf"].Conflict, "the existing skill must be reported as a conflict")
 	assert.False(t, byName["xlsx"].Conflict)
 
-	rec, err = f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
+	_, err = f.post(t, &auth.AuthUser{ID: member}, ImportSkillRequest{
 		Source:  "github:acme/skills@v1",
 		Scope:   "org",
 		ScopeID: f.orgID,
