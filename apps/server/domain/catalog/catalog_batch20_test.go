@@ -97,7 +97,7 @@ var batch20SchemaParents = map[string][]string{
 
 // TestBatch20Flattenings holds the batch to the anchor it documents: every new
 // type's catalogue parent must be one of its schema.org parents, and the set of
-// multi-parent types must be exactly the three the flattening table names.
+// multi-parent types must be exactly the two the flattening table names.
 func TestBatch20Flattenings(t *testing.T) {
 	cat := loadCat(t)
 
@@ -454,7 +454,7 @@ func TestBatch20Relationships(t *testing.T) {
 		}
 	}
 	for _, source := range []string{
-		"BrokerageAccount", "DepositAccount", "MortgageLoan",
+		"InvestmentOrDeposit", "BrokerageAccount", "DepositAccount", "MortgageLoan",
 		"CurrencyConversionService", "PaymentService", "FoodService", "WebAPI",
 	} {
 		// 56 = every Person and Organization descendant. A floor, not an equality.
