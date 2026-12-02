@@ -31,7 +31,7 @@ struct ConnectCTA: View {
             labelSizing {
                 HStack(spacing: 4 * .grid) {
                     Spacer()
-                    Spinner(tint: .white)
+                    Spinner(tint: .fgOnPrimary)
                         .transition(ConnectMotion.busySpinnerTransition(reduceMotion: reduceMotion))
                     Text("connect.connecting")
                         .matchedGeometryEffect(id: "connect", in: button)

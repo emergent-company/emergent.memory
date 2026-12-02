@@ -74,6 +74,7 @@ be committed. It fails on six things:
 | `dist/css/brand.tokens.css` | Semantic custom properties, Tailwind radius/font bridges, muted ladder, chart vars, reduced-motion fallbacks. |
 | `dist/css/brand.theme.light.css` | The light daisyUI theme. **Defined, not shipped** — nothing imports it. |
 | `dist/swift/MemoryBrand.swift` | SwiftUI / UIKit: resolved sRGB, text styles, radii, space, motion. |
+| `apps/ios/VoiceAgent/DesignSystem/MemoryBrand.swift` | The iOS app's copy of the same Swift emitter. The Xcode project synchronises by folder, so this second committed copy is what `apps/ios` compiles (the mac build host syncs only `apps/ios`, never `design-system/dist/`); `Color.swift` re-points its tokens at `MemoryBrand.Palette`. |
 | `brand.go` | Go (`package brand`): hex constants for the CLI's lipgloss styling. |
 | `dist/json/memory.tokens.flat.json` | Any tool that wants resolved values without a CSS engine. |
 | `dist/js/brand.js` | Charts and non-Tailwind web surfaces. |
@@ -160,6 +161,16 @@ catalogue page, and the mark — a brass tile with a drawn M, as a gradient, a
 one-colour and a reverse file plus the glyph and a v2 manifest. The shipped
 monogram in the product is still the CSS/text version; repointing it at
 `logo/tile/memory-tile.svg` is the next consumer migration.
+
+The iOS app (`apps/ios`) now consumes the brand tokens: `build.py` emits a second
+committed copy of the Swift palette under `apps/ios/VoiceAgent/DesignSystem/`
+(the Xcode project synchronises by folder, so no project edit is needed), and
+`VoiceAgent/Helpers/Color.swift` re-points its `fg*`/`bg*`/`separator*` tokens at
+`MemoryBrand.Palette` — including the brand's brass `interactive.primary` accent,
+the content/muted foreground ladder and the surface scale. The `Memory` module
+still advertises `macosx`, so the generated palette resolves light/dark through a
+`UIColor` dynamic provider on UIKit and an `NSColor` appearance provider on
+macOS (the split guarded by `ColorTokenPlatformTests`).
 
 Deliberately **not** here yet — these consumers still carry their own copy
 of the theme block and are migrated next, one surface at a time:
