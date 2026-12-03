@@ -746,7 +746,26 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 // head is dispatched as fresh work. It reports whether the caller may continue
 // to enqueue: a failed clear leaves the item parked and must not be bypassed.
 func (rc *WorkReconciler) clearStaleHeadBlock(ctx context.Context, h *graph.WorkObjectHead, block *WorkBlock) bool {
-	cleared, err := rc.repo.ClearWorkBlock(ctx, h.CanonicalID)
+	if block == nil || block.HeadSHA == nil {
+		return false
+	}
+	staleHead := strings.TrimSpace(*block.HeadSHA)
+	if staleHead == "" {
+		// blockAppliesToHead only rejects a block that names a head, so this is
+		// defensive: an unreadable block stays in force.
+		return false
+	}
+	// Clear the failure ledger while the block is still present. If the clear
+	// fails the item remains parked, so a stale attempt/ledger state is never
+	// dispatched; then delete the block only if it still names the stale head.
+	if err := rc.repo.ClearWorkItemState(ctx, h.ProjectID, h.CanonicalID); err != nil {
+		rc.log.Warn("failed to clear work item state for a superseded-head block; leaving the item parked",
+			slog.String("canonical_id", h.CanonicalID),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	cleared, err := rc.repo.ClearWorkBlockForHead(ctx, h.CanonicalID, staleHead)
 	if err != nil {
 		rc.log.Warn("failed to clear a work block recorded for a superseded head",
 			slog.String("canonical_id", h.CanonicalID),
@@ -755,19 +774,28 @@ func (rc *WorkReconciler) clearStaleHeadBlock(ctx context.Context, h *graph.Work
 		return false
 	}
 	if !cleared {
-		// Another pass cleared it between the read and the delete: the item is
-		// no longer parked, so there is nothing to resume past.
+		// Either another pass cleared the stale block, or a run for the new head
+		// wrote a fresh block between our read and the delete. Only the first may
+		// continue to enqueue, so re-read and let a live block park the item.
+		current, gerr := rc.repo.GetWorkBlock(ctx, h.CanonicalID)
+		if gerr != nil {
+			rc.log.Warn("failed to re-read a work block after a superseded-head clear",
+				slog.String("canonical_id", h.CanonicalID),
+				slog.String("error", gerr.Error()),
+			)
+			return false
+		}
+		if current != nil {
+			rc.log.Warn("a fresh work block replaced the superseded-head block; leaving the item parked",
+				slog.String("canonical_id", h.CanonicalID),
+				slog.String("object_type", h.Type),
+				slog.String("failure_class", blockFailureClass(current)),
+				slog.String("block_head_sha", staleHead),
+				slog.String("head_sha", workObjectHeadSHA(h)),
+			)
+			return false
+		}
 		return true
-	}
-	if err := rc.repo.ClearWorkItemState(ctx, h.ProjectID, h.CanonicalID); err != nil {
-		rc.log.Warn("failed to clear work item state for a superseded-head block",
-			slog.String("canonical_id", h.CanonicalID),
-			slog.String("error", err.Error()),
-		)
-	}
-	staleHead := ""
-	if block.HeadSHA != nil {
-		staleHead = *block.HeadSHA
 	}
 	rc.log.Info("cleared a work block recorded for a superseded head; dispatching the new head",
 		slog.String("canonical_id", h.CanonicalID),

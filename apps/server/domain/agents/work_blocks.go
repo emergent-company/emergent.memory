@@ -122,6 +122,28 @@ func (r *Repository) ClearWorkBlock(ctx context.Context, canonicalID string) (bo
 	return n > 0, nil
 }
 
+// ClearWorkBlockForHead removes the block row only while its recorded head is
+// still headSHA. It returns whether a row was deleted.
+//
+// The reconciler reads a block, judges it stale for the subject's live head,
+// and then clears it. Deleting by canonical id alone races with a run for the
+// new head that writes a fresh block between the read and the delete: the fresh
+// park would be discarded and a run enqueued against it. Matching the stale head
+// makes the compare-and-delete keep "a failed clear leaves the item parked"
+// true (#1822 review).
+func (r *Repository) ClearWorkBlockForHead(ctx context.Context, canonicalID, headSHA string) (bool, error) {
+	res, err := r.db.NewDelete().
+		Model((*WorkBlock)(nil)).
+		Where("canonical_id = ?", canonicalID).
+		Where("head_sha = ?", headSHA).
+		Exec(ctx)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // CountStepLimitExhaustions returns how many runs on this subject have stopped
 // at their step budget. The reconciler bounds automatic resumption with it: the
 // first exhaustions are a dead or over-long run (not a failed item) and get a

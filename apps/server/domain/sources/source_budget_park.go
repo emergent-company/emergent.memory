@@ -174,31 +174,52 @@ func (d *SourceEventDispatcher) logWarn(msg string, args ...any) {
 // conclusion is failure for the same reason the budget park uses one: a failed
 // required check is honest about a head that has not been judged, while a
 // neutral one would count as a success.
-func reviewLaneBlockedCheck(class, reason string) (string, string, string) {
-	class = strings.TrimSpace(class)
-	if class == "" {
-		class = "unclassified"
-	}
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		reason = "the work item is blocked"
-	}
-	// The summary is public to every reader of the repository; keep it to the
-	// park's own reason with a hard bound on an unexpectedly long error string.
-	if len(reason) > reviewLaneBlockedReasonLimit {
-		reason = reason[:reviewLaneBlockedReasonLimit] + "…"
-	}
+//
+// Only the failure class is published. A check summary is readable by every
+// viewer of the repository (the Checks UI on a public repo is world-readable),
+// and a block's reason is free-form agent/tool error text that can carry provider
+// error bodies, paths, echoed output or content derived from an untrusted pull
+// request. The reason therefore stays in internal logs and the summary describes
+// the class and the action instead of quoting it (#1822 review).
+func reviewLaneBlockedCheck(class string) (string, string, string) {
+	class = publicFailureClass(class)
 	summary := fmt.Sprintf(
 		"The reviewer was not scheduled because the review lane is parked by a durable work block "+
-			"(failure class %q): %s. Retry the work item to resume it; a new head clears the block automatically.",
-		class, reason,
+			"(failure class %q). The block's reason is recorded in the work item's internal logs. "+
+			"Retry the work item to resume it; a new head clears the block automatically.",
+		class,
 	)
 	return "failure", "reviewed: blocked — " + class, summary
 }
 
-// reviewLaneBlockedReasonLimit bounds the reason copied into a public check
-// summary.
-const reviewLaneBlockedReasonLimit = 500
+// publicFailureClass maps a work block's failure class onto the closed
+// vocabulary that may appear in a public check. Anything outside it becomes
+// "unclassified": the check must never echo arbitrary block text.
+func publicFailureClass(class string) string {
+	switch agents.FailureClass(strings.TrimSpace(class)) {
+	case agents.FailureClassRetryable,
+		agents.FailureClassDeterministic,
+		agents.FailureClassHuman,
+		agents.FailureClassQuota,
+		agents.FailureClassCapability,
+		agents.FailureClassProtocol,
+		agents.FailureClassTimeout,
+		agents.FailureClassBudget,
+		agents.FailureClassStepLimit,
+		agents.FailureClassNoArtifact,
+		agents.FailureClassNonConverging,
+		agents.FailureClassFailed,
+		agents.FailureClassCancelled,
+		agents.FailureClassProviderError,
+		agents.FailureClassStepWatchdog,
+		agents.FailureClassServerRestart,
+		agents.FailureClassWorkerLost,
+		agents.FailureClassSuperseded:
+		return strings.TrimSpace(class)
+	default:
+		return "unclassified"
+	}
+}
 
 // OnWorkBlocked publishes a head-bound, failing `reviewed` check when a review
 // lane acquires a durable block. A block suppresses dispatch, so without this
@@ -220,7 +241,7 @@ func (d *SourceEventDispatcher) OnWorkBlocked(ctx context.Context, ev agents.Wor
 	go func() {
 		publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reviewLaneBudgetCheckTimeout)
 		defer cancel()
-		conclusion, title, summary := reviewLaneBlockedCheck(ev.FailureClass, ev.Reason)
+		conclusion, title, summary := reviewLaneBlockedCheck(ev.FailureClass)
 		d.publishReviewLaneCheckUnavailable(publishCtx, ev.ProjectID, target, conclusion, title, summary)
 	}()
 }

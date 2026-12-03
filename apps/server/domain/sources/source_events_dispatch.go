@@ -482,10 +482,19 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 			switch {
 			case oldHead == headSHA:
 				// A label/comment replay on the same head must not reset a lane
-				// that is already reviewed or running. A draft transition is
-				// the exception: the lane must leave the pickup status so the
-				// reconciler does not review an unreviewable head (#1822).
-				if (state == nil || !state.Draft) && existing.Status != nil && *existing.Status != "" {
+				// that is already reviewed or running. A draft transition in
+				// either direction is the exception: entering a draft must
+				// leave the pickup status so the reconciler does not review an
+				// unreviewable head, and leaving one must restore it — without a
+				// push, `ready_for_review` is the only event that says the head
+				// is reviewable now (#1822).
+				switch {
+				case state != nil && state.Draft:
+					status = "draft"
+				case existing.Status != nil && *existing.Status != "" && (state == nil || *existing.Status != "draft"):
+					// An unknown draft state (state == nil) keeps a lane parked as
+					// draft: without a live read we cannot tell whether the head
+					// is reviewable.
 					status = *existing.Status
 				}
 			case oldHead != "":
