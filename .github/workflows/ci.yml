@@ -769,14 +769,14 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: golangci-lint, server (new issues only)
         if: steps.go-lint-scope.outputs.changed == 'true'
-        # COST (measured for infra #1482; the method is in the PR body). On a
-        # 4-CPU run with the module cache already warm from the "Go module file
-        # drift guard" above and an empty build+lint cache — the shape of a fresh
-        # `ubuntu-latest` runner — this step is ~5 min; fully cold on a 36-core
-        # machine it is ~1m40s. The ratchets below then cost seconds because this
-        # step warmed the lint cache, and the cli step is ~30 s. This is the
-        # block's dominant cost, and the price of not meeting the finding at the
-        # promotion cut instead.
+        # COST, measured three ways (details in the PR body, infra #1482):
+        # this step was 3m32s on the real hosted runner in this block's first
+        # run, 5 min on a 4-CPU box with the module cache warmed by the "Go
+        # module file drift guard" above and an empty build+lint cache, and
+        # 1m40s fully cold on 36 cores. The ratchets below then cost seconds
+        # because this step warmed the lint cache, and the cli step is ~16 s.
+        # This is the block's dominant cost, and the price of not meeting the
+        # finding at the promotion cut instead.
         working-directory: apps/server
         env:
           GOWORK: "off"
