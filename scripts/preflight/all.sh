@@ -116,6 +116,50 @@ else
   status=1
 fi
 
+# The cli counterpart (#1859). cli.yml is path-filtered and does not run on
+# pushes to `dev`, so a grep/awk debt count can drift there unseen until the
+# promotion; the same route as the server ratchet above puts it in the required
+# `ci` job without a workflow-file change. `--lint-counts` needs golangci-lint
+# and stays in cli.yml and the ci Go-lint block.
+echo "==> apps/cli/scripts/lint-ratchet.sh"
+if bash "$root/apps/cli/scripts/lint-ratchet.sh" --self-test \
+   && bash "$root/apps/cli/scripts/lint-ratchet.sh"; then
+  echo "==> apps/cli/scripts/lint-ratchet.sh PASSED"
+else
+  echo "==> apps/cli/scripts/lint-ratchet.sh FAILED"
+  status=1
+fi
+
+# The shared golangci-lint base-resolution helper (#1859): server.yml, cli.yml
+# and ci.yml all call it, and its fail-closed rules decide whether a Go lint
+# gate runs at all. The hermetic suite pins the PR/push/null-before/
+# unresolvable-base cases against a scratch repo and a stub linter, so the rules
+# that used to exist in three unexercised `run:` copies cannot regress silently.
+echo "==> .github/scripts/run-golangci-new-from-rev.test.sh"
+if bash "$root/.github/scripts/run-golangci-new-from-rev.test.sh"; then
+  echo "==> .github/scripts/run-golangci-new-from-rev.test.sh PASSED"
+else
+  echo "==> .github/scripts/run-golangci-new-from-rev.test.sh FAILED"
+  status=1
+fi
+
+# The wiring guard for the three Go lint gates (#1859): all three workflows must
+# call the shared helper, cli.yml and ci.yml must run the cli ratchet, and ci's
+# Setup Go must cache. The workflow hunks are blocked by the lane token's missing
+# `workflows` permission, so each pending file is a shrinking-baseline entry
+# (.github/scripts/check-go-lint-wiring.baseline) handed to a credential that can
+# push .github/workflows/**; the guard enforces the contract as soon as a hunk is
+# applied and fails on a stale entry, so the migration cannot be half-applied
+# later. It runs here because the required `ci` job runs this file.
+echo "==> .github/scripts/check-go-lint-wiring.sh"
+if bash "$root/.github/scripts/check-go-lint-wiring.sh" --self-test \
+   && bash "$root/.github/scripts/check-go-lint-wiring.sh"; then
+  echo "==> .github/scripts/check-go-lint-wiring.sh PASSED"
+else
+  echo "==> .github/scripts/check-go-lint-wiring.sh FAILED"
+  status=1
+fi
+
 # The release tag reconcile/dispatch decision tables (#1047): a release PR
 # merged by `app/github-actions` raises its push from GITHUB_TOKEN, for which
 # GitHub starts no workflow runs, so auto-tag's push trigger never fires and the
@@ -204,4 +248,4 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests)"
+echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests)"
