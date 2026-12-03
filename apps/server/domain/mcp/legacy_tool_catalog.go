@@ -828,7 +828,11 @@ func staticEntityWriteToolDefinitions() []ToolDefinition {
 					"band": {
 						Type:        "string",
 						Enum:        []string{"exact_same_type", "exact_cross_type", "similar_same_type"},
-						Description: "Filter action=queue by discovery band.",
+						Description: "Filter action=queue by discovery band. band=similar_same_type orders the page by descending similarity so the strongest near-duplicate evidence comes first.",
+					},
+					"similar": {
+						Type:        "boolean",
+						Description: "For action=discover: also emit band 3 (similar_same_type) near-duplicate pairs for same-type objects with embedding_v2 vectors. Costs one vector index probe per anchor, so it is opt-in; exact bands always spend the max_pairs budget first.",
 					},
 					"limit": {
 						Type:        "integer",
