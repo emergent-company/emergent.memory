@@ -426,6 +426,8 @@ func escapeRepoFilePath(path string) (string, error) {
 	if trimmed == "" {
 		return "", fmt.Errorf("githubapp: file path is empty")
 	}
+	// modelref:allow — this splits a repository path into segments, not a
+	// routed model name.
 	segments := strings.Split(trimmed, "/")
 	for i, segment := range segments {
 		if segment == "" || segment == "." || segment == ".." {
