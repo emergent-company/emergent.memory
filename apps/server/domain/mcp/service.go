@@ -811,6 +811,7 @@ var toolRequiredScope = map[string]string{
 	"entity-delete":       "graph:write",
 	"entity-bulk-update":  "graph:write",
 	"entity-restore":      "graph:write",
+	"entity-merge":        "graph:write",
 	"relationship-create": "graph:write",
 	"relationship-update": "graph:write",
 	"relationship-delete": "graph:write",
@@ -1554,6 +1555,8 @@ func (s *Service) dispatchTool(ctx context.Context, projectID string, toolName s
 		return s.executeBulkUpdateEntities(ctx, projectID, args)
 	case "entity-restore":
 		return s.executeRestoreEntity(ctx, projectID, args)
+	case "entity-merge":
+		return s.executeEntityMerge(ctx, projectID, args)
 	case "session-get-messages":
 		return s.executeGetSessionMessages(ctx, projectID, args)
 	case "session-todo-list":

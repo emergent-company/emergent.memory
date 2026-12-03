@@ -1,0 +1,67 @@
+package mcp
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/emergent-company/emergent.memory/domain/graph"
+)
+
+// entityMergeDefinition returns the advertised definition for the consolidation
+// tool from the static catalog.
+func entityMergeDefinition(t *testing.T) ToolDefinition {
+	t.Helper()
+	for _, tool := range staticLegacyToolCatalog(100) {
+		if tool.Name == "entity-merge" {
+			return tool
+		}
+	}
+	t.Fatalf("entity-merge is not in the static catalog")
+	return ToolDefinition{}
+}
+
+// TestEntityMergeCatalogAdvertisesEveryAction keeps the advertised action enum
+// and the handler's switch from drifting: an action the catalog offers but the
+// handler does not know is a tool call that can only fail.
+func TestEntityMergeCatalogAdvertisesEveryAction(t *testing.T) {
+	def := entityMergeDefinition(t)
+	want := []string{"discover", "queue", "preview", "merge", "distinct", "defer"}
+
+	action, ok := def.InputSchema.Properties["action"]
+	if !ok {
+		t.Fatalf("entity-merge has no action property")
+	}
+	if !slices.Equal(action.Enum, want) {
+		t.Fatalf("action enum drifted:\n got: %v\nwant: %v", action.Enum, want)
+	}
+	for _, name := range want {
+		if !strings.Contains(def.Description, "action="+name) {
+			t.Errorf("description does not document action=%s", name)
+		}
+	}
+}
+
+// TestEntityMergeDispatchesDefer proves `defer` reaches the decision branch
+// rather than the unknown-action fallback. It needs no database: the action
+// validates its arguments before touching the graph service.
+func TestEntityMergeDispatchesDefer(t *testing.T) {
+	svc := &Service{graphService: &graph.Service{}}
+	projectID := uuid.NewString()
+
+	_, err := svc.executeEntityMerge(context.Background(), projectID, map[string]any{"action": "defer"})
+	if err == nil {
+		t.Fatalf("defer without pair_id must fail")
+	}
+	if !strings.Contains(err.Error(), "pair_id") {
+		t.Fatalf("defer must be dispatched to the verdict branch; got %v", err)
+	}
+
+	_, err = svc.executeEntityMerge(context.Background(), projectID, map[string]any{"action": "nope"})
+	if err == nil || !strings.Contains(err.Error(), "unknown action") {
+		t.Fatalf("an unknown action must be refused; got %v", err)
+	}
+}

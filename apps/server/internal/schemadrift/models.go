@@ -110,6 +110,7 @@ var models = []any{
 	(*graph.SourceWritePrincipal)(nil),
 	(*graph.SourceOutcome)(nil),
 	(*graph.SynthesisLineage)(nil),
+	(*graph.ConsolidationPair)(nil),
 
 	// domain/apitoken
 	(*apitoken.ApiToken)(nil),

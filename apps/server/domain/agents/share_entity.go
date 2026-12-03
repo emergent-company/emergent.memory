@@ -292,6 +292,7 @@ func (in *ShareLinkConfigInput) Apply(base *ShareLinkConfig) *ShareLinkConfig {
 // may re-enable any of these via ToolAllowlist.
 var defaultDangerousShareTools = []string{
 	"entity-create", "entity-update", "entity-delete", "entity-bulk-update", "entity-restore",
+	"entity-merge",
 	"relationship-create", "relationship-update", "relationship-delete",
 	"schema-create", "schema-delete",
 	"schema-migrate-preview", "schema-migrate-execute", "schema-migrate-rollback",

@@ -173,6 +173,20 @@ type Config struct {
 	// considers, so draining a large backlog cannot stall the scheduler task.
 	// Default: 100.
 	BranchRowGCBatchSize int
+
+	// ConsolidationDiscoveryInterval is the interval for the duplicate-pair
+	// discovery task that fills kb.consolidation_pairs for opted-in projects.
+	// Discovery is model-free and writes no graph data; it only materialises the
+	// queue an agent drains. Default: 1 hour.
+	ConsolidationDiscoveryInterval time.Duration
+
+	// ConsolidationDiscoverySchedule is the cron schedule override for pair
+	// discovery. Empty string means use the interval.
+	ConsolidationDiscoverySchedule string
+
+	// ConsolidationDiscoveryProjectBatch bounds how many opted-in projects one
+	// discovery run touches. Default: 20.
+	ConsolidationDiscoveryProjectBatch int
 }
 
 // NewConfig creates a new Config from environment variables
@@ -228,6 +242,11 @@ func NewConfig() *Config {
 		BranchRowGCInterval:  getEnvDurationString("BRANCH_ROW_GC_INTERVAL", 6*time.Hour),
 		BranchRowGCSchedule:  getEnvString("BRANCH_ROW_GC_SCHEDULE", ""),
 		BranchRowGCBatchSize: getEnvInt("BRANCH_ROW_GC_BATCH_SIZE", 100),
+		// Duplicate-pair discovery: a Go duration string, so it can be set to "1m"
+		// for a quick check without multiplying milliseconds by hand.
+		ConsolidationDiscoveryInterval:     getEnvDurationString("CONSOLIDATION_DISCOVERY_INTERVAL", time.Hour),
+		ConsolidationDiscoverySchedule:     getEnvString("CONSOLIDATION_DISCOVERY_SCHEDULE", ""),
+		ConsolidationDiscoveryProjectBatch: getEnvInt("CONSOLIDATION_DISCOVERY_PROJECT_BATCH", 20),
 	}
 }
 

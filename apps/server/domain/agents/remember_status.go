@@ -26,6 +26,7 @@ var graphMutatingToolNames = []string{
 	"entity-relationship-create",
 	"entity-delete",
 	"entity-bulk-update",
+	"entity-merge",
 	"relationship-delete",
 }
 
@@ -117,6 +118,8 @@ func aggregateRememberStatus(toolCalls []*AgentRunToolCall) rememberStatusAggreg
 			agg.parseEntityDelete(tc)
 		case "entity-bulk-update":
 			agg.parseEntityBulkUpdate(tc.Output)
+		case "entity-merge":
+			agg.parseEntityMerge(tc.Output)
 		case "relationship-delete":
 			agg.parseRelationshipDelete(tc)
 		}
@@ -562,6 +565,36 @@ func (a *rememberStatusAggregation) parseEntityBulkUpdate(output map[string]any)
 		a.ObjectsDeleted += affected
 	default:
 		a.ObjectsUpdated += affected
+	}
+}
+
+// parseEntityMerge counts an entity-merge tool call output.
+//
+// A consolidation merge is two graph mutations in one transaction: the survivor
+// gains a HEAD version (an update) and the absorbed object is tombstoned (a
+// delete). Both are counted from the output the server actually returned, not
+// from the arguments, so a dry run / preview — which returns a plan with no
+// `merged_version_id` — contributes nothing. The absorbed id is read from
+// data.plan.source (canonical id, falling back to the entity id), because by the
+// time the call returns the object itself is gone.
+func (a *rememberStatusAggregation) parseEntityMerge(output map[string]any) {
+	if !mapBool(output, "ok") {
+		return
+	}
+	data := mapMap(output, "data")
+	if data == nil || mapStr(data, "merged_version_id") == "" {
+		return
+	}
+	a.ObjectsUpdated++
+	a.ObjectsDeleted++
+	if source := mapMap(mapMap(data, "plan"), "source"); source != nil {
+		id := mapStr(source, "canonical_id")
+		if id == "" {
+			id = mapStr(source, "entity_id")
+		}
+		if id != "" {
+			addID(&a.DeletedObjectIDs, id)
+		}
 	}
 }
 
