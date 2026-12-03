@@ -157,7 +157,27 @@ fi
 # guards above -- no `workflows` permission -- so the suite runs here, drives
 # the helper against a stub `gh`, and fails on a new blind creator or a stale
 # baseline entry.
-for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh sandbox-runtime.test.sh; do
+# promotion-gate.sh is #1815: the required `promotion` context must not go green
+# before it has proved anything. `promotion.yml` skips every suite on a draft PR,
+# and its aggregator failed only on `failure`/`cancelled` -- so a skipped suite
+# passed the gate, and a draft `dev -> main` PR reported `promotion` green in ~2 s
+# having run nothing. Between `gh pr ready` and the `ready_for_review` run
+# registering on the same SHA every required context on the head is green, so a
+# merge that reads that rollup can land a promotion with no DB tests, no
+# Playwright, no e2e, no SDK and no iOS suite. The guard drives the workflow's
+# own aggregator block over a truth table (draft => fail, skipped => fail,
+# unreadable draft state => fail) and its suite pins the shapes it must reject.
+# The workflow hunk is .github/scripts/promotion-gate.patch, baselined in
+# promotion-gate.baseline for the same reason sandbox-runtime is: the lane's
+# GitHub App token has no `workflows` permission. The list only shrinks.
+echo "==> .github/scripts/promotion-gate.sh"
+if bash "$root/.github/scripts/promotion-gate.sh"; then
+  echo "==> .github/scripts/promotion-gate.sh PASSED"
+else
+  echo "==> .github/scripts/promotion-gate.sh FAILED"
+  status=1
+fi
+for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh sandbox-runtime.test.sh promotion-gate.test.sh; do
   echo "==> .github/scripts/$suite"
   if bash "$root/.github/scripts/$suite"; then
     echo "==> .github/scripts/$suite PASSED"
@@ -204,4 +224,4 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests)"
+echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests, promotion draft gate)"
