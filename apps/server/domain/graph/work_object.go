@@ -352,11 +352,12 @@ func (s *Service) ReassignWorkObject(ctx context.Context, projectID, canonicalID
 }
 
 // CancelWorkObject closes a work item by transitioning it (from any status) to
-// the blocked status. Cancelling the in-flight run is the agents domain's
-// responsibility.
-func (s *Service) CancelWorkObject(ctx context.Context, projectID, canonicalID, blockedStatus string) (bool, error) {
+// the cancelled status. Cancelled is terminal and distinct from blocked, so
+// cancelled work is not counted as backlog (issue #1816). Cancelling the
+// in-flight run is the agents domain's responsibility.
+func (s *Service) CancelWorkObject(ctx context.Context, projectID, canonicalID, cancelledStatus string) (bool, error) {
 	return s.transitionWorkObject(ctx, projectID, canonicalID, WorkObjectTransition{
-		ToStatus: blockedStatus,
+		ToStatus: cancelledStatus,
 	})
 }
 

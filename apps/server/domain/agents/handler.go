@@ -858,9 +858,16 @@ func (h *Handler) TriggerAgent(c *echo.Context) error {
 	// Create a run record synchronously so we can return the run ID immediately.
 	triggerSource := "manual"
 
-	// Resolve model override from trigger request
+	// Resolve model override from trigger request. Reject a reference the model
+	// factory cannot route (a bare id) here, at the edge, instead of creating a
+	// run that is guaranteed to fail at model construction.
 	var modelOverride *string
 	if triggerReq.Model != "" {
+		model, modelErr := canonicalModelRef(triggerReq.Model)
+		if modelErr != nil {
+			return apperror.NewBadRequest("model must be a routable reference: " + modelErr.Error())
+		}
+		triggerReq.Model = model
 		modelOverride = &triggerReq.Model
 	}
 
@@ -1737,37 +1744,49 @@ func normalizeUIConfig(raw json.RawMessage) json.RawMessage {
 // syncDefinitionWorkTriggers re-derives the bound runtime agents' reaction
 // configuration from a definition's per-type work rules and re-registers their
 // listeners. Without it, trigger edits only take effect after a server restart.
+//
+// The reaction config is a derived cache: DeriveReactionConfig is the single
+// authority, so reviewer registration (reviewer/subject/match), the `updated`
+// signal a review lane needs, and the pickup status match can no longer be
+// dropped by a definition save. A definition whose rules declare no pickup
+// trigger clears the derived subscription, so deleting the last rule actually
+// stops pickup instead of leaving a stale listener behind.
 func (h *Handler) syncDefinitionWorkTriggers(ctx context.Context, def *AgentDefinition) {
-	if def == nil || h.triggers == nil || len(def.WorkConfig.ObjectRules) == 0 {
+	if def == nil || h.triggers == nil {
 		return
 	}
-	seen := map[string]bool{}
-	var types []string
-	for _, r := range def.WorkConfig.ObjectRules {
-		if r.ObjectType == "" || seen[r.ObjectType] {
-			continue
+	// A definition with no rules keeps the legacy contract: its reaction config
+	// is authored on the runtime agent (or derived from triggerStatuses) and is
+	// not ours to rewrite. The exception is a subscription an earlier save
+	// derived from these rules: that one is ours, so deleting the last rule
+	// clears it instead of leaving a listener that keeps waking the agent
+	// through the legacy 4-way signal.
+	if len(def.WorkConfig.ObjectRules) == 0 {
+		agents, err := h.repo.FindAgentsByDefinitionID(ctx, def.ProjectID, def.ID)
+		if err != nil {
+			return
 		}
-		if len(r.Triggers) == 0 {
-			continue
+		for _, a := range agents {
+			if !ReactionConfigDerivedFromRules(a) {
+				continue
+			}
+			h.applyDerivedReactionConfig(ctx, a, nil)
 		}
-		seen[r.ObjectType] = true
-		types = append(types, r.ObjectType)
-	}
-	if len(types) == 0 {
 		return
 	}
+	rc := DeriveReactionConfig(def)
 	agents, err := h.repo.FindAgentsByDefinitionID(ctx, def.ProjectID, def.ID)
 	if err != nil {
 		return
 	}
 	if len(agents) == 0 {
+		if rc == nil {
+			// Rules exist but none declares a trigger: there is no pickup to
+			// wake and no runtime row to create.
+			return
+		}
 		// A definition-only agent (created from the UI) has no runtime row yet.
 		// Create the reaction agent so its rules can actually wake a run.
-		rc := &ReactionConfig{
-			ObjectTypes:         types,
-			Events:              []ReactionEventType{EventTypeStatusChanged, EventTypeCreated},
-			ConcurrencyStrategy: ConcurrencySkip,
-		}
 		defID := def.ID
 		a := &Agent{
 			ProjectID:         def.ProjectID,
@@ -1779,6 +1798,7 @@ func (h *Handler) syncDefinitionWorkTriggers(ctx context.Context, def *AgentDefi
 			ReactionConfig:    rc,
 			AgentDefinitionID: &defID,
 		}
+		MarkReactionConfigDerived(a, true)
 		if err := h.repo.CreateAgent(ctx, a); err != nil {
 			// A duplicate-key rejection on the (project_id, agent_definition_id)
 			// partial unique index means another binder already linked this
@@ -1801,9 +1821,10 @@ func (h *Handler) syncDefinitionWorkTriggers(ctx context.Context, def *AgentDefi
 					slog.String("error", err.Error()))
 				return
 			}
-			existing.ReactionConfig = a.ReactionConfig
+			existing.ReactionConfig = rc
 			existing.TriggerType = TriggerTypeReaction
 			existing.Enabled = def.Enabled
+			MarkReactionConfigDerived(existing, true)
 			if uerr := h.repo.Update(ctx, existing); uerr != nil {
 				slog.Error("sync definition work triggers: failed to update the definition's reaction config",
 					slog.String("agent_id", existing.ID),
@@ -1818,22 +1839,93 @@ func (h *Handler) syncDefinitionWorkTriggers(ctx context.Context, def *AgentDefi
 		return
 	}
 	for _, a := range agents {
-		rc := &ReactionConfig{
-			ObjectTypes:         types,
-			Events:              []ReactionEventType{EventTypeStatusChanged, EventTypeCreated},
-			ConcurrencyStrategy: ConcurrencySkip,
-		}
-		if a.ReactionConfig != nil {
-			rc.IgnoreAgentTriggered = a.ReactionConfig.IgnoreAgentTriggered
-			rc.IgnoreSelfTriggered = a.ReactionConfig.IgnoreSelfTriggered
-		}
-		a.ReactionConfig = rc
-		a.TriggerType = TriggerTypeReaction
-		if err := h.repo.Update(ctx, a); err != nil {
+		// A definition whose rules declare no pickup trigger (a permissions-only
+		// rule row) derives nothing. That is not a reason to wipe a config the
+		// operator authored on the runtime row: only a subscription these rules
+		// wrote earlier is ours to clear.
+		if rc == nil && !ReactionConfigDerivedFromRules(a) {
 			continue
 		}
-		h.triggers.SyncAgentTrigger(a)
+		h.applyDerivedReactionConfig(ctx, a, rc)
 	}
+}
+
+// reactionConfigDerivedKey marks a runtime agent whose reaction config was
+// written by DeriveReactionConfig. It lets a definition that no longer declares
+// any rule clear the subscription it created, while a legacy definition whose
+// pickup config is authored directly on the runtime row stays untouched.
+const reactionConfigDerivedKey = "reactionConfigDerived"
+
+// ReactionConfigDerivedFromRules reports whether the runtime agent's reaction
+// config came from this definition's rules. Blueprint apply stamps the same
+// marker, so removing a blueprint-declared rule clears what it installed.
+func ReactionConfigDerivedFromRules(a *Agent) bool {
+	if a == nil || a.Config == nil {
+		return false
+	}
+	derived, _ := a.Config[reactionConfigDerivedKey].(bool)
+	return derived
+}
+
+// MarkReactionConfigDerived records (or clears) the derived-config marker.
+func MarkReactionConfigDerived(a *Agent, derived bool) {
+	if a == nil {
+		return
+	}
+	if a.Config == nil {
+		if !derived {
+			return
+		}
+		a.Config = map[string]any{}
+	}
+	if derived {
+		a.Config[reactionConfigDerivedKey] = true
+		return
+	}
+	delete(a.Config, reactionConfigDerivedKey)
+}
+
+// applyDerivedReactionConfig writes one derived reaction config onto a bound
+// runtime agent and re-registers its listener. A nil rc clears the subscription
+// (the rules no longer declare a pickup) while leaving the trigger type alone.
+func (h *Handler) applyDerivedReactionConfig(ctx context.Context, a *Agent, rc *ReactionConfig) {
+	if a == nil {
+		return
+	}
+	if rc == nil {
+		a.ReactionConfig = nil
+		MarkReactionConfigDerived(a, false)
+	} else {
+		next := *rc
+		next.ObjectTypes = append([]string(nil), rc.ObjectTypes...)
+		next.Events = append([]ReactionEventType(nil), rc.Events...)
+		next.Match = append([]ReactionPropertyMatch(nil), rc.Match...)
+		next.ReviewMatch = append([]ReactionPropertyMatch(nil), rc.ReviewMatch...)
+		if a.ReactionConfig != nil {
+			// Loop-safety flags are operator preferences, not derived state.
+			next.IgnoreAgentTriggered = a.ReactionConfig.IgnoreAgentTriggered
+			next.IgnoreSelfTriggered = a.ReactionConfig.IgnoreSelfTriggered
+		}
+		a.ReactionConfig = &next
+		a.TriggerType = TriggerTypeReaction
+		MarkReactionConfigDerived(a, true)
+	}
+	if err := h.repo.Update(ctx, a); err != nil {
+		slog.Error("sync definition work triggers: failed to update the definition's reaction config",
+			slog.String("agent_id", a.ID),
+			slog.String("definition_id", defIDOf(a)),
+			slog.String("error", err.Error()))
+		return
+	}
+	h.triggers.SyncAgentTrigger(a)
+}
+
+// defIDOf returns the definition id a runtime row is bound to, for log context.
+func defIDOf(a *Agent) string {
+	if a == nil || a.AgentDefinitionID == nil {
+		return ""
+	}
+	return *a.AgentDefinitionID
 }
 
 // CreateDefinition handles POST /api/projects/:projectId/agent-definitions

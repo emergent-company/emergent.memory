@@ -23,6 +23,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/domain/events"
 	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
+	"github.com/emergent-company/emergent.memory/domain/pipeline"
 
 	"github.com/emergent-company/emergent.memory/internal/database"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -1631,6 +1632,15 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 
 	// Object exists - check if it was deleted
 	if existing.DeletedAt != nil {
+		// A merge-ledger tombstone is not an ordinary deletion: this identity was
+		// absorbed into another object on purpose. Restoring it would resurrect
+		// the duplicate the merge removed and would leave the ledger pointing at
+		// a live object it no longer owns, so the ledger wins and the write is
+		// refused with the survivor named. Branch merge reads the same pointer
+		// the same way (classifyMergeObject): merged means merged.
+		if err := objectMergedRefusal(existing); err != nil {
+			return nil, false, err
+		}
 		// Was deleted, create new version to "restore" with new properties. The
 		// restore keeps the tombstoned title unless the caller names it: the
 		// name is not part of the property payload that triggered the upsert.
@@ -2296,6 +2306,14 @@ func (s *Service) Restore(ctx context.Context, projectID, id uuid.UUID, actorID 
 	// Re-fetch HEAD after lock
 	current, err = s.repo.GetHeadByCanonicalID(ctx, tx.Tx, projectID, current.CanonicalID, current.BranchID)
 	if err != nil {
+		return nil, err
+	}
+
+	// The explicit path agrees with the write path: a merge tombstone is not a
+	// deletion to undo. Restoring it would resurrect the absorbed identity the
+	// ledger says is gone and reopen the duplicate on the next discovery run, so
+	// it is refused with the survivor named rather than treated as an unmerge.
+	if err := objectMergedRefusal(current); err != nil {
 		return nil, err
 	}
 
@@ -5118,7 +5136,11 @@ func (s *Service) BranchMergeReadiness(ctx context.Context, projectID, branchID 
 // counts cover every branch regardless. A merge call processes a bounded slice
 // so one HTTP request cannot hold a transaction for the whole backlog.
 const (
-	extractionBacklogBranchPageSize    = 200
+	extractionBacklogBranchPageSize = 200
+	// maxExtractionBacklogBranchPageSize bounds a single backlog page request.
+	// The aggregate counts still cover every branch; only the listed rows are
+	// capped.
+	maxExtractionBacklogBranchPageSize = 500
 	defaultExtractionBacklogMergeLimit = 25
 	maxExtractionBacklogMergeLimit     = 100
 )
@@ -5128,6 +5150,15 @@ const (
 // resolve to the main graph (branch_id IS NULL), so a project whose extraction
 // ran with auto-merge off appears empty even though the pipeline succeeded.
 func (s *Service) ExtractionBacklog(ctx context.Context, projectID uuid.UUID) (*ExtractionBacklogResponse, error) {
+	return s.ExtractionBacklogPage(ctx, projectID, ExtractionBacklogQuery{})
+}
+
+// ExtractionBacklogPage is ExtractionBacklog with page/cursor support. The
+// pending list is read in full and ordered created_at ASC, so a cursor is an
+// opaque offset into that deterministic order. It lives in next_cursor rather
+// than a bare offset so a client need not know the ordering contract, and so
+// the encoding can change without breaking callers (#1844).
+func (s *Service) ExtractionBacklogPage(ctx context.Context, projectID uuid.UUID, q ExtractionBacklogQuery) (*ExtractionBacklogResponse, error) {
 	branches, err := s.repo.PendingExtractionBranches(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -5136,12 +5167,46 @@ func (s *Service) ExtractionBacklog(ctx context.Context, projectID uuid.UUID) (*
 	if err != nil {
 		return nil, err
 	}
-	return buildExtractionBacklogResponse(branches, mainCount, extractionBacklogBranchPageSize), nil
+
+	pageSize := q.Limit
+	if pageSize <= 0 {
+		pageSize = extractionBacklogBranchPageSize
+	}
+	if pageSize > maxExtractionBacklogBranchPageSize {
+		pageSize = maxExtractionBacklogBranchPageSize
+	}
+	offset, err := parseExtractionBacklogCursor(q.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	return buildExtractionBacklogResponsePage(branches, mainCount, pageSize, offset), nil
 }
 
-// buildExtractionBacklogResponse folds per-branch rows into the response. It is
-// pure so the aggregate/truncation contract is unit-testable without a database.
+// parseExtractionBacklogCursor decodes the opaque cursor a previous response
+// returned. An unparseable cursor is a client error, not a silent restart from
+// page 0 (a silent restart would loop over the same page forever).
+func parseExtractionBacklogCursor(cursor string) (int, error) {
+	if cursor == "" {
+		return 0, nil
+	}
+	offset, err := strconv.Atoi(cursor)
+	if err != nil || offset < 0 {
+		return 0, apperror.NewBadRequest("invalid extraction backlog cursor: pass the next_cursor value from a previous page")
+	}
+	return offset, nil
+}
+
+// buildExtractionBacklogResponse folds per-branch rows into the first page of
+// the response. It is pure so the aggregate/truncation contract is unit-testable
+// without a database.
 func buildExtractionBacklogResponse(branches []*PendingExtractionBranch, mainGraphObjectCount, pageSize int) *ExtractionBacklogResponse {
+	return buildExtractionBacklogResponsePage(branches, mainGraphObjectCount, pageSize, 0)
+}
+
+// buildExtractionBacklogResponsePage is buildExtractionBacklogResponse with an
+// offset into the oldest-first branch order. Aggregate counts cover every
+// branch; only the Branches slice is windowed.
+func buildExtractionBacklogResponsePage(branches []*PendingExtractionBranch, mainGraphObjectCount, pageSize, offset int) *ExtractionBacklogResponse {
 	resp := &ExtractionBacklogResponse{
 		Branches:             make([]*ExtractionBacklogBranch, 0),
 		MainGraphObjectCount: mainGraphObjectCount,
@@ -5150,10 +5215,18 @@ func buildExtractionBacklogResponse(branches []*PendingExtractionBranch, mainGra
 		resp.BranchCount++
 		resp.ObjectCount += b.ObjectCount
 		resp.RelationshipCount += b.RelationshipCount
-		if pageSize > 0 && len(resp.Branches) >= pageSize {
-			resp.BranchesTruncated = true
-			continue
-		}
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(branches) {
+		offset = len(branches)
+	}
+	end := len(branches)
+	if pageSize > 0 && offset+pageSize < end {
+		end = offset + pageSize
+	}
+	for _, b := range branches[offset:end] {
 		resp.Branches = append(resp.Branches, &ExtractionBacklogBranch{
 			ID:                b.ID,
 			Name:              b.Name,
@@ -5163,6 +5236,10 @@ func buildExtractionBacklogResponse(branches []*PendingExtractionBranch, mainGra
 			RelationshipCount: b.RelationshipCount,
 		})
 	}
+	if end < len(branches) {
+		resp.BranchesTruncated = true
+		resp.NextCursor = strconv.Itoa(end)
+	}
 	// "Stranded" is the failure mode in issue #496: extraction produced objects
 	// but every default read resolves to an empty main graph.
 	resp.Stranded = resp.ObjectCount > 0 && mainGraphObjectCount == 0
@@ -5171,13 +5248,29 @@ func buildExtractionBacklogResponse(branches []*PendingExtractionBranch, mainGra
 
 // MergeExtractionBacklog merges pending extraction branches into the main graph
 // in bounded batches. It is an explicit, manual action: Execute defaults to
-// false (dry run), and the merge policy is fixed to "partial" — clean additions
-// and fast-forwards are applied while conflicts and near-duplicates stay on the
-// branch for review. It therefore never discards data and never changes the
-// default behaviour for a project that has not asked for it.
+// false (dry run).
+//
+// The merge policy comes from the request. When the caller names none, the
+// project's configured pipeline merge policy is used, falling back to "partial".
+// It used to be hardcoded to "partial", the one preset that leaves every
+// canonical conflict (and every similarity pair) for review and therefore never
+// stamps a branch merged — so the recovery endpoint could not drain a backlog
+// (#1844). Each result now also reports whether its branch was closed, and
+// BranchesRemaining counts branches still pending rather than branches merely
+// attempted, so a looping client can tell progress from a livelock.
 func (s *Service) MergeExtractionBacklog(ctx context.Context, projectID uuid.UUID, req *ExtractionBacklogMergeRequest) (*ExtractionBacklogMergeResponse, error) {
 	if req == nil {
 		req = &ExtractionBacklogMergeRequest{}
+	}
+
+	policy, strategy := req.Policy, req.ConflictStrategy
+	if policy == "" && strategy == "" {
+		policy = s.backlogMergePolicy(ctx, projectID)
+	}
+	// Reject a typo'd policy up front instead of letting every branch in the
+	// batch fail one at a time.
+	if err := validateMergePolicy(policy, strategy); err != nil {
+		return nil, err
 	}
 
 	branches, err := s.repo.PendingExtractionBranches(ctx, projectID)
@@ -5201,6 +5294,7 @@ func (s *Service) MergeExtractionBacklog(ctx context.Context, projectID uuid.UUI
 	resp := &ExtractionBacklogMergeResponse{
 		DryRun:        !req.Execute,
 		BranchesTotal: len(branches),
+		Policy:        policy,
 		Results:       make([]*ExtractionBacklogMergeItem, 0, len(process)),
 	}
 	for _, b := range process {
@@ -5208,7 +5302,8 @@ func (s *Service) MergeExtractionBacklog(ctx context.Context, projectID uuid.UUI
 		result, mergeErr := s.MergeBranch(ctx, projectID, nil, &BranchMergeRequest{
 			SourceBranchID:    b.ID,
 			Execute:           req.Execute,
-			Policy:            "partial",
+			Policy:            policy,
+			ConflictStrategy:  strategy,
 			WaitForEmbeddings: req.WaitForEmbeddings,
 		})
 		if mergeErr != nil {
@@ -5217,14 +5312,49 @@ func (s *Service) MergeExtractionBacklog(ctx context.Context, projectID uuid.UUI
 			item.Error = mergeErr.Error()
 		} else {
 			item.Result = result
+			item.Closed = result != nil && result.SourceBranchMerged
+			if item.Closed {
+				resp.BranchesClosed++
+			}
 			resp.LeftForReviewCount += result.LeftForReviewCount
 		}
 		resp.Results = append(resp.Results, item)
 	}
 
 	resp.BranchesProcessed = len(process)
-	resp.BranchesRemaining = len(branches) - len(process)
+	// Remaining is what is still pending, not what was not attempted: a branch
+	// that did not close is still backlog, and counting it out would hide a
+	// livelock (#1844).
+	resp.BranchesRemaining = len(branches) - resp.BranchesClosed
 	return resp, nil
+}
+
+// backlogMergePolicy resolves the project's configured pipeline merge policy for
+// a backlog merge that names none. It mirrors the extraction worker's
+// autoMergePolicy and the convergence sweeper so the recovery endpoint uses the
+// same policy the pipeline would have used. Any failure falls back to the safe
+// "partial" preset, which never discards data.
+func (s *Service) backlogMergePolicy(ctx context.Context, projectID uuid.UUID) string {
+	mode, raw, err := s.repo.ProjectPipelinePolicy(ctx, projectID)
+	if err != nil || len(raw) == 0 {
+		return "partial"
+	}
+	pol, err := pipeline.Resolve(mode, raw)
+	if err != nil {
+		return "partial"
+	}
+	return resolveBacklogMergePolicy(pol.Merge.Policy)
+}
+
+// resolveBacklogMergePolicy maps a stored merge-policy enum to a value
+// BranchMergeRequest accepts; anything unrecognised (including the empty
+// string) falls back to partial. The named presets are the authority, so this
+// cannot drift from validateMergePolicy.
+func resolveBacklogMergePolicy(policy string) string {
+	if policy != "" && validateMergePolicy(policy, "") == nil {
+		return policy
+	}
+	return "partial"
 }
 
 // MergeBranch performs dry-run or actual merge of a source branch into target branch.
@@ -5789,6 +5919,11 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 				s.log.Warn("failed to stamp branch merged_at",
 					slog.String("branch_id", req.SourceBranchID.String()),
 					slog.String("error", err.Error()))
+			} else {
+				// Report the close so the backlog merge can distinguish a branch
+				// that left the backlog from one that merely applied part of its
+				// output (#1844).
+				response.SourceBranchMerged = true
 			}
 		}
 
@@ -6085,12 +6220,12 @@ func (s *Service) applyMerge(
 			case "newest":
 				// Deterministic newest-wins resolution: whichever side's
 				// extraction is more recent takes the conflicting keys. Recency
-				// is the max `_sources[].extracted_at`, falling back to the
-				// producing job's created_at; a tie (or an undeterminable
-				// recency) is left on the target for review, exactly like
-				// preserve_target. L0/L3 have already stripped provenance and
-				// description from the conflict set, so what reaches here is a
-				// genuine value disagreement.
+				// is the max `_sources[].extracted_at`; equal stamps fall back
+				// to the producing jobs' enqueue time (created_at), and only a
+				// still-undeterminable recency is left on the target for
+				// review, exactly like preserve_target. L0/L3 have already
+				// stripped provenance and description from the conflict set, so
+				// what reaches here is a genuine value disagreement.
 				switch s.compareRecency(ctx, src.Properties, prevHead.Properties, src.ExtractionJobID, prevHead.ExtractionJobID) {
 				case -1: // source newer — source wins, like overwrite
 					mergedProps = mergeProps(prevHead.Properties, src.Properties)
@@ -6626,8 +6761,9 @@ type mergeSettings struct {
 	// CanonicalConflictAction is the strategy for canonical-id-matched conflicting objects.
 	// Mirrors the legacy ConflictStrategy: "enrich", "overwrite", "preserve_target", "block".
 	// The additional "newest" action resolves a conflict deterministically in
-	// favour of the newer side (max `_sources[].extracted_at`, falling back to the
-	// producing job's created_at); a tie is left for review. The "reconcile"
+	// favour of the newer side (max `_sources[].extracted_at`, with equal stamps
+	// broken by the producing jobs' enqueue time, created_at); only a tie in
+	// both is left for review. The "reconcile"
 	// action deterministically merges non-conflicting keys and asks the wired
 	// ConflictReconciler to COMBINE only the residual conflicting values.
 	CanonicalConflictAction string
@@ -6663,17 +6799,18 @@ var mergePolicyPresets = map[string]mergeSettings{
 	// semantically-similar duplicates — on the source branch for review.
 	"partial": {true, defaultMergeSimilarityThreshold, "suggest", "preserve_target", 0},
 	// "newest" resolves every canonical conflict deterministically in favour of
-	// the newer side (max `_sources[].extracted_at`, falling back to the
-	// producing job's created_at); a tie is left for review. It does not run the
-	// similarity probe, so semantically-similar (but non-matching) duplicates
-	// are simply added.
+	// the newer side (max `_sources[].extracted_at`, with equal stamps broken by
+	// the producing jobs' enqueue time, created_at); only a tie in both is left
+	// for review. It does not run the similarity probe, so semantically-similar
+	// (but non-matching) duplicates are simply added.
 	"newest": {false, 0, "", "newest", 0},
 	// "partial_newest" is "partial" plus the deterministic newest-wins
 	// canonical-conflict resolution: when a source object matches a target HEAD
 	// by its natural (type, namespace, key) identity, a conflicting property
 	// takes the newer side's value instead of being parked for review. Ordinary
-	// canonical conflicts are resolved the same way; ties are still left for
-	// review, and semantically-similar duplicates still need a reviewer. This
+	// canonical conflicts are resolved the same way; a tie in both
+	// extracted_at and job enqueue time is still left for review, and
+	// semantically-similar duplicates still need a reviewer. This
 	// drains the re-extraction backlog without a human in the loop (#1222).
 	"partial_newest": {true, defaultMergeSimilarityThreshold, "suggest", "newest", 0},
 	// "reconcile" resolves every canonical conflict deterministically-first,
@@ -6895,30 +7032,65 @@ func (s *Service) sideRecency(ctx context.Context, props map[string]any, jobID *
 	if t, ok := newestExtractedAt(props); ok {
 		return t, true
 	}
-	if jobID != nil {
-		if t, err := s.repo.GetExtractionJobCreatedAt(ctx, *jobID); err == nil {
-			return t, true
-		}
+	return s.sideJobRecency(ctx, jobID)
+}
+
+// sideJobRecency returns the producing extraction job's created_at, i.e. the
+// moment the job was enqueued. It is the merge-recency fallback when a head
+// carries no `_sources[].extracted_at`, and the tiebreak when two heads were
+// stamped in the same instant (#1838). ok is false when the job is unknown or
+// the lookup fails, which callers treat as "undeterminable".
+func (s *Service) sideJobRecency(ctx context.Context, jobID *uuid.UUID) (time.Time, bool) {
+	if jobID == nil || s.repo == nil {
+		return time.Time{}, false
+	}
+	if t, err := s.repo.GetExtractionJobCreatedAt(ctx, *jobID); err == nil {
+		return t, true
 	}
 	return time.Time{}, false
+}
+
+// compareTimestamp orders two recency stamps the way compareRecency's callers
+// expect: -1 when a is newer, 1 when b is newer, 0 on a tie.
+func compareTimestamp(a, b time.Time) int {
+	switch {
+	case a.After(b):
+		return -1
+	case b.After(a):
+		return 1
+	default:
+		return 0
+	}
 }
 
 // compareRecency reports which of two merge sides is more recent: -1 when src
 // is newer, 1 when tgt is newer, and 0 on a tie or when either side has no
 // determinable recency. The newest strategy treats 0 as preserve_target (leave).
+//
+// Recency is primarily the max `_sources[].extracted_at`. Extractions before
+// #1838 stamped that at second granularity, and a backfill enqueues a whole
+// slice at once, so many jobs share one second and the stamps tie. When they
+// do, the producing jobs' created_at breaks the tie before the object is
+// declared a tie and left for review. Both stages are enqueue order (the job's
+// created_at is when it was queued, not when the document was extracted), which
+// is monotonic and deterministic rather than dependent on worker scheduling.
 func (s *Service) compareRecency(ctx context.Context, srcProps, tgtProps map[string]any, srcJobID, tgtJobID *uuid.UUID) int {
 	srcT, srcOK := s.sideRecency(ctx, srcProps, srcJobID)
 	tgtT, tgtOK := s.sideRecency(ctx, tgtProps, tgtJobID)
 	if !srcOK || !tgtOK {
 		return 0 // undeterminable — treat as a tie
 	}
-	if srcT.After(tgtT) {
-		return -1
+	if c := compareTimestamp(srcT, tgtT); c != 0 {
+		return c
 	}
-	if tgtT.After(srcT) {
-		return 1
+	// Equal `extracted_at`: fall back to how the producing jobs were ordered in
+	// the queue. Undeterminable job times keep the historical tie behaviour.
+	srcJobT, srcJobOK := s.sideJobRecency(ctx, srcJobID)
+	tgtJobT, tgtJobOK := s.sideJobRecency(ctx, tgtJobID)
+	if !srcJobOK || !tgtJobOK {
+		return 0
 	}
-	return 0
+	return compareTimestamp(srcJobT, tgtJobT)
 }
 
 // applyNewestDescription overwrites merged["description"] with the newer side's

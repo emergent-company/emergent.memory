@@ -1206,18 +1206,31 @@ func (r *Repository) CopyEmbedding(ctx context.Context, tx bun.Tx, fromID, toID 
 
 // SoftDelete marks a graph object as deleted by creating a tombstone version.
 func (r *Repository) SoftDelete(ctx context.Context, tx bun.Tx, obj *GraphObject, actorType string, actorID *uuid.UUID, reason *string) error {
+	return r.SoftDeleteInto(ctx, tx, obj, actorType, actorID, reason, nil)
+}
+
+// SoftDeleteInto soft deletes a graph object and, when mergedTo is non-nil,
+// stamps the merge ledger on the tombstone HEAD itself.
+//
+// The tombstone is a new HEAD version, so a pointer written onto the superseded
+// row is not on the row a reader finds by canonical id: the tombstone is. A
+// consolidation merge therefore has to carry merged_to_canonical_id through the
+// version write, or the absorbed object's live head looks like an ordinary
+// deletion and any later push matching its identity resurrects it.
+func (r *Repository) SoftDeleteInto(ctx context.Context, tx bun.Tx, obj *GraphObject, actorType string, actorID *uuid.UUID, reason *string, mergedTo *uuid.UUID) error {
 	now := time.Now()
 	tombstone := &GraphObject{
-		Type:         obj.Type,
-		Name:         obj.Name,
-		Key:          obj.Key,
-		Status:       obj.Status,
-		Properties:   obj.Properties,
-		Labels:       obj.Labels,
-		DeletedAt:    &now,
-		DeleteReason: reason,
-		ActorType:    &actorType,
-		ActorID:      actorID,
+		Type:                obj.Type,
+		Name:                obj.Name,
+		Key:                 obj.Key,
+		Status:              obj.Status,
+		Properties:          obj.Properties,
+		Labels:              obj.Labels,
+		DeletedAt:           &now,
+		MergedToCanonicalID: mergedTo,
+		DeleteReason:        reason,
+		ActorType:           &actorType,
+		ActorID:             actorID,
 	}
 
 	return r.CreateVersion(ctx, tx, obj, tombstone)
@@ -2527,6 +2540,16 @@ func (r *Repository) CreateRelationship(ctx context.Context, tx bun.Tx, rel *Gra
 // Like CreateVersion, the new version inherits the previous version's live
 // contribution rows (#112).
 func (r *Repository) CreateRelationshipVersion(ctx context.Context, tx bun.Tx, prevHead *GraphRelationship, newVersion *GraphRelationship) error {
+	return r.createRelationshipVersion(ctx, tx, prevHead, newVersion, prevHead.SrcID, prevHead.DstID)
+}
+
+// createRelationshipVersion writes a new HEAD version for prevHead's chain with
+// explicit endpoints. CreateRelationshipVersion keeps the endpoints unchanged
+// (its callers version properties, weight or a tombstone); a consolidation
+// repoint is the one caller that must move src_id/dst_id while keeping the
+// canonical id, so the endpoint assignment is a parameter rather than read from
+// prevHead.
+func (r *Repository) createRelationshipVersion(ctx context.Context, tx bun.Tx, prevHead *GraphRelationship, newVersion *GraphRelationship, srcID, dstID uuid.UUID) error {
 	// The new version inherits the prev-head's branch, because a version chain
 	// cannot span branches: the write supersedes prevHead in place, so writing
 	// the replacement to a different branch would strand prevHead's branch and
@@ -2553,8 +2576,8 @@ func (r *Repository) CreateRelationshipVersion(ctx context.Context, tx bun.Tx, p
 	newVersion.Namespace = prevHead.Namespace // denormalised from the src object; inherited across versions
 	newVersion.BranchID = prevHead.BranchID
 	newVersion.Type = prevHead.Type
-	newVersion.SrcID = prevHead.SrcID
-	newVersion.DstID = prevHead.DstID
+	newVersion.SrcID = srcID
+	newVersion.DstID = dstID
 	newVersion.ContentHash = computeContentHash(newVersion.Properties, nil, nil, nil)
 	newVersion.CreatedAt = time.Now()
 	applyRelationshipWriteStampFromContext(ctx, newVersion)
@@ -4089,6 +4112,27 @@ func (r *Repository) PendingExtractionBranches(ctx context.Context, projectID uu
 	return branches, nil
 }
 
+// ProjectPipelinePolicy returns the project's stored pipeline mode and policy
+// JSON so callers can resolve the effective merge policy. A missing row or a
+// project without a policy returns zero values; callers apply their own safe
+// default.
+func (r *Repository) ProjectPipelinePolicy(ctx context.Context, projectID uuid.UUID) (string, json.RawMessage, error) {
+	var row struct {
+		PipelineMode   string          `bun:"pipeline_mode"`
+		PipelinePolicy json.RawMessage `bun:"pipeline_policy"`
+	}
+	err := r.db.NewRaw(
+		`SELECT pipeline_mode, pipeline_policy FROM kb.projects WHERE id = ?`, projectID,
+	).Scan(ctx, &row)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return "", nil, nil
+		}
+		return "", nil, apperror.NewDatabase("project pipeline policy lookup failed", err)
+	}
+	return row.PipelineMode, row.PipelinePolicy, nil
+}
+
 // CountMainGraphObjects returns the number of live HEAD objects a default graph
 // read sees for a project (branch_id IS NULL).
 func (r *Repository) CountMainGraphObjects(ctx context.Context, projectID uuid.UUID) (int, error) {
@@ -4289,10 +4333,10 @@ func (r *Repository) MoveRelationshipVersionChain(ctx context.Context, tx bun.Tx
 
 // GetRelationshipsByEndpoint returns all HEAD (non-superseded, non-deleted) relationships
 // on a given branch where the specified canonical_id is either src_id or dst_id.
-func (r *Repository) GetRelationshipsByEndpoint(ctx context.Context, tx bun.Tx, projectID, canonicalID uuid.UUID, branchID *uuid.UUID) ([]*GraphRelationship, error) {
+func (r *Repository) GetRelationshipsByEndpoint(ctx context.Context, db bun.IDB, projectID, canonicalID uuid.UUID, branchID *uuid.UUID) ([]*GraphRelationship, error) {
 	var rels []*GraphRelationship
 
-	q := tx.NewSelect().
+	q := db.NewSelect().
 		Model(&rels).
 		Where("project_id = ?", projectID).
 		Where("supersedes_id IS NULL").

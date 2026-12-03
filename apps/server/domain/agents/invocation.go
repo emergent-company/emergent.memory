@@ -134,6 +134,14 @@ func ValidateInvocation(in *AgentInvocation) error {
 	if in.Priority < 0 {
 		return fmt.Errorf("invocation priority must not be negative")
 	}
+	// A pinned model must be routable. Stored verbatim on kb.source_triggers and
+	// snapshotted onto every run the trigger fires (kb.agent_runs.run_invocation),
+	// a bare id here would fail model creation for the whole lane.
+	if strings.TrimSpace(in.Model) != "" {
+		if _, err := canonicalModelRef(in.Model); err != nil {
+			return fmt.Errorf("invocation model: %w", err)
+		}
+	}
 	if in.Credential == nil {
 		return nil
 	}

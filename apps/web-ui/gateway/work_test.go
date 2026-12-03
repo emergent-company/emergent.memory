@@ -24,7 +24,7 @@ func TestBuildWorkMatrixBuckets(t *testing.T) {
 		{Type: "Task", CanonicalID: "t7", Status: "suggested"},
 		{Type: "Other", CanonicalID: "o1", Status: "draft"},
 	}
-	m := buildWorkMatrix("Task", items, compiled)
+	m := buildWorkMatrix("Task", items, compiled, defaultBoardStatusMap().Cancelled)
 	if m.Total != 7 {
 		t.Fatalf("total = %d, want 7 (other type excluded)", m.Total)
 	}
@@ -275,10 +275,39 @@ func TestBuildWorkMatrixNoStatusHiddenWhenUnused(t *testing.T) {
 	compiled := &CompiledSchemaTypes{ObjectTypes: []CompiledType{
 		{Name: "Task", BoardEnabled: true, AllowedStatuses: []string{"ready", "done"}},
 	}}
-	m := buildWorkMatrix("Task", []WorkItem{{Type: "Task", CanonicalID: "t1", Status: "ready"}}, compiled)
+	m := buildWorkMatrix("Task", []WorkItem{{Type: "Task", CanonicalID: "t1", Status: "ready"}}, compiled, defaultBoardStatusMap().Cancelled)
 	for _, c := range m.Columns {
 		if c.Status == "" {
 			t.Fatalf("empty No status column rendered without no-status items: %#v", m.Columns)
+		}
+	}
+}
+
+// TestBuildWorkMatrixCancelledLaneShowsEvenWhenUndeclared pins issue #1816: a
+// type whose declared vocabulary predates the cancelled status must still render
+// a cancelled item in its own lane instead of collapsing it into "No status".
+// The lane is added only when the type is not already unconstrained and an item
+// actually needs it, so an empty board does not grow a permanent empty column.
+func TestBuildWorkMatrixCancelledLaneShowsEvenWhenUndeclared(t *testing.T) {
+	compiled := &CompiledSchemaTypes{ObjectTypes: []CompiledType{
+		{Name: "Task", BoardEnabled: true, AllowedStatuses: []string{"ready", "blocked", "done"}},
+	}}
+
+	withItem := buildWorkMatrix("Task", []WorkItem{
+		{Type: "Task", CanonicalID: "t1", Status: "ready"},
+		{Type: "Task", CanonicalID: "t2", Status: "cancelled"},
+	}, compiled, "cancelled")
+	if got := workColumnItems(withItem, "cancelled"); len(got) != 1 || got[0].CanonicalID != "t2" {
+		t.Fatalf("cancelled column = %#v, columns = %#v", got, withItem.Columns)
+	}
+	if len(workColumnItems(withItem, "")) != 0 {
+		t.Fatalf("a cancelled item must not fall into the No status column: %#v", withItem.Columns)
+	}
+
+	withoutItem := buildWorkMatrix("Task", []WorkItem{{Type: "Task", CanonicalID: "t1", Status: "ready"}}, compiled, "cancelled")
+	for _, c := range withoutItem.Columns {
+		if c.Status == "cancelled" {
+			t.Fatalf("an unused cancelled lane must not be added: %#v", withoutItem.Columns)
 		}
 	}
 }
@@ -291,7 +320,7 @@ func TestBuildWorkMatrixNoStatusHiddenWhenUnused(t *testing.T) {
 func TestBuildWorkMatrixDefaultLanesHaveNoInProgress(t *testing.T) {
 	m := buildWorkMatrix("Task", nil, &CompiledSchemaTypes{ObjectTypes: []CompiledType{
 		{Name: "Task", BoardEnabled: true},
-	}})
+	}}, defaultBoardStatusMap().Cancelled)
 	seen := map[string]bool{}
 	for _, c := range m.Columns {
 		seen[c.Status] = true
@@ -299,7 +328,7 @@ func TestBuildWorkMatrixDefaultLanesHaveNoInProgress(t *testing.T) {
 			t.Fatal("the default lane order must not include in_progress")
 		}
 	}
-	for _, want := range []string{"ready", "review", "revision", "blocked", "done"} {
+	for _, want := range []string{"ready", "review", "revision", "blocked", "cancelled", "done"} {
 		if !seen[want] {
 			t.Errorf("default lane order is missing %q", want)
 		}

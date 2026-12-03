@@ -1,10 +1,12 @@
 package chat
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/emergent-company/emergent.memory/domain/search"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
 func TestValidateCreateConversationRequest(t *testing.T) {
@@ -651,19 +653,39 @@ func TestNormalizeReasoningEffort(t *testing.T) {
 func TestValidateStreamRequest_ModelAndEffort(t *testing.T) {
 	base := func() *StreamRequest { return &StreamRequest{Message: "hi"} }
 
+	modelCases := []struct {
+		name    string
+		model   string
+		wantErr bool
+	}{
+		// The accept rule is the canonical Parse rule, not "contains a slash".
+		{"prefixed", "openai/deepseek-v4-flash", false},
+		{"vertex resource path", "google-vertex/publishers/google/models/gemini-2.5-flash", false},
+		{"bare name", "no-provider-prefix", true},
+		{"empty model segment", "openai/", true},
+		{"doubled separator", "openai//gpt-4o", true},
+	}
+	for _, tc := range modelCases {
+		r := base()
+		r.Model = tc.model
+		err := validateStreamRequest(r)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("model %q: expected rejection", tc.model)
+				continue
+			}
+			appErr, ok := err.(*apperror.Error)
+			if !ok || appErr.HTTPStatus != http.StatusBadRequest {
+				t.Errorf("model %q: err = %v, want a 400", tc.model, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("model %q rejected: %v", tc.model, err)
+		}
+	}
+
 	r := base()
-	r.Model = "openai/deepseek-v4-flash"
-	if err := validateStreamRequest(r); err != nil {
-		t.Errorf("valid model rejected: %v", err)
-	}
-
-	r = base()
-	r.Model = "no-provider-prefix"
-	if err := validateStreamRequest(r); err == nil || !strings.Contains(err.Error(), "provider/model") {
-		t.Errorf("model without provider prefix: err = %v", err)
-	}
-
-	r = base()
 	r.ReasoningEffort = "high"
 	if err := validateStreamRequest(r); err != nil {
 		t.Errorf("valid effort rejected: %v", err)

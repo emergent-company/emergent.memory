@@ -331,12 +331,20 @@ func TestWorkBoardStreamPushesFrames(t *testing.T) {
 		t.Errorf("the frame must not target a drawer that no longer exists:\n%s", first)
 	}
 
+	// The event must describe a change the matrices render: an event that leaves
+	// the frame identical is suppressed on purpose (see
+	// TestWorkBoardStreamSkipsAnUnchangedBoardAndSendsAChangedOne).
+	f.setItems(WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "done"})
+
 	if _, err := io.WriteString(pw, "event: entity.status_changed\ndata: {\"entity\":\"graph_object\",\"id\":\"w1\"}\n\n"); err != nil {
 		t.Fatalf("write upstream event: %v", err)
 	}
 	second := readSSEUntil(t, reader, `hx-target="#work-board" hx-swap`)
 	if !strings.Contains(second, `data-board-status-map`) {
 		t.Fatalf("event-driven frame does not carry the rendered board:\n%s", second)
+	}
+	if !strings.Contains(second, `data-board-status="done"`) {
+		t.Fatalf("event-driven frame does not carry the item's new status:\n%s", second)
 	}
 }
 
@@ -406,12 +414,20 @@ func TestWorkBoardStreamCoalescesBursts(t *testing.T) {
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pw.Close() })
-	rec, stop := startWorkBoardStream(t, workStreamTestMemory(pr))
+	f := workStreamTestMemory(pr)
+	rec, stop := startWorkBoardStream(t, f)
 	defer stop()
 
 	// Catch-up frame first: the connection is live before the burst.
 	waitForFrames(t, rec, "#work-board", 1, 2*time.Second)
 
+	// The burst moves two items, so each coalesced render has something to draw.
+	// An event that leaves the matrices identical sends nothing now, which would
+	// make this test pass without proving it coalesced anything.
+	f.setItems(
+		WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "done"},
+		WorkItem{CanonicalID: "w2", Type: "Task", Key: "ship-2", Status: "ready"},
+	)
 	writeUpstreamEvents(t, pw,
 		"entity.status_changed", `{"entity":"graph_object","id":"w1"}`,
 		"entity.assigned", `{"entity":"graph_object","id":"w2"}`,
@@ -427,6 +443,11 @@ func TestWorkBoardStreamCoalescesBursts(t *testing.T) {
 	}
 
 	// A change after the window opens a new one and gets its own frame.
+	f.setItems(
+		WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "done"},
+		WorkItem{CanonicalID: "w2", Type: "Task", Key: "ship-2", Status: "ready"},
+		WorkItem{CanonicalID: "w3", Type: "Task", Key: "ship-3", Status: "in_progress"},
+	)
 	writeUpstreamEvents(t, pw, "entity.created", `{"entity":"graph_object","id":"w3"}`)
 	waitForFrames(t, rec, "#work-board", 3, 2*time.Second)
 }
@@ -451,15 +472,19 @@ func TestWorkBoardStreamHeartbeatsAnIdleStream(t *testing.T) {
 	}
 }
 
-// A background re-render whose count and agent-health signature are unchanged
-// touches only the matrices: re-sending the readouts would morph regions the user
-// may be reading for no reason.
-func TestWorkBoardStreamSendsOnlyTheBoardWhenNothingElseChanged(t *testing.T) {
+// A board-relevant event that changes nothing the matrices render must not morph
+// them. Every frame is the whole matrix region, and re-morphing identical HTML
+// still costs the client a full-region diff — with agent-run events arriving
+// continuously that is what made the board appear to jump on its own. The count
+// and health readouts already suppress themselves; this pins the matrices to the
+// same rule, and pins that a real change still lands.
+func TestWorkBoardStreamSkipsAnUnchangedBoardAndSendsAChangedOne(t *testing.T) {
 	setWorkStreamTiming(t, 20*time.Millisecond, time.Hour)
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pw.Close() })
-	rec, stop := startWorkBoardStream(t, workStreamTestMemory(pr))
+	f := workStreamTestMemory(pr)
+	rec, stop := startWorkBoardStream(t, f)
 	defer stop()
 
 	// Catch-up sends the matrices, the count and the (empty) health readout once.
@@ -467,16 +492,19 @@ func TestWorkBoardStreamSendsOnlyTheBoardWhenNothingElseChanged(t *testing.T) {
 	waitForFrames(t, rec, "#work-board-count", 1, 2*time.Second)
 	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
 
+	// An event that leaves the rendered board identical is coalesced but sends
+	// nothing: give the ticker several chances to get it wrong.
+	writeUpstreamEvents(t, pw, "entity.status_changed", `{"entity":"graph_object","id":"w1"}`)
+	time.Sleep(150 * time.Millisecond)
+	if got := frameCount(rec.body(), "#work-board"); got != 1 {
+		t.Fatalf("an unchanged board was re-morphed (%d frames, want the catch-up only)", got)
+	}
+
+	// A change the matrices render still lands, carrying the item.
+	f.setItems(WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "done"})
 	writeUpstreamEvents(t, pw, "entity.status_changed", `{"entity":"graph_object","id":"w1"}`)
 	waitForFrames(t, rec, "#work-board", 2, 2*time.Second)
-
-	body := rec.body()
-	if got := frameCount(body, "#work-board-count"); got != 1 {
-		t.Errorf("an unchanged type count was re-sent (%d frames, want the catch-up only)", got)
-	}
-	if got := frameCount(body, "#work-board-health"); got != 1 {
-		t.Errorf("unchanged agent health re-sent the health readout (%d frames, want 1)", got)
-	}
+	waitForOccurrences(t, rec, "work-card-w1", 2, 2*time.Second)
 }
 
 // The count is a readout of its own: it is re-sent when the number of rendered

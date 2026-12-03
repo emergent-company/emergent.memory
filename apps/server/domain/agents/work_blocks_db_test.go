@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/internal/testdb"
 )
 
@@ -289,4 +290,161 @@ func TestStepLimitPark_DerivesTheClassFromTheRun(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, held.FailureClass)
 	require.Equal(t, string(FailureClassProtocol), *held.FailureClass)
+}
+
+// TestUpsertWorkBlockForHead_StampsOnlyRunScopedBlocks pins the head-scoped
+// half of #1822: a protocol park (one run against one head) records the head it
+// describes, while a deliberate deterministic stop keeps its item-wide meaning.
+func TestUpsertWorkBlockForHead_StampsOnlyRunScopedBlocks(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	tdb := testdb.SetupTestDBOrFail(t, context.Background(), "agents_block_head_scope")
+	t.Cleanup(tdb.Close)
+
+	ctx := context.Background()
+	repo := NewRepository(tdb.DB)
+	projectID, _ := seedReaperAgent(t, ctx, tdb, "block-head-scope")
+	head := &graph.WorkObjectHead{Type: "GitHubReviewLane", Properties: map[string]any{"head_sha": "head-a"}}
+
+	protocolID := uuid.NewString()
+	protocolClass := string(FailureClassProtocol)
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: protocolID, ProjectID: projectID, Reason: "no artifact", FailureClass: &protocolClass,
+	}, head))
+	block, err := repo.GetWorkBlock(ctx, protocolID)
+	require.NoError(t, err)
+	require.NotNil(t, block.HeadSHA)
+	require.Equal(t, "head-a", *block.HeadSHA)
+
+	// A deliberate item-level stop is not stamped: a new head must not silently
+	// clear a decision a human or the agent made about the item itself.
+	deterministicID := uuid.NewString()
+	deterministicClass := string(FailureClassDeterministic)
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: deterministicID, ProjectID: projectID, Reason: "poison", FailureClass: &deterministicClass,
+	}, head))
+	block, err = repo.GetWorkBlock(ctx, deterministicID)
+	require.NoError(t, err)
+	require.Nil(t, block.HeadSHA)
+}
+
+// TestUpsertWorkBlockForHead_ClearsTheStampOnAnItemLevelRewrite pins the other
+// direction of the same rule: when a later run records an item-wide stop over a
+// row that carried a head-scoped stamp, the stamp must be dropped. Keeping it
+// would make the reconciler treat a deliberate deterministic stop as stale for
+// the head and clear it, re-dispatching an item an agent or a human declared
+// finished (#1822). It is the conflict path of the upsert, not a fresh insert.
+func TestUpsertWorkBlockForHead_ClearsTheStampOnAnItemLevelRewrite(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	tdb := testdb.SetupTestDBOrFail(t, context.Background(), "agents_block_head_clear")
+	t.Cleanup(tdb.Close)
+
+	ctx := context.Background()
+	repo := NewRepository(tdb.DB)
+	projectID, _ := seedReaperAgent(t, ctx, tdb, "block-head-clear")
+	canonicalID := uuid.NewString()
+	head := &graph.WorkObjectHead{Type: "GitHubReviewLane", Properties: map[string]any{"head_sha": "head-a"}}
+
+	protocolClass := string(FailureClassProtocol)
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: canonicalID, ProjectID: projectID, Reason: "no artifact", FailureClass: &protocolClass,
+	}, head))
+	block, err := repo.GetWorkBlock(ctx, canonicalID)
+	require.NoError(t, err)
+	require.NotNil(t, block.HeadSHA)
+	require.Equal(t, "head-a", *block.HeadSHA)
+
+	deterministicClass := string(FailureClassDeterministic)
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: canonicalID, ProjectID: projectID, Reason: "poison", FailureClass: &deterministicClass,
+	}, head))
+	block, err = repo.GetWorkBlock(ctx, canonicalID)
+	require.NoError(t, err)
+	require.NotNil(t, block)
+	require.Nil(t, block.HeadSHA, "an item-level rewrite must not keep a head that would clear it")
+}
+
+// TestClearWorkBlockForHead_OnlyDeletesTheStaleHead pins the compare-and-delete
+// half of #1822 review: the reconciler reads a block, decides it is stale for
+// the live head, and clears it. If a run for the new head writes a fresh block
+// in between, the stale clear must not delete that fresh park.
+func TestClearWorkBlockForHead_OnlyDeletesTheStaleHead(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	tdb := testdb.SetupTestDBOrFail(t, context.Background(), "agents_block_clear_for_head")
+	t.Cleanup(tdb.Close)
+
+	ctx := context.Background()
+	repo := NewRepository(tdb.DB)
+	projectID, _ := seedReaperAgent(t, ctx, tdb, "block-clear-for-head")
+	canonicalID := uuid.NewString()
+	class := string(FailureClassProtocol)
+
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: canonicalID, ProjectID: projectID, Reason: "no artifact", FailureClass: &class,
+	}, &graph.WorkObjectHead{Type: "GitHubReviewLane", Properties: map[string]any{"head_sha": "old-head"}}))
+
+	// A block re-stamped with the new head must survive a delete keyed on the
+	// old one.
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: canonicalID, ProjectID: projectID, Reason: "no artifact", FailureClass: &class,
+	}, &graph.WorkObjectHead{Type: "GitHubReviewLane", Properties: map[string]any{"head_sha": "new-head"}}))
+	cleared, err := repo.ClearWorkBlockForHead(ctx, canonicalID, "old-head")
+	require.NoError(t, err)
+	require.False(t, cleared, "a fresh block for the live head must not be deleted")
+	block, err := repo.GetWorkBlock(ctx, canonicalID)
+	require.NoError(t, err)
+	require.NotNil(t, block)
+	require.Equal(t, "new-head", *block.HeadSHA)
+
+	// The matching head is deleted.
+	cleared, err = repo.ClearWorkBlockForHead(ctx, canonicalID, "new-head")
+	require.NoError(t, err)
+	require.True(t, cleared)
+	block, err = repo.GetWorkBlock(ctx, canonicalID)
+	require.NoError(t, err)
+	require.Nil(t, block)
+}
+
+// TestClearStaleHeadBlock_KeepsAFreshHeadBlockParked exercises the reconciler
+// branch around the compare-and-delete: when a fresh block for the live head
+// replaced the stale one, the item must stay parked rather than be enqueued
+// against the new park.
+func TestClearStaleHeadBlock_KeepsAFreshHeadBlockParked(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	tdb := testdb.SetupTestDBOrFail(t, context.Background(), "agents_block_stale_fresh")
+	t.Cleanup(tdb.Close)
+
+	ctx := context.Background()
+	repo := NewRepository(tdb.DB)
+	projectID, _ := seedReaperAgent(t, ctx, tdb, "block-stale-fresh")
+	canonicalID := uuid.NewString()
+	class := string(FailureClassProtocol)
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: canonicalID, ProjectID: projectID, Reason: "fresh park", FailureClass: &class,
+	}, &graph.WorkObjectHead{Type: "GitHubReviewLane", Properties: map[string]any{"head_sha": "new-head"}}))
+	fresh, err := repo.GetWorkBlock(ctx, canonicalID)
+	require.NoError(t, err)
+	require.NotNil(t, fresh)
+
+	rc := NewWorkReconciler(repo, testAgentLogger(), time.Minute)
+	h := &graph.WorkObjectHead{
+		CanonicalID: canonicalID, ProjectID: projectID, Type: "GitHubReviewLane",
+		Properties: map[string]any{"head_sha": "new-head"},
+	}
+	staleRead := *fresh
+	staleHead := "old-head"
+	staleRead.HeadSHA = &staleHead
+	require.False(t, rc.clearStaleHeadBlock(ctx, h, &staleRead),
+		"a fresh block for the live head must keep the item parked")
+	block, err := repo.GetWorkBlock(ctx, canonicalID)
+	require.NoError(t, err)
+	require.NotNil(t, block)
+	require.Equal(t, "new-head", *block.HeadSHA)
 }

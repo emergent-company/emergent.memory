@@ -1,0 +1,60 @@
+# Workflows whose Go lint gates are not yet on the shared helper, for
+# check-go-lint-wiring.sh (#1859).
+#
+# SHRINKING list, not a waiver. Every entry is the hand-off, not an exemption:
+# the Go "new issues only" block existed in three copies (server.yml, cli.yml,
+# ci.yml), which is how a fail-closed rule drifts and a red lint becomes a green
+# one. The code half of the fix is here -- .github/scripts/run-golangci-new-from-rev.sh
+# (with a hermetic test), the cli's lint ratchet, and this guard -- but the
+# workflow half cannot be pushed from a coding-agent lane: the GitHub App
+# installation token has no `workflows` permission, so a push touching
+# .github/workflows/** is refused by the remote. This is the same constraint
+# .github/scripts/sandbox-runtime.baseline and
+# .github/scripts/release-object-writers.baseline record. Someone with a
+# `workflows: write` credential applies the hunks (the full diff is in the #1859
+# PR body) and deletes the line for each file in the same change; the guard
+# then takes over, and a stale line fails.
+#
+# The hunks, in brief (all three unless noted):
+#
+#   server.yml / cli.yml / ci.yml -- replace the inline `git fetch` + BASE + case
+#   + `git rev-parse` + `golangci-lint run --new-from-rev` body with one call:
+#
+#       run: .github/scripts/run-golangci-new-from-rev.sh apps/server   # server.yml
+#       run: .github/scripts/run-golangci-new-from-rev.sh apps/cli      # cli.yml
+#
+#   Keep each step's `BEFORE: ${{ github.event.before }}` and its GOLANGCI_LINT_CACHE
+#   env; drop `working-directory:` (the helper cds into the module itself). In
+#   ci.yml the two lint steps call the helper with apps/server and apps/cli.
+#
+#   cli.yml -- add the cli lint ratchet after its golangci-lint step:
+#
+#       - name: Architectural debt ratchet
+#         working-directory: apps/cli
+#         run: |
+#           ./scripts/lint-ratchet.sh --self-test
+#           ./scripts/lint-ratchet.sh
+#
+#       - name: Lint finding-count ratchet
+#         working-directory: apps/cli
+#         env:
+#           GOWORK: off
+#           GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint-cache
+#         run: ./scripts/lint-ratchet.sh --lint-counts
+#
+#   ci.yml -- the same two steps with `(cli)` in their names and
+#   `if: steps.go-lint-scope.outputs.go_changed == 'true'`, plus enable caching
+#   on the job's Setup Go step (it moved to ubuntu-latest, where nothing
+#   persists between runs):
+#
+#       with:
+#         go-version-file: go.work
+#         cache: true
+#         cache-dependency-path: "**/go.sum"
+#
+# Until a hunk is applied, the helper's own test and the cli ratchet still run
+# in the required `ci` job through scripts/preflight/all.sh, so neither can rot
+# while the hand-off waits.
+.github/workflows/server.yml
+.github/workflows/cli.yml
+.github/workflows/ci.yml

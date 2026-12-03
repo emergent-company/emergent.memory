@@ -103,7 +103,62 @@ func TestWorkBoardPartialRendersTheFrame(t *testing.T) {
 	}
 }
 
-// TestWorkBoardPartialEmitsStatusMap pins that the frame carries the project's
+// TestWorkSetStatusAnswersAnHTMXDropWithTheBoard pins the drop's response shape:
+// an htmx request gets the board frame back so the client morphs it in place,
+// while a non-htmx caller keeps the JSON ack. The JSON-only answer is what made
+// the client reload the document on a drop — abandoning the live stream and
+// re-drawing the whole page for a one-cell change.
+func TestWorkSetStatusAnswersAnHTMXDropWithTheBoard(t *testing.T) {
+	f := &fakeMemory{
+		compiled: &CompiledSchemaTypes{ObjectTypes: []CompiledType{
+			{Name: "Task", BoardEnabled: true, AllowedStatuses: []string{"ready", "done"}},
+		}},
+		workItems: []WorkItem{
+			{CanonicalID: "w1", Type: "Task", Key: "ship-1", Name: "Ship the thing", Status: "done"},
+		},
+	}
+	_, e := newWorkBoardEcho(f)
+
+	post := func(htmx bool) *httptest.ResponseRecorder {
+		form := url.Values{"status": {"done"}}
+		req := httptest.NewRequest(http.MethodPost, "/work/items/w1/status", strings.NewReader(form.Encode()))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationForm)
+		if htmx {
+			req.Header.Set("HX-Request", "true")
+		}
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := post(true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("htmx status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if got := f.lastStatusTo; got != "done" {
+		t.Errorf("status written = %q, want done", got)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `id="work-board"`) {
+		t.Errorf("htmx drop did not answer with the board frame:\n%s", body)
+	}
+	if !strings.Contains(body, `data-testid="work-card-w1"`) {
+		t.Errorf("board frame does not carry the moved card:\n%s", body)
+	}
+	if strings.Contains(body, `"ok"`) {
+		t.Errorf("htmx drop answered with the JSON ack instead of the frame:\n%s", body)
+	}
+
+	// A scripted caller keeps the JSON ack it already contracts for.
+	rec2 := post(false)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("non-htmx status = %d, body=%s", rec2.Code, rec2.Body.String())
+	}
+	if ct := rec2.Header().Get(echo.HeaderContentType); !strings.HasPrefix(ct, echo.MIMEApplicationJSON) {
+		t.Errorf("non-htmx content-type = %q, want JSON", ct)
+	}
+}
+
 // work-path status map — that attribute is where app.js reads the drag
 // transitions from, so a custom-mapped project would silently fall back to the
 // built-in statuses without it (the legacy board's page-level attribute was the
@@ -590,13 +645,18 @@ func TestWorkPreviewActionButtonsGateByStatus(t *testing.T) {
 	if strings.Contains(done, "/work/items/w1/cancel") || strings.Contains(done, "/work/items/w1/approve") {
 		t.Errorf("done item must expose neither cancel nor approve:\n%s", done)
 	}
+
+	cancelled := renderHTML(t, workPreviewActionButtons(&WorkItem{CanonicalID: "w1", Status: "cancelled"}, defaultBoardStatusMap(), nil))
+	if strings.Contains(cancelled, "/work/items/w1/cancel") {
+		t.Errorf("cancelled item must not offer cancel again:\n%s", cancelled)
+	}
 }
 
 // TestWorkPreviewActionButtonsUseCustomStatusMap pins that the actions are
 // selected through the project's configured work-path mapping, not the literal
 // status names.
 func TestWorkPreviewActionButtonsUseCustomStatusMap(t *testing.T) {
-	sm := boardStatusMap{Ready: "todo", InProgress: "doing", Review: "checking", Revision: "rework", Blocked: "rejected", Done: "shipped"}
+	sm := boardStatusMap{Ready: "todo", InProgress: "doing", Review: "checking", Revision: "rework", Blocked: "rejected", Cancelled: "discarded", Done: "shipped"}
 
 	review := renderHTML(t, workPreviewActionButtons(&WorkItem{CanonicalID: "w1", Status: "checking"}, sm, nil))
 	for _, want := range []string{`/work/items/w1/approve`, `name="feedback"`} {
@@ -941,7 +1001,7 @@ func TestListAgentDefinitionsWorkConfigFlowsToStatusMap(t *testing.T) {
 
 	want := boardStatusMap{
 		Ready: "todo", InProgress: "doing", Review: "checking",
-		Revision: "rework", Blocked: "rejected", Done: "shipped",
+		Revision: "rework", Blocked: "rejected", Cancelled: "cancelled", Done: "shipped",
 	}
 	if got := boardStatusMapFromDefinitions(defs); got != want {
 		t.Errorf("status map = %+v, want %+v", got, want)

@@ -22,10 +22,19 @@ import (
 // been judged, and leaving the required check in_progress blocks every merge
 // path for ever (issue #1768).
 //
-// The summary is built from the run's terminal status only. The run's
-// error_message may carry operator or provider detail and a GitHub check summary
-// is visible to every reader of the repository, so it is not copied here.
-func reviewRunTerminalCheck(status agents.AgentRunStatus) (conclusion, title, summary string) {
+// The summary is built from the run's terminal status and its closed-vocabulary
+// failure class only. The run's error_message may carry operator or provider
+// detail and a GitHub check summary is visible to every reader of the repository,
+// so it is not copied here. The failure class is safe to name, and a
+// no_artifact run is exactly the shape a head that moved under a review produces
+// (issue #1823).
+func reviewRunTerminalCheck(status agents.AgentRunStatus, failureClass string) (conclusion, title, summary string) {
+	if failureClass == string(agents.FailureClassNoArtifact) {
+		summary = "The review run ended without a verdict and produced no artifact for this head. " +
+			"The head may have moved while the run was reading it, or the diff could not be read in full in one run. " +
+			"Push a new head or re-run the review so a run can certify it."
+		return "failure", "reviewed: unavailable — no artifact", summary
+	}
 	var reason string
 	switch status {
 	case agents.RunStatusCancelled:
@@ -105,6 +114,14 @@ func (d *SourceEventDispatcher) OnRunTerminal(ctx context.Context, ev agents.Run
 			d.logInfo("released source event claim of a terminal run", "run_id", ev.RunID, "claims", n)
 		}
 	}
+	// A board-dispatched review lane run is created outside the claim-binding
+	// path, so a delivery's claim for that head can be left pending with run_id
+	// NULL. The run it was waiting for has now ended without binding it, so
+	// release that unbound lease: nothing else will ever honour it (issue
+	// #1823). A claim bound to another run is left alone.
+	if ev.ObjectType == agents.ReviewLaneObjectType {
+		d.releaseUnboundReviewLaneClaim(ctx, projectID, ev.SourceSubject)
+	}
 
 	subj := ev.SourceSubject
 	if subj == nil || !subj.RepositoryValid() {
@@ -141,7 +158,38 @@ func (d *SourceEventDispatcher) OnRunTerminal(ctx context.Context, ev agents.Run
 	go func() {
 		publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reviewLaneBudgetCheckTimeout)
 		defer cancel()
-		conclusion, title, summary := reviewRunTerminalCheck(runStatus)
+		conclusion, title, summary := reviewRunTerminalCheck(runStatus, ev.FailureClass)
 		d.publishReviewLaneCheckUnavailable(publishCtx, projectIDText, target, conclusion, title, summary)
 	}()
+}
+
+// releaseUnboundReviewLaneClaim cancels the pending, run-less claim a delivery
+// left for a review lane's subject and head. It is scoped to claims with
+// run_id NULL so a lease another run is honouring is never torn down.
+func (d *SourceEventDispatcher) releaseUnboundReviewLaneClaim(ctx context.Context, projectID uuid.UUID, subj *agents.SourceSubject) {
+	if d == nil || d.repo == nil || subj == nil {
+		return
+	}
+	headSHA := strings.TrimSpace(subj.HeadSHA)
+	if headSHA == "" {
+		return
+	}
+	sourceID, err := uuid.Parse(strings.TrimSpace(subj.SourceID))
+	if err != nil {
+		return
+	}
+	ref, ok := sourceSubjectRef(subj)
+	if !ok {
+		return
+	}
+	released, err := d.repo.ReleaseUnboundSourceEventClaimForSubject(ctx, projectID, sourceID, ref, headSHA)
+	if err != nil {
+		d.logWarn("could not release the unbound claim of a terminal review lane run",
+			"subject", ref, "head_sha", headSHA, "error", err)
+		return
+	}
+	if released {
+		d.logInfo("released the unbound claim of a terminal review lane run",
+			"subject", ref, "head_sha", headSHA)
+	}
 }

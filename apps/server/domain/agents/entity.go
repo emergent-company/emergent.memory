@@ -541,7 +541,12 @@ type AgentWorkStatusConfig struct {
 	Review     string `json:"review"`
 	Revision   string `json:"revision"`
 	Blocked    string `json:"blocked"`
-	Done       string `json:"done"`
+	// Cancelled is the terminal status a human cancel writes. It is distinct
+	// from Blocked on purpose: blocked means "something failed and a person
+	// should look at it", cancelled means "we threw it away". A cancelled item
+	// is closed, so the insights backlog does not count it (issue #1816).
+	Cancelled string `json:"cancelled"`
+	Done      string `json:"done"`
 }
 
 // AgentRetryPolicy configures retry backoff for queued work runs.
@@ -588,6 +593,24 @@ type AgentTransition struct {
 	To   string `json:"to"`
 }
 
+// AgentObjectRuleReview marks a rule row as a reviewer registration: the agent
+// is offered as a reviewer for SubjectType, and each review subject the gate
+// snapshots becomes a work item of the rule's own object type (the lane).
+//
+// It is the authored half of what ReactionConfig.Reviewer/ReviewSubjectType/
+// ReviewMatch used to hold. The reaction config is derived from the rules
+// (DeriveReactionConfig), so a reviewer can be configured on the rule row and
+// still be selected by the source review gate, which reads the runtime agent.
+type AgentObjectRuleReview struct {
+	// SubjectType is the parent object type the gate matches (for example
+	// GitHubPullRequest). Required: a review rule with no subject cannot be
+	// selected by the gate.
+	SubjectType string `json:"subjectType"`
+	// Match narrows which subjects this agent reviews. Every predicate must
+	// hold; an empty list reviews every subject of SubjectType.
+	Match []ReactionPropertyMatch `json:"match,omitempty"`
+}
+
 // AgentObjectRule carries the per-object-type work rules for an agent. A rule
 // row exists only when the operator wants to restrict or describe that type;
 // an absent row leaves the type unrestricted (backwards compatible).
@@ -610,6 +633,10 @@ type AgentObjectRule struct {
 	// Empty means the standard terminal edges (any pickup status → done/review/
 	// blocked) are allowed.
 	Transitions []AgentTransition `json:"transitions,omitempty"`
+	// Review marks this row as a reviewer registration. The review gate selects
+	// the agent for SubjectType and mints one work item of this rule's
+	// ObjectType per required reviewer.
+	Review *AgentObjectRuleReview `json:"review,omitempty"`
 	// ClearAssigneeOnComplete nulls the assignee when the item completes.
 	ClearAssigneeOnComplete bool `json:"clearAssigneeOnComplete,omitempty"`
 }
@@ -675,6 +702,9 @@ func (s AgentWorkStatusConfig) withDefaults() AgentWorkStatusConfig {
 	}
 	if out.Blocked == "" {
 		out.Blocked = "blocked"
+	}
+	if out.Cancelled == "" {
+		out.Cancelled = "cancelled"
 	}
 	if out.Done == "" {
 		out.Done = "done"
@@ -803,6 +833,15 @@ func (w AgentWorkConfig) BlockedStatus() string {
 		return w.Status.Blocked
 	}
 	return "blocked"
+}
+
+// CancelledStatus returns the configured "cancelled" work-status value,
+// defaulting to the built-in "cancelled" when unset.
+func (w AgentWorkConfig) CancelledStatus() string {
+	if w.Status.Cancelled != "" {
+		return w.Status.Cancelled
+	}
+	return "cancelled"
 }
 
 // DoneStatus returns the configured "done" work-status value, defaulting to the

@@ -16,7 +16,7 @@ export interface BoardSchemaHandle {
 }
 
 /** The six canonical board statuses (gateway/work_board.go boardStatusOrder). */
-const BOARD_STATUSES = ['ready', 'in_progress', 'review', 'revision', 'blocked', 'done'];
+const BOARD_STATUSES = ['ready', 'in_progress', 'review', 'revision', 'blocked', 'cancelled', 'done'];
 
 /**
  * Create a board-enabled object type and assign it to the active project.

@@ -360,6 +360,105 @@ func TestSkillBundle_RoundTripKeepsFilesModesAndHash(t *testing.T) {
 	assert.Equal(t, imported.Metadata["allowed_tools"], reimported.Metadata["allowed_tools"])
 }
 
+// ---------------------------------------------------------------------------
+// Export carries the stored `metadata:` extension map
+// ---------------------------------------------------------------------------
+
+// storedFrontmatterMetadata is a map as the API returns it: jsonb decoded by
+// encoding/json, so a number is a float64 and a nested object is a
+// map[string]any. It is what a source install stores under
+// metadata.frontmatter_metadata (SkillMetadata) and what an export must write.
+func storedFrontmatterMetadata() map[string]any {
+	return map[string]any{
+		"author":   "acme",
+		"revision": float64(3),
+		"owner":    map[string]any{"team": "docs", "topics": []any{"kb", "docs"}},
+	}
+}
+
+func TestExportFrontmatterOf_CarriesFrontmatterMetadata(t *testing.T) {
+	stored := storedFrontmatterMetadata()
+	fm := exportFrontmatterOf(&sdkskills.Skill{
+		Name:        "pdf",
+		Description: "the pdf skill",
+		Metadata:    map[string]any{"frontmatter_metadata": stored},
+	})
+	require.NotNil(t, fm.Metadata, "the map the import stored must be written back")
+	assert.Equal(t, stored, fm.Metadata)
+
+	// Render and re-parse the way an export and a later import do: the map must
+	// come back identical in canonical JSON. YAML decodes revision into an int
+	// where jsonb gave a float64, and those are the same JSON value.
+	md, err := skillbundle.RenderSkillMarkdown(fm, "# pdf\n")
+	require.NoError(t, err)
+	assert.Contains(t, string(md), "metadata:")
+	parsed, err := skillbundle.ParseSkillMarkdown(md)
+	require.NoError(t, err)
+	storedJSON, err := json.Marshal(stored)
+	require.NoError(t, err)
+	exportedJSON, err := json.Marshal(parsed.Frontmatter.Metadata)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(storedJSON), string(exportedJSON))
+
+	// An absent map is not rendered as an empty one: the anchor treats absent and
+	// empty as the same skill, and an invented `metadata: {}` would be noise.
+	for _, meta := range []map[string]any{nil, {}, {"license": "MIT"}} {
+		fm := exportFrontmatterOf(&sdkskills.Skill{Name: "pdf", Description: "d", Metadata: meta})
+		assert.Nil(t, fm.Metadata)
+	}
+}
+
+// TestWriteSkillDir_KeepsFrontmatterMetadata proves the whole export path, not
+// just the mapping: a row installed from a source keeps its opaque `metadata:`
+// map on the way back out to SKILL.md.
+func TestWriteSkillDir_KeepsFrontmatterMetadata(t *testing.T) {
+	srv, store := newBundleTestServer(t)
+	c := newImportTestClient(t, srv.URL)
+
+	// A row as a source install leaves it: the map under frontmatter_metadata,
+	// beside the server-owned provenance an export must not write back.
+	stored := storedFrontmatterMetadata()
+	skill := &sdkskills.Skill{
+		ID:          "skill-1",
+		Name:        "pdf",
+		Description: "the pdf skill",
+		Content:     "# pdf\n\nbody\n",
+		Metadata: map[string]any{
+			"source":               "github",
+			"origin_id":            "github:acme/skills#pdf",
+			"origin_commit":        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+			"content_hash":         "deadbeef",
+			"frontmatter_metadata": stored,
+		},
+	}
+	store.mu.Lock()
+	store.skills = append(store.skills, skill)
+	store.mu.Unlock()
+
+	target, _, err := writeSkillDir(context.Background(), c, skill, t.TempDir(), false)
+	require.NoError(t, err)
+
+	md := readFile(t, filepath.Join(target, "SKILL.md"))
+	assert.Contains(t, md, "metadata:", "the export dropped the map the import stored")
+	assert.NotContains(t, md, "content_hash")
+	assert.NotContains(t, md, "origin_id")
+
+	parsed, err := skillbundle.ParseSkillMarkdown([]byte(md))
+	require.NoError(t, err)
+	assert.Equal(t, skill.Content, parsed.Body)
+
+	// Re-importing the exported tree hands the anchor the parsed frontmatter as
+	// the candidate (newImportCandidate) and the row's frontmatter_metadata as
+	// the stored side; sameFrontmatterMetadata compares those through canonical
+	// JSON. Equal JSON is therefore `unchanged`; a dropped or altered map is a
+	// `replace`.
+	storedJSON, err := json.Marshal(stored)
+	require.NoError(t, err)
+	candidateJSON, err := json.Marshal(parsed.Frontmatter.Metadata)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(storedJSON), string(candidateJSON))
+}
+
 func TestWriteSkillDir_RefusesNonEmptyWithoutForce(t *testing.T) {
 	srv, store := newBundleTestServer(t)
 	c := newImportTestClient(t, srv.URL)

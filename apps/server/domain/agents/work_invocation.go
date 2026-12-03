@@ -117,8 +117,9 @@ func withReviewStepBudget(inv *AgentInvocation, h *graph.WorkObjectHead, def *Ag
 // previous row's invocation froze the item at the budget in force on its first
 // attempt: a production item dispatched at 120 steps kept 120 on every retry
 // after its trigger was raised to 200, indefinitely, while the configuration
-// showed 200. A requeue is a fresh dispatch decision, so its budget comes from
-// the configuration in force now.
+// showed 200. A requeue re-resolves its budget the way a fresh dispatch would,
+// from the configuration in force now — but it does not take the fresh-dispatch
+// path that applies the issue-claim guard (see reenqueueWork).
 //
 // A review lane is the one exception, and there the previous budget is a floor
 // rather than an inherited budget. A lane's run is sized from its changed-file

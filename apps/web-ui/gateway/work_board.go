@@ -23,7 +23,7 @@ import (
 // items a human had dragged there before the reaper moved them back. Execution
 // is shown on the card instead (live-run spinner + agent), which is true the
 // moment a worker picks the item up.
-var boardStatusOrder = []string{"ready", "review", "revision", "blocked", "done"}
+var boardStatusOrder = []string{"ready", "review", "revision", "blocked", "cancelled", "done"}
 
 // boardItemLimit caps how many work items the board fetches per object type.
 // There is no pagination yet, so a capped board renders an explicit notice
@@ -90,6 +90,7 @@ type boardStatusMap struct {
 	Review     string `json:"review"`
 	Revision   string `json:"revision"`
 	Blocked    string `json:"blocked"`
+	Cancelled  string `json:"cancelled"`
 	Done       string `json:"done"`
 }
 
@@ -102,6 +103,7 @@ func defaultBoardStatusMap() boardStatusMap {
 		Review:     "review",
 		Revision:   "revision",
 		Blocked:    "blocked",
+		Cancelled:  "cancelled",
 		Done:       "done",
 	}
 }
@@ -128,6 +130,7 @@ func boardStatusMapFromDefinitions(defs []AgentDefinitionSummary) boardStatusMap
 	review := map[string]struct{}{}
 	revision := map[string]struct{}{}
 	blocked := map[string]struct{}{}
+	cancelled := map[string]struct{}{}
 	done := map[string]struct{}{}
 	add := func(set map[string]struct{}, v string) {
 		if v != "" {
@@ -144,6 +147,7 @@ func boardStatusMapFromDefinitions(defs []AgentDefinitionSummary) boardStatusMap
 		add(review, s.Review)
 		add(revision, s.Revision)
 		add(blocked, s.Blocked)
+		add(cancelled, s.Cancelled)
 		add(done, s.Done)
 	}
 	m := defaultBoardStatusMap()
@@ -161,6 +165,9 @@ func boardStatusMapFromDefinitions(defs []AgentDefinitionSummary) boardStatusMap
 	}
 	if v, ok := soleValue(blocked); ok {
 		m.Blocked = v
+	}
+	if v, ok := soleValue(cancelled); ok {
+		m.Cancelled = v
 	}
 	if v, ok := soleValue(done); ok {
 		m.Done = v

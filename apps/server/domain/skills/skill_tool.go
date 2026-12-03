@@ -34,9 +34,10 @@ type SkillRepo interface {
 }
 
 // skillUsageRecorder is an optional capability of SkillRepo. *Repository
-// implements it; unit-test fakes need not.
+// implements it; unit-test fakes need not. A load is counted when the body is
+// served — not when one supporting file is read (that is not a second load).
 type skillUsageRecorder interface {
-	RecordSkillUse(ctx context.Context, skillID uuid.UUID, projectID string)
+	RecordSkillLoad(ctx context.Context, load SkillLoad)
 }
 
 // skillFileRepo is the optional bundle-file capability of SkillRepo.
@@ -58,8 +59,14 @@ type SkillToolDeps struct {
 	TriggerMessage   string // agent run trigger message (used as query for semantic retrieval)
 	AgentName        string
 	AgentDescription string
-	Skills           []string // declared skill names from agent definition; ["*"] means all
-	AutoLoadSkills   bool     // also expose skills named "{agentSlug}." (see SelectForAgent)
+	// Provenance of a load. These are the run's own ids, so the load event can
+	// be attributed to the agent definition, the runtime agent and the run
+	// without joining the trace afterwards. Empty when there is no run.
+	AgentID           string   // kb.agents.id
+	AgentDefinitionID string   // kb.agent_definitions.id
+	RunID             string   // kb.agent_runs.id
+	Skills            []string // declared skill names from agent definition; ["*"] means all
+	AutoLoadSkills    bool     // also expose skills named "{agentSlug}." (see SelectForAgent)
 	// Layout is where this run's skills were materialised, or nil when they were
 	// not (no workspace, a write failure, or a skill with no files). It only
 	// adds a directory to the catalog and the tool result; nothing depends on
@@ -191,15 +198,27 @@ func (l *skillLoader) load(ctx context.Context, args map[string]any) map[string]
 		}
 	}
 
-	// Runtime telemetry is best-effort and optional: the SkillRepo interface
-	// used by tests does not have to record usage.
-	if recorder, ok := l.deps.Repo.(skillUsageRecorder); ok {
-		recorder.RecordSkillUse(ctx, s.ID, l.deps.ProjectID)
-	}
-
+	// Count the load only when the body is served. A `path` request reads one
+	// supporting file of a skill the caller already loaded, so counting it again
+	// would inflate the number by the number of files read.
 	filePath, _ := args["path"].(string)
 	if filePath != "" {
 		return readSkillFile(ctx, s, filePath, l.files, l.layout, l.needsSandbox[s.Name])
+	}
+
+	// Runtime telemetry is best-effort and optional: the SkillRepo interface
+	// used by tests does not have to record usage.
+	if recorder, ok := l.deps.Repo.(skillUsageRecorder); ok {
+		recorder.RecordSkillLoad(ctx, SkillLoad{
+			SkillID:           s.ID,
+			ProjectID:         l.deps.ProjectID,
+			AgentID:           l.deps.AgentID,
+			AgentDefinitionID: l.deps.AgentDefinitionID,
+			RunID:             l.deps.RunID,
+			ActorType:         "agent",
+			ActorID:           l.deps.AgentDefinitionID,
+			Source:            LoadSourceAgentTool,
+		})
 	}
 
 	content := fmt.Sprintf("<skill_content name=%q>\n%s\n</skill_content>", s.Name, s.Content)

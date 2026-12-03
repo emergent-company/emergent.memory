@@ -157,7 +157,7 @@ var SourceEventsModule = fx.Module("source-events",
 		NewSchemaProvisioner,
 		NewReviewGateService,
 	),
-	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireWorkIssueClaimer, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireAgentDisabledSkipListener, WireRunTerminalListener),
+	fx.Invoke(RegisterSourceEventRoutes, WireAgentRepository, WireSourceWorkObjectStore, WireSourceCredentialMinter, WireWorkInvocationResolver, WireWorkIssueClaimer, WireSourceObjectTypes, WireSourceReviewGates, WireReviewToolReviewGates, WireReviewToolAgentRuns, WireReviewToolReworker, WireSourceEventReworker, WireWorkBudgetParkListener, WireWorkBlockedListener, WireAgentDisabledSkipListener, WireRunTerminalListener),
 )
 
 // WireSourceCredentialMinter lets the executor mint a source-scoped GitHub App
@@ -184,6 +184,15 @@ func WireSourceObjectTypes(d *SourceEventDispatcher, p ObjectTypeProvisioner) {
 func WireWorkBudgetParkListener(r *agents.Repository, d *SourceEventDispatcher) {
 	if r != nil && d != nil {
 		r.AddWorkBudgetParkListener(d.OnWorkBudgetParked)
+	}
+}
+
+// WireWorkBlockedListener makes a review lane that acquires a durable work block
+// publish a visible `reviewed` check instead of leaving the required check
+// in_progress with no cause (#1822).
+func WireWorkBlockedListener(r *agents.Repository, d *SourceEventDispatcher) {
+	if r != nil && d != nil {
+		r.AddWorkBlockedListener(d.OnWorkBlocked)
 	}
 }
 
@@ -231,8 +240,8 @@ func WireWorkIssueClaimer(ts *agents.TriggerService, rc *agents.WorkReconciler, 
 
 // WireWorkInvocationResolver lets the board re-resolve a source trigger's
 // invocation from its server-owned row instead of trusting graph properties.
-// The worker pool needs it too: a requeued item is a fresh dispatch decision, so
-// its budget and credential come from the configuration in force now.
+// The worker pool needs it too: a requeued item re-resolves its budget and
+// credential the way a fresh dispatch would, from the configuration in force now.
 func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconciler, wa *agents.WorkActionService, pool *agents.WorkerPool, r *SourceTriggerInvocationResolver) {
 	if ts != nil && r != nil {
 		ts.SetWorkInvocationResolver(r)

@@ -41,6 +41,7 @@ var legacyStaticToolNames = []string{
 	"entity-delete",
 	"entity-bulk-update",
 	"entity-restore",
+	"entity-merge",
 	"session-get-messages",
 	"graph-branch-list",
 	"graph-branch-get",

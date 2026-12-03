@@ -836,20 +836,29 @@ func applyAgentDelegationSection(def *AgentDefinition, c echo.Context) error {
 }
 
 // applyAgentWorkSection maps the Work form onto the definition's WorkConfig: the
-// six status-name phases, requiresReview, failureLimit, revisionLimit,
+// status-name phases, requiresReview, failureLimit, revisionLimit,
 // retryPolicy, workContract, and triggerStatuses. An empty status name or a zero
 // limit inherits the platform default (the server resolver treats ≤ 0 / empty as
 // "use the built-in default"), so a typed 0 is stored as the default sentinel
 // rather than rejected. A negative value is rejected so a nonsensical budget
 // never reaches memory.
 func applyAgentWorkSection(def *AgentDefinition, c echo.Context) error {
-	wc := &AgentWorkConfig{}
+	// The per-type rules are authored on their own page (/work/settings/rules).
+	// This section form only owns the agent-level guardrails, so carry the rules
+	// across instead of replacing the whole work config: replacing it erased
+	// every rule (including a reviewer registration) on an unrelated save.
+	var rules []AgentObjectRule
+	if def.WorkConfig != nil {
+		rules = def.WorkConfig.ObjectRules
+	}
+	wc := &AgentWorkConfig{ObjectRules: rules}
 
 	wc.Status.Ready = strings.TrimSpace(c.FormValue("workStatus.ready"))
 	wc.Status.InProgress = strings.TrimSpace(c.FormValue("workStatus.inProgress"))
 	wc.Status.Review = strings.TrimSpace(c.FormValue("workStatus.review"))
 	wc.Status.Revision = strings.TrimSpace(c.FormValue("workStatus.revision"))
 	wc.Status.Blocked = strings.TrimSpace(c.FormValue("workStatus.blocked"))
+	wc.Status.Cancelled = strings.TrimSpace(c.FormValue("workStatus.cancelled"))
 	wc.Status.Done = strings.TrimSpace(c.FormValue("workStatus.done"))
 
 	// requiresReview is a checkbox: a hidden companion guarantees the field is

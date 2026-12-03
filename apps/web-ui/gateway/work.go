@@ -164,6 +164,13 @@ func (s *Server) loadWorkInsights(ctx context.Context, c echo.Context, data *wor
 		data.InsightsErr = userFacingError(err)
 		return nil
 	}
+	// A nil payload with no error is an empty window, not a panic. The template
+	// routes nil to the empty state through workInsightsIsEmpty, but the day-series
+	// slice below reads the type directly — guard here so the type is non-nil from
+	// this point on instead of relying on a predicate downstream.
+	if stats == nil {
+		stats = &WorkItemStatsResponse{Window: data.InsightsWindow}
+	}
 	data.Insights = stats
 	days, page, total := workInsightsPage(stats.Activity.Days, page)
 	data.InsightsDays = days
@@ -282,7 +289,7 @@ func applyWorkBoardItems(data *workData, items []WorkItem, q url.Values) {
 		if !data.FilterExplicit && data.TypeCounts[t.Name] == 0 {
 			continue // default view hides empty types
 		}
-		data.Matrices = append(data.Matrices, buildWorkMatrix(t.Name, items, compiled))
+		data.Matrices = append(data.Matrices, buildWorkMatrix(t.Name, items, compiled, data.StatusMap.Cancelled))
 	}
 }
 
@@ -369,9 +376,27 @@ type workRow struct {
 	Count int
 }
 
+// workItemsHaveStatus reports whether any item of typeName carries status. It is
+// used to add a lane for a status a type's declared vocabulary omits (the
+// cancelled terminal status, issue #1816) only when an item actually needs it.
+func workItemsHaveStatus(items []WorkItem, typeName, status string) bool {
+	for _, it := range items {
+		if it.Type == typeName && it.Status == status {
+			return true
+		}
+	}
+	return false
+}
+
 // buildWorkMatrix buckets one type's items into status columns and
 // active/attention/idle rows. Every item appears once.
-func buildWorkMatrix(typeName string, items []WorkItem, compiled *CompiledSchemaTypes) workMatrix {
+//
+// cancelledStatus is the project's configured cancelled phase. A type whose
+// declared allowedStatuses omit it would otherwise collapse a cancelled item
+// into the "No status" column; when such an item exists its lane is appended so
+// the item is visible. Types with no declared statuses already carry the lane
+// through boardStatusOrder.
+func buildWorkMatrix(typeName string, items []WorkItem, compiled *CompiledSchemaTypes, cancelledStatus string) workMatrix {
 	m := workMatrix{Type: typeName}
 	if typeName == "" {
 		return m
@@ -389,6 +414,9 @@ func buildWorkMatrix(typeName string, items []WorkItem, compiled *CompiledSchema
 	statuses := boardStatusOrder
 	if typeDef != nil {
 		statuses = boardLanesForType(*typeDef)
+	}
+	if cancelledStatus != "" && !slices.Contains(statuses, cancelledStatus) && workItemsHaveStatus(items, typeName, cancelledStatus) {
+		statuses = append(append([]string(nil), statuses...), cancelledStatus)
 	}
 	known := make(map[string]bool, len(statuses))
 	for _, s := range statuses {
@@ -682,6 +710,31 @@ func bucketFor(it WorkItem) string {
 
 // --- actions ---
 
+// reviewToggleData seeds the Alpine state that reveals the review fields only
+// while the rule is marked as a reviewer registration.
+func reviewToggleData(r AgentObjectRule) string {
+	if r.Review != nil {
+		return "{ review: true }"
+	}
+	return "{ review: false }"
+}
+
+// reviewSubjectTypeOptions lists the compiled types a review rule may point at,
+// keeping a stored type that is no longer compiled so editing a rule cannot
+// silently retarget it.
+func reviewSubjectTypeOptions(types []CompiledType, r AgentObjectRule) []string {
+	out := make([]string, 0, len(types))
+	for _, t := range types {
+		if t.Name != "" {
+			out = append(out, t.Name)
+		}
+	}
+	if r.Review != nil && r.Review.SubjectType != "" && !slices.Contains(out, r.Review.SubjectType) {
+		out = append(out, r.Review.SubjectType)
+	}
+	return out
+}
+
 // workRuleFormData is the payload for the New/Edit rule pages.
 type workRuleFormData struct {
 	Mode            string // new | edit
@@ -930,14 +983,27 @@ func (s *Server) uiWorkClearBlock(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, returnTo)
 }
 
-// uiWorkSetStatus performs an exact-status move from the Work board drag/drop.
-// The matrix reloads itself after a successful move.
+// uiWorkSetStatus applies an exact-status move for a board drop. An htmx request
+// gets the rendered board back, exactly like the canonical actions
+// (uiWorkApprove/uiWorkRetry/uiWorkCancel) and for the same reason: the drop is
+// confirmed by the frame the card lands in. Answering with JSON made the client
+// reload the document, which abandoned the live stream and re-drew the page for
+// a one-cell change. A refusal renders its reason inside the frame; the JSON
+// shape is kept for a non-htmx caller.
 func (s *Server) uiWorkSetStatus(c echo.Context) error {
+	isHTMX := c.Request().Header.Get("HX-Request") == "true"
 	status := strings.TrimSpace(c.FormValue("status"))
 	if status == "" {
+		if isHTMX {
+			return s.renderWorkBoard(c, fmt.Errorf("status is required"))
+		}
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "status is required"})
 	}
-	if _, err := s.memory.SetWorkItemStatus(c.Request().Context(), c.Param("canonicalId"), status); err != nil {
+	_, err := s.memory.SetWorkItemStatus(c.Request().Context(), c.Param("canonicalId"), status)
+	if isHTMX {
+		return s.renderWorkBoard(c, err)
+	}
+	if err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 	return c.JSON(http.StatusOK, map[string]any{"ok": true})
@@ -988,6 +1054,12 @@ func parseRuleRow(c echo.Context, objectType string) (AgentObjectRule, error) {
 	if invocation != nil {
 		for i := range rule.Triggers {
 			rule.Triggers[i].Invocation = invocation
+		}
+	}
+	if lastFormBool(c, "ruleReview") {
+		rule.Review = &AgentObjectRuleReview{
+			SubjectType: strings.TrimSpace(c.FormValue("ruleReviewSubjectType")),
+			Match:       parseReviewMatchLines(c.FormValue("ruleReviewMatch")),
 		}
 	}
 	return rule, nil

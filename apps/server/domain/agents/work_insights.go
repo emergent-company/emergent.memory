@@ -67,6 +67,7 @@ func resolveWorkPhases(defs []*AgentDefinition) AgentWorkStatusConfig {
 	review := map[string]struct{}{}
 	revision := map[string]struct{}{}
 	blocked := map[string]struct{}{}
+	cancelled := map[string]struct{}{}
 	done := map[string]struct{}{}
 	add := func(set map[string]struct{}, v string) {
 		if v != "" {
@@ -83,6 +84,7 @@ func resolveWorkPhases(defs []*AgentDefinition) AgentWorkStatusConfig {
 		add(review, s.Review)
 		add(revision, s.Revision)
 		add(blocked, s.Blocked)
+		add(cancelled, s.Cancelled)
 		add(done, s.Done)
 	}
 	m := AgentWorkStatusConfig{}
@@ -100,6 +102,9 @@ func resolveWorkPhases(defs []*AgentDefinition) AgentWorkStatusConfig {
 	}
 	if v, ok := soleStatusValue(blocked); ok {
 		m.Blocked = v
+	}
+	if v, ok := soleStatusValue(cancelled); ok {
+		m.Cancelled = v
 	}
 	if v, ok := soleStatusValue(done); ok {
 		m.Done = v
@@ -220,7 +225,7 @@ var workItemBacklogBucketNames = []string{"0-7", "8-30", "31-90", "90+"}
 // workPhaseOrder is the canonical order phases are reported in. Statuses a
 // project configures beyond these are appended after it, sorted, so the output
 // is stable.
-var workPhaseOrder = []string{"ready", "in_progress", "review", "revision", "blocked"}
+var workPhaseOrder = []string{"ready", "in_progress", "review", "revision", "blocked", "cancelled"}
 
 // workPhaseOf maps a raw status value to its canonical phase name. Values that
 // match no configured phase are kept as their own phase so custom statuses still
@@ -241,15 +246,24 @@ func workPhaseOf(phases AgentWorkStatusConfig, status string) string {
 		return "revision"
 	case phases.Blocked:
 		return "blocked"
+	case phases.Cancelled:
+		return "cancelled"
 	default:
 		return status
 	}
 }
 
+// isTerminalWorkPhase reports whether a phase closes the item: "done" (shipped)
+// or "cancelled" (discarded). Neither is open work, so neither belongs in the
+// backlog or the open-step mean (issue #1816).
+func isTerminalWorkPhase(phase string) bool {
+	return phase == "done" || phase == "cancelled"
+}
+
 // isWorkPhase reports whether a phase participates in dwell/backlog: a real
-// workflow phase, not "done" (terminal) and not "" (unknown).
+// workflow phase, not a terminal one and not "" (unknown).
 func isWorkPhase(phase string) bool {
-	return phase != "" && phase != "done"
+	return phase != "" && !isTerminalWorkPhase(phase)
 }
 
 // computeWorkItemStats derives the six metric families from a project's
@@ -259,12 +273,19 @@ func isWorkPhase(phase string) bool {
 // the last N UTC calendar days ending on now's date (see workItemWindowStart).
 // It is pure: it only reads its inputs.
 //
-// Re-open rule: a work item is "completed" once it first reaches the done
-// status; completion latches and is never un-done by a later transition back
-// into a work phase, so a re-opened item still counts as completed and is not
-// backlogged. dwell accrues only up to the first completion; transitions after
-// it count toward steps, activity, rework and first-pass yield, but contribute
-// no dwell.
+// Re-open rule: cycle time, dwell and rework are scoped to an item's *first*
+// completion — the first transition into the project's done status — and that
+// instant is latched, so a later transition out of done never rewrites the
+// cycle or the dwell it breaks down. Openness is scoped to the item's current
+// status instead: a transition out of done re-opens it, so it is backlogged
+// again (aged from the re-open) and counted among the open steps, even though
+// its first completion may predate the window and its cycle time stays
+// creation→first completion. Post-re-open dwell is not accrued (dwell stops at
+// the first completion); transitions after it count toward steps, activity,
+// rework and first-pass yield. An item first completed inside the window and
+// re-opened inside it therefore contributes to both the completed and the open
+// populations, which is literally true: it was completed in the window and it
+// is open now.
 func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusConfig, now time.Time, window time.Duration) WorkItemStats {
 	phases = phases.withDefaults()
 	windowDays := workItemWindowDays(window)
@@ -297,7 +318,7 @@ func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusC
 			return itemVersions[i].Version < itemVersions[j].Version
 		})
 		m := scanWorkItem(itemVersions, phases, now)
-		m.completedInWindow = m.completed && !m.completedAt.Before(windowStart) && m.completedAt.Before(now)
+		m.completedInWindow = m.firstCompleted && !m.firstCompletedAt.Before(windowStart) && m.firstCompletedAt.Before(now)
 
 		if m.completedInWindow {
 			completedCycleHours = append(completedCycleHours, m.cycleHours)
@@ -310,14 +331,14 @@ func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusC
 				reworkedCount++
 			}
 		}
-		if !m.completed {
+		if m.openAtEnd {
 			openStepCounts = append(openStepCounts, float64(m.steps))
 			if isWorkPhase(m.openPhase) {
 				backlogAges[m.openPhase] = append(backlogAges[m.openPhase], now.Sub(m.openEnteredAt))
 			}
 		}
 
-		recordActivity(activity, m.createdAt, m.completed, m.completedAt, m.transitionTimes, windowStart, now)
+		recordActivity(activity, m.createdAt, m.firstCompleted, m.firstCompletedAt, m.transitionTimes, windowStart, now)
 	}
 
 	return WorkItemStats{
@@ -332,14 +353,20 @@ func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusC
 
 // workItemScan is the per-item result of scanWorkItem.
 type workItemScan struct {
-	createdAt         time.Time
-	completed         bool
-	completedAt       time.Time
+	createdAt time.Time
+	// firstCompleted latches at the first transition into done and scopes cycle
+	// time, dwell and rework for the rest of the item's life.
+	firstCompleted   bool
+	firstCompletedAt time.Time
+	// openAtEnd reports whether the item's last recorded phase is not done. A
+	// re-open clears completion for the open/backlog families, so an item
+	// completed before the window and re-opened inside it is still visible.
+	openAtEnd         bool
 	completedInWindow bool
 	cycleHours        float64
 	steps             int
 	reworked          bool
-	dwell             map[string][]float64 // phase -> hours (completed items only)
+	dwell             map[string][]float64 // phase -> hours (pre-first-completion only)
 	openPhase         string
 	openEnteredAt     time.Time
 	transitionTimes   []time.Time
@@ -370,11 +397,11 @@ func scanWorkItem(versions []*graph.GraphObject, phases AgentWorkStatusConfig, n
 		phase := workPhaseOf(phases, raw)
 		if !inPhase || phase != currentPhase {
 			// Leave the previous phase. Dwell accrues only up to the first
-			// completion: once m.completed is set, later transitions (a re-open
+			// completion: once m.firstCompleted is set, later transitions (a re-open
 			// and any second completion) count toward steps/activity/rework but
 			// contribute no dwell, so a re-opened item cannot inflate
 			// shareOfCycle past 1.
-			if inPhase && isWorkPhase(currentPhase) && !m.completed {
+			if inPhase && isWorkPhase(currentPhase) && !m.firstCompleted {
 				m.dwell[currentPhase] = append(m.dwell[currentPhase], v.CreatedAt.Sub(enteredAt).Hours())
 			}
 			// Enter the new phase.
@@ -389,20 +416,27 @@ func scanWorkItem(versions []*graph.GraphObject, phases AgentWorkStatusConfig, n
 			inPhase = true
 			m.steps++
 			m.transitionTimes = append(m.transitionTimes, v.CreatedAt)
-			if phase == "done" && !m.completed {
-				m.completed = true
-				m.completedAt = v.CreatedAt
+			if phase == "done" && !m.firstCompleted {
+				m.firstCompleted = true
+				m.firstCompletedAt = v.CreatedAt
 			}
 		}
 	}
 
-	if m.completed {
-		m.cycleHours = m.completedAt.Sub(m.createdAt).Hours()
-	} else {
-		if inPhase && isWorkPhase(currentPhase) {
+	if m.firstCompleted {
+		m.cycleHours = m.firstCompletedAt.Sub(m.createdAt).Hours()
+	}
+	// Openness follows the last recorded phase, not the first completion: a
+	// re-opened item is open again and belongs to the backlog. A terminal
+	// cancelled item is closed like done, so it is not open work (issue #1816).
+	// Its current phase is recorded so the backlog can age it from the re-open;
+	// its dwell is not extended past the first completion.
+	m.openAtEnd = inPhase && !isTerminalWorkPhase(currentPhase)
+	if inPhase && isWorkPhase(currentPhase) {
+		m.openPhase = currentPhase
+		m.openEnteredAt = enteredAt
+		if !m.firstCompleted {
 			m.dwell[currentPhase] = append(m.dwell[currentPhase], now.Sub(enteredAt).Hours())
-			m.openPhase = currentPhase
-			m.openEnteredAt = enteredAt
 		}
 	}
 	return m
@@ -444,7 +478,7 @@ func workItemWindowStart(now time.Time, window time.Duration) time.Time {
 	return today.AddDate(0, 0, -(workItemWindowDays(window) - 1))
 }
 
-func recordActivity(activity map[string]*workItemActivityAcc, createdAt time.Time, completed bool, completedAt time.Time, transitions []time.Time, windowStart, now time.Time) {
+func recordActivity(activity map[string]*workItemActivityAcc, createdAt time.Time, firstCompleted bool, firstCompletedAt time.Time, transitions []time.Time, windowStart, now time.Time) {
 	inWindow := func(t time.Time) bool {
 		return !t.Before(windowStart) && t.Before(now)
 	}
@@ -459,8 +493,8 @@ func recordActivity(activity map[string]*workItemActivityAcc, createdAt time.Tim
 	if inWindow(createdAt) {
 		acc(dayKey(createdAt)).created++
 	}
-	if completed && inWindow(completedAt) {
-		acc(dayKey(completedAt)).completed++
+	if firstCompleted && inWindow(firstCompletedAt) {
+		acc(dayKey(firstCompletedAt)).completed++
 	}
 	for _, t := range transitions {
 		if inWindow(t) {

@@ -884,6 +884,7 @@
     review: "review",
     revision: "revision",
     blocked: "blocked",
+    cancelled: "cancelled",
     done: "done",
   };
 
@@ -910,11 +911,13 @@
      that implements it, or "" when the pair is not a move at all. Statuses
      resolve through the board's configured work-path mapping (sm), so a
      custom-mapped board exposes the same transitions as the default one:
-       blocked -> ready     execute/retry  POST .../retry
-       review  -> done      approve        POST .../approve
-       *       -> blocked   cancel         POST .../cancel   (not from done)
-       review  -> revision  request changes: needs feedback, so open the item
-                            action dialog rather than firing a blind POST.
+       blocked   -> ready     execute/retry  POST .../retry
+       review    -> done      approve        POST .../approve
+       *         -> cancelled cancel         POST .../cancel   (not from done)
+       *         -> blocked   plain status write: blocked is a failure lane, not
+                                a human cancel (issue #1816)
+       review    -> revision  request changes: needs feedback, so open the item
+                              action dialog rather than firing a blind POST.
      Every other lane pair is a plain status change ("status"): the lanes are
      rendered from the compiled schema, and the exact-status endpoint validates
      them against the item's type. This is what makes a custom-status board
@@ -932,7 +935,7 @@
     if (from === sm.blocked && to === sm.ready) return "retry";
     if (from === sm.review && to === sm.done) return "approve";
     if (from === sm.review && to === sm.revision) return "dialog";
-    if (to === sm.blocked && from !== sm.done) return "cancel";
+    if (to === sm.cancelled && from !== sm.done) return "cancel";
     return "status";
   }
 
@@ -946,8 +949,22 @@
     return el && el.closest ? el.closest("[data-work-board]") : null;
   }
 
+  /* workBoardMatrix is the card's own type matrix (work.templ renders one per
+     board-enabled type). Lanes are rendered from the compiled schema, so the
+     same status name can exist in another type's matrix; a drop must stay inside
+     the card's own matrix or it would write a status the matrix on screen never
+     showed. */
+  function workBoardMatrix(el) {
+    return el && el.closest ? el.closest("[data-work-matrix]") : null;
+  }
+
+  /* workBoardColumns resolves the lanes to mark for a drag. root is the
+     [data-work-board] element itself (workBoardRoot), so a descendant
+     combinator would match nothing: scope the query below whatever was passed
+     in, and use the board ancestor only for a whole-document call. */
   function workBoardColumns(root) {
-    return (root || document).querySelectorAll("[data-work-board] [data-board-column]");
+    if (root) return root.querySelectorAll("[data-board-column]");
+    return document.querySelectorAll("[data-work-board] [data-board-column]");
   }
 
   /* boardViewQuery is the board's view state (the type filter) as the rendered
@@ -973,10 +990,11 @@
      drop. The action tag is what distinguishes a canonical transition (retry,
      approve, cancel) from a plain status write on screen and to the wiring tests.
      Cleared on drop/dragend. */
-  function markWorkDropTargets(root, from, allowed) {
+  function markWorkDropTargets(root, from, allowed, matrix) {
     var sm = boardStatusMap();
     var cols = workBoardColumns(root);
     for (var i = 0; i < cols.length; i++) {
+      if (matrix && !matrix.contains(cols[i])) continue; // another type's matrix
       var to = cols[i].getAttribute("data-board-column");
       var action = boardLaneAccepts(from, to, sm, allowed);
       if (!action) {
@@ -1033,45 +1051,154 @@
     }
   }
 
-  document.addEventListener("toggle", function (ev) {
-    var el = ev.target;
+  /* restoreWorkLaneState re-applies the user's open/closed choice after a live
+     frame. The stream renders every frame from the lane preferences it read when
+     the connection opened (work_stream.go loadWorkSchema), so a lane opened after
+     that comes back in the frame's own state and the morph collapses it — taking
+     a card that just moved into it out of sight until a manual reload. The cookie
+     the lane's click handler writes is the source of truth, so it wins over the
+     render. */
+  function restoreWorkLaneState(root) {
+    var prefs = workLanePrefs();
+    var scope = root && root.querySelectorAll ? root : document;
+    scope.querySelectorAll("[data-work-lane-key]").forEach(function (el) {
+      var key = el.getAttribute("data-work-lane-key");
+      if (!key || !Object.prototype.hasOwnProperty.call(prefs, key)) return;
+      var open = !!prefs[key];
+      if (el.open !== open) el.open = open;
+    });
+  }
+
+  // The preference is written from the click that opens or closes a lane, never
+  // from the `toggle` event. The browser toggles the <details> as the click's
+  // default action, so the state to persist is the inverse of what is open
+  // right now. A `toggle` listener looked simpler but also fired for a live
+  // frame that re-rendered the lane closed: the morph then recorded "closed" as
+  // the user's choice, permanently collapsing a lane the user had opened. A
+  // morph is not a click and cannot reach this handler.
+  document.addEventListener("click", function (ev) {
+    if (ev.defaultPrevented) return;
+    var summary = ev.target && ev.target.closest ? ev.target.closest("summary") : null;
+    var el = summary && summary.parentElement;
     if (!el || !el.matches || !el.matches("[data-work-lane-key]")) return;
-    saveWorkLanePref(el.getAttribute("data-work-lane-key"), el.open);
-  }, true);
+    saveWorkLanePref(el.getAttribute("data-work-lane-key"), !el.open);
+  });
 
   /* submitWorkMove performs a drop. action is the move decision boardMoveAction
      returned: a canonical pair posts its own endpoint, so approve/retry/cancel
      keep their semantics (review intent and run dispatch) instead of degenerating
      into a bare status write; "dialog" opens the preview, where request-changes
      collects its required feedback; anything else posts the exact target status
-     and leaves validation to the server, which re-renders the board with its
-     reason when it refuses. */
+     and leaves validation to the server.
+
+     Every move swaps the board frame in place. The exact-status write answers an
+     htmx request with the rendered board (uiWorkSetStatus), so a drop no longer
+     reloads the document: the reload confirmed the move by abandoning the live
+     stream and re-drawing the whole page, which is what left the card in its old
+     lane until the user refreshed by hand. A server refusal renders its reason
+     inside the same frame, which is how the drawer's actions report failure too. */
   function submitWorkMove(id, to, action) {
     if (!id || !to) return;
     if (action === "dialog") {
       openBoardPreviewByID(id);
       return;
     }
-    if (window.htmx && action && action !== "status") {
-      htmx.ajax("POST", withBoardView(MemoryScope.path("/work/items/" + encodeURIComponent(id) + "/" + action)), {
-        target: "#work-board",
-        swap: "outerMorph"
+    var canonical = !!action && action !== "status";
+    var path = "/work/items/" + encodeURIComponent(id) + "/" + (canonical ? action : "status");
+    if (!window.htmx) {
+      // No htmx: the JSON endpoint plus a document reload is the only way to
+      // confirm the move and show its result. The exact-status endpoint is the
+      // only one with a JSON contract, so every move falls back to it.
+      fetch(MemoryScope.path("/work/items/" + encodeURIComponent(id) + "/status"), {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ status: to }).toString()
+      }).then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          if (!res.ok) throw new Error(body.error || "Move failed");
+          window.location.reload();
+        });
+      }).catch(function (err) {
+        window.alert(err && err.message ? err.message : "Move failed");
       });
       return;
     }
-    fetch(MemoryScope.path("/work/items/" + encodeURIComponent(id) + "/status"), {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ status: to }).toString()
-    }).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (body) {
-        if (!res.ok) throw new Error(body.error || "Move failed");
-        window.location.reload();
-      });
-    }).catch(function (err) {
-      window.alert(err && err.message ? err.message : "Move failed");
+    var opts = { target: "#work-board", swap: "outerMorph" };
+    if (!canonical) opts.values = { status: to };
+    htmx.ajax("POST", withBoardView(MemoryScope.path(path)), opts);
+  }
+
+  /* A move swaps its response into #work-board, so anything that is not the
+     board frame deletes the board. The status alone cannot tell "not a frame"
+     apart — two ordinary failures answer 200:
+       - a session that expired under an open tab: requireSession 302s to
+         /auth/login, fetch follows the redirect, and htmx receives the sign-in
+         page at 200 with no sign that a redirect happened;
+       - the same shape from a proxy that substitutes its own page.
+     A 4xx/5xx body has the same problem ("502 Bad Gateway" contains no board),
+     and htmx swaps error responses like any other.
+
+     So the test is the body, not the status: a swap into the board whose text
+     carries no board markup is cancelled. Cancelling has to happen on
+     `htmx:before:swap` — a 4xx/5xx runs `htmx:response:error` first but still
+     swaps whatever a listener prevented there (measured against the shipped
+     4.0.1 bundle). A refusal is not this path: the endpoint renders its reason
+     inside a 200 frame. Only the board root is guarded, so the count and health
+     frames (which target their own ids) are untouched. */
+  document.addEventListener("htmx:before:swap", function (ev) {
+    var ctx = ev.detail && ev.detail.ctx;
+    var target = ctx && ctx.target;
+    if (!target || target.nodeType !== 1 || target.id !== "work-board") return;
+    var text = String(ctx.text || "");
+    if (text.indexOf("data-work-board") !== -1) return;
+    ev.preventDefault();
+    var action = String(ctx.request && ctx.request.action || "");
+    // The recovery request is a swap into the board too. If that one also fails,
+    // the board cannot be reached at all, so load the page rather than retrying —
+    // one navigation, which is also what resolves a session that expired between
+    // the two requests.
+    if (action.indexOf("/work/board/partial") !== -1) {
+      window.location.reload();
+      return;
+    }
+    // A whole document came back where a frame belongs — the sign-in page behind
+    // a followed redirect is the usual one. There is no board to keep and no
+    // frame to ask for, so load the page: the browser then applies the redirect
+    // the way it would have without htmx. Reaching the login page is the point.
+    if (/^\s*<(!doctype|html)/i.test(text)) {
+      window.location.reload();
+      return;
+    }
+    recoverWorkBoard();
+  });
+
+  /* recoverWorkBoard asks for the board after a move's write failed; the frame
+     that comes back reverts the optimistic paint and shows what the server
+     actually holds. The request is identified by its action in the guard above,
+     not by a flag: a promise can settle after the swap it caused, so state
+     carried across the call is not a reliable way to tell one attempt from a
+     retry. */
+  function recoverWorkBoard() {
+    if (!window.htmx) return;
+    htmx.ajax("GET", withBoardView(MemoryScope.path("/work/board/partial")), {
+      target: "#work-board",
+      swap: "outerMorph"
     });
   }
+
+  /* A request that never got a response (htmx 4 reports it as `htmx:error`;
+     this bundle has no `htmx:send:error` or `htmx:timeout`) swaps nothing, so
+     the board survives — but the optimistic paint would stay dimmed forever. The
+     write's outcome is unknown at that point (it may have reached the server), so
+     the card goes back where it came from and the next live frame reports the
+     truth. A failed board refresh clears the mark the same way. */
+  document.addEventListener("htmx:error", function (ev) {
+    var ctx = ev.detail && ev.detail.ctx;
+    var action = ctx && ctx.request ? String(ctx.request.action || "") : "";
+    if (action.indexOf("/work/items/") === -1 && action.indexOf("/work/board/") === -1) return;
+    revertBoardMove();
+    clearBoardBusy();
+  });
 
   /* boardAllowedStatuses reads the card's own type's accepted statuses from
      data-board-allowed (a JSON array, like the status map). It returns null for a
@@ -1138,21 +1265,24 @@
     var id = card.getAttribute("data-canonical-id");
     boardDrag = {
       id: id,
+      card: card,
       fromStatus: card.getAttribute("data-board-status"),
       allowed: boardAllowedStatuses(card),
-      root: root
+      root: root,
+      matrix: workBoardMatrix(card)
     };
     if (ev.dataTransfer) {
       ev.dataTransfer.setData("text/plain", id || "");
       ev.dataTransfer.effectAllowed = "move";
     }
     card.classList.add("memory-board__card--dragging");
-    markWorkDropTargets(root, boardDrag.fromStatus, boardDrag.allowed);
+    markWorkDropTargets(root, boardDrag.fromStatus, boardDrag.allowed, boardDrag.matrix);
   });
   document.addEventListener("dragover", function (ev) {
     var col = ev.target.closest ? ev.target.closest("[data-board-column]") : null;
     if (!col || !boardDrag) return;
     if (!boardDrag.root || !boardDrag.root.contains(col)) return;
+    if (boardDrag.matrix && !boardDrag.matrix.contains(col)) return; // another type's matrix
     var to = col.getAttribute("data-board-column");
     if (!boardLaneAccepts(boardDrag.fromStatus, to, boardStatusMap(), boardDrag.allowed)) return; // unsupported move: do not accept the drop
     ev.preventDefault();
@@ -1161,18 +1291,57 @@
     for (var i = 0; i < cols.length; i++) cols[i].classList.remove("memory-board__lane--drop");
     col.classList.add("memory-board__lane--drop");
   });
+  /* moveBoardCardToLane paints the drop before the frame that confirms it
+     arrives: the card is placed in the lane the user released it over, and the
+     frame that follows re-renders the whole board (including the execution row
+     the new status belongs to). Without it the card stayed in its original lane
+     for the whole round trip, which reads as "the drag did not take". The
+     attribute is not in the server markup, so the morph that confirms the move
+     clears it.
+
+     The origin is remembered for the failure path: a write that never got an
+     answer leaves the card somewhere no frame is coming to correct, so
+     revertBoardMove puts it back. A frame reconciles the paint first in every
+     other case, and clearBoardBusy drops the record then. */
+  var boardPendingMove = null;
+  function moveBoardCardToLane(card, lane) {
+    if (!card || !lane || !lane.appendChild || card.parentNode === lane) return;
+    boardPendingMove = { card: card, parent: card.parentNode, next: card.nextSibling };
+    card.setAttribute("aria-busy", "true");
+    lane.appendChild(card);
+  }
+
+  function revertBoardMove() {
+    var pending = boardPendingMove;
+    if (!pending) return;
+    boardPendingMove = null;
+    var card = pending.card;
+    // A frame may have replaced the board since the paint; that card is gone and
+    // the frame is already showing the truth.
+    if (!card || !card.isConnected) return;
+    card.removeAttribute("aria-busy");
+    if (!pending.parent || !pending.parent.isConnected) return;
+    var next = pending.next && pending.next.parentNode === pending.parent ? pending.next : null;
+    pending.parent.insertBefore(card, next);
+  }
+
   document.addEventListener("drop", function (ev) {
     var col = ev.target.closest ? ev.target.closest("[data-board-column]") : null;
     if (!col || !boardDrag) return;
     if (!boardDrag.root || !boardDrag.root.contains(col)) return;
+    if (boardDrag.matrix && !boardDrag.matrix.contains(col)) return; // another type's matrix
     var to = col.getAttribute("data-board-column");
     var action = boardLaneAccepts(boardDrag.fromStatus, to, boardStatusMap(), boardDrag.allowed);
     if (!action) return; // invalid pair: reject the drop, no request
     ev.preventDefault();
-    var id = boardDrag.id || (ev.dataTransfer ? ev.dataTransfer.getData("text/plain") : "");
+    var drag = boardDrag;
+    var id = drag.id || (ev.dataTransfer ? ev.dataTransfer.getData("text/plain") : "");
     boardDrag = null;
     boardRefreshPending = false;
     clearWorkDropTargets();
+    // request-changes collects its feedback in the preview before it writes, so
+    // that card must not be painted into the lane the drag never completed.
+    if (action !== "dialog") moveBoardCardToLane(drag.card, col);
     submitWorkMove(id, to, action);
   });
   document.addEventListener("dragend", function (ev) {
@@ -1203,6 +1372,9 @@
   var BOARD_COL_MIN = 280;
   var BOARD_COL_MAX = 720;
   var BOARD_COL_STEP = 24;
+  // Kept in step with the server template in work.templ: an unresized column
+  // keeps the responsive share rather than being pinned to today's pixels.
+  var BOARD_COL_FILL = "minmax(17.5rem, 1fr)";
   var BOARD_COL_STORAGE_KEY = "memory.workboard.columnwidths.v1";
 
   // Per-project key: localStorage is shared by every scope on the origin, and
@@ -1235,29 +1407,62 @@
     return raw ? raw.split(",").filter(function (s) { return s !== ""; }) : [];
   }
 
-  // boardMatrixWidths resolves one explicit width per status: the persisted
-  // width when there is one, otherwise an equal share of the matrix's visible
-  // width (the 1fr default made explicit), never below the 280px floor.
+  // boardMatrixWidths resolves the widths the user has actually stored for the
+  // statuses this matrix renders. A status with no stored width is absent from
+  // the map on purpose: the template keeps the server's responsive
+  // `minmax(17.5rem, 1fr)` share for it. Making every column explicit on load
+  // froze today's pixel width into the markup, so every live frame that came
+  // back reset it to the server template and the client re-froze it from
+  // whatever width the matrix happened to have — a visible jump on each
+  // re-render.
   function boardMatrixWidths(matrix, stored) {
     var statuses = boardMatrixStatuses(matrix);
     var widths = {};
-    if (!statuses.length) return widths;
-    var labelWidth = 12 * 16; // 12rem label column, kept in step with work.templ
-    var share = Math.floor((matrix.clientWidth - labelWidth) / statuses.length);
-    var fill = clampBoardColumnWidth(share);
     for (var i = 0; i < statuses.length; i++) {
       var saved = parseInt(stored[statuses[i]], 10);
-      widths[statuses[i]] = saved > 0 ? clampBoardColumnWidth(saved) : fill;
+      if (saved > 0) widths[statuses[i]] = clampBoardColumnWidth(saved);
     }
     return widths;
   }
 
+  // boardMatrixRenderedWidths measures what each column currently occupies, so
+  // a drag starts from the width on screen (a responsive share, or a stored
+  // pixel width) instead of a guess. It always returns every status, which is
+  // what a resize needs: it rewrites the template explicitly.
+  function boardMatrixRenderedWidths(matrix) {
+    var statuses = boardMatrixStatuses(matrix);
+    var widths = {};
+    for (var i = 0; i < statuses.length; i++) {
+      var grip = matrix.querySelector('[data-work-col-resize="' + statuses[i] + '"]');
+      var cell = grip && grip.parentElement;
+      var box = cell && cell.getBoundingClientRect ? cell.getBoundingClientRect() : null;
+      widths[statuses[i]] = clampBoardColumnWidth(box && box.width ? box.width : BOARD_COL_MIN);
+    }
+    return widths;
+  }
+
+  // boardTemplate renders one grid-template-columns value: the same 12rem label
+  // column and `gap-px` layout work.templ emits, with a stored width in pixels
+  // and the responsive share for every column the user has not resized.
+  function boardTemplate(statuses, widths) {
+    var parts = [];
+    for (var i = 0; i < statuses.length; i++) {
+      var w = widths[statuses[i]];
+      parts.push(w ? w + "px" : BOARD_COL_FILL);
+    }
+    return "12rem " + parts.join(" ");
+  }
+
   function applyBoardMatrixWidths(matrix, widths) {
     var statuses = boardMatrixStatuses(matrix);
-    var parts = [];
-    for (var i = 0; i < statuses.length; i++) parts.push(widths[statuses[i]] + "px");
-    if (!parts.length) return;
-    var template = "12rem " + parts.join(" ");
+    if (!statuses.length) return;
+    var any = false;
+    for (var i = 0; i < statuses.length; i++) {
+      if (widths[statuses[i]]) any = true;
+    }
+    // Nothing resized: leave the server template alone.
+    if (!any) return;
+    var template = boardTemplate(statuses, widths);
     matrix.querySelectorAll("[data-work-board-grid]").forEach(function (grid) {
       grid.style.gridTemplateColumns = template;
     });
@@ -1295,7 +1500,7 @@
     var matrix = grip.closest("[data-work-matrix]");
     var status = grip.getAttribute("data-work-col-resize");
     if (!matrix || !status) return;
-    var widths = boardMatrixWidths(matrix, boardColumnWidthsStored());
+    var widths = boardMatrixRenderedWidths(matrix);
     if (!widths[status]) return;
     ev.preventDefault();
     boardColumnDrag = {
@@ -1352,16 +1557,24 @@
     var status = grip.getAttribute("data-work-col-resize");
     if (!matrix || !status) return;
     ev.preventDefault();
-    var stored = boardColumnWidthsStored();
-    var widths = boardMatrixWidths(matrix, stored);
+    var widths = boardMatrixRenderedWidths(matrix);
     widths[status] = clampBoardColumnWidth(widths[status] + step);
+    var stored = boardColumnWidthsStored();
     stored[status] = widths[status];
     persistBoardColumnWidths(stored);
-    applyBoardMatrixWidths(matrix, widths);
+    // Re-derive from storage rather than applying the measured map: only the
+    // resized column should be pinned to pixels, the rest go back to the
+    // responsive share (the same end state a completed drag leaves).
+    applyBoardColumnWidths(document);
   });
 
   function initBoardColumnResize() {
     applyBoardColumnWidths(document);
+    // hx-sse.js loads before app.js, so its catch-up frame can land before this
+    // listener exists. Re-applying once here closes that window: whatever the
+    // first frame rendered, the user's open/closed choice wins as soon as the
+    // script runs.
+    restoreWorkLaneState(document);
   }
   // app.js is loaded before the board exists in some shells (a deferred script
   // still runs after DOMContentLoaded); both paths are covered.
@@ -1370,7 +1583,44 @@
   } else {
     initBoardColumnResize();
   }
-  document.addEventListener("htmx:after:swap", function () { applyBoardColumnWidths(document); });
+  // The board is re-rendered two ways, and both must re-apply the persisted
+  // column widths and the lane open state once the new markup is in place:
+  //   - the live stream, one <hx-partial> per message naming #work-board as its
+  //     target (htmx:sse:after:message fires after that swap);
+  //   - a drop's own POST, which swaps #work-board directly (htmx:after:swap).
+  // Nothing else qualifies, so a swap elsewhere in the document no longer
+  // relayouts a region it did not change.
+  function refreshBoardPreferences() {
+    applyBoardColumnWidths(document);
+    restoreWorkLaneState(document);
+    clearBoardBusy();
+  }
+
+  // clearBoardBusy drops the "move pending" mark the optimistic paint puts on a
+  // dropped card. The attribute is client-only, so a frame never carries it back:
+  // clearing it here is what makes "the write is still in flight" observable at
+  // all, and a swap that forgot to clear it would leave the card dimmed forever.
+  // The frame also reconciles the paint, so the remembered origin is dropped too.
+  function clearBoardBusy() {
+    boardPendingMove = null;
+    document.querySelectorAll("[data-work-board] [data-board-card][aria-busy]").forEach(function (el) {
+      el.removeAttribute("aria-busy");
+    });
+  }
+
+  document.addEventListener("htmx:sse:after:message", function (ev) {
+    var data = ev.detail && ev.detail.message ? ev.detail.message.data || "" : "";
+    if (data.indexOf('hx-target="#work-board"') === -1) return;
+    refreshBoardPreferences();
+  });
+
+  document.addEventListener("htmx:after:swap", function (ev) {
+    var ctx = ev.detail && ev.detail.ctx;
+    var target = ctx && (ctx.target || ctx.sourceElement);
+    if (!target || !target.closest) return;
+    if (!target.closest("[data-work-board]")) return;
+    refreshBoardPreferences();
+  });
 
   /* Board card click/keyboard opens the shared object preview drawer (the same
      component chat uses) with the board action slot. The preview is a read-only

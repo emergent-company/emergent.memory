@@ -345,6 +345,11 @@ type ServerCapabilities struct {
 	Tools     ToolsCapability     `json:"tools"`
 	Resources ResourcesCapability `json:"resources"`
 	Prompts   PromptsCapability   `json:"prompts"`
+	// Extensions advertises MCP extensions this server speaks, keyed by the
+	// extension identifier (SEP-1724). Only extensions the calling host also
+	// advertised are listed, so a host that does not negotiate one never sees
+	// capability it cannot use.
+	Extensions map[string]any `json:"extensions,omitempty"`
 }
 
 // ToolsCapability describes tool-related capabilities
@@ -379,6 +384,9 @@ type ResourceDefinition struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	MimeType    string `json:"mimeType,omitempty"`
+	// Meta carries resource-level extension metadata (MCP Apps CSP and sandbox
+	// domain configuration under `ui`).
+	Meta map[string]any `json:"_meta,omitempty"`
 }
 
 // ResourceReadParams represents params for resources/read method
@@ -392,6 +400,10 @@ type ResourceContents struct {
 	MimeType string `json:"mimeType,omitempty"`
 	Text     string `json:"text,omitempty"`
 	Blob     string `json:"blob,omitempty"`
+	// Meta carries content-level extension metadata. MCP Apps requires
+	// `_meta.ui.domain` here (not on the definition) because that is where the
+	// host reads the sandbox origin from.
+	Meta map[string]any `json:"_meta,omitempty"`
 }
 
 // ResourceReadResult represents the result of resources/read method
@@ -465,6 +477,10 @@ type ToolDefinition struct {
 	// scope. A bare admin / admin:all token cannot satisfy it, because neither is
 	// minted from the platform-admin authority (issue #948).
 	SuperadminOnly bool `json:"superadminOnly,omitempty"`
+	// Meta is the tool's `_meta` object. It carries cross-vendor extension
+	// metadata (today, the MCP Apps `ui.resourceUri` link) and is omitted when
+	// empty so the existing catalog's wire shape is unchanged.
+	Meta map[string]any `json:"_meta,omitempty"`
 }
 
 // InputSchema is a JSON schema for tool parameters

@@ -231,6 +231,20 @@ func RegisterTasks(p TaskParams) error {
 			slog.String("error", err.Error()))
 	}
 
+	// Register duplicate-pair discovery (hourly by default). It is model-free and
+	// writes nothing to the graph: it materialises exact-duplicate object pairs
+	// into kb.consolidation_pairs for projects that opted in, which an agent then
+	// drains (merging or recording a distinct verdict). The split keeps a 30k
+	// object scan out of a model's context and makes the queue resumable and
+	// observable.
+	consolidationDiscovery := NewConsolidationDiscoveryTask(
+		p.DB, p.Log, p.GraphSvc, p.Cfg.ConsolidationDiscoveryProjectBatch)
+	if err := addScheduledTask(p.Scheduler, p.Log, "consolidation_discovery",
+		p.Cfg.ConsolidationDiscoverySchedule, p.Cfg.ConsolidationDiscoveryInterval, consolidationDiscovery.Run); err != nil {
+		p.Log.Error("failed to register consolidation discovery task",
+			slog.String("error", err.Error()))
+	}
+
 	p.Log.Info("registered scheduled tasks",
 		slog.Any("tasks", p.Scheduler.ListTasks()))
 

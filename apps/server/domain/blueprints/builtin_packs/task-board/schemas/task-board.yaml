@@ -10,7 +10,7 @@ objectTypes:
     label: Task
     description: A single unit of work tracked on the Kanban board.
     boardEnabled: true
-    allowedStatuses: [ready, in_progress, review, revision, blocked, done]
+    allowedStatuses: [ready, in_progress, review, revision, blocked, cancelled, done]
     initialStatus: ready
     skipEmbeddings: true
     skipExtraction: true

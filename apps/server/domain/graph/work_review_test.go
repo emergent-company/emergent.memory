@@ -104,16 +104,17 @@ func TestReassignWorkObject(t *testing.T) {
 	require.Equal(t, "", head.Assignee)
 }
 
-// TestCancelWorkObject verifies cancel transitions any status to blocked.
+// TestCancelWorkObject verifies cancel transitions any status to the terminal
+// cancelled status (distinct from blocked, issue #1816).
 func TestCancelWorkObject(t *testing.T) {
 	ctx, svc, projectID, _ := setupWorkTransitionTest(t)
 	obj := createAssignedWorkObject(t, ctx, svc, projectID, "k-cancel", "in_progress")
 
-	ok, err := svc.CancelWorkObject(ctx, projectID.String(), obj.CanonicalID.String(), "blocked")
+	ok, err := svc.CancelWorkObject(ctx, projectID.String(), obj.CanonicalID.String(), "cancelled")
 	require.NoError(t, err)
 	require.True(t, ok)
 
 	head, err := svc.GetHeadObject(ctx, projectID.String(), obj.CanonicalID.String())
 	require.NoError(t, err)
-	require.Equal(t, "blocked", head.Status)
+	require.Equal(t, "cancelled", head.Status)
 }

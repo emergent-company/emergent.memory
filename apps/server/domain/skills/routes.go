@@ -59,6 +59,10 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	projects.DELETE("/:id", h.DeleteProjectSkill)
 	projects.POST("/:id/restore", h.RestoreProjectSkill)
 
+	// Usage insights: how often each skill was actually served, by agent and by
+	// counting site. Read-only, same project-membership authority as the list.
+	projects.GET("/insights", h.GetProjectSkillInsights)
+
 	// Bundle files, gated by the same project + skill ownership as the skill
 	// routes.
 	projects.GET("/:id/files", h.ListProjectSkillFiles)

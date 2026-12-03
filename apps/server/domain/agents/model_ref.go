@@ -59,6 +59,43 @@ func healAgentModelRef(m *ModelConfig) {
 	}
 }
 
+// canonicalModelRef returns the canonical "provider/model" form of name for a
+// runtime path, or an error when name cannot be routed to a provider instance.
+//
+// Runtime callers use it to drop a stored reference the model factory would
+// reject rather than failing the run. kb.agent_runs.model is written twice — at
+// enqueue from the invocation override ("provider/model") and, after the model
+// is built, from llm.Name() (the provider's own bare id, e.g.
+// "deepseek-v4-flash"). A retried run therefore inherits a bare id it cannot
+// route. Write paths stay strict through NormalizeAgentModelConfig.
+func canonicalModelRef(name string) (string, error) {
+	ref, err := modelref.Parse(name)
+	if err != nil {
+		return "", err
+	}
+	if ref.IsZero() {
+		return "", fmt.Errorf("model reference %q must include both a provider and a model name", name)
+	}
+	return ref.String(), nil
+}
+
+// runModelOverride returns the per-run model override a run record carries, in
+// canonical "provider/model" form, or "" when it carries none.
+//
+// It is the guard on the one inheritance path (#1852): ExecuteWithRun
+// copies kb.agent_runs.model into the request when the caller set no model, but
+// that column is written with llm.Name() — the provider's own bare id — after
+// the model is built. A retried run therefore holds a bare id, and inheriting it
+// made model creation fail with "must include a provider prefix", so the work
+// the retry was meant to finish was lost. A non-routable value now yields an
+// error and the caller falls back to the agent definition or project default.
+func runModelOverride(run *AgentRun) (string, error) {
+	if run == nil || run.Model == nil || *run.Model == "" {
+		return "", nil
+	}
+	return canonicalModelRef(*run.Model)
+}
+
 // FoldAgentModelRef returns a normalized copy of m with any legacy structured
 // provider folded into the canonical "provider/model" name and Provider cleared.
 // It never mutates m and never errors: a reference that cannot be parsed is

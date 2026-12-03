@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/domain/skills"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
@@ -211,6 +212,61 @@ func (s *Service) executeGetSkill(ctx context.Context, projectID string, args ma
 	if err != nil {
 		return nil, fmt.Errorf("get_skill: %w", err)
 	}
+
+	// Count the load at the point the body is served, not by scanning traces
+	// afterwards: an external MCP client creates no kb.agent_runs row, so a
+	// trace-backed count could never see it.
+	//
+	// Attribution follows the write stamp's precedence: a stamped actor wins,
+	// otherwise the authenticated principal. A per-agent MCP endpoint stamps
+	// actor_type='agent' with the agent DEFINITION id, so that load IS attributed
+	// to the agent (source=mcp-get keeps it distinct from a native tool load).
+	// Any other/unstamped caller stays unattributed: a bare MCP client creates no
+	// run, so folding it into an agent's count would make the breakdown lie.
+	// Attribute the load to the project the skill is actually visible in. A
+	// project-scoped skill can be reached by id from a token for another project
+	// (AuthorizeSkillAccess checks membership of the skill's org, not the
+	// request's project), and recording that under the token's project would
+	// surface another project's skill name in this project's report.
+	loadProjectID := projectID
+	if sk.ProjectID != nil {
+		loadProjectID = *sk.ProjectID
+	} else if sk.OrgID != nil {
+		// Org-scoped: keep the loading project only when it belongs to the same
+		// org; otherwise there is no project to attribute the load to.
+		if orgID, orgErr := s.skillsRepo.GetOrgIDForProject(ctx, projectID); orgErr != nil || orgID != *sk.OrgID {
+			loadProjectID = ""
+		}
+	}
+
+	load := skills.SkillLoad{
+		SkillID:   sk.ID,
+		ProjectID: loadProjectID,
+		Source:    skills.LoadSourceMCPGet,
+		ActorType: graph.ActorSystem,
+	}
+	if actorType, actorID, ok := auth.ActorFromContext(ctx); ok {
+		switch actorType {
+		case graph.ActorAgent, graph.ActorUser, graph.ActorSource:
+			load.ActorType = actorType
+		default:
+			// Unknown stamp: keep the load, bucket it as system. Never let
+			// telemetry fail (and roll back the counter) on a provenance value
+			// the event CHECK does not know.
+			load.ActorType = graph.ActorSystem
+		}
+		if actorID != nil {
+			load.ActorID = actorID.String()
+			if actorType == graph.ActorAgent {
+				load.AgentDefinitionID = actorID.String()
+			}
+		}
+	} else if u := auth.UserFromContext(ctx); u != nil {
+		load.ActorType = graph.ActorUser
+		load.ActorID = u.ID
+	}
+	s.skillsRepo.RecordSkillLoad(ctx, load)
+
 	return s.wrapResult(sk.ToDTO().WithFiles(files))
 }
 

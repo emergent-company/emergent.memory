@@ -110,6 +110,7 @@ var models = []any{
 	(*graph.SourceWritePrincipal)(nil),
 	(*graph.SourceOutcome)(nil),
 	(*graph.SynthesisLineage)(nil),
+	(*graph.ConsolidationPair)(nil),
 
 	// domain/apitoken
 	(*apitoken.ApiToken)(nil),
@@ -208,6 +209,8 @@ var models = []any{
 	(*skills.SkillReview)(nil),
 	(*skills.SkillProposal)(nil),
 	(*skills.SkillUsage)(nil),
+	(*skills.SkillLoadEvent)(nil),
+	(*skills.SkillUsageDaily)(nil),
 
 	// domain/documents
 	(*documents.Document)(nil),

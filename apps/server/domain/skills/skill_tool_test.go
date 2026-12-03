@@ -219,3 +219,67 @@ func TestSkillTool_ResultNamesMaterialisedPath(t *testing.T) {
 	out := loader.load(context.Background(), map[string]any{"name": "ingest"})
 	assert.Equal(t, "/home/a/.memory/skills/ingest", out["files_path"])
 }
+
+// recordingRepo is a bundleRepo that also implements the optional load counter,
+// so a test can see exactly which calls were counted.
+type recordingRepo struct {
+	*bundleRepo
+	loads []SkillLoad
+}
+
+func (r *recordingRepo) RecordSkillLoad(_ context.Context, load SkillLoad) {
+	r.loads = append(r.loads, load)
+}
+
+// TestSkillTool_CountsBodyLoadsOnly pins the counting rule: serving a skill body
+// is one load, reading one of its files is not a load at all, and a name the
+// tool does not have is not a load either. Counting file reads would multiply a
+// skill's number by the number of files the model happened to open.
+func TestSkillTool_CountsBodyLoadsOnly(t *testing.T) {
+	sk, base := ingestSkill()
+	repo := &recordingRepo{bundleRepo: base}
+	loader := &skillLoader{
+		byName: map[string]*Skill{sk.Name: sk},
+		deps: SkillToolDeps{
+			Repo:              repo,
+			ProjectID:         "11111111-1111-1111-1111-111111111111",
+			AgentID:           "22222222-2222-2222-2222-222222222222",
+			AgentDefinitionID: "33333333-3333-3333-3333-333333333333",
+			RunID:             "44444444-4444-4444-4444-444444444444",
+		},
+		files: repo,
+	}
+	ctx := context.Background()
+
+	// A file read is not a load.
+	out := loader.load(ctx, map[string]any{"name": sk.Name, "path": "references/api.md"})
+	require.NotNil(t, out["content"])
+	assert.Empty(t, repo.loads)
+
+	// A body read is exactly one load, carrying the run's provenance.
+	loader.load(ctx, map[string]any{"name": sk.Name})
+	require.Len(t, repo.loads, 1)
+	load := repo.loads[0]
+	assert.Equal(t, sk.ID, load.SkillID)
+	assert.Equal(t, "11111111-1111-1111-1111-111111111111", load.ProjectID)
+	assert.Equal(t, "22222222-2222-2222-2222-222222222222", load.AgentID)
+	assert.Equal(t, "33333333-3333-3333-3333-333333333333", load.AgentDefinitionID)
+	assert.Equal(t, "44444444-4444-4444-4444-444444444444", load.RunID)
+	assert.Equal(t, LoadSourceAgentTool, load.Source)
+	assert.Equal(t, "agent", load.ActorType)
+	assert.Equal(t, load.AgentDefinitionID, load.ActorID)
+
+	// An unknown name is answered with the catalogue, not counted.
+	loader.load(ctx, map[string]any{"name": "no-such-skill"})
+	assert.Len(t, repo.loads, 1)
+}
+
+// TestSkillTool_RepoWithoutCounterStillServes pins that the counter is optional:
+// a SkillRepo that does not implement it (a unit-test fake, or a deployment
+// before the table existed) still serves the skill.
+func TestSkillTool_RepoWithoutCounterStillServes(t *testing.T) {
+	sk, repo := ingestSkill()
+	loader := loaderFor(repo, []*Skill{sk})
+	out := loader.load(context.Background(), map[string]any{"name": sk.Name})
+	assert.Contains(t, out["content"], "# Ingest")
+}

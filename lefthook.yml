@@ -56,6 +56,15 @@ pre-commit:
       glob: "**/*.go"
       run: ./scripts/lint-ratchet.sh
 
+    # The cli counterpart (#1859). Grep/awk only, so it fits the sandbox subset
+    # like the server job; the golangci-lint half (`--lint-counts`) needs the
+    # toolchain and stays in cli.yml and the ci Go-lint block.
+    - name: cli-lint-ratchet
+      tags: [sandbox]
+      root: apps/cli
+      glob: "**/*.go"
+      run: ./scripts/lint-ratchet.sh
+
     - name: server-swagger-annotations
       tags: [sandbox]
       root: apps/server

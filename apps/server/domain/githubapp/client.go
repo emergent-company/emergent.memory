@@ -370,6 +370,109 @@ func (c *Client) ListPullRequestFiles(ctx context.Context, repo string, number i
 	return files, nil
 }
 
+// maxRawFileBytes bounds one file read through the contents API. A reviewer
+// reads a file's whole body; a body above this bound cannot be returned within
+// one tool run, so the read reports it as too large instead of silently cutting
+// it (a cut body must never be certified as read).
+const maxRawFileBytes = 16 << 20
+
+// FileContent is one repository file's bytes at a commit SHA, read through the
+// contents API with the raw media type.
+//
+// It exists because GitHub omits the `patch` of a pull request file whose diff is
+// over its patch-size limit: a large generated artifact or a long document has no
+// patch at all, so the diff tool cannot show a reviewer its content. The contents
+// API still returns the file body, which is what makes such a file reviewable
+// (#1821).
+type FileContent struct {
+	Path string
+	Ref  string
+	Data []byte
+	// Size is len(Data) when the body was returned. For an oversized file Data is
+	// nil and TooLarge is set; Size is then unknown.
+	Size int
+	// TooLarge reports that the file body exceeded maxRawFileBytes. No part of
+	// such a file may be treated as read.
+	TooLarge bool
+}
+
+// GetFileContent reads a repository file's body at ref. path is a changed-file
+// path from the diff listing; it is escaped segment by segment so a crafted path
+// cannot retarget the request.
+func (c *Client) GetFileContent(ctx context.Context, repo, path, ref string) (*FileContent, error) {
+	escaped, err := escapeRepoFilePath(path)
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	if ref != "" {
+		q.Set("ref", ref)
+	}
+	body, tooLarge, err := c.getRaw(ctx, fmt.Sprintf("/repos/%s/contents/%s?%s", repo, escaped, q.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	if tooLarge {
+		return &FileContent{Path: path, Ref: ref, TooLarge: true}, nil
+	}
+	return &FileContent{Path: path, Ref: ref, Data: body, Size: len(body)}, nil
+}
+
+// escapeRepoFilePath escapes each segment of a repository-relative path. An
+// empty result, or a segment that cannot name a real file (. or ..), is refused
+// instead of being sent to the API.
+func escapeRepoFilePath(path string) (string, error) {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(path), "/")
+	if trimmed == "" {
+		return "", fmt.Errorf("githubapp: file path is empty")
+	}
+	// modelref:allow — this splits a repository path into segments, not a
+	// routed model name.
+	segments := strings.Split(trimmed, "/")
+	for i, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return "", fmt.Errorf("githubapp: file path %q is not a repository path", path)
+		}
+		segments[i] = url.PathEscape(segment)
+	}
+	return strings.Join(segments, "/"), nil
+}
+
+// getRaw performs a GET for the raw media type and returns the response body.
+// The body is read through a limiter one byte past maxRawFileBytes so an
+// oversized file is reported as such rather than being cut into a payload that
+// looks complete.
+func (c *Client) getRaw(ctx context.Context, path string) ([]byte, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, false, fmt.Errorf("githubapp: build request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/vnd.github.raw")
+	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, false, fmt.Errorf("githubapp: github request: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRawFileBytes+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("githubapp: read response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		var apiErr struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(raw, &apiErr)
+		return nil, false, &APIError{Status: resp.StatusCode, Message: truncate([]byte(apiErr.Message), 300)}
+	}
+	if len(raw) > maxRawFileBytes {
+		return nil, true, nil
+	}
+	return raw, false, nil
+}
+
 // CreateReview posts an APPROVE or REQUEST_CHANGES review bound to headSHA.
 func (c *Client) CreateReview(ctx context.Context, repo string, number int, headSHA, event, body string) error {
 	return c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/pulls/%d/reviews", repo, number), map[string]any{

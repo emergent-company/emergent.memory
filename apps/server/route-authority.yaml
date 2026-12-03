@@ -1888,6 +1888,10 @@ routes:
       level: project-token
       note: RequireAuth, RequireProjectTokenScope
     - method: GET
+      path: /api/projects/:projectId/skills/insights
+      level: project-token
+      note: RequireAuth, RequireProjectTokenScope
+    - method: GET
       path: /api/projects/:projectId/skills/proposals
       level: project-token
       note: RequireAuth, RequireProjectTokenScope
@@ -2191,10 +2195,6 @@ routes:
       path: /api/skills
       level: auth
       note: RequireAuth
-    - method: POST
-      path: /api/skills/import
-      level: auth
-      note: RequireAuth
     - method: DELETE
       path: /api/skills/:id
       level: auth
@@ -2217,6 +2217,10 @@ routes:
       note: RequireAuth
     - method: GET
       path: /api/skills/:id/files/*
+      level: auth
+      note: RequireAuth
+    - method: POST
+      path: /api/skills/import
       level: auth
       note: RequireAuth
     - method: GET

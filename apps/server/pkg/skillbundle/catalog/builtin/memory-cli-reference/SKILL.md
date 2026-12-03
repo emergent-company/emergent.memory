@@ -6845,6 +6845,36 @@ memory skills import [path|source] [flags]
       --yes               Install without the confirmation prompt (also implies --all for a local import)
 ```
 
+## memory skills insights
+
+Show which skills agents actually load
+
+### Synopsis
+
+Show how often each skill was actually served in a window — by skill, by agent,
+and by counting site — plus the skills visible to the project that have never
+been loaded.
+
+Counts come from load events recorded at the moment a skill body is served (the
+native skill tool in an agent run, and MCP get_skill for external clients), not
+from scanning agent traces, so a skill offered but never loaded shows 0.
+
+Insights are project-scoped: pass --project, or have a project configured.
+The default window is the last 30 days (--days), and it may not exceed 366.
+
+```
+memory skills insights [flags]
+```
+
+### Options
+
+```
+      --days int       Window size in days (ignored when --since is given) (default 30)
+  -h, --help           help for insights
+      --since string   Start of the window (RFC3339)
+      --until string   End of the window (RFC3339, default now)
+```
+
 ## memory skills list
 
 List skills installed on the server

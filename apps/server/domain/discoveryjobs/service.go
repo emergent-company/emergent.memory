@@ -1517,7 +1517,13 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	// embedding similarity, so discovery converges without a hardcoded synonym
 	// table. Best-effort and nil-safe. It is handed names, not rows: the
 	// classifier compares names, and its prompt has never carried a parent hint.
-	refinedTypes = s.mergeSemanticallySimilarTypes(ctx, refinedTypes, registeredTypeNames(registeredTypes), currentSchema)
+	// A partial alignment is collected into the job warning recorded below, so a
+	// run that could not classify every type does not read as a clean success.
+	var runWarnings []string
+	refinedTypes, typeWarning := s.mergeSemanticallySimilarTypesWithWarning(ctx, refinedTypes, registeredTypeNames(registeredTypes), currentSchema)
+	if typeWarning != "" {
+		runWarnings = append(runWarnings, typeWarning)
+	}
 
 	// Step 4: Discover relationships (if enabled and we have types)
 	var relationships []DiscoveredRelationship
@@ -1659,8 +1665,14 @@ func (s *Service) processDiscoveryJob(ctx context.Context, jobID, projectID uuid
 	// last one, so this is the only point where a warning survives on a finished
 	// job. The types and the pack are still the run's result — failing the job
 	// would discard them — but "completed" no longer implies nothing was lost.
+	// Both a partial type alignment and a partial relationship phase land here;
+	// one progress key carries them, so they are joined rather than overwriting
+	// each other.
 	if relationshipWarning != "" {
-		s.recordJobWarning(ctx, jobID, relationshipWarning)
+		runWarnings = append(runWarnings, relationshipWarning)
+	}
+	if len(runWarnings) > 0 {
+		s.recordJobWarning(ctx, jobID, strings.Join(runWarnings, "; "))
 	}
 
 	// Step 6: Complete. This write is fenced too: if the job was cancelled while

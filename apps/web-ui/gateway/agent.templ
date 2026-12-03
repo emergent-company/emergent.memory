@@ -749,6 +749,9 @@ templ agentWorkSettingsForm(data agentSettingsData) {
 							@form.FormControl("agent-settings-work-blocked", "Blocked status", form.LabelAbove, "The status value meaning an item is blocked.", "", nil) {
 								<input id="agent-settings-work-blocked" name="workStatus.blocked" type="text" value={ wc.Status.Blocked } placeholder="blocked" class="input w-full"/>
 							}
+							@form.FormControl("agent-settings-work-cancelled", "Cancelled status", form.LabelAbove, "The terminal status a human cancel writes. Distinct from blocked, so cancelled work is not counted as backlog.", "", nil) {
+								<input id="agent-settings-work-cancelled" name="workStatus.cancelled" type="text" value={ wc.Status.Cancelled } placeholder="cancelled" class="input w-full"/>
+							}
 							@form.FormControl("agent-settings-work-done", "Done status", form.LabelAbove, "The status value meaning an item is complete.", "", nil) {
 								<input id="agent-settings-work-done" name="workStatus.done" type="text" value={ wc.Status.Done } placeholder="done" class="input w-full"/>
 							}

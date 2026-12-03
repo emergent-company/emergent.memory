@@ -110,6 +110,17 @@
 
 ### Fixed
 
+- A run-scoped durable work block now actually records the head it was written
+  against. `UpsertWorkBlockForHead` stamps `head_sha` for a
+  protocol/no_artifact/retryable/timeout park, but the upsert underneath it used
+  an explicit column list that omitted `head_sha`, so the stamp was dropped on
+  the way to `kb.work_blocks`: every such block read back as item-wide and a new
+  head inherited the previous head's park — the stranding #1822 set out to
+  remove, with its own DB tests as the only thing that noticed. The column is now
+  in the insert and in the conflict update (`head_sha = EXCLUDED.head_sha`), so a
+  re-stamped block follows the head while a block written without one keeps its
+  item-wide meaning.
+
 - A project that installed a pack declaring the reserved root before the root
   stopped being declared keeps neither half of that state any more: the startup
   reconciliation (and `emergent-type-tree -apply`) now rewrites the stored pack so
@@ -227,6 +238,13 @@
   reported as a repair.
 
 ### Changed
+
+- The shipped catalogue's ancestry-expansion budget is sized from a measurement
+  rather than picked as a wall: `maxAncestryPairs` moved from 50,000 to 150,000
+  after the load was memoized, so the ~120,400 pre-dedup pairs the remaining
+  `Organization` subtree projects to are loadable instead of refused by the cap
+  (#1849). The bound still stops a runaway expansion, and a batch that needs more
+  is a decision carrying its own measurement, not a silent load failure.
 
 - A GitHub issue no longer starts coding work when it is ingested. The
   `github-app-workflow` pack (now 1.7.0) declares a `backlog` lane as the

@@ -17,6 +17,13 @@ import (
 // by the server half (#1813). A page request is always normalised to one of the
 // three supported windows before it reaches Memory, because the API answers 400
 // for anything else.
+//
+// Re-open rule (#1818): cycle time, dwell and rework are scoped to an item's
+// first completion, while openness follows its current status. An item
+// completed before the window and re-opened inside it is therefore backlogged
+// (aged from the re-open) and counted among the open steps, even though it is
+// not one of the window's completions. The page renders the server's figures
+// as-is; it must not re-derive "open" from the completion metrics.
 
 // WorkItemStatsResponse is the stats endpoint's success payload.
 type WorkItemStatsResponse struct {
@@ -130,14 +137,12 @@ const (
 // push the URL so a reload/bookmark keeps the window and page, and show the one
 // spinner. The page owns these attributes (ui-rule-htmx-ownership) — components
 // carry none.
+//
+// It is regionFilterAttrs with the section's region id: the generic helper
+// derives the spinner id as "#<region>-loading", which is exactly
+// workInsightsLoadingID, so the two must not drift apart.
 func insightsRegionAttrs(href string) templ.Attributes {
-	return templ.Attributes{
-		"hx-get":       href,
-		"hx-target":    "#" + workInsightsRegionID,
-		"hx-swap":      "outerHTML",
-		"hx-push-url":  "true",
-		"hx-indicator": "#" + workInsightsLoadingID,
-	}
+	return regionFilterAttrs(href, workInsightsRegionID)
 }
 
 // insightsWindowAttrs is a switcher button's attributes: the region wiring plus

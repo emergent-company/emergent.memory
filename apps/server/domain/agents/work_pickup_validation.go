@@ -25,6 +25,8 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 		return nil
 	}
 	seenTypes := make(map[string]bool, len(def.WorkConfig.ObjectRules))
+	reviewRules := 0
+	firstReviewType := ""
 	for i := range def.WorkConfig.ObjectRules {
 		r := &def.WorkConfig.ObjectRules[i]
 		if strings.TrimSpace(r.ObjectType) == "" {
@@ -48,6 +50,7 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 			phases.Review:     "review",
 			phases.Revision:   "revision",
 			phases.Blocked:    "blocked",
+			phases.Cancelled:  "cancelled",
 			phases.Done:       "done",
 		}
 		seenTriggers := make(map[string]bool, len(r.Triggers))
@@ -93,6 +96,39 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 				}
 			}
 		}
+
+		if r.Review != nil {
+			reviewRules++
+			if reviewRules > 1 {
+				return fmt.Errorf("only one rule may review a parent object (already %q, then %q)", firstReviewType, r.ObjectType)
+			}
+			firstReviewType = r.ObjectType
+			if len(r.Triggers) == 0 {
+				return fmt.Errorf("%s: a review rule requires a pickup trigger, or the reviewer is never woken", r.ObjectType)
+			}
+			if strings.TrimSpace(r.Review.SubjectType) == "" {
+				return fmt.Errorf("%s: a review rule requires the subject object type it reviews", r.ObjectType)
+			}
+			if r.ObjectType != ReviewLaneObjectType {
+				return fmt.Errorf("%s: a review rule must use the review lane object type (%s), because that is the item the gate gives the reviewer", r.ObjectType, ReviewLaneObjectType)
+			}
+			for _, m := range r.Review.Match {
+				if strings.TrimSpace(m.Path) == "" {
+					return fmt.Errorf("%s: a review match requires a property path", r.ObjectType)
+				}
+				op := strings.ToLower(strings.TrimSpace(m.Operator))
+				switch op {
+				case "", "equals", "eq", "contains", "exists":
+				default:
+					return fmt.Errorf("%s: review match operator %q must be equals, contains or exists", r.ObjectType, m.Operator)
+				}
+				// equals/contains with nothing to compare against would only ever
+				// match a missing property; `exists` is how that is expressed.
+				if op != "exists" && matchValueMissing(m.Value) {
+					return fmt.Errorf("%s: review match %q needs a value; use exists to test that a property is set", r.ObjectType, m.Path)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -110,6 +146,12 @@ func ValidateWorkPickupForDefinition(def *AgentDefinition, rc *ReactionConfig) e
 	}
 	if err := ValidateWorkRules(def, nil); err != nil {
 		return err
+	}
+	if rc == nil {
+		// The store keeps the reaction config as a derived cache; validate the
+		// config the rules imply so a reviewer registration cannot persist in a
+		// shape the pickup path would refuse.
+		rc = DeriveReactionConfig(def)
 	}
 	if rc == nil {
 		return nil
@@ -184,4 +226,17 @@ func ValidateWorkPickup(hasWorkConfig bool, rc *ReactionConfig) error {
 		return fmt.Errorf("work agent must set concurrencyStrategy: skip (got %q)", rc.ConcurrencyStrategy)
 	}
 	return nil
+}
+
+// matchValueMissing reports whether a review condition has nothing to compare
+// against. A numeric or boolean zero is a real value; only nil and a blank
+// string mean the operator was left without one.
+func matchValueMissing(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(x) == ""
+	}
+	return false
 }

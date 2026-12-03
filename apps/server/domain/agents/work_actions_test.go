@@ -342,7 +342,8 @@ func TestWorkActionsReassign(t *testing.T) {
 	require.Equal(t, "", res.Head.Assignee)
 }
 
-// TestWorkActionsCancel verifies cancel closes the item (blocked) and cancels an
+// TestWorkActionsCancel verifies cancel closes the item in the terminal
+// cancelled status (not blocked, so it does not count as backlog) and cancels an
 // in-flight run.
 func TestWorkActionsCancel(t *testing.T) {
 	ctx, db, repo, gSvc, projectID := setupWorkActions(t)
@@ -360,7 +361,7 @@ func TestWorkActionsCancel(t *testing.T) {
 
 	res, err := newWorkActions(repo, gSvc).Cancel(ctx, projectID, canonicalID)
 	require.NoError(t, err)
-	require.Equal(t, "blocked", res.Head.Status)
+	require.Equal(t, "cancelled", res.Head.Status)
 
 	var runStatus string
 	require.NoError(t, repo.db.NewRaw(`SELECT status FROM kb.agent_runs WHERE id = ?`, run.ID).Scan(ctx, &runStatus))
@@ -370,7 +371,7 @@ func TestWorkActionsCancel(t *testing.T) {
 // boardAllowedStatuses is the allowed-status set used by the board-enabled
 // set-status tests (matches the flagship task-board blueprint).
 func boardAllowedStatuses() []string {
-	return []string{"ready", "in_progress", "review", "revision", "blocked", "done"}
+	return []string{"ready", "in_progress", "review", "revision", "blocked", "cancelled", "done"}
 }
 
 // boardSchemas returns a static schema provider map marking ResearchRequest as
