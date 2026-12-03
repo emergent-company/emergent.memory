@@ -38,6 +38,7 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/branchscope"
 	"github.com/emergent-company/emergent.memory/pkg/llm/vertex"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
+	"github.com/emergent-company/emergent.memory/pkg/modelref"
 	"github.com/emergent-company/emergent.memory/pkg/sse"
 	"github.com/emergent-company/emergent.memory/pkg/tracing"
 )
@@ -858,8 +859,17 @@ func validateStreamRequest(req *StreamRequest) error {
 	}
 	if req.Model != "" {
 		model := strings.TrimSpace(req.Model)
-		if len(model) > 200 || !strings.Contains(model, "/") {
-			return apperror.ErrBadRequest.WithMessage("model must be a provider/model name")
+		// Parse with the same canonical rule every model write path uses. A
+		// bare name, a missing model segment ("openai/") and a doubled separator
+		// ("openai//gpt-4o") all pass a Contains("/") check but are rejected by
+		// the model factory at run time — and since #1853 the create edge falls
+		// back to the project default instead of failing, so the caller would
+		// silently run a different model than the one they asked for.
+		if len(model) > 200 {
+			return apperror.NewBadRequest("model must be a routable reference: reference is too long")
+		}
+		if _, err := modelref.Parse(model); err != nil {
+			return apperror.NewBadRequest("model must be a routable reference: " + err.Error())
 		}
 	}
 	if _, err := normalizeReasoningEffort(req.ReasoningEffort); err != nil {
