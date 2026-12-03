@@ -15,7 +15,11 @@
 #   refuses a draft but still accepts a skipped suite              -> rejected
 #   rejects `skipped` but never reads the draft flag                -> rejected
 #   reads the draft flag but passes an unreadable value             -> rejected
-#   baselined + still broken -> accepted with a TODO; baselined + fixed -> rejected
+#   baselined + still broken -> exit 3 (a TODO, never a pass); baselined + fixed -> rejected
+#   a documented suite dropped from `needs:`                        -> hard failure (exit 2)
+#   a needed suite gated by an `if:` the guard cannot read          -> hard failure (exit 2)
+#   a second baseline entry                                         -> hard failure (exit 2)
+#   a negated draft expression                                      -> hard failure (exit 2)
 #   unreadable shape (two steps, no promotion job, no file)         -> hard failure
 #
 # The patch is applied to a copy of the repository's own
@@ -111,7 +115,10 @@ if [ -n "$bad" ]; then
 fi
 SH
 
-make_workflow() { # <out> <run-file> [<env-file>]
+# The full documented promotion contract, as the workflow's `needs:` carries it.
+needs_csv="server, web-ui, cli, connector, ios, ios-test, python-sdk, server-sdk, e2e"
+
+make_workflow() { # <out> <run-file> [<env-file>] [<needs-csv>]
   {
     printf '%s\n' \
       'name: Fixture' \
@@ -122,7 +129,7 @@ make_workflow() { # <out> <run-file> [<env-file>]
       '  promotion:' \
       '    name: promotion' \
       '    if: always()' \
-      '    needs: [server]' \
+      "    needs: [${4:-$needs_csv}]" \
       '    runs-on: ubuntu-latest' \
       '    steps:' \
       '      - name: Require every promotion suite'
@@ -138,11 +145,14 @@ make_workflow() { # <out> <run-file> [<env-file>]
 printf 'NEEDS: ${{ toJson(needs) }}\n' >"$tmp/steps/env-needs.txt"
 printf 'NEEDS: ${{ toJson(needs) }}\nPR_DRAFT: ${{ github.event.pull_request.draft || false }}\n' \
   >"$tmp/steps/env-draft.txt"
+printf 'NEEDS: ${{ toJson(needs) }}\nPR_DRAFT: ${{ !github.event.pull_request.draft }}\n' \
+  >"$tmp/steps/env-negated.txt"
 
 make_workflow "$tmp/buggy.yml" "$tmp/steps/buggy.sh" "$tmp/steps/env-needs.txt"
 make_workflow "$tmp/draft-only.yml" "$tmp/steps/draft-only.sh" "$tmp/steps/env-draft.txt"
 make_workflow "$tmp/skip-only.yml" "$tmp/steps/skip-only.sh" "$tmp/steps/env-needs.txt"
 make_workflow "$tmp/lenient.yml" "$tmp/steps/lenient.sh" "$tmp/steps/env-draft.txt"
+make_workflow "$tmp/negated.yml" "$tmp/steps/buggy.sh" "$tmp/steps/env-negated.txt"
 
 # A promotion job with two steps is a shape this guard cannot drive: it must say
 # so (exit 2), not pick one and pass.
@@ -163,6 +173,45 @@ make_workflow "$tmp/lenient.yml" "$tmp/steps/lenient.sh" "$tmp/steps/env-draft.t
 
 printf '%s\n' 'name: Fixture' 'jobs:' '  build:' '    runs-on: ubuntu-latest' '    steps:' \
   '      - name: ok' '        run: echo ok' >"$tmp/no-job.yml"
+
+# A `needs:` that dropped a documented suite proves less than a promotion must:
+# the guard must fail closed (exit 2), not drive the shrunken list and pass.
+{
+  printf '%s\n' \
+    'name: Fixture' \
+    'jobs:' \
+    '  server:' \
+    '    runs-on: ubuntu-latest' \
+    '  promotion:' \
+    '    needs: [server]' \
+    '    runs-on: ubuntu-latest' \
+    '    steps:' \
+    '      - name: Require every promotion suite' \
+    '        env:' \
+    '          NEEDS: ${{ toJson(needs) }}' \
+    '        run: |' \
+    '          echo ok'
+} >"$tmp/missing-suite.yml"
+
+# A needed suite gated by a condition the guard cannot reason about would make
+# the `skipped -> fail` rule break a legitimate promotion. It must hard-fail.
+{
+  printf '%s\n' \
+    'name: Fixture' \
+    'jobs:' \
+    "  server:" \
+    "    if: \${{ github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'skip') }}" \
+    '    runs-on: ubuntu-latest' \
+    '  promotion:' \
+    "    needs: [$needs_csv]" \
+    '    runs-on: ubuntu-latest' \
+    '    steps:' \
+    '      - name: Require every promotion suite' \
+    '        env:' \
+    '          NEEDS: ${{ toJson(needs) }}' \
+    '        run: |' \
+    '          echo ok'
+} >"$tmp/bad-if.yml"
 
 # --- one case ----------------------------------------------------------------
 
@@ -229,11 +278,15 @@ expect 1 "a fixed workflow that is still baselined fails as a stale entry" \
 # --- 3. the shrinking baseline ----------------------------------------------
 
 printf '%s\n' "$tmp/buggy.yml" >"$tmp/buggy.baseline"
-expect 0 "a broken workflow listed in the baseline passes with a TODO" \
-  "$tmp/buggy.yml" "$tmp/buggy.baseline" "baselined"
+expect 3 "a broken workflow listed in the baseline exits 3 (a TODO, not a pass)" \
+  "$tmp/buggy.yml" "$tmp/buggy.baseline" "baselined, NOT satisfied" "tracked in #1900"
 
-expect 0 "the repository's own tree is satisfied (fixed, or baselined)" \
-  "$repo_workflow" "$repo_baseline"
+printf '%s\n' "$tmp/buggy.yml" "$tmp/skip-only.yml" >"$tmp/two-entries.baseline"
+expect 2 "a second baseline entry is a hard failure (the list only shrinks)" \
+  "$tmp/buggy.yml" "$tmp/two-entries.baseline" "only shrinks"
+
+expect 3 "the repository's own tree is a known TODO, never a pass (baselined)" \
+  "$repo_workflow" "$repo_baseline" "baselined, NOT satisfied"
 
 # --- 4. shapes the guard cannot drive fail closed ----------------------------
 
@@ -245,6 +298,15 @@ expect 2 "a workflow with no promotion job is a hard failure" \
 
 expect 2 "a missing workflow file is a hard failure" \
   "$tmp/absent.yml" "$tmp/no-baseline" "is missing"
+
+expect 2 "a needs: that dropped a documented suite is a hard failure" \
+  "$tmp/missing-suite.yml" "$tmp/no-baseline" "documented contract"
+
+expect 2 "a needed suite gated by an unreadable if: is a hard failure" \
+  "$tmp/bad-if.yml" "$tmp/no-baseline" "cannot reason about"
+
+expect 2 "a negated draft expression is not the draft read (hard failure)" \
+  "$tmp/negated.yml" "$tmp/no-baseline" "exact draft read"
 
 if [ "$failures" -ne 0 ]; then
   printf '\npromotion-gate.test.sh: %d failure(s)\n' "$failures" >&2

@@ -11,15 +11,20 @@
 # `gh pr ready`, lands a promotion with no server DB tests, no Playwright, no e2e
 # compose, no SDK and no iOS suite.
 #
+# This entry is a TODO, NOT an exemption, and it must never read as a pass:
+# `.github/scripts/promotion-gate.sh` exits 3 (non-zero) on a baselined site and
+# prints "baselined, NOT satisfied", so `scripts/preflight/all.sh` reports it as
+# BASELINED -- never PASSED -- and keeps the promotion draft gate out of its OK
+# summary while this entry exists. Carrying it as a green line is the exact
+# "green-looking list that is not proof" failure #1815 is about.
+#
 # The fix is `.github/scripts/promotion-gate.patch` (the gate reads the draft
 # state and refuses, and treats a skipped suite as not-proof). That hunk is the
 # one tree a coding-agent lane cannot push: the GitHub App installation token has
 # no `workflows` permission, so any push touching `.github/workflows/**` is
 # refused by the remote -- the same constraint sandbox-runtime.baseline and the
-# other lane-proof guards in scripts/preflight/all.sh record. The entry is a TODO
-# handed to someone with `workflows: write`, not a permanent exemption: the change
-# that applies the patch deletes the line below AND deletes the patch, and the
-# guard fails on a stale entry, so the list can only shrink.
+# other lane-proof guards in scripts/preflight/all.sh record. The hand-off is
+# tracked in #1900.
 #
 # Apply it in a lane with `workflows: write` (or by hand):
 #
@@ -27,5 +32,6 @@
 #
 # then `git rm .github/scripts/promotion-gate.patch`, delete `.github/workflows/promotion.yml`
 # from this file, and re-run `.github/scripts/promotion-gate.sh` -- it must print
-# `ok [promotion-gate]: ...`.
+# `ok [promotion-gate]: ...` and exit 0. The guard fails on a stale entry, so the
+# entry and the patch must go in the same commit that applies the hunk.
 .github/workflows/promotion.yml

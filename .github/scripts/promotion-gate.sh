@@ -25,26 +25,39 @@
 #   ready PR, a suite skipped          -> FAIL  (a skip is not proof)
 #   draft state unreadable (not bool)  -> FAIL  (fail closed)
 #
+# The truth table is driven over the workflow's OWN `needs:` list, not a copied
+# constant, so a suite added to the promotion job is exercised here; the
+# documented set below is a floor -- deleting one of those jobs fails, because a
+# promotion that proves less is the defect this guard exists to catch.
+#
 # The workflow hunk is `.github/scripts/promotion-gate.patch`. It cannot be
 # pushed from a coding-agent lane: the GitHub App installation token has no
 # `workflows` permission, so any push touching `.github/workflows/**` is refused
-# by the remote. The site is therefore listed in the shrinking baseline
+# by the remote. The site is therefore listed in the baseline
 # `promotion-gate.baseline` -- a TODO handed to someone with `workflows: write`,
-# not an exemption: the change that applies the patch deletes the baseline entry
-# (and the patch) in the same commit, and this guard fails on a stale entry. The
-# same constraint and handoff shape as sandbox-runtime.baseline.
+# tracked in #1900. It is NOT an exemption and must never read as a pass:
+#
+#   exit 0  the workflow is honest
+#   exit 1  a contract violation (not baselined): the workflow is fail-open
+#   exit 2  a shape this guard cannot drive -- a guard update, never a pass
+#   exit 3  the defect is baselined: still broken, fix handed off. Non-zero on
+#           purpose, so a caller cannot print PASSED for it. `scripts/preflight`
+#           treats 3 as a visible WARN/TODO and keeps it out of its OK summary.
+#
+# The change that applies the patch deletes the baseline entry (and the patch) in
+# the same commit, and this guard fails on a stale entry.
 #
 # Shape is strict on purpose: the `promotion` job must have exactly one step with
 # one literal `run: |` block, and its env inputs must be `NEEDS` (`toJson(needs)`)
-# and, once fixed, `PR_DRAFT` (`github.event.pull_request.draft`). A shape this
-# reader cannot drive is a hard failure (exit 2) telling the author to update the
-# guard -- never a pass that silently stops asserting.
+# and, once fixed, `PR_DRAFT` (`github.event.pull_request.draft || false`). The
+# draft expression must be exactly that -- a negated or composite expression is
+# not "reads the draft flag". A shape this reader cannot drive is a hard failure
+# (exit 2) telling the author to update the guard.
 #
 # Usage:
 #   promotion-gate.sh
 #   PROMOTION_GATE_WORKFLOW=<file> PROMOTION_GATE_BASELINE=<file> promotion-gate.sh
 #
-# Exit: 0 satisfied (or baselined), 1 contract violation, 2 unreadable shape.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -52,6 +65,16 @@ root=$(cd "$here/../.." && pwd)
 
 workflow=${PROMOTION_GATE_WORKFLOW:-$root/.github/workflows/promotion.yml}
 baseline=${PROMOTION_GATE_BASELINE:-$here/promotion-gate.baseline}
+
+# The documented promotion contract: every suite a `dev -> main` promotion must
+# prove. The guard drives the workflow's own `needs:` (so a newly added suite is
+# covered), and requires each of these is still present (so deleting one is a
+# deliberate contract change, not a silent reduction in proof).
+expected_suites=(server web-ui cli connector ios ios-test python-sdk server-sdk e2e)
+
+# The list can only shrink. Adding a second baselined workflow must be a change
+# to this guard, not a one-line append to a data file (#1815 review).
+baseline_max=1
 
 hard_fail() {
   printf 'FAIL [promotion-gate]: %s\n' "$1" >&2
@@ -89,21 +112,30 @@ def indent(line):
     return len(line) - len(line.lstrip(" "))
 
 
-job = None
-for i, line in enumerate(lines):
-    if re.match(r"^  promotion:\s*$", line):
-        job = i
-        break
-if job is None:
-    sys.exit("no `promotion:` job at two-space indent")
+# Index the top-level `jobs:` block into {job name: body lines}. Scanning from
+# `jobs:` keeps `on:`'s nested keys from being read as jobs.
+try:
+    jobs_at = lines.index("jobs:")
+except ValueError:
+    sys.exit("no top-level `jobs:` section")
 
-end = len(lines)
-for i in range(job + 1, len(lines)):
-    line = lines[i]
-    if line.strip() and indent(line) <= 2:
-        end = i
+jobs = {}
+current = None
+for line in lines[jobs_at + 1:]:
+    if line.strip() == "":
+        continue
+    if indent(line) == 0:
         break
-body = lines[job + 1:end]
+    m = re.match(r"^  ([A-Za-z0-9_.-]+):\s*$", line)
+    if m:
+        current = m.group(1)
+        jobs[current] = []
+    elif current is not None:
+        jobs[current].append(line)
+
+if "promotion" not in jobs:
+    sys.exit("no `promotion:` job at two-space indent")
+body = jobs["promotion"]
 
 steps = None
 for i, line in enumerate(body):
@@ -174,6 +206,13 @@ for i, line in enumerate(step):
         env.append((m.group(1), value))
     break
 
+# The draft flag must be the exact expression that is `false` on
+# `workflow_dispatch` (where `pull_request` is empty). A negated or composite
+# expression is not the guard's draft read, so reject it rather than accept it
+# on a substring match.
+draft_expr = re.compile(
+    r"^\$\{\{\s*github\.event\.pull_request\.draft\s*\|\|\s*false\s*\}\}$"
+)
 roles = []
 seen = set()
 for key, value in env:
@@ -184,13 +223,80 @@ for key, value in env:
         sys.exit(f"env input {key} is not one this guard can drive (NEEDS, PR_DRAFT)")
     if re.match(r"^\$\{\{\s*toJson\(\s*needs\s*\)\s*\}\}$", value, re.IGNORECASE):
         roles.append((key, "needs"))
-    elif "github.event.pull_request.draft" in value:
+    elif key == "PR_DRAFT":
+        if not draft_expr.match(value):
+            sys.exit(
+                f"PR_DRAFT={value} is not the exact draft read "
+                "'${{ github.event.pull_request.draft || false }}'; a negated or "
+                "composite expression is not the draft flag this gate must fail on"
+            )
         roles.append((key, "draft"))
     else:
         sys.exit(f"env input {key}={value} is an expression this guard cannot resolve")
 
+# The `skipped -> fail` rule must not turn a legitimately skipped suite into a
+# failed promotion. Every needed suite job must be gated only by the documented
+# draft condition (absent means it always runs). A job this guard cannot reason
+# about is a guard update, not a silent assumption.
+expected_condition = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
+
+
+def normalise(value):
+    m = re.match(r"^\$\{\{(.*)\}\}$", value)
+    expr = m.group(1) if m else value
+    return " ".join(expr.split())
+
+
+needs = []
+needs_at = None
+for i, line in enumerate(body):
+    if re.match(r"^    needs:", line):
+        needs_at = i
+        break
+if needs_at is None:
+    sys.exit("jobs.promotion.needs not found")
+raw = re.sub(r"^    needs:\s*", "", body[needs_at]).strip()
+if raw:
+    if not (raw.startswith("[") and raw.endswith("]")):
+        sys.exit(f"jobs.promotion.needs is not an inline list: {raw!r}")
+    inner = raw[1:-1].strip()
+    if inner:
+        needs = [n.strip().strip("'\"") for n in inner.split(",")]
+else:
+    for entry in body[needs_at + 1:]:
+        if entry.strip() == "":
+            continue
+        if indent(entry) <= 4:
+            break
+        m = re.match(r"^      - (.+)$", entry)
+        if not m:
+            sys.exit(f"unparsed needs entry: {entry!r}")
+        needs.append(m.group(1).strip().strip("'\""))
+if not needs or any(not n for n in needs):
+    sys.exit("jobs.promotion.needs is empty or carries an empty entry")
+
+for name in needs:
+    if name not in jobs:
+        # Fixtures need not define the jobs they name; a real workflow does.
+        continue
+    condition = None
+    for line in jobs[name]:
+        m = re.match(r"^    if:\s*(.*)$", line)
+        if m:
+            condition = m.group(1).strip()
+            break
+    if condition is None:
+        continue
+    if normalise(condition) != expected_condition:
+        sys.exit(
+            f"needed job {name!r} has an if: this guard cannot reason about "
+            f"({condition!r}); the `skipped -> fail` rule would fail a promotion "
+            "that legitimately skipped it. Update promotion-gate.sh."
+        )
+
 (out / "run.sh").write_text("\n".join(run) + "\n", encoding="utf-8")
 (out / "env").write_text("".join(f"{k}\t{r}\n" for k, r in roles), encoding="utf-8")
+(out / "needs").write_text("".join(f"{n}\n" for n in needs), encoding="utf-8")
 PY
 ); then
   hard_fail "cannot read the promotion gate from $rel: $extract_err"
@@ -202,6 +308,36 @@ draft_role=$(awk -F'\t' '$1 == "PR_DRAFT" { print $2 }' "$tmp/env")
 [ "$needs_role" = needs ] ||
   hard_fail "NEEDS must be \${{ toJson(needs) }} so the guard can drive the real needs map"
 
+# Drive the workflow's own `needs:`. A suite added to the job is covered; the
+# documented set is a floor, so deleting one fails closed instead of quietly
+# shrinking what a promotion proves.
+suites=()
+while IFS= read -r name; do
+  [ -n "$name" ] && suites+=("$name")
+done <"$tmp/needs"
+[ "${#suites[@]}" -gt 0 ] || hard_fail "the promotion job's needs: is empty"
+
+missing=()
+for want in "${expected_suites[@]}"; do
+  found=0
+  for have in "${suites[@]}"; do
+    if [ "$have" = "$want" ]; then found=1; break; fi
+  done
+  [ "$found" -eq 1 ] || missing+=("$want")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+  hard_fail "the promotion job no longer needs: ${missing[*]}; a promotion would prove less than the documented contract. Restore the suite job(s), or change expected_suites in this guard deliberately"
+fi
+
+# A baseline entry can only cover a site that is still broken; adding one is a
+# reviewed change to this guard, never a one-line append. The list only shrinks.
+if [ -f "$baseline" ]; then
+  baseline_count=$(sed -e 's/#.*//' -e 's/[[:space:]]*$//' "$baseline" | grep -c . || true)
+  if [ "$baseline_count" -gt "$baseline_max" ]; then
+    hard_fail "promotion-gate.baseline lists $baseline_count sites but at most $baseline_max is allowed; the list only shrinks -- do not baseline a second workflow"
+  fi
+fi
+
 problems=()
 
 # Static half: the gate has to see the draft flag at all. Without it a draft's
@@ -211,7 +347,6 @@ if [ "$draft_role" != draft ]; then
 fi
 
 # Behavioural half: drive the real run block over the truth table.
-suites=(server web-ui cli connector ios ios-test python-sdk server-sdk e2e)
 names=$(printf '%s\n' "${suites[@]}" | jq -R . | jq -sc .)
 all_success=$(jq -cn --argjson names "$names" '$names | map({(.): {result: "success"}}) | add')
 all_skipped=$(jq -cn --argjson names "$names" '$names | map({(.): {result: "skipped"}}) | add')
@@ -256,14 +391,17 @@ is_baselined() {
 
 if [ "${#problems[@]}" -gt 0 ]; then
   if is_baselined "$rel"; then
-    printf 'promotion-gate: %s is baselined -- applying the fix needs a token with workflows: write (#1815):\n' "$rel"
-    printf '  - %s\n' "${problems[@]}"
-    printf '  Apply .github/scripts/promotion-gate.patch, then delete the entry in promotion-gate.baseline and the patch itself.\n'
-    exit 0
+    # Non-zero and never "ok": the workflow is still fail-open, so a caller must
+    # not be able to print PASSED or count this as a satisfied gate (the #1815
+    # review: a TODO buried in a green log is a lie by the platform).
+    printf 'TODO [promotion-gate]: %s is baselined, NOT satisfied -- the required promotion gate is still fail-open (#1815, tracked in #1900):\n' "$rel" >&2
+    printf '  - %s\n' "${problems[@]}" >&2
+    printf '  Applying the fix needs a token with workflows: write. Apply .github/scripts/promotion-gate.patch, then delete the entry in promotion-gate.baseline and the patch itself in one commit (#1900).\n' >&2
+    exit 3
   fi
   printf 'FAIL [promotion-gate]: %s is not an honest gate (#1815):\n' "$rel" >&2
   printf '  - %s\n' "${problems[@]}" >&2
-  printf '  The fix is .github/scripts/promotion-gate.patch; see .github/scripts/promotion-gate.baseline.\n' >&2
+  printf '  The fix is .github/scripts/promotion-gate.patch; see .github/scripts/promotion-gate.baseline and issue #1900.\n' >&2
   exit 1
 fi
 
