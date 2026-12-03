@@ -57,19 +57,20 @@ func (r *Repository) upsertWorkBlockReportInserted(ctx context.Context, b *WorkB
 	var inserted bool
 	err := r.db.NewRaw(`
 		INSERT INTO kb.work_blocks
-			(canonical_id, project_id, reason, failure_class, blocked_at, blocked_by, note, run_id, created_at, updated_at)
-		VALUES (?::uuid, ?::uuid, ?, ?, ?, ?, ?, ?::uuid, ?, ?)
+			(canonical_id, project_id, reason, failure_class, head_sha, blocked_at, blocked_by, note, run_id, created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?, ?, ?, ?, ?, ?, ?::uuid, ?, ?)
 		ON CONFLICT (canonical_id) DO UPDATE SET
 			project_id = EXCLUDED.project_id,
 			reason = EXCLUDED.reason,
 			failure_class = EXCLUDED.failure_class,
+			head_sha = EXCLUDED.head_sha,
 			blocked_at = EXCLUDED.blocked_at,
 			blocked_by = EXCLUDED.blocked_by,
 			note = EXCLUDED.note,
 			run_id = EXCLUDED.run_id,
 			updated_at = EXCLUDED.updated_at
 		RETURNING (xmax = 0)`,
-		b.CanonicalID, b.ProjectID, b.Reason, b.FailureClass, b.BlockedAt, b.BlockedBy, b.Note, b.RunID, now, now,
+		b.CanonicalID, b.ProjectID, b.Reason, b.FailureClass, b.HeadSHA, b.BlockedAt, b.BlockedBy, b.Note, b.RunID, now, now,
 	).Scan(ctx, &inserted)
 	return inserted, err
 }
