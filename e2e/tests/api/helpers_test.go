@@ -282,12 +282,53 @@ func createOrg(t *testing.T, name string) string {
 	return orgID
 }
 
-// deleteOrg deletes an organization. Safe for t.Cleanup (does not fail the test).
+// classifyOrgCleanupStatus decides what a cleanup DELETE /api/orgs/<id>
+// response means for the shared fixture teardown:
+//
+//   - 2xx: the org is gone; nothing to do.
+//   - 403/404: already gone or not ours; expected at cleanup time, stay quiet.
+//   - 5xx: transient (proxy 502, upstream restart); retry once, then report.
+//   - any other status: retrying will not change it, but a leak is worth
+//     reporting in the run log.
+//
+// retry is whether a second attempt is worth making; report is whether a
+// non-success that survives the retry should be logged as a leak.
+func classifyOrgCleanupStatus(status int) (retry, report bool) {
+	switch {
+	case status/100 == 2:
+		return false, false
+	case status == http.StatusForbidden, status == http.StatusNotFound:
+		return false, false
+	case status >= 500:
+		return true, true
+	default:
+		return false, true
+	}
+}
+
+// deleteOrg deletes an organization. Safe for t.Cleanup (does not fail the
+// test), but not silent: a delete that never lands leaks the org, so the
+// status and body are logged instead of being thrown away. A 5xx is retried
+// once — the common case is a transient proxy/upstream hiccup, and one retry
+// turns those into a clean teardown without masking a real leak.
 func deleteOrg(t *testing.T, orgID string) {
 	t.Helper()
 	token := e2eTestToken()
-	resp := doAPI(t, "DELETE", "/api/orgs/"+orgID, token, "", nil)
-	resp.Body.Close()
+
+	status, body := 0, ""
+	for attempt := 1; attempt <= 2; attempt++ {
+		resp := doAPI(t, "DELETE", "/api/orgs/"+orgID, token, "", nil)
+		body = readRespBody(resp)
+		status = resp.StatusCode
+		retry, report := classifyOrgCleanupStatus(status)
+		if !retry && !report {
+			return
+		}
+		if !retry {
+			break
+		}
+	}
+	t.Logf("cleanup: DELETE /api/orgs/%s returned %d: %s (org leaked)", orgID, status, strings.TrimSpace(body))
 }
 
 // createProject creates a project in the given org via POST /api/projects.
