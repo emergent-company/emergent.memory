@@ -535,7 +535,7 @@ func (ts *TriggerService) handleEvent(ctx context.Context, objectType string, ev
 				continue
 			}
 			head, herr := ts.workObjects.GetHeadObject(ctx, projectID, objectID)
-			if herr != nil || head == nil || !ReactionMatchesProperties(agent.ReactionConfig, head.Properties) {
+			if herr != nil || head == nil || !reactionMatchesHead(agent.ReactionConfig, head) {
 				continue
 			}
 		}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+
+	"github.com/emergent-company/emergent.memory/domain/graph"
 )
 
 // ReactionMatchesProperties evaluates the value predicates in a reaction
@@ -21,6 +23,56 @@ func ReactionMatchesProperties(rc *ReactionConfig, properties map[string]any) bo
 		}
 	}
 	return true
+}
+
+// reactionProperties builds the value-predicate input for an object's HEAD. A
+// predicate may name a graph-object column as well as a nested property, because
+// only some of them live in `properties`.
+//
+// `status` is the case that matters: a create writes the top-level status column
+// from the validated properties (`graph.Create` sets obj.Status from
+// statusForWrite), and never mirrors the column back into the property map. So an
+// object created with `{"status":"ready"}` at the top level has no
+// `properties.status`, and a `{"path":"/status"}` predicate — which is exactly
+// what DeriveReactionConfig emits for a single-status pickup rule — would never
+// match it, silently stopping every queued pickup for API-created board items.
+//
+// Nested properties win: the column only fills a path the property map does not
+// already carry, so an object that does store `status` in properties keeps the
+// authored value.
+// reactionMatchesHead reports whether an agent's value predicates accept the
+// object's HEAD. It is the single expression the dispatch path uses, so a test
+// of it is a test of the wiring rather than of a parallel copy.
+func reactionMatchesHead(rc *ReactionConfig, head *graph.WorkObjectHead) bool {
+	if rc == nil || len(rc.Match) == 0 {
+		return true
+	}
+	return ReactionMatchesProperties(rc, reactionProperties(head))
+}
+
+func reactionProperties(head *graph.WorkObjectHead) map[string]any {
+	if head == nil {
+		return nil
+	}
+	props := make(map[string]any, len(head.Properties)+4)
+	for k, v := range head.Properties {
+		props[k] = v
+	}
+	for _, col := range []struct {
+		name  string
+		value string
+	}{
+		{"status", head.Status},
+		{"type", head.Type},
+		{"key", head.Key},
+		{"assignee", head.Assignee},
+	} {
+		if _, ok := props[col.name]; ok || col.value == "" {
+			continue
+		}
+		props[col.name] = col.value
+	}
+	return props
 }
 
 func propertyAt(properties map[string]any, path string) (any, bool) {
