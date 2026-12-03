@@ -7,7 +7,7 @@ struct DecisionButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(MemoryFont.labelEmphasis)
-            .foregroundStyle(.white)
+            .foregroundStyle(.fgOnPrimary)
             .padding(.horizontal, 3 * .grid)
             .padding(.vertical, 1 * .grid)
             .background(

@@ -79,6 +79,20 @@ func (m *TrackingModel) SetEnableThinking(v *bool) {
 	}
 }
 
+// ThinkingEnabled delegates to the inner model if it reports its setting, so
+// adk.DisableThinking can tell an operator's explicit choice from the default
+// through the tracking wrapper production returns. A nil result means the
+// wrapper cannot tell, which the helper treats as "no explicit preference".
+func (m *TrackingModel) ThinkingEnabled() *bool {
+	type thinkingState interface {
+		ThinkingEnabled() *bool
+	}
+	if ts, ok := m.inner.(thinkingState); ok {
+		return ts.ThinkingEnabled()
+	}
+	return nil
+}
+
 // SetReasoningEffort delegates to the inner model if it supports the
 // ReasoningEffortConfigurator interface (e.g. openaiResponsesModel for
 // graded Responses-only efforts such as "max"). It exists so a wrapped model

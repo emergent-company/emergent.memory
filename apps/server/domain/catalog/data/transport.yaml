@@ -44,3 +44,116 @@ objectTypeSchemas:
       title: Fuel Type
   required:
   - name
+# Road vehicle kinds (batch 21). Each is a single-parent Vehicle subclass
+# upstream, so nothing is flattened; they repeat the Vehicle browse fields
+# because a catalogue type carries no property inheritance.
+- name: BusOrCoach
+  label: Bus or Coach
+  description: A bus or coach used to carry many passengers by road.
+  category: transport
+  parent: Vehicle
+  labels:
+  - bus
+  - coach
+  - coach bus
+  - minibus
+  ui:
+    icon: tabler--car
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: The vehicle's name or model name.
+    model:
+      type: string
+      description: Model name.
+    model_year:
+      type: integer
+      description: Model year.
+      minimum: 1886
+      maximum: 2100
+      title: Model Year
+    fuel_type:
+      type: string
+      description: Fuel type.
+      enum:
+      - petrol
+      - diesel
+      - electric
+      - hybrid
+      title: Fuel Type
+    roof_load:
+      type: string
+      title: Roof load
+      description: Maximum load the roof may carry, with unit.
+  required:
+  - name
+- name: Motorcycle
+  label: Motorcycle
+  description: A two-wheeled motor vehicle.
+  category: transport
+  parent: Vehicle
+  labels:
+  - motorbike
+  - motor cycle
+  ui:
+    icon: tabler--car
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: The motorcycle's name or model name.
+    model:
+      type: string
+      description: Model name.
+    model_year:
+      type: integer
+      description: Model year.
+      minimum: 1886
+      maximum: 2100
+      title: Model Year
+    fuel_type:
+      type: string
+      description: Fuel type.
+      enum:
+      - petrol
+      - diesel
+      - electric
+      title: Fuel Type
+  required:
+  - name
+- name: MotorizedBicycle
+  label: Motorized Bicycle
+  description: A bicycle with an electric or small combustion motor.
+  category: transport
+  parent: Vehicle
+  labels:
+  - moped
+  - electric bike
+  - e-bike
+  - motorised bicycle
+  ui:
+    icon: tabler--car
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: The bicycle's name or model name.
+    model:
+      type: string
+      description: Model name.
+    model_year:
+      type: integer
+      description: Model year.
+      minimum: 1886
+      maximum: 2100
+      title: Model Year
+    fuel_type:
+      type: string
+      description: Fuel type.
+      enum:
+      - electric
+      - petrol
+      title: Fuel Type
+  required:
+  - name

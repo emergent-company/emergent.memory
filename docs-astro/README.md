@@ -53,8 +53,9 @@ component model — its Module API is unshipped. Astro/Starlight gives the docs:
 - **Islands** — a page stays static HTML with one hydrated widget on top
   (`<ApiExplorer>`, `<GraphViewer>`) without a React app build.
 - **Content Layer** — generate one page per object type / endpoint from
-  `schema.dbml` and the OpenAPI spec, validated by zod at build time, instead of
-  hand-maintaining `developer-guide/schema.md` (23 KB of prose).
+  `schema.dbml` (rendered on demand by `task schema:dbml`, not checked in) and
+  the OpenAPI spec, validated by zod at build time, instead of hand-maintaining
+  `developer-guide/schema.md` (23 KB of prose).
 - **A settled ecosystem** — Scalar for the API reference (used below), Pagefind
   search, `llms.txt`, ~60 maintained Starlight plugins.
 

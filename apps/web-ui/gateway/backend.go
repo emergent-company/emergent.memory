@@ -254,6 +254,10 @@ type MemoryBackend interface {
 	// ListWorkItemsWorkingOn lists the items an agent definition is executing
 	// right now (the agent dashboard's "Working on now" box).
 	ListWorkItemsWorkingOn(ctx context.Context, agentDefinitionID string, limit int) ([]WorkItem, error)
+	// WorkItemStats reads the six work-item metric families over a 7d/30d/90d
+	// window for the Work → Insights page. Callers normalise the window; the
+	// API rejects anything else with a 400.
+	WorkItemStats(ctx context.Context, window string) (*WorkItemStatsResponse, error)
 	GetWorkItem(ctx context.Context, canonicalID string) (*WorkItemDetail, error)
 	ApproveWorkItem(ctx context.Context, canonicalID string) (*WorkItemAction, error)
 	RequestChangesWorkItem(ctx context.Context, canonicalID, feedback string) (*WorkItemAction, error)

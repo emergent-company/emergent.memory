@@ -7,7 +7,6 @@ What lives here, and how much to trust it.
 | `docs-astro/` | The documentation site: Astro + Starlight, with every page a `.mdx` file under `docs-astro/src/content/docs/`. This is the only copy of each page. | **Yes** — `docs.memory.emergent-company.ai` |
 | `docs/public/` | Markdown served through the `/api/docs` endpoint (guides), with categories from `docs/public/index.json`. | **Yes**, via the API |
 | `docs/llms*.md` | The `llms.txt`-style entry points, hand-maintained and synced to the gh-pages root by the docs workflow. | **Yes** |
-| `docs/schema.dbml` | The database schema, generated from the migrations by `apps/server/cmd/schema-dbml`. `server.yml` fails when it drifts. Do not edit by hand. | With the repo |
 
 The authoritative source for behaviour is the code (`apps/server/`, `apps/cli/`,
 `apps/web-ui/`, `apps/server/pkg/`). How we build, test, deploy and operate the

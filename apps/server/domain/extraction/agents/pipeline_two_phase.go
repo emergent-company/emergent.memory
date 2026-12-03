@@ -105,7 +105,7 @@ func (p *TwoPhaseExtractionPipeline) Run(ctx context.Context, input TwoPhaseExtr
 		slog.Int("type_hints_count", len(input.TypeHints)),
 	)
 
-	llm, err := p.modelFactory.CreateModel(ctx)
+	llm, err := createExtractionModel(ctx, p.modelFactory)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create LLM model: %w", err)
 	}
@@ -413,36 +413,12 @@ func (p *TwoPhaseExtractionPipeline) createEntityProcessorAgent() (agent.Agent, 
 					return
 				}
 
-				var entities []ExtractedEntity
-				switch v := rawEntitiesAny.(type) {
-				case string:
-					output, parseErr := ParseEntityExtractionOutput(v)
-					if parseErr != nil {
-						yield(nil, fmt.Errorf("two-phase: parse entity output: %w", parseErr))
-						return
-					}
-					entities = output.Entities
-				case *EntityExtractionOutput:
-					entities = v.Entities
-				case map[string]any:
-					if entArr, ok := v["entities"].([]any); ok {
-						for _, e := range entArr {
-							data, _ := json.Marshal(e)
-							var entity ExtractedEntity
-							if json.Unmarshal(data, &entity) == nil {
-								entities = append(entities, entity)
-							}
-						}
-					}
-				default:
-					data, _ := json.Marshal(v)
-					output, parseErr := ParseEntityExtractionOutput(string(data))
-					if parseErr != nil {
-						yield(nil, fmt.Errorf("two-phase: parse entity output from %T: %w", v, parseErr))
-						return
-					}
-					entities = output.Entities
+				entities, decodeStats, parseErr := decodeEntitiesFromAny(rawEntitiesAny)
+				if parseErr != nil {
+					yield(nil, fmt.Errorf("two-phase: parse entity output: %w", parseErr))
+					return
 				}
+				logTolerantDecode(p.log, span, "entity", decodeStats)
 
 				existingIDs := make(map[string]bool)
 				internalEntities := make([]InternalEntity, 0, len(entities))

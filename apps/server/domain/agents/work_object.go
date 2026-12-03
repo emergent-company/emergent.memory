@@ -74,4 +74,11 @@ type WorkObjectStore interface {
 	// is the surface used to apply per-type failureLimit/retryPolicy overrides
 	// (P4.3).
 	GetObjectTypeWorkConfig(ctx context.Context, projectID, typeName string) (*agents.ObjectTypeWorkConfig, error)
+	// ListWorkItemVersions returns every non-deleted version of board-enabled
+	// work objects in a project whose canonical id is relevant to a stats
+	// window: currently open (HEAD status != doneStatus) or last written at/after
+	// since. Ordered by canonical id then version ascending, so a caller can
+	// reconstruct each item's history in one pass. It backs the work-insights
+	// stats endpoint (issue #1811).
+	ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*graph.GraphObject, error)
 }

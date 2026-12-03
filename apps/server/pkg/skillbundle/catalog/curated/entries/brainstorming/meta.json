@@ -1,0 +1,36 @@
+{
+  "name": "brainstorming",
+  "license": "MIT",
+  "ref": "obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/brainstorming",
+  "digest": "sha256:9d54e1a55137ac41badc21a2b9bc09bcf224b1d1636da37f62dc5a6e75c4ecc4",
+  "files": [
+    {
+      "path": "builder-check-prompt.md",
+      "mode": 420
+    },
+    {
+      "path": "scripts/frame-template.html",
+      "mode": 420
+    },
+    {
+      "path": "scripts/helper.js",
+      "mode": 420
+    },
+    {
+      "path": "scripts/server.cjs",
+      "mode": 420
+    },
+    {
+      "path": "scripts/start-server.sh",
+      "mode": 493
+    },
+    {
+      "path": "scripts/stop-server.sh",
+      "mode": 493
+    },
+    {
+      "path": "visual-companion.md",
+      "mode": 420
+    }
+  ]
+}

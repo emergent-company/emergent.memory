@@ -1,0 +1,16 @@
+{
+  "name": "executing-plans",
+  "license": "MIT",
+  "ref": "obra/superpowers@22f0b463e7a5e579904dd6211a520321035526f7#skills/executing-plans",
+  "digest": "sha256:d081837f850684cb944eaec8f2a4ab2227378ac16a073016a6f7ebd3405e158c",
+  "files": [
+    {
+      "path": "scripts/task-done",
+      "mode": 493
+    },
+    {
+      "path": "scripts/task-start",
+      "mode": 493
+    }
+  ]
+}

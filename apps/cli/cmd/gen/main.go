@@ -30,8 +30,8 @@ func main() {
 		os.Exit(1)
 	}
 	// file = .../apps/cli/cmd/gen/main.go
-	// skillsfs dir = .../apps/cli/internal/skillsfs/skills/memory-cli-reference/SKILL.md
-	root := filepath.Join(filepath.Dir(file), "..", "..", "internal", "skillsfs", "skills", "memory-cli-reference", "SKILL.md")
+	// catalog dir = .../apps/server/pkg/skillbundle/catalog/builtin/memory-cli-reference/SKILL.md
+	root := filepath.Join(filepath.Dir(file), "..", "..", "..", "server", "pkg", "skillbundle", "catalog", "builtin", "memory-cli-reference", "SKILL.md")
 	outFile, err := filepath.Abs(root)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gen: resolve path: %v\n", err)

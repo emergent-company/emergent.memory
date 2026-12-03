@@ -44,6 +44,14 @@ routes:
       level: public
       note: ""
     - method: GET
+      path: /.well-known/agent-skills/:name/:file
+      level: public
+      note: ""
+    - method: GET
+      path: /.well-known/agent-skills/index.json
+      level: public
+      note: ""
+    - method: GET
       path: /.well-known/oauth-authorization-server
       level: public
       note: ""
@@ -1976,6 +1984,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(agents:read)
     - method: GET
+      path: /api/projects/:projectId/work-items/stats
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(agents:read)
+    - method: GET
       path: /api/projects/current
       level: auth
       note: RequireAuth
@@ -2163,6 +2175,14 @@ routes:
       path: /api/share/agent/stream
       level: auth
       note: RequireAuth, RequireShareLink, RequireShareIdentity
+    - method: GET
+      path: /api/skill-catalog
+      level: auth
+      note: RequireAuth
+    - method: GET
+      path: /api/skill-catalog/:name
+      level: auth
+      note: RequireAuth
     - method: GET
       path: /api/skills
       level: auth

@@ -7,19 +7,21 @@ import Testing
 /// advertises `macosx` in `SUPPORTED_PLATFORMS` — failed its macOS build with
 /// `type 'Color' has no member 'fg1'` / `type 'ShapeStyle' has no member 'bg1'`.
 ///
-/// The fix keeps one token inventory for every platform and pushes the split
-/// down into the ramp helpers, where UIKit gets a dynamic `UIColor` and macOS an
-/// `NSColor` appearance provider. These checks pin that structure from the
-/// source, because the iOS simulator destination that runs this suite is
-/// exactly the destination that cannot see the macOS regression: it would stay
-/// green while the macOS build broke again.
+/// The fix keeps one token inventory for every platform and moves the platform
+/// split into the generated brand file: `Color.swift` is now an unguarded
+/// mapping onto `MemoryBrand.Palette`, and that palette resolves each role
+/// through a `UIColor` dynamic provider on UIKit or an `NSColor` appearance
+/// provider on macOS. These checks pin that structure from the source, because
+/// the iOS simulator destination that runs this suite is exactly the destination
+/// that cannot see the macOS regression: it would stay green while the macOS
+/// build broke again.
 struct ColorTokenPlatformTests {
     /// Every token the surfaces style with. One `static var` on the
     /// `ShapeStyle where Self == Color` extension per name; adding or removing
     /// one is a deliberate change, so the inventory is asserted, not sampled.
     private static let tokenNames = [
         "fg0", "fg1", "fg2", "fg3", "fg4", "fgDisabled",
-        "fgAccent", "fgModerate", "fgSerious", "fgSuccess",
+        "fgAccent", "fgOnPrimary", "fgModerate", "fgSerious", "fgSuccess", "fgInfo",
         "bg1", "bg2", "bg3", "codeBackground", "bgDisabled",
         "bgAccent", "bgModerate", "bgSerious", "bgSuccess",
         "separator1", "separator2", "separatorAccent", "separatorModerate",
@@ -48,18 +50,32 @@ struct ColorTokenPlatformTests {
         #expect(Set(declared) == Set(Self.tokenNames))
     }
 
-    /// The platform split lives in the helpers: a UIKit dynamic provider and the
-    /// matching AppKit appearance provider, so light/dark adaptivity survives on
-    /// both. `separator1` is the one token whose platform colour is semantic
-    /// rather than black/white, so it needs its own pair too.
-    @Test func rampsAdaptThroughThePlatformColourClass() throws {
-        let source = try Self.paletteSource()
+    /// The platform split now lives in the generated brand file: a UIKit dynamic
+    /// provider and the matching AppKit appearance provider, so light/dark
+    /// adaptivity survives on both. The generated file is part of the shared
+    /// `Memory` module, so its split is the same shape the #1713 gate protects.
+    @Test func adaptiveRampsLiveInTheGeneratedBrandFile() throws {
+        let source = try Self.brandSource()
+        #expect(source.contains("import UIKit"))
+        #expect(source.contains("import AppKit"))
+        #expect(source.contains("#if canImport(UIKit)"))
+        #expect(source.contains("#elseif canImport(AppKit)"))
         #expect(source.contains("Color(uiColor: UIColor { traits in"))
         #expect(source.contains("Color(nsColor: NSColor(name: nil) { appearance in"))
-        #expect(source.contains("#elseif canImport(AppKit)"))
-        #expect(source.contains("import AppKit"))
-        #expect(source.contains("Color(uiColor: .separator)"))
-        #expect(source.contains("Color(nsColor: .separatorColor)"))
+        // The roles `Color.swift` re-points at are all emitted as adaptive
+        // accessors, not just the fixed `darkX`/`lightX` halves.
+        for role in [
+            "surfacePage", "surfaceBase", "surfaceDeep",
+            "contentBody", "contentStrong",
+            "interactivePrimary", "interactiveOnPrimary",
+            "statusWarning", "statusError", "statusSuccess", "statusInfo",
+            "borderLine",
+        ] {
+            #expect(
+                source.contains("public static let \(role) = adaptive("),
+                Comment(rawValue: "missing adaptive \(role)")
+            )
+        }
     }
 
     // MARK: - Helpers
@@ -71,6 +87,15 @@ struct ColorTokenPlatformTests {
             .deletingLastPathComponent() // VoiceAgentTests
             .deletingLastPathComponent() // apps/ios
             .appendingPathComponent("VoiceAgent/Helpers/Color.swift")
+        return try String(contentsOf: sourceURL, encoding: .utf8)
+    }
+
+    /// Locates the generated `DesignSystem/MemoryBrand.swift` the same way.
+    private static func brandSource() throws -> String {
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // VoiceAgentTests
+            .deletingLastPathComponent() // apps/ios
+            .appendingPathComponent("VoiceAgent/DesignSystem/MemoryBrand.swift")
         return try String(contentsOf: sourceURL, encoding: .utf8)
     }
 

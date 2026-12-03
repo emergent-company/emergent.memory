@@ -40,6 +40,7 @@ struct ScreenHeader: View {
             VStack(alignment: .leading, spacing: 1 * .grid) {
                 title
                     .font(MemoryFont.screenTitle)
+                    .tracking(-0.4) // `.headtxt .h` letter-spacing −0.02em
                     .foregroundStyle(.fg0)
                     // One line reads best at default sizes, but at accessibility
                     // sizes a truncated title is the only cue for which screen is

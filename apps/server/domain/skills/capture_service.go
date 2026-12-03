@@ -479,12 +479,15 @@ func (s *CaptureService) reviewModel(ctx context.Context, cfg ProjectSkillCaptur
 		if err != nil {
 			return nil, name, err
 		}
+		// A closed JSON review, not an analysis of it: see adk.DisableThinking.
+		adk.DisableThinking(llm)
 		return llm, name, nil
 	}
 	llm, err := s.modelFactory.CreateModel(ctx)
 	if err != nil {
 		return nil, "", err
 	}
+	adk.DisableThinking(llm)
 	return llm, "", nil
 }
 

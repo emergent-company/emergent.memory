@@ -100,6 +100,8 @@ func (r *conflictReconciler) Reconcile(ctx context.Context, req graph.ConflictRe
 	if err != nil {
 		return nil, "", fmt.Errorf("create model: %w", err)
 	}
+	// A closed JSON answer, not an analysis of it: see adk.DisableThinking.
+	adk.DisableThinking(llm)
 
 	prompt := buildReconcilePrompt(req)
 	raw, err := r.completeJSON(ctx, llm, prompt)

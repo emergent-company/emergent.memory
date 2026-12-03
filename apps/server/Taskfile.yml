@@ -70,6 +70,24 @@ tasks:
       DB_PORT: "{{.POSTGRES_PORT}}"
       POSTGRES_DATABASE: "{{.POSTGRES_DB}}"
 
+  schema:dbml:
+    desc: Render the database schema to dist/schema.dbml (ad hoc; not committed)
+    cmds:
+      - bash scripts/schema-dbml.sh
+
+  schema:dbml:check:
+    desc: Exit 1 when dist/schema.dbml is stale against the migrations
+    cmds:
+      - bash scripts/schema-dbml.sh --check
+
+  gen:agent-skills:
+    desc: Regenerate the well-known agent-skills discovery index and Claude Code marketplace
+    cmds:
+      # The index is built from the catalog's embedded copy of the built-in
+      # skills; -root makes both output paths repository-relative (this task
+      # runs with cwd apps/server).
+      - go run ./cmd/gen-agent-skills-index -root ../..
+
   swagger:
     desc: Generate swagger docs
     vars:

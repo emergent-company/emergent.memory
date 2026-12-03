@@ -1,0 +1,106 @@
+name: schemaorg
+# Biomolecules (batch 21). BioChemEntity lived in core.yaml without a file of its
+# own: ChemicalSubstance (energy.yaml) is the only shipped subtype, so the
+# material and energy half of the branch had a home and the molecular half did
+# not. Gene, MolecularEntity and Protein share this file because they are read
+# together — a protein is encoded by a gene and is a molecular entity — and
+# because the three of them are the whole of the biological half of the branch.
+# All three have exactly one schema.org parent, BioChemEntity, so nothing here is
+# flattened.
+objectTypeSchemas:
+- name: Gene
+  label: Gene
+  description: A gene, meaning a sequence of DNA or RNA that encodes a functional product.
+  category: health
+  parent: BioChemEntity
+  labels:
+  - genetic sequence
+  - gene locus
+  - allele
+  ui:
+    icon: lucide--git-branch
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: Name of the gene, e.g. a symbol such as BRCA1.
+    description:
+      type: string
+      description: What the gene encodes and in which organism.
+    biopolymer_sequence:
+      type: string
+      title: Bio-polymer sequence
+      description: Amino-acid or nucleotide sequence of the gene product.
+    encodes:
+      type: string
+      description: Bio-chem entity the gene encodes, as a name.
+    expressed_in:
+      type: string
+      title: Expressed in
+      description: Anatomical structure or system where the gene is expressed, as a name.
+    alternative_of:
+      type: string
+      title: Alternative of
+      description: Gene this is an alternative form of, as a name.
+  required:
+  - name
+- name: MolecularEntity
+  label: Molecular Entity
+  description: A molecule or molecular complex described by its formula, structure and chemical identifiers.
+  category: health
+  parent: BioChemEntity
+  labels:
+  - molecule
+  - chemical entity
+  - molecular compound
+  ui:
+    icon: lucide--puzzle
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: Name of the molecule or complex.
+    description:
+      type: string
+      description: Composition and the role the molecule plays.
+    chemical_formula:
+      type: string
+      title: Chemical formula
+      description: Molecular or empirical formula, e.g. C9H8O4.
+    molecular_weight:
+      type: string
+      title: Molecular weight
+      description: Molecular weight with its unit, e.g. 180.16 g/mol.
+    iupac_name:
+      type: string
+      title: IUPAC name
+      description: Systematic IUPAC name of the molecule.
+    smiles:
+      type: string
+      description: SMILES string describing the molecular structure.
+  required:
+  - name
+- name: Protein
+  label: Protein
+  description: A protein, meaning a chain of amino acids folded into a functional biological molecule.
+  category: health
+  parent: BioChemEntity
+  labels:
+  - protein molecule
+  - polypeptide
+  ui:
+    icon: lucide--layers
+    color: '#BE185D'
+  properties:
+    name:
+      type: string
+      description: Name of the protein.
+    description:
+      type: string
+      description: The function the protein performs and where it is found.
+    biopolymer_sequence:
+      type: string
+      title: Bio-polymer sequence
+      description: Amino-acid sequence of the protein.
+  required:
+  - name

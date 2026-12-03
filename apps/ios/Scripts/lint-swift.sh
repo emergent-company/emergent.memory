@@ -146,6 +146,21 @@ for f in "${candidates[@]}"; do
   swift_files+=("$f")
 done
 
+# Drop generated files owned by design-system/build.py. Their contents are
+# validated by `brand:check`, not hand style, and `.swiftlint.yml` excludes them
+# for the whole-tree run — but SwiftLint ignores `excluded:` for explicitly-passed
+# paths, so the script must drop them itself (lefthook passes `{staged_files}`
+# explicitly and would otherwise fail the `identifier_name`/`large_tuple` shapes
+# the emitted scale and adaptive helper deliberately use).
+filtered_files=()
+for f in "${swift_files[@]}"; do
+  case "$f" in
+    "${ios_dir}/VoiceAgent/DesignSystem/"*) continue ;;
+  esac
+  filtered_files+=("$f")
+done
+swift_files=("${filtered_files[@]}")
+
 if [ "$refused" -gt 0 ]; then
   echo "lint-swift: $refused path(s) outside ${ios_dir} refused; not linting" >&2
   exit 1

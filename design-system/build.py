@@ -437,6 +437,20 @@ def tokens_css() -> str:
     return "\n".join(lines)
 
 
+# The semantic roles every platform emitter outputs. Dark and light both declare
+# the full set (the `mode_gap` check above asserts that), so each role gets a
+# fixed `darkX`/`lightX` pair and — in the Swift emitter — one adaptive accessor.
+SEMANTIC_ROLES = [
+    "surface.page", "surface.base", "surface.raised", "surface.deep",
+    "content.body", "content.strong",
+    "interactive.primary", "interactive.onPrimary",
+    "interactive.secondary", "interactive.onSecondary",
+    "interactive.accent", "interactive.onAccent",
+    "status.info", "status.success", "status.warning", "status.error",
+    "border.line", "border.strong", "focus.ring",
+]
+
+
 def swift() -> str:
     c = roles("dark")
     light = roles("light")
@@ -444,24 +458,24 @@ def swift() -> str:
         "// " + HEADER,
         "//",
         "// Resolved sRGB values (OKLCH is converted at build time so the platform",
-        "// never needs a colour-space shim). Import SwiftUI or UIKit as needed.",
+        "// never needs a colour-space shim). Each role is emitted twice — the fixed",
+        "// `darkX`/`lightX` halves, then one adaptive accessor that resolves through",
+        "// the platform colour class so light and dark re-resolve at runtime on iOS",
+        "// and macOS alike.",
         "",
         "import SwiftUI",
+        "#if canImport(UIKit)",
+        "import UIKit",
+        "#elseif canImport(AppKit)",
+        "import AppKit",
+        "#endif",
         "",
         "public enum MemoryBrand {",
         "    public enum Palette {",
     ]
     for mode, colors in (("dark", c), ("light", light)):
         out.append(f"        // MARK: {mode}")
-        for key in [
-            "surface.page", "surface.base", "surface.raised", "surface.deep",
-            "content.body", "content.strong",
-            "interactive.primary", "interactive.onPrimary",
-            "interactive.secondary", "interactive.onSecondary",
-            "interactive.accent", "interactive.onAccent",
-            "status.info", "status.success", "status.warning", "status.error",
-            "border.line", "border.strong", "focus.ring",
-        ]:
+        for key in SEMANTIC_ROLES:
             col: Color = colors[key]
             name = mode + "".join(p.capitalize() for p in key.replace(".", " ").split())
             r, g, b = col.srgb
@@ -473,7 +487,44 @@ def swift() -> str:
         col = COLOR[f"color.data.{i}"]
         r, g, b = col.srgb
         out.append(f"            SwiftUI.Color(.sRGB, red: {r:.4f}, green: {g:.4f}, blue: {b:.4f}, opacity: 1),")
-    out += ["        ]", "    }", ""]
+    out += [
+        "        ]",
+        "",
+        "        // Adaptive accessors — one per role. Each wraps its dark/light",
+        "        // halves in a dynamic provider: a `UIColor` on UIKit platforms and",
+        "        // an `NSColor` appearance provider on macOS, so a surface tracks",
+        "        // light and dark mode without a second token set.",
+        "        private static func adaptive(",
+        "            light: (r: CGFloat, g: CGFloat, b: CGFloat),",
+        "            dark: (r: CGFloat, g: CGFloat, b: CGFloat)",
+        "        ) -> SwiftUI.Color {",
+        "            #if canImport(UIKit)",
+        "                let lightColor = UIColor(red: light.r, green: light.g, blue: light.b, alpha: 1)",
+        "                let darkColor = UIColor(red: dark.r, green: dark.g, blue: dark.b, alpha: 1)",
+        "                return SwiftUI.Color(uiColor: UIColor { traits in",
+        "                    traits.userInterfaceStyle == .dark ? darkColor : lightColor",
+        "                })",
+        "            #else",
+        "                let lightColor = NSColor(srgbRed: light.r, green: light.g, blue: light.b, alpha: 1)",
+        "                let darkColor = NSColor(srgbRed: dark.r, green: dark.g, blue: dark.b, alpha: 1)",
+        "                return SwiftUI.Color(nsColor: NSColor(name: nil) { appearance in",
+        "                    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? darkColor : lightColor",
+        "                })",
+        "            #endif",
+        "        }",
+        "",
+    ]
+    for key in SEMANTIC_ROLES:
+        # `interactive.onPrimary` → `interactiveOnPrimary`. The first segment stays
+        # lowercased; each later segment is capitalised, preserving its inner case
+        # (the fixed halves above use `.capitalize()` and therefore lower "Primary").
+        role = key.split(".")[0] + "".join(p[:1].upper() + p[1:] for p in key.split(".")[1:])
+        dr, dg, db = c[key].srgb
+        lr, lg, lb = light[key].srgb
+        out.append(
+            f"        public static let {role} = adaptive(light: ({lr:.4f}, {lg:.4f}, {lb:.4f}), dark: ({dr:.4f}, {dg:.4f}, {db:.4f}))"
+        )
+    out += ["    }", ""]
 
     # Type: sizes are rem-based tokens; 1rem = 16pt at the platform default.
     sizes = {k.split("type.size.")[1]: float(SEM[k]["value"]) * 16 for k in SEM if k.startswith("type.size.")}
@@ -537,15 +588,7 @@ def go() -> str:
         out += [f"\t{name.ljust(width)} = {value}" for name, value in entries]
         return out
 
-    dark_keys = [
-        "surface.page", "surface.base", "surface.raised", "surface.deep",
-        "content.body", "content.strong",
-        "interactive.primary", "interactive.onPrimary",
-        "interactive.secondary", "interactive.onSecondary",
-        "interactive.accent", "interactive.onAccent",
-        "status.info", "status.success", "status.warning", "status.error",
-        "border.line", "border.strong", "focus.ring",
-    ]
+    dark_keys = SEMANTIC_ROLES
     light_keys = ["surface.base", "content.body", "interactive.primary", "status.error"]
 
     lines = [
@@ -1676,7 +1719,11 @@ def page_asset_problems() -> list[str]:
 # ── driver ────────────────────────────────────────────────────────────────
 
 
-def outputs() -> dict[Path, str]:
+def outputs() -> tuple[dict[Path, str], list[str]]:
+    """Generated artefacts that live inside design-system/ — the tree the
+    hermetic gate checks. design-system.test.sh copies design-system/ alone into
+    a throwaway repo and expects --check to pass, so nothing here may point
+    outside the tree."""
     out: dict[Path, str] = {
         DIST / "css" / "brand.theme.css": daisy_theme("dark"),
         DIST / "css" / "brand.theme.light.css": daisy_theme("light"),
@@ -1705,6 +1752,20 @@ def outputs() -> dict[Path, str]:
     return out, failures
 
 
+def mirrors() -> dict[Path, str]:
+    """Generated artefacts duplicated into a consumer's tree. The iOS app
+    compiles the Swift palette out of its own folder — the Xcode project
+    synchronises files by folder (a file under apps/ios is picked up without a
+    project edit) and the mac build host syncs only apps/ios, never
+    design-system/dist/ — so the app carries a second committed copy of
+    `dist/swift/MemoryBrand.swift`. These are outside design-system/, so --check
+    validates them only when the consumer tree is present: the hermetic gate has
+    no apps/ to drift against."""
+    return {
+        ROOT.parent / "apps" / "ios" / "VoiceAgent" / "DesignSystem" / "MemoryBrand.swift": swift(),
+    }
+
+
 def main(argv: list[str]) -> int:
     check = "--check" in argv
 
@@ -1726,6 +1787,7 @@ def main(argv: list[str]) -> int:
     }
 
     files, failures = outputs()
+    mirrored = mirrors()
 
     problems: list[str] = []
     if failures:
@@ -1739,19 +1801,30 @@ def main(argv: list[str]) -> int:
                 problems.append(f"missing generated file: {path.relative_to(ROOT.parent)}")
             elif path.read_text() != content:
                 problems.append(f"stale generated file: {path.relative_to(ROOT.parent)} (run `task brand:build`)")
+        mirrors_checked = 0
+        if (ROOT.parent / "apps" / "ios").exists():
+            for path, content in mirrored.items():
+                mirrors_checked += 1
+                if not path.exists():
+                    problems.append(f"missing mirrored file: {path.relative_to(ROOT.parent)}")
+                elif path.read_text() != content:
+                    problems.append(f"stale mirrored file: {path.relative_to(ROOT.parent)} (run `task brand:build`)")
         for p in sorted(problems):
             print(f"FAIL {p}", file=sys.stderr)
         if problems:
             return 1
-        print(f"brand: {len(files)} generated files match, {len(COLOR)} colours, contrast OK")
+        print(f"brand: {len(files) + mirrors_checked} generated files match, {len(COLOR)} colours, contrast OK")
         return 0
 
     for path, content in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
+    for path, content in mirrored.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
     for p in problems:
         print(f"WARN {p}", file=sys.stderr)
-    print(f"brand: wrote {len(files)} files, resolved {len(COLOR)} colours")
+    print(f"brand: wrote {len(files) + len(mirrored)} files, resolved {len(COLOR)} colours")
     return 1 if failures else 0
 
 

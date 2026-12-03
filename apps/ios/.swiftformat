@@ -1,1 +1,6 @@
 --header ""
+
+# Generated files are owned by design-system/build.py (their contents are
+# validated by `brand:check`, not by hand); SwiftFormat's header/doc-comment
+# rules flag the generated header and the emitted scale, which are deliberate.
+--exclude VoiceAgent/DesignSystem/MemoryBrand.swift

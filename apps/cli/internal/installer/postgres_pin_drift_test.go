@@ -189,12 +189,13 @@ func TestTestStacksPinTheShippedPostgresImage(t *testing.T) {
 		}
 	}
 
-	// The integration databases CI starts: server.yml's DB-backed job, and the
-	// required `ci` job's schema-documentation guard, which introspects a
-	// migrated database. Both must run the shipped major -- a bump that updated
-	// only server.yml would have the required guard comparing the committed
-	// document against a Postgres the product no longer ships.
-	for _, workflow := range []string{"server.yml", "ci.yml"} {
+	// The integration database CI starts: server.yml's DB-backed job. It must
+	// run the shipped major -- a bump that updated only the self-hosted composes
+	// would have the integration suite run a Postgres the product no longer
+	// ships. (`ci.yml` no longer starts a database: #1725 moved the
+	// schema-documentation guard to an on-demand `task schema:dbml`, so the
+	// required `ci` job starts no container at all.)
+	for _, workflow := range []string{"server.yml"} {
 		workflowPath := filepath.Join(root, ".github", "workflows", workflow)
 		images := regexp.MustCompile(`pgvector/pgvector:[A-Za-z0-9._-]+`).FindAllString(readFileString(t, workflowPath), -1)
 		if len(images) == 0 {

@@ -9,6 +9,12 @@ dist/
 # Ignore build outputs in all packages
 **/dist-openapi/
 
+# The database schema is build output, like the OpenAPI spec: `task schema:dbml`
+# renders it to apps/server/dist/ (already ignored by `dist/`). docs/schema.dbml
+# is the retired checked-in copy — listed so a stale local file in an old
+# checkout cannot be re-added by accident.
+docs/schema.dbml
+
 # Environment files with secrets (never commit)
 .env.local
 **/.env.local

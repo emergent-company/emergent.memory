@@ -709,7 +709,7 @@ func TestSidebarGroupsProjectLayout(t *testing.T) {
 	want := [][]string{
 		// ungrouped top-level entries
 		{"Approvals", "Chat", "Sessions"},
-		{"Board", "Work Settings"},
+		{"Board", "Insights", "Work Settings"},
 		{"Agents", "Schedules", "Skills"},
 		// Search leads Memory: it is the group's landing page (the object list
 		// and document search in one surface), so every Memory crumb points here.
