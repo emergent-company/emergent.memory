@@ -6085,12 +6085,12 @@ func (s *Service) applyMerge(
 			case "newest":
 				// Deterministic newest-wins resolution: whichever side's
 				// extraction is more recent takes the conflicting keys. Recency
-				// is the max `_sources[].extracted_at`, falling back to the
-				// producing job's created_at; a tie (or an undeterminable
-				// recency) is left on the target for review, exactly like
-				// preserve_target. L0/L3 have already stripped provenance and
-				// description from the conflict set, so what reaches here is a
-				// genuine value disagreement.
+				// is the max `_sources[].extracted_at`; equal stamps fall back
+				// to the producing jobs' enqueue time (created_at), and only a
+				// still-undeterminable recency is left on the target for
+				// review, exactly like preserve_target. L0/L3 have already
+				// stripped provenance and description from the conflict set, so
+				// what reaches here is a genuine value disagreement.
 				switch s.compareRecency(ctx, src.Properties, prevHead.Properties, src.ExtractionJobID, prevHead.ExtractionJobID) {
 				case -1: // source newer — source wins, like overwrite
 					mergedProps = mergeProps(prevHead.Properties, src.Properties)
@@ -6626,8 +6626,9 @@ type mergeSettings struct {
 	// CanonicalConflictAction is the strategy for canonical-id-matched conflicting objects.
 	// Mirrors the legacy ConflictStrategy: "enrich", "overwrite", "preserve_target", "block".
 	// The additional "newest" action resolves a conflict deterministically in
-	// favour of the newer side (max `_sources[].extracted_at`, falling back to the
-	// producing job's created_at); a tie is left for review. The "reconcile"
+	// favour of the newer side (max `_sources[].extracted_at`, with equal stamps
+	// broken by the producing jobs' enqueue time, created_at); only a tie in
+	// both is left for review. The "reconcile"
 	// action deterministically merges non-conflicting keys and asks the wired
 	// ConflictReconciler to COMBINE only the residual conflicting values.
 	CanonicalConflictAction string
@@ -6663,17 +6664,18 @@ var mergePolicyPresets = map[string]mergeSettings{
 	// semantically-similar duplicates — on the source branch for review.
 	"partial": {true, defaultMergeSimilarityThreshold, "suggest", "preserve_target", 0},
 	// "newest" resolves every canonical conflict deterministically in favour of
-	// the newer side (max `_sources[].extracted_at`, falling back to the
-	// producing job's created_at); a tie is left for review. It does not run the
-	// similarity probe, so semantically-similar (but non-matching) duplicates
-	// are simply added.
+	// the newer side (max `_sources[].extracted_at`, with equal stamps broken by
+	// the producing jobs' enqueue time, created_at); only a tie in both is left
+	// for review. It does not run the similarity probe, so semantically-similar
+	// (but non-matching) duplicates are simply added.
 	"newest": {false, 0, "", "newest", 0},
 	// "partial_newest" is "partial" plus the deterministic newest-wins
 	// canonical-conflict resolution: when a source object matches a target HEAD
 	// by its natural (type, namespace, key) identity, a conflicting property
 	// takes the newer side's value instead of being parked for review. Ordinary
-	// canonical conflicts are resolved the same way; ties are still left for
-	// review, and semantically-similar duplicates still need a reviewer. This
+	// canonical conflicts are resolved the same way; a tie in both
+	// extracted_at and job enqueue time is still left for review, and
+	// semantically-similar duplicates still need a reviewer. This
 	// drains the re-extraction backlog without a human in the loop (#1222).
 	"partial_newest": {true, defaultMergeSimilarityThreshold, "suggest", "newest", 0},
 	// "reconcile" resolves every canonical conflict deterministically-first,
@@ -6895,30 +6897,65 @@ func (s *Service) sideRecency(ctx context.Context, props map[string]any, jobID *
 	if t, ok := newestExtractedAt(props); ok {
 		return t, true
 	}
-	if jobID != nil {
-		if t, err := s.repo.GetExtractionJobCreatedAt(ctx, *jobID); err == nil {
-			return t, true
-		}
+	return s.sideJobRecency(ctx, jobID)
+}
+
+// sideJobRecency returns the producing extraction job's created_at, i.e. the
+// moment the job was enqueued. It is the merge-recency fallback when a head
+// carries no `_sources[].extracted_at`, and the tiebreak when two heads were
+// stamped in the same instant (#1838). ok is false when the job is unknown or
+// the lookup fails, which callers treat as "undeterminable".
+func (s *Service) sideJobRecency(ctx context.Context, jobID *uuid.UUID) (time.Time, bool) {
+	if jobID == nil || s.repo == nil {
+		return time.Time{}, false
+	}
+	if t, err := s.repo.GetExtractionJobCreatedAt(ctx, *jobID); err == nil {
+		return t, true
 	}
 	return time.Time{}, false
+}
+
+// compareTimestamp orders two recency stamps the way compareRecency's callers
+// expect: -1 when a is newer, 1 when b is newer, 0 on a tie.
+func compareTimestamp(a, b time.Time) int {
+	switch {
+	case a.After(b):
+		return -1
+	case b.After(a):
+		return 1
+	default:
+		return 0
+	}
 }
 
 // compareRecency reports which of two merge sides is more recent: -1 when src
 // is newer, 1 when tgt is newer, and 0 on a tie or when either side has no
 // determinable recency. The newest strategy treats 0 as preserve_target (leave).
+//
+// Recency is primarily the max `_sources[].extracted_at`. Extractions before
+// #1838 stamped that at second granularity, and a backfill enqueues a whole
+// slice at once, so many jobs share one second and the stamps tie. When they
+// do, the producing jobs' created_at breaks the tie before the object is
+// declared a tie and left for review. Both stages are enqueue order (the job's
+// created_at is when it was queued, not when the document was extracted), which
+// is monotonic and deterministic rather than dependent on worker scheduling.
 func (s *Service) compareRecency(ctx context.Context, srcProps, tgtProps map[string]any, srcJobID, tgtJobID *uuid.UUID) int {
 	srcT, srcOK := s.sideRecency(ctx, srcProps, srcJobID)
 	tgtT, tgtOK := s.sideRecency(ctx, tgtProps, tgtJobID)
 	if !srcOK || !tgtOK {
 		return 0 // undeterminable — treat as a tie
 	}
-	if srcT.After(tgtT) {
-		return -1
+	if c := compareTimestamp(srcT, tgtT); c != 0 {
+		return c
 	}
-	if tgtT.After(srcT) {
-		return 1
+	// Equal `extracted_at`: fall back to how the producing jobs were ordered in
+	// the queue. Undeterminable job times keep the historical tie behaviour.
+	srcJobT, srcJobOK := s.sideJobRecency(ctx, srcJobID)
+	tgtJobT, tgtJobOK := s.sideJobRecency(ctx, tgtJobID)
+	if !srcJobOK || !tgtJobOK {
+		return 0
 	}
-	return 0
+	return compareTimestamp(srcJobT, tgtJobT)
 }
 
 // applyNewestDescription overwrites merged["description"] with the newer side's

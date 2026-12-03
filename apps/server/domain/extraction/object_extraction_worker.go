@@ -2209,9 +2209,15 @@ func isDocumentSource(job *ObjectExtractionJob) bool {
 // buildSourcesArray builds the initial `_sources` provenance array for a graph
 // object stamped by this extraction job. It mirrors the canonical entry shape
 // read by graph.mergeProvenanceProps: {"document_id", "document_version",
-// "job_id", "extracted_at"}. `extracted_at` is the job's creation time so the
-// stamp is deterministic and monotonic rather than depending on when the worker
-// happens to persist the object.
+// "job_id", "extracted_at"}.
+//
+// `extracted_at` is the job's **enqueue** time (created_at), not its completion
+// time: that keeps the stamp deterministic and monotonic rather than depending
+// on when the worker happens to persist the object, but recency derived from it
+// means enqueue order. It is written with nanosecond precision (#1838) because a
+// backfill enqueues a whole slice at once, and second-granularity stamps made
+// every job in a slice tie, which stranded the merge on the branch. RFC 3339
+// readers still parse the fractional-second form.
 func buildSourcesArray(job *ObjectExtractionJob, documentVersion int) []any {
 	if job.SourceID == nil {
 		return nil
@@ -2223,7 +2229,7 @@ func buildSourcesArray(job *ObjectExtractionJob, documentVersion int) []any {
 	entry := map[string]any{
 		"document_id":  *job.SourceID,
 		"job_id":       job.ID,
-		"extracted_at": extractedAt.UTC().Format(time.RFC3339),
+		"extracted_at": extractedAt.UTC().Format(time.RFC3339Nano),
 	}
 	if documentVersion > 0 {
 		entry["document_version"] = documentVersion

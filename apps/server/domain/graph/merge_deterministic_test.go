@@ -95,6 +95,33 @@ func TestNewestExtractedAt(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// TestNewestExtractedAtKeepsSubSecondOrder pins #1838's first half: two jobs
+// enqueued in the same second differ only below the second, so the newest
+// extraction must still be ordered correctly when stamps carry nanoseconds.
+func TestNewestExtractedAtKeepsSubSecondOrder(t *testing.T) {
+	props := map[string]any{
+		"_sources": []any{
+			map[string]any{"document_id": "doc-a", "extracted_at": "2026-12-02T18:35:03.000100Z"},
+			map[string]any{"document_id": "doc-b", "extracted_at": "2026-12-02T18:35:03.000200Z"},
+		},
+	}
+	got, ok := newestExtractedAt(props)
+	require.True(t, ok)
+	assert.Equal(t, "2026-12-02T18:35:03.0002Z", got.UTC().Format(time.RFC3339Nano))
+}
+
+// TestCompareTimestamp pins the ordering primitive shared by the primary
+// `extracted_at` comparison and the job-enqueue-time tiebreak: -1 when the
+// first side is newer, 1 when the second is, 0 on a tie.
+func TestCompareTimestamp(t *testing.T) {
+	older := time.Date(2026, 12, 2, 18, 35, 3, 1000, time.UTC)
+	newer := older.Add(time.Microsecond)
+
+	assert.Equal(t, 1, compareTimestamp(older, newer), "a later second arg is newer")
+	assert.Equal(t, -1, compareTimestamp(newer, older), "a later first arg is newer")
+	assert.Equal(t, 0, compareTimestamp(older, older), "equal stamps tie")
+}
+
 // TestNewestPresetAndStrategy pins the new deterministic "newest" preset and
 // legacy conflict strategy: it is accepted, advertised, resolves without the
 // similarity probe, and sets CanonicalConflictAction to "newest".
