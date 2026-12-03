@@ -3,6 +3,8 @@ package agents
 import (
 	"encoding/json"
 	"fmt"
+
+	"google.golang.org/adk/v2/session"
 )
 
 // tolerantDecodeStats records what a lenient element-by-element decode had to
@@ -32,6 +34,104 @@ func (s tolerantDecodeStats) Empty() bool {
 func (s tolerantDecodeStats) String() string {
 	return fmt.Sprintf("repaired_properties=%d dropped_elements=%d truncated=%t",
 		s.PropertiesRepaired, s.Dropped, s.Truncated)
+}
+
+// DecodeLoss is the exported, persistable counterpart of tolerantDecodeStats:
+// what a lenient decode had to repair or drop across a document's model output.
+//
+// tolerantDecodeStats is per-array and short-lived; the job needs a record that
+// outlives the pipeline run, because a log line is not answerable after the
+// fact. Extraction jobs write this to debug_info, so "this document had no
+// relationships" and "its relationships were thrown away by a malformed
+// response" are distinguishable from the job record (#1826).
+type DecodeLoss struct {
+	// EntityRepairedProperties counts entities whose `properties` came back in
+	// the wrong shape and were recovered rather than dropped.
+	EntityRepairedProperties int `json:"entity_repaired_properties"`
+	// EntityDroppedElements counts entities that could not be decoded at all.
+	EntityDroppedElements int `json:"entity_dropped_elements"`
+	// RelationshipRepairedProperties counts relationships whose `properties`
+	// were recovered.
+	RelationshipRepairedProperties int `json:"relationship_repaired_properties"`
+	// RelationshipDroppedElements counts relationships that could not be
+	// decoded at all.
+	RelationshipDroppedElements int `json:"relationship_dropped_elements"`
+}
+
+// Empty reports that every model-output element decoded cleanly.
+func (l DecodeLoss) Empty() bool {
+	return l == DecodeLoss{}
+}
+
+// Add folds another decode's loss into this one. Counts add because each chunk
+// of a document is its own model response and its own decode; one element
+// repaired in one batch is one repaired element in the run.
+func (l DecodeLoss) Add(other DecodeLoss) DecodeLoss {
+	return DecodeLoss{
+		EntityRepairedProperties:       l.EntityRepairedProperties + other.EntityRepairedProperties,
+		EntityDroppedElements:          l.EntityDroppedElements + other.EntityDroppedElements,
+		RelationshipRepairedProperties: l.RelationshipRepairedProperties + other.RelationshipRepairedProperties,
+		RelationshipDroppedElements:    l.RelationshipDroppedElements + other.RelationshipDroppedElements,
+	}
+}
+
+// Session-state keys the processor agents use to carry their decode counters to
+// extractResults. They ride the same StateDelta as the extracted arrays, so they
+// survive the runner's session write exactly as the arrays do.
+const (
+	stateKeyEntityRepairedProperties       = "extraction_entity_repaired_properties"
+	stateKeyEntityDroppedElements          = "extraction_entity_dropped_elements"
+	stateKeyRelationshipRepairedProperties = "extraction_relationship_repaired_properties"
+	stateKeyRelationshipDroppedElements    = "extraction_relationship_dropped_elements"
+)
+
+// entityDecodeLossState is the entity processor's StateDelta contribution: the
+// counters that would otherwise exist only in its log line (#1826).
+func entityDecodeLossState(stats tolerantDecodeStats) map[string]any {
+	return map[string]any{
+		stateKeyEntityRepairedProperties: stats.PropertiesRepaired,
+		stateKeyEntityDroppedElements:    stats.Dropped,
+	}
+}
+
+// relationshipDecodeLossState is the relationship processor's counterpart to
+// entityDecodeLossState.
+func relationshipDecodeLossState(stats tolerantDecodeStats) map[string]any {
+	return map[string]any{
+		stateKeyRelationshipRepairedProperties: stats.PropertiesRepaired,
+		stateKeyRelationshipDroppedElements:    stats.Dropped,
+	}
+}
+
+// decodeLossFromState reads the counters the processor agents recorded. A
+// missing key is zero: a run that never reached the relationship pass has no
+// relationships to have lost, and that is not itself a loss.
+func decodeLossFromState(state session.State) DecodeLoss {
+	return DecodeLoss{
+		EntityRepairedProperties:       stateInt(state, stateKeyEntityRepairedProperties),
+		EntityDroppedElements:          stateInt(state, stateKeyEntityDroppedElements),
+		RelationshipRepairedProperties: stateInt(state, stateKeyRelationshipRepairedProperties),
+		RelationshipDroppedElements:    stateInt(state, stateKeyRelationshipDroppedElements),
+	}
+}
+
+// stateInt reads an int-valued state key. The in-memory session service hands
+// back the int the processor wrote; a persisted session hands it back as a JSON
+// number, so both shapes are accepted.
+func stateInt(state session.State, key string) int {
+	v, err := state.Get(key)
+	if err != nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	}
+	return 0
 }
 
 // decodeElementArray decodes a model response of the shape `{"<key>": [...]}`
