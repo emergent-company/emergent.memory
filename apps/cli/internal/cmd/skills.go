@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/emergent-company/emergent.memory/apps/cli/internal/client"
 	"github.com/emergent-company/emergent.memory/apps/cli/internal/skillsfs"
@@ -1062,6 +1064,130 @@ func truncate(s string, max int) string {
 }
 
 // ─────────────────────────────────────────────
+// skills insights
+// ─────────────────────────────────────────────
+
+var (
+	skillInsightsDaysFlag  int
+	skillInsightsSinceFlag string
+	skillInsightsUntilFlag string
+)
+
+var skillInsightsCmd = &cobra.Command{
+	Use:   "insights",
+	Short: "Show which skills agents actually load",
+	Long: `Show how often each skill was actually served in a window — by skill, by agent,
+and by counting site — plus the skills visible to the project that have never
+been loaded.
+
+Counts come from load events recorded at the moment a skill body is served (the
+native skill tool in an agent run, and MCP get_skill for external clients), not
+from scanning agent traces, so a skill offered but never loaded shows 0.
+
+Insights are project-scoped: pass --project, or have a project configured.
+The default window is the last 30 days (--days), and it may not exceed 366.`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		projectID, orgID, err := resolveSkillScope(cmd)
+		if err != nil {
+			return err
+		}
+		if projectID == "" {
+			return fmt.Errorf("skills insights are project-scoped: pass --project <id> (org and global scopes have no run attribution)")
+		}
+		if orgID != "" {
+			return fmt.Errorf("skills insights are project-scoped: --org has no run attribution")
+		}
+
+		var since, until time.Time
+		if skillInsightsSinceFlag != "" {
+			t, parseErr := time.Parse(time.RFC3339, skillInsightsSinceFlag)
+			if parseErr != nil {
+				return fmt.Errorf("--since must be an RFC3339 timestamp: %w", parseErr)
+			}
+			since = t
+		}
+		if skillInsightsUntilFlag != "" {
+			t, parseErr := time.Parse(time.RFC3339, skillInsightsUntilFlag)
+			if parseErr != nil {
+				return fmt.Errorf("--until must be an RFC3339 timestamp: %w", parseErr)
+			}
+			until = t
+		}
+		// --days is the shorthand; an explicit --since wins.
+		if until.IsZero() {
+			until = time.Now().UTC()
+		}
+		if since.IsZero() {
+			if skillInsightsDaysFlag <= 0 {
+				return fmt.Errorf("--days must be a positive number of days")
+			}
+			// Calendar days including today, matching the server's default.
+			since = until.AddDate(0, 0, -(skillInsightsDaysFlag - 1))
+		}
+
+		c, err := getClient(cmd)
+		if err != nil {
+			return err
+		}
+		report, err := c.SDK.Skills.Insights(context.Background(), projectID, since, until)
+		if err != nil {
+			return fmt.Errorf("failed to load skill insights: %w", err)
+		}
+
+		out := cmd.OutOrStdout()
+		if skillJSONFlag || output == "json" {
+			return json.NewEncoder(out).Encode(report)
+		}
+
+		fmt.Fprintf(out, "Skill loads — %s to %s\n", report.Since.Format("2006-01-02"), report.Until.Format("2006-01-02"))
+		fmt.Fprintf(out, "  %d loads · %d skills loaded · %d agents\n\n",
+			report.Totals.Loads, report.Totals.SkillsLoaded, report.Totals.Agents)
+
+		if len(report.BySkill) > 0 {
+			fmt.Fprintln(out, "BY SKILL")
+			table := internalui.NewTable(internalui.TableConfig{Compact: true})
+			table.SetHeaders([]string{"NAME", "LOADS", "AGENTS", "LAST LOADED"})
+			for _, row := range report.BySkill {
+				last := "—"
+				if row.LastLoadedAt != nil {
+					last = row.LastLoadedAt.Local().Format("2006-01-02")
+				}
+				table.AddRow([]string{row.Name, strconv.FormatInt(row.Loads, 10), strconv.Itoa(row.Agents), last})
+			}
+			fmt.Fprint(out, table.Render())
+			fmt.Fprintln(out)
+		}
+
+		if len(report.ByAgent) > 0 {
+			fmt.Fprintln(out, "BY AGENT")
+			table := internalui.NewTable(internalui.TableConfig{Compact: true})
+			table.SetHeaders([]string{"AGENT", "LOADS", "SKILLS"})
+			for _, row := range report.ByAgent {
+				name := row.AgentName
+				if row.AgentDefinitionID == "" {
+					// Loads no agent run produced: external MCP clients (and any
+					// system caller). They are counted, but not under an agent.
+					name = "(no agent definition)"
+				} else if name == "" {
+					name = row.AgentDefinitionID
+				}
+				table.AddRow([]string{name, strconv.FormatInt(row.Loads, 10), strconv.Itoa(row.Skills)})
+			}
+			fmt.Fprint(out, table.Render())
+			fmt.Fprintln(out)
+		}
+
+		if len(report.NeverLoaded) > 0 {
+			fmt.Fprintf(out, "NEVER LOADED (%d)\n", len(report.NeverLoaded))
+			for _, row := range report.NeverLoaded {
+				fmt.Fprintf(out, "  %s\n", row.Name)
+			}
+		}
+		return nil
+	},
+}
+
+// ─────────────────────────────────────────────
 // init — wire up the command tree
 // ─────────────────────────────────────────────
 
@@ -1107,6 +1233,10 @@ func init() {
 	skillListCmd.Flags().IntVar(&skillListLimit, "limit", 0, "Maximum number of skills to show (0 = all)")
 	skillListCmd.Flags().IntVar(&skillListPage, "page", 1, "Page number (1-based, used with --limit)")
 
+	skillInsightsCmd.Flags().IntVar(&skillInsightsDaysFlag, "days", 30, "Window size in days (ignored when --since is given)")
+	skillInsightsCmd.Flags().StringVar(&skillInsightsSinceFlag, "since", "", "Start of the window (RFC3339)")
+	skillInsightsCmd.Flags().StringVar(&skillInsightsUntilFlag, "until", "", "End of the window (RFC3339, default now)")
+
 	skillsCmd.AddCommand(skillListCmd)
 	skillsCmd.AddCommand(skillGetCmd)
 	skillsCmd.AddCommand(skillCreateCmd)
@@ -1115,6 +1245,7 @@ func init() {
 	skillsCmd.AddCommand(skillImportCmd)
 	skillsCmd.AddCommand(skillExportCmd)
 	skillsCmd.AddCommand(skillValidateCmd)
+	skillsCmd.AddCommand(skillInsightsCmd)
 
 	rootCmd.AddCommand(skillsCmd)
 }

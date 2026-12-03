@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/domain/skills"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
 )
@@ -211,6 +212,33 @@ func (s *Service) executeGetSkill(ctx context.Context, projectID string, args ma
 	if err != nil {
 		return nil, fmt.Errorf("get_skill: %w", err)
 	}
+
+	// Count the load at the point the body is served, not by scanning traces
+	// afterwards: an external MCP client creates no kb.agent_runs row, so a
+	// trace-backed count could never see it.
+	//
+	// Attribution follows the write stamp's precedence: a stamped actor wins (a
+	// per-agent MCP endpoint stamps the agent definition), otherwise the
+	// authenticated principal. agent_definition_id stays NULL here — an MCP
+	// client is not an agent run — and source = mcp-get is what separates this
+	// traffic from the native tool.
+	load := skills.SkillLoad{
+		SkillID:   sk.ID,
+		ProjectID: projectID,
+		Source:    skills.LoadSourceMCPGet,
+		ActorType: graph.ActorSystem,
+	}
+	if actorType, actorID, ok := auth.ActorFromContext(ctx); ok {
+		load.ActorType = actorType
+		if actorID != nil {
+			load.ActorID = actorID.String()
+		}
+	} else if u := auth.UserFromContext(ctx); u != nil {
+		load.ActorType = graph.ActorUser
+		load.ActorID = u.ID
+	}
+	s.skillsRepo.RecordSkillLoad(ctx, load)
+
 	return s.wrapResult(sk.ToDTO().WithFiles(files))
 }
 

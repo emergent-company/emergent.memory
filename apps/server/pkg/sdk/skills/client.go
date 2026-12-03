@@ -337,6 +337,89 @@ func (c *Client) PutFiles(ctx context.Context, id string, req *PutSkillFilesRequ
 	return c.putFiles(ctx, c.skillsPath()+"/"+url.PathEscape(id)+"/files", req)
 }
 
+// --- Insights ---
+
+// SkillInsights mirrors the server's skill load insights report: what was
+// loaded, by whom, how often, in one window.
+type SkillInsights struct {
+	Since       time.Time              `json:"since"`
+	Until       time.Time              `json:"until"`
+	Totals      SkillLoadTotals        `json:"totals"`
+	Daily       []SkillLoadDay         `json:"daily"`
+	BySkill     []SkillLoadBySkill     `json:"bySkill"`
+	ByAgent     []SkillLoadByAgent     `json:"byAgent"`
+	BySource    []SkillLoadBySource    `json:"bySource"`
+	NeverLoaded []SkillNeverLoadedItem `json:"neverLoaded"`
+}
+
+// SkillLoadTotals is the window summary.
+type SkillLoadTotals struct {
+	Loads        int64 `json:"loads"`
+	SkillsLoaded int   `json:"skillsLoaded"`
+	Agents       int   `json:"agents"`
+}
+
+// SkillLoadDay is one day of the series (UTC date, YYYY-MM-DD).
+type SkillLoadDay struct {
+	Day   string `json:"day"`
+	Loads int64  `json:"loads"`
+}
+
+// SkillLoadBySkill is one skill's loads in the window.
+type SkillLoadBySkill struct {
+	SkillID      string     `json:"skillId"`
+	Name         string     `json:"name"`
+	Loads        int64      `json:"loads"`
+	Agents       int        `json:"agents"`
+	LastLoadedAt *time.Time `json:"lastLoadedAt,omitempty"`
+}
+
+// SkillLoadByAgent is one agent definition's loads in the window. The row with
+// an empty AgentDefinitionID holds loads that no agent run produced (external
+// MCP clients), so the rows add up to the window total.
+type SkillLoadByAgent struct {
+	AgentDefinitionID string     `json:"agentDefinitionId"`
+	AgentName         string     `json:"agentName"`
+	Loads             int64      `json:"loads"`
+	Skills            int        `json:"skills"`
+	LastLoadedAt      *time.Time `json:"lastLoadedAt,omitempty"`
+}
+
+// SkillLoadBySource splits the window by counting site (agent-tool, mcp-get,
+// backfill).
+type SkillLoadBySource struct {
+	Source string `json:"source"`
+	Loads  int64  `json:"loads"`
+}
+
+// SkillNeverLoadedItem is a skill visible to the project that has never been
+// loaded.
+type SkillNeverLoadedItem struct {
+	SkillID string `json:"skillId"`
+	Name    string `json:"name"`
+}
+
+// Insights returns the project's skill load insights for [since, until]. A zero
+// bound is omitted so the server applies its own default window (30 days).
+func (c *Client) Insights(ctx context.Context, projectID string, since, until time.Time) (*SkillInsights, error) {
+	q := url.Values{}
+	if !since.IsZero() {
+		q.Set("since", since.UTC().Format(time.RFC3339))
+	}
+	if !until.IsZero() {
+		q.Set("until", until.UTC().Format(time.RFC3339))
+	}
+	reqURL := c.projectSkillsPath(projectID) + "/insights"
+	if len(q) > 0 {
+		reqURL += "?" + q.Encode()
+	}
+	var result SkillInsights
+	if err := c.getJSON(ctx, reqURL, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // --- Org-scoped skill methods ---
 
 func (c *Client) orgSkillsPath(orgID string) string {
