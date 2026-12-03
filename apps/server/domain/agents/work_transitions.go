@@ -534,9 +534,11 @@ func (p *WorkerPool) blockWorkObject(ctx context.Context, log *slog.Logger, cano
 // (P4.3): type > agent definition > default.
 func (p *WorkerPool) reenqueueWork(ctx context.Context, log *slog.Logger, agent *Agent, agentDef *AgentDefinition, canonicalID, projectID, subjectType string, backoffAt time.Time) {
 	// Deliberately not guarded by skipForeignIssueClaim: this re-enqueues a run
-	// we already own after a failure or timeout, so it is not a fresh dispatch.
-	// A mirrored peer claim cannot hand the item to another lane here; every
-	// fresh-dispatch path (board, reconciler, human actions) applies the guard.
+	// we already own after a failure or timeout, so it is not a fresh-dispatch
+	// path. A mirrored peer claim cannot hand the item to another lane here;
+	// every fresh-dispatch path (board, reconciler, human actions) applies the
+	// guard. The requeue nevertheless re-resolves its invocation and step budget
+	// exactly as a fresh dispatch would (see requeueInvocation).
 	maxAttempts := p.resolveWorkPolicy(ctx, projectID, subjectType, agentDef).maxAttempts
 	var nextRunAt *time.Time
 	if backoffAt.After(time.Now()) {
