@@ -244,6 +244,85 @@ func TestWorkInsightsDefaultState(t *testing.T) {
 	}
 }
 
+// insightsFeedRowDates returns the data-date of each feed row whose markup
+// carries marker, in document order. It exists so a layout assertion can compare
+// the two renderings of the same page rather than just counting them.
+func insightsFeedRowDates(body, marker string) []string {
+	var dates []string
+	for off := 0; ; {
+		i := strings.Index(body[off:], marker)
+		if i < 0 {
+			return dates
+		}
+		i += off
+		tag := body[i:]
+		if end := strings.Index(tag, ">"); end >= 0 {
+			tag = tag[:end]
+		}
+		if j := strings.Index(tag, `data-date="`); j >= 0 {
+			rest := tag[j+len(`data-date="`):]
+			if k := strings.Index(rest, `"`); k >= 0 {
+				dates = append(dates, rest[:k])
+			}
+		}
+		off = i + len(marker)
+	}
+}
+
+// TestWorkInsightsNarrowFeedMirrorsTable pins the feed's 390px reflow (#1829).
+// The desktop feed is a four-column table; the stacked list was rendered but
+// never asserted, so dropping it — or un-hiding the table at phone width — passed
+// every gate. The dwell section had the same defect class and had to be fixed
+// twice, so both halves of this contract are checked: the table is hidden below
+// md, the list is narrow-only, and the list carries the same days and the same
+// three labelled figures.
+func TestWorkInsightsNarrowFeedMirrorsTable(t *testing.T) {
+	f := &fakeMemory{workItemStats: workInsightsFixture(30)}
+	rec := workInsightsGet(t, f, "/work/insights", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+
+	table := tagWith(body, `data-testid="work-insights-feed"`)
+	if !strings.Contains(table, "hidden md:block") {
+		t.Errorf("desktop feed table is not hidden below md (a 4-column table would overflow at 390px): %s", table)
+	}
+	mobileTag := tagWith(body, `data-testid="work-insights-feed-mobile"`)
+	if mobileTag == "" {
+		t.Fatal("feed has no stacked list for narrow viewports")
+	}
+	if !strings.Contains(mobileTag, "md:hidden") {
+		t.Errorf("stacked feed list is not narrow-only: %s", mobileTag)
+	}
+	// The rows themselves, not just the opening tag: the labels below live in
+	// the list's children.
+	mobile := body[strings.Index(body, `data-testid="work-insights-feed-mobile"`):]
+	if end := strings.Index(mobile, "</ul>"); end >= 0 {
+		mobile = mobile[:end]
+	}
+
+	desktopDates := insightsFeedRowDates(body, `data-testid="insights-feed-day"`)
+	mobileDates := insightsFeedRowDates(body, `data-testid="insights-feed-day-mobile"`)
+	if len(mobileDates) == 0 {
+		t.Fatal("stacked feed list rendered no days")
+	}
+	if len(mobileDates) != len(desktopDates) {
+		t.Fatalf("narrow feed rows = %d, table rows = %d (both layouts must show the same page)", len(mobileDates), len(desktopDates))
+	}
+	if got, want := strings.Join(mobileDates, ","), strings.Join(desktopDates, ","); got != want {
+		t.Errorf("narrow feed days = %s, want the table's %s", got, want)
+	}
+
+	// The four-column table names its figures in headers; the stacked list must
+	// keep that meaning as labels rather than leaving three bare numbers.
+	for _, want := range []string{"Created", "Completed", "Transitions"} {
+		if !strings.Contains(mobile, want) {
+			t.Errorf("narrow feed row missing %q label", want)
+		}
+	}
+}
+
 // TestWorkInsightsEmptyState pins the empty state: a completed==0 window with no
 // activity renders an explanation and the switcher, and none of the default
 // figures (there is nothing to average).
@@ -457,6 +536,11 @@ func TestWorkInsightsPaging(t *testing.T) {
 			}
 			if got := strings.Count(body, `data-testid="insights-feed-day"`); got != tc.wantRows {
 				t.Errorf("feed rows = %d, want %d", got, tc.wantRows)
+			}
+			// The narrow list is the same page of days: paging must not
+			// leave a phone reader with a different slice than the table.
+			if got := strings.Count(body, `data-testid="insights-feed-day-mobile"`); got != tc.wantRows {
+				t.Errorf("narrow feed rows = %d, want %d", got, tc.wantRows)
 			}
 			prev := tagWith(body, `data-testid="work-insights-feed-prev"`)
 			next := tagWith(body, `data-testid="work-insights-feed-next"`)
