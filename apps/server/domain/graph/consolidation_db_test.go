@@ -274,3 +274,34 @@ func TestConsolidationStaleSweepRetiresDeadEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, page.Pairs, "a stale pair must leave the queue")
 }
+
+// TestConsolidationDiscoveryDrainsBacklogUnderMaxPairs pins the unseen-first
+// ordering in discovery. With max_pairs below the backlog, each capped run must
+// prefer a candidate the queue has never seen, so repeated runs drain the
+// backlog instead of re-reading — and, because an unchanged proposed row is not
+// re-written, making no progress on — the same first rows forever.
+func TestConsolidationDiscoveryDrainsBacklogUnderMaxPairs(t *testing.T) {
+	ctx, _, _, svc, pid := setupDeterministicMergeTest(t, "graph_consol_backlog")
+
+	// Four independent duplicate names, so discovery can build four pairs.
+	for _, name := range []string{"Alpha", "Bravo", "Charlie", "Delta"} {
+		seedObject(t, ctx, svc, pid, "Site", name+"-site", name, nil)
+		seedObject(t, ctx, svc, pid, "Asset", name+"-asset", name, nil)
+	}
+
+	for want := 1; want <= 4; want++ {
+		res, err := svc.DiscoverConsolidationPairs(ctx, pid,
+			graph.ConsolidationDiscoveryOptions{MaxPairs: 1})
+		require.NoError(t, err)
+		require.Equal(t, 1, res.PairsProposed,
+			"run %d must propose a pair the queue has not seen, not re-read a proposed one", want)
+		require.Equal(t, want, res.PairsQueued,
+			"run %d must grow the backlog by one", want)
+	}
+
+	res, err := svc.DiscoverConsolidationPairs(ctx, pid,
+		graph.ConsolidationDiscoveryOptions{MaxPairs: 1})
+	require.NoError(t, err)
+	require.Zero(t, res.PairsProposed, "a drained backlog writes nothing")
+	require.Equal(t, 4, res.PairsQueued, "all four pairs stay queued")
+}

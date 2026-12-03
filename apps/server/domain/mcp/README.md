@@ -994,7 +994,9 @@ that can change the answer. `defer` parks a pair that needs evidence the decider
 does not have yet, on the same reopen rule. `merged` is terminal: absorbing one
 object retires every other pair naming it as `stale`, and a later write that
 matches the absorbed identity is refused (`409 object_merged`, naming the
-survivor) rather than resurrecting the duplicate.
+survivor) rather than resurrecting the duplicate. The explicit restore endpoint
+refuses a merge tombstone the same way, so a merge cannot be undone by restoring
+the absorbed row; unmerging is not an operation this tool offers.
 
 A merge is destructive, so the tool is in the share-link deny set and requires
 `graph:write`. `remember-status` counts a completed merge as one object updated

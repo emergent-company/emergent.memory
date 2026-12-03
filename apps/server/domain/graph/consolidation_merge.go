@@ -784,6 +784,12 @@ func (s *Service) refuseConsolidationOverExclusiveOwner(ctx context.Context, pro
 // about it is obsolete — the two entities it judged no longer exist — and
 // leaving it would show a decider a pair whose side is gone.
 //
+// Staling retires the pair's status, never its history: reason, decided_by and
+// decided_at belong to whoever made the earlier verdict, so they are written
+// only on the pair this merge actually decided. A staled `distinct` row keeps
+// its original rationale for the audit trail, and a staled `proposed` row is
+// still not claiming a verdict it never received.
+//
 // The pair rows are locked first so a verdict landing concurrently cannot slip
 // between this read and the write: a `distinct` that commits first is overwritten
 // here (the graph is merged, so the verdict is moot), and one that arrives after
@@ -828,9 +834,16 @@ func settleConsolidationPairs(
 		// and writing the survivor onto it would claim a verdict it did not get.
 		Set("merge_canonical_id = CASE WHEN a_canonical_id = ? AND b_canonical_id = ? THEN ? ELSE merge_canonical_id END",
 			minCanonical(survivor, absorbed), maxCanonical(survivor, absorbed), survivor).
-		Set("reason = COALESCE(?, reason)", reasonPtr).
-		Set("decided_by = COALESCE(?, decided_by)", decidedByPtr).
-		Set("decided_at = now()").
+		// The verdict columns belong to the pair this merge decided. A staled row
+		// was settled by the graph, not by its decider, so it keeps whatever
+		// rationale it already carried rather than having the merge's reason
+		// written over it.
+		Set("reason = CASE WHEN a_canonical_id = ? AND b_canonical_id = ? THEN COALESCE(?, reason) ELSE reason END",
+			minCanonical(survivor, absorbed), maxCanonical(survivor, absorbed), reasonPtr).
+		Set("decided_by = CASE WHEN a_canonical_id = ? AND b_canonical_id = ? THEN COALESCE(?, decided_by) ELSE decided_by END",
+			minCanonical(survivor, absorbed), maxCanonical(survivor, absorbed), decidedByPtr).
+		Set("decided_at = CASE WHEN a_canonical_id = ? AND b_canonical_id = ? THEN now() ELSE decided_at END",
+			minCanonical(survivor, absorbed), maxCanonical(survivor, absorbed)).
 		Set("updated_at = now()").
 		Where("project_id = ?", projectID).
 		Where("status <> ?", ConsolidationStatusMerged).
@@ -890,3 +903,18 @@ func planJSON(plan *ObjectMergePlan) string {
 }
 
 func mergeReasonPtr(s string) *string { return &s }
+
+// objectMergedRefusal is the one refusal for a tombstone that carries the merge
+// ledger. Both the live write path (upsertObject) and the explicit restore
+// endpoint use it, so the two cannot disagree about whether an absorbed
+// identity may be resurrected: it may not. Restoring the tombstone would bring
+// back the duplicate the merge removed and leave the ledger pointing at a live
+// object it no longer owns; unmerging is not an operation this package offers.
+func objectMergedRefusal(obj *GraphObject) error {
+	if obj == nil || obj.MergedToCanonicalID == nil {
+		return nil
+	}
+	return apperror.New(409, "object_merged", fmt.Sprintf(
+		"object %s (%s %q) was merged into canonical %s; write to that object instead",
+		obj.ID, obj.Type, derefString(obj.Name), obj.MergedToCanonicalID))
+}
