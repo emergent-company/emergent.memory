@@ -214,26 +214,32 @@ test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () 
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));
 
+    // The real board's shape: a card is a direct child of its lane
+    // ([data-board-column]), which is what the optimistic paint appends to.
     const DROP_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"></head><body>
   <div id="work-board" data-testid="work-board" data-work-board data-board-status-map='{"ready":"ready","done":"done"}'>
-    <section class="memory-board__lane" data-board-column="ready"><div class="lane-body">
+    <section class="memory-board__lane" data-board-column="ready">
       <div id="card-task" draggable="true" data-board-card data-board-status="ready"
            data-canonical-id="w1">Task card</div>
-    </div></section>
-    <section class="memory-board__lane" data-board-column="done"><div class="lane-body"></div></section>
+      <span data-testid="lane-count">1</span>
+    </section>
+    <section class="memory-board__lane" data-board-column="done"><span data-testid="lane-count">0</span></section>
   </div>
   <script src="/htmx.min.js"></script>
   <script src="/app.js"></script>
 </body></html>`;
 
-    // What uiWorkSetStatus answers an htmx drop with: the re-rendered frame.
+    // What uiWorkSetStatus answers an htmx drop with: the re-rendered board.
+    // The lane counts are server-rendered, so they are what proves the frame
+    // landed rather than only the optimistic paint: the client cannot invent
+    // them, and the paint alone would leave the destination reading 0.
     const DROPPED_FRAME =
       '<div id="work-board" data-testid="work-board" data-work-board data-board-status-map=\'{"ready":"ready","done":"done"}\'>' +
-      '<section class="memory-board__lane" data-board-column="ready"><div class="lane-body"></div></section>' +
-      '<section class="memory-board__lane" data-board-column="done"><div class="lane-body">' +
+      '<section class="memory-board__lane" data-board-column="ready"><span data-testid="lane-count">0</span></section>' +
+      '<section class="memory-board__lane" data-board-column="done"><span data-testid="lane-count">1</span>' +
       '<div id="card-task" draggable="true" data-board-card data-board-status="done" data-canonical-id="w1">Task card</div>' +
-      '</div></section></div>';
+      '</section></div>';
 
     const posts: string[] = [];
     await page.route('**/*', (route) => {
@@ -280,14 +286,88 @@ test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () 
     await expect.poll(() => posts.length).toBe(1);
     expect(posts[0]).toContain('status=done');
 
-    // ...and its frame landed in place: the card is in the destination lane.
+    // ...and its frame landed in place: the card is in the destination lane and
+    // the server's own lane counts moved with it.
     await expect(page.locator('[data-board-column="done"] #card-task')).toHaveCount(1);
     await expect(page.locator('[data-board-column="ready"] #card-task')).toHaveCount(0);
+    await expect(page.locator('[data-board-column="done"] [data-testid="lane-count"]')).toHaveText('1');
+    await expect(page.locator('[data-board-column="ready"] [data-testid="lane-count"]')).toHaveText('0');
+
+    // The swap cleared the pending mark the optimistic paint set, which only a
+    // frame (or its failure path) can do.
+    await expect(page.locator('#card-task')).not.toHaveAttribute('aria-busy', 'true');
 
     // No reload: the live stream was never torn down for a one-cell change.
     expect(
       await page.evaluate(() => (window as unknown as { __pageToken?: string }).__pageToken),
     ).toBe('first-load');
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  // The optimistic paint is a promise the frame has to keep. If the write never
+  // lands, the board the user is looking at is wrong until something refreshes
+  // it, so the client asks for the board and the frame reverts the paint.
+  test('a failed move request is reconciled from the board', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    const FAIL_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"></head><body>
+  <div id="work-board" data-work-board data-board-status-map='{"ready":"ready","done":"done"}'>
+    <section class="memory-board__lane" data-board-column="ready">
+      <div id="card-task" draggable="true" data-board-card data-board-status="ready"
+           data-canonical-id="w1">Task card</div>
+    </section>
+    <section class="memory-board__lane" data-board-column="done"></section>
+  </div>
+  <script src="/htmx.min.js"></script>
+  <script src="/app.js"></script>
+</body></html>`;
+
+    let refreshes = 0;
+    await page.route('**/*', (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname === '/work/items/w1/status' && request.method() === 'POST') {
+        return route.fulfill({ status: 502, body: 'bad gateway' });
+      }
+      if (url.pathname === '/work/board/partial' && request.method() === 'GET') {
+        refreshes += 1;
+        return route.fulfill({ contentType: 'text/html', body: FAIL_HTML.replace('id="work-board" ', 'id="work-board" data-testid="refreshed" ') });
+      }
+      if (url.pathname === '/') {
+        return route.fulfill({ contentType: 'text/html', body: FAIL_HTML });
+      }
+      if (url.pathname === '/htmx.min.js' || url.pathname === '/app.js') {
+        const file = url.pathname === '/htmx.min.js' ? HTMX_JS : APP_JS;
+        return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync(file, 'utf8') });
+      }
+      return route.fulfill({ status: 404, body: 'not found' });
+    });
+
+    await page.goto('http://localhost/');
+
+    await page.evaluate(() => {
+      const card = document.getElementById('card-task');
+      const lane = document.querySelector('[data-board-column="done"]');
+      if (!card || !lane) throw new Error('missing card or destination lane');
+      const dt = new DataTransfer();
+      const fire = (el: Element, type: string) =>
+        el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      fire(card, 'dragstart');
+      fire(lane, 'dragover');
+      fire(lane, 'drop');
+      fire(card, 'dragend');
+    });
+
+    // The paint happened, then the failed write asked for the board...
+    await expect.poll(() => refreshes).toBe(1);
+    // ...and the server's board (which still has the card in `ready`) replaced
+    // the paint.
+    await expect(page.locator('#work-board[data-testid="refreshed"]')).toHaveCount(1);
+    await expect(page.locator('[data-board-column="ready"] #card-task')).toHaveCount(1);
+    await expect(page.locator('[data-board-column="done"] #card-task')).toHaveCount(0);
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });

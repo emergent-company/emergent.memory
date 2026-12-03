@@ -1125,6 +1125,29 @@
     htmx.ajax("POST", withBoardView(MemoryScope.path(path)), opts);
   }
 
+  /* htmx swaps a 4xx/5xx response into the target like any other, and an error
+     body ("502 Bad Gateway") has no #work-board in it — so a gateway hiccup
+     during a move would replace the whole board with an error string. Cancel
+     that swap for an item action and ask for the board instead: the frame that
+     comes back reverts the optimistic paint and shows what the server actually
+     holds. (Cancelling needs `htmx:before:swap`; a 4xx/5xx runs
+     `htmx:response:error` first but still swaps whatever was prevented there.)
+     A refusal is not this path: the endpoint renders its reason inside a 200
+     frame. */
+  document.addEventListener("htmx:before:swap", function (ev) {
+    var ctx = ev.detail && ev.detail.ctx;
+    var action = ctx && ctx.request ? String(ctx.request.action || "") : "";
+    if (action.indexOf("/work/items/") === -1) return;
+    var status = ctx.response ? ctx.response.status : 0;
+    if (!status || status < 400) return;
+    ev.preventDefault();
+    if (!window.htmx) return;
+    htmx.ajax("GET", withBoardView(MemoryScope.path("/work/board/partial")), {
+      target: "#work-board",
+      swap: "outerMorph"
+    });
+  });
+
   /* boardAllowedStatuses reads the card's own type's accepted statuses from
      data-board-allowed (a JSON array, like the status map). It returns null for a
      card whose type declares no set — an unconstrained type accepts any status,
@@ -1497,6 +1520,17 @@
   function refreshBoardPreferences() {
     applyBoardColumnWidths(document);
     restoreWorkLaneState(document);
+    clearBoardBusy();
+  }
+
+  // clearBoardBusy drops the "move pending" mark the optimistic paint puts on a
+  // dropped card. The attribute is client-only, so a frame never carries it back:
+  // clearing it here is what makes "the write is still in flight" observable at
+  // all, and a swap that forgot to clear it would leave the card dimmed forever.
+  function clearBoardBusy() {
+    document.querySelectorAll("[data-work-board] [data-board-card][aria-busy]").forEach(function (el) {
+      el.removeAttribute("aria-busy");
+    });
   }
 
   document.addEventListener("htmx:sse:after:message", function (ev) {
