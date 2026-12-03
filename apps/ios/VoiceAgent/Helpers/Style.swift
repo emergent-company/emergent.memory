@@ -142,6 +142,7 @@ struct ProminentButtonStyle: ButtonStyle {
         configuration.label
             .textCase(.uppercase)
             .font(MemoryFont.buttonLabel)
+            .tracking(0.3) // `.startcta`/`.dbtn` letter-spacing +0.02em
             .foregroundStyle(.fgOnPrimary)
             .background(.fgAccent.opacity(configuration.isPressed ? 0.75 : 1))
             .cornerRadius(.cornerRadiusSmall)
