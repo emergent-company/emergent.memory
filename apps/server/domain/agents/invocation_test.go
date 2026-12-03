@@ -24,6 +24,14 @@ func TestValidateInvocation(t *testing.T) {
 	require.ErrorContains(t, ValidateInvocation(&AgentInvocation{
 		Credential: &AgentCredentialRef{Kind: "github_app", SourceID: "not-a-uuid"},
 	}), "UUID")
+	// A pinned model is snapshotted onto every run the trigger fires, so a bare
+	// id would fail model creation for the whole lane. Reject it at the edge.
+	require.ErrorContains(t, ValidateInvocation(&AgentInvocation{
+		Model: "deepseek-v4-flash",
+	}), "provider/model")
+	require.NoError(t, ValidateInvocation(&AgentInvocation{
+		Model: "  litellm/deepseek-v4-flash  ",
+	}))
 }
 
 func TestNormalizeInvocationDefaultsCredential(t *testing.T) {

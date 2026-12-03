@@ -150,6 +150,96 @@ func TestFoldAgentModelRef(t *testing.T) {
 	}
 }
 
+// TestCanonicalModelRef pins the runtime accept/reject rule: a reference is
+// routable only when it carries a provider prefix, and the canonical form is
+// what the model factory receives.
+func TestCanonicalModelRef(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{name: "prefixed", in: "litellm/deepseek-v4-flash", want: "litellm/deepseek-v4-flash"},
+		{name: "vertex resource path keeps its slashes",
+			in:   "google-vertex/publishers/google/models/gemini-2.5-flash",
+			want: "google-vertex/publishers/google/models/gemini-2.5-flash"},
+		{name: "whitespace trimmed", in: "  openai/gpt-4o  ", want: "openai/gpt-4o"},
+		{name: "bare id rejected", in: "deepseek-v4-flash", wantErr: true},
+		{name: "empty rejected", in: "", wantErr: true},
+		{name: "missing model rejected", in: "openai/", wantErr: true},
+		{name: "doubled separator rejected", in: "openai//gpt-4o", wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := canonicalModelRef(tc.in)
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// TestRunModelOverride is the regression guard for the retried-run failure: a
+// run row's model column holds llm.Name() (a bare provider id) after the first
+// attempt, so inheriting it verbatim made the retry fail at model creation with
+// "model name ... must include a provider prefix". The override must come back
+// canonical, or empty-with-error so the caller falls back.
+func TestRunModelOverride(t *testing.T) {
+	ptr := func(s string) *string { return &s }
+
+	cases := []struct {
+		name    string
+		run     *AgentRun
+		want    string
+		wantErr bool
+	}{
+		{name: "no run", run: nil},
+		{name: "no model", run: &AgentRun{}},
+		{name: "empty model", run: &AgentRun{Model: ptr("")}},
+		{
+			name: "persisted inner model id is not routable",
+			run:  &AgentRun{Model: ptr("deepseek-v4-flash")},
+			// The exact failure from run 2b8b2089: llm.Name() written back onto
+			// the run, then inherited as the next attempt's override.
+			wantErr: true,
+		},
+		{
+			name: "invocation override is routable",
+			run:  &AgentRun{Model: ptr("litellm/deepseek-v4-flash")},
+			want: "litellm/deepseek-v4-flash",
+		},
+		{
+			name: "whitespace is normalized",
+			run:  &AgentRun{Model: ptr("  litellm/deepseek-v4-flash  ")},
+			want: "litellm/deepseek-v4-flash",
+		},
+		{
+			name:    "doubled separator is not routable",
+			run:     &AgentRun{Model: ptr("litellm//deepseek-v4-flash")},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := runModelOverride(tc.run)
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
 // TestFoldAgentModelRef_PreservesOtherKeys proves the folded copy keeps the
 // non-model-reference fields (temperature, native tools) and only rewrites Name
 // and Provider.
