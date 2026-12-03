@@ -85,6 +85,12 @@ type consolidationProject struct {
 // similar_threshold / similar_neighbors / similar_max_anchors overrides, because
 // it is the only part of discovery that touches the embedding index and its cost
 // gate is a measurement on the production corpus, not a guess.
+//
+// The optional-fraction regex spells its quantifier `{0,1}` rather than `?` on
+// purpose: this goes through bun's NewRaw, which replaces every `?` in the
+// statement with a placeholder without parsing string literals, so a `?` inside
+// a regex silently consumes an argument and leaves the SQL malformed ("syntax
+// error at end of input"). Keep this query free of `?` inside literals.
 const consolidationProjectsQuery = `
 	SELECT p.id,
 	       CASE WHEN p.pipeline_policy->'consolidation'->>'max_pairs_per_run' ~ '^[0-9]+$'
@@ -92,7 +98,7 @@ const consolidationProjectsQuery = `
 	            ELSE 0 END AS max_pairs,
 	       COALESCE(p.pipeline_policy->'consolidation'->>'similar_enabled', 'false') = 'true'
 	            AS similar_enabled,
-	       CASE WHEN p.pipeline_policy->'consolidation'->>'similar_threshold' ~ '^[0-9]+(\.[0-9]+)?$'
+	       CASE WHEN p.pipeline_policy->'consolidation'->>'similar_threshold' ~ '^[0-9]+(\.[0-9]+){0,1}$'
 	            THEN (p.pipeline_policy->'consolidation'->>'similar_threshold')::double precision
 	            ELSE 0 END AS similar_threshold,
 	       CASE WHEN p.pipeline_policy->'consolidation'->>'similar_neighbors' ~ '^[0-9]+$'

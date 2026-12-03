@@ -315,9 +315,14 @@ const consolidationDiscoveryInsert = `
 // examine from the current cursor and which canonical_id is the last of them. A
 // run that did not fill the anchor budget has reached the end of the corpus, so
 // the watermark wraps to NULL for the next sweep.
+//
+// The page's last id is taken with array_agg rather than max(): Postgres has no
+// max(uuid) aggregate, so `max(canonical_id)` fails the whole band-3 pass with
+// `function max(uuid) does not exist`. Ordering the aggregate descending and
+// taking its first element is the same answer, and the page is already capped at
+// the anchor budget so it costs one aggregate over at most that many rows.
 const consolidationSimilarAnchorPage = `
-	SELECT count(*) AS n, max(p.canonical_id) AS max_id
-	FROM (
+	WITH page AS (
 		SELECT go.canonical_id
 		FROM kb.graph_objects go
 		WHERE go.project_id = ?
@@ -330,7 +335,10 @@ const consolidationSimilarAnchorPage = `
 		  AND go.embedding_v2 IS NOT NULL
 		ORDER BY go.canonical_id ASC
 		LIMIT ?
-	) p`
+	)
+	SELECT count(*) AS n,
+	       (array_agg(page.canonical_id ORDER BY page.canonical_id DESC))[1] AS max_id
+	FROM page`
 
 // consolidationSimilarDiscoveryInsert materialises band-3 (similar_same_type)
 // pairs: same project, same type, different normalised name, close in embedding
@@ -712,8 +720,14 @@ func (s *Service) ListConsolidationPairs(ctx context.Context, projectID uuid.UUI
 			if err != nil {
 				return nil, apperror.New(400, "invalid_cursor", "cursor is not a valid queue cursor")
 			}
-			query += ` AND (COALESCE(cp.similarity, -1) < ?
-			          OR (COALESCE(cp.similarity, -1) = ? AND (cp.created_at, cp.id) > (?, ?)))`
+			// The score is cast to real on both sides of the comparison: the
+			// column is `real` (float4) and the bound cursor value arrives as a
+			// wider float, so `real = 0.95` against a float8 parameter is
+			// silently false (0.95::real is 0.949999988, which compares *less
+			// than* the float8 0.95). Without the cast, the row at a page
+			// boundary falls into the `<` branch and the next page replays it.
+			query += ` AND (COALESCE(cp.similarity, -1) < ?::real
+			          OR (COALESCE(cp.similarity, -1) = ?::real AND (cp.created_at, cp.id) > (?, ?)))`
 			args = append(args, c.Similarity, c.Similarity, c.CreatedAt, c.ID)
 		}
 		query += ` ORDER BY COALESCE(cp.similarity, -1) DESC, cp.created_at ASC, cp.id ASC LIMIT ?`
