@@ -44,19 +44,21 @@ const bigPatchTail = "THE-END-OF-THE-BIG-FILE"
 type diffReviewAPI struct {
 	server *httptest.Server
 
-	mu       sync.Mutex
-	head     string
-	message  string
-	files    []map[string]any
-	bodies   []string
-	reviews  int
-	checks   int
-	comments int
+	mu           sync.Mutex
+	head         string
+	message      string
+	files        []map[string]any
+	contents     map[string]string
+	bodies       []string
+	reviews      int
+	checks       int
+	comments     int
+	contentReads int
 }
 
 func newDiffReviewAPI(t *testing.T, head string, files []map[string]any) *diffReviewAPI {
 	t.Helper()
-	api := &diffReviewAPI{head: head, files: files}
+	api := &diffReviewAPI{head: head, files: files, contents: map[string]string{}}
 	api.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		api.mu.Lock()
 		head, files, message := api.head, api.files, api.message
@@ -117,6 +119,22 @@ func newDiffReviewAPI(t *testing.T, head string, files []map[string]any) *diffRe
 			api.mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":3}`))
+		case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/contents/"):
+			// The contents API returns the file body for a withheld patch.
+			if ref := r.URL.Query().Get("ref"); ref != head {
+				http.Error(w, "unexpected ref", http.StatusBadRequest)
+				break
+			}
+			name := strings.TrimPrefix(r.URL.Path, "/repos/owner/repo/contents/")
+			api.mu.Lock()
+			body, ok := api.contents[name]
+			api.contentReads++
+			api.mu.Unlock()
+			if !ok {
+				http.NotFound(w, r)
+				break
+			}
+			_, _ = w.Write([]byte(body))
 		default:
 			http.NotFound(w, r)
 		}
@@ -542,27 +560,47 @@ func TestAnUnreadablePatchDoesNotWedgeTheHead(t *testing.T) {
 // TestContentBearingWithheldPatchFailsClosed pins the half of #1041 the gap
 // treatment must not swallow: GitHub omitted the patch for a file that really
 // changed lines, so the run never saw that code and no approval may name it. The
-// refusal says why and names the remedy instead of looping on a re-read.
+// refusal is not terminal any more (#1821): the file is readable through the
+// contents API, so the remedy is to read it, and only then does the verdict pass.
 func TestContentBearingWithheldPatchFailsClosed(t *testing.T) {
 	head := truncationHead
 	api := newDiffReviewAPI(t, head, []map[string]any{
 		// GitHub omits `patch` for a diff over its limit but still reports counts.
-		{"filename": "big_source.go", "status": "modified", "additions": 4200, "deletions": 900},
+		// This change only adds lines, so the reviewed head contains all of them.
+		{"filename": "big_source.go", "status": "modified", "additions": 4200, "deletions": 0},
 		{"filename": "small.go", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@\n-a\n+b"},
 	})
+	api.contents["big_source.go"] = "package big\n\nfunc Added() int { return 42 }\n"
 	client := api.client()
 	h := &ReviewToolHandler{}
 	ctx := mcp.ContextWithNewToolResultCache(context.Background())
 
-	_, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil, prDiffArgs(head, nil))
+	res, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil, prDiffArgs(head, nil))
 	require.NoError(t, err)
+	require.Contains(t, res.Content[0].Text, "contents API", "the withheld file's remedy must be readable in the text")
+	require.Contains(t, res.Content[0].Text, `path="big_source.go"`)
+	require.Equal(t, 0, api.contentReads, "an unfiltered read must not fetch file bodies nobody asked for")
 
 	_, err = h.executeReviewSubmit(ctx, client, "project-1", "owner/repo", nil, reviewSubmitArgs(head, "MERGE", "looks good"))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "big_source.go")
-	require.Contains(t, err.Error(), "Split the change")
+	require.Contains(t, err.Error(), "contents API")
 	reviews, _, _ := api.posted()
 	require.Equal(t, 0, reviews, "content nobody saw must not be approved")
+
+	// Reading the file by path falls back to the contents API and records the
+	// per-file evidence the verdict needs.
+	read, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil, prDiffArgs(head, map[string]any{"path": "big_source.go"}))
+	require.NoError(t, err)
+	require.Equal(t, true, read.StructuredContent["contentRead"])
+	require.Equal(t, true, read.StructuredContent["fileComplete"])
+	require.Contains(t, read.Content[0].Text, "func Added() int { return 42 }")
+	require.True(t, mcp.RunHasEvidence(ctx, diffFileEvidenceKey("owner/repo", 7, head, "big_source.go")))
+
+	_, err = h.executeReviewSubmit(ctx, client, "project-1", "owner/repo", nil, reviewSubmitArgs(head, "MERGE", "read through the contents API"))
+	require.NoError(t, err)
+	reviews, _, _ = api.posted()
+	require.Equal(t, 1, reviews)
 }
 
 // TestAWithheldRemovalDoesNotWedgeTheHead pins the removal shape the
@@ -624,15 +662,17 @@ func TestAnOversizedRemovalDoesNotWedgeTheHead(t *testing.T) {
 	require.Contains(t, api.lastReviewBody(), "generated/huge_schema.dbml")
 }
 
-// TestPatchTooLargeToRenderFailsClosed covers the other shape no read here can
-// show: a patch larger than the whole-result budget. It stays refused with the
-// same remedy rather than becoming an approval with a footnote.
+// TestPatchTooLargeToRenderFailsClosed covers the other shape no patch read can
+// show: a patch larger than the whole-result budget. It is refused until read,
+// but it is not unapprovable: the file body is still readable through the
+// contents API, in byte ranges if it is large (#1821).
 func TestPatchTooLargeToRenderFailsClosed(t *testing.T) {
 	head := truncationHead
 	api := newDiffReviewAPI(t, head, []map[string]any{
 		{"filename": "huge.generated.go", "status": "modified", "additions": 1, "deletions": 0,
 			"patch": strings.Repeat("+generated line\n", maxDiffBytes/8)},
 	})
+	api.contents["huge.generated.go"] = "// generated\nvar Generated = true\n"
 	client := api.client()
 	h := &ReviewToolHandler{}
 	ctx := mcp.ContextWithNewToolResultCache(context.Background())
@@ -644,9 +684,19 @@ func TestPatchTooLargeToRenderFailsClosed(t *testing.T) {
 	_, err = h.executeReviewSubmit(ctx, client, "project-1", "owner/repo", nil, reviewSubmitArgs(head, "MERGE", "generated file"))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "huge.generated.go")
-	require.Contains(t, err.Error(), "Split the change")
 	reviews, _, _ := api.posted()
 	require.Equal(t, 0, reviews)
+
+	read, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil, prDiffArgs(head, map[string]any{"path": "huge.generated.go"}))
+	require.NoError(t, err)
+	require.Equal(t, true, read.StructuredContent["fileComplete"])
+	require.Contains(t, read.Content[0].Text, "var Generated = true")
+	require.True(t, mcp.RunHasEvidence(ctx, diffFileEvidenceKey("owner/repo", 7, head, "huge.generated.go")))
+
+	_, err = h.executeReviewSubmit(ctx, client, "project-1", "owner/repo", nil, reviewSubmitArgs(head, "MERGE", "read the generated body"))
+	require.NoError(t, err)
+	reviews, _, _ = api.posted()
+	require.Equal(t, 1, reviews)
 }
 
 // TestSecondSubmitStillNamesTheGap pins the liveness half of #1041's review: the
@@ -1125,4 +1175,52 @@ func TestTrailerRespectsTheDiffCapWhenTheBoundIsWider(t *testing.T) {
 	raw, err := json.Marshal(res)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(raw), maxDiffBytes+1000)
+}
+
+// TestWithheldModificationThatRemovesLinesMustBeSplit pins the fail-closed half
+// the contents fallback must not swallow: a non-removal whose withheld patch
+// also deletes lines cannot be certified from its head body, because the removed
+// lines are absent there. No contents read is performed; submit stays refused and
+// names the split remedy, so a deleted authorization check inside a large
+// modified file cannot be approved unseen.
+func TestWithheldModificationThatRemovesLinesMustBeSplit(t *testing.T) {
+	head := truncationHead
+	api := newDiffReviewAPI(t, head, []map[string]any{
+		{"filename": "big_source.go", "status": "modified", "additions": 4200, "deletions": 900},
+		{"filename": "small.go", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@\n-a\n+b"},
+	})
+	api.contents["big_source.go"] = "package big\n\nfunc Added() int { return 42 }\n"
+	client := api.client()
+	h := &ReviewToolHandler{}
+	ctx := mcp.ContextWithNewToolResultCache(context.Background())
+
+	res, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil, prDiffArgs(head, nil))
+	require.NoError(t, err)
+	require.Contains(t, res.Content[0].Text, "Split the change", "the render must name the split remedy")
+	require.NotContains(t, res.Content[0].Text, `path="big_source.go"`, "a head-only contents read must not be offered")
+	require.Equal(t, 0, api.contentReads, "an unfiltered read must not fetch a body that cannot show the removal")
+
+	// Naming the file does not fall back to a head-only read.
+	_, err = h.executePRDiff(ctx, client, "project-1", "owner/repo", nil,
+		prDiffArgs(head, map[string]any{"path": "big_source.go"}))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "split the change")
+	require.Equal(t, 0, api.contentReads)
+
+	// A byte range through the contents API is refused too.
+	_, err = h.executePRDiff(ctx, client, "project-1", "owner/repo", nil,
+		prDiffArgs(head, map[string]any{"path": "big_source.go", "offset": float64(0)}))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "split the change")
+	require.Equal(t, 0, api.contentReads)
+
+	_, err = h.executeReviewSubmit(ctx, client, "project-1", "owner/repo", nil,
+		reviewSubmitArgs(head, "MERGE", "looks good"))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "big_source.go")
+	require.Contains(t, err.Error(), "Split the change")
+	require.False(t, mcp.RunHasEvidence(ctx, diffFileEvidenceKey("owner/repo", 7, head, "big_source.go")),
+		"a withheld removal must never be certified from the head body")
+	reviews, _, _ := api.posted()
+	require.Equal(t, 0, reviews, "content nobody saw must not be approved")
 }
