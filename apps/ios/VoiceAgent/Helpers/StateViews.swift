@@ -133,3 +133,53 @@ struct EmptyStateView: View {
         .padding(.top, topPadding)
     }
 }
+
+/// First-run empty state: the app's onboarding screen (no project connected).
+///
+/// Drawn to the mockup's `.tx.center` state rather than the stock
+/// `ContentUnavailableView` (`EmptyStateView`, which serves the read-only empty
+/// states): a 72pt circular chip — a raised surface with a hairline border
+/// around a brass glyph — then a 17/600 title, a 12.5px muted description
+/// (max-width 262), and the accent-label action.
+struct OnboardingEmptyStateView: View {
+    /// Opens the setup-QR scanner.
+    let onScan: () -> Void
+
+    var body: some View {
+        VStack(spacing: 3 * .grid) {
+            Spacer(minLength: 0)
+            Image(systemName: "qrcode.viewfinder")
+                .font(.system(size: 30))
+                .foregroundStyle(.fgAccent)
+                .frame(width: 72, height: 72)
+                .background(.bg2, in: Circle())
+                .overlay(Circle().stroke(.separator1.opacity(0.4), lineWidth: 1)) // `--border-hair`
+                .accessibilityHidden(true)
+            VStack(spacing: 1.5 * .grid) {
+                Text("projects.onboarding.title")
+                    .font(.system(.body, weight: .semibold)) // 17 / 600
+                    .foregroundStyle(.fg0)
+                Text("projects.onboarding.description")
+                    .font(.footnote) // 12.5px
+                    .foregroundStyle(.fg3)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 262)
+            }
+            Button(action: onScan) {
+                HStack(spacing: 1.5 * .grid) {
+                    Image(systemName: "qrcode.viewfinder")
+                        .font(.system(size: 17))
+                    Text("projects.onboarding.action")
+                }
+                .font(MemoryFont.labelEmphasis)
+                .foregroundStyle(.fgAccent)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 26)
+        .padding(.bottom, 4 * .grid)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
