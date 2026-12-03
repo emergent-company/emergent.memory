@@ -562,6 +562,7 @@ func TestRenderSkillProposalsPanel(t *testing.T) {
 		{
 			ID: "p1", Kind: "create", Name: "diane.triage", AgentName: "diane",
 			Description: "Sorts mail", Confidence: 0.82, Status: "pending",
+			Content:  "## Triage\n\nRead **every** message before replying.",
 			Findings: []SkillCaptureFinding{{Severity: "error", Code: "github_token", Message: "content looks like it contains a GitHub token"}},
 		},
 		{ID: "p2", Kind: "delete", Name: "old-skill", AgentID: "a2", Confidence: 0.5, Status: "pending"},
@@ -572,10 +573,29 @@ func TestRenderSkillProposalsPanel(t *testing.T) {
 		"Approve", "Reject",
 		`action="/skills/proposals/p1/approve"`, `action="/skills/proposals/p1/reject"`,
 		"old-skill", "Delete", "a2", "No findings",
+		// The full skill body is reviewable in place, rendered as sanitized
+		// markdown rather than its source.
+		"Review full skill", `<h2>Triage</h2>`, "<strong>every</strong>",
+		`data-testid="proposal-content-p1"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("proposals panel missing %q", want)
 		}
+	}
+	if strings.Contains(html, "## Triage") {
+		t.Error("the full skill must be rendered as markdown, not shown as source")
+	}
+	// Only the proposal that carries a body gets the disclosure.
+	if got := strings.Count(html, "Review full skill"); got != 1 {
+		t.Errorf("full-skill disclosure rendered %d times, want 1 (only for the body-bearing proposal)", got)
+	}
+	// The decision row follows the shared review layout: the destructive action
+	// sits to the left of the primary one, and the row is right-aligned.
+	if strings.Index(html, `action="/skills/proposals/p1/reject"`) > strings.Index(html, `action="/skills/proposals/p1/approve"`) {
+		t.Error("reject must render before approve so the primary action is rightmost")
+	}
+	if !strings.Contains(html, "justify-end") {
+		t.Error("review action row must be right-aligned")
 	}
 
 	empty := renderHTML(t, skillProposalsPanel(nil, nil, newSkillProposalQuery("", "")))
