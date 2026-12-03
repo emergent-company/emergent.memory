@@ -41,12 +41,17 @@ var skillRepoRules = map[string]skillRepoRule{
 	"ListFiles":            {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "lists one skill's file metadata by UUID, which can cross a project boundary; must be gated by an Authorize* helper in the same function"},
 	"GetFile":              {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "reads one stored file by UUID+path, which can cross a project boundary; must be gated by an Authorize* helper in the same function"},
 	"RecordSkillPatch":     {why: "usage telemetry upsert (patch_count/last_patched_at); no content read or write"},
+	// GetOrgIDForProject resolves the caller's project to its org so a load can
+	// be attributed without crossing an org boundary. It reads only the project
+	// row, but is paired with the read authorizer because its one caller uses it
+	// after gating a skill that may live in another project.
+	"GetOrgIDForProject": {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "resolves a project to its organization for load attribution; paired with the read authorizer that gated the served skill"},
 	// RecordSkillLoad counts a load of a skill this same function just served.
 	// It is paired with the read authorizer because the skill id comes from tool
 	// arguments (get_skill accepts a name as well as a UUID): without the pairing
 	// a caller could append load telemetry to a foreign skill's counter. It
 	// writes one event + one rollup row + a counter, never content.
-	"RecordSkillLoad": {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "load telemetry append for the skill this function already authorized; project_id is the caller's project and the row carries no content"},
+	"RecordSkillLoad": {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "load telemetry append for the skill this function already authorized; project_id is the skill's project (or the caller's project for a global/org skill) and the row carries no content"},
 }
 
 // Violation is a single guard failure.

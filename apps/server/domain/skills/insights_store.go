@@ -41,7 +41,7 @@ func (r *Repository) RecordSkillLoad(ctx context.Context, load SkillLoad) {
 		AgentID:           optionalUUID(load.AgentID),
 		AgentDefinitionID: optionalUUID(load.AgentDefinitionID),
 		RunID:             optionalUUID(load.RunID),
-		ActorType:         load.ActorType,
+		ActorType:         normalizeActorType(load.ActorType),
 		ActorID:           optionalUUID(load.ActorID),
 		Source:            load.Source,
 	}
@@ -73,6 +73,19 @@ func (r *Repository) RecordSkillLoad(ctx context.Context, load SkillLoad) {
 			slog.String("source", load.Source),
 			logger.Error(err),
 		)
+	}
+}
+
+// normalizeActorType maps a provenance value onto the event table's CHECK
+// vocabulary. An unknown value is bucketed as system rather than allowed to fail
+// the insert: telemetry is best-effort and must not take the curator counter down
+// with it.
+func normalizeActorType(actorType string) string {
+	switch actorType {
+	case "agent", "user", "system", "source":
+		return actorType
+	default:
+		return "system"
 	}
 }
 
@@ -157,18 +170,23 @@ type SkillInsights struct {
 // FindForProjectListing selection the skills page uses); it supplies the
 // never-loaded list so the visibility rule is not re-implemented in SQL.
 func (r *Repository) SkillLoadInsights(ctx context.Context, projectID string, since, until time.Time, visible []*Skill) (*SkillInsights, error) {
-	since = since.UTC()
-	until = until.UTC()
+	// The grain is a UTC calendar day, so widen the requested instants to the
+	// whole start/end day: filtering by ::date would otherwise include loads
+	// earlier on the `since` day while echoing a `since` that claims not to.
+	sinceDay := startOfUTCDay(since)
+	untilDay := startOfUTCDay(until)
 
 	// One filter builder for every breakdown: the totals, the series and the
 	// per-skill/per-agent/per-source rows must describe the same window. day is
 	// a UTC calendar date, so the boundary does not depend on the server zone.
 	where := "d.project_id = ? AND d.day >= ?::date AND d.day <= ?::date"
-	args := []any{projectID, since.Format("2006-01-02"), until.Format("2006-01-02")}
+	args := []any{projectID, sinceDay.Format("2006-01-02"), untilDay.Format("2006-01-02")}
 
 	rep := &SkillInsights{
-		Since:       since,
-		Until:       until,
+		// Echo the covered range, not the requested instants: [start of since day,
+		// end of until day], so a consumer's range label matches the data.
+		Since:       sinceDay,
+		Until:       untilDay.AddDate(0, 0, 1).Add(-time.Nanosecond),
 		Daily:       []SkillLoadDay{},
 		BySkill:     []SkillLoadBySkill{},
 		ByAgent:     []SkillLoadByAgent{},
@@ -250,7 +268,7 @@ func (r *Repository) SkillLoadInsights(ctx context.Context, projectID string, si
 		 GROUP BY d.day`, args...).Scan(ctx, &days); err != nil {
 		return nil, apperror.NewInternal("failed to read skill load series", err)
 	}
-	rep.Daily = fillLoadDays(since, until, days)
+	rep.Daily = fillLoadDays(sinceDay, untilDay, days)
 
 	if len(visible) > 0 {
 		ids := make([]uuid.UUID, len(visible))
@@ -282,6 +300,13 @@ func (r *Repository) SkillLoadInsights(ctx context.Context, projectID string, si
 	}
 
 	return rep, nil
+}
+
+// startOfUTCDay truncates an instant to 00:00 UTC of its calendar day, which is
+// the grain of kb.skill_usage_daily.day.
+func startOfUTCDay(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
 }
 
 // fillLoadDays returns one entry per UTC day in [since, until], carrying the

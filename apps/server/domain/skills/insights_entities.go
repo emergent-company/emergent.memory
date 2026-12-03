@@ -64,7 +64,7 @@ type SkillLoad struct {
 	AgentID           string // kb.agents.id
 	AgentDefinitionID string // kb.agent_definitions.id
 	RunID             string // kb.agent_runs.id
-	ActorType         string // agent | user | system (the auth.WithActor vocabulary)
+	ActorType         string // agent | user | system | source (the auth.WithActor vocabulary)
 	ActorID           string // uuid of the actor, when the actor has one
 	Source            string // one of the LoadSource* constants
 }

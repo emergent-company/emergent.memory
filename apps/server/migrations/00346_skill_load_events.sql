@@ -27,7 +27,7 @@ CREATE TABLE kb.skill_load_events (
     -- (executor.actorAgentID). Deliberately NO foreign key: deleting a
     -- definition must not destroy or (with ON DELETE SET NULL) collapse two
     -- historical rows onto one, so the rollup keeps the id and the read joins
-    -- render a missing definition as unattributed.
+    -- render a missing definition as an empty name (the id and its counts stay).
     agent_definition_id UUID,
     -- kb.agent_runs.id, SET NULL rather than CASCADE: pruning an old run must
     -- not erase the fact that the load happened.
@@ -37,7 +37,7 @@ CREATE TABLE kb.skill_load_events (
     source              TEXT        NOT NULL,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT skill_load_events_actor_type_check
-        CHECK (actor_type IN ('agent', 'user', 'system')),
+        CHECK (actor_type IN ('agent', 'user', 'system', 'source')),
     CONSTRAINT skill_load_events_source_check
         CHECK (source IN ('agent-tool', 'mcp-get', 'backfill'))
 );
@@ -47,7 +47,7 @@ COMMENT ON TABLE kb.skill_load_events IS
 COMMENT ON COLUMN kb.skill_load_events.source IS
     'agent-tool = the native `skill` tool in an agent run; mcp-get = MCP get_skill; backfill = reconstructed from kb.agent_run_tool_calls at migration 00346.';
 COMMENT ON COLUMN kb.skill_load_events.actor_type IS
-    'Provenance actor, the same vocabulary auth.WithActor stamps: agent (actor_id = agent definition), user, system. External MCP traffic is not a separate actor: it is source = mcp-get with a NULL agent_definition_id.';
+    'Provenance actor, the same vocabulary auth.WithActor stamps: agent (actor_id = agent definition), user, system, source. External MCP traffic is not a separate actor: it is source = mcp-get, with a NULL agent_definition_id unless a per-agent endpoint stamped the definition.';
 COMMENT ON COLUMN kb.skill_load_events.agent_definition_id IS
     'No foreign key by design: a deleted definition keeps its historical id so events and the rollup still agree.';
 
@@ -102,6 +102,14 @@ CREATE INDEX idx_skill_usage_daily_skill_day
 -- The skill is resolved by the narrowest scope visible to the run's project
 -- (project > org > global), matching skills.SelectForAgent; a name that resolves
 -- to no visible skill is skipped rather than guessed.
+--
+-- Only a call that actually EXECUTED is a load. The executor persists a
+-- policy-blocked, share-denied or confirmation-paused call with status
+-- 'completed' too (the tool never ran, toolErr is nil, and the synthetic result
+-- is stored in output). Those outputs carry one of the sentinel keys below; a
+-- real skill body result carries only content/files. This also collapses the
+-- confirmation pair: the paused row is excluded, and the approved row written by
+-- confirmResponseBody is the one counted.
 WITH calls AS (
     SELECT tc.id,
            tc.run_id,
@@ -109,7 +117,9 @@ WITH calls AS (
            tc.input->>'name' AS skill_name,
            a.project_id,
            r.agent_id,
-           a.agent_definition_id,
+           -- The run recorded the definition at creation; the agent's live link
+           -- may since have been cleared (dedupe). Prefer the run's capture.
+           COALESCE(r.agent_definition_id, a.agent_definition_id) AS agent_definition_id,
            p.organization_id
       FROM kb.agent_run_tool_calls tc
       JOIN kb.agent_runs r ON r.id = tc.run_id
@@ -121,6 +131,12 @@ WITH calls AS (
        AND tc.status = 'completed'
        AND COALESCE(tc.input->>'name', '') <> ''
        AND COALESCE(tc.input->>'path', '') = ''
+       -- Not executions: awaiting_confirmation, cancelled, rejected, disabled,
+       -- share-denied. Each writes a sentinel key into the persisted output.
+       AND COALESCE(tc.output->>'status', '') = ''
+       AND COALESCE(tc.output->>'policy', '') = ''
+       AND COALESCE(tc.output->>'policy_decision', '') = ''
+       AND COALESCE(tc.output->>'error', '') = ''
 ),
 resolved AS (
     SELECT DISTINCT ON (c.id)
@@ -146,9 +162,9 @@ resolved AS (
                   ELSE 3
               END
 )
--- DISTINCT ON (skill, run, instant): the executor has two tool-call persistence
--- sites, so a historical run can carry the same call twice. A genuine second
--- load of the same skill in the same run is a later instant and survives.
+-- DISTINCT ON (skill, run, instant): a guard against a call persisted twice at
+-- the same instant. A genuine second load of the same skill in the same run is a
+-- later instant and survives.
 INSERT INTO kb.skill_load_events
     (skill_id, project_id, agent_id, agent_definition_id, run_id,
      actor_type, actor_id, source, created_at)
