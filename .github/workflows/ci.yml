@@ -32,14 +32,15 @@ name: Meta CI
 #     They need generated sources and compiled CSS first, so they cost a few
 #     minutes, not seconds; see the block at the end of this job.
 #   * the Go lint gates for `apps/server` and `apps/cli` — `golangci-lint`
-#     (new issues only) and the `apps/server` lint ratchets, and the CLI
-#     installer image-pin guards. `server.yml` and `cli.yml` have
-#     no `pull_request` trigger either, so `server / Lint` and `cli / Lint` only
-#     ran at the promotion: of the last 40 `promotion.yml` runs, 7 failed and
-#     ALL 7 were one of those two jobs (5 × server, 2 × cli), every finding
-#     already on `dev`. v0.109.0's promotion burned 68 min over 3 attempts while
-#     the fix itself took 3m49s. Scoped like the gateway block below; see the
-#     block at the end of this job and its measured cost.
+#     (new issues only), the `apps/server` lint ratchets and test-coverage
+#     guard, and the CLI installer image-pin guards. `server.yml` and `cli.yml`
+#     have no `pull_request` trigger either, so `server / Lint` and `cli / Lint`
+#     only ran at the promotion: of the 40 most recent completed
+#     `promotion.yml` runs as of 2026-12-03, 10 failed and 8 of them carried a
+#     Lint failure (server ×6, cli ×6 job failures); the other 2 failed
+#     elsewhere. Scoped
+#     like the gateway block below; see the block at the end of this job for the
+#     exact window and its measured cost.
 # See emergent-company/emergent.memory#1673. The Go-lint gates' driving issue
 # lives in the control repository (issue #1482 there), which the tree-hygiene
 # gate forbids naming from this repo.
@@ -670,12 +671,28 @@ jobs:
       # WHAT THIS PREVENTS. `server.yml` and `cli.yml` have no `pull_request`
       # trigger — the split keeps their DB-backed and cross-compile jobs off
       # feature PRs — so `server / Lint` and `cli / Lint` ran only at the
-      # `dev -> main` promotion. Of the last 40 `promotion.yml` runs before this
-      # block, 7 failed and ALL 7 were one of those two jobs (5 × server, 2 ×
-      # cli), with findings that were already on `dev`: a `dev` commit landed
-      # green and the bill arrived at the cut, where the fix costs a new head, a
-      # new review marker and a full re-run of every suite. v0.109.0's promotion
-      # burned 68 min over 3 attempts while the finding took 3m49s to fix.
+      # `dev -> main` promotion, with findings that were already on `dev`: a
+      # `dev` commit landed green and the bill arrived at the cut, where the fix
+      # costs a new head, a new review marker and a full re-run of every suite.
+      # v0.109.0's promotion burned 68 min over 3 attempts while the finding took
+      # 3m49s to fix.
+      #
+      # THE CLASS, COUNTED. Over the 40 most recent completed `promotion.yml`
+      # runs as of 2026-12-03 (2026-11-30T00:07Z .. 2026-12-03T08:24Z):
+      # 10 failed. 8 of the 10 carried a `server / Lint` and/or `cli / Lint`
+      # failure — server ×6, cli ×6 job failures across those 8 runs, 4 runs
+      # carrying both — and in 5 of the 8 no other test suite failed. The other
+      # 2 failed elsewhere: `server / Unit Tests` and `ios / ios-lint`. So Lint
+      # is the dominant promotion-failure class, not all of it: this block does
+      # NOT address a unit-test or an `ios-lint` failure, and these are pinned to
+      # the window above because a later re-count will differ.
+      #
+      # WHAT IT MIRRORS. Every step of both Lint jobs: `server.yml`'s
+      # golangci-lint pass, its architectural-debt and finding-count ratchets,
+      # and its `Go test coverage guard`; `cli.yml`'s golangci-lint pass and its
+      # two installer image-pin guards. Nothing in either Lint job is left out.
+      # The one difference is the toolchain: the job-wide `Setup Go` is reused
+      # rather than installing a second one (see below).
       #
       # WHY IN `ci` RATHER THAN A NEW REQUIRED CONTEXT. `ci` is already required
       # on `dev` and `main` and already runs on `ubuntu-latest`, so this adds no
@@ -685,16 +702,21 @@ jobs:
       #
       # SCOPED, FAIL CLOSED, LIKE `Detect gateway scope`. Only pull requests are
       # scoped; `ci` on `dev`/`main` runs the gates unscoped. The fork gate lives
-      # on the detection step (one place), and the steps below test only
-      # `steps.go-lint-scope.outputs.changed == 'true'`, which is empty when that
-      # step is skipped. A diff that cannot be computed runs the gates unscoped,
-      # never skips them. The scope is `apps/server apps/cli go.work` plus the
-      # three workflows and `deploy/self-hosted`: no PR can change server/cli Go
-      # code or the toolchain without touching the scope, a PR that changes these
-      # checks is in scope by construction, and the cli installer pin guards read
-      # `deploy/self-hosted/*` (the compose files and `install-online.sh`), so
-      # those assets are an input to this block — a PR that bumps a pin there
-      # must run the guards that compare it with `apps/cli`'s templates.
+      # on the detection step (one place), and the steps below test only one of
+      # the two outputs it emits — each empty when that step is skipped. A diff
+      # that cannot be computed runs the gates unscoped, never skips them.
+      #
+      # TWO OUTPUTS, because the block has two inputs. `go_changed` covers the Go
+      # sources and their toolchain — `apps/server`, `apps/cli`, `go.work` and
+      # these three workflow files — and gates the linters, the ratchets and the
+      # coverage guard. `changed` is `go_changed` plus `deploy/self-hosted`, and
+      # gates the two cli installer pin guards, which read the self-hosted
+      # compose files and `install-online.sh`: a pin bumped there without
+      # `apps/cli` (or vice versa) must run the guards that compare the two, but
+      # a compose-only PR has no Go to lint and must not pay the ~3m30s server
+      # pass. No PR can change server/cli Go code or the toolchain without
+      # touching `go_changed`, and a PR that changes these checks is in scope by
+      # construction.
       #
       # ONE TOOLCHAIN, NOT TWO. `Setup Go` at the top of the job reads `go.work`,
       # and go.work's `go` directive must be >= every module it `use`s, so today
@@ -712,9 +734,9 @@ jobs:
       - name: Detect Go lint scope
         id: go-lint-scope
         # The fork gate lives here. The steps below carry only
-        # `steps.go-lint-scope.outputs.changed == 'true'`, which is empty (and so
-        # false) when this step is skipped — and it is skipped on exactly the
-        # condition the checkout they need is gated on.
+        # `steps.go-lint-scope.outputs.{go_changed,changed} == 'true'`, which are
+        # empty (and so false) when this step is skipped — and it is skipped on
+        # exactly the condition the checkout they need is gated on.
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -723,12 +745,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          emit() { printf 'changed=%s\n' "$1" >>"$GITHUB_OUTPUT"; }
+          emit() { printf '%s=%s\n' "$1" "$2" >>"$GITHUB_OUTPUT"; }
+          mark() { emit go_changed "$1"; emit changed "$2"; }
 
           # A push has no base to diff against, and `ci` on `dev`/`main` is
           # expected to check the whole tree, so only pull requests are scoped.
           if [ "$EVENT_NAME" != pull_request ]; then
-            emit true
+            mark true true
             echo "not a pull request: running the Go lint gates unscoped"
             exit 0
           fi
@@ -736,7 +759,7 @@ jobs:
           # Fork PRs never ran these steps -- the checkout they need is gated on
           # the same expression -- so skipping them here keeps that, in one place.
           if [ "$HEAD_REPO" != "$REPO" ]; then
-            emit false
+            mark false false
             echo "fork PR: skipping the Go lint gates, as before"
             exit 0
           fi
@@ -748,21 +771,34 @@ jobs:
               apps/server apps/cli go.work .github/workflows/ci.yml \
               .github/workflows/server.yml .github/workflows/cli.yml \
               deploy/self-hosted); then
-            emit true
+            mark true true
             echo "cannot diff ${BASE_SHA}...HEAD: running the Go lint gates unscoped"
             exit 0
           fi
 
+          # Split the hits: the self-hosted assets are inputs to the pin guards
+          # only, everything else in the scope is Go source or its toolchain.
+          go_changed=false
+          pin_changed=false
           if [ -n "$changed" ]; then
-            emit true
-            echo "Go lint gates in scope:"
-            while IFS= read -r file; do printf '  %s\n' "$file"; done <<<"$changed"
+            echo "Go lint scope:"
+            while IFS= read -r file; do
+              case "$file" in
+                deploy/self-hosted/*) pin_changed=true; printf '  [pin] %s\n' "$file" ;;
+                *)                    go_changed=true;  printf '  [go]  %s\n' "$file" ;;
+              esac
+            done <<<"$changed"
+          fi
+          all_changed=false
+          if [ "$go_changed" = true ] || [ "$pin_changed" = true ]; then
+            all_changed=true
           else
-            emit false
             echo "no Go-lint-scope change (apps/server, apps/cli, go.work, the workflows, deploy/self-hosted): skipping"
           fi
+          emit go_changed "$go_changed"
+          emit changed "$all_changed"
       - name: Install golangci-lint (server/cli lint)
-        if: steps.go-lint-scope.outputs.changed == 'true'
+        if: steps.go-lint-scope.outputs.go_changed == 'true'
         env:
           # `pkg@version` must not resolve through the workspace: the pin is
           # absolute, and module mode is how both `server.yml` and `cli.yml`
@@ -778,7 +814,7 @@ jobs:
           echo "GOBIN=$RUNNER_TEMP/bin" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: golangci-lint, server (new issues only)
-        if: steps.go-lint-scope.outputs.changed == 'true'
+        if: steps.go-lint-scope.outputs.go_changed == 'true'
         # COST, measured three ways (details in the PR body and in the control
         # repository's issue #1482, which this file cannot name):
         # this step was 3m32s on the real hosted runner in this block's first
@@ -835,7 +871,7 @@ jobs:
           # being per step here. If one changes, change both.
           golangci-lint run --allow-parallel-runners --new-from-rev="$BASE" ./...
       - name: Architectural debt ratchet (server)
-        if: steps.go-lint-scope.outputs.changed == 'true'
+        if: steps.go-lint-scope.outputs.go_changed == 'true'
         working-directory: apps/server
         env:
           GOWORK: "off"
@@ -843,7 +879,7 @@ jobs:
           ./scripts/lint-ratchet.sh --self-test
           ./scripts/lint-ratchet.sh
       - name: Lint finding-count ratchet (server)
-        if: steps.go-lint-scope.outputs.changed == 'true'
+        if: steps.go-lint-scope.outputs.go_changed == 'true'
         # Pins the per-linter *total* (errcheck / staticcheck / unused) so the
         # #853 baseline cannot drift back up. Cheap only in the sense that the
         # cache is warm from the step above; like `server.yml` it runs without
@@ -853,8 +889,17 @@ jobs:
           GOWORK: "off"
           GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint-cache
         run: ./scripts/lint-ratchet.sh --lint-counts
+      - name: Go test coverage guard (server)
+        if: steps.go-lint-scope.outputs.go_changed == 'true'
+        # `server.yml`'s guard verbatim, from the repo root as there. It fails
+        # when a `*_test.go` package under `apps/server` is not reached by any
+        # `go test` / `go list` glob in that workflow — the #923 class where a
+        # package's tests silently rot because no job ever runs them. Same
+        # dev-green/promotion-red shape as a lint finding, and seconds with the
+        # module cache the job already warmed.
+        run: .github/scripts/check-go-test-coverage.sh
       - name: golangci-lint, cli (new issues only)
-        if: steps.go-lint-scope.outputs.changed == 'true'
+        if: steps.go-lint-scope.outputs.go_changed == 'true'
         # `cli.yml`'s Lint step, verbatim: `apps/cli` has no .golangci.yml (so
         # the defaults apply) and links the local SDK/skillbundle through
         # `replace` directives, hence `GOWORK: "off"`.
@@ -886,7 +931,8 @@ jobs:
       # They are here so a pin bumped in `apps/cli` without the self-hosted
       # compose files (or vice versa) is caught on the PR instead of at the
       # promotion. Both steps are `cli.yml`'s steps verbatim; if one changes,
-      # change both.
+      # change both. Gated on `changed` rather than `go_changed`, so a PR
+      # touching only `deploy/self-hosted` runs these two and nothing else.
       - name: Verify xberg image pin is in sync
         if: steps.go-lint-scope.outputs.changed == 'true'
         working-directory: apps/cli
