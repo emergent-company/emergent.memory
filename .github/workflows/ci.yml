@@ -30,7 +30,17 @@ name: Meta CI
 #     three findings in one promotion waited for three ~17-minute passes.
 #     They need generated sources and compiled CSS first, so they cost a few
 #     minutes, not seconds; see the block at the end of this job.
-# See emergent-company/emergent.memory#1673.
+#   * the Go lint gates for `apps/server` and `apps/cli` — `golangci-lint`
+#     (new issues only) and the `apps/server` lint ratchets, and the CLI
+#     installer image-pin guards (infra #1482). `server.yml` and `cli.yml` have
+#     no `pull_request` trigger either, so `server / Lint` and `cli / Lint` only
+#     ran at the promotion: of the last 40 `promotion.yml` runs, 7 failed and
+#     ALL 7 were one of those two jobs (5 × server, 2 × cli), every finding
+#     already on `dev`. v0.109.0's promotion burned 68 min over 3 attempts while
+#     the fix itself took 3m49s. Scoped like the gateway block below; see the
+#     block at the end of this job and its measured cost.
+# See emergent-company/emergent.memory#1673 and
+# emergent-company/emergent.memory.infra#1482.
 #
 # Fork PRs run a green no-op `ci`: every step is gated on
 # `github.event_name != 'pull_request' || head.repo.full_name == repository`, so
@@ -649,6 +659,282 @@ jobs:
         # listed in `ratchet_naming_test.go`'s `committedFixtureGuards`, which
         # fails if the selection stops reaching it (#1085, #1087).
         run: go test -run 'Ratchet' ./...
+      # ── The Go lint gates, in the required `ci` context (infra #1482) ─────────
+      #
+      # WHAT THIS PREVENTS. `server.yml` and `cli.yml` have no `pull_request`
+      # trigger — the split keeps their DB-backed and cross-compile jobs off
+      # feature PRs — so `server / Lint` and `cli / Lint` ran only at the
+      # `dev -> main` promotion. Of the last 40 `promotion.yml` runs before this
+      # block, 7 failed and ALL 7 were one of those two jobs (5 × server, 2 ×
+      # cli), with findings that were already on `dev`: a `dev` commit landed
+      # green and the bill arrived at the cut, where the fix costs a new head, a
+      # new review marker and a full re-run of every suite. v0.109.0's promotion
+      # burned 68 min over 3 attempts while the finding took 3m49s to fix.
+      #
+      # WHY IN `ci` RATHER THAN A NEW REQUIRED CONTEXT. `ci` is already required
+      # on `dev` and `main` and already runs on `ubuntu-latest`, so this adds no
+      # context to maintain, no queue on the seven-slot `memory` pool (the reason
+      # the heavy suites are off feature PRs) and nothing to branch-protect. It
+      # is the same shape as the gateway block above: steps of the existing job.
+      #
+      # SCOPED, FAIL CLOSED, LIKE `Detect gateway scope`. Only pull requests are
+      # scoped; `ci` on `dev`/`main` runs the gates unscoped. The fork gate lives
+      # on the detection step (one place), and the steps below test only
+      # `steps.go-lint-scope.outputs.changed == 'true'`, which is empty when that
+      # step is skipped. A diff that cannot be computed runs the gates unscoped,
+      # never skips them. The scope is `apps/server apps/cli go.work` plus the
+      # three workflows: no PR can change server/cli Go code or the toolchain
+      # without touching the scope, and a PR that changes these checks is in
+      # scope by construction.
+      #
+      # ONE TOOLCHAIN, NOT TWO. `Setup Go` at the top of the job reads `go.work`,
+      # and go.work's `go` directive must be >= every module it `use`s, so today
+      # 1.26.6 covers both `apps/server` (1.26.6) and `apps/cli` (1.25.0) — the
+      # toolchains `server.yml`/`cli.yml` each install from their own go.mod. A
+      # second `actions/setup-go` would resolve the identical version, so this
+      # block deliberately relies on the job's one setup, as the gateway block
+      # does.
+      #
+      # `GOWORK: "off"` on the lint steps, as `server.yml` sets job-wide and
+      # `cli.yml` sets per step: both binaries ship from module mode, and
+      # workspace MVS would lint a dependency set the images never build.
+      # Nothing here is `continue-on-error`: a finding must red the required
+      # check, which is the whole point. Measured cost is in the step comments.
+      - name: Detect Go lint scope
+        id: go-lint-scope
+        # The fork gate lives here. The steps below carry only
+        # `steps.go-lint-scope.outputs.changed == 'true'`, which is empty (and so
+        # false) when this step is skipped — and it is skipped on exactly the
+        # condition the checkout they need is gated on.
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          emit() { printf 'changed=%s\n' "$1" >>"$GITHUB_OUTPUT"; }
+
+          # A push has no base to diff against, and `ci` on `dev`/`main` is
+          # expected to check the whole tree, so only pull requests are scoped.
+          if [ "$EVENT_NAME" != pull_request ]; then
+            emit true
+            echo "not a pull request: running the Go lint gates unscoped"
+            exit 0
+          fi
+
+          # Fork PRs never ran these steps -- the checkout they need is gated on
+          # the same expression -- so skipping them here keeps that, in one place.
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            emit false
+            echo "fork PR: skipping the Go lint gates, as before"
+            exit 0
+          fi
+
+          # FAILS CLOSED. A diff that cannot be computed (a missing base sha, a
+          # shallow checkout) runs the gates unscoped rather than skipping them:
+          # a scope guard that skips silently is exactly the #1482 failure mode.
+          if ! changed=$(git diff --name-only "${BASE_SHA}...HEAD" -- \
+              apps/server apps/cli go.work .github/workflows/ci.yml \
+              .github/workflows/server.yml .github/workflows/cli.yml); then
+            emit true
+            echo "cannot diff ${BASE_SHA}...HEAD: running the Go lint gates unscoped"
+            exit 0
+          fi
+
+          if [ -n "$changed" ]; then
+            emit true
+            echo "Go lint gates in scope:"
+            while IFS= read -r file; do printf '  %s\n' "$file"; done <<<"$changed"
+          else
+            emit false
+            echo "no Go-lint-scope change (apps/server, apps/cli, go.work, the workflows): skipping"
+          fi
+      - name: Install golangci-lint (server/cli lint)
+        if: steps.go-lint-scope.outputs.changed == 'true'
+        env:
+          # `pkg@version` must not resolve through the workspace: the pin is
+          # absolute, and module mode is how both `server.yml` and `cli.yml`
+          # install it.
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          # Run-scoped install dir: the hosted image's /usr/local/bin is
+          # read-only and $RUNNER_TEMP is per-job, the same reason the gateway
+          # block exports GOBIN. Same pin as `server.yml` and `cli.yml`
+          # (v2.13.2), so a PR-local run and the promotion agree.
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2
+          echo "GOBIN=$RUNNER_TEMP/bin" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: golangci-lint, server (new issues only)
+        if: steps.go-lint-scope.outputs.changed == 'true'
+        # COST (measured for infra #1482; the method is in the PR body). On a
+        # 4-CPU run with the module cache already warm from the "Go module file
+        # drift guard" above and an empty build+lint cache — the shape of a fresh
+        # `ubuntu-latest` runner — this step is ~5 min; fully cold on a 36-core
+        # machine it is ~1m40s. The ratchets below then cost seconds because this
+        # step warmed the lint cache, and the cli step is ~30 s. This is the
+        # block's dominant cost, and the price of not meeting the finding at the
+        # promotion cut instead.
+        working-directory: apps/server
+        env:
+          GOWORK: "off"
+          # Per-job cache dir, as `server.yml` uses: the default lives under
+          # HOME, which concurrent jobs on a shared runner would collide on.
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint-cache
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags --prune origin \
+              "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}" 2>/dev/null || true
+            BASE="origin/${GITHUB_BASE_REF}"
+          else
+            BASE="${BEFORE}"
+          fi
+          # A push that creates a ref has no `before` commit — GitHub sends the
+          # null SHA — and `workflow_dispatch` has none at all, so "new issues"
+          # has no meaning there: every pre-existing finding would be counted and
+          # the ratchet would fail on debt it exists to preserve. Skip only that
+          # case. The next push uses this commit as its base, so the baseline is
+          # kept, not reset.
+          #
+          # Any *other* unresolvable base is an error, not a skip: on a PR the
+          # base is `origin/${GITHUB_BASE_REF}`, which exists only because of the
+          # `git fetch ... || true` above — treating a failed fetch as "no base"
+          # would turn a red lint into a green one, and a finding skipped at PR
+          # time becomes baseline debt after merge.
+          case "$BASE" in
+            "" | 0000000000000000000000000000000000000000)
+              echo "::warning::no base commit (ref created by this push) — skipping the new-issues ratchet"
+              exit 0
+              ;;
+          esac
+          if ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
+            echo "::error::base '${BASE}' does not resolve, so the new-issues ratchet cannot run"
+            exit 1
+          fi
+          # `--allow-parallel-runners` drops golangci-lint's lock file. It is
+          # `os.TempDir()/golangci-lint.lock` — /tmp, which concurrent jobs on one
+          # host share, and GOLANGCI_LINT_CACHE does not move it. Safe here
+          # because the cache is per-job: the lock protects a cache nothing else
+          # writes.
+          #
+          # This is `server.yml`'s Lint step, verbatim apart from `GOWORK: off`
+          # being per step here. If one changes, change both.
+          golangci-lint run --allow-parallel-runners --new-from-rev="$BASE" ./...
+      - name: Architectural debt ratchet (server)
+        if: steps.go-lint-scope.outputs.changed == 'true'
+        working-directory: apps/server
+        env:
+          GOWORK: "off"
+        run: |
+          ./scripts/lint-ratchet.sh --self-test
+          ./scripts/lint-ratchet.sh
+      - name: Lint finding-count ratchet (server)
+        if: steps.go-lint-scope.outputs.changed == 'true'
+        # Pins the per-linter *total* (errcheck / staticcheck / unused) so the
+        # #853 baseline cannot drift back up. Cheap only in the sense that the
+        # cache is warm from the step above; like `server.yml` it runs without
+        # `--new-from-rev`, which is what makes it able to see the baseline.
+        working-directory: apps/server
+        env:
+          GOWORK: "off"
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint-cache
+        run: ./scripts/lint-ratchet.sh --lint-counts
+      - name: golangci-lint, cli (new issues only)
+        if: steps.go-lint-scope.outputs.changed == 'true'
+        # `cli.yml`'s Lint step, verbatim: `apps/cli` has no .golangci.yml (so
+        # the defaults apply) and links the local SDK/skillbundle through
+        # `replace` directives, hence `GOWORK: "off"`.
+        working-directory: apps/cli
+        env:
+          GOWORK: "off"
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint-cache
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags --prune origin \
+              "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}" 2>/dev/null || true
+            BASE="origin/${GITHUB_BASE_REF}"
+          else
+            BASE="${BEFORE}"
+          fi
+          case "$BASE" in
+            "" | 0000000000000000000000000000000000000000)
+              echo "::warning::no base commit (ref created by this push) — skipping the new-issues ratchet"
+              exit 0
+              ;;
+          esac
+          if ! git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
+            echo "::error::base '${BASE}' does not resolve, so the new-issues ratchet cannot run"
+            exit 1
+          fi
+          golangci-lint run --allow-parallel-runners --new-from-rev="$BASE" ./...
+      # The rest of `cli / Lint` is not lint: two installer image-pin guards.
+      # They are here so a pin bumped in `apps/cli` without the self-hosted
+      # compose files (or vice versa) is caught on the PR instead of at the
+      # promotion. Both steps are `cli.yml`'s steps verbatim; if one changes,
+      # change both.
+      - name: Verify xberg image pin is in sync
+        if: steps.go-lint-scope.outputs.changed == 'true'
+        working-directory: apps/cli
+        run: |
+          pin_matches() {
+            awk -v pin="$1" '
+              match($0, /^[[:space:]]*image:[[:space:]]+/) {
+                v = substr($0, RLENGTH + 1)
+                sub(/[[:space:]]+$/, "", v)
+                if (v == pin) found = 1
+              }
+              END { exit !found }
+            ' "$2"
+          }
+          PIN=$(grep -oP 'XbergImage\s*=\s*"\K[^"]+' internal/installer/templates.go)
+          if [ -z "${PIN}" ]; then
+            echo "ERROR: could not read XbergImage from internal/installer/templates.go"
+            exit 1
+          fi
+          echo "XbergImage pin: ${PIN}"
+          for f in ../../deploy/self-hosted/docker-compose.yml \
+                   ../../deploy/self-hosted/docker-compose.local.yml \
+                   ../../deploy/self-hosted/install-online.sh; do
+            if ! pin_matches "${PIN}" "${f}"; then
+              echo "ERROR: ${f} does not pin image: ${PIN}; bump it together with XbergImage"
+              exit 1
+            fi
+          done
+          echo "OK: all self-hosted static copies match XbergImage"
+      - name: Verify object-store image pin is in sync
+        if: steps.go-lint-scope.outputs.changed == 'true'
+        working-directory: apps/cli
+        run: |
+          pin_matches() {
+            awk -v pin="$1" '
+              match($0, /^[[:space:]]*image:[[:space:]]+/) {
+                v = substr($0, RLENGTH + 1)
+                sub(/[[:space:]]+$/, "", v)
+                if (v == pin) found = 1
+              }
+              END { exit !found }
+            ' "$2"
+          }
+          PIN=$(grep -oP 'ObjectStoreImage\s*=\s*"\K[^"]+' internal/installer/templates.go)
+          if [ -z "${PIN}" ]; then
+            echo "ERROR: could not read ObjectStoreImage from internal/installer/templates.go"
+            exit 1
+          fi
+          echo "ObjectStoreImage pin: ${PIN}"
+          for f in ../../deploy/self-hosted/docker-compose.yml \
+                   ../../deploy/self-hosted/docker-compose.local.yml \
+                   ../../deploy/self-hosted/install-online.sh \
+                   ../../e2e/docker-compose.yml; do
+            if ! pin_matches "${PIN}" "${f}"; then
+              echo "ERROR: ${f} does not pin image: ${PIN}; bump it together with ObjectStoreImage"
+              exit 1
+            fi
+          done
+          echo "OK: all self-hosted static copies match the object-store image pin"
       - name: Meta checks
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: 'echo "Meta CI: no meta checks remain in this repository."'
