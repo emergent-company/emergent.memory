@@ -1139,12 +1139,12 @@ The default window is the last 30 days (--days), and it may not exceed 366.`,
 			return json.NewEncoder(out).Encode(report)
 		}
 
-		fmt.Fprintf(out, "Skill loads — %s to %s\n", report.Since.Format("2006-01-02"), report.Until.Format("2006-01-02"))
-		fmt.Fprintf(out, "  %d loads · %d skills loaded · %d agents\n\n",
+		_, _ = fmt.Fprintf(out, "Skill loads — %s to %s\n", report.Since.Format("2006-01-02"), report.Until.Format("2006-01-02"))
+		_, _ = fmt.Fprintf(out, "  %d loads · %d skills loaded · %d agents\n\n",
 			report.Totals.Loads, report.Totals.SkillsLoaded, report.Totals.Agents)
 
 		if len(report.BySkill) > 0 {
-			fmt.Fprintln(out, "BY SKILL")
+			_, _ = fmt.Fprintln(out, "BY SKILL")
 			table := internalui.NewTable(internalui.TableConfig{Compact: true})
 			table.SetHeaders([]string{"NAME", "LOADS", "AGENTS", "LAST LOADED"})
 			for _, row := range report.BySkill {
@@ -1154,12 +1154,12 @@ The default window is the last 30 days (--days), and it may not exceed 366.`,
 				}
 				table.AddRow([]string{row.Name, strconv.FormatInt(row.Loads, 10), strconv.Itoa(row.Agents), last})
 			}
-			fmt.Fprint(out, table.Render())
-			fmt.Fprintln(out)
+			_, _ = fmt.Fprint(out, table.Render())
+			_, _ = fmt.Fprintln(out)
 		}
 
 		if len(report.ByAgent) > 0 {
-			fmt.Fprintln(out, "BY AGENT")
+			_, _ = fmt.Fprintln(out, "BY AGENT")
 			table := internalui.NewTable(internalui.TableConfig{Compact: true})
 			table.SetHeaders([]string{"AGENT", "LOADS", "SKILLS"})
 			for _, row := range report.ByAgent {
@@ -1173,14 +1173,14 @@ The default window is the last 30 days (--days), and it may not exceed 366.`,
 				}
 				table.AddRow([]string{name, strconv.FormatInt(row.Loads, 10), strconv.Itoa(row.Skills)})
 			}
-			fmt.Fprint(out, table.Render())
-			fmt.Fprintln(out)
+			_, _ = fmt.Fprint(out, table.Render())
+			_, _ = fmt.Fprintln(out)
 		}
 
 		if len(report.NeverLoaded) > 0 {
-			fmt.Fprintf(out, "NEVER LOADED (%d)\n", len(report.NeverLoaded))
+			_, _ = fmt.Fprintf(out, "NEVER LOADED (%d)\n", len(report.NeverLoaded))
 			for _, row := range report.NeverLoaded {
-				fmt.Fprintf(out, "  %s\n", row.Name)
+				_, _ = fmt.Fprintf(out, "  %s\n", row.Name)
 			}
 		}
 		return nil
