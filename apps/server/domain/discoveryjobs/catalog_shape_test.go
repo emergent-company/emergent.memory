@@ -92,6 +92,33 @@ func TestCatalogHintsCap(t *testing.T) {
 	}
 }
 
+// TestCatalogHintsOfferBeyondTheOldCeiling pins that the mint-time hint ceiling
+// is high enough to expose more than the previous fifteen canonical types: a
+// name the prompt never carries is a name the model has to invent, and the
+// alignment pass then has to rename it.
+func TestCatalogHintsOfferBeyondTheOldCeiling(t *testing.T) {
+	cat := &catalog.Catalog{}
+	for i := 0; i < 20; i++ {
+		cat.Types = append(cat.Types, catalog.Type{
+			Name:        fmt.Sprintf("WidgetType%02d", i),
+			Label:       "Widget type",
+			Description: "A widget.",
+			Labels:      []string{"widget"},
+			Parent:      "Thing",
+		})
+	}
+	svc := &Service{log: quietLogger(), catalogHints: true}
+	svc.catalog = cat
+
+	hints := svc.catalogHintsForBatch([]DocumentContent{{Filename: "w.md", Content: "widget widget widget"}}, "widgets", nil)
+	if len(hints) <= 15 {
+		t.Fatalf("hint count = %d, want more than the old ceiling of 15", len(hints))
+	}
+	if len(hints) > catalogHintLimit {
+		t.Fatalf("hint count = %d, want <= %d", len(hints), catalogHintLimit)
+	}
+}
+
 func TestCatalogHintQueryIsBounded(t *testing.T) {
 	docs := make([]DocumentContent, 0, 20)
 	long := strings.Repeat("entity ", 5000)

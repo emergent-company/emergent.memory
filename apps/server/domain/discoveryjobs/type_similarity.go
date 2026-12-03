@@ -2,6 +2,7 @@ package discoveryjobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -116,10 +117,34 @@ func (s *Service) taxonomyCategory(name string) (string, bool) {
 	return "", false
 }
 
+// typeSimilarityBatchTypes bounds how many discovered types one classification
+// call is asked about. The classifier renders every discovered type and every
+// candidate into one prompt and parses one JSON decision per discovered type, so
+// an unbounded call at production scale (hundreds of types) overran the model's
+// output budget and the decode failed — which used to discard the whole
+// alignment. Batching bounds both the prompt and the answer.
+const typeSimilarityBatchTypes = 40
+
+// typeAlignmentFailureReasons caps how many per-batch failure reasons one job
+// warning carries. The count of lost types is exact; the reasons are a sample,
+// because a provider outage would otherwise paste one error per batch into the
+// review card.
+const typeAlignmentFailureReasons = 5
+
 // mergeSemanticallySimilarTypes renames discovered types onto existing project
-// types when the classifier is confident they are the same concept. It only
-// runs for types the spelling resolver does not already cover, and is a no-op
-// when no TypeSimilarity is injected or there is nothing to compare against.
+// types when the classifier is confident they are the same concept. It is the
+// warning-less view of mergeSemanticallySimilarTypesWithWarning, for callers
+// (finalize paths) that have no job progress to attach a partial result to.
+func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []DiscoveredType, registered []string, current *DiscoveredSchemaSnapshot) []DiscoveredType {
+	out, _ := s.mergeSemanticallySimilarTypesWithWarning(ctx, types, registered, current)
+	return out
+}
+
+// mergeSemanticallySimilarTypesWithWarning is mergeSemanticallySimilarTypes plus
+// the warning a discovery run records when the classifier could not decide some
+// types. It only runs for types the spelling resolver does not already cover,
+// and is a no-op when no TypeSimilarity is injected or there is nothing to
+// compare against.
 //
 // The rename records the name the run proposed on DiscoveredType.ProposedName, so
 // the reconcile that follows can report a redefinition under both spellings. The
@@ -132,9 +157,15 @@ func (s *Service) taxonomyCategory(name string) (string, bool) {
 // does not make would silently change model input (and therefore what merges)
 // for the discovery run and for manual finalize. The parent edge is discovered
 // by the reconcile and the catalogue pass, not by this classifier.
-func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []DiscoveredType, registered []string, current *DiscoveredSchemaSnapshot) []DiscoveredType {
+//
+// The comparison is batched (typeSimilarityBatchTypes) and a batch whose answer
+// cannot be decoded is retried on halves, so one oversized answer costs its own
+// types instead of every type in the run. Whatever is still lost is returned as
+// the warning so the finished job reports it instead of reading as a clean
+// success.
+func (s *Service) mergeSemanticallySimilarTypesWithWarning(ctx context.Context, types []DiscoveredType, registered []string, current *DiscoveredSchemaSnapshot) ([]DiscoveredType, string) {
 	if s.typeSimilarity == nil || len(types) == 0 {
-		return types
+		return types, ""
 	}
 
 	existing := buildExistingTypes(registeredTypesFromNames(registered), current)
@@ -164,36 +195,12 @@ func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []Dis
 		}
 	}
 	if len(toResolve) == 0 {
-		return types
+		return types, ""
 	}
 
-	// Narrow the taxonomy candidates with the catalog's deterministic lexical
-	// resolution before calling the model: the classifier then only arbitrates
-	// the taxonomy types that actually lexically resemble a discovered name, so
-	// its prompt stays small as the catalog grows. If nothing lexically matches
-	// (an unusual name), fall back to the whole taxonomy to preserve recall.
-	taxonomyCandidates := s.taxonomy
-	if narrowed, ok := s.narrowTaxonomy(toResolve); ok {
-		taxonomyCandidates = narrowed
-	}
-
-	// A taxonomy type that is also already installed must not be offered twice;
-	// the project's installed entry is the one the classifier compares against.
-	candidates := append([]ExistingType(nil), existing...)
-	for _, tx := range taxonomyCandidates {
-		if installed[tx.Name] {
-			continue
-		}
-		candidates = append(candidates, tx)
-	}
-	if len(candidates) == 0 {
-		return types
-	}
-
-	matches, err := s.typeSimilarity.Resolve(ctx, toResolve, candidates)
-	if err != nil {
-		s.log.Warn("type similarity classification failed; keeping discovered names", logger.Error(err))
-		return types
+	matches, warning := s.resolveTypeSimilarity(ctx, toResolve, existing, installed)
+	if len(matches) == 0 {
+		return types, warning
 	}
 
 	out := make([]DiscoveredType, 0, len(types))
@@ -224,7 +231,100 @@ func (s *Service) mergeSemanticallySimilarTypes(ctx context.Context, types []Dis
 		}
 		out = append(out, t)
 	}
-	return out
+	return out, warning
+}
+
+// resolveTypeSimilarity classifies the unresolved types in bounded batches and
+// returns the confident matches plus a warning naming what could not be
+// classified. A decode failure (a truncated or malformed answer) is retried on
+// halved batches down to a single type; a transport or provider error is not
+// split, because halving every batch during an outage would multiply the failed
+// calls without changing the outcome.
+func (s *Service) resolveTypeSimilarity(ctx context.Context, discovered []DiscoveredType, existing []ExistingType, installed map[string]bool) (map[string]string, string) {
+	matches := make(map[string]string, len(discovered))
+	failed := 0
+	omitted := false
+	reasons := make([]string, 0, typeAlignmentFailureReasons)
+
+	var resolve func(group []DiscoveredType)
+	resolve = func(group []DiscoveredType) {
+		if len(group) == 0 {
+			return
+		}
+		candidates := s.similarityCandidates(group, existing, installed)
+		if len(candidates) == 0 {
+			return
+		}
+		got, err := s.typeSimilarity.Resolve(ctx, group, candidates)
+		if err == nil {
+			for name, match := range got {
+				if match != "" {
+					matches[name] = match
+				}
+			}
+			return
+		}
+		if _, isDecode := errors.AsType[*typeClassificationDecodeError](err); isDecode && len(group) > 1 {
+			mid := len(group) / 2
+			resolve(group[:mid])
+			resolve(group[mid:])
+			return
+		}
+		failed += len(group)
+		if len(reasons) < typeAlignmentFailureReasons {
+			if len(group) == 1 {
+				reasons = append(reasons, fmt.Sprintf("%s: %v", group[0].TypeName, err))
+			} else {
+				reasons = append(reasons, fmt.Sprintf("%d types: %v", len(group), err))
+			}
+		} else {
+			omitted = true
+		}
+		s.log.Warn("type similarity classification failed for a batch",
+			logger.Error(err),
+			slog.Int("types", len(group)))
+	}
+
+	for _, group := range chunkTypes(discovered, typeSimilarityBatchTypes) {
+		resolve(group)
+	}
+	if failed == 0 {
+		return matches, ""
+	}
+	return matches, typeAlignmentIncompleteMessage(failed, len(discovered), reasons, omitted)
+}
+
+// similarityCandidates builds the comparison set for one batch: the project's
+// installed types plus the taxonomy types this batch lexically resembles. When
+// narrowing finds nothing (an unusual name), the whole taxonomy is offered to
+// preserve recall. A taxonomy type the project already installed is not offered
+// twice; its installed entry is the one the classifier compares against.
+func (s *Service) similarityCandidates(batch []DiscoveredType, existing []ExistingType, installed map[string]bool) []ExistingType {
+	taxonomyCandidates := s.taxonomy
+	if narrowed, ok := s.narrowTaxonomy(batch); ok {
+		taxonomyCandidates = narrowed
+	}
+	candidates := append([]ExistingType(nil), existing...)
+	for _, tx := range taxonomyCandidates {
+		if installed[tx.Name] {
+			continue
+		}
+		candidates = append(candidates, tx)
+	}
+	return candidates
+}
+
+// typeAlignmentIncompleteMessage words the warning a run carries when the
+// classifier could not decide some discovered types. They are kept under the
+// invented name, so the run still produces a pack — the warning says how much
+// cross-project comparability it lost.
+func typeAlignmentIncompleteMessage(failed, total int, reasons []string, omitted bool) string {
+	msg := fmt.Sprintf("type alignment incomplete (%d of %d discovered types could not be classified): %s",
+		failed, total, strings.Join(reasons, "; "))
+	if omitted {
+		msg += "; further failures omitted"
+	}
+	return msg
 }
 
 // narrowTaxonomy resolves each unresolved discovered type against the catalog
@@ -350,6 +450,18 @@ func registeredTypesFromNames(names []string) []RegisteredType {
 	return out
 }
 
+// typeClassificationDecodeError marks a classifier answer that could not be
+// decoded — truncated or malformed JSON — as opposed to a transport failure.
+// Only this kind is retried on a split batch: a provider outage would be made
+// worse (and more expensive) by halving every batch.
+type typeClassificationDecodeError struct{ err error }
+
+func (e *typeClassificationDecodeError) Error() string {
+	return "parse type classification: " + e.err.Error()
+}
+
+func (e *typeClassificationDecodeError) Unwrap() error { return e.err }
+
 // classifierTypeSimilarity judges type equivalence with a generative model: one
 // batched classification per discovery run, returning a calibrated confidence
 // the merge gate uses. It is the "same concept?" decision a pure embedding
@@ -390,7 +502,7 @@ func (m *classifierTypeSimilarity) Resolve(ctx context.Context, discovered []Dis
 		} `json:"matches"`
 	}
 	if err := llmjson.Decode(clean, &result); err != nil {
-		return nil, fmt.Errorf("parse type classification: %w", err)
+		return nil, &typeClassificationDecodeError{err: err}
 	}
 
 	existingNames := make(map[string]bool, len(existing))
