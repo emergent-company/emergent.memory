@@ -1150,7 +1150,9 @@ The default window is the last 30 days (--days), and it may not exceed 366.`,
 			for _, row := range report.BySkill {
 				last := "—"
 				if row.LastLoadedAt != nil {
-					last = row.LastLoadedAt.Local().Format("2006-01-02")
+					// Days are UTC in the rollup; render the same axis the
+					// series and the window labels use.
+					last = row.LastLoadedAt.UTC().Format("2006-01-02")
 				}
 				table.AddRow([]string{row.Name, strconv.FormatInt(row.Loads, 10), strconv.Itoa(row.Agents), last})
 			}

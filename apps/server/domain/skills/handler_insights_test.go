@@ -68,6 +68,13 @@ func TestHandler_GetProjectSkillInsights_ReportAndWindow(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	narrow := decodeResponse[SkillInsights](t, rec)
 	assert.Len(t, narrow.Daily, 3)
+
+	// 366 UTC days inclusive is the cap (exactly 365 days of difference).
+	c, rec = insightsCtx(t, projectID, orgID, user,
+		"since=2025-01-01T00:00:00Z&until=2026-01-01T00:00:00Z")
+	require.NoError(t, h.GetProjectSkillInsights(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Len(t, decodeResponse[SkillInsights](t, rec).Daily, 366)
 }
 
 func TestHandler_GetProjectSkillInsights_RejectsBadWindow(t *testing.T) {
@@ -82,6 +89,8 @@ func TestHandler_GetProjectSkillInsights_RejectsBadWindow(t *testing.T) {
 		"malformed until":   "until=2026-01-01",
 		"since after until": "since=2026-02-01T00:00:00Z&until=2026-01-01T00:00:00Z",
 		"window too wide":   "since=2020-01-01T00:00:00Z&until=2026-01-01T00:00:00Z",
+		// One day over the 366-day cap (Dec 31 2024 → Jan 1 2026 is 366 days).
+		"window one day over the cap": "since=2024-12-31T00:00:00Z&until=2026-01-01T00:00:00Z",
 	}
 	for name, query := range cases {
 		t.Run(name, func(t *testing.T) {

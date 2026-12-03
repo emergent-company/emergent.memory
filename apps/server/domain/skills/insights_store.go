@@ -25,6 +25,10 @@ import (
 // argument, MCP skill-file-get). A file read is only possible after the body was
 // loaded, so counting it again would double-count the same decision.
 func (r *Repository) RecordSkillLoad(ctx context.Context, load SkillLoad) {
+	// No project, no row: the event's project drives the report, and the counter
+	// is keyed on it too. The one caller that can pass an empty project is an
+	// org-scoped MCP load served through a project in a different org, which has
+	// no project to attribute the load to (the skill is still served).
 	if load.SkillID == uuid.Nil || load.ProjectID == "" {
 		return
 	}
