@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -82,6 +83,15 @@ const (
 	// (30 pages of 100). A listing at the cap may have more files GitHub never
 	// returned, so the pull request diff cannot be certified complete.
 	githubPRFileListCap = 3000
+
+	// contentReadHeaderReserve is the room a contents-API file read keeps for its
+	// header and its resume trailer before it spends the rest of the budget on
+	// file bytes.
+	contentReadHeaderReserve = 1024
+
+	// minContentChunkBytes is the smallest slice of a file this tool emits. A
+	// configured result bound that cannot fit it is reported instead of looping.
+	minContentChunkBytes = 256
 )
 
 // commitSHARe pins head_sha to a commit id before it reaches a URL path or the
@@ -643,6 +653,13 @@ func (h *ReviewToolHandler) executePRDiff(ctx context.Context, client *githubapp
 	if err != nil {
 		return nil, err
 	}
+	contentRange, err := contentRangeArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	if contentRange.set && selection == nil {
+		return nil, apperror.NewValidation("github app tool: offset and limit read one file through the contents API and require path=<file> naming exactly one changed file")
+	}
 	// list_files is the reader's way out of a truncated payload: truncation
 	// reaches the model only as text (the agent harness drops structuredContent),
 	// so a cut read must be able to enumerate the changed files it never saw. A
@@ -670,7 +687,10 @@ func (h *ReviewToolHandler) executePRDiff(ctx context.Context, client *githubapp
 		}
 	}
 	if ok && number > 0 {
-		return h.executePullRequestDiff(ctx, client, projectID, repo, resolved, number, headSHA, selection, listFiles, listOffset)
+		return h.executePullRequestDiff(ctx, client, projectID, repo, resolved, number, headSHA, selection, listFiles, listOffset, contentRange)
+	}
+	if contentRange.set {
+		return nil, apperror.NewValidation("github app tool: offset and limit read a pull request file through the contents API; pass the pull request number to use them")
 	}
 	return h.executeCommitDiff(ctx, client, repo, resolved, headSHA, selection, listFiles, listOffset)
 }
@@ -686,7 +706,7 @@ func (h *ReviewToolHandler) executePRDiff(ctx context.Context, client *githubapp
 // evidence, so it cannot authorize github-review-submit (#1006); the agent
 // finishes a large change with the path/files selection, which records per-file
 // evidence, and submit accepts the union once every changed file is read in full.
-func (h *ReviewToolHandler) executePullRequestDiff(ctx context.Context, client *githubapp.Client, projectID, repo string, resolved *resolvedReviewSource, number int, headSHA string, selection map[string]struct{}, listFiles bool, listOffset int) (*mcp.ToolResult, error) {
+func (h *ReviewToolHandler) executePullRequestDiff(ctx context.Context, client *githubapp.Client, projectID, repo string, resolved *resolvedReviewSource, number int, headSHA string, selection map[string]struct{}, listFiles bool, listOffset int, contentRange contentRange) (*mcp.ToolResult, error) {
 	state, err := client.GetPullRequest(ctx, repo, number)
 	if err != nil {
 		return nil, err
@@ -710,6 +730,26 @@ func (h *ReviewToolHandler) executePullRequestDiff(ctx context.Context, client *
 			return nil, apperror.NewValidationf("github app tool: list_offset %d is past the last of %d changed files", listOffset, len(files))
 		}
 		return h.fileListResult(headSHA, files, len(files) >= githubPRFileListCap, listOffset, resolved)
+	}
+
+	// A changed file whose patch GitHub withheld or that no selection can render
+	// still exists at this head. When the caller selects it by path, read its body
+	// from the contents API: that is the only read that can show a large added
+	// file's content, and without it such a pull request could never be approved
+	// (#1821). The contents read is deliberately per-file: a hidden fetch for
+	// every withheld file in an unfiltered read would spend the payload on content
+	// the caller did not ask for.
+	if selection != nil {
+		fallback := contentFallbackFiles(files, selection, h.diffTextBudget())
+		switch {
+		case len(fallback) > 1 || (len(fallback) == 1 && len(selection) > 1):
+			return nil, apperror.NewValidationf("github app tool: %s has no patch GitHub returns, so it is read through the contents API; read it on its own with github-pr-diff path=%q (add offset=<byte> to continue a file larger than the result budget), then read the other selected files separately", summarizedFiles(fallback), fallback[0].Filename)
+		case len(fallback) == 1:
+			return h.executeFileContentRead(ctx, client, repo, number, headSHA, fallback[0], contentRange, resolved)
+		}
+		if contentRange.set {
+			return nil, apperror.NewValidationf("github app tool: offset and limit read a file through the contents API and apply only to a file GitHub returned no renderable patch for; %s can be read with path/files as usual", summarizedNames(selectionNames(files, selection)))
+		}
 	}
 
 	title := strings.TrimSpace(state.Title)
@@ -772,6 +812,198 @@ func (h *ReviewToolHandler) executeCommitDiff(ctx context.Context, client *githu
 	// renderBounded attached the source attribution and measured the result with
 	// it, so nothing here may grow the payload past the executor's bound (#1124).
 	return result, nil
+}
+
+// contentRange is the optional byte range of a file read through the repository
+// contents API. It is only meaningful with a single path selection of a file
+// whose diff patch GitHub withheld or that no selection can render.
+type contentRange struct {
+	offset int
+	limit  int
+	set    bool
+}
+
+// contentRangeArgs parses the optional offset/limit arguments. They read a byte
+// range: a withheld file can be far larger than one tool result, and the reader
+// continues it with the offset the previous read names.
+func contentRangeArgs(args map[string]any) (contentRange, error) {
+	offset, hasOffset := intArg(args, "offset")
+	limit, hasLimit := intArg(args, "limit")
+	if !hasOffset && !hasLimit {
+		return contentRange{}, nil
+	}
+	if hasOffset && offset < 0 {
+		return contentRange{}, apperror.NewValidationf("github app tool: offset %d is negative", offset)
+	}
+	if hasLimit && limit <= 0 {
+		return contentRange{}, apperror.NewValidationf("github app tool: limit %d must be a positive byte count", limit)
+	}
+	return contentRange{offset: offset, limit: limit, set: true}, nil
+}
+
+// contentFallbackFiles reports the selected files that provably carry content
+// yet have no patch this tool can render: GitHub withheld it (a diff over its
+// patch-size limit) or the patch alone exceeds the whole-result budget. A
+// removal has no body at the reviewed head and a content-free file has nothing
+// to read, so neither is a contents-API read.
+func contentFallbackFiles(files []githubapp.CommitFile, selection map[string]struct{}, wholeBudget int) []githubapp.CommitFile {
+	out := make([]githubapp.CommitFile, 0, len(selection))
+	for _, file := range files {
+		if _, ok := selection[file.Filename]; !ok {
+			continue
+		}
+		if file.Status == "removed" || diffContentFree(file) {
+			continue
+		}
+		if !patchWithheld(file) && diffPatchRenderable(file, wholeBudget) {
+			continue
+		}
+		out = append(out, file)
+	}
+	return out
+}
+
+// selectionNames names the selected changed files in listing order, for a
+// validation error.
+func selectionNames(files []githubapp.CommitFile, selection map[string]struct{}) []string {
+	names := make([]string, 0, len(selection))
+	for _, file := range files {
+		if _, ok := selection[file.Filename]; ok {
+			names = append(names, file.Filename)
+		}
+	}
+	return names
+}
+
+// executeFileContentRead renders one changed file's body through the repository
+// contents API. GitHub omits the `patch` of a diff over its patch-size limit, and
+// no selection can render a patch larger than the whole-result budget, so before
+// this a large added file (a generated catalog snapshot, a long skill document)
+// was unreadable and its pull request could never be approved (#1821).
+//
+// The body is rendered in byte ranges that fit the result budget. Each range is
+// recorded as coverage for the file, and the per-file evidence key is marked only
+// once the recorded ranges cover the whole body, so a partial read can never be
+// certified as complete. A file larger than the read bound, or one whose bytes
+// are not text, is refused: no read here can show it, so no verdict may name it.
+func (h *ReviewToolHandler) executeFileContentRead(ctx context.Context, client *githubapp.Client, repo string, number int, headSHA string, file githubapp.CommitFile, rng contentRange, resolved *resolvedReviewSource) (*mcp.ToolResult, error) {
+	name := sanitizeDiffPath(file.Filename)
+	content, err := client.GetFileContent(ctx, repo, file.Filename, headSHA)
+	if err != nil {
+		return nil, fmt.Errorf("github app tool: read %s at %s through the contents API: %w", name, headSHA, err)
+	}
+	if content == nil {
+		return nil, apperror.NewValidationf("github app tool: the contents API returned nothing for %s at %s", name, headSHA)
+	}
+	if content.TooLarge {
+		return nil, apperror.NewValidationf("github app tool: %s at %s is larger than this tool's file read bound, so no read here can return it and no verdict can be recorded from it; split the file or review a smaller change", name, headSHA)
+	}
+	data := content.Data
+	size := len(data)
+	if size == 0 {
+		return nil, apperror.NewValidationf("github app tool: %s at %s is empty at the reviewed head; there is no content to read", name, headSHA)
+	}
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return nil, apperror.NewValidationf("github app tool: GitHub withheld the patch for %s and its body is not text (binary content), so it cannot be read as a reviewable file here", name)
+	}
+	start := rng.offset
+	if start >= size {
+		return nil, apperror.NewValidationf("github app tool: offset %d is at or past the end of %s (%d bytes)", start, name, size)
+	}
+	chunk := h.diffTextBudget() - contentReadHeaderReserve
+	if chunk < minContentChunkBytes {
+		chunk = minContentChunkBytes
+	}
+	if rng.set && rng.limit > 0 && rng.limit < chunk {
+		chunk = rng.limit
+	}
+	textLimit := h.diffTextBudget()
+	key := diffFileEvidenceKey(repo, number, headSHA, file.Filename)
+
+	var result *mcp.ToolResult
+	var end int
+	for attempt := 0; attempt < 8; attempt++ {
+		end = start + chunk
+		if end > size {
+			end = size
+		}
+		text := contentReadText(repo, number, headSHA, name, file, data, start, end, resolved)
+		candidate := contentReadResult(headSHA, file.Filename, start, end, size, text, resolved)
+		over := len(text) - textLimit
+		if h.maxResultBytes > 0 {
+			if raw, marshalErr := json.Marshal(candidate); marshalErr == nil && len(raw) > h.maxResultBytes {
+				if shrink := len(raw) - h.maxResultBytes + maxResultEnvelopeBytes; shrink > over {
+					over = shrink
+				}
+			}
+		}
+		if over <= 0 {
+			result = candidate
+			break
+		}
+		if chunk-over < minContentChunkBytes {
+			break
+		}
+		chunk -= over + 64
+	}
+	if result == nil {
+		return nil, apperror.NewValidationf("github app tool: the configured result bound cannot fit a readable slice of %s (%d bytes); raise the MCP tool result bound for %s", name, size, toolPRDiff)
+	}
+
+	mcp.MarkRunEvidenceRange(ctx, key, start, end)
+	fileComplete := start == 0 && end == size
+	if !fileComplete && mcp.RunHasEvidenceCoverage(ctx, key, size) {
+		fileComplete = true
+	}
+	if fileComplete {
+		mcp.MarkRunEvidence(ctx, key)
+	}
+	result.StructuredContent["fileComplete"] = fileComplete
+	return result, nil
+}
+
+// contentReadText renders the model-visible text of one contents-API slice,
+// including the offset that continues a file larger than the result budget.
+func contentReadText(repo string, number int, headSHA, name string, file githubapp.CommitFile, data []byte, start, end int, resolved *resolvedReviewSource) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "pull request %s#%d at %s\nfile %s (%s, +%d/-%d): GitHub returned no patch for this file, so this is its body through the contents API\n", repo, number, headSHA, name, file.Status, file.Additions, file.Deletions)
+	if start > 0 || end < len(data) {
+		fmt.Fprintf(&b, "bytes [%d,%d) of %d\n", start, end, len(data))
+	} else {
+		fmt.Fprintf(&b, "the whole file (%d bytes)\n", len(data))
+	}
+	if attribution := resolved.attribution(); attribution != "" {
+		fmt.Fprintf(&b, "source: %s\n", attribution)
+	}
+	b.WriteString("\n")
+	b.Write(data[start:end])
+	b.WriteString("\n")
+	if end < len(data) {
+		fmt.Fprintf(&b, "\n… read %d of %d bytes of %s. Call github-pr-diff again with path=%q and offset=%d to continue; the file counts as read only once every byte range has been returned.\n", end, len(data), name, name, end)
+	}
+	return b.String()
+}
+
+// contentReadResult builds the tool result for one contents-API slice. The
+// structured flags describe this payload; fileComplete (set by the caller after
+// the coverage union is checked) describes the file.
+func contentReadResult(headSHA, filename string, start, end, size int, text string, resolved *resolvedReviewSource) *mcp.ToolResult {
+	complete := start == 0 && end == size
+	return withResolvedSource(&mcp.ToolResult{
+		Content: []mcp.ContentBlock{{Type: "text", Text: text}},
+		StructuredContent: map[string]any{
+			"sha":         headSHA,
+			"files":       1,
+			"file":        filename,
+			"contentRead": true,
+			"partial":     true,
+			"size":        size,
+			"offset":      start,
+			"end":         end,
+			"complete":    complete,
+			"truncated":   end < size,
+		},
+	}, resolved)
 }
 
 // fileListResult renders the changed paths of the reviewed object with no patch
@@ -1299,7 +1531,7 @@ func renderDiffFiles(sha, header string, files []githubapp.CommitFile, selection
 			if file.Status == "removed" {
 				fmt.Fprintf(&b, "… patch unavailable for %s (%s, +%d/-%d): GitHub returned no patch for this deletion. The removed lines are the file at the base revision and no added content is hidden, so it is reported as a gap and does not refuse a verdict\n\n", name, file.Status, file.Additions, file.Deletions)
 			} else {
-				fmt.Fprintf(&b, "… patch unavailable for %s (%s, +%d/-%d): GitHub did not return it and no read through this tool can render it; split the change so the patch is returned\n\n", name, file.Status, file.Additions, file.Deletions)
+				fmt.Fprintf(&b, "… patch unavailable for %s (%s, +%d/-%d): GitHub did not return a patch this tool can render. Call github-pr-diff with path=%q to read the whole file from the contents API (add offset=<byte> to continue a file larger than the result budget)\n\n", name, file.Status, file.Additions, file.Deletions, name)
 			}
 		case !complete && selection != nil:
 			// Re-reading the same file cannot help: it alone exceeds the
@@ -1607,15 +1839,18 @@ func (h *ReviewToolHandler) executeReviewSubmit(ctx context.Context, client *git
 // produce, then marks the aggregate key so a later submit in the same run does
 // not repeat the check.
 //
-// Files no re-read can produce -- GitHub withholds the patch for a binary file,
-// a mode-only edit, an empty file and a diff over its patch limit, and a patch
-// larger than the whole-result budget cannot be rendered by any selection -- are
-// reported back as gaps and never count as read, but they do not refuse the
-// verdict: one binary asset must not make every pull request that contains it
-// unapprovable, which would be a release-blocking denial of service reachable by
-// any contributor (#1037). The caller names the gap on the check and in the
-// review. A genuinely empty pull request is still a terminal, unapprovable head:
-// the gate is moved out of pending and the caller gets a validation error.
+// Content-free files -- a binary asset GitHub cannot diff, a mode-only edit, an
+// empty file, a rename with no changed lines, and a removal whose diff no read
+// can render -- are reported back as gaps and never count as read, but they do
+// not refuse the verdict: one binary asset must not make every pull request that
+// contains it unapprovable, which would be a release-blocking denial of service
+// reachable by any contributor (#1037). A content-bearing file whose patch
+// GitHub withheld or that no selection can render is different: it is readable
+// through the repository contents API, so it is a required read and refuses the
+// verdict until the run has read it (#1821). The caller names every gap on the
+// check and in the review. A genuinely empty pull request is still a terminal,
+// unapprovable head: the gate is moved out of pending and the caller gets a
+// validation error.
 func (h *ReviewToolHandler) requireCompleteDiffRead(ctx context.Context, client *githubapp.Client, projectID, repo string, number int, headSHA string) ([]string, error) {
 	files, err := client.ListPullRequestFiles(ctx, repo, number)
 	if err != nil {
@@ -1633,7 +1868,6 @@ func (h *ReviewToolHandler) requireCompleteDiffRead(ctx context.Context, client 
 	budget := h.diffTextBudget()
 	unread := make([]string, 0)
 	gaps := make([]string, 0)
-	blocked := make([]string, 0)
 	for _, file := range files {
 		if mcp.RunHasEvidence(ctx, diffFileEvidenceKey(repo, number, headSHA, file.Filename)) {
 			continue
@@ -1657,19 +1891,19 @@ func (h *ReviewToolHandler) requireCompleteDiffRead(ctx context.Context, client 
 			gaps = append(gaps, file.Filename)
 		case patchWithheld(file) || !diffPatchRenderable(file, budget):
 			// Content exists -- GitHub omitted the patch for a diff over its limit,
-			// or the patch alone exceeds this tool's result budget -- and no read
-			// here can show it. Fail closed: approving a source change nobody saw
-			// is worse than refusing the verdict, and the reply names the remedy.
-			blocked = append(blocked, file.Filename)
+			// or the patch alone exceeds this tool's result budget -- so no patch
+			// read here can show it. It is still readable: github-pr-diff
+			// path=<file> falls back to the repository contents API (#1821), so
+			// this is a required read, not a permanent block. Refusing the verdict
+			// until the file is actually read keeps the fail-closed property: a
+			// source change nobody saw is still never approved.
+			unread = append(unread, file.Filename)
 		default:
 			unread = append(unread, file.Filename)
 		}
 	}
-	if len(blocked) > 0 {
-		return gaps, apperror.NewValidationf("github app tool: pull request %s#%d at head %s changes %s, whose patches GitHub does not return or that exceed this tool's result budget; no read here can show that content, so no verdict can be recorded from it. Split the change so each patch is returned, then review the new head", repo, number, headSHA, summarizedNames(blocked))
-	}
 	if len(unread) > 0 {
-		return gaps, apperror.NewValidationf("github app tool: the github-pr-diff result for %s#%d@%s was truncated or partial; this run did not fully read %s. Re-fetch each of those files with github-pr-diff path=<file> (or files=[...]) and read every changed file before submitting", repo, number, headSHA, summarizedNames(unread))
+		return gaps, apperror.NewValidationf("github app tool: this run did not fully read every changed file of %s#%d@%s: %s. Re-fetch each of those with github-pr-diff path=<file> (or files=[...]) and read every changed file before submitting; a file whose patch GitHub withheld is read through the contents API, in byte ranges when it is larger than the result budget", repo, number, headSHA, summarizedNames(unread))
 	}
 	if len(gaps) == 0 {
 		// Only a diff with no reported gap is fully accounted for; keeping this
