@@ -1665,3 +1665,421 @@ objectTypeSchemas:
       description: Official website.
   required:
   - name
+- name: ApartmentComplex
+  label: Apartment Complex
+  description: A residential complex comprising several apartment buildings.
+  category: place
+  parent: Place
+  labels:
+  - apartment building
+  - apartment block
+  - residential complex
+  ui:
+    icon: tabler--building
+    color: '#A16207'
+  properties:
+    name:
+      type: string
+      description: The complex's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    number_of_units:
+      type: integer
+      title: Units
+      description: Number of accommodation units in the complex.
+      minimum: 0
+    pets_allowed:
+      type: boolean
+      title: Pets allowed
+      description: Whether the complex accepts pets.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: BoatTerminal
+  label: Boat Terminal
+  description: A terminal where ferries or other passenger boats dock.
+  category: place
+  parent: CivicStructure
+  labels:
+  - ferry terminal
+  - passenger terminal
+  - ferry port
+  ui:
+    icon: tabler--map-pin
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The terminal's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: CampingPitch
+  label: Camping Pitch
+  description: A single pitch for a tent or vehicle within a campsite.
+  category: travel
+  parent: Accommodation
+  labels:
+  - campsite pitch
+  - tent pitch
+  ui:
+    icon: tabler--map
+    color: '#D97706'
+  properties:
+    name:
+      type: string
+      description: The pitch's name or number.
+    address:
+      type: string
+      description: Street address, plot or human-readable location.
+    url:
+      type: url
+      description: Booking page or official website.
+  required:
+  - name
+- name: Cemetery
+  label: Cemetery
+  description: A cemetery or burial ground.
+  category: place
+  parent: CivicStructure
+  labels:
+  - graveyard
+  - burial ground
+  ui:
+    icon: tabler--map
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: The cemetery's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: Crematorium
+  label: Crematorium
+  description: A facility where remains are cremated.
+  category: place
+  parent: CivicStructure
+  labels:
+  - crematory
+  ui:
+    icon: tabler--building
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The crematorium's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: DefenceEstablishment
+  label: Defence Establishment
+  description: A military installation such as a base, garrison or naval yard.
+  category: government
+  parent: GovernmentBuilding
+  labels:
+  - military base
+  - army base
+  - naval base
+  - garrison
+  ui:
+    icon: tabler--shield
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: The establishment's name.
+    building_type:
+      type: string
+      description: Kind of installation, such as base, garrison or naval yard.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: GatedResidenceCommunity
+  label: Gated Residence Community
+  description: A residential community with controlled access.
+  category: place
+  parent: Place
+  labels:
+  - gated community
+  ui:
+    icon: tabler--users
+    color: '#78716C'
+  properties:
+    name:
+      type: string
+      description: The community's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    url:
+      type: url
+      description: Official website or resident portal.
+  required:
+  - name
+- name: LandmarksOrHistoricalBuildings
+  label: Landmark or Historical Building
+  description: A landmark, monument or historic building of public interest.
+  category: place
+  parent: Place
+  labels:
+  - historical landmark
+  - historic building
+  - heritage building
+  - monument
+  ui:
+    icon: tabler--building-bank
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: The landmark's or building's name.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    heritage_status:
+      type: string
+      title: Heritage status
+      description: Designation such as listed, scheduled, monument or none.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: LegislativeBuilding
+  label: Legislative Building
+  description: A building where a legislature meets.
+  category: government
+  parent: GovernmentBuilding
+  labels:
+  - parliament building
+  - capitol building
+  - legislature
+  ui:
+    icon: tabler--building-bank
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: The building's name.
+    building_type:
+      type: string
+      description: Kind of chamber, such as parliament, congress or assembly.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: PublicToilet
+  label: Public Toilet
+  description: A public toilet or restroom facility.
+  category: place
+  parent: CivicStructure
+  labels:
+  - restroom
+  - public restroom
+  - washroom
+  ui:
+    icon: tabler--building
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: The facility's name or description.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website or listing.
+  required:
+  - name
+- name: SchoolDistrict
+  label: School District
+  description: An administrative district responsible for its schools.
+  category: place
+  parent: AdministrativeArea
+  labels:
+  - school board
+  ui:
+    icon: tabler--school
+    color: '#059669'
+  properties:
+    name:
+      type: string
+      description: The district's name.
+    area_type:
+      type: string
+      title: Area type
+      description: Kind of district, such as unified, primary or secondary.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: SingleFamilyResidence
+  label: Single Family Residence
+  description: A residence designed for a single family.
+  category: place
+  parent: House
+  labels:
+  - single family home
+  - single family house
+  - detached house
+  ui:
+    icon: tabler--building
+    color: '#78716C'
+  properties:
+    name:
+      type: string
+      description: The residence's name or address label.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    number_of_rooms:
+      type: integer
+      title: Rooms
+      description: Number of rooms in the residence.
+      minimum: 0
+    area_m2:
+      type: number
+      title: Area (m²)
+      description: Floor area in square metres.
+      minimum: 0
+    year_built:
+      type: integer
+      title: Year built
+      description: Year the residence was built.
+    url:
+      type: url
+      description: Official website or listing.
+  required:
+  - name
+- name: Suite
+  label: Suite
+  description: A suite of connected rooms, typically in a hotel.
+  category: travel
+  parent: Accommodation
+  labels:
+  - hotel suite
+  - guest suite
+  ui:
+    icon: tabler--bed
+    color: '#B45309'
+  properties:
+    name:
+      type: string
+      description: The suite's name or number.
+    number_of_rooms:
+      type: integer
+      title: Rooms
+      description: Number of rooms in the suite.
+      minimum: 0
+    occupancy:
+      type: integer
+      title: Occupancy
+      description: Maximum number of guests.
+      minimum: 1
+    url:
+      type: url
+      description: Booking page or official website.
+  required:
+  - name
+- name: TaxiStand
+  label: Taxi Stand
+  description: A designated place where taxis wait for passengers.
+  category: place
+  parent: CivicStructure
+  labels:
+  - taxi rank
+  - cab stand
+  ui:
+    icon: tabler--car
+    color: '#CA8A04'
+  properties:
+    name:
+      type: string
+      description: The stand's name or location description.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable hours when taxis are present.
+    url:
+      type: url
+      description: Official website or listing.
+  required:
+  - name
+- name: TouristDestination
+  label: Tourist Destination
+  description: A place that attracts visitors, such as a resort or historic town.
+  category: travel
+  parent: Place
+  labels:
+  - holiday destination
+  ui:
+    icon: tabler--map-pin
+    color: '#F59E0B'
+  properties:
+    name:
+      type: string
+      description: The destination's name.
+    tourist_type:
+      type: string
+      title: Destination type
+      description: Kind of destination.
+      enum:
+      - resort
+      - city
+      - region
+      - landmark
+      - other
+    url:
+      type: url
+      description: Official tourism website.
+  required:
+  - name
