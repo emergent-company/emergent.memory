@@ -2013,12 +2013,15 @@ func (h *Handler) TraverseGraph(c *echo.Context) error {
 
 // ExtractionBacklog reports extraction output that is still stranded on
 // unmerged staging branches and therefore invisible to default graph reads.
+// The branch list is one page; pass next_cursor back as ?cursor= to continue.
 // @Summary      Extraction merge backlog
-// @Description  Returns the count of unmerged extraction branches and the live objects/relationships on them, plus whether the main graph is empty.
+// @Description  Returns the count of unmerged extraction branches and the live objects/relationships on them, plus whether the main graph is empty. The branch list is paged: pass next_cursor back as cursor.
 // @Tags         graph
 // @Produce      json
+// @Param        cursor query string false "next_cursor from a previous page"
+// @Param        limit query int false "Page size (default 200, max 500)"
 // @Success      200 {object} ExtractionBacklogResponse
-// @Failure      400 {object} apperror.Error "Invalid project"
+// @Failure      400 {object} apperror.Error "Invalid project or cursor"
 // @Router       /api/graph/extraction-backlog [get]
 // @Security     bearerAuth
 func (h *Handler) ExtractionBacklog(c *echo.Context) error {
@@ -2027,7 +2030,16 @@ func (h *Handler) ExtractionBacklog(c *echo.Context) error {
 		return apperror.ErrBadRequest.WithMessage("invalid project_id")
 	}
 
-	result, err := h.svc.ExtractionBacklog(c.Request().Context(), projectID)
+	q := ExtractionBacklogQuery{Cursor: c.QueryParam("cursor")}
+	if raw := c.QueryParam("limit"); raw != "" {
+		limit, convErr := strconv.Atoi(raw)
+		if convErr != nil || limit <= 0 {
+			return apperror.NewBadRequest("invalid limit: expected a positive integer")
+		}
+		q.Limit = limit
+	}
+
+	result, err := h.svc.ExtractionBacklogPage(c.Request().Context(), projectID, q)
 	if err != nil {
 		return err
 	}
@@ -2037,7 +2049,7 @@ func (h *Handler) ExtractionBacklog(c *echo.Context) error {
 // MergeExtractionBacklog merges pending extraction branches into the main graph
 // in bounded batches. The request is a dry run unless execute is explicitly true.
 // @Summary      Merge pending extraction branches
-// @Description  Merges up to `limit` unmerged extraction branches into the main graph using the non-destructive "partial" policy. Dry run unless execute=true. Repeat while branches_remaining > 0.
+// @Description  Merges up to `limit` unmerged extraction branches into the main graph using `policy` (default: the project's configured merge policy). Each result reports whether its branch was closed; repeat while branches_remaining > 0. Dry run unless execute=true.
 // @Tags         graph
 // @Accept       json
 // @Produce      json
