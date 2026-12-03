@@ -330,8 +330,24 @@ negotiates the extension nor advertises it.
 
 Tests: `mcpapps_test.go` — including the streamable `/api/mcp` endpoint end to
 end (negotiate, tool metadata, resource read) plus the Claude domain vector,
-per-host domain gating and tool annotations. The rendering itself is host-side and
-is not covered here.
+per-host domain gating and tool annotations.
+
+The render itself is covered too, as far as a host-free rig can go:
+`mcpapps_fixture_test.go` regenerates the exact served document into
+`apps/web-ui/tests/e2e/specs/js/fixtures/mcp-entity-card.html` (and fails when
+the committed copy drifts), and the hermetic Playwright spec
+`mcp-entity-card.spec.ts` loads it in Chromium with the pinned SDK import stubbed
+to a recording host. That executes the card, its escaping, the Relationships
+round-trip (`entity` `action=edges`) and the Open in Memory link:
+
+```sh
+go test ./domain/mcp -run TestMCPAppsEntityCardFixtureRatchet
+cd ../../web-ui/tests/e2e && npx playwright test --config=js-dom.config.ts mcp-entity-card.spec.ts
+```
+
+What a host-free rig cannot prove is the host side: Claude's sandbox origin
+(`_meta.ui.domain`), CSP enforcement, and how the host serves its palette. Those
+remain a manual check against a real host (issue #1869).
 
 ## Prompts (Guided Workflows)
 
