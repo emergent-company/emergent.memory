@@ -689,9 +689,12 @@ jobs:
       # `steps.go-lint-scope.outputs.changed == 'true'`, which is empty when that
       # step is skipped. A diff that cannot be computed runs the gates unscoped,
       # never skips them. The scope is `apps/server apps/cli go.work` plus the
-      # three workflows: no PR can change server/cli Go code or the toolchain
-      # without touching the scope, and a PR that changes these checks is in
-      # scope by construction.
+      # three workflows and `deploy/self-hosted`: no PR can change server/cli Go
+      # code or the toolchain without touching the scope, a PR that changes these
+      # checks is in scope by construction, and the cli installer pin guards read
+      # `deploy/self-hosted/*` (the compose files and `install-online.sh`), so
+      # those assets are an input to this block — a PR that bumps a pin there
+      # must run the guards that compare it with `apps/cli`'s templates.
       #
       # ONE TOOLCHAIN, NOT TWO. `Setup Go` at the top of the job reads `go.work`,
       # and go.work's `go` directive must be >= every module it `use`s, so today
@@ -743,7 +746,8 @@ jobs:
           # a scope guard that skips silently is exactly the #1482 failure mode.
           if ! changed=$(git diff --name-only "${BASE_SHA}...HEAD" -- \
               apps/server apps/cli go.work .github/workflows/ci.yml \
-              .github/workflows/server.yml .github/workflows/cli.yml); then
+              .github/workflows/server.yml .github/workflows/cli.yml \
+              deploy/self-hosted); then
             emit true
             echo "cannot diff ${BASE_SHA}...HEAD: running the Go lint gates unscoped"
             exit 0
@@ -755,7 +759,7 @@ jobs:
             while IFS= read -r file; do printf '  %s\n' "$file"; done <<<"$changed"
           else
             emit false
-            echo "no Go-lint-scope change (apps/server, apps/cli, go.work, the workflows): skipping"
+            echo "no Go-lint-scope change (apps/server, apps/cli, go.work, the workflows, deploy/self-hosted): skipping"
           fi
       - name: Install golangci-lint (server/cli lint)
         if: steps.go-lint-scope.outputs.changed == 'true'
