@@ -983,11 +983,12 @@ retires pairs whose endpoint is no longer a live head as `stale`.
 names that do not normalise to the same string — `Ignis` vs `Ignis Burner`,
 `Plant 7` vs `Plant 07`, a typo, a legal suffix — within one type. It is
 same-type only (a cross-type near-match is almost always two real things) and
-opt-in because it costs one vector index probe per anchor: the query walks up to
-`similar_max_anchors` embedded heads (default 2000, unseen anchors first so
-repeated runs reach the tail of a corpus) and keeps each head's `k` nearest
-same-type neighbours (default 5) that pass a lexical prefilter (trigram or
-substring containment) and a cosine-similarity floor (default 0.86). The pair
+opt-in because it costs one vector index probe per anchor: the query walks
+`similar_max_anchors` embedded heads (default 2000) per run in canonical-id
+order from a per-project watermark, so successive runs cover the corpus rather
+than re-reading its head, and keeps each head's `k` nearest same-type
+neighbours (default 5) that pass a lexical prefilter (trigram or substring
+containment) and a cosine-similarity floor (default 0.86). The pair
 carries `similarity`, so the decider sees the evidence. `max_pairs` is spent
 exact-bands-first; band 3 can never crowd an exact duplicate out of a run. The
 scheduler's hourly discovery reads the same switch per project from

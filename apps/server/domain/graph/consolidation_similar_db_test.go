@@ -248,6 +248,42 @@ func TestConsolidationSimilarQueueOrdersByScore(t *testing.T) {
 	require.InDelta(t, 0.90, float64(*all[2].Similarity), 0.001)
 }
 
+// TestConsolidationSimilarDiscoveryWalksAnchorsAcrossRuns pins the sweep
+// watermark: with an anchor budget smaller than the corpus, each run examines the
+// next slice of canonical ids (so the tail is reached), and once the sweep wraps a
+// further run changes nothing.
+func TestConsolidationSimilarDiscoveryWalksAnchorsAcrossRuns(t *testing.T) {
+	ctx, db, _, svc, pid := setupDeterministicMergeTest(t, "graph_consol_similar_walk")
+
+	// Three same-type pairs with an identical 0.9 score.
+	for _, typ := range []string{"AlphaType", "BravoType", "CharlieType"} {
+		slug := strings.ToLower(typ)
+		a := seedObject(t, ctx, svc, pid, typ, slug+"-one", typ+" one", nil)
+		b := seedObject(t, ctx, svc, pid, typ, slug+"-two", typ+" two", nil)
+		setHeadEmbedding(t, ctx, db, pid, a, simVec768(simDims(0, 10)...))
+		setHeadEmbedding(t, ctx, db, pid, b, simVec768(append(simDims(0, 9), 10)...))
+	}
+
+	opts := graph.ConsolidationDiscoveryOptions{
+		Similarity: graph.ConsolidationSimilarityOptions{Enabled: true, MaxAnchors: 2},
+	}
+
+	// Six embedded anchors, two per run: three runs cover the corpus.
+	total := 0
+	for run := 1; run <= 3; run++ {
+		res, err := svc.DiscoverConsolidationPairs(ctx, pid, opts)
+		require.NoError(t, err)
+		total += res.PairsProposedSimilar
+	}
+	require.Equal(t, 3, total, "the bounded walk must reach every pair across runs")
+
+	// The fourth run starts past the last anchor and finds nothing, resetting the
+	// watermark for the next sweep.
+	res, err := svc.DiscoverConsolidationPairs(ctx, pid, opts)
+	require.NoError(t, err)
+	require.Zero(t, res.PairsProposedSimilar)
+}
+
 // TestConsolidationSimilarDiscoveryDoesNotDowngradeExactPair pins the band
 // precedence on the queue side: a pair the exact bands already own keeps its
 // band and its decision even when the same two objects also pass the band-3
