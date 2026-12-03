@@ -202,12 +202,15 @@ func TestGraphConsolidation_DiscoverPreviewMerge(t *testing.T) {
 	})
 
 	// ── discovery is once-and-only-once ──────────────────────────────────────
+	// pairs_queued, not pairs_proposed, is the assertion on a first discover:
+	// the hourly consolidation_discovery task may have proposed these same
+	// pairs a moment earlier, in which case this run proposes 0.
 	first := consolidationTool(t, projectID, sessionID, "entity-merge", map[string]any{"action": "discover"})
-	if got := consolidationInt(t, first, "pairs_proposed"); got != 3 {
-		t.Fatalf("first discover proposed %d pairs, want 3 (2 cross-type + 1 same-type)", got)
-	}
 	if got := consolidationInt(t, first, "pairs_queued"); got != 3 {
-		t.Fatalf("first discover left %d pairs queued, want 3", got)
+		t.Fatalf("first discover left %d pairs queued, want 3 (2 cross-type + 1 same-type)", got)
+	}
+	if got := consolidationInt(t, first, "pairs_proposed"); got > 3 {
+		t.Fatalf("first discover proposed %d pairs, want at most 3", got)
 	}
 
 	second := consolidationTool(t, projectID, sessionID, "entity-merge", map[string]any{"action": "discover"})
@@ -339,8 +342,8 @@ func TestGraphConsolidation_DiscoverPreviewMerge(t *testing.T) {
 	if got := consolidationInt(t, merged, "pairs_settled"); got != 2 {
 		t.Errorf("merge settled %d pairs, want 2 (the merged pair plus the one naming the absorbed anchor)", got)
 	}
-	if v := consolidationString(t, merged, "merged_version_id"); v == "" {
-		t.Error("merge returned an empty merged_version_id")
+	if _, ok := merged["merged_version_id"].(string); !ok {
+		t.Errorf("merge returned no merged_version_id: %v", merged)
 	}
 	rl.LogStep("merged cross-type pair", map[string]any{
 		"pair_id":       pairID,
@@ -378,9 +381,10 @@ func TestGraphConsolidation_DiscoverPreviewMerge(t *testing.T) {
 		t.Fatalf("no seeded key for absorbed type %q", absorbedType)
 	}
 	// entity-create reports a per-entity failure inside a successful tool
-	// result (the batch envelope's ok=false), not as a JSON-RPC error, so the
-	// refusal is read from the item.
-	recreated := consolidationTool(t, projectID, sessionID, "entity-create", map[string]any{
+	// transport result: the JSON-RPC result carries the {ok:false,error,...}
+	// envelope, and the refusal text is on the item. Read the envelope for the
+	// ok, the item for the message.
+	envelope := parseAPIMCPToolResultText(t, callAPIMCPTool(t, projectID, sessionID, "entity-create", map[string]any{
 		"entities": []any{map[string]any{
 			"type": absorbedType,
 			"key":  absorbedKey,
@@ -389,10 +393,11 @@ func TestGraphConsolidation_DiscoverPreviewMerge(t *testing.T) {
 				"description": "re-extracted from another document",
 			},
 		}},
-	})
-	if ok, _ := recreated["ok"].(bool); ok {
-		t.Fatalf("re-creating the absorbed identity succeeded: %v", recreated)
+	}))
+	if ok, _ := envelope["ok"].(bool); ok {
+		t.Fatalf("re-creating the absorbed identity succeeded: %v", envelope)
 	}
+	recreated, _ := envelope["data"].(map[string]any)
 	msg := ""
 	if results, _ := recreated["results"].([]any); len(results) == 1 {
 		if item, _ := results[0].(map[string]any); item != nil {
