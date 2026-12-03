@@ -641,7 +641,7 @@ templ WorkRulePage(data workRuleFormData) {
 							<span class="text-muted block text-xs">This rule registers the agent as a reviewer: it is offered as a reviewer for every matching object, and each lane it is given is an item of this rule's object type.</span>
 						</span>
 					</label>
-					<div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2" x-show="review" x-cloak>
+					<div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2" x-show="review" x-cloak style="display: none">
 						@form.FormControl("work-rule-review-subject", "Reviewed object type", form.LabelAbove, "The parent object reviewers are selected for, e.g. a pull request.", "", nil) {
 							<select id="work-rule-review-subject" name="ruleReviewSubjectType" class="select w-full">
 								<option value="">Choose a type…</option>
