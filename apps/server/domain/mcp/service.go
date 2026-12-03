@@ -221,6 +221,11 @@ type Service struct {
 	// back to the request-derived base URL.
 	publicBaseURL string
 
+	// webUIURL is the browser-facing origin (WEB_UI_URL, falling back to the
+	// app URL). MCP Apps render object links as absolute URLs into it, since the
+	// sandboxed view has no way to know the host's page origin.
+	webUIURL string
+
 	// Built-in OAuth authorization server advertisement (RFC 9728). When
 	// enabled, the protected-resource metadata lists this issuer so MCP clients
 	// can run the OAuth flow instead of being told to use a static token.
@@ -335,6 +340,7 @@ func NewService(p ServiceParams) *Service {
 		serverPort:                cfg.ServerPort,
 		internalBaseURL:           cfg.InternalBaseURL,
 		publicBaseURL:             strings.TrimRight(strings.TrimSpace(cfg.MCP.PublicURL), "/"),
+		webUIURL:                  cfg.FrontendURL(),
 		oauthASEnabled:            cfg.OAuthAS.Enabled,
 		oauthASIssuer:             strings.TrimRight(cfg.OAuthAS.IssuerURL, "/"),
 		journalSvc:                p.JournalSvc,

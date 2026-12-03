@@ -3,6 +3,8 @@ package discoveryjobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -495,5 +497,166 @@ func TestSemanticClassifierPromptCarriesNoParentHint(t *testing.T) {
 	existing := buildExistingTypes(registeredTypesFromNames([]string{"Movie"}), nil)
 	if existing[0].Parent != "" {
 		t.Fatalf("buildExistingTypes over names produced a parent: %+v", existing[0])
+	}
+}
+
+// TestClassifierTypeSimilarityMarksDecodeFailure pins the error kind the batched
+// aligner keys its split retry on: a malformed or truncated answer is a decode
+// failure, not a transport error, so it must be wrapped in
+// typeClassificationDecodeError.
+func TestClassifierTypeSimilarityMarksDecodeFailure(t *testing.T) {
+	m := NewClassifierTypeSimilarity(fakeComplete("this is not JSON"), 0.90, quietLogger())
+	_, err := m.Resolve(context.Background(),
+		[]DiscoveredType{{TypeName: "Company"}}, []ExistingType{{Name: "Organization"}})
+	if err == nil {
+		t.Fatal("malformed answer must be an error")
+	}
+	if _, ok := errors.AsType[*typeClassificationDecodeError](err); !ok {
+		t.Fatalf("error = %v, want a typeClassificationDecodeError", err)
+	}
+}
+
+// splittingTypeSimilarity fails any call whose batch is larger than maxBatch
+// with a decode error and matches everything in a smaller one, so a test can
+// prove the aligner retried a split batch instead of dropping the whole result.
+type splittingTypeSimilarity struct {
+	maxBatch int
+	calls    int
+}
+
+func (f *splittingTypeSimilarity) Resolve(_ context.Context, discovered []DiscoveredType, _ []ExistingType) (map[string]string, error) {
+	f.calls++
+	if len(discovered) > f.maxBatch {
+		return nil, &typeClassificationDecodeError{err: errors.New("unexpected end of JSON input")}
+	}
+	out := make(map[string]string, len(discovered))
+	for _, d := range discovered {
+		out[d.TypeName] = "Target"
+	}
+	return out, nil
+}
+
+func manyTypes(n int) []DiscoveredType {
+	out := make([]DiscoveredType, n)
+	for i := range out {
+		out[i] = DiscoveredType{TypeName: fmt.Sprintf("Type%03d", i)}
+	}
+	return out
+}
+
+// TestMergeSemanticallySimilarTypesBatchesAndRetriesSplit pins the fix for an
+// alignment pass that answered every discovered type in one call: the pass now
+// asks about a bounded batch, and a batch whose answer cannot be decoded is
+// retried on halves. Every type still aligns, and the recovered split is not
+// reported as a warning.
+func TestMergeSemanticallySimilarTypesBatchesAndRetriesSplit(t *testing.T) {
+	types := manyTypes(80)
+	fake := &splittingTypeSimilarity{maxBatch: 20}
+	svc := &Service{
+		typeSimilarity: fake,
+		taxonomy:       []ExistingType{{Name: "Target"}},
+		log:            quietLogger(),
+	}
+
+	out, warning := svc.mergeSemanticallySimilarTypesWithWarning(context.Background(), types, nil, nil)
+	if warning != "" {
+		t.Fatalf("a recovered split must not warn, got %q", warning)
+	}
+	if len(out) != len(types) {
+		t.Fatalf("aligned %d types, want %d", len(out), len(types))
+	}
+	for _, got := range out {
+		if got.TypeName != "Target" {
+			t.Fatalf("%s did not align after the split retry", got.TypeName)
+		}
+	}
+	if fake.calls <= 2 {
+		t.Fatalf("classifier calls = %d, want more than the two top-level batches (a split retry)", fake.calls)
+	}
+}
+
+// failingTypeSimilarity fails any batch containing failName with a decode
+// error; halving cannot shrink that batch away from the failing type.
+type failingTypeSimilarity struct {
+	failName string
+}
+
+func (f *failingTypeSimilarity) Resolve(_ context.Context, discovered []DiscoveredType, _ []ExistingType) (map[string]string, error) {
+	for _, d := range discovered {
+		if d.TypeName == f.failName {
+			return nil, &typeClassificationDecodeError{err: errors.New("unexpected end of JSON input")}
+		}
+	}
+	out := make(map[string]string, len(discovered))
+	for _, d := range discovered {
+		out[d.TypeName] = "Target"
+	}
+	return out, nil
+}
+
+// TestMergeSemanticallySimilarTypesWarnsOnLostType pins that a type the
+// classifier cannot classify after the split retry keeps its invented name and
+// is reported in the returned warning, while every other type still aligns.
+func TestMergeSemanticallySimilarTypesWarnsOnLostType(t *testing.T) {
+	types := manyTypes(80)
+	svc := &Service{
+		typeSimilarity: &failingTypeSimilarity{failName: "Type000"},
+		taxonomy:       []ExistingType{{Name: "Target"}},
+		log:            quietLogger(),
+	}
+
+	out, warning := svc.mergeSemanticallySimilarTypesWithWarning(context.Background(), types, nil, nil)
+	if !strings.Contains(warning, "1 of 80") {
+		t.Fatalf("warning = %q, want it to name 1 of 80 lost types", warning)
+	}
+	if !strings.Contains(warning, "Type000") {
+		t.Fatalf("warning = %q, want it to name the lost type", warning)
+	}
+	var target, lost int
+	for _, got := range out {
+		switch got.TypeName {
+		case "Target":
+			target++
+		case "Type000":
+			lost++
+		default:
+			t.Fatalf("unexpected type %q", got.TypeName)
+		}
+	}
+	if target != 79 || lost != 1 {
+		t.Fatalf("aligned=%d kept=%d, want 79 aligned and Type000 kept", target, lost)
+	}
+}
+
+// alwaysErrorTypeSimilarity fails every call with a non-decode error.
+type alwaysErrorTypeSimilarity struct{ calls int }
+
+func (f *alwaysErrorTypeSimilarity) Resolve(_ context.Context, _ []DiscoveredType, _ []ExistingType) (map[string]string, error) {
+	f.calls++
+	return nil, errors.New("provider timeout")
+}
+
+// TestMergeSemanticallySimilarTypesDoesNotSplitTransportErrors pins the other
+// half of the retry rule: a transport/provider error is not a decode failure, so
+// it is not split (which would multiply failed calls during an outage). The lost
+// batch is reported in the warning.
+func TestMergeSemanticallySimilarTypesDoesNotSplitTransportErrors(t *testing.T) {
+	types := manyTypes(80)
+	fake := &alwaysErrorTypeSimilarity{}
+	svc := &Service{
+		typeSimilarity: fake,
+		taxonomy:       []ExistingType{{Name: "Target"}},
+		log:            quietLogger(),
+	}
+
+	out, warning := svc.mergeSemanticallySimilarTypesWithWarning(context.Background(), types, nil, nil)
+	if fake.calls != 2 {
+		t.Fatalf("classifier calls = %d, want one per top-level batch (2)", fake.calls)
+	}
+	if !strings.Contains(warning, "80 of 80") {
+		t.Fatalf("warning = %q, want it to name all 80 lost types", warning)
+	}
+	if len(out) != len(types) {
+		t.Fatalf("kept %d types, want all %d under their invented names", len(out), len(types))
 	}
 }

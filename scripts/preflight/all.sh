@@ -57,6 +57,18 @@ status=0
 # job enforces it on the PR that breaks it, and it needs no workflow-file
 # change. registry-read-predicate.test.sh is its hermetic suite (stub `go`,
 # throwaway repo), so the guard cannot silently stop asserting either.
+# pr-go-test.sh is #1860: `server / Unit Tests` has no `pull_request` trigger,
+# so a branch that broke a unit test merged green and the failure surfaced at
+# the `dev -> main` cut (a real assertion failure in the window that motivated
+# the issue). The full suite is ~16 minutes on the seven-slot pool and stays a
+# promotion cost; the guard runs `go test -short` on the apps/server packages
+# the PR touches (plus the pinned cross-cutting invariant packages, whose tests
+# read source outside their own package), which is seconds on a warm cache. It
+# scopes itself from `origin/$GITHUB_BASE_REF`, which GitHub exports to every
+# step, so it needs no workflow-file change either. On a push there is no PR to
+# scope to and it skips: a push to `dev` still gets no unit-test run.
+# pr-go-test.test.sh pins the selector's fail-closed branches (an unresolvable
+# base must fail, not skip) with a throwaway repo and a stub `go`.
 # catalog-version.sh is #1419: the schemaorg pack version is the next unused
 # number, not a property of a branch, so two lanes opening on the same day both
 # picked 1.7.0 -- each green on its own tree, wrong only against the branch it
@@ -74,7 +86,7 @@ status=0
 # invert silently, and nothing in CI noticed when #1465 changed two of them. A
 # suite that pins those judgements has to run with the guard, or the next edit
 # to the exemption merges green and the collision the guard exists for returns.
-for script in catalog-version.sh catalog-version.test.sh base-check.sh base-check.test.sh fetch-hygiene.sh fetch-hygiene.test.sh version-drift.test.sh release-tag.sh release-tag.test.sh migration-number.sh go-decl-collision.sh go-decl-collision.test.sh gofmt-tracked.sh cli-skill-pin.sh skill-catalog-drift.sh docs-stale-paths.sh skip-census.sh mcp-authz.sh modelref-split.sh runrole-guard.sh schemadrift-guard.sh gitleaks-waivers.sh gitleaks-env-files.sh connector-lint-self-test.sh ui-guard.sh design-system.test.sh design-system.sh gh-pages-budget.sh type-root-literal.sh fx-graph.test.sh fx-graph.sh registry-read-predicate.test.sh registry-read-predicate.sh; do
+for script in catalog-version.sh catalog-version.test.sh base-check.sh base-check.test.sh fetch-hygiene.sh fetch-hygiene.test.sh version-drift.test.sh release-tag.sh release-tag.test.sh migration-number.sh go-decl-collision.sh go-decl-collision.test.sh gofmt-tracked.sh cli-skill-pin.sh skill-catalog-drift.sh docs-stale-paths.sh skip-census.sh mcp-authz.sh modelref-split.sh runrole-guard.sh schemadrift-guard.sh gitleaks-waivers.sh gitleaks-env-files.sh connector-lint-self-test.sh ui-guard.sh design-system.test.sh design-system.sh gh-pages-budget.sh type-root-literal.sh fx-graph.test.sh fx-graph.sh registry-read-predicate.test.sh registry-read-predicate.sh pr-go-test.test.sh pr-go-test.sh; do
   echo "==> $script"
   if bash "$dir/$script"; then
     echo "==> $script PASSED"
@@ -192,4 +204,4 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness)"
+echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests)"
