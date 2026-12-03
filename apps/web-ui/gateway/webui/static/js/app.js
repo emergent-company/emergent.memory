@@ -884,6 +884,7 @@
     review: "review",
     revision: "revision",
     blocked: "blocked",
+    cancelled: "cancelled",
     done: "done",
   };
 
@@ -910,11 +911,13 @@
      that implements it, or "" when the pair is not a move at all. Statuses
      resolve through the board's configured work-path mapping (sm), so a
      custom-mapped board exposes the same transitions as the default one:
-       blocked -> ready     execute/retry  POST .../retry
-       review  -> done      approve        POST .../approve
-       *       -> blocked   cancel         POST .../cancel   (not from done)
-       review  -> revision  request changes: needs feedback, so open the item
-                            action dialog rather than firing a blind POST.
+       blocked   -> ready     execute/retry  POST .../retry
+       review    -> done      approve        POST .../approve
+       *         -> cancelled cancel         POST .../cancel   (not from done)
+       *         -> blocked   plain status write: blocked is a failure lane, not
+                                a human cancel (issue #1816)
+       review    -> revision  request changes: needs feedback, so open the item
+                              action dialog rather than firing a blind POST.
      Every other lane pair is a plain status change ("status"): the lanes are
      rendered from the compiled schema, and the exact-status endpoint validates
      them against the item's type. This is what makes a custom-status board
@@ -932,7 +935,7 @@
     if (from === sm.blocked && to === sm.ready) return "retry";
     if (from === sm.review && to === sm.done) return "approve";
     if (from === sm.review && to === sm.revision) return "dialog";
-    if (to === sm.blocked && from !== sm.done) return "cancel";
+    if (to === sm.cancelled && from !== sm.done) return "cancel";
     return "status";
   }
 

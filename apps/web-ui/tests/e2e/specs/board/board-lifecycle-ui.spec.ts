@@ -13,7 +13,7 @@ import {
 // Full lifecycle of one board work item, seeded directly through the memory API
 // (a board-enabled object type + one object) and then driven through the real
 // /board UI: render → approve (review→done) → retry (blocked→ready) → reassign
-// (assignee) → cancel (→blocked). No reaction agent is created, so nothing
+// (assignee) → cancel (→cancelled). No reaction agent is created, so nothing
 // auto-runs and the item's status is only ever moved by this spec — the human
 // actions resolve their transitions against the built-in status defaults
 // (workConfigOf(nil) in domain/agents).
@@ -221,14 +221,14 @@ test.describe.serial('board work-item lifecycle', () => {
     expect((await workItem(page)).assignee).toBe(target);
   });
 
-  test('cancel moves the item to blocked', async ({ page }) => {
+  test('cancel moves the item to cancelled, not blocked', async ({ page }) => {
     await goto(page, '/work/board');
     await openPreview(page);
 
     await previewActions(page).getByRole('button', { name: 'Cancel' }).click();
     await expect(page.locator('#object-preview-panel')).toHaveAttribute('aria-hidden', 'true');
 
-    await expect(cardIn(page, 'blocked')).toBeVisible();
-    expect((await workItem(page)).status).toBe('blocked');
+    await expect(cardIn(page, 'cancelled')).toBeVisible();
+    expect((await workItem(page)).status).toBe('cancelled');
   });
 });

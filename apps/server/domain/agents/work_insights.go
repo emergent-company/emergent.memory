@@ -67,6 +67,7 @@ func resolveWorkPhases(defs []*AgentDefinition) AgentWorkStatusConfig {
 	review := map[string]struct{}{}
 	revision := map[string]struct{}{}
 	blocked := map[string]struct{}{}
+	cancelled := map[string]struct{}{}
 	done := map[string]struct{}{}
 	add := func(set map[string]struct{}, v string) {
 		if v != "" {
@@ -83,6 +84,7 @@ func resolveWorkPhases(defs []*AgentDefinition) AgentWorkStatusConfig {
 		add(review, s.Review)
 		add(revision, s.Revision)
 		add(blocked, s.Blocked)
+		add(cancelled, s.Cancelled)
 		add(done, s.Done)
 	}
 	m := AgentWorkStatusConfig{}
@@ -100,6 +102,9 @@ func resolveWorkPhases(defs []*AgentDefinition) AgentWorkStatusConfig {
 	}
 	if v, ok := soleStatusValue(blocked); ok {
 		m.Blocked = v
+	}
+	if v, ok := soleStatusValue(cancelled); ok {
+		m.Cancelled = v
 	}
 	if v, ok := soleStatusValue(done); ok {
 		m.Done = v
@@ -220,7 +225,7 @@ var workItemBacklogBucketNames = []string{"0-7", "8-30", "31-90", "90+"}
 // workPhaseOrder is the canonical order phases are reported in. Statuses a
 // project configures beyond these are appended after it, sorted, so the output
 // is stable.
-var workPhaseOrder = []string{"ready", "in_progress", "review", "revision", "blocked"}
+var workPhaseOrder = []string{"ready", "in_progress", "review", "revision", "blocked", "cancelled"}
 
 // workPhaseOf maps a raw status value to its canonical phase name. Values that
 // match no configured phase are kept as their own phase so custom statuses still
@@ -241,15 +246,24 @@ func workPhaseOf(phases AgentWorkStatusConfig, status string) string {
 		return "revision"
 	case phases.Blocked:
 		return "blocked"
+	case phases.Cancelled:
+		return "cancelled"
 	default:
 		return status
 	}
 }
 
+// isTerminalWorkPhase reports whether a phase closes the item: "done" (shipped)
+// or "cancelled" (discarded). Neither is open work, so neither belongs in the
+// backlog or the open-step mean (issue #1816).
+func isTerminalWorkPhase(phase string) bool {
+	return phase == "done" || phase == "cancelled"
+}
+
 // isWorkPhase reports whether a phase participates in dwell/backlog: a real
-// workflow phase, not "done" (terminal) and not "" (unknown).
+// workflow phase, not a terminal one and not "" (unknown).
 func isWorkPhase(phase string) bool {
-	return phase != "" && phase != "done"
+	return phase != "" && !isTerminalWorkPhase(phase)
 }
 
 // computeWorkItemStats derives the six metric families from a project's
@@ -413,10 +427,11 @@ func scanWorkItem(versions []*graph.GraphObject, phases AgentWorkStatusConfig, n
 		m.cycleHours = m.firstCompletedAt.Sub(m.createdAt).Hours()
 	}
 	// Openness follows the last recorded phase, not the first completion: a
-	// re-opened item is open again and belongs to the backlog. Its current
-	// phase is recorded so the backlog can age it from the re-open; its dwell
-	// is not extended past the first completion.
-	m.openAtEnd = inPhase && currentPhase != "done"
+	// re-opened item is open again and belongs to the backlog. A terminal
+	// cancelled item is closed like done, so it is not open work (issue #1816).
+	// Its current phase is recorded so the backlog can age it from the re-open;
+	// its dwell is not extended past the first completion.
+	m.openAtEnd = inPhase && !isTerminalWorkPhase(currentPhase)
 	if inPhase && isWorkPhase(currentPhase) {
 		m.openPhase = currentPhase
 		m.openEnteredAt = enteredAt

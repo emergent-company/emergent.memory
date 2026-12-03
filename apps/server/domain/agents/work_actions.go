@@ -684,8 +684,11 @@ func (s *WorkActionService) SetStatus(ctx context.Context, projectID, canonicalI
 	return &WorkActionResult{Head: head}, nil
 }
 
-// Cancel closes a work item: it transitions the item to blocked and cancels any
-// in-flight (live) run. Done items are not cancellable.
+// Cancel closes a work item: it transitions the item to the configured
+// cancelled status (a terminal status distinct from blocked, so cancelled work
+// is not counted as backlog) and cancels any in-flight (live) run. Any durable
+// block left by an earlier failure is cleared, so a cancelled item cannot keep
+// showing a blocked badge. Done items are not cancellable.
 func (s *WorkActionService) Cancel(ctx context.Context, projectID, canonicalID string) (*WorkActionResult, error) {
 	head, _, def, err := s.resolveWorkContext(ctx, projectID, canonicalID)
 	if err != nil {
@@ -695,13 +698,19 @@ func (s *WorkActionService) Cancel(ctx context.Context, projectID, canonicalID s
 	if head.Status == st.Done {
 		return nil, apperror.New(http.StatusConflict, "conflict", "work item is already done")
 	}
-	ok, err := s.workObjects.CancelWorkObject(ctx, projectID, canonicalID, st.Blocked)
+	ok, err := s.workObjects.CancelWorkObject(ctx, projectID, canonicalID, st.Cancelled)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, apperror.New(http.StatusConflict, "conflict", "work item not found or missing key")
 	}
+	// Cancelled is terminal: a block row from an earlier failure must not
+	// outlive it and keep the item looking blocked on the board.
+	if _, err := s.repo.ClearWorkBlock(ctx, canonicalID); err != nil {
+		s.log.Warn("cancel: failed to clear work block", slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
+	}
+	_ = s.repo.ClearWorkItemState(ctx, projectID, canonicalID)
 	if runs, err := s.repo.FindLiveRunsForSubject(ctx, canonicalID); err != nil {
 		s.log.Warn("cancel: failed to find live runs", slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
 	} else {

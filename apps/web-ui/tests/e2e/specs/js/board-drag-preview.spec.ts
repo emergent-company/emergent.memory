@@ -41,6 +41,7 @@ const BOARD_HTML = `<!doctype html><html><body>
            data-board-open-preview aria-haspopup="dialog" role="button" tabindex="0"
            data-canonical-id="w1">blocked card</div>
     </div></section>
+    <section class="memory-board__lane" data-board-column="cancelled"><div class="lane-body"></div></section>
     <section class="memory-board__lane" data-board-column="done"><div class="lane-body"></div></section>
   </div>
 </body></html>`;
@@ -55,6 +56,7 @@ const CUSTOM_MAP = {
   review: 'checking',
   revision: 'rework',
   blocked: 'rejected',
+  cancelled: 'discarded',
   done: 'shipped',
 };
 
@@ -77,6 +79,7 @@ const CUSTOM_BOARD_HTML = `<!doctype html><html><body>
            data-board-open-preview aria-haspopup="dialog" role="button" tabindex="0"
            data-canonical-id="w2">rejected card</div>
     </div></section>
+    <section class="memory-board__lane" data-board-column="discarded"><div class="lane-body"></div></section>
     <section class="memory-board__lane" data-board-column="shipped"><div class="lane-body"></div></section>
   </div>
 </body></html>`;
@@ -260,7 +263,8 @@ test.describe('Work board drag + preview wiring (app.js)', () => {
       in_progress: 'status',
       review: 'status',
       revision: 'status',
-      blocked: 'cancel',
+      blocked: 'status',
+      cancelled: 'cancel',
       done: 'status',
     });
 
@@ -347,15 +351,31 @@ test.describe('Work board drag + preview wiring (app.js)', () => {
   // The #1379 defect cancelled dragstart for every non-blocked card, so these
   // supported moves never fired. They fail against that guard, which is what
   // makes the regression bite.
-  test('a ready card dropped on the blocked lane fires the cancel action', async ({ page }) => {
+  test('a ready card dropped on the cancelled lane fires the cancel action', async ({ page }) => {
     const errors = await bootstrap(page);
 
-    await drag(page, 'card-ready', 'blocked');
+    await drag(page, 'card-ready', 'cancelled');
 
     const fired = await calls(page);
     expect(fired).toHaveLength(1);
     expect(fired[0].method).toBe('POST');
     expect(fired[0].url).toBe('/work/items/w2/cancel');
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  // Blocked is the failure lane, not a human cancel: dropping onto it is a plain
+  // status write and the server validates it against the item's type (issue #1816).
+  test('a ready card dropped on the blocked lane posts an exact status change', async ({ page }) => {
+    const errors = await bootstrap(page);
+
+    await drag(page, 'card-ready', 'blocked');
+
+    const fired = await fetchCalls(page);
+    expect(fired).toHaveLength(1);
+    expect(fired[0].url).toBe('/work/items/w2/status');
+    expect(fired[0].opts.body).toBe('status=blocked');
+    expect(await calls(page)).toHaveLength(0);
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
@@ -507,10 +527,10 @@ test.describe('Work board drag wiring — custom-mapped statuses (app.js)', () =
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
 
-  test('a custom-ready card dropped on the custom-blocked lane fires cancel', async ({ page }) => {
+  test('a custom-ready card dropped on the custom-cancelled lane fires cancel', async ({ page }) => {
     const errors = await bootstrap(page, CUSTOM_BOARD_HTML);
 
-    await drag(page, 'card-todo', 'rejected');
+    await drag(page, 'card-todo', 'discarded');
 
     const fired = await calls(page);
     expect(fired).toHaveLength(1);
@@ -610,7 +630,8 @@ test.describe('Work board drag wiring — custom-mapped statuses (app.js)', () =
       todo: 'status',
       doing: 'status',
       rework: 'dialog',
-      rejected: 'cancel',
+      rejected: 'status',
+      discarded: 'cancel',
       shipped: 'approve',
     });
 

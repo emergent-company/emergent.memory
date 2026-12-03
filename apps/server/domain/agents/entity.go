@@ -541,7 +541,12 @@ type AgentWorkStatusConfig struct {
 	Review     string `json:"review"`
 	Revision   string `json:"revision"`
 	Blocked    string `json:"blocked"`
-	Done       string `json:"done"`
+	// Cancelled is the terminal status a human cancel writes. It is distinct
+	// from Blocked on purpose: blocked means "something failed and a person
+	// should look at it", cancelled means "we threw it away". A cancelled item
+	// is closed, so the insights backlog does not count it (issue #1816).
+	Cancelled string `json:"cancelled"`
+	Done      string `json:"done"`
 }
 
 // AgentRetryPolicy configures retry backoff for queued work runs.
@@ -676,6 +681,9 @@ func (s AgentWorkStatusConfig) withDefaults() AgentWorkStatusConfig {
 	if out.Blocked == "" {
 		out.Blocked = "blocked"
 	}
+	if out.Cancelled == "" {
+		out.Cancelled = "cancelled"
+	}
 	if out.Done == "" {
 		out.Done = "done"
 	}
@@ -803,6 +811,15 @@ func (w AgentWorkConfig) BlockedStatus() string {
 		return w.Status.Blocked
 	}
 	return "blocked"
+}
+
+// CancelledStatus returns the configured "cancelled" work-status value,
+// defaulting to the built-in "cancelled" when unset.
+func (w AgentWorkConfig) CancelledStatus() string {
+	if w.Status.Cancelled != "" {
+		return w.Status.Cancelled
+	}
+	return "cancelled"
 }
 
 // DoneStatus returns the configured "done" work-status value, defaulting to the

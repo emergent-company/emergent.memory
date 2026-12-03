@@ -696,7 +696,7 @@ func (h *Handler) UpdateWorkItemStatus(c *echo.Context) error {
 // CancelWorkItem handles POST /api/projects/:projectId/work-items/:canonicalId/cancel
 //
 // @Summary      Cancel a work item
-// @Description  Closes a work item (blocked) and cancels any in-flight run
+// @Description  Closes a work item (cancelled, a terminal status distinct from blocked) and cancels any in-flight run
 // @Tags         agents
 // @Accept       json
 // @Produce      json

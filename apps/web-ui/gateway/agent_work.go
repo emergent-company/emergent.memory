@@ -50,6 +50,9 @@ func (w *AgentWorkConfig) EffectiveStatusForType(objectType string) AgentWorkSta
 	if s.Blocked == "" {
 		s.Blocked = "blocked"
 	}
+	if s.Cancelled == "" {
+		s.Cancelled = "cancelled"
+	}
 	if s.Done == "" {
 		s.Done = "done"
 	}
@@ -103,6 +106,7 @@ func applyAgentWorkRulesSection(def *AgentDefinition, c echo.Context) error {
 	wc.Status.Review = strings.TrimSpace(c.FormValue("workStatus.review"))
 	wc.Status.Revision = strings.TrimSpace(c.FormValue("workStatus.revision"))
 	wc.Status.Blocked = strings.TrimSpace(c.FormValue("workStatus.blocked"))
+	wc.Status.Cancelled = strings.TrimSpace(c.FormValue("workStatus.cancelled"))
 	wc.Status.Done = strings.TrimSpace(c.FormValue("workStatus.done"))
 
 	wc.RequiresReview = lastFormBool(c, "workRequiresReview")
@@ -217,6 +221,7 @@ func parseRuleStatus(c echo.Context, objectType string) *AgentWorkStatusConfig {
 		Review:     strings.TrimSpace(c.FormValue(prefix + "review")),
 		Revision:   strings.TrimSpace(c.FormValue(prefix + "revision")),
 		Blocked:    strings.TrimSpace(c.FormValue(prefix + "blocked")),
+		Cancelled:  strings.TrimSpace(c.FormValue(prefix + "cancelled")),
 		Done:       strings.TrimSpace(c.FormValue(prefix + "done")),
 	}
 	if vals == (AgentWorkStatusConfig{}) {
@@ -294,6 +299,7 @@ func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaType
 			st.Review:     "review",
 			st.Revision:   "revision",
 			st.Blocked:    "blocked",
+			st.Cancelled:  "cancelled",
 			st.Done:       "done",
 		}
 		seen := map[string]bool{}

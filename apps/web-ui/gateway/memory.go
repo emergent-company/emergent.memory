@@ -624,7 +624,10 @@ type AgentWorkStatusConfig struct {
 	Review     string `json:"review"`
 	Revision   string `json:"revision"`
 	Blocked    string `json:"blocked"`
-	Done       string `json:"done"`
+	// Cancelled is the terminal status a human cancel writes; it is distinct
+	// from blocked so cancelled work does not count as backlog (issue #1816).
+	Cancelled string `json:"cancelled"`
+	Done      string `json:"done"`
 }
 
 // AgentRetryPolicy mirrors the server's agent workConfig.retryPolicy: the
