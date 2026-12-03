@@ -43,16 +43,26 @@ type SkillLoadEvent struct {
 // SkillUsageDaily is one row in kb.skill_usage_daily: loads of a skill for one
 // agent definition (or the NULL/unattributed bucket), project, source and UTC
 // day. The writer upserts it in the same transaction as the event.
+//
+// The key is the table's named unique constraint, not a primary key, and the
+// tag has to say so. bun infers NOT NULL from `pk` (schema/table.go: a `pk`
+// option sets NotNull alongside IsPK), which would describe
+// agent_definition_id as NOT NULL — but the column is deliberately nullable:
+// unattributed loads (external MCP tokens, system) carry a NULL definition id,
+// and migration 00346's `UNIQUE NULLS NOT DISTINCT` is what makes that bucket a
+// single row for the upsert. `unique:` records the constraint without claiming
+// NOT NULL, and the four genuinely non-nullable key columns say `notnull`
+// explicitly. TestModelsMatchMigratedSchema fails if this drifts either way.
 type SkillUsageDaily struct {
 	bun.BaseModel `bun:"table:kb.skill_usage_daily,alias:sud"`
 
-	SkillID           uuid.UUID  `bun:"skill_id,pk,type:uuid"               json:"skillId"`
-	AgentDefinitionID *uuid.UUID `bun:"agent_definition_id,pk,type:uuid"    json:"agentDefinitionId,omitempty"`
-	ProjectID         uuid.UUID  `bun:"project_id,pk,type:uuid"             json:"projectId"`
-	Source            string     `bun:"source,pk,type:text"                 json:"source"`
-	Day               time.Time  `bun:"day,pk,type:date"                    json:"day"`
-	Loads             int64      `bun:"loads,type:bigint,notnull"           json:"loads"`
-	LastLoadAt        time.Time  `bun:"last_load_at,type:timestamptz,notnull" json:"lastLoadAt"`
+	SkillID           uuid.UUID  `bun:"skill_id,unique:skill_usage_daily_unique,notnull,type:uuid"            json:"skillId"`
+	AgentDefinitionID *uuid.UUID `bun:"agent_definition_id,unique:skill_usage_daily_unique,type:uuid"          json:"agentDefinitionId,omitempty"`
+	ProjectID         uuid.UUID  `bun:"project_id,unique:skill_usage_daily_unique,notnull,type:uuid"          json:"projectId"`
+	Source            string     `bun:"source,unique:skill_usage_daily_unique,notnull,type:text"              json:"source"`
+	Day               time.Time  `bun:"day,unique:skill_usage_daily_unique,notnull,type:date"                 json:"day"`
+	Loads             int64      `bun:"loads,type:bigint,notnull"                                             json:"loads"`
+	LastLoadAt        time.Time  `bun:"last_load_at,type:timestamptz,notnull"                                 json:"lastLoadAt"`
 }
 
 // SkillLoad describes one load of a skill, handed to the repository at the
