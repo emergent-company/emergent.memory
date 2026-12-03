@@ -32,15 +32,16 @@ name: Meta CI
 #     minutes, not seconds; see the block at the end of this job.
 #   * the Go lint gates for `apps/server` and `apps/cli` — `golangci-lint`
 #     (new issues only) and the `apps/server` lint ratchets, and the CLI
-#     installer image-pin guards (infra #1482). `server.yml` and `cli.yml` have
+#     installer image-pin guards. `server.yml` and `cli.yml` have
 #     no `pull_request` trigger either, so `server / Lint` and `cli / Lint` only
 #     ran at the promotion: of the last 40 `promotion.yml` runs, 7 failed and
 #     ALL 7 were one of those two jobs (5 × server, 2 × cli), every finding
 #     already on `dev`. v0.109.0's promotion burned 68 min over 3 attempts while
 #     the fix itself took 3m49s. Scoped like the gateway block below; see the
 #     block at the end of this job and its measured cost.
-# See emergent-company/emergent.memory#1673 and
-# emergent-company/emergent.memory.infra#1482.
+# See emergent-company/emergent.memory#1673. The Go-lint gates' driving issue
+# lives in the control repository (issue #1482 there), which the tree-hygiene
+# gate forbids naming from this repo.
 #
 # Fork PRs run a green no-op `ci`: every step is gated on
 # `github.event_name != 'pull_request' || head.repo.full_name == repository`, so
@@ -659,7 +660,7 @@ jobs:
         # listed in `ratchet_naming_test.go`'s `committedFixtureGuards`, which
         # fails if the selection stops reaching it (#1085, #1087).
         run: go test -run 'Ratchet' ./...
-      # ── The Go lint gates, in the required `ci` context (infra #1482) ─────────
+      # ── The Go lint gates, in the required `ci` context ──────────────────────
       #
       # WHAT THIS PREVENTS. `server.yml` and `cli.yml` have no `pull_request`
       # trigger — the split keeps their DB-backed and cross-compile jobs off
@@ -769,7 +770,8 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: golangci-lint, server (new issues only)
         if: steps.go-lint-scope.outputs.changed == 'true'
-        # COST, measured three ways (details in the PR body, infra #1482):
+        # COST, measured three ways (details in the PR body and in the control
+        # repository's issue #1482, which this file cannot name):
         # this step was 3m32s on the real hosted runner in this block's first
         # run, 5 min on a 4-CPU box with the module cache warmed by the "Go
         # module file drift guard" above and an empty build+lint cache, and
