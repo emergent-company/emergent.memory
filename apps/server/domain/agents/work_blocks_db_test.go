@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/internal/testdb"
 )
 
@@ -289,4 +290,41 @@ func TestStepLimitPark_DerivesTheClassFromTheRun(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, held.FailureClass)
 	require.Equal(t, string(FailureClassProtocol), *held.FailureClass)
+}
+
+// TestUpsertWorkBlockForHead_StampsOnlyRunScopedBlocks pins the head-scoped
+// half of #1822: a protocol park (one run against one head) records the head it
+// describes, while a deliberate deterministic stop keeps its item-wide meaning.
+func TestUpsertWorkBlockForHead_StampsOnlyRunScopedBlocks(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	tdb := testdb.SetupTestDBOrFail(t, context.Background(), "agents_block_head_scope")
+	t.Cleanup(tdb.Close)
+
+	ctx := context.Background()
+	repo := NewRepository(tdb.DB)
+	projectID, _ := seedReaperAgent(t, ctx, tdb, "block-head-scope")
+	head := &graph.WorkObjectHead{Type: "GitHubReviewLane", Properties: map[string]any{"head_sha": "head-a"}}
+
+	protocolID := uuid.NewString()
+	protocolClass := string(FailureClassProtocol)
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: protocolID, ProjectID: projectID, Reason: "no artifact", FailureClass: &protocolClass,
+	}, head))
+	block, err := repo.GetWorkBlock(ctx, protocolID)
+	require.NoError(t, err)
+	require.NotNil(t, block.HeadSHA)
+	require.Equal(t, "head-a", *block.HeadSHA)
+
+	// A deliberate item-level stop is not stamped: a new head must not silently
+	// clear a decision a human or the agent made about the item itself.
+	deterministicID := uuid.NewString()
+	deterministicClass := string(FailureClassDeterministic)
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: deterministicID, ProjectID: projectID, Reason: "poison", FailureClass: &deterministicClass,
+	}, head))
+	block, err = repo.GetWorkBlock(ctx, deterministicID)
+	require.NoError(t, err)
+	require.Nil(t, block.HeadSHA)
 }
