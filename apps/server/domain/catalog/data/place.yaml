@@ -224,7 +224,6 @@ objectTypeSchemas:
   - ocean
   - river
   - bay
-  - reservoir
   ui:
     icon: tabler--map
     color: '#0369A1'
@@ -273,7 +272,6 @@ objectTypeSchemas:
   - peak
   - summit
   - hill
-  - volcano
   ui:
     icon: tabler--map
     color: '#57534E'
@@ -1246,5 +1244,424 @@ objectTypeSchemas:
       title: Length (m)
       description: Approximate span length in metres.
       minimum: 0
+  required:
+  - name
+- name: Canal
+  label: Canal
+  description: A man-made waterway built for navigation, drainage or irrigation.
+  category: place
+  parent: BodyOfWater
+  labels:
+  - canal
+  - waterway
+  - navigation canal
+  ui:
+    icon: tabler--map-2
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: The canal's name.
+    length_km:
+      type: number
+      title: Length (km)
+      description: Length in kilometres.
+      minimum: 0
+    max_depth_m:
+      type: number
+      title: Max depth (m)
+      description: Maximum depth in metres.
+      minimum: 0
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: LakeBodyOfWater
+  label: Lake Body of Water
+  description: A lake or other large inland body of standing water.
+  category: place
+  parent: BodyOfWater
+  labels:
+  - lake body of water
+  - inland lake
+  ui:
+    icon: tabler--map
+    color: '#0891B2'
+  properties:
+    name:
+      type: string
+      description: The lake's name.
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Surface area in square kilometres.
+      minimum: 0
+    max_depth_m:
+      type: number
+      title: Max depth (m)
+      description: Maximum depth in metres.
+      minimum: 0
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: OceanBodyOfWater
+  label: Ocean Body of Water
+  description: An ocean or one of its major divisions of open salt water.
+  category: place
+  parent: BodyOfWater
+  labels:
+  - ocean body of water
+  - open ocean
+  ui:
+    icon: tabler--globe
+    color: '#0369A1'
+  properties:
+    name:
+      type: string
+      description: The ocean's name.
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Surface area in square kilometres.
+      minimum: 0
+    max_depth_m:
+      type: number
+      title: Max depth (m)
+      description: Maximum depth in metres.
+      minimum: 0
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: Pond
+  label: Pond
+  description: A small body of still water, usually smaller than a lake.
+  category: place
+  parent: BodyOfWater
+  labels:
+  - pond
+  - millpond
+  ui:
+    icon: tabler--map
+    color: '#0F766E'
+  properties:
+    name:
+      type: string
+      description: The pond's name.
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Surface area in square kilometres.
+      minimum: 0
+    max_depth_m:
+      type: number
+      title: Max depth (m)
+      description: Maximum depth in metres.
+      minimum: 0
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: Reservoir
+  label: Reservoir
+  description: A reservoir or artificial lake used to store water for supply, irrigation or power.
+  category: place
+  parent: BodyOfWater
+  labels:
+  - reservoir
+  - water reservoir
+  - impoundment
+  ui:
+    icon: tabler--map-2
+    color: '#0D9488'
+  properties:
+    name:
+      type: string
+      description: The reservoir's name.
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Surface area in square kilometres.
+      minimum: 0
+    max_depth_m:
+      type: number
+      title: Max depth (m)
+      description: Maximum depth in metres.
+      minimum: 0
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: RiverBodyOfWater
+  label: River Body of Water
+  description: A river or other natural watercourse flowing towards a sea, lake or another river.
+  category: place
+  parent: BodyOfWater
+  labels:
+  - river body of water
+  - watercourse
+  ui:
+    icon: tabler--map
+    color: '#0284C7'
+  properties:
+    name:
+      type: string
+      description: The river's name.
+    length_km:
+      type: number
+      title: Length (km)
+      description: Length in kilometres.
+      minimum: 0
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: SeaBodyOfWater
+  label: Sea Body of Water
+  description: A sea or a large body of salt water partly enclosed by land.
+  category: place
+  parent: BodyOfWater
+  labels:
+  - sea body of water
+  - marginal sea
+  ui:
+    icon: tabler--globe
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      description: The sea's name.
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Surface area in square kilometres.
+      minimum: 0
+    max_depth_m:
+      type: number
+      title: Max depth (m)
+      description: Maximum depth in metres.
+      minimum: 0
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: Volcano
+  label: Volcano
+  description: A volcano or volcanic vent where magma, lava or gas reaches the surface.
+  category: place
+  parent: Landform
+  labels:
+  - volcano
+  - volcanic mountain
+  ui:
+    icon: tabler--map
+    color: '#C2410C'
+  properties:
+    name:
+      type: string
+      description: The volcano's name.
+    elevation_m:
+      type: integer
+      title: Elevation (m)
+      description: Height above sea level in metres.
+      minimum: 0
+    area_km2:
+      type: number
+      title: Area (km2)
+      description: Approximate area in square kilometres.
+      minimum: 0
+    url:
+      type: url
+      description: Reference URL.
+  required:
+  - name
+- name: Church
+  label: Church
+  description: A church building used for Christian worship.
+  category: place
+  parent: PlaceOfWorship
+  labels:
+  - church
+  - chapel
+  - cathedral
+  - basilica
+  ui:
+    icon: tabler--building-bank
+    color: '#6D28D9'
+  properties:
+    name:
+      type: string
+      description: The church's name.
+    religion:
+      type: string
+      description: Denomination or religion associated with the building.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: CatholicChurch
+  label: Catholic Church
+  description: A Roman Catholic church building.
+  category: place
+  parent: Church
+  labels:
+  - catholic church
+  - roman catholic church
+  ui:
+    icon: tabler--building-bank
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: The church's name.
+    religion:
+      type: string
+      description: Denomination or religion associated with the building.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: BuddhistTemple
+  label: Buddhist Temple
+  description: A Buddhist temple or monastery used for worship and practice.
+  category: place
+  parent: PlaceOfWorship
+  labels:
+  - buddhist temple
+  - buddhist monastery
+  ui:
+    icon: tabler--building-bank
+    color: '#9333EA'
+  properties:
+    name:
+      type: string
+      description: The temple's name.
+    religion:
+      type: string
+      description: Denomination or religion associated with the building.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: HinduTemple
+  label: Hindu Temple
+  description: A Hindu temple or mandir used for worship.
+  category: place
+  parent: PlaceOfWorship
+  labels:
+  - hindu temple
+  - mandir
+  ui:
+    icon: tabler--building-bank
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: The temple's name.
+    religion:
+      type: string
+      description: Deity or tradition the temple is dedicated to.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: Mosque
+  label: Mosque
+  description: A mosque or masjid used for Islamic worship.
+  category: place
+  parent: PlaceOfWorship
+  labels:
+  - mosque
+  - masjid
+  ui:
+    icon: tabler--building-bank
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: The mosque's name.
+    religion:
+      type: string
+      description: Denomination or tradition associated with the mosque.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
+  required:
+  - name
+- name: Synagogue
+  label: Synagogue
+  description: A synagogue or shul used for Jewish worship.
+  category: place
+  parent: PlaceOfWorship
+  labels:
+  - synagogue
+  - shul
+  ui:
+    icon: tabler--building-bank
+    color: '#4F46E5'
+  properties:
+    name:
+      type: string
+      description: The synagogue's name.
+    religion:
+      type: string
+      description: Denomination or tradition associated with the synagogue.
+    address:
+      type: string
+      description: Street address or human-readable location.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    url:
+      type: url
+      description: Official website.
   required:
   - name
