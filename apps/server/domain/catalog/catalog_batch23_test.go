@@ -136,12 +136,28 @@ var batch23Categories = map[string]string{
 	"TouristDestination":             "travel",
 }
 
+// batch23FlattenedFrom names the two rows anchored above their schema.org parent
+// because that parent is not a catalogue type. schema.org anchors both
+// ApartmentComplex and GatedResidenceCommunity at Residence, which this catalogue
+// has never carried (House, Apartment and Room are the residence kinds it does), so
+// they land on Place. A later Residence row would take them as children in a
+// migration of its own, not a reparent of an installed type.
+var batch23FlattenedFrom = map[string]string{
+	"ApartmentComplex":        "Residence",
+	"GatedResidenceCommunity": "Residence",
+}
+
 // TestBatch23SingleParentUpstream holds the batch to the vocabulary: every new
 // type has exactly one schema.org parent, and where that parent is a catalogue
 // type the anchor is the parent itself.
 func TestBatch23SingleParentUpstream(t *testing.T) {
 	cat := loadCat(t)
 	require.Len(t, batch23Types, 15)
+
+	byName := make(map[string]bool, len(cat.Types))
+	for _, ty := range cat.Types {
+		byName[ty.Name] = true
+	}
 
 	for _, name := range batch23Types {
 		schemaParents := batch23SchemaParents[name]
@@ -155,18 +171,20 @@ func TestBatch23SingleParentUpstream(t *testing.T) {
 		require.Equal(t, batch23Parents[name], d.Type.Parent,
 			"%s must be anchored at %s", name, batch23Parents[name])
 
-		// An anchor may be the upstream parent itself or, when that parent is not
-		// a catalogue type, the nearest installed ancestor above it. Anything else
-		// is a reparenting this batch did not declare.
-		if upstream := schemaParents[0]; upstream == d.Type.Parent {
+		// An anchor is either the upstream parent itself, or -- when that parent is
+		// not a catalogue type -- the nearest installed ancestor above it. The
+		// second case is a declared flattening, and it is only honest if the
+		// upstream parent really is absent from the catalogue.
+		upstream := schemaParents[0]
+		if upstream == d.Type.Parent {
 			continue
 		}
-		for _, ancestor := range d.Ancestors {
-			if ancestor == schemaParents[0] {
-				t.Errorf("%s is anchored at %s above its installed upstream parent %s",
-					name, d.Type.Parent, schemaParents[0])
-			}
-		}
+		require.Equalf(t, upstream, batch23FlattenedFrom[name],
+			"%s is anchored at %s above its upstream parent %s without declaring it",
+			name, d.Type.Parent, upstream)
+		require.Falsef(t, byName[upstream],
+			"%s is anchored at %s, but its upstream parent %s is an installed type",
+			name, d.Type.Parent, upstream)
 	}
 }
 
@@ -371,18 +389,33 @@ func TestBatch23IconsAndPalette(t *testing.T) {
 }
 
 // TestBatch23ShadowedExactFieldsUnchanged proves no row in this batch needed a
-// shadowed-field exception: the allowlist is still the ten entries #1398
-// measured, and the ratchet (remove, never add) holds.
+// shadowed-field exception, and that the four classes the batch holds back really
+// are absent: a class that landed while its word stayed on the installed owner
+// would be the shadowing this batch is avoiding. The allowlist is guarded
+// catalogue-wide by TestEveryCatalogExactFieldResolvesToItsOwner; the length pin
+// here is the ratchet (remove, never add) against the ten entries #1398 measured.
 func TestBatch23ShadowedExactFieldsUnchanged(t *testing.T) {
 	require.Len(t, shadowedExactFields, 10,
 		"batch 23 adds no shadowed field; a row that needs one is held back, not allowlisted")
+
+	cat := loadCat(t)
+	installed := make(map[string]bool, len(cat.Types))
+	for _, ty := range cat.Types {
+		installed[ty.Name] = true
+	}
+	for _, held := range []string{"CityHall", "HotelRoom", "MeetingRoom", "RVPark"} {
+		require.Falsef(t, installed[held],
+			"%s is installed while its word still belongs to another type; migrate the word first", held)
+	}
 }
 
 // TestBatch23NoCredentialProperties carries batch 21's exposure guard over this
 // batch's rows. A catalogue property is an extraction target -- it becomes
 // full-text and vector indexed, returned by entity reads and pulled into prompts
 // -- and the platform has no sensitive-field mechanism, so a credential-shaped
-// property cannot ship at all.
+// property cannot ship at all. The tokenizer and the code-field allowlist are
+// batch 21's, shared rather than re-implemented: a local `Fields` split would not
+// see "accessCode" or "gate-code" as the word "code".
 func TestBatch23NoCredentialProperties(t *testing.T) {
 	cat := loadCat(t)
 	byName := make(map[string]Type, len(cat.Types))
@@ -394,17 +427,125 @@ func TestBatch23NoCredentialProperties(t *testing.T) {
 	for _, word := range batch21CredentialWords {
 		words[word] = true
 	}
+
+	const why = "a catalogue property is an extraction target, so it becomes " +
+		"searchable, embedded and prompt-visible, and the platform has no " +
+		"sensitive-field mechanism to exclude it"
+
 	for _, name := range batch23Types {
 		ty, ok := byName[name]
 		require.True(t, ok, "missing batch-23 type %s", name)
-		for field := range ty.Properties {
-			for _, token := range strings.Fields(strings.NewReplacer("_", " ").Replace(field)) {
-				require.Falsef(t, words[token],
-					"%s declares property %q: %q is a credential word and cannot ship",
-					name, field, token)
+		for property := range ty.Properties {
+			if batch21NonCredentialCodeFields[property] {
+				continue
+			}
+			for _, token := range batch21PropertyTokens(property) {
+				require.False(t, words[token],
+					"%s declares credential-shaped property %q (word %q): %s",
+					name, property, token, why)
 			}
 		}
 	}
+}
+
+// TestBatch23Relationships pins the edges the batch gains through ancestry. The
+// batch declares no relationship: every new pair is the expansion of a
+// declaration the catalogue already had, because all fifteen are Place
+// descendants and six declarations name Place.
+//
+// Measured on pack 1.15.0 (494 types, 42,091 pre-dedup / 40,691 deduped pairs)
+// this batch moves the tip by +5,595, to 509 types and 47,686 / 46,286 (95.4% of
+// maxAncestryPairs). Per declaration: content_location +2,565 (15 new places x
+// 171 CreativeWork descendants), contained_in_place +1,875 (Place descendants
+// 55 -> 70, so 70^2 - 55^2), located_at +960 (15 x 64 Event/LocalBusiness
+// descendants), trip_origin and trip_destination +75 each (15 x 5 trips),
+// home_location +45 (15 x 3 people). No new pair collides with an existing one,
+// so the deduped delta is the same +5,595.
+func TestBatch23Relationships(t *testing.T) {
+	cat := loadCat(t)
+	for _, pair := range []struct{ name, source, target string }{
+		// contained_in_place: Place -> Place, expanded to the new leaves in both
+		// directions -- a new place is contained by every place, and contains every
+		// place below Place.
+		{"contained_in_place", "BoatTerminal", "Cemetery"},
+		{"contained_in_place", "Place", "Suite"},
+		{"contained_in_place", "SingleFamilyResidence", "House"},
+		// content_location: CreativeWork -> Place.
+		{"content_location", "Movie", "Cemetery"},
+		{"content_location", "Book", "TouristDestination"},
+		// located_at: Event / LocalBusiness -> Place.
+		{"located_at", "MusicEvent", "LegislativeBuilding"},
+		{"located_at", "Restaurant", "TaxiStand"},
+		// home_location: Person -> Place.
+		{"home_location", "Person", "SingleFamilyResidence"},
+		// trip_origin / trip_destination: Trip -> Place.
+		{"trip_origin", "Trip", "BoatTerminal"},
+		{"trip_destination", "Trip", "CampingPitch"},
+	} {
+		require.True(t, hasPair(cat.Relationships, pair.name, pair.source, pair.target),
+			"missing relationship %s %s -> %s", pair.name, pair.source, pair.target)
+	}
+
+	// No relationship is declared by this batch: every row naming a new type comes
+	// from one of the six declarations that already name Place. A new edge name
+	// here means the batch (or a later one) added a declaration, which is a
+	// deliberate change and not this test's assumption.
+	expanding := map[string]bool{
+		"located_at":         true,
+		"contained_in_place": true,
+		"content_location":   true,
+		"home_location":      true,
+		"trip_origin":        true,
+		"trip_destination":   true,
+	}
+	inBatch := make(map[string]bool, len(batch23Types))
+	for _, name := range batch23Types {
+		inBatch[name] = true
+	}
+	locatedTargets := map[string]int{}
+	containedTargets := map[string]int{}
+	contentTargets := map[string]int{}
+	for _, r := range cat.Relationships {
+		if !inBatch[r.SourceType] && !inBatch[r.TargetType] {
+			continue
+		}
+		require.True(t, expanding[r.Name],
+			"%s hits %s -> %s; batch 23 declares no relationship of its own",
+			r.Name, r.SourceType, r.TargetType)
+		if inBatch[r.TargetType] {
+			switch r.Name {
+			case "located_at":
+				locatedTargets[r.TargetType]++
+			case "contained_in_place":
+				containedTargets[r.TargetType]++
+			case "content_location":
+				contentTargets[r.TargetType]++
+			}
+		}
+	}
+
+	for _, name := range batch23Types {
+		// 64 = 27 Event descendants + 37 LocalBusiness descendants; 70 = every Place
+		// descendant after this batch; 171 = every CreativeWork descendant. Floors,
+		// not equalities: a later batch that adds an event, a place or a work raises
+		// them legitimately.
+		require.GreaterOrEqual(t, locatedTargets[name], 64,
+			"located_at lost %s's event and business place pairs", name)
+		require.GreaterOrEqual(t, containedTargets[name], 70,
+			"contained_in_place lost %s's container pairs", name)
+		require.GreaterOrEqual(t, contentTargets[name], 171,
+			"content_location lost %s's work pairs", name)
+	}
+
+	// The budget bound below is vacuous on its own -- Load refuses to return a
+	// catalogue past maxAncestryPairs -- so the expansion's size is pinned here as
+	// a floor instead: 46,286 is the measured deduped tip of pack 1.16.0, and a
+	// later batch can only raise it, while a lost declaration or a dropped ancestor
+	// fails.
+	require.GreaterOrEqual(t, len(cat.Relationships), 46_286,
+		"the catalogue lost ancestry pairs batch 23 shipped")
+	t.Logf("catalog total pairs: %d", len(cat.Relationships))
+	require.Less(t, len(cat.Relationships), maxAncestryPairs)
 }
 
 // TestBatch23BudgetBound is the closing budget check: the whole catalogue after
