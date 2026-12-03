@@ -937,14 +937,27 @@ func (s *Server) uiWorkClearBlock(c echo.Context) error {
 	return c.Redirect(http.StatusSeeOther, returnTo)
 }
 
-// uiWorkSetStatus performs an exact-status move from the Work board drag/drop.
-// The matrix reloads itself after a successful move.
+// uiWorkSetStatus applies an exact-status move for a board drop. An htmx request
+// gets the rendered board back, exactly like the canonical actions
+// (uiWorkApprove/uiWorkRetry/uiWorkCancel) and for the same reason: the drop is
+// confirmed by the frame the card lands in. Answering with JSON made the client
+// reload the document, which abandoned the live stream and re-drew the page for
+// a one-cell change. A refusal renders its reason inside the frame; the JSON
+// shape is kept for a non-htmx caller.
 func (s *Server) uiWorkSetStatus(c echo.Context) error {
+	isHTMX := c.Request().Header.Get("HX-Request") == "true"
 	status := strings.TrimSpace(c.FormValue("status"))
 	if status == "" {
+		if isHTMX {
+			return s.renderWorkBoard(c, fmt.Errorf("status is required"))
+		}
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "status is required"})
 	}
-	if _, err := s.memory.SetWorkItemStatus(c.Request().Context(), c.Param("canonicalId"), status); err != nil {
+	_, err := s.memory.SetWorkItemStatus(c.Request().Context(), c.Param("canonicalId"), status)
+	if isHTMX {
+		return s.renderWorkBoard(c, err)
+	}
+	if err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 	return c.JSON(http.StatusOK, map[string]any{"ok": true})
