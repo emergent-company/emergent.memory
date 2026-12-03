@@ -111,3 +111,61 @@ func TestEnsureReviewLanesPreservesSameHeadStatus(t *testing.T) {
 	require.NoError(t, d.ensureReviewLanes(ctx, src, p, nil, "acme/repo#7", head, gate))
 	require.Equal(t, "done", *store.objects[externalRefKey(laneRef)].Status)
 }
+
+// recordingLaneRetryStore records the per-item failure state a head move is
+// expected to clear.
+type recordingLaneRetryStore struct {
+	blocks []string
+	states []string
+}
+
+func (f *recordingLaneRetryStore) ClearWorkBlock(_ context.Context, canonicalID string) (bool, error) {
+	f.blocks = append(f.blocks, canonicalID)
+	return true, nil
+}
+
+func (f *recordingLaneRetryStore) ClearWorkItemState(_ context.Context, _, canonicalID string) error {
+	f.states = append(f.states, canonicalID)
+	return nil
+}
+
+// TestEnsureReviewLanesClearsSupersededHeadFailure pins #1823: a lane re-pinned
+// to a new head must not inherit the old head's durable block or failure budget.
+// Those were earned by runs that could not review a head that had already moved,
+// and leaving them in place made the reconciler refuse to dispatch the live
+// head, so the required `reviewed` check never resolved.
+func TestEnsureReviewLanesClearsSupersededHeadFailure(t *testing.T) {
+	ctx := context.Background()
+	src := &Source{ID: uuid.New(), ProjectID: uuid.New()}
+	repo := "acme/repo"
+	laneRef := githubRef(src.ID, repo, 7, "security")
+	oldName, oldStatus := "PR · security", "ready"
+	canonicalID := uuid.New()
+	obj := &graph.GraphObject{
+		ID: uuid.New(), CanonicalID: canonicalID, Type: "GitHubReviewLane",
+		Name: &oldName, Status: &oldStatus,
+		Properties: map[string]any{"head_sha": "oldsha", "lane": "security"},
+	}
+	store := &reviewerLaneStore{objects: map[string]*graph.GraphObject{externalRefKey(laneRef): obj}}
+	retries := &recordingLaneRetryStore{}
+	d := &SourceEventDispatcher{workObjects: store, laneRetries: retries}
+	p := &githubapp.WebhookPayload{Repository: githubapp.WebhookRepo{FullName: repo}}
+	p.PullRequest.Number = 7
+	p.PullRequest.Title = "PR"
+	gate := &ReviewGate{RequiredReviewers: []ReviewReviewer{{AgentID: uuid.NewString(), Name: "security"}}}
+
+	require.NoError(t, d.ensureReviewLanes(ctx, src, p, nil, "acme/repo#7", "newsha", gate))
+	require.Equal(t, []string{canonicalID.String()}, retries.blocks,
+		"a new head must clear the block the old head's failed review earned")
+	require.Equal(t, []string{canonicalID.String()}, retries.states,
+		"a new head must reset the failure ledger")
+
+	// A same-head replay must not clear the failure state: only a moved head
+	// supersedes the run that produced it.
+	retries.blocks, retries.states = nil, nil
+	obj.Status = &oldStatus
+	obj.Properties["head_sha"] = "newsha"
+	require.NoError(t, d.ensureReviewLanes(ctx, src, p, nil, "acme/repo#7", "newsha", gate))
+	require.Empty(t, retries.blocks)
+	require.Empty(t, retries.states)
+}
