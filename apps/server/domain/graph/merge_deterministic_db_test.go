@@ -28,6 +28,20 @@ func seedSources(documentID, jobID, extractedAt string) []any {
 	}}
 }
 
+// seedExtractionJob inserts an object-extraction job enqueued at createdAt and
+// returns its ID. The merge recency tiebreak reads this row's created_at when two
+// heads carry the same `_sources[].extracted_at` (#1838).
+func seedExtractionJob(t *testing.T, ctx context.Context, db bun.IDB, pid uuid.UUID, createdAt time.Time) uuid.UUID {
+	t.Helper()
+	jobID := uuid.New()
+	_, err := db.NewRaw(`
+		INSERT INTO kb.object_extraction_jobs (id, project_id, status, created_at, updated_at)
+		VALUES (?, ?, 'completed', ?, ?)`,
+		jobID, pid, createdAt, createdAt).Exec(ctx)
+	require.NoError(t, err)
+	return jobID
+}
+
 // setupDeterministicMergeTest opens a throwaway DB, seeds an org+project, and
 // returns the raw DB handle, graph service, repo and project ID.
 func setupDeterministicMergeTest(t *testing.T, suffix string) (context.Context, bun.IDB, *graph.Repository, *graph.Service, uuid.UUID) {
@@ -221,6 +235,88 @@ func TestMergeBranchNewestResolvesByRecency(t *testing.T) {
 	})
 	t.Run("tie left for review", func(t *testing.T) {
 		newest(t, "graph_det_newest_tie", "2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z", "", "", true)
+	})
+}
+
+// TestMergeBranchNewestBreaksSecondTieOnJobEnqueueTime pins #1838's second half:
+// a bulk backfill enqueues a whole slice within one second, so every job in the
+// slice stamps the same second-granular `extracted_at`. The producing jobs
+// differ at microsecond precision in their created_at (enqueue time), so the
+// merge must use that to order the sides instead of leaving the branch stranded
+// for review. A genuine tie in both is still left for review.
+func TestMergeBranchNewestBreaksSecondTieOnJobEnqueueTime(t *testing.T) {
+	newest := func(t *testing.T, suffix, wantRole, wantResolution string, srcEnqueuedAt, tgtEnqueuedAt time.Time) {
+		t.Helper()
+		ctx, db, repo, svc, pid := setupDeterministicMergeTest(t, suffix)
+		name := "Barry Farber"
+
+		tgtJob := seedExtractionJob(t, ctx, db, pid, tgtEnqueuedAt)
+		srcJob := seedExtractionJob(t, ctx, db, pid, srcEnqueuedAt)
+
+		// Both slices were enqueued inside the same second, so both heads carry
+		// the identical second-granular stamp.
+		_, err := svc.Create(ctx, pid, &graph.CreateGraphObjectRequest{
+			Type: "Person", Key: strPtr("barry-farber"), Name: &name,
+			ExtractionJobID: &tgtJob,
+			Properties: map[string]any{
+				"name":     name,
+				"role":     "radio host",
+				"_sources": seedSources("doc-tgt", tgtJob.String(), "2026-12-02T18:35:03Z"),
+			},
+		}, nil)
+		require.NoError(t, err)
+
+		sourceBranch := &graph.Branch{ID: uuid.New(), ProjectID: pid, Name: "job-tie-src"}
+		require.NoError(t, repo.CreateBranch(ctx, sourceBranch))
+		src, err := svc.Create(ctx, pid, &graph.CreateGraphObjectRequest{
+			Type: "Person", Key: strPtr("barry-farber"), Name: &name,
+			BranchID:        &sourceBranch.ID,
+			ExtractionJobID: &srcJob,
+			Properties: map[string]any{
+				"name":     name,
+				"role":     "author",
+				"_sources": seedSources("doc-src", srcJob.String(), "2026-12-02T18:35:03Z"),
+			},
+		}, nil)
+		require.NoError(t, err)
+
+		resp, err := svc.MergeBranch(ctx, pid, nil, &graph.BranchMergeRequest{
+			SourceBranchID: sourceBranch.ID, Execute: true, Policy: "newest",
+		})
+		require.NoError(t, err)
+
+		require.Zero(t, resp.LeftForReviewCount,
+			"an equal extracted_at stamp must not strand the branch when the producing jobs differ")
+		require.NotNil(t, branchMergedAt(t, ctx, db, sourceBranch.ID), "a resolved tie must close the branch")
+
+		var resolution string
+		for _, o := range resp.Objects {
+			if o.CanonicalID == src.CanonicalID {
+				resolution = o.Resolution
+			}
+		}
+		require.Equal(t, wantResolution, resolution)
+
+		var role string
+		require.NoError(t, db.NewRaw(`
+			SELECT coalesce(properties->>'role', '') FROM kb.graph_objects
+			WHERE project_id = ? AND type = 'Person' AND key = 'barry-farber'
+			  AND branch_id IS NULL AND supersedes_id IS NULL`,
+			pid).Scan(ctx, &role))
+		require.Equal(t, wantRole, role, "the job enqueued later must win")
+	}
+
+	sameSecond := time.Date(2026, 12, 2, 18, 35, 3, 0, time.UTC)
+
+	t.Run("source job enqueued later wins", func(t *testing.T) {
+		newest(t, "graph_det_job_tie_src",
+			"author", "newest_source",
+			sameSecond.Add(800*time.Microsecond), sameSecond.Add(100*time.Microsecond))
+	})
+	t.Run("target job enqueued later wins", func(t *testing.T) {
+		newest(t, "graph_det_job_tie_tgt",
+			"radio host", "newest_target",
+			sameSecond.Add(100*time.Microsecond), sameSecond.Add(800*time.Microsecond))
 	})
 }
 

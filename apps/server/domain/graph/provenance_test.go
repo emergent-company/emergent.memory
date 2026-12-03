@@ -271,3 +271,38 @@ func TestApplyProvenanceUnion(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// TestSerializeSourcesPreservesSubSecondExtractedAt pins #1838 end of the
+// provenance round-trip: a backfill slice stamps many extractions within one
+// second, so serializing `_sources` must not truncate `extracted_at` to whole
+// seconds (that would re-create the tie the merge cannot order).
+func TestSerializeSourcesPreservesSubSecondExtractedAt(t *testing.T) {
+	at := time.Date(2026, 12, 2, 18, 35, 3, 123456000, time.UTC)
+	out := serializeSources([]provenanceEntry{{
+		DocumentID:  "doc-a",
+		JobID:       "job-a",
+		ExtractedAt: at,
+	}})
+	require.Len(t, out, 1)
+	entry, ok := out[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "2026-12-02T18:35:03.123456Z", entry["extracted_at"],
+		"sub-second precision must survive serialization")
+
+	// The serialized form parses back to the same instant.
+	back := parseSources(out)
+	require.Len(t, back, 1)
+	assert.True(t, back[0].ExtractedAt.Equal(at), "extracted_at must round-trip")
+}
+
+// TestParseSourcesAcceptsSecondGranularity pins backward compatibility: rows
+// written before #1838 carry whole-second stamps and must keep parsing.
+func TestParseSourcesAcceptsSecondGranularity(t *testing.T) {
+	back := parseSources([]any{map[string]any{
+		"document_id":  "doc-a",
+		"job_id":       "job-a",
+		"extracted_at": "2026-12-02T18:35:03Z",
+	}})
+	require.Len(t, back, 1)
+	assert.Equal(t, time.Date(2026, 12, 2, 18, 35, 3, 0, time.UTC), back[0].ExtractedAt)
+}

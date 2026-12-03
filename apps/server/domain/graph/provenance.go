@@ -155,7 +155,9 @@ func parseSources(raw any) []provenanceEntry {
 			JobID:           provenanceString(m["job_id"]),
 		}
 		if ts := provenanceString(m["extracted_at"]); ts != "" {
-			if t, err := time.Parse(time.RFC3339, ts); err == nil {
+			// RFC3339Nano also accepts the second-granularity form written
+			// by pre-#1838 extractions, so old rows keep parsing.
+			if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
 				e.ExtractedAt = t
 			}
 		}
@@ -180,7 +182,10 @@ func serializeSources(entries []provenanceEntry) []any {
 			m["document_version"] = e.DocumentVersion
 		}
 		if !e.ExtractedAt.IsZero() {
-			m["extracted_at"] = e.ExtractedAt.UTC().Format(time.RFC3339)
+			// Preserve sub-second precision: a whole backfill slice can be
+			// enqueued within one second (#1838), and truncating here would
+			// re-introduce the tie that strands the merge on the branch.
+			m["extracted_at"] = e.ExtractedAt.UTC().Format(time.RFC3339Nano)
 		}
 		out = append(out, m)
 	}
@@ -265,7 +270,9 @@ func provenanceInt(v any) int {
 
 // newestExtractedAt returns the most recent `_sources[].extracted_at` on a
 // properties map and whether one was found. It is the deterministic recency
-// signal the newest-wins merge resolution keys on; a head with no `_sources`
+// signal the newest-wins merge resolution keys on. The value is the producing
+// job's enqueue time (created_at) stamped at nanosecond precision since #1838,
+// though pre-#1838 rows only carry whole seconds. A head with no `_sources`
 // timestamps yields ok=false so the caller can fall back to the producing job's
 // created_at (or default the side).
 func newestExtractedAt(props map[string]any) (time.Time, bool) {
