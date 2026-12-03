@@ -40,6 +40,7 @@ var internalToolNames = map[string]struct{}{
 	"entity-delete":        {},
 	"entity-bulk-update":   {},
 	"entity-restore":       {},
+	"entity-merge":         {},
 	"session-get-messages": {},
 	"relationship-create":  {},
 	"relationship-list":    {},

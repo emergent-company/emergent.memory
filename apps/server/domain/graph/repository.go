@@ -2527,6 +2527,16 @@ func (r *Repository) CreateRelationship(ctx context.Context, tx bun.Tx, rel *Gra
 // Like CreateVersion, the new version inherits the previous version's live
 // contribution rows (#112).
 func (r *Repository) CreateRelationshipVersion(ctx context.Context, tx bun.Tx, prevHead *GraphRelationship, newVersion *GraphRelationship) error {
+	return r.createRelationshipVersion(ctx, tx, prevHead, newVersion, prevHead.SrcID, prevHead.DstID)
+}
+
+// createRelationshipVersion writes a new HEAD version for prevHead's chain with
+// explicit endpoints. CreateRelationshipVersion keeps the endpoints unchanged
+// (its callers version properties, weight or a tombstone); a consolidation
+// repoint is the one caller that must move src_id/dst_id while keeping the
+// canonical id, so the endpoint assignment is a parameter rather than read from
+// prevHead.
+func (r *Repository) createRelationshipVersion(ctx context.Context, tx bun.Tx, prevHead *GraphRelationship, newVersion *GraphRelationship, srcID, dstID uuid.UUID) error {
 	// The new version inherits the prev-head's branch, because a version chain
 	// cannot span branches: the write supersedes prevHead in place, so writing
 	// the replacement to a different branch would strand prevHead's branch and
@@ -2553,8 +2563,8 @@ func (r *Repository) CreateRelationshipVersion(ctx context.Context, tx bun.Tx, p
 	newVersion.Namespace = prevHead.Namespace // denormalised from the src object; inherited across versions
 	newVersion.BranchID = prevHead.BranchID
 	newVersion.Type = prevHead.Type
-	newVersion.SrcID = prevHead.SrcID
-	newVersion.DstID = prevHead.DstID
+	newVersion.SrcID = srcID
+	newVersion.DstID = dstID
 	newVersion.ContentHash = computeContentHash(newVersion.Properties, nil, nil, nil)
 	newVersion.CreatedAt = time.Now()
 	applyRelationshipWriteStampFromContext(ctx, newVersion)
@@ -4310,10 +4320,10 @@ func (r *Repository) MoveRelationshipVersionChain(ctx context.Context, tx bun.Tx
 
 // GetRelationshipsByEndpoint returns all HEAD (non-superseded, non-deleted) relationships
 // on a given branch where the specified canonical_id is either src_id or dst_id.
-func (r *Repository) GetRelationshipsByEndpoint(ctx context.Context, tx bun.Tx, projectID, canonicalID uuid.UUID, branchID *uuid.UUID) ([]*GraphRelationship, error) {
+func (r *Repository) GetRelationshipsByEndpoint(ctx context.Context, db bun.IDB, projectID, canonicalID uuid.UUID, branchID *uuid.UUID) ([]*GraphRelationship, error) {
 	var rels []*GraphRelationship
 
-	q := tx.NewSelect().
+	q := db.NewSelect().
 		Model(&rels).
 		Where("project_id = ?", projectID).
 		Where("supersedes_id IS NULL").
