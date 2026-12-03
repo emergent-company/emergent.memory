@@ -843,7 +843,15 @@ func applyAgentDelegationSection(def *AgentDefinition, c echo.Context) error {
 // rather than rejected. A negative value is rejected so a nonsensical budget
 // never reaches memory.
 func applyAgentWorkSection(def *AgentDefinition, c echo.Context) error {
-	wc := &AgentWorkConfig{}
+	// The per-type rules are authored on their own page (/work/settings/rules).
+	// This section form only owns the agent-level guardrails, so carry the rules
+	// across instead of replacing the whole work config: replacing it erased
+	// every rule (including a reviewer registration) on an unrelated save.
+	var rules []AgentObjectRule
+	if def.WorkConfig != nil {
+		rules = def.WorkConfig.ObjectRules
+	}
+	wc := &AgentWorkConfig{ObjectRules: rules}
 
 	wc.Status.Ready = strings.TrimSpace(c.FormValue("workStatus.ready"))
 	wc.Status.InProgress = strings.TrimSpace(c.FormValue("workStatus.inProgress"))

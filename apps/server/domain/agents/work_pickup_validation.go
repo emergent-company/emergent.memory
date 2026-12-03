@@ -25,6 +25,8 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 		return nil
 	}
 	seenTypes := make(map[string]bool, len(def.WorkConfig.ObjectRules))
+	reviewRules := 0
+	firstReviewType := ""
 	for i := range def.WorkConfig.ObjectRules {
 		r := &def.WorkConfig.ObjectRules[i]
 		if strings.TrimSpace(r.ObjectType) == "" {
@@ -94,6 +96,33 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 				}
 			}
 		}
+
+		if r.Review != nil {
+			reviewRules++
+			if reviewRules > 1 {
+				return fmt.Errorf("only one rule may review a parent object (already %q, then %q)", firstReviewType, r.ObjectType)
+			}
+			firstReviewType = r.ObjectType
+			if len(r.Triggers) == 0 {
+				return fmt.Errorf("%s: a review rule requires a pickup trigger, or the reviewer is never woken", r.ObjectType)
+			}
+			if strings.TrimSpace(r.Review.SubjectType) == "" {
+				return fmt.Errorf("%s: a review rule requires the subject object type it reviews", r.ObjectType)
+			}
+			if r.ObjectType != ReviewLaneObjectType {
+				return fmt.Errorf("%s: a review rule must use the review lane object type (%s), because that is the item the gate gives the reviewer", r.ObjectType, ReviewLaneObjectType)
+			}
+			for _, m := range r.Review.Match {
+				if strings.TrimSpace(m.Path) == "" {
+					return fmt.Errorf("%s: a review match requires a property path", r.ObjectType)
+				}
+				switch strings.ToLower(strings.TrimSpace(m.Operator)) {
+				case "", "equals", "eq", "contains", "exists":
+				default:
+					return fmt.Errorf("%s: review match operator %q must be equals, contains or exists", r.ObjectType, m.Operator)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -111,6 +140,12 @@ func ValidateWorkPickupForDefinition(def *AgentDefinition, rc *ReactionConfig) e
 	}
 	if err := ValidateWorkRules(def, nil); err != nil {
 		return err
+	}
+	if rc == nil {
+		// The store keeps the reaction config as a derived cache; validate the
+		// config the rules imply so a reviewer registration cannot persist in a
+		// shape the pickup path would refuse.
+		rc = DeriveReactionConfig(def)
 	}
 	if rc == nil {
 		return nil
