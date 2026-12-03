@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"sort"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 )
@@ -78,8 +79,16 @@ const (
 	maxAncestryPairs = 50_000
 )
 
-// Load reads the embedded catalog dataset.
+// Load reads the embedded catalog dataset. The dataset is static embedded data,
+// so the parse and ancestry expansion are paid once per process: every caller
+// gets the same *Catalog. Callers must not mutate the returned value, because
+// it is shared with every other caller. load() itself is not memoized, so
+// fixture tests can keep loading their own fs.FS.
 func Load() (*Catalog, error) {
+	return loadShipped()
+}
+
+var loadShipped = sync.OnceValues(func() (*Catalog, error) {
 	cat, err := load(dataFS, "data")
 	if err != nil {
 		return nil, err
@@ -93,7 +102,7 @@ func Load() (*Catalog, error) {
 		return nil, err
 	}
 	return cat, nil
-}
+})
 
 func load(fsys fs.FS, dir string) (*Catalog, error) {
 	entries, err := fs.ReadDir(fsys, dir)
