@@ -52,6 +52,7 @@ func TestWithheldLargeFileIsReadInByteRanges(t *testing.T) {
 	second, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil,
 		prDiffArgs(head, map[string]any{"path": "catalog.json", "offset": float64(end)}))
 	require.NoError(t, err)
+	require.Equal(t, 1, api.contentReads, "the next byte range must reuse this run's cached body instead of re-downloading it")
 	require.Equal(t, true, second.StructuredContent["fileComplete"])
 	require.Equal(t, false, second.StructuredContent["truncated"])
 	require.Contains(t, second.Content[0].Text, "CATALOG-TAIL", "the continued read must reach the end of the file")

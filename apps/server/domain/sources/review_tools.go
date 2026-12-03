@@ -740,6 +740,9 @@ func (h *ReviewToolHandler) executePullRequestDiff(ctx context.Context, client *
 	// every withheld file in an unfiltered read would spend the payload on content
 	// the caller did not ask for.
 	if selection != nil {
+		if blocked := withheldRemovingSelection(files, selection, h.diffTextBudget()); len(blocked) > 0 {
+			return nil, apperror.NewValidationf("github app tool: %s removes lines but GitHub returned no patch this tool can render. The contents-API fallback reads only the reviewed head, which contains no trace of the removed lines, so no read here can certify the change; split the change so each patch is returned, then review the new head", summarizedNames(blocked))
+		}
 		fallback := contentFallbackFiles(files, selection, h.diffTextBudget())
 		switch {
 		case len(fallback) > 1 || (len(fallback) == 1 && len(selection) > 1):
@@ -845,14 +848,17 @@ func contentRangeArgs(args map[string]any) (contentRange, error) {
 // yet have no patch this tool can render: GitHub withheld it (a diff over its
 // patch-size limit) or the patch alone exceeds the whole-result budget. A
 // removal has no body at the reviewed head and a content-free file has nothing
-// to read, so neither is a contents-API read.
+// to read, so neither is a contents-API read. A non-removal that deletes lines
+// is excluded too: the contents API can only return the reviewed head, which
+// contains no trace of the removed lines, so it must not certify such a file
+// (see withheldRemovingContent).
 func contentFallbackFiles(files []githubapp.CommitFile, selection map[string]struct{}, wholeBudget int) []githubapp.CommitFile {
 	out := make([]githubapp.CommitFile, 0, len(selection))
 	for _, file := range files {
 		if _, ok := selection[file.Filename]; !ok {
 			continue
 		}
-		if file.Status == "removed" || diffContentFree(file) {
+		if file.Status == "removed" || diffContentFree(file) || withheldRemovingContent(file, wholeBudget) {
 			continue
 		}
 		if !patchWithheld(file) && diffPatchRenderable(file, wholeBudget) {
@@ -861,6 +867,23 @@ func contentFallbackFiles(files []githubapp.CommitFile, selection map[string]str
 		out = append(out, file)
 	}
 	return out
+}
+
+// withheldRemovingSelection names the selected files whose withheld or
+// unrenderable patch also deletes lines. The contents API can only return the
+// reviewed head, so no read here can show the removed lines; these files must be
+// split so their patch is returned instead.
+func withheldRemovingSelection(files []githubapp.CommitFile, selection map[string]struct{}, wholeBudget int) []string {
+	names := make([]string, 0)
+	for _, file := range files {
+		if _, ok := selection[file.Filename]; !ok {
+			continue
+		}
+		if withheldRemovingContent(file, wholeBudget) {
+			names = append(names, file.Filename)
+		}
+	}
+	return names
 }
 
 // selectionNames names the selected changed files in listing order, for a
@@ -888,24 +911,29 @@ func selectionNames(files []githubapp.CommitFile, selection map[string]struct{})
 // are not text, is refused: no read here can show it, so no verdict may name it.
 func (h *ReviewToolHandler) executeFileContentRead(ctx context.Context, client *githubapp.Client, repo string, number int, headSHA string, file githubapp.CommitFile, rng contentRange, resolved *resolvedReviewSource) (*mcp.ToolResult, error) {
 	name := sanitizeDiffPath(file.Filename)
-	content, err := client.GetFileContent(ctx, repo, file.Filename, headSHA)
-	if err != nil {
-		return nil, fmt.Errorf("github app tool: read %s at %s through the contents API: %w", name, headSHA, err)
+	bodyKey := "githubapp:file-body:" + repo + "\x00" + headSHA + "\x00" + file.Filename
+	data, cached := mcp.RunCachedFileBody(ctx, bodyKey)
+	if !cached {
+		content, err := client.GetFileContent(ctx, repo, file.Filename, headSHA)
+		if err != nil {
+			return nil, fmt.Errorf("github app tool: read %s at %s through the contents API: %w", name, headSHA, err)
+		}
+		if content == nil {
+			return nil, apperror.NewValidationf("github app tool: the contents API returned nothing for %s at %s", name, headSHA)
+		}
+		if content.TooLarge {
+			return nil, apperror.NewValidationf("github app tool: %s at %s is larger than this tool's file read bound, so no read here can return it and no verdict can be recorded from it; split the file or review a smaller change", name, headSHA)
+		}
+		data = content.Data
+		if len(data) == 0 {
+			return nil, apperror.NewValidationf("github app tool: %s at %s is empty at the reviewed head; there is no content to read", name, headSHA)
+		}
+		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+			return nil, apperror.NewValidationf("github app tool: GitHub withheld the patch for %s and its body is not text (binary content), so it cannot be read as a reviewable file here", name)
+		}
+		mcp.CacheRunFileBody(ctx, bodyKey, data)
 	}
-	if content == nil {
-		return nil, apperror.NewValidationf("github app tool: the contents API returned nothing for %s at %s", name, headSHA)
-	}
-	if content.TooLarge {
-		return nil, apperror.NewValidationf("github app tool: %s at %s is larger than this tool's file read bound, so no read here can return it and no verdict can be recorded from it; split the file or review a smaller change", name, headSHA)
-	}
-	data := content.Data
 	size := len(data)
-	if size == 0 {
-		return nil, apperror.NewValidationf("github app tool: %s at %s is empty at the reviewed head; there is no content to read", name, headSHA)
-	}
-	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return nil, apperror.NewValidationf("github app tool: GitHub withheld the patch for %s and its body is not text (binary content), so it cannot be read as a reviewable file here", name)
-	}
 	start := rng.offset
 	if start >= size {
 		return nil, apperror.NewValidationf("github app tool: offset %d is at or past the end of %s (%d bytes)", start, name, size)
@@ -1530,6 +1558,11 @@ func renderDiffFiles(sha, header string, files []githubapp.CommitFile, selection
 			// removal cannot satisfy.
 			if file.Status == "removed" {
 				fmt.Fprintf(&b, "… patch unavailable for %s (%s, +%d/-%d): GitHub returned no patch for this deletion. The removed lines are the file at the base revision and no added content is hidden, so it is reported as a gap and does not refuse a verdict\n\n", name, file.Status, file.Additions, file.Deletions)
+			} else if withheldRemovingContent(file, wholeBudget) {
+				// The head body alone cannot show removed lines, so the contents
+				// fallback must not be offered: it would certify a change nobody
+				// saw. Name the only remedy that can return the patch.
+				fmt.Fprintf(&b, "… patch unavailable for %s (%s, +%d/-%d): GitHub did not return a patch this tool can render and this file removes lines, so a contents-API read of the reviewed head cannot show them. Split the change so its patch is returned, then review the new head\n\n", name, file.Status, file.Additions, file.Deletions)
 			} else {
 				fmt.Fprintf(&b, "… patch unavailable for %s (%s, +%d/-%d): GitHub did not return a patch this tool can render. Call github-pr-diff with path=%q to read the whole file from the contents API (add offset=<byte> to continue a file larger than the result budget)\n\n", name, file.Status, file.Additions, file.Deletions, name)
 			}
@@ -1845,12 +1878,15 @@ func (h *ReviewToolHandler) executeReviewSubmit(ctx context.Context, client *git
 // not refuse the verdict: one binary asset must not make every pull request that
 // contains it unapprovable, which would be a release-blocking denial of service
 // reachable by any contributor (#1037). A content-bearing file whose patch
-// GitHub withheld or that no selection can render is different: it is readable
-// through the repository contents API, so it is a required read and refuses the
-// verdict until the run has read it (#1821). The caller names every gap on the
-// check and in the review. A genuinely empty pull request is still a terminal,
-// unapprovable head: the gate is moved out of pending and the caller gets a
-// validation error.
+// GitHub withheld or that no selection can render is different: when the change
+// only adds lines, it is readable through the repository contents API, so it is a
+// required read and refuses the verdict until the run has read it (#1821). A
+// non-removal that also deletes lines is not certifiable that way -- the contents
+// API returns the reviewed head, which contains no trace of the removed lines --
+// so it stays refused until the patch is returned by splitting the change. The
+// caller names every gap on the check and in the review. A genuinely empty pull
+// request is still a terminal, unapprovable head: the gate is moved out of
+// pending and the caller gets a validation error.
 func (h *ReviewToolHandler) requireCompleteDiffRead(ctx context.Context, client *githubapp.Client, projectID, repo string, number int, headSHA string) ([]string, error) {
 	files, err := client.ListPullRequestFiles(ctx, repo, number)
 	if err != nil {
@@ -1868,11 +1904,23 @@ func (h *ReviewToolHandler) requireCompleteDiffRead(ctx context.Context, client 
 	budget := h.diffTextBudget()
 	unread := make([]string, 0)
 	gaps := make([]string, 0)
+	blocked := make([]string, 0)
 	for _, file := range files {
-		if mcp.RunHasEvidence(ctx, diffFileEvidenceKey(repo, number, headSHA, file.Filename)) {
+		removing := withheldRemovingContent(file, budget)
+		// A removing file is checked before evidence: its head-only body can
+		// never certify the removed lines, so even a stale whole-file mark must
+		// not let it authorize a verdict.
+		if !removing && mcp.RunHasEvidence(ctx, diffFileEvidenceKey(repo, number, headSHA, file.Filename)) {
 			continue
 		}
 		switch {
+		case removing:
+			// Content exists and the change deletes lines, but GitHub withheld
+			// the patch or it exceeds the result budget. The contents API reads
+			// the reviewed head only, so it cannot show the removed lines; no
+			// read here can certify the change. Fail closed with the one remedy
+			// that works: split so the patch is returned.
+			blocked = append(blocked, file.Filename)
 		case diffContentFree(file):
 			// Provably nothing to read: a mode-only edit, an empty file, or a
 			// rename with no content. Reporting it as a gap is honest; blocking on
@@ -1901,6 +1949,9 @@ func (h *ReviewToolHandler) requireCompleteDiffRead(ctx context.Context, client 
 		default:
 			unread = append(unread, file.Filename)
 		}
+	}
+	if len(blocked) > 0 {
+		return gaps, apperror.NewValidationf("github app tool: pull request %s#%d at head %s changes %s, whose patches GitHub does not return or that exceed this tool's result budget and which remove lines. A contents-API read returns the reviewed head, which contains no trace of the removed lines, so no read here can certify that content. Split the change so each patch is returned, then review the new head", repo, number, headSHA, summarizedNames(blocked))
 	}
 	if len(unread) > 0 {
 		return gaps, apperror.NewValidationf("github app tool: this run did not fully read every changed file of %s#%d@%s: %s. Re-fetch each of those with github-pr-diff path=<file> (or files=[...]) and read every changed file before submitting; a file whose patch GitHub withheld is read through the contents API, in byte ranges when it is larger than the result budget", repo, number, headSHA, summarizedNames(unread))
@@ -1936,6 +1987,20 @@ func diffContentFree(file githubapp.CommitFile) bool {
 // reported gap rather than a hard block (#1037 follow-up).
 func withheldRemoval(file githubapp.CommitFile, wholeBudget int) bool {
 	return file.Status == "removed" && (patchWithheld(file) || !diffPatchRenderable(file, wholeBudget))
+}
+
+// withheldRemovingContent reports a file that is not a removal, whose patch
+// GitHub withheld or whose patch no selection can render, and which deletes
+// lines. The contents-API fallback reads only the reviewed head, and a head-only
+// body contains no trace of lines the change removed: an authorization check
+// deleted from an otherwise large modified file would be invisible. Such a file
+// is therefore not certifiable by any read here and stays a required split, so
+// the patch is returned (#1821 review).
+func withheldRemovingContent(file githubapp.CommitFile, wholeBudget int) bool {
+	if file.Status == "removed" || file.Deletions == 0 {
+		return false
+	}
+	return patchWithheld(file) || !diffPatchRenderable(file, wholeBudget)
 }
 
 // diffHeaderReserve is the header this tool always renders before the first

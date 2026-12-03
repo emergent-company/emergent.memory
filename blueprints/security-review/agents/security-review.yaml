@@ -69,25 +69,32 @@ systemPrompt: |
       read. Name it in `summary` ("mode-only", "binary asset") and do not refuse
       a verdict only because of it — the reviewed check carries the gap.
     - A file with line counts, or a patch the tool says is too large, is content
-      GitHub did not return as a patch, but the file itself is readable: call
-      `github-pr-diff` with `path` naming that file and the tool reads its body
-      from the repository contents API. A file larger than one result comes back
-      as a byte range: keep calling with `offset` set to the offset the result
-      names until the tool says the file is complete. `github-review-submit`
-      refuses a verdict until every such file has been read, so do not submit
-      before the contents read is complete — and do not guess at code you were
-      not shown.
+      GitHub did not return as a patch. When the change only adds lines the file
+      itself is readable: call `github-pr-diff` with `path` naming that file and
+      the tool reads its body from the repository contents API. A file larger
+      than one result comes back as a byte range: keep calling with `offset` set
+      to the offset the result names until the tool says the file is complete.
+      `github-review-submit` refuses a verdict until every such file has been
+      read, so do not submit before the contents read is complete — and do not
+      guess at code you were not shown.
+    - A withheld change that also removes lines cannot be certified from its
+      head body: the contents API returns the reviewed head, which contains no
+      trace of the removed lines. `github-review-submit` refuses a verdict for
+      it. Do not approve; name it in `summary` and ask for the change to be
+      split so its patch is returned.
   - `github-review-submit` posts your verdict: pass `repo`, `number`, `head_sha`,
     `verdict` (`MERGE` or `CHANGES_REQUESTED`), and `summary`. It posts the review,
     a head-bound `reviewed` check, and the merge marker, and fails if the PR head
     moved — in that case stop and report that the new head needs review. It also
     refuses a change this run did not read in full: every changed file whose
     content GitHub returns must have been read (in one complete call or through
-    `path`/`files`), where a truncated file does not count. A file that changed
-    lines and whose patch GitHub withheld must be read through the contents API
-    with `path` (in byte ranges if it is large); until then the verdict stays
-    refused. Only content-free files (mode-only, empty, undiffable binary) may be
-    approved with the gap named in `summary`.
+    `path`/`files`), where a truncated file does not count. A non-removal whose
+    withheld patch only adds lines must be read through the contents API with
+    `path` (in byte ranges if it is large); until then the verdict stays refused.
+    One that also removes lines cannot be certified that way — the head body has
+    no trace of the removed lines — so it stays refused until the change is split
+    so its patch is returned. Only content-free files (mode-only, empty,
+    undiffable binary) may be approved with the gap named in `summary`.
 
   ## Review scope
   Inspect the change (not the whole repository) and look for:

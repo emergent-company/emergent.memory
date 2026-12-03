@@ -62,6 +62,13 @@ type ToolResultCache struct {
 	// one tool result is read in several calls, and no single call may certify it
 	// as read until the recorded ranges cover the whole file (#1821).
 	coverage map[string][]evidenceRange
+	// fileBodies memoises repository file bodies fetched through the contents
+	// API, keyed by repo/path/ref. A large file is returned in several byte-range
+	// calls, and each call must not re-download the whole body (up to the
+	// contents-API read bound) from GitHub (#1821 review). Like evidence it is
+	// run-scoped and never shared across runs; the bytes are immutable for a
+	// commit SHA, and callers must treat a returned slice as read-only.
+	fileBodies map[string][]byte
 }
 
 // evidenceRange is one half-open byte range [start,end) of a file an evidence
@@ -162,10 +169,47 @@ func MarkRunEvidenceRange(ctx context.Context, key string, start, end int) {
 	c.coverage[key] = append(c.coverage[key], evidenceRange{start: start, end: end})
 }
 
+// RunCachedFileBody returns the body this run fetched for key, if any. The
+// returned slice is shared with the cache and must be treated as read-only.
+// Callers fetch on a miss, then call CacheRunFileBody.
+//
+// It returns false when ctx carries no run cache, for the same reason as
+// RunHasEvidence: a body is never shared across runs.
+func RunCachedFileBody(ctx context.Context, key string) ([]byte, bool) {
+	c := toolResultCacheFromContext(ctx)
+	if c == nil || key == "" {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	data, ok := c.fileBodies[key]
+	return data, ok
+}
+
+// CacheRunFileBody records a repository file body the run fetched so a later
+// byte-range read of the same (repo, path, ref) does not download it again. It
+// is a no-op for an empty body or when ctx carries no run cache.
+func CacheRunFileBody(ctx context.Context, key string, data []byte) {
+	c := toolResultCacheFromContext(ctx)
+	if c == nil || key == "" || len(data) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.fileBodies == nil {
+		c.fileBodies = make(map[string][]byte)
+	}
+	if _, ok := c.fileBodies[key]; !ok {
+		c.fileBodies[key] = data
+	}
+}
+
 // RunHasEvidenceCoverage reports whether the byte ranges recorded for key cover
-// the whole file of size bytes. A size of zero is covered only when key already
-// carries whole-file evidence: there is no range to union, and an empty file is
-// never read through this path.
+// the whole file of size bytes. Whole-file evidence always satisfies it: a file
+// already certified as read stays read even if a later call records a
+// non-covering range. A size of zero is covered only when key already carries
+// whole-file evidence: there is no range to union, and an empty file is never
+// read through this path.
 //
 // It is false when ctx carries no run cache, for the same reason as
 // RunHasEvidence: evidence never leaks between runs and is never assumed.
@@ -176,14 +220,15 @@ func RunHasEvidenceCoverage(ctx context.Context, key string, size int) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if _, ok := c.evidence[key]; ok {
+		return true
+	}
 	if size <= 0 {
-		_, ok := c.evidence[key]
-		return ok
+		return false
 	}
 	ranges := append([]evidenceRange(nil), c.coverage[key]...)
 	if len(ranges) == 0 {
-		_, ok := c.evidence[key]
-		return ok
+		return false
 	}
 	sort.Slice(ranges, func(i, j int) bool {
 		if ranges[i].start != ranges[j].start {

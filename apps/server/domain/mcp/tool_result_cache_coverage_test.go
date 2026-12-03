@@ -64,3 +64,20 @@ func TestRunEvidenceRangeIgnoresInvalidRanges(t *testing.T) {
 		t.Fatal("invalid ranges must not cover anything")
 	}
 }
+
+// TestRunEvidenceCoverageWholeFileSupersedesRanges pins that a file already
+// certified by whole-file evidence stays covered when a later call records a
+// non-covering range. The range union must not downgrade a complete read.
+func TestRunEvidenceCoverageWholeFileSupersedesRanges(t *testing.T) {
+	ctx := ContextWithNewToolResultCache(context.Background())
+	const key = "both"
+	MarkRunEvidenceRange(ctx, key, 0, 2)
+	MarkRunEvidence(ctx, key)
+	if !RunHasEvidenceCoverage(ctx, key, 10) {
+		t.Fatal("whole-file evidence must satisfy coverage regardless of recorded ranges")
+	}
+	MarkRunEvidenceRange(ctx, key, 0, 1)
+	if !RunHasEvidenceCoverage(ctx, key, 10) {
+		t.Fatal("a later non-covering range must not downgrade whole-file evidence")
+	}
+}

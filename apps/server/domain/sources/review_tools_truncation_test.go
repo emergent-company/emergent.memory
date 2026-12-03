@@ -566,7 +566,8 @@ func TestContentBearingWithheldPatchFailsClosed(t *testing.T) {
 	head := truncationHead
 	api := newDiffReviewAPI(t, head, []map[string]any{
 		// GitHub omits `patch` for a diff over its limit but still reports counts.
-		{"filename": "big_source.go", "status": "modified", "additions": 4200, "deletions": 900},
+		// This change only adds lines, so the reviewed head contains all of them.
+		{"filename": "big_source.go", "status": "modified", "additions": 4200, "deletions": 0},
 		{"filename": "small.go", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@\n-a\n+b"},
 	})
 	api.contents["big_source.go"] = "package big\n\nfunc Added() int { return 42 }\n"
@@ -1174,4 +1175,52 @@ func TestTrailerRespectsTheDiffCapWhenTheBoundIsWider(t *testing.T) {
 	raw, err := json.Marshal(res)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(raw), maxDiffBytes+1000)
+}
+
+// TestWithheldModificationThatRemovesLinesMustBeSplit pins the fail-closed half
+// the contents fallback must not swallow: a non-removal whose withheld patch
+// also deletes lines cannot be certified from its head body, because the removed
+// lines are absent there. No contents read is performed; submit stays refused and
+// names the split remedy, so a deleted authorization check inside a large
+// modified file cannot be approved unseen.
+func TestWithheldModificationThatRemovesLinesMustBeSplit(t *testing.T) {
+	head := truncationHead
+	api := newDiffReviewAPI(t, head, []map[string]any{
+		{"filename": "big_source.go", "status": "modified", "additions": 4200, "deletions": 900},
+		{"filename": "small.go", "status": "modified", "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@\n-a\n+b"},
+	})
+	api.contents["big_source.go"] = "package big\n\nfunc Added() int { return 42 }\n"
+	client := api.client()
+	h := &ReviewToolHandler{}
+	ctx := mcp.ContextWithNewToolResultCache(context.Background())
+
+	res, err := h.executePRDiff(ctx, client, "project-1", "owner/repo", nil, prDiffArgs(head, nil))
+	require.NoError(t, err)
+	require.Contains(t, res.Content[0].Text, "Split the change", "the render must name the split remedy")
+	require.NotContains(t, res.Content[0].Text, `path="big_source.go"`, "a head-only contents read must not be offered")
+	require.Equal(t, 0, api.contentReads, "an unfiltered read must not fetch a body that cannot show the removal")
+
+	// Naming the file does not fall back to a head-only read.
+	_, err = h.executePRDiff(ctx, client, "project-1", "owner/repo", nil,
+		prDiffArgs(head, map[string]any{"path": "big_source.go"}))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "split the change")
+	require.Equal(t, 0, api.contentReads)
+
+	// A byte range through the contents API is refused too.
+	_, err = h.executePRDiff(ctx, client, "project-1", "owner/repo", nil,
+		prDiffArgs(head, map[string]any{"path": "big_source.go", "offset": float64(0)}))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "split the change")
+	require.Equal(t, 0, api.contentReads)
+
+	_, err = h.executeReviewSubmit(ctx, client, "project-1", "owner/repo", nil,
+		reviewSubmitArgs(head, "MERGE", "looks good"))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "big_source.go")
+	require.Contains(t, err.Error(), "Split the change")
+	require.False(t, mcp.RunHasEvidence(ctx, diffFileEvidenceKey("owner/repo", 7, head, "big_source.go")),
+		"a withheld removal must never be certified from the head body")
+	reviews, _, _ := api.posted()
+	require.Equal(t, 0, reviews, "content nobody saw must not be approved")
 }
