@@ -17,6 +17,13 @@ import (
 // by the server half (#1813). A page request is always normalised to one of the
 // three supported windows before it reaches Memory, because the API answers 400
 // for anything else.
+//
+// Re-open rule (#1818): cycle time, dwell and rework are scoped to an item's
+// first completion, while openness follows its current status. An item
+// completed before the window and re-opened inside it is therefore backlogged
+// (aged from the re-open) and counted among the open steps, even though it is
+// not one of the window's completions. The page renders the server's figures
+// as-is; it must not re-derive "open" from the completion metrics.
 
 // WorkItemStatsResponse is the stats endpoint's success payload.
 type WorkItemStatsResponse struct {
