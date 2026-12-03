@@ -329,6 +329,44 @@ func TestUpsertWorkBlockForHead_StampsOnlyRunScopedBlocks(t *testing.T) {
 	require.Nil(t, block.HeadSHA)
 }
 
+// TestUpsertWorkBlockForHead_ClearsTheStampOnAnItemLevelRewrite pins the other
+// direction of the same rule: when a later run records an item-wide stop over a
+// row that carried a head-scoped stamp, the stamp must be dropped. Keeping it
+// would make the reconciler treat a deliberate deterministic stop as stale for
+// the head and clear it, re-dispatching an item an agent or a human declared
+// finished (#1822). It is the conflict path of the upsert, not a fresh insert.
+func TestUpsertWorkBlockForHead_ClearsTheStampOnAnItemLevelRewrite(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	tdb := testdb.SetupTestDBOrFail(t, context.Background(), "agents_block_head_clear")
+	t.Cleanup(tdb.Close)
+
+	ctx := context.Background()
+	repo := NewRepository(tdb.DB)
+	projectID, _ := seedReaperAgent(t, ctx, tdb, "block-head-clear")
+	canonicalID := uuid.NewString()
+	head := &graph.WorkObjectHead{Type: "GitHubReviewLane", Properties: map[string]any{"head_sha": "head-a"}}
+
+	protocolClass := string(FailureClassProtocol)
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: canonicalID, ProjectID: projectID, Reason: "no artifact", FailureClass: &protocolClass,
+	}, head))
+	block, err := repo.GetWorkBlock(ctx, canonicalID)
+	require.NoError(t, err)
+	require.NotNil(t, block.HeadSHA)
+	require.Equal(t, "head-a", *block.HeadSHA)
+
+	deterministicClass := string(FailureClassDeterministic)
+	require.NoError(t, repo.UpsertWorkBlockForHead(ctx, &WorkBlock{
+		CanonicalID: canonicalID, ProjectID: projectID, Reason: "poison", FailureClass: &deterministicClass,
+	}, head))
+	block, err = repo.GetWorkBlock(ctx, canonicalID)
+	require.NoError(t, err)
+	require.NotNil(t, block)
+	require.Nil(t, block.HeadSHA, "an item-level rewrite must not keep a head that would clear it")
+}
+
 // TestClearWorkBlockForHead_OnlyDeletesTheStaleHead pins the compare-and-delete
 // half of #1822 review: the reconciler reads a block, decides it is stale for
 // the live head, and clears it. If a run for the new head writes a fresh block
