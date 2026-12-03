@@ -152,12 +152,12 @@ func runSkillCatalogList(cmd *cobra.Command, args []string) error {
 	}
 
 	if len(entries) == 0 {
-		fmt.Fprintln(out, "No catalog skills match.")
+		_, _ = fmt.Fprintln(out, "No catalog skills match.")
 		return nil
 	}
 
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tSOURCE\tLICENSE\tDESCRIPTION")
+	_, _ = fmt.Fprintln(w, "NAME\tSOURCE\tLICENSE\tDESCRIPTION")
 	for _, e := range entries {
 		licence := e.License
 		if licence == "" {
@@ -167,12 +167,12 @@ func runSkillCatalogList(cmd *cobra.Command, args []string) error {
 		if e.Version != "" {
 			name += " (v" + e.Version + ")"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", name, e.Source, licence, truncate(e.Description, 72))
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", name, e.Source, licence, truncate(e.Description, 72))
 	}
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "\n%d skill(s). Install with: memory skills catalog install <name>\n", len(entries))
+	_, _ = fmt.Fprintf(out, "\n%d skill(s). Install with: memory skills catalog install <name>\n", len(entries))
 	return nil
 }
 
@@ -191,28 +191,28 @@ func runSkillCatalogShow(cmd *cobra.Command, args []string) error {
 		return json.NewEncoder(out).Encode(entry)
 	}
 
-	fmt.Fprintf(out, "Name:        %s\n", entry.Name)
-	fmt.Fprintf(out, "Source:      %s\n", entry.Source)
+	_, _ = fmt.Fprintf(out, "Name:        %s\n", entry.Name)
+	_, _ = fmt.Fprintf(out, "Source:      %s\n", entry.Source)
 	if entry.Version != "" {
-		fmt.Fprintf(out, "Version:     %s\n", entry.Version)
+		_, _ = fmt.Fprintf(out, "Version:     %s\n", entry.Version)
 	}
 	if entry.License != "" {
-		fmt.Fprintf(out, "License:     %s\n", entry.License)
+		_, _ = fmt.Fprintf(out, "License:     %s\n", entry.License)
 	}
 	if entry.Ref != "" {
-		fmt.Fprintf(out, "Pinned ref:  %s\n", entry.Ref)
+		_, _ = fmt.Fprintf(out, "Pinned ref:  %s\n", entry.Ref)
 	}
-	fmt.Fprintf(out, "Description: %s\n", entry.Description)
+	_, _ = fmt.Fprintf(out, "Description: %s\n", entry.Description)
 	if len(entry.Files) > 0 {
 		paths := make([]string, len(entry.Files))
 		for i, f := range entry.Files {
 			paths[i] = f.Path
 		}
-		fmt.Fprintf(out, "Files:       SKILL.md, %s\n", strings.Join(paths, ", "))
+		_, _ = fmt.Fprintf(out, "Files:       SKILL.md, %s\n", strings.Join(paths, ", "))
 	} else {
-		fmt.Fprintln(out, "Files:       SKILL.md")
+		_, _ = fmt.Fprintln(out, "Files:       SKILL.md")
 	}
-	fmt.Fprintf(out, "\nInstall with: memory skills catalog install %s\n", entry.Name)
+	_, _ = fmt.Fprintf(out, "\nInstall with: memory skills catalog install %s\n", entry.Name)
 	return nil
 }
 

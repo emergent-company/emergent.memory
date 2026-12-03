@@ -320,8 +320,8 @@ func archive(skillMD []byte, files []skillbundle.File) ([]byte, error) {
 	}
 	// A zero ModTime and empty Name keep the gzip header independent of the
 	// build machine's clock.
-	gz.Header.ModTime = time.Time{}
-	gz.Header.OS = 255
+	gz.ModTime = time.Time{}
+	gz.OS = 255
 
 	tw := tar.NewWriter(gz)
 	for _, member := range members {
