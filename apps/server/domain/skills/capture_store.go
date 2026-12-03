@@ -351,23 +351,21 @@ func (r *Repository) CountAppliedProposals(ctx context.Context, agentID uuid.UUI
 
 // --- Usage ---
 
-// RecordSkillUse increments the use counter for a skill.
-func (r *Repository) RecordSkillUse(ctx context.Context, skillID uuid.UUID, projectID string) {
-	if skillID == uuid.Nil {
-		return
-	}
-	_, err := r.db.ExecContext(ctx, `
+// recordSkillUseTx bumps kb.skill_usage for one load. db is either the
+// repository handle or an open transaction, so the caller can make the counter
+// atomic with the load event and its rollup.
+//
+// The counter is the curator's ageing signal, not the insights read path: a load
+// goes through RecordSkillLoad, which runs this statement in its transaction.
+func recordSkillUseTx(ctx context.Context, db bun.IDB, skillID uuid.UUID, projectID string) error {
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO kb.skill_usage (skill_id, project_id, use_count, last_used_at, created_at, updated_at)
 		VALUES (?, NULLIF(?, '')::uuid, 1, now(), now(), now())
 		ON CONFLICT (skill_id) DO UPDATE
 		   SET use_count = kb.skill_usage.use_count + 1,
 		       last_used_at = now(),
 		       updated_at = now()`, skillID, projectID)
-	if err != nil {
-		r.log.Warn("skills: failed to record skill use",
-			logger.Error(err),
-		)
-	}
+	return err
 }
 
 // RecordSkillPatch increments the patch counter for a skill.

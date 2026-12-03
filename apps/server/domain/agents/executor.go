@@ -6168,9 +6168,31 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 		// The run's one file-map read: nil for a run with a workspace, otherwise
 		// the skills whose scripts cannot run here (see runPipeline).
 		NeedsSandbox: req.SkillNeedsSandbox,
+		// Provenance for the load event, captured here because it is the only
+		// place that holds the run, the definition and the runtime agent at once.
+		AgentID:           agentEntityID(req),
+		AgentDefinitionID: req.AgentDefinition.ID,
+		RunID:             runIDOf(run),
 	}
 
 	return skills.BuildSkillTool(ctx, deps)
+}
+
+// agentEntityID returns kb.agents.id for the run, or "" when the request has no
+// runtime agent entity (a definition-only invocation).
+func agentEntityID(req ExecuteRequest) string {
+	if req.Agent != nil {
+		return req.Agent.ID
+	}
+	return ""
+}
+
+// runIDOf returns the kb.agent_runs.id for a run, or "" when there is none.
+func runIDOf(run *AgentRun) string {
+	if run == nil {
+		return ""
+	}
+	return run.ID
 }
 
 // buildSkillInstallTool constructs the propose_skill_install tool when the agent

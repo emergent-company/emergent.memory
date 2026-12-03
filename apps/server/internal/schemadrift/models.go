@@ -209,6 +209,8 @@ var models = []any{
 	(*skills.SkillReview)(nil),
 	(*skills.SkillProposal)(nil),
 	(*skills.SkillUsage)(nil),
+	(*skills.SkillLoadEvent)(nil),
+	(*skills.SkillUsageDaily)(nil),
 
 	// domain/documents
 	(*documents.Document)(nil),

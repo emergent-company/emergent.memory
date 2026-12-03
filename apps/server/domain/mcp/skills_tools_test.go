@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/domain/skills"
 	"github.com/emergent-company/emergent.memory/internal/testdb"
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -572,4 +573,129 @@ func TestExecuteGetSkillFile(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "'path' is required")
 	})
+}
+
+// TestExecuteGetSkill_RecordsMCPLoad pins the load counter on the MCP surface:
+// get_skill counts one mcp-get load under the skill's own project, and a
+// skill-file-get is not a second load.
+func TestExecuteGetSkill_RecordsMCPLoad(t *testing.T) {
+	db := connectTestDB(t)
+	repo := skills.NewRepository(db, slog.Default())
+	svc := &Service{skillsRepo: repo, db: db, log: slog.Default()}
+
+	orgID, projectID := seedProject(t, db)
+	// A second project in the same org: a token for it can reach a skill by id
+	// (org membership is what AuthorizeSkillAccess checks), so the load must be
+	// attributed to the skill's project, not to the token's.
+	otherProject := uuid.NewString()
+	_, err := db.ExecContext(context.Background(),
+		`INSERT INTO kb.projects (id, organization_id, name) VALUES (?, ?, ?)`,
+		otherProject, orgID, "other-"+otherProject)
+	require.NoError(t, err)
+
+	sk := &skills.Skill{Name: uniqueName("counted"), Description: "d", Content: "body", ProjectID: &projectID}
+	require.NoError(t, repo.Create(context.Background(), sk))
+	_, err = repo.ReplaceFiles(context.Background(), sk.ID, []skills.SkillFile{
+		{Path: "references/api.md", Content: []byte("# API\n"), Mode: skills.FileModeData},
+	})
+	require.NoError(t, err)
+
+	ctx := memberCtx(seedMember(t, db, orgID))
+
+	_, err = svc.executeGetSkill(ctx, otherProject, map[string]any{"skill_id": sk.ID.String()})
+	require.NoError(t, err)
+	_, err = svc.executeGetSkillFile(ctx, otherProject, map[string]any{
+		"skill_id": sk.ID.String(), "path": "references/api.md",
+	})
+	require.NoError(t, err)
+
+	type loadRow struct {
+		ProjectID         string  `bun:"project_id"`
+		AgentDefinitionID *string `bun:"agent_definition_id"`
+		ActorType         string  `bun:"actor_type"`
+		Source            string  `bun:"source"`
+	}
+	var rows []loadRow
+	require.NoError(t, db.NewSelect().
+		TableExpr("kb.skill_load_events").
+		ColumnExpr("project_id::text AS project_id, agent_definition_id, actor_type, source").
+		Where("skill_id = ?", sk.ID).
+		Scan(context.Background(), &rows))
+	require.Len(t, rows, 1, "the file read must not be a second load")
+	assert.Equal(t, projectID, rows[0].ProjectID, "attributed to the skill's project, not the token's")
+	assert.Nil(t, rows[0].AgentDefinitionID)
+	assert.Equal(t, "user", rows[0].ActorType)
+	assert.Equal(t, skills.LoadSourceMCPGet, rows[0].Source)
+}
+
+// TestExecuteGetSkill_StampedActorAttribution pins the per-agent MCP endpoint
+// path: the endpoint stamps actor_type='agent' with the agent DEFINITION id, so
+// that load is attributed to the agent, and a stamp whose type the event CHECK
+// does not know is bucketed as system rather than failing the write and rolling
+// back the curator counter with it.
+func TestExecuteGetSkill_StampedActorAttribution(t *testing.T) {
+	db := connectTestDB(t)
+	repo := skills.NewRepository(db, slog.Default())
+	svc := &Service{skillsRepo: repo, db: db, log: slog.Default()}
+	orgID, projectID := seedProject(t, db)
+	baseCtx := memberCtx(seedMember(t, db, orgID))
+
+	newSkill := func(t *testing.T) *skills.Skill {
+		t.Helper()
+		sk := &skills.Skill{Name: uniqueName("stamped"), Description: "d", Content: "body", ProjectID: &projectID}
+		require.NoError(t, repo.Create(context.Background(), sk))
+		return sk
+	}
+	loadsOf := func(t *testing.T, skillID uuid.UUID) (actorType string, defID *string, n int) {
+		t.Helper()
+		var rows []struct {
+			ActorType         string  `bun:"actor_type"`
+			AgentDefinitionID *string `bun:"agent_definition_id"`
+		}
+		require.NoError(t, db.NewSelect().
+			TableExpr("kb.skill_load_events").
+			ColumnExpr("actor_type, agent_definition_id").
+			Where("skill_id = ?", skillID).
+			Scan(context.Background(), &rows))
+		if len(rows) > 0 {
+			actorType, defID = rows[0].ActorType, rows[0].AgentDefinitionID
+		}
+		return actorType, defID, len(rows)
+	}
+
+	t.Run("agent stamp carries the definition id", func(t *testing.T) {
+		sk := newSkill(t)
+		defID := uuid.NewString()
+		ctx := auth.WithActor(baseCtx, graph.ActorAgent, ptrUUID(defID))
+		_, err := svc.executeGetSkill(ctx, projectID, map[string]any{"skill_id": sk.ID.String()})
+		require.NoError(t, err)
+
+		actorType, gotDef, n := loadsOf(t, sk.ID)
+		require.Equal(t, 1, n)
+		assert.Equal(t, graph.ActorAgent, actorType)
+		require.NotNil(t, gotDef)
+		assert.Equal(t, defID, *gotDef)
+	})
+
+	t.Run("unknown stamp is counted as system", func(t *testing.T) {
+		sk := newSkill(t)
+		ctx := auth.WithActor(baseCtx, "not-a-known-actor", ptrUUID(uuid.NewString()))
+		_, err := svc.executeGetSkill(ctx, projectID, map[string]any{"skill_id": sk.ID.String()})
+		require.NoError(t, err)
+
+		actorType, gotDef, n := loadsOf(t, sk.ID)
+		require.Equal(t, 1, n)
+		assert.Equal(t, graph.ActorSystem, actorType)
+		assert.Nil(t, gotDef)
+
+		usage, err := repo.GetSkillUsage(context.Background(), sk.ID)
+		require.NoError(t, err)
+		require.NotNil(t, usage)
+		assert.Equal(t, int64(1), usage.UseCount, "the counter must not roll back with an unknown stamp")
+	})
+}
+
+func ptrUUID(s string) *uuid.UUID {
+	id := uuid.MustParse(s)
+	return &id
 }
