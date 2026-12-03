@@ -72,6 +72,12 @@ type MCPSession struct {
 	// tools when MCP_REQUIRE_PROJECT_SWITCH is enabled (issue #1163).
 	ProjectSwitched bool
 
+	// SupportsAppsUI records that the host negotiated the MCP Apps extension
+	// (`io.modelcontextprotocol/ui`) on this session. This is the transport that
+	// serves /api/mcp — the URL every client is handed — so it is the one that
+	// decides whether a host can render UI at all.
+	SupportsAppsUI bool
+
 	// persisted reports whether this value came from (or has been written to)
 	// the session map. A snapshot read from the map carries persisted=true, so
 	// putSession can refuse to resurrect a session a concurrent DELETE removed;
@@ -707,6 +713,9 @@ func (h *StreamableHTTPHandler) handleInitialize(c *echo.Context, req *Request, 
 		session.ProjectSwitched = true
 	}
 	session.ClientName = sanitizeClientName(params.ClientInfo.Name)
+	// The operator endpoint serves no project and no graph tool, so it never
+	// negotiates a UI extension.
+	session.SupportsAppsUI = !h.admin && clientSupportsAppsUI(params.Capabilities)
 
 	h.putSession(session)
 
@@ -719,6 +728,17 @@ func (h *StreamableHTTPHandler) handleInitialize(c *echo.Context, req *Request, 
 			Prompts:   PromptsCapability{ListChanged: false},
 		},
 		ServerInfo: ServerInfo,
+	}
+
+	// Advertise the MCP Apps extension only to a host that negotiated it: the
+	// capability is a promise that `ui://` resources are readable, and a host
+	// that did not ask has no renderer to hand them to.
+	if session.SupportsAppsUI {
+		result.Capabilities.Extensions = map[string]any{
+			appsUIExtension: map[string]any{
+				"mimeTypes": []string{appsUIMIMEType},
+			},
+		}
 	}
 
 	if session.ProjectID != "" {
@@ -778,6 +798,11 @@ func (h *StreamableHTTPHandler) handleToolsList(c *echo.Context, req *Request, s
 			"Failed to resolve share instance scope", nil)
 	}
 	tools = FilterToolsForInstance(tools, scope)
+	// Attach MCP Apps metadata only for a host that negotiated the extension, and
+	// on a copy so a concurrent session's catalog is untouched.
+	if session.SupportsAppsUI {
+		tools = annotateToolsForAppsUI(tools)
+	}
 	return NewSuccessResponse(req.ID, ToolsListResult{Tools: tools})
 }
 
@@ -1055,6 +1080,11 @@ func (h *StreamableHTTPHandler) handleResourcesList(c *echo.Context, req *Reques
 		return resp
 	}
 	resources := h.svc.GetResourceDefinitions()
+	// Apps are advertised only to a host that negotiated the extension; the spec
+	// lets a server omit them entirely, so this is a discoverability convenience.
+	if session.SupportsAppsUI {
+		resources = append(resources, h.svc.appsUIResourceDefinitions()...)
+	}
 	return NewSuccessResponse(req.ID, ResourcesListResult{Resources: resources})
 }
 
@@ -1084,6 +1114,13 @@ func (h *StreamableHTTPHandler) handleResourcesRead(c *echo.Context, req *Reques
 			map[string]any{"required": []string{"uri"}},
 		)
 	}
+	// MCP Apps resources are static HTML with no project data, so they are served
+	// before the project gate: a host may fetch the template while it is still
+	// choosing which project the session addresses.
+	if result, ok := h.svc.readUIResource(params.URI, session.ClientName); ok {
+		return NewSuccessResponse(req.ID, result)
+	}
+
 	projectID := session.ProjectID
 	if projectID == "" {
 		projectID = user.ProjectID

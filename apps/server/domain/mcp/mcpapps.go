@@ -3,6 +3,7 @@ package mcp
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -80,12 +81,13 @@ func clientSupportsAppsUI(capabilities any) bool {
 
 // appsUIServerURL is the connector URL the host connected to. Claude derives the
 // sandbox origin from it, so it has to be the externally reachable MCP endpoint,
-// not the internal one.
+// not the internal one. Empty means "unknown": the field is then omitted rather
+// than guessed.
 func (s *Service) appsUIServerURL() string {
 	if s.publicBaseURL == "" {
 		return ""
 	}
-	return s.publicBaseURL + "/api/mcp"
+	return mcpEndpointURL(s.publicBaseURL)
 }
 
 // appsUIDomain returns the Claude sandbox origin for a connector URL, or "" when
@@ -179,17 +181,37 @@ func appsUIToolMeta(resourceURI string) map[string]any {
 	}
 }
 
+// clientSupportsAppsUIFromRequest parses an initialize request's capabilities.
+// The SSE transport keeps its own session state, so it needs the same read.
+func clientSupportsAppsUIFromRequest(req *Request) bool {
+	if req == nil || len(req.Params) == 0 {
+		return false
+	}
+	var params InitializeParams
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		return false
+	}
+	return clientSupportsAppsUI(params.Capabilities)
+}
+
 // annotateToolsForAppsUI returns a copy of the catalog with UI metadata attached
 // to the tools an app renders. The catalog is rebuilt per call, but it is copied
 // anyway: tools/list may race a second session on the same project, and a shared
-// map would be a data race.
+// map would be a data race. An existing `_meta` is carried over, not replaced —
+// the UI member is one more key, not the whole object.
 func annotateToolsForAppsUI(tools []ToolDefinition) []ToolDefinition {
 	out := make([]ToolDefinition, len(tools))
 	for i, tool := range tools {
 		out[i] = tool
-		if tool.Name == appsUIToolName && tool.Meta == nil {
-			out[i].Meta = appsUIToolMeta(appsUIEntityCardURI)
+		if tool.Name != appsUIToolName {
+			continue
 		}
+		meta := make(map[string]any, len(tool.Meta)+1)
+		for key, value := range tool.Meta {
+			meta[key] = value
+		}
+		meta["ui"] = appsUIToolMeta(appsUIEntityCardURI)["ui"]
+		out[i].Meta = meta
 	}
 	return out
 }

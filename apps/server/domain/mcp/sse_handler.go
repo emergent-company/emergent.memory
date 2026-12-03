@@ -48,7 +48,11 @@ type sessionInitState struct {
 	// ClientName is the sanitized clientInfo.name from initialize, carried into
 	// tools/call so tools can name the real client (issue #472).
 	ClientName string
-	CreatedAt  time.Time
+	// SupportsAppsUI records that this session's host negotiated the MCP Apps
+	// extension. The SSE transport keeps its own session state, so it has to
+	// carry the flag itself rather than reading the legacy Handler's session.
+	SupportsAppsUI bool
+	CreatedAt      time.Time
 }
 
 // SSESession represents an active SSE streaming connection
@@ -303,8 +307,10 @@ func (h *SSEHandler) processRequest(c *echo.Context, req *Request, projectID str
 
 	initialized := stateExists && state.Initialized
 	clientName := ""
+	supportsAppsUI := false
 	if stateExists {
 		clientName = state.ClientName
+		supportsAppsUI = state.SupportsAppsUI
 	}
 
 	// Handle notifications (no id = no response expected per JSON-RPC 2.0)
@@ -340,6 +346,7 @@ func (h *SSEHandler) processRequest(c *echo.Context, req *Request, projectID str
 			}
 			h.sessionState[sessionID].Initialized = true
 			h.sessionState[sessionID].ClientName = sanitizeClientName(initializeClientName(req))
+			h.sessionState[sessionID].SupportsAppsUI = clientSupportsAppsUIFromRequest(req)
 			h.sessionStateMu.Unlock()
 		}
 		return h.handleInitialize(req, projectID)
@@ -351,7 +358,7 @@ func (h *SSEHandler) processRequest(c *echo.Context, req *Request, projectID str
 				map[string]string{"hint": "Call initialize method first to establish session"},
 			)
 		}
-		return h.handleToolsList(c, req, projectID, user)
+		return h.handleToolsList(c, req, projectID, user, supportsAppsUI)
 
 	case "tools/call":
 		if !initialized {
@@ -410,7 +417,7 @@ func (h *SSEHandler) handleInitialize(req *Request, projectID string) *Response 
 }
 
 // handleToolsList handles tools/list for SSE transport
-func (h *SSEHandler) handleToolsList(c *echo.Context, req *Request, projectID string, user *auth.AuthUser) *Response {
+func (h *SSEHandler) handleToolsList(c *echo.Context, req *Request, projectID string, user *auth.AuthUser, supportsAppsUI bool) *Response {
 	tools := h.svc.GetToolDefinitionsForProject(c.Request().Context(), projectID)
 	tools = FilterToolsForScopes(tools, user.Scopes)
 	// Hard split: operator tools are never listed on the project endpoint,
@@ -423,6 +430,9 @@ func (h *SSEHandler) handleToolsList(c *echo.Context, req *Request, projectID st
 			"Failed to resolve share instance scope", nil)
 	}
 	tools = FilterToolsForInstance(tools, scope)
+	if supportsAppsUI {
+		tools = annotateToolsForAppsUI(tools)
+	}
 	return NewSuccessResponse(req.ID, ToolsListResult{Tools: tools})
 }
 

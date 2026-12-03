@@ -279,6 +279,11 @@ interactive HTML that the host renders in a sandboxed iframe. Claude (web and
 desktop), ChatGPT, VS Code Copilot, Goose and other hosts support it; every other
 client keeps getting the plain text result.
 
+Negotiation happens on every transport that serves this server — the Streamable
+HTTP endpoint `/api/mcp` (the connector URL every client is handed), the SSE
+endpoint and the legacy RPC endpoint — so the answer does not depend on which
+handler replied.
+
 The server participates only when the host asks:
 
 1. `initialize` — if the client advertises the extension with
@@ -294,11 +299,11 @@ The server participates only when the host asks:
 The app renders the entities from the `entity` tool result (`action=query`): name,
 type, key, up to four scalar properties, a **Relationships** button that calls
 `entity` back with `action=edges`, and **Open in Memory**, which asks the host to
-open the object page. It types no colours, font stack or spacing of its own: it
-reads the host's `hostContext.styles.variables` (`--color-text-primary`,
+open the object page. It types no colour or font stack of its own: it reads the
+host's `hostContext.styles.variables` (`--color-text-primary`,
 `--color-border-secondary`, `--font-sans`, …) and falls back to CSS system colours,
 so the card matches whatever host renders it and stays out of the brand-token
-rule's way.
+rule's way. Spacing is its own — hosts publish no spacing scale.
 
 Deployment requirements:
 
@@ -323,9 +328,10 @@ The agent-owned endpoint (`/api/mcp/agents/...`) is not a UI surface: it serves 
 fixed five-tool catalog with no `entity` tool and no resources, so it neither
 negotiates the extension nor advertises it.
 
-Tests: `mcpapps_test.go` (negotiation, Claude domain vector, per-host domain
-gating, resource read, tool annotations). The rendering itself is host-side and is
-not covered here.
+Tests: `mcpapps_test.go` — including the streamable `/api/mcp` endpoint end to
+end (negotiate, tool metadata, resource read) plus the Claude domain vector,
+per-host domain gating and tool annotations. The rendering itself is host-side and
+is not covered here.
 
 ## Prompts (Guided Workflows)
 
