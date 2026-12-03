@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -20,16 +21,21 @@ import (
 type WorkBlock struct {
 	bun.BaseModel `bun:"table:kb.work_blocks,alias:wb"`
 
-	CanonicalID  string    `bun:"canonical_id,pk,type:uuid" json:"canonicalId"`
-	ProjectID    string    `bun:"project_id,type:uuid,notnull" json:"projectId"`
-	Reason       string    `bun:"reason,notnull" json:"reason"`
-	FailureClass *string   `bun:"failure_class" json:"failureClass,omitempty"`
-	BlockedAt    time.Time `bun:"blocked_at,notnull" json:"blockedAt"`
-	BlockedBy    *string   `bun:"blocked_by" json:"blockedBy,omitempty"`
-	Note         *string   `bun:"note" json:"note,omitempty"`
-	RunID        *string   `bun:"run_id,type:uuid" json:"runId,omitempty"`
-	CreatedAt    time.Time `bun:"created_at,notnull" json:"createdAt"`
-	UpdatedAt    time.Time `bun:"updated_at,notnull" json:"updatedAt"`
+	CanonicalID  string  `bun:"canonical_id,pk,type:uuid" json:"canonicalId"`
+	ProjectID    string  `bun:"project_id,type:uuid,notnull" json:"projectId"`
+	Reason       string  `bun:"reason,notnull" json:"reason"`
+	FailureClass *string `bun:"failure_class" json:"failureClass,omitempty"`
+	// HeadSHA is the subject head a run-scoped block describes. It is empty for
+	// a deliberate item-level stop (a human unblock/cancel, a deterministic
+	// poison). The reconciler ignores a run-scoped block whose head is not the
+	// subject's live head: a new head is new work (#1822).
+	HeadSHA   *string   `bun:"head_sha" json:"headSha,omitempty"`
+	BlockedAt time.Time `bun:"blocked_at,notnull" json:"blockedAt"`
+	BlockedBy *string   `bun:"blocked_by" json:"blockedBy,omitempty"`
+	Note      *string   `bun:"note" json:"note,omitempty"`
+	RunID     *string   `bun:"run_id,type:uuid" json:"runId,omitempty"`
+	CreatedAt time.Time `bun:"created_at,notnull" json:"createdAt"`
+	UpdatedAt time.Time `bun:"updated_at,notnull" json:"updatedAt"`
 }
 
 // UpsertWorkBlock records (or refreshes) a block row.
@@ -375,4 +381,118 @@ func (r *Repository) EscalateStepLimitExhausted(ctx context.Context, projectID, 
 		SourceID:    &canonicalID,
 	})
 	return err
+}
+
+// headScopedFailureClass reports whether a block of this class describes one run
+// against one head rather than a deliberate stop on the item. Only these blocks
+// are stamped with the head they were written against, and only these are
+// ignored once the subject's head moves: a new head is new work (#1822).
+func headScopedFailureClass(class FailureClass) bool {
+	switch class {
+	case FailureClassProtocol, FailureClassNoArtifact, FailureClassRetryable, FailureClassTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+// workObjectHeadSHA returns the head SHA a subject work object carries, or "".
+// Only source-mirrored objects (a GitHubReviewLane, a pull request) carry one.
+func workObjectHeadSHA(h *graph.WorkObjectHead) string {
+	if h == nil || h.Properties == nil {
+		return ""
+	}
+	sha, _ := h.Properties["head_sha"].(string)
+	return strings.TrimSpace(sha)
+}
+
+// blockAppliesToHead reports whether a durable block still describes the head
+// being enqueued. A block with no recorded head (a human unblock/cancel, a
+// deterministic poison) or a subject with no head (an issue) applies to every
+// head; a block recorded against a different head does not.
+func blockAppliesToHead(block *WorkBlock, h *graph.WorkObjectHead) bool {
+	if block == nil || block.HeadSHA == nil {
+		return true
+	}
+	blockHead := strings.TrimSpace(*block.HeadSHA)
+	if blockHead == "" {
+		return true
+	}
+	headSHA := workObjectHeadSHA(h)
+	return headSHA == "" || blockHead == headSHA
+}
+
+// UpsertWorkBlockForHead records a block and, for a run-scoped failure class,
+// stamps the subject head it describes. The stamp is what lets the reconciler
+// distinguish a park that outlived its head from one still in force (#1822):
+// the block row is keyed on the canonical id, so without it a new head inherits
+// the previous head's park forever.
+func (r *Repository) UpsertWorkBlockForHead(ctx context.Context, b *WorkBlock, head *graph.WorkObjectHead) error {
+	if b == nil {
+		return nil
+	}
+	if b.HeadSHA == nil && b.FailureClass != nil && headScopedFailureClass(FailureClass(*b.FailureClass)) {
+		if sha := workObjectHeadSHA(head); sha != "" {
+			b.HeadSHA = &sha
+		}
+	}
+	return r.UpsertWorkBlock(ctx, b)
+}
+
+// WorkBlockedEvent describes a work item that just acquired a durable block.
+// Listeners use it to publish a caller-visible cause (for example the
+// head-bound `reviewed` check on a parked review lane) instead of leaving the
+// item invisible outside the database (#1822).
+type WorkBlockedEvent struct {
+	ProjectID    string
+	CanonicalID  string
+	ObjectType   string
+	Reason       string
+	FailureClass string
+	Head         *graph.WorkObjectHead
+}
+
+// WorkBlockedListener observes a newly recorded durable block. It runs on the
+// run-finalization path, so implementations must be quick and must not fail the
+// block.
+type WorkBlockedListener func(ctx context.Context, ev WorkBlockedEvent)
+
+// AddWorkBlockedListener registers a listener for newly recorded work blocks.
+// Registered once at construction by the sources module; nil-safe.
+func (r *Repository) AddWorkBlockedListener(fn WorkBlockedListener) {
+	if r == nil || fn == nil {
+		return
+	}
+	r.workBlockMu.Lock()
+	defer r.workBlockMu.Unlock()
+	r.workBlockListeners = append(r.workBlockListeners, fn)
+}
+
+// NotifyWorkBlocked fans a block event out to every listener. A listener panic
+// must not take down the run-finalization goroutine.
+func (r *Repository) NotifyWorkBlocked(ctx context.Context, b *WorkBlock, head *graph.WorkObjectHead) {
+	if r == nil || b == nil {
+		return
+	}
+	ev := WorkBlockedEvent{
+		ProjectID:   b.ProjectID,
+		CanonicalID: b.CanonicalID,
+		Reason:      b.Reason,
+		Head:        head,
+	}
+	if b.FailureClass != nil {
+		ev.FailureClass = *b.FailureClass
+	}
+	if head != nil {
+		ev.ObjectType = head.Type
+	}
+	r.workBlockMu.RLock()
+	listeners := append([]WorkBlockedListener(nil), r.workBlockListeners...)
+	r.workBlockMu.RUnlock()
+	for _, fn := range listeners {
+		func() {
+			defer func() { _ = recover() }()
+			fn(ctx, ev)
+		}()
+	}
 }

@@ -263,7 +263,11 @@ func (d *SourceEventDispatcher) handlePullRequest(ctx context.Context, v *Verifi
 		}
 		return nil
 	}
-	if p.ShouldSkipPullRequest() {
+	// Only a merged/closed pull request is skipped outright. A draft still needs
+	// its review-lane bookkeeping: the lane's head_sha is written on this path,
+	// and dropping a draft's synchronize pinned every later retry to the stale
+	// head the lane was created with (#1822).
+	if p.PullRequest.Merged || (p.PullRequest.State != "" && p.PullRequest.State != "open") {
 		return nil
 	}
 	if !p.IsRelevantPullRequestAction() && p.Action != "labeled" && p.Action != "unlabeled" {
@@ -279,7 +283,21 @@ func (d *SourceEventDispatcher) handlePullRequest(ctx context.Context, v *Verifi
 	if err != nil {
 		return err
 	}
-	if state.Draft || state.Merged || (state.State != "" && state.State != "open") {
+	if state.Merged || (state.State != "" && state.State != "open") {
+		return nil
+	}
+	if state.Draft {
+		// Bookkeeping only for a draft: refresh the review subject and the lane
+		// head (retiring the stale reviewer run) but dispatch no review run.
+		// The lane is left in a non-pickup status, so the reconciler does not
+		// start one either. Without this a draft keeps the head the lane was
+		// created with for as long as it stays a draft, and a retry then
+		// re-dispatches a run the live head has already invalidated (#1822).
+		for _, src := range allowed {
+			if err := d.ensureReviewSubject(ctx, v, src, p, state, subject); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 
@@ -449,6 +467,12 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 		laneRef := githubRef(src.ID, repoName, p.PullNumber(), reviewer.Name)
 		laneName := title + " · " + reviewer.Name
 		status := "ready"
+		if state != nil && state.Draft {
+			// A draft head is bookkept but not reviewed. Keep the lane out of
+			// the pickup status so the reconciler does not dispatch a run for
+			// an unreviewable draft (#1822).
+			status = "draft"
+		}
 		existing, err := d.workObjects.FindHeadObjectByExternalRef(ctx, src.ProjectID.String(), "GitHubReviewLane", laneRef)
 		if err != nil {
 			return err
@@ -458,8 +482,10 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 			switch {
 			case oldHead == headSHA:
 				// A label/comment replay on the same head must not reset a lane
-				// that is already reviewed or running.
-				if existing.Status != nil && *existing.Status != "" {
+				// that is already reviewed or running. A draft transition is
+				// the exception: the lane must leave the pickup status so the
+				// reconciler does not review an unreviewable head (#1822).
+				if (state == nil || !state.Draft) && existing.Status != nil && *existing.Status != "" {
 					status = *existing.Status
 				}
 			case oldHead != "":

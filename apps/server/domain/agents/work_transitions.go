@@ -495,13 +495,23 @@ func (p *WorkerPool) clearWorkBlock(ctx context.Context, log *slog.Logger, canon
 // dead-letter task.
 func (p *WorkerPool) blockWorkObject(ctx context.Context, log *slog.Logger, canonicalID, projectID, subjectType string, agentDef *AgentDefinition, errMsg string, cls FailureClass) {
 	class := string(cls)
-	if err := p.repo.UpsertWorkBlock(ctx, &WorkBlock{
+	// Read the subject head so a run-scoped park is stamped with the head it
+	// describes. The block is keyed on the canonical id (the pull request), so
+	// without the stamp a new head would inherit this park forever (#1822).
+	var head *graph.WorkObjectHead
+	if p.workObjects != nil {
+		head, _ = p.workObjects.GetHeadObject(ctx, projectID, canonicalID)
+	}
+	block := &WorkBlock{
 		CanonicalID:  canonicalID,
 		ProjectID:    projectID,
 		Reason:       errMsg,
 		FailureClass: &class,
-	}); err != nil {
+	}
+	if err := p.repo.UpsertWorkBlockForHead(ctx, block, head); err != nil {
 		log.Warn("work item block failed", slog.String("canonical_id", canonicalID), slog.String("error", err.Error()))
+	} else {
+		p.repo.NotifyWorkBlocked(ctx, block, head)
 	}
 	desc := fmt.Sprintf("class=%s: %s", cls, errMsg)
 	t := &tasks.Task{

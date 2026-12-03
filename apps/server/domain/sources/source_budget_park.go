@@ -167,3 +167,60 @@ func (d *SourceEventDispatcher) logWarn(msg string, args ...any) {
 		d.log.Warn(msg, args...)
 	}
 }
+
+// reviewLaneBlockedCheck builds the check payload for a review lane parked by a
+// durable work block. Without it the head's required `reviewed` check sits
+// in_progress with no reviewer scheduled and no visible cause (#1822). The
+// conclusion is failure for the same reason the budget park uses one: a failed
+// required check is honest about a head that has not been judged, while a
+// neutral one would count as a success.
+func reviewLaneBlockedCheck(class, reason string) (string, string, string) {
+	class = strings.TrimSpace(class)
+	if class == "" {
+		class = "unclassified"
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "the work item is blocked"
+	}
+	// The summary is public to every reader of the repository; keep it to the
+	// park's own reason with a hard bound on an unexpectedly long error string.
+	if len(reason) > reviewLaneBlockedReasonLimit {
+		reason = reason[:reviewLaneBlockedReasonLimit] + "…"
+	}
+	summary := fmt.Sprintf(
+		"The reviewer was not scheduled because the review lane is parked by a durable work block "+
+			"(failure class %q): %s. Retry the work item to resume it; a new head clears the block automatically.",
+		class, reason,
+	)
+	return "failure", "reviewed: blocked — " + class, summary
+}
+
+// reviewLaneBlockedReasonLimit bounds the reason copied into a public check
+// summary.
+const reviewLaneBlockedReasonLimit = 500
+
+// OnWorkBlocked publishes a head-bound, failing `reviewed` check when a review
+// lane acquires a durable block. A block suppresses dispatch, so without this
+// surface the only symptom is a required check that never concludes (#1822).
+func (d *SourceEventDispatcher) OnWorkBlocked(ctx context.Context, ev agents.WorkBlockedEvent) {
+	if d == nil {
+		return
+	}
+	target, ok := reviewLaneBudgetTargetFromHead(ev.Head)
+	if !ok {
+		return
+	}
+	if d.repo == nil || d.newClient == nil {
+		return
+	}
+	// The listener runs on the run-finalization path. Publish in the background
+	// with a bounded, cancellation-independent context so a slow GitHub call
+	// cannot delay the worker that recorded the block.
+	go func() {
+		publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reviewLaneBudgetCheckTimeout)
+		defer cancel()
+		conclusion, title, summary := reviewLaneBlockedCheck(ev.FailureClass, ev.Reason)
+		d.publishReviewLaneCheckUnavailable(publishCtx, ev.ProjectID, target, conclusion, title, summary)
+	}()
+}
