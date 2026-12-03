@@ -35,15 +35,24 @@ func (s *Service) executeEntityMerge(ctx context.Context, projectID string, args
 		if aerr != nil {
 			return nil, aerr
 		}
+		// Band 3 (near-duplicate names within a type) is opt-in per call as well
+		// as per project: it costs a vector index probe per anchor, so an agent
+		// asks for it deliberately rather than paying it on every drain.
+		similar, _ := args["similar"].(bool)
 		res, derr := s.graphService.DiscoverConsolidationPairs(ctx, projectUUID,
-			graph.ConsolidationDiscoveryOptions{MaxPairs: maxPairs})
+			graph.ConsolidationDiscoveryOptions{
+				MaxPairs:   maxPairs,
+				Similarity: graph.ConsolidationSimilarityOptions{Enabled: similar},
+			})
 		if derr != nil {
 			return nil, derr
 		}
 		return envelopeResult(true, map[string]any{
-			"pairs_proposed": res.PairsProposed,
-			"pairs_queued":   res.PairsQueued,
-			"pairs_staled":   res.PairsStaled,
+			"pairs_proposed":         res.PairsProposed,
+			"pairs_proposed_exact":   res.PairsProposedExact,
+			"pairs_proposed_similar": res.PairsProposedSimilar,
+			"pairs_queued":           res.PairsQueued,
+			"pairs_staled":           res.PairsStaled,
 		}, nil, "")
 
 	case "queue":
