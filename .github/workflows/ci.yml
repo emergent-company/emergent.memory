@@ -3,9 +3,10 @@ name: Meta CI
 # NO `paths:` filter on either trigger.
 #
 # `ci` is a branch-protection-required status check on `dev` and `main`
-# (required contexts: `["ci", "verify"]` on `dev`; `["ci", "verify",
-# "promotion"]` on `main`; `verify` is the merge-guard job and `promotion` is
-# promotion.yml's full-suite gate). A path-filtered required check never reports
+# (required contexts: `["ci", "reviewed"]` on `dev`; `["ci", "promotion",
+# "reviewed"]` on `main`; `reviewed` is the review GitHub App's head-bound check
+# and `promotion` is promotion.yml's full-suite gate). A path-filtered required
+# check never reports
 # for PRs that do not touch the listed paths, so such a check would simply be
 # absent for those PRs and the required-check set would become unenforceable.
 # This workflow is therefore unfiltered and MUST run for every PR and every push
@@ -68,7 +69,7 @@ name: Meta CI
 # *required* contexts: a skipped matrix job reports one check run under the
 # unexpanded name, so a required per-leg context would never be reported and the
 # PR would block forever (#797). Branch protection on `main` requires the `ci`
-# and `verify` contexts, so no per-leg name is required, and on an un-drafted PR
+# and `reviewed` contexts, so no per-leg name is required, and on an un-drafted PR
 # (`ready_for_review` or any `synchronize`) the legs report normally. Gating a
 # matrix job is safe only while that stays true: if a per-leg context is ever
 # made required, un-gate it in the same change.
@@ -76,11 +77,15 @@ name: Meta CI
 # The `merge-guard` Checks-API run still runs as a check but is NOT a required
 # context: a required context is pinned to the app that reports it, and a check
 # run the guard publishes through the Checks API is never credited to that pin
-# (#843). The required context is the guard's `verify` job check, which since
-# #181 is red whenever no trusted marker names the head. The `Reviewed-SHA`
-# marker is also enforced by scripts/merge-reviewed-pr.sh in the infra repo (and
-# by hand on paths that skip it). There is no review bot: a maintainer posts the
-# review verdict as a comment, and `verify` reads it.
+# (#843). The required head-bound context is `reviewed`, the review GitHub App's
+# check, published only once the review gate records MERGE for the current head;
+# a push invalidates it because it is head-bound. The `merge-guard` workflow's
+# `verify` job still runs and is red whenever no trusted marker names the head,
+# and the `Reviewed-SHA` marker is still enforced by scripts/merge-reviewed-pr.sh
+# in the infra repo (and by hand on paths that skip it), but branch protection
+# no longer requires `verify` — do not treat it as a second gate. There is no
+# review bot: a maintainer (or a trusted reviewer session) posts the review
+# verdict as a comment, and the gate reads it.
 on:
   push:
     branches: [main, dev]
@@ -476,7 +481,7 @@ jobs:
       # success while the aggregate went red.
       #
       # HOW IT GATES. These are steps of THIS job, not a new job. The required
-      # contexts on `dev` are `ci` and `verify`, and `ci` is the one that runs
+      # contexts on `dev` are `ci` and `reviewed`, and `ci` is the one that runs
       # repo-wide checks; a new job would instead report an advisory check
       # nobody has to look at — which is exactly what `web-ui.yml` is, advisory
       # precisely because it is path-filtered (see this file's header) — and
@@ -984,7 +989,7 @@ jobs:
   # slow the required check.
   #
   # CONSEQUENCE, stated plainly: this job is ADVISORY. The required contexts are
-  # `ci` and `verify` (see the header), and a path-filtered context cannot be
+  # `ci` and `reviewed` (see the header), and a path-filtered context cannot be
   # made required without deadlocking unrelated PRs (#797), so a red
   # `voice-agent-python` does not by itself block a merge — a reviewer must look
   # at it. Promoting it would need an out-of-band branch-protection change plus
