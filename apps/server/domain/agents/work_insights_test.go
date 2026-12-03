@@ -259,18 +259,66 @@ func TestComputeWorkItemStats_ReopenedItem(t *testing.T) {
 
 	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
 
-	// Completion latches at the first done: cycle time is created→done (2d),
-	// and the item is NOT backlogged despite the trailing blocked re-open.
+	// First completion is inside the window, so the item counts as completed
+	// (creation→first done = 2d) ...
 	require.Equal(t, 1, stats.CycleTime.Completed)
 	require.Equal(t, 48.0, stats.CycleTime.MeanHours)
 	require.Equal(t, 3.0, stats.Steps.Completed.Mean)
-	require.Equal(t, 0.0, stats.Steps.Open.Mean)
-	require.Empty(t, stats.Backlog.Phases)
+
+	// ... and the trailing blocked re-open also makes it open: both statements
+	// are true, so it appears in both populations and is backlogged from the
+	// re-open (6 days ago → "0-7").
+	require.Equal(t, 3.0, stats.Steps.Open.Mean)
+	require.Len(t, stats.Backlog.Phases, 1)
+	require.Equal(t, "blocked", stats.Backlog.Phases[0].Phase)
+	require.Equal(t, 1, stats.Backlog.Phases[0].Buckets[0].Count)
 
 	// The trailing blocked dwell segment is dropped: only "ready" remains.
 	require.Len(t, stats.Dwell.Phases, 1)
 	require.Equal(t, "ready", stats.Dwell.Phases[0].Phase)
 	require.Equal(t, 48.0, stats.Dwell.Phases[0].MeanHours)
+}
+
+// TestComputeWorkItemStats_ReopenedAfterCompletionOutsideWindow pins issue
+// #1818: an item completed before the window and re-opened inside it, still
+// open at the end, used to be counted nowhere — not a completion in this
+// window, and not open because the first done latched. Openness now follows the
+// item's current status, so it is backlogged from the re-open and counted among
+// the open steps, while cycle time/dwell stay scoped to the first completion.
+func TestComputeWorkItemStats_ReopenedAfterCompletionOutsideWindow(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000030"
+	reopenedAt := statsNow.Add(-5 * 24 * time.Hour)
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), statsNow.Add(-100*24*time.Hour)),
+		ver(id, 2, strptr("done"), statsNow.Add(-60*24*time.Hour)),
+		ver(id, 3, strptr("blocked"), reopenedAt),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	// Not a completion in this window: the first (and only) completion predates
+	// the aligned 30d window.
+	require.Equal(t, 0, stats.CycleTime.Completed)
+	require.Equal(t, 0.0, stats.CycleTime.MeanHours)
+	require.Equal(t, 0.0, stats.Steps.Completed.Mean)
+	require.Equal(t, 0, stats.Rework.Completed)
+	require.Empty(t, stats.Dwell.Phases, "post-re-open dwell is not accrued")
+
+	// But it is open again, so it counts among open steps and is backlogged in
+	// its re-open phase, aged from the re-open (5 days → "0-7").
+	require.Equal(t, 3.0, stats.Steps.Open.Mean)
+	require.Equal(t, 3.0, stats.Steps.Open.P50)
+	require.Len(t, stats.Backlog.Phases, 1)
+	phase := stats.Backlog.Phases[0]
+	require.Equal(t, "blocked", phase.Phase)
+	require.Equal(t, 1, phase.Buckets[0].Count) // "0-7"
+	require.Equal(t, 0, phase.Buckets[3].Count) // not aged from the original creation
+
+	// The re-open is visible in the activity series as a transition, but the
+	// completion tick stays on the first-completion day (outside the window).
+	_, completed, transitioned := dayCount(stats.Activity.Days, dayKey(reopenedAt))
+	require.Equal(t, 0, completed)
+	require.Equal(t, 1, transitioned)
 }
 
 func TestComputeWorkItemStats_ReopenedAndCompletedAgain(t *testing.T) {
