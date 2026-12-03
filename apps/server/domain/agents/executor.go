@@ -1938,8 +1938,24 @@ func (ae *AgentExecutor) ExecuteWithRun(ctx context.Context, run *AgentRun, req 
 		return nil, err
 	}
 	if run != nil {
-		if req.Model == "" && run.Model != nil {
-			req.Model = *run.Model
+		// Inherit the run's model only when it is a reference the factory can
+		// route. The column is written at enqueue from the invocation override
+		// ("provider/model") but overwritten after the model is built with
+		// llm.Name() — the provider's own bare id. A retried run therefore
+		// carries a bare id here, and inheriting it made model creation fail
+		// with "must include a provider prefix", losing the work the retry was
+		// meant to finish. Falling through to the agent definition or the
+		// project default keeps the run alive.
+		if req.Model == "" {
+			if model, modelErr := runModelOverride(run); modelErr == nil {
+				req.Model = model
+			} else {
+				ae.log.Warn("ignoring a non-routable model on the run record; using the agent or project default",
+					slog.String("run_id", run.ID),
+					slog.String("model", derefString(run.Model)),
+					slog.String("error", modelErr.Error()),
+				)
+			}
 		}
 		if req.MaxSteps == nil && run.MaxSteps != nil {
 			req.MaxSteps = run.MaxSteps
@@ -3997,6 +4013,24 @@ func (ae *AgentExecutor) runPipeline(
 		// with the bare model name, unless the name already carries a prefix.
 		if p := req.AgentDefinition.Model.Provider; p != "" && !strings.Contains(modelName, "/") {
 			modelName = p + "/" + modelName
+		}
+	}
+
+	// Last line of defence before the factory: a reference it cannot route is a
+	// stored misconfiguration (a bare model id, a doubled separator), and
+	// failing here kills the run before it does any work. Fall back to the
+	// project default instead and say so — every write path already rejects
+	// these, so this only fires for a value written before that invariant.
+	if modelName != "" {
+		if model, modelErr := canonicalModelRef(modelName); modelErr == nil {
+			modelName = model
+		} else {
+			ae.log.Warn("agent model reference is not routable; using the project default model",
+				slog.String("run_id", run.ID),
+				slog.String("model", modelName),
+				slog.String("error", modelErr.Error()),
+			)
+			modelName = ""
 		}
 	}
 

@@ -858,9 +858,16 @@ func (h *Handler) TriggerAgent(c *echo.Context) error {
 	// Create a run record synchronously so we can return the run ID immediately.
 	triggerSource := "manual"
 
-	// Resolve model override from trigger request
+	// Resolve model override from trigger request. Reject a reference the model
+	// factory cannot route (a bare id) here, at the edge, instead of creating a
+	// run that is guaranteed to fail at model construction.
 	var modelOverride *string
 	if triggerReq.Model != "" {
+		model, modelErr := canonicalModelRef(triggerReq.Model)
+		if modelErr != nil {
+			return apperror.NewBadRequest("model must be a routable reference: " + modelErr.Error())
+		}
+		triggerReq.Model = model
 		modelOverride = &triggerReq.Model
 	}
 
