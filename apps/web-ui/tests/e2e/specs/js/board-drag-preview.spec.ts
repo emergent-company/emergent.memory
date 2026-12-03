@@ -366,16 +366,27 @@ test.describe('Work board drag + preview wiring (app.js)', () => {
 
   // Blocked is the failure lane, not a human cancel: dropping onto it is a plain
   // status write and the server validates it against the item's type (issue #1816).
+  //
+  // It goes through htmx like every other move — `bootstrap` stubs htmx, and the
+  // `fetch` fallback only exists for a page without it. Asserting on the fallback
+  // here made the test unwinnable: the drop recorded an htmx call, this read an
+  // empty fetch list, and the spec could never pass whatever the code did.
   test('a ready card dropped on the blocked lane posts an exact status change', async ({ page }) => {
     const errors = await bootstrap(page);
 
     await drag(page, 'card-ready', 'blocked');
 
-    const fired = await fetchCalls(page);
+    const fired = await calls(page);
     expect(fired).toHaveLength(1);
+    expect(fired[0].method).toBe('POST');
     expect(fired[0].url).toBe('/work/items/w2/status');
-    expect(fired[0].opts.body).toBe('status=blocked');
-    expect(await calls(page)).toHaveLength(0);
+    expect(fired[0].opts).toEqual({
+      target: '#work-board',
+      swap: 'outerMorph',
+      values: { status: 'blocked' },
+    });
+    // No document reload: the fallback fetch never runs when htmx is present.
+    expect(await fetchCalls(page)).toHaveLength(0);
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
