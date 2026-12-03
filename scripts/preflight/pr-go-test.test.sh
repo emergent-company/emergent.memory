@@ -17,18 +17,25 @@
 #     domain/apitoken but scans all of domain/), without duplicating a changed
 #     package;
 #   * a failing `go test` fails the guard and forwards Go's output;
-#   * no PR context skips with a message (a push has no base to scope to);
-#   * a pull_request event with a base that cannot be resolved FAILS -- not
-#     skips -- and stops before invoking Go;
-#   * a non-Go change, or a change outside apps/server, skips without invoking
-#     Go; a nested module (pkg/skillbundle) is skipped too; the DB-backed
+#   * no PR context skips with a message (a push has no base to scope to), and
+#     so does a pull_request event with no base ref;
+#   * a pull_request event selects GITHUB_BASE_REF, and an unresolvable base
+#     FAILS -- not skips -- and stops before invoking Go;
+#   * a non-Go change under apps/server still runs the pinned cross-cutting
+#     packages (their tests read those inputs), and a go.mod/go.sum change runs
+#     the whole module; a change outside apps/server skips without invoking Go;
+#     a nested module (pkg/skillbundle) is skipped; the DB-backed
 #     tests/integration suite is skipped with a note;
 #   * a pinned cross-cutting package that has vanished fails the guard;
 #   * scripts/preflight/all.sh -- what the required `ci` job runs -- wires both
 #     this suite and the guard in.
 #
 # Hermetic: a throwaway git repository with a stub `go` on PATH records the
-# invocations and exits per case. No Go toolchain, no network, no build.
+# invocations and exits per case. No Go toolchain, no network, no build. The
+# GITHUB_* variables the real runner exports are scrubbed by run_guard: `ci`
+# runs this suite under a pull_request event, and a case that wants that context
+# passes it explicitly. Without the scrub, case "no PR context" is not hermetic
+# and fails in the required job.
 set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -73,7 +80,7 @@ printf '%s\n' "$*" >>"${PR_GO_TEST_GO_LOG:?}"
 if [ -n "${FAKE_TEST_OUTPUT+x}" ]; then
   [ -z "$FAKE_TEST_OUTPUT" ] || printf '%s\n' "$FAKE_TEST_OUTPUT"
 else
-  printf '%s\n' 'ok  	example.com/server/...	0.1s'
+  printf '%s\n' 'ok 	example.com/server/...	0.1s'
 fi
 exit "${FAKE_TEST_STATUS:-0}"
 STUB
@@ -122,7 +129,12 @@ out=""
 run_guard() {
   : >"$log"
   status=0
-  out=$(cd "$work" && env PATH="$bin:$PATH" PR_GO_TEST_GO_LOG="$log" "$@" bash "$script" 2>&1) || status=$?
+  # Scrub the event context the runner exports (`ci` executes this suite under a
+  # pull_request event, with GITHUB_EVENT_NAME/GITHUB_BASE_REF set). A case that
+  # wants PR context passes those assignments explicitly and they win, because
+  # env applies them after the -u flags.
+  out=$(cd "$work" && env -u GITHUB_EVENT_NAME -u GITHUB_BASE_REF \
+    PATH="$bin:$PATH" PR_GO_TEST_GO_LOG="$log" "$@" bash "$script" 2>&1) || status=$?
 }
 
 invoked() {
@@ -231,14 +243,46 @@ expect_contains "the failing test's output is forwarded" "--- FAIL: TestRouteReq
 
 # ---------------------------------------------------------------------------
 # 7. No PR context: skip with a message, and do not invoke Go. A push has no
-#    base to scope the diff to (the full suite is the promotion's job).
+#    base to scope the diff to (the full suite is the promotion's job). The
+#    runner exports GITHUB_EVENT_NAME/GITHUB_BASE_REF to every step, so
+#    run_guard scrubs them; this case would otherwise take the pull_request arm
+#    and fail in the required `ci` job.
 # ---------------------------------------------------------------------------
 newrepo
 commit_change apps/server/domain/foo/foo.go '// change'
 run_guard
 expect_status 0 "a run with no PR context skips"
-expect_contains "the skip says why" "not a pull request and PR_GO_TEST_BASE is unset"
+expect_contains "the skip says why" "no PR base to scope to"
 expect_go_not_invoked "a run with no PR context never invokes Go"
+
+# ---------------------------------------------------------------------------
+# 7b. A pull_request event with no base ref: also nothing to scope to, so skip
+#     rather than diff against a half-known base.
+# ---------------------------------------------------------------------------
+newrepo
+commit_change apps/server/domain/foo/foo.go '// change'
+run_guard GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=
+expect_status 0 "a pull_request event with no base ref skips"
+expect_contains "the skip says why" "no PR base to scope to"
+expect_go_not_invoked "a pull_request event with no base ref never invokes Go"
+
+# ---------------------------------------------------------------------------
+# 7c. The pull_request arm resolves GITHUB_BASE_REF. The throwaway repo has no
+#     origin, so the refresh fails; the guard must fall back to the local base
+#     ref with a note (a stale base over-selects, never under-selects) instead
+#     of failing or skipping.
+# ---------------------------------------------------------------------------
+newrepo
+commit_change apps/server/domain/foo/foo.go '// change'
+git -C "$work" update-ref refs/remotes/origin/dev "$base"
+run_guard GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=dev
+expect_status 0 "a pull_request event scopes to GITHUB_BASE_REF"
+expect_contains "the stale-base fallback is reported" "cannot refresh refs/remotes/origin/dev"
+if invoked "test -short -count=1 -timeout 10m ./domain/foo ./domain/apitoken ./internal/routeguard ./domain/schemaregistry"; then
+  ok "the pull_request base selects the changed package plus the cross-cutting ones"
+else
+  no "the pull_request base selects the changed package plus the cross-cutting ones"
+fi
 
 # ---------------------------------------------------------------------------
 # 8. FAIL CLOSED: a pull_request event whose base branch cannot be resolved
@@ -264,14 +308,35 @@ expect_contains "the failure names the unresolved base" "does not resolve to a c
 expect_go_not_invoked "an unresolved explicit base stops before invoking Go"
 
 # ---------------------------------------------------------------------------
-# 10. A non-Go change under apps/server selects nothing and skips.
+# 10. A non-Go change under apps/server still runs the pinned cross-cutting
+#     packages: their tests read those inputs (domain/schemas, fixtures), so
+#     skipping would leave them unguarded.
 # ---------------------------------------------------------------------------
 newrepo
-commit_change apps/server/README.md 'more'
+commit_change apps/server/domain/schemas/project.json '{}'
 run_guard PR_GO_TEST_BASE="$base"
-expect_status 0 "a non-Go server change skips"
-expect_contains "the skip names the reason" "no Go file changed under apps/server"
-expect_go_not_invoked "a non-Go server change never invokes Go"
+expect_status 0 "a non-Go server change passes"
+expect_contains "the note explains the cross-cutting run" "no Go file changed under apps/server"
+if invoked "test -short -count=1 -timeout 10m ./domain/apitoken ./internal/routeguard ./domain/schemaregistry"; then
+  ok "a non-Go server change runs the pinned cross-cutting packages"
+else
+  no "a non-Go server change runs the pinned cross-cutting packages"
+fi
+
+# ---------------------------------------------------------------------------
+# 10b. A go.mod/go.sum-only change selects the whole module: a dependency bump
+#      can break any package, and nothing else in the PR lane compiles them all.
+# ---------------------------------------------------------------------------
+newrepo
+commit_change apps/server/go.sum 'example.com/dep v1.0.0 h1:abc='
+run_guard PR_GO_TEST_BASE="$base"
+expect_status 0 "a go.sum-only change passes when the module's tests pass"
+expect_contains "the note explains the whole-module run" "running the whole server module"
+if invoked "test -short -count=1 -timeout 10m ./..."; then
+  ok "a go.sum-only change runs the whole module"
+else
+  no "a go.sum-only change runs the whole module"
+fi
 
 # ---------------------------------------------------------------------------
 # 11. A change outside apps/server selects nothing and skips.
