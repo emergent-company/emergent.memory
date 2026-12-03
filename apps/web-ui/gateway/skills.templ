@@ -203,28 +203,60 @@ templ skillProposalRow(p SkillCaptureProposal) {
 			@skillProposalInstallPlan(p)
 		}
 		@skillProposalFindings(p.Findings)
-		<div class="flex flex-wrap items-center gap-2">
-			<form method="post" action={ templ.URL("/skills/proposals/" + url.PathEscape(p.ID) + "/approve") }>
-				@ui.Button(ui.ButtonProps{
-					Type:    ui.ButtonTypeSubmit,
-					Variant: ui.ButtonPrimary,
-					Size:    ui.ButtonSM,
-					Icon:    "lucide--check",
-				}) {
-					Approve
-				}
-			</form>
-			<form method="post" action={ templ.URL("/skills/proposals/" + url.PathEscape(p.ID) + "/reject") }>
-				@ui.Button(ui.ButtonProps{
-					Type:    ui.ButtonTypeSubmit,
-					Variant: ui.ButtonGhost,
-					Size:    ui.ButtonSM,
-					Icon:    "lucide--x",
-				}) {
-					Reject
-				}
-			</form>
-		</div>
+		@skillProposalReviewContent(p)
+		@skillProposalReviewActions(p)
+	}
+}
+
+// skillProposalReviewContent lets a reviewer open the proposed skill's full body
+// before deciding. The inbox shows only the name, description and findings, so
+// without it a reviewer cannot read the instructions they are approving. A
+// native <details> disclosure keeps a long body from turning the list into a
+// text wall and needs no JS; the body is sanitized markdown (renderMarkdown),
+// never raw HTML.
+templ skillProposalReviewContent(p SkillCaptureProposal) {
+	if p.Content != "" {
+		<details class="group rounded-box border border-base-content/10" data-testid={ "proposal-content-" + p.ID }>
+			<summary class="flex cursor-pointer list-none items-center gap-2 px-3 py-2 [&::-webkit-details-marker]:hidden">
+				<span class="iconify lucide--scroll-text size-3.5 shrink-0 text-muted-faint" aria-hidden="true"></span>
+				<span class="text-xs font-medium">Review full skill</span>
+				<span class="ml-auto iconify lucide--chevron-right size-3 shrink-0 text-muted-faint transition-transform motion-reduce:transition-none group-open:rotate-90" aria-hidden="true"></span>
+			</summary>
+			<div class="memory-md max-h-96 overflow-auto border-t border-base-content/10 p-3 text-sm leading-relaxed break-words">@templ.Raw(renderMarkdown(p.Content))</div>
+		</details>
+	}
+}
+
+// skillProposalReviewActions is the review decision row. The destructive action
+// sits to the left of the primary one and the row is right-aligned — the same
+// order and alignment every approve/reject surface uses (components.ApprovalCard,
+// the approvals page, the chat dock). InlineFormActions owns the alignment so a
+// card's action row cannot drift from a form footer's.
+templ skillProposalReviewActions(p SkillCaptureProposal) {
+	@components.InlineFormActions(components.InlineFormActionsProps{}) {
+		<form method="post" action={ templ.URL("/skills/proposals/" + url.PathEscape(p.ID) + "/reject") }>
+			@ui.Button(ui.ButtonProps{
+				Type:       ui.ButtonTypeSubmit,
+				Variant:    ui.ButtonGhost,
+				Size:       ui.ButtonSM,
+				Icon:       "lucide--x",
+				ExtraClass: "text-error",
+				AriaLabel:  "Reject " + p.Name,
+			}) {
+				Reject
+			}
+		</form>
+		<form method="post" action={ templ.URL("/skills/proposals/" + url.PathEscape(p.ID) + "/approve") }>
+			@ui.Button(ui.ButtonProps{
+				Type:      ui.ButtonTypeSubmit,
+				Variant:   ui.ButtonPrimary,
+				Size:      ui.ButtonSM,
+				Icon:      "lucide--check",
+				AriaLabel: "Approve " + p.Name,
+			}) {
+				Approve
+			}
+		</form>
 	}
 }
 
@@ -300,6 +332,7 @@ templ skillProposalHistoryRow(p SkillCaptureProposal) {
 			@skillProposalInstallPlan(p)
 		}
 		@skillProposalFindings(p.Findings)
+		@skillProposalReviewContent(p)
 	}
 }
 

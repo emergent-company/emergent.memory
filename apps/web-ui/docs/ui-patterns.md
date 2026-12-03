@@ -113,6 +113,13 @@ the action row and chip row are positioned.
    so it reads as destructive inside the menu too. The backups detail page is
    the one page with three actions today (back / download / delete).
 
+**Action rows in a card follow the same handedness as the header:** the row is
+right-aligned and the primary action is rightmost; a secondary or destructive
+action sits to its left (`Reject` → `Approve`). A review decision row reuses
+`components.InlineFormActions` (`components/form.templ:83`) for the alignment
+rather than hand-rolling `justify-end`; see `ui-recipes.md` `edit.row-action`
+(review variant) for the full contract.
+
 `objectDetailHeader` (`objects.templ:902`) now renders through `detailHeader`
 with `Meta`, so object pages share the same header. Its one special case is
 `detailHeaderOpts.KeepTrailLinks`: an **origin trail** (an object opened out of

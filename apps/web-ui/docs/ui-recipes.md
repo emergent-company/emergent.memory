@@ -50,6 +50,7 @@ asserting.**
 | Destructive / irreversible confirmation | [`edit.confirm`](#editconfirm--destructive-confirmation) |
 | Secondary actions on one row/entity | [`edit.row-menu`](#editrow-menu--row-action-menu) |
 | One boolean/state control inline in a row | [`edit.row-action`](#editrow-action--in-row-state-mutation) |
+| Approve / reject one staged item (review decision) | [`edit.row-action`](#editrow-action--in-row-state-mutation) (review variant) |
 | Report a success/failure without a page change | [`feedback.toast`](#feedbacktoast--toast-feedback) |
 
 ---
@@ -556,6 +557,20 @@ form; server responds through the PRG/flash contract.
 `form.ToggleInput`), `ui-patterns.md` §4. Labelled settings rows instead use
 `components/form.templ:50` (`ToggleField`) — see `edit.inline-htmx`.
 
+**Variant — review decision (approve / reject).** A staged item's review row has
+one layout everywhere: the row is right-aligned, the primary action sits
+rightmost and the secondary/destructive action to its left (`Reject` →
+`Approve`), and `Reject` is a ghost button with `text-error` — never a filled
+error button. `skillProposalReviewActions` (`skills.templ`) reuses
+`components.InlineFormActions` (`components/form.templ:83`) so the alignment has
+one definition, matching `components.ApprovalCard`
+(`components/approval_card.templ:99-127`), `approvalActions`
+(`approvals.templ:118-131`) and `dockApprovalActions` (`chat_dock.templ:48-85`).
+When the item carries the full body being reviewed, put it behind a `<details>`
+disclosure ("Review full skill") rendered through `renderMarkdown` inside the
+shared `.memory-md` prose wrapper, so the reviewer reads the content in place
+instead of approving a name and a description (`skillProposalReviewContent`).
+
 ---
 
 ## Feedback patterns
@@ -635,7 +650,7 @@ client code uses `MemoryApp.toast(kind, message)`. Failures pass `kind="error"`.
 | `edit.modal` | `ui.templ:549,329`; `components/dialog.templ:9`; `webui/static/js/app.js:180,644,666` |
 | `edit.confirm` | `ui.templ` (`deleteConfirmDialog`); `components/confirm.templ` (`DeleteWarning`); `webui/static/js/app.js:390` |
 | `edit.row-menu` | `org_context.templ:93,458` |
-| `edit.row-action` | `schedules.templ:94,120`; `components/form.templ:50` |
+| `edit.row-action` | `schedules.templ:94,120`; `components/form.templ:50,83`; `skills.templ` (`skillProposalReviewActions`) |
 | `feedback.toast` | `ui.go:163`; `ui.templ:1337`; `webui/static/js/app.js:135`; go-daisy `components/ui/toast-queue.templ` |
 
 ## Adding a pattern (or a variant)
