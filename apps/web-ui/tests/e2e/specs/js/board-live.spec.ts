@@ -371,4 +371,246 @@ test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () 
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
+
+  // A board tab is left open for hours, so the session behind it expiring is the
+  // most likely failure a drop meets. requireSession answers 302 to /auth/login,
+  // fetch follows it, and htmx sees the sign-in page at 200 — a status test
+  // cannot see that, and morphing a login page into #work-board deletes the
+  // board. The body is the test: no board markup, no swap.
+  test('an expired session during a drop does not put the sign-in page in the board', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    const SIGNED_IN_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"></head><body>
+  <div id="work-board" data-work-board data-board-status-map='{"ready":"ready","done":"done"}'>
+    <section class="memory-board__lane" data-board-column="ready">
+      <div id="card-task" draggable="true" data-board-card data-board-status="ready"
+           data-canonical-id="w1">Task card</div>
+    </section>
+    <section class="memory-board__lane" data-board-column="done"></section>
+  </div>
+  <script src="/htmx.min.js"></script>
+  <script src="/app.js"></script>
+</body></html>`;
+
+    // What the gateway serves once the session is gone: a full page at 200,
+    // because the 302 that produced it is invisible to htmx.
+    const SIGN_IN_PAGE = '<!doctype html><html><body>SIGN IN PAGE</body></html>';
+
+    let refreshes = 0;
+    await page.route('**/*', (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname === '/work/items/w1/status' && request.method() === 'POST') {
+        return route.fulfill({ contentType: 'text/html', body: SIGN_IN_PAGE });
+      }
+      if (url.pathname === '/work/board/partial' && request.method() === 'GET') {
+        refreshes += 1;
+        return route.fulfill({ contentType: 'text/html', body: SIGN_IN_PAGE });
+      }
+      if (url.pathname === '/') {
+        return route.fulfill({ contentType: 'text/html', body: SIGNED_IN_HTML });
+      }
+      if (url.pathname === '/htmx.min.js' || url.pathname === '/app.js') {
+        const file = url.pathname === '/htmx.min.js' ? HTMX_JS : APP_JS;
+        return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync(file, 'utf8') });
+      }
+      return route.fulfill({ status: 404, body: 'not found' });
+    });
+
+    // One load counter and one leak detector that survive the reload the client
+    // is expected to perform: sessionStorage is per-commit, so a value written
+    // before the navigation is still readable after it.
+    await page.addInitScript(() => {
+      sessionStorage.setItem('loads', String(Number(sessionStorage.getItem('loads') || '0') + 1));
+      const watch = () => {
+        new MutationObserver(() => {
+          const text = document.body ? document.body.textContent || '' : '';
+          if (text.indexOf('SIGN IN PAGE') !== -1) sessionStorage.setItem('leaked', '1');
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
+      };
+      if (document.body) watch();
+      else document.addEventListener('DOMContentLoaded', watch);
+    });
+
+    await page.goto('http://localhost/');
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('loads'))).toBe('1');
+
+    await page.evaluate(() => {
+      const card = document.getElementById('card-task');
+      const lane = document.querySelector('[data-board-column="done"]');
+      if (!card || !lane) throw new Error('missing card or destination lane');
+      const dt = new DataTransfer();
+      const fire = (el: Element, type: string) =>
+        el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      fire(card, 'dragstart');
+      fire(lane, 'dragover');
+      fire(lane, 'drop');
+      fire(card, 'dragend');
+    });
+
+    // The page is loaded instead of recovering a board that is not there: a
+    // document body answers "go to the sign-in page", not "ask for the board".
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('loads'))).toBe('2');
+    expect(refreshes).toBe(0);
+
+    // The sign-in page was never in the board, and the board is still there.
+    expect(await page.evaluate(() => sessionStorage.getItem('leaked'))).toBeNull();
+    await expect(page.locator('#work-board')).toHaveCount(1);
+    await expect(page.locator('#work-board')).not.toContainText('SIGN IN');
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  // The recovery request is a swap into #work-board too, so it is covered by the
+  // same guard: a second failure (the same expired session, or a proxy 5xx while
+  // the gateway restarts) must not put its error body where the board was. One
+  // attempt, then load the page — the board is unreachable either way.
+  test('a board recovery that also fails does not replace the board with its error', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    const BOARD_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"></head><body>
+  <div id="work-board" data-work-board data-board-status-map='{"ready":"ready","done":"done"}'>
+    <section class="memory-board__lane" data-board-column="ready">
+      <div id="card-task" draggable="true" data-board-card data-board-status="ready"
+           data-canonical-id="w1">Task card</div>
+    </section>
+    <section class="memory-board__lane" data-board-column="done"></section>
+  </div>
+  <script src="/htmx.min.js"></script>
+  <script src="/app.js"></script>
+</body></html>`;
+
+    let refreshes = 0;
+    await page.route('**/*', (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname === '/work/items/w1/status' && request.method() === 'POST') {
+        return route.fulfill({ status: 502, body: 'bad gateway' });
+      }
+      if (url.pathname === '/work/board/partial' && request.method() === 'GET') {
+        refreshes += 1;
+        return route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"unauthorized"}' });
+      }
+      if (url.pathname === '/') {
+        return route.fulfill({ contentType: 'text/html', body: BOARD_HTML });
+      }
+      if (url.pathname === '/htmx.min.js' || url.pathname === '/app.js') {
+        const file = url.pathname === '/htmx.min.js' ? HTMX_JS : APP_JS;
+        return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync(file, 'utf8') });
+      }
+      return route.fulfill({ status: 404, body: 'not found' });
+    });
+
+    await page.addInitScript(() => {
+      sessionStorage.setItem('loads', String(Number(sessionStorage.getItem('loads') || '0') + 1));
+      const watch = () => {
+        new MutationObserver(() => {
+          const text = document.body ? document.body.textContent || '' : '';
+          if (text.indexOf('bad gateway') !== -1 || text.indexOf('unauthorized') !== -1) {
+            sessionStorage.setItem('leaked', '1');
+          }
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
+      };
+      if (document.body) watch();
+      else document.addEventListener('DOMContentLoaded', watch);
+    });
+
+    await page.goto('http://localhost/');
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('loads'))).toBe('1');
+
+    await page.evaluate(() => {
+      const card = document.getElementById('card-task');
+      const lane = document.querySelector('[data-board-column="done"]');
+      if (!card || !lane) throw new Error('missing card or destination lane');
+      const dt = new DataTransfer();
+      const fire = (el: Element, type: string) =>
+        el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      fire(card, 'dragstart');
+      fire(lane, 'dragover');
+      fire(lane, 'drop');
+      fire(card, 'dragend');
+    });
+
+    // One recovery attempt, then the page — not a second attempt in a loop.
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('loads'))).toBe('2');
+    expect(refreshes).toBe(1);
+    expect(await page.evaluate(() => sessionStorage.getItem('leaked'))).toBeNull();
+    await expect(page.locator('#work-board')).toHaveCount(1);
+    await expect(page.locator('#work-board')).not.toContainText('bad gateway');
+    await expect(page.locator('#work-board')).not.toContainText('unauthorized');
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  // htmx 4 reports a request that never got a response as `htmx:error` and swaps
+  // nothing, so the board survives — but the card stays dimmed in a lane it may
+  // never have reached. The write's outcome is unknown, so the paint is reverted
+  // and the next live frame reports the truth.
+  test('a move that never reaches the gateway puts the card back', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    const BOARD_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"></head><body>
+  <div id="work-board" data-work-board data-board-status-map='{"ready":"ready","done":"done"}'>
+    <section class="memory-board__lane" data-board-column="ready">
+      <div id="card-task" draggable="true" data-board-card data-board-status="ready"
+           data-canonical-id="w1">Task card</div>
+    </section>
+    <section class="memory-board__lane" data-board-column="done"></section>
+  </div>
+  <script src="/htmx.min.js"></script>
+  <script src="/app.js"></script>
+</body></html>`;
+
+    let refreshes = 0;
+    await page.route('**/*', (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname === '/work/items/w1/status' && request.method() === 'POST') {
+        return route.abort('failed');
+      }
+      if (url.pathname === '/work/board/partial' && request.method() === 'GET') {
+        refreshes += 1;
+        return route.fulfill({ contentType: 'text/html', body: BOARD_HTML });
+      }
+      if (url.pathname === '/') {
+        return route.fulfill({ contentType: 'text/html', body: BOARD_HTML });
+      }
+      if (url.pathname === '/htmx.min.js' || url.pathname === '/app.js') {
+        const file = url.pathname === '/htmx.min.js' ? HTMX_JS : APP_JS;
+        return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync(file, 'utf8') });
+      }
+      return route.fulfill({ status: 404, body: 'not found' });
+    });
+
+    await page.goto('http://localhost/');
+
+    await page.evaluate(() => {
+      const card = document.getElementById('card-task');
+      const lane = document.querySelector('[data-board-column="done"]');
+      if (!card || !lane) throw new Error('missing card or destination lane');
+      const dt = new DataTransfer();
+      const fire = (el: Element, type: string) =>
+        el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      fire(card, 'dragstart');
+      fire(lane, 'dragover');
+      fire(lane, 'drop');
+      fire(card, 'dragend');
+    });
+
+    // The card is back where the drag started, without the pending mark...
+    await expect(page.locator('[data-board-column="ready"] #card-task')).toHaveCount(1);
+    await expect(page.locator('[data-board-column="done"] #card-task')).toHaveCount(0);
+    await expect(page.locator('#card-task')).not.toHaveAttribute('aria-busy', 'true');
+    // ...and no board request was spent on a network that is not answering.
+    expect(refreshes).toBe(0);
+    await expect(page.locator('#work-board')).toHaveCount(1);
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
 });

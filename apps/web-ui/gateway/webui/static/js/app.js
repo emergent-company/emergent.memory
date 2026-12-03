@@ -1125,27 +1125,76 @@
     htmx.ajax("POST", withBoardView(MemoryScope.path(path)), opts);
   }
 
-  /* htmx swaps a 4xx/5xx response into the target like any other, and an error
-     body ("502 Bad Gateway") has no #work-board in it — so a gateway hiccup
-     during a move would replace the whole board with an error string. Cancel
-     that swap for an item action and ask for the board instead: the frame that
-     comes back reverts the optimistic paint and shows what the server actually
-     holds. (Cancelling needs `htmx:before:swap`; a 4xx/5xx runs
-     `htmx:response:error` first but still swaps whatever was prevented there.)
-     A refusal is not this path: the endpoint renders its reason inside a 200
-     frame. */
+  /* A move swaps its response into #work-board, so anything that is not the
+     board frame deletes the board. The status alone cannot tell "not a frame"
+     apart — two ordinary failures answer 200:
+       - a session that expired under an open tab: requireSession 302s to
+         /auth/login, fetch follows the redirect, and htmx receives the sign-in
+         page at 200 with no sign that a redirect happened;
+       - the same shape from a proxy that substitutes its own page.
+     A 4xx/5xx body has the same problem ("502 Bad Gateway" contains no board),
+     and htmx swaps error responses like any other.
+
+     So the test is the body, not the status: a swap into the board whose text
+     carries no board markup is cancelled. Cancelling has to happen on
+     `htmx:before:swap` — a 4xx/5xx runs `htmx:response:error` first but still
+     swaps whatever a listener prevented there (measured against the shipped
+     4.0.1 bundle). A refusal is not this path: the endpoint renders its reason
+     inside a 200 frame. Only the board root is guarded, so the count and health
+     frames (which target their own ids) are untouched. */
   document.addEventListener("htmx:before:swap", function (ev) {
     var ctx = ev.detail && ev.detail.ctx;
-    var action = ctx && ctx.request ? String(ctx.request.action || "") : "";
-    if (action.indexOf("/work/items/") === -1) return;
-    var status = ctx.response ? ctx.response.status : 0;
-    if (!status || status < 400) return;
+    var target = ctx && ctx.target;
+    if (!target || target.nodeType !== 1 || target.id !== "work-board") return;
+    var text = String(ctx.text || "");
+    if (text.indexOf("data-work-board") !== -1) return;
     ev.preventDefault();
+    var action = String(ctx.request && ctx.request.action || "");
+    // The recovery request is a swap into the board too. If that one also fails,
+    // the board cannot be reached at all, so load the page rather than retrying —
+    // one navigation, which is also what resolves a session that expired between
+    // the two requests.
+    if (action.indexOf("/work/board/partial") !== -1) {
+      window.location.reload();
+      return;
+    }
+    // A whole document came back where a frame belongs — the sign-in page behind
+    // a followed redirect is the usual one. There is no board to keep and no
+    // frame to ask for, so load the page: the browser then applies the redirect
+    // the way it would have without htmx. Reaching the login page is the point.
+    if (/^\s*<(!doctype|html)/i.test(text)) {
+      window.location.reload();
+      return;
+    }
+    recoverWorkBoard();
+  });
+
+  /* recoverWorkBoard asks for the board after a move's write failed; the frame
+     that comes back reverts the optimistic paint and shows what the server
+     actually holds. The request is identified by its action in the guard above,
+     not by a flag: a promise can settle after the swap it caused, so state
+     carried across the call is not a reliable way to tell one attempt from a
+     retry. */
+  function recoverWorkBoard() {
     if (!window.htmx) return;
     htmx.ajax("GET", withBoardView(MemoryScope.path("/work/board/partial")), {
       target: "#work-board",
       swap: "outerMorph"
     });
+  }
+
+  /* A request that never got a response (htmx 4 reports it as `htmx:error`;
+     this bundle has no `htmx:send:error` or `htmx:timeout`) swaps nothing, so
+     the board survives — but the optimistic paint would stay dimmed forever. The
+     write's outcome is unknown at that point (it may have reached the server), so
+     the card goes back where it came from and the next live frame reports the
+     truth. A failed board refresh clears the mark the same way. */
+  document.addEventListener("htmx:error", function (ev) {
+    var ctx = ev.detail && ev.detail.ctx;
+    var action = ctx && ctx.request ? String(ctx.request.action || "") : "";
+    if (action.indexOf("/work/items/") === -1 && action.indexOf("/work/board/") === -1) return;
+    revertBoardMove();
+    clearBoardBusy();
   });
 
   /* boardAllowedStatuses reads the card's own type's accepted statuses from
@@ -1245,11 +1294,32 @@
      the new status belongs to). Without it the card stayed in its original lane
      for the whole round trip, which reads as "the drag did not take". The
      attribute is not in the server markup, so the morph that confirms the move
-     clears it. */
+     clears it.
+
+     The origin is remembered for the failure path: a write that never got an
+     answer leaves the card somewhere no frame is coming to correct, so
+     revertBoardMove puts it back. A frame reconciles the paint first in every
+     other case, and clearBoardBusy drops the record then. */
+  var boardPendingMove = null;
   function moveBoardCardToLane(card, lane) {
     if (!card || !lane || !lane.appendChild || card.parentNode === lane) return;
+    boardPendingMove = { card: card, parent: card.parentNode, next: card.nextSibling };
     card.setAttribute("aria-busy", "true");
     lane.appendChild(card);
+  }
+
+  function revertBoardMove() {
+    var pending = boardPendingMove;
+    if (!pending) return;
+    boardPendingMove = null;
+    var card = pending.card;
+    // A frame may have replaced the board since the paint; that card is gone and
+    // the frame is already showing the truth.
+    if (!card || !card.isConnected) return;
+    card.removeAttribute("aria-busy");
+    if (!pending.parent || !pending.parent.isConnected) return;
+    var next = pending.next && pending.next.parentNode === pending.parent ? pending.next : null;
+    pending.parent.insertBefore(card, next);
   }
 
   document.addEventListener("drop", function (ev) {
@@ -1527,7 +1597,9 @@
   // dropped card. The attribute is client-only, so a frame never carries it back:
   // clearing it here is what makes "the write is still in flight" observable at
   // all, and a swap that forgot to clear it would leave the card dimmed forever.
+  // The frame also reconciles the paint, so the remembered origin is dropped too.
   function clearBoardBusy() {
+    boardPendingMove = null;
     document.querySelectorAll("[data-work-board] [data-board-card][aria-busy]").forEach(function (el) {
       el.removeAttribute("aria-busy");
     });
