@@ -231,8 +231,8 @@ func WireWorkIssueClaimer(ts *agents.TriggerService, rc *agents.WorkReconciler, 
 
 // WireWorkInvocationResolver lets the board re-resolve a source trigger's
 // invocation from its server-owned row instead of trusting graph properties.
-// The worker pool needs it too: a requeued item is a fresh dispatch decision, so
-// its budget and credential come from the configuration in force now.
+// The worker pool needs it too: a requeued item re-resolves its budget and
+// credential the way a fresh dispatch would, from the configuration in force now.
 func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconciler, wa *agents.WorkActionService, pool *agents.WorkerPool, r *SourceTriggerInvocationResolver) {
 	if ts != nil && r != nil {
 		ts.SetWorkInvocationResolver(r)
