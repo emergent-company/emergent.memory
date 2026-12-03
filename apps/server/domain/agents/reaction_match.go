@@ -25,21 +25,6 @@ func ReactionMatchesProperties(rc *ReactionConfig, properties map[string]any) bo
 	return true
 }
 
-// reactionProperties builds the value-predicate input for an object's HEAD. A
-// predicate may name a graph-object column as well as a nested property, because
-// only some of them live in `properties`.
-//
-// `status` is the case that matters: a create writes the top-level status column
-// from the validated properties (`graph.Create` sets obj.Status from
-// statusForWrite), and never mirrors the column back into the property map. So an
-// object created with `{"status":"ready"}` at the top level has no
-// `properties.status`, and a `{"path":"/status"}` predicate — which is exactly
-// what DeriveReactionConfig emits for a single-status pickup rule — would never
-// match it, silently stopping every queued pickup for API-created board items.
-//
-// Nested properties win: the column only fills a path the property map does not
-// already carry, so an object that does store `status` in properties keeps the
-// authored value.
 // reactionMatchesHead reports whether an agent's value predicates accept the
 // object's HEAD. It is the single expression the dispatch path uses, so a test
 // of it is a test of the wiring rather than of a parallel copy.
@@ -50,6 +35,24 @@ func reactionMatchesHead(rc *ReactionConfig, head *graph.WorkObjectHead) bool {
 	return ReactionMatchesProperties(rc, reactionProperties(head))
 }
 
+// reactionProperties builds the value-predicate input for an object's HEAD. A
+// predicate may name a graph-object column as well as a nested property, because
+// only some of them live in `properties`.
+//
+// `status` is the case that matters: a create writes the top-level status column
+// from the validated properties (`graph.Create` sets obj.Status from
+// statusForWrite), and never mirrors the column back into the property map. So an
+// object created with `{"status":"ready"}` at the top level has no
+// `properties.status`, and a `{"path":"/status"}` predicate — which is exactly
+// what DeriveReactionConfig emits for a single-status pickup rule — would never
+// match it, silently stopping queued pickup for items created directly in a
+// pickup status (API create, the web-UI new-object form, blueprint seeds).
+// Source-ingested lanes were never affected: those writers mirror
+// `properties.status` themselves.
+//
+// Nested properties win: the column only fills a path the property map does not
+// already carry, so an object that does store `status` in properties keeps the
+// authored value.
 func reactionProperties(head *graph.WorkObjectHead) map[string]any {
 	if head == nil {
 		return nil
