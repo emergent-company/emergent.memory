@@ -187,6 +187,12 @@ type Config struct {
 	// ConsolidationDiscoveryProjectBatch bounds how many opted-in projects one
 	// discovery run touches. Default: 20.
 	ConsolidationDiscoveryProjectBatch int
+
+	// Band 3 (near-duplicate names within one type, embedding-based) has no knob
+	// here on purpose: it is a per-project opt-in via
+	// pipeline_policy.consolidation.similar_enabled (with similar_threshold,
+	// similar_neighbors and similar_max_anchors overrides), because its cost gate
+	// is a measurement on the production corpus, not a global default.
 }
 
 // NewConfig creates a new Config from environment variables

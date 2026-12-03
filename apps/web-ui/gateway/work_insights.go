@@ -130,14 +130,12 @@ const (
 // push the URL so a reload/bookmark keeps the window and page, and show the one
 // spinner. The page owns these attributes (ui-rule-htmx-ownership) — components
 // carry none.
+//
+// It is regionFilterAttrs with the section's region id: the generic helper
+// derives the spinner id as "#<region>-loading", which is exactly
+// workInsightsLoadingID, so the two must not drift apart.
 func insightsRegionAttrs(href string) templ.Attributes {
-	return templ.Attributes{
-		"hx-get":       href,
-		"hx-target":    "#" + workInsightsRegionID,
-		"hx-swap":      "outerHTML",
-		"hx-push-url":  "true",
-		"hx-indicator": "#" + workInsightsLoadingID,
-	}
+	return regionFilterAttrs(href, workInsightsRegionID)
 }
 
 // insightsWindowAttrs is a switcher button's attributes: the region wiring plus

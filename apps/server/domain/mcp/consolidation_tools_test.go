@@ -45,6 +45,23 @@ func TestEntityMergeCatalogAdvertisesEveryAction(t *testing.T) {
 	}
 }
 
+// TestEntityMergeCatalogAdvertisesBandThreeOptIn pins the band-3 switch to the
+// schema: the handler reads `similar`, so a caller must be able to see it and
+// learn that it is the expensive, opt-in band.
+func TestEntityMergeCatalogAdvertisesBandThreeOptIn(t *testing.T) {
+	def := entityMergeDefinition(t)
+	prop, ok := def.InputSchema.Properties["similar"]
+	if !ok {
+		t.Fatalf("entity-merge schema does not offer similar for action=discover")
+	}
+	if prop.Type != "boolean" {
+		t.Fatalf("similar must be a boolean, got %q", prop.Type)
+	}
+	if !strings.Contains(strings.ToLower(prop.Description), "band 3") {
+		t.Fatalf("similar description does not explain that it enables band 3: %q", prop.Description)
+	}
+}
+
 // TestEntityMergeDispatchesDefer proves `defer` reaches the decision branch
 // rather than the unknown-action fallback. It needs no database: the action
 // validates its arguments before touching the graph service.

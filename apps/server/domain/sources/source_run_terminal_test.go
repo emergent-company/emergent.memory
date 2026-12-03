@@ -23,12 +23,26 @@ func TestReviewRunTerminalCheck(t *testing.T) {
 		{agents.RunStatusSuccess, "The review run ended without posting a verdict."},
 	}
 	for _, tc := range cases {
-		conclusion, title, summary := reviewRunTerminalCheck(tc.status)
+		conclusion, title, summary := reviewRunTerminalCheck(tc.status, "")
 		require.Equal(t, "failure", conclusion, "a required check must fail, never be neutral: %s", tc.status)
 		require.Contains(t, title, "reviewed")
 		require.Contains(t, summary, tc.want)
 		require.Contains(t, summary, "push a new head")
 	}
+}
+
+// TestReviewRunTerminalCheckNamesNoArtifact pins the #1823 shape: a review run
+// that failed closed with failure_class=no_artifact (the agent refused a head
+// that moved under it) must say so on the PR. The previous generic text did not
+// distinguish an unreadable or moved head from any other empty run, so the pending
+// required check looked like the App was simply slow.
+func TestReviewRunTerminalCheckNamesNoArtifact(t *testing.T) {
+	conclusion, title, summary := reviewRunTerminalCheck(agents.RunStatusSuccess, string(agents.FailureClassNoArtifact))
+	require.Equal(t, "failure", conclusion)
+	require.Contains(t, title, "no artifact")
+	require.Contains(t, summary, "produced no artifact")
+	require.Contains(t, summary, "head may have moved")
+	require.NotEmpty(t, summary)
 }
 
 // TestReviewRunOwesTerminalCheck pins the predicate that decides whether a

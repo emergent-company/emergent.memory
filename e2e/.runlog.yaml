@@ -674,6 +674,8 @@ categories:
     - TestGraphAnalytics_GetUnused_RequiresProjectID
     - TestGraphAnalytics_GetUnused_Success
     - TestGraphAnalytics_GetUnused_WithDaysThreshold
+    - TestGraphConsolidation_DiscoverPreviewMerge
+    - TestGraphConsolidation_VerdictsReopenOnNewVersion
     - TestGraphFieldProjection_ListObjects_FieldProjection
     - TestGraphFieldProjection_ListObjects_NoFieldProjection
     - TestGraphQuery_GraphQueryAgentHiddenFromList

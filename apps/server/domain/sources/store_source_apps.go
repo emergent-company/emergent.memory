@@ -489,6 +489,45 @@ func (r *Repository) ReleaseSourceEventClaimForSubject(ctx context.Context, proj
 	return released, nil
 }
 
+// ReleaseUnboundSourceEventClaimForSubject moves the active claim for one
+// subject/head to a terminal (cancelled) state only when no run is bound to it.
+//
+// A claim in that shape is a delivery that never leased its claim (a delivery
+// the dispatcher skipped, or a board-dispatched review run that does not bind a
+// claim at all). Nothing will ever honour it, so it must be retired instead of
+// sitting pending for ever (issue #1823). A claim bound to a run is left alone:
+// releasing it could let a duplicate run start while the original is still
+// working.
+func (r *Repository) ReleaseUnboundSourceEventClaimForSubject(ctx context.Context, projectID, sourceID uuid.UUID, subjectRef, headSHA string) (bool, error) {
+	if r == nil || sourceID == uuid.Nil || strings.TrimSpace(subjectRef) == "" || strings.TrimSpace(headSHA) == "" {
+		return false, nil
+	}
+	var released bool
+	err := r.projectTx(ctx, projectID, func(ctx context.Context, tx bun.Tx) error {
+		res, err := tx.NewUpdate().
+			Table("kb.source_event_claims").
+			Set("state = ?", SourceClaimCancelled).
+			Set("updated_at = now()").
+			Where("project_id = ?", projectID).
+			Where("source_id = ?", sourceID).
+			Where("subject_ref = ?", subjectRef).
+			Where("head_sha = ?", headSHA).
+			Where("run_id IS NULL").
+			Where("state IN (?)", bun.In([]string{SourceClaimPending, SourceClaimRunning})).
+			Exec(ctx)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		released = n > 0
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return released, nil
+}
+
 // CancelSourceSubjectClaims cancels active claims for a subject (closed/draft)
 // and returns their run ids.
 func (r *Repository) CancelSourceSubjectClaims(ctx context.Context, projectID, sourceID uuid.UUID, subjectRef string) ([]uuid.UUID, error) {

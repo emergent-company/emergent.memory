@@ -18,9 +18,10 @@ import (
 //
 // It is deliberately model-free and writes nothing to the graph: discovery is
 // deterministic SQL (exact duplicate names across types, one anchor per name
-// group), and the only thing it produces is a queue an agent drains. That split
-// keeps the 30k-object scan out of a token budget and makes the queue resumable
-// and observable — `proposed` trending to zero is the convergence signal.
+// group, plus an optional embedding-based near-duplicate band), and the only
+// thing it produces is a queue an agent drains. That split keeps the 30k-object
+// scan out of a token budget and makes the queue resumable and observable —
+// `proposed` trending to zero is the convergence signal.
 type ConsolidationDiscoveryTask struct {
 	db           *bun.DB
 	log          *slog.Logger
@@ -55,10 +56,20 @@ func NewConsolidationDiscoveryTask(db *bun.DB, log *slog.Logger, graphSvc *graph
 	}
 }
 
-// consolidationProject is one opted-in project and its per-run pair cap.
+// consolidationProject is one opted-in project and its per-run discovery knobs.
 type consolidationProject struct {
 	ID       uuid.UUID `bun:"id"`
 	MaxPairs int       `bun:"max_pairs"`
+	// SimilarEnabled opts the project into band 3 (near-duplicate names within a
+	// type). Off by default: the embedding pass costs a vector index probe per
+	// anchor, so a deployment measures it before turning it on.
+	SimilarEnabled bool `bun:"similar_enabled"`
+	// SimilarThreshold is the cosine-similarity floor for band 3 (0 = default).
+	SimilarThreshold float64 `bun:"similar_threshold"`
+	// SimilarNeighbors is the k of the per-anchor vector kNN (0 = default).
+	SimilarNeighbors int `bun:"similar_neighbors"`
+	// SimilarMaxAnchors bounds embedded heads probed per run (0 = default).
+	SimilarMaxAnchors int `bun:"similar_max_anchors"`
 }
 
 // consolidationProjectsQuery selects the projects discovery runs for. It is
@@ -68,11 +79,28 @@ type consolidationProject struct {
 // pipeline_policy.consolidation.enabled=false to opt out, and
 // max_pairs_per_run bounds its own run. The per-run cap defaults to 0, which
 // DiscoverConsolidationPairs maps to its default.
+//
+// Band 3 is the opposite: opt-in via
+// pipeline_policy.consolidation.similar_enabled=true, with optional
+// similar_threshold / similar_neighbors / similar_max_anchors overrides, because
+// it is the only part of discovery that touches the embedding index and its cost
+// gate is a measurement on the production corpus, not a guess.
 const consolidationProjectsQuery = `
 	SELECT p.id,
 	       CASE WHEN p.pipeline_policy->'consolidation'->>'max_pairs_per_run' ~ '^[0-9]+$'
 	            THEN (p.pipeline_policy->'consolidation'->>'max_pairs_per_run')::int
-	            ELSE 0 END AS max_pairs
+	            ELSE 0 END AS max_pairs,
+	       COALESCE(p.pipeline_policy->'consolidation'->>'similar_enabled', 'false') = 'true'
+	            AS similar_enabled,
+	       CASE WHEN p.pipeline_policy->'consolidation'->>'similar_threshold' ~ '^[0-9]+(\.[0-9]+)?$'
+	            THEN (p.pipeline_policy->'consolidation'->>'similar_threshold')::double precision
+	            ELSE 0 END AS similar_threshold,
+	       CASE WHEN p.pipeline_policy->'consolidation'->>'similar_neighbors' ~ '^[0-9]+$'
+	            THEN (p.pipeline_policy->'consolidation'->>'similar_neighbors')::int
+	            ELSE 0 END AS similar_neighbors,
+	       CASE WHEN p.pipeline_policy->'consolidation'->>'similar_max_anchors' ~ '^[0-9]+$'
+	            THEN (p.pipeline_policy->'consolidation'->>'similar_max_anchors')::int
+	            ELSE 0 END AS similar_max_anchors
 	FROM kb.projects p
 	WHERE p.deleted_at IS NULL
 	  AND COALESCE(p.pipeline_policy->'consolidation'->>'enabled', 'true') <> 'false'
@@ -108,13 +136,21 @@ func (t *ConsolidationDiscoveryTask) Run(ctx context.Context) error {
 		return nil
 	}
 
-	proposed, staled, failed := 0, 0, 0
+	proposed, similar, staled, failed := 0, 0, 0, 0
 	for _, p := range projects {
 		if ctx.Err() != nil {
 			break
 		}
 		res, derr := t.graph.DiscoverConsolidationPairs(ctx, p.ID,
-			graph.ConsolidationDiscoveryOptions{MaxPairs: p.MaxPairs})
+			graph.ConsolidationDiscoveryOptions{
+				MaxPairs: p.MaxPairs,
+				Similarity: graph.ConsolidationSimilarityOptions{
+					Enabled:    p.SimilarEnabled,
+					Threshold:  float32(p.SimilarThreshold),
+					Neighbors:  p.SimilarNeighbors,
+					MaxAnchors: p.SimilarMaxAnchors,
+				},
+			})
 		if derr != nil {
 			failed++
 			t.log.Warn("consolidation discovery failed for project, continuing",
@@ -122,6 +158,7 @@ func (t *ConsolidationDiscoveryTask) Run(ctx context.Context) error {
 			continue
 		}
 		proposed += res.PairsProposed
+		similar += res.PairsProposedSimilar
 		staled += res.PairsStaled
 	}
 
@@ -129,6 +166,7 @@ func (t *ConsolidationDiscoveryTask) Run(ctx context.Context) error {
 		t.log.Info("consolidation discovery completed",
 			slog.Int("projects", len(projects)),
 			slog.Int("pairs_proposed", proposed),
+			slog.Int("pairs_proposed_similar", similar),
 			slog.Int("pairs_staled", staled),
 			slog.Int("failed_projects", failed),
 			slog.Duration("duration", time.Since(start)))

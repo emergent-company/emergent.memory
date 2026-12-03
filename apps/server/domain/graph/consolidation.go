@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -32,9 +33,12 @@ const (
 	// ConsolidationBandExactCrossType is the fragmentation this queue exists for:
 	// one name, several types (ignis as ProductBrand and as Burner).
 	ConsolidationBandExactCrossType = "exact_cross_type"
-	// ConsolidationBandSimilarSameType is reserved for the embedding-based pass
-	// (near-duplicate names within a type). No discovery query writes it yet, so
-	// the band is accepted but unused.
+	// ConsolidationBandSimilarSameType is the embedding pass: near-duplicate
+	// names within one type (`Ignis` vs `Ignis Burner`, `Plant 7` vs `Plant 07`,
+	// a typo or a legal suffix). Same-type only — a cross-type near-match is
+	// almost always two real things, and exact cross-type is already band 2.
+	// Emitted only when explicitly enabled (see ConsolidationSimilarityOptions),
+	// because a vector pass is far more expensive than the exact-name bands.
 	ConsolidationBandSimilarSameType = "similar_same_type"
 
 	ConsolidationStatusProposed = "proposed"
@@ -53,6 +57,22 @@ const (
 	// DefaultConsolidationQueueLimit is one queue page.
 	DefaultConsolidationQueueLimit = 25
 	maxConsolidationQueueLimit     = 100
+)
+
+const (
+	// DefaultConsolidationSimilarityThreshold is the cosine-similarity floor for
+	// a band-3 pair. Name embeddings of `Ignis` / `Ignis Burner` land well above
+	// this; unrelated same-type names land well below it.
+	DefaultConsolidationSimilarityThreshold = float32(0.86)
+	// DefaultConsolidationSimilarityNeighbors is how many nearest neighbours the
+	// per-anchor vector query keeps before the lexical prefilter decides.
+	DefaultConsolidationSimilarityNeighbors = 5
+	// DefaultConsolidationSimilarityMaxAnchors bounds how many embedded heads one
+	// run probes, so a large corpus is walked over successive runs instead of
+	// paying an O(n) vector pass in one tick. The walk resumes from a per-project
+	// canonical_id watermark, which is what makes repeated capped runs reach the
+	// tail of the corpus instead of re-reading its head.
+	DefaultConsolidationSimilarityMaxAnchors = 2000
 )
 
 // ConsolidationPair is one row of kb.consolidation_pairs. Pair identity is the
@@ -85,18 +105,66 @@ type ConsolidationPair struct {
 	UpdatedAt        time.Time      `bun:"updated_at,notnull" json:"updated_at"`
 }
 
+// ConsolidationSimilarityOptions tunes the band-3 embedding pass. It is off by
+// default: band 1/2 discovery is a deterministic name group query and sub-second
+// on the prod corpus, whereas this pass is one vector index probe per anchor. A
+// deployment enables it per project once it has measured the cost
+// (pipeline_policy.consolidation.similar_enabled=true).
+type ConsolidationSimilarityOptions struct {
+	// Enabled turns the band-3 pass on.
+	Enabled bool
+	// Threshold is the cosine-similarity floor. Zero means the default.
+	Threshold float32
+	// Neighbors is the k of the per-anchor vector kNN. Zero means the default.
+	Neighbors int
+	// MaxAnchors bounds how many embedded heads one run probes. Zero means the
+	// default.
+	MaxAnchors int
+}
+
+func (o ConsolidationSimilarityOptions) threshold() float32 {
+	if o.Threshold <= 0 || o.Threshold > 1 {
+		return DefaultConsolidationSimilarityThreshold
+	}
+	return o.Threshold
+}
+
+func (o ConsolidationSimilarityOptions) neighbors() int {
+	if o.Neighbors <= 0 {
+		return DefaultConsolidationSimilarityNeighbors
+	}
+	return o.Neighbors
+}
+
+func (o ConsolidationSimilarityOptions) maxAnchors() int {
+	if o.MaxAnchors <= 0 {
+		return DefaultConsolidationSimilarityMaxAnchors
+	}
+	return o.MaxAnchors
+}
+
 // ConsolidationDiscoveryOptions tunes one discovery run.
 type ConsolidationDiscoveryOptions struct {
-	// MaxPairs bounds how many pairs this run may write. Zero uses the default.
+	// MaxPairs bounds how many pairs this run may write, across all bands. Zero
+	// uses the default. Band 1/2 discovery runs first and band 3 only spends what
+	// is left, so enabling similarity can never crowd exact duplicates out of a
+	// run.
 	MaxPairs int
+	// Similarity configures the band-3 embedding pass.
+	Similarity ConsolidationSimilarityOptions
 }
 
 // ConsolidationDiscoveryResult reports what one discovery run did.
 type ConsolidationDiscoveryResult struct {
 	// PairsProposed counts rows this run actually wrote or reopened as
 	// `proposed` (an existing proposed row whose sides are unchanged is not
-	// re-written, so a second run reports zero).
+	// re-written, so a second run reports zero). It is the sum of the two
+	// per-band counters.
 	PairsProposed int
+	// PairsProposedExact is the band 1/2 share of PairsProposed.
+	PairsProposedExact int
+	// PairsProposedSimilar is the band 3 share of PairsProposed.
+	PairsProposedSimilar int
 	// PairsQueued is the project's total `proposed` backlog after the run, so a
 	// driver can tell a drained queue from a run that merely added nothing.
 	PairsQueued int
@@ -242,11 +310,172 @@ const consolidationDiscoveryInsert = `
 		)
 	   )`
 
+// consolidationSimilarAnchorPage is the same anchor predicate as the discovery
+// insert, used to compute the sweep watermark: how many anchors this run would
+// examine from the current cursor and which canonical_id is the last of them. A
+// run that did not fill the anchor budget has reached the end of the corpus, so
+// the watermark wraps to NULL for the next sweep.
+const consolidationSimilarAnchorPage = `
+	SELECT count(*) AS n, max(p.canonical_id) AS max_id
+	FROM (
+		SELECT go.canonical_id
+		FROM kb.graph_objects go
+		WHERE go.project_id = ?
+		  AND go.canonical_id > ?
+		  AND go.branch_id IS NULL
+		  AND go.deleted_at IS NULL
+		  AND go.supersedes_id IS NULL
+		  AND go.name IS NOT NULL
+		  AND btrim(go.name) <> ''
+		  AND go.embedding_v2 IS NOT NULL
+		ORDER BY go.canonical_id ASC
+		LIMIT ?
+	) p`
+
+// consolidationSimilarDiscoveryInsert materialises band-3 (similar_same_type)
+// pairs: same project, same type, different normalised name, close in embedding
+// space and close lexically.
+//
+// It is deliberately not an all-pairs comparison. The anchor set is one project's
+// embedded live heads in canonical_id order, starting above the project's
+// watermark and capped at max_anchors: consecutive runs walk the corpus instead
+// of re-reading its head, which is what keeps the cost of a capped pass honest
+// for every object rather than for a favoured newest subset. Each anchor takes
+// its k nearest same-type neighbours through the embedding_v2 HNSW index, gated
+// by a lexical prefilter (pg_trgm `%` or substring containment) and a
+// cosine-similarity floor. Neighbours are restricted to canonical_id > anchor_id
+// so a pair is generated exactly once and always satisfies the a < b pair-key
+// constraint.
+//
+// Exact bands win: a candidate whose pair already exists as
+// exact_same_type/exact_cross_type is skipped, so band 3 can neither downgrade an
+// exact row nor re-propose one that a decision settled. On conflict the reopen
+// rule is the exact-band rule — `stale`/`merged` come back, `distinct`/`deferred`
+// come back only when a recorded head version advances — with the score refreshed
+// alongside.
+const consolidationSimilarDiscoveryInsert = `
+	WITH anchors AS (
+		SELECT go.project_id,
+		       go.canonical_id,
+		       go.type,
+		       go.name,
+		       lower(btrim(go.name)) AS name_key,
+		       go.version,
+		       go.updated_at,
+		       go.embedding_v2
+		FROM kb.graph_objects go
+		WHERE go.project_id = ?
+		  AND go.canonical_id > ?
+		  AND go.branch_id IS NULL
+		  AND go.deleted_at IS NULL
+		  AND go.supersedes_id IS NULL
+		  AND go.name IS NOT NULL
+		  AND btrim(go.name) <> ''
+		  AND go.embedding_v2 IS NOT NULL
+		ORDER BY go.canonical_id ASC
+		LIMIT ?
+	),
+	candidates AS (
+		SELECT a.project_id,
+		       a.canonical_id AS anchor_id,
+		       nb.canonical_id AS other_id,
+		       a.name_key,
+		       a.version AS anchor_version,
+		       nb.version AS other_version,
+		       a.updated_at AS anchor_updated_at,
+		       nb.updated_at AS other_updated_at,
+		       nb.similarity
+		FROM anchors a
+		JOIN LATERAL (
+			SELECT n.canonical_id, n.version, n.updated_at,
+			       1 - (n.embedding_v2 <=> a.embedding_v2) AS similarity
+			FROM kb.graph_objects n
+			WHERE n.project_id = a.project_id
+			  AND n.type = a.type
+			  AND n.canonical_id > a.canonical_id
+			  AND n.branch_id IS NULL
+			  AND n.deleted_at IS NULL
+			  AND n.supersedes_id IS NULL
+			  AND n.name IS NOT NULL
+			  AND btrim(n.name) <> ''
+			  AND n.embedding_v2 IS NOT NULL
+			  AND lower(btrim(n.name)) <> a.name_key
+			  -- Lexical prefilter: a shared trigram or one name containing the
+			  -- other. Precision comes from the vector floor below; this keeps a
+			  -- semantically-similar but lexically unrelated name out of the
+			  -- queue (two genuinely different products embed alike).
+			  AND (
+				lower(n.name) % a.name_key
+				OR lower(n.name) LIKE '%' || a.name_key || '%'
+				OR a.name_key LIKE '%' || lower(btrim(n.name)) || '%'
+			  )
+			  AND (n.embedding_v2 <=> a.embedding_v2) <= ?
+			ORDER BY n.embedding_v2 <=> a.embedding_v2 ASC
+			LIMIT ?
+		) nb ON true
+		WHERE NOT EXISTS (
+			SELECT 1 FROM kb.consolidation_pairs exact
+			WHERE exact.project_id = a.project_id
+			  AND exact.a_canonical_id = a.canonical_id
+			  AND exact.b_canonical_id = nb.canonical_id
+			  AND exact.band <> 'similar_same_type'
+		)
+	)
+	INSERT INTO kb.consolidation_pairs (
+		project_id, a_canonical_id, b_canonical_id, band, similarity, name_key,
+		a_version, b_version, a_head_updated_at, b_head_updated_at
+	)
+	SELECT c.project_id,
+	       c.anchor_id,
+	       c.other_id,
+	       'similar_same_type',
+	       round(c.similarity::numeric, 4)::real,
+	       c.name_key,
+	       c.anchor_version,
+	       c.other_version,
+	       c.anchor_updated_at,
+	       c.other_updated_at
+	FROM candidates c
+	LEFT JOIN kb.consolidation_pairs existing
+	  ON existing.project_id = c.project_id
+	 AND existing.a_canonical_id = c.anchor_id
+	 AND existing.b_canonical_id = c.other_id
+	-- Unseen pairs first and, within a run, the strongest evidence first: a capped
+	-- run makes progress and shows the decider the best candidates.
+	ORDER BY (existing.id IS NULL) DESC, c.similarity DESC, c.other_id
+	LIMIT ?
+	ON CONFLICT (project_id, a_canonical_id, b_canonical_id) DO UPDATE
+	SET status = 'proposed',
+	    band = EXCLUDED.band,
+	    similarity = EXCLUDED.similarity,
+	    name_key = EXCLUDED.name_key,
+	    a_version = EXCLUDED.a_version,
+	    b_version = EXCLUDED.b_version,
+	    a_head_updated_at = EXCLUDED.a_head_updated_at,
+	    b_head_updated_at = EXCLUDED.b_head_updated_at,
+	    merge_canonical_id = NULL,
+	    updated_at = now()
+	WHERE kb.consolidation_pairs.status IN ('stale', 'merged')
+	   OR (
+		kb.consolidation_pairs.status IN ('proposed', 'distinct', 'deferred')
+		AND (
+			kb.consolidation_pairs.a_version IS DISTINCT FROM EXCLUDED.a_version
+			OR kb.consolidation_pairs.b_version IS DISTINCT FROM EXCLUDED.b_version
+		)
+	   )`
+
 // DiscoverConsolidationPairs materialises duplicate pairs for one project into
 // the consolidation queue. It is deterministic and model-free: exact duplicate
 // names over live main-graph heads, one anchor per name group. It is idempotent
 // — running it twice changes nothing — and it is safe to run concurrently with
 // itself because the pair key is unique and the stale sweep is idempotent.
+//
+// When opts.Similarity.Enabled is set it additionally emits band-3 near-duplicate
+// pairs from the embedding index. That pass runs second and only spends the pair
+// budget the exact bands left, so exact duplicates always win a tight run. Its
+// anchor walk is bounded per run and resumes from a per-project watermark, so a
+// large corpus is covered over successive runs instead of re-reading its newest
+// objects forever.
 func (s *Service) DiscoverConsolidationPairs(ctx context.Context, projectID uuid.UUID, opts ConsolidationDiscoveryOptions) (*ConsolidationDiscoveryResult, error) {
 	maxPairs := opts.MaxPairs
 	if maxPairs <= 0 {
@@ -260,15 +489,26 @@ func (s *Service) DiscoverConsolidationPairs(ctx context.Context, projectID uuid
 		return nil, fmt.Errorf("retire stale consolidation pairs: %w", err)
 	}
 
-	res, err := db.NewRaw(consolidationDiscoveryInsert, projectID, maxPairs).Exec(ctx)
+	out := &ConsolidationDiscoveryResult{}
+
+	exact, err := db.NewRaw(consolidationDiscoveryInsert, projectID, maxPairs).Exec(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("propose consolidation pairs: %w", err)
 	}
-
-	out := &ConsolidationDiscoveryResult{}
-	if n, aerr := res.RowsAffected(); aerr == nil {
-		out.PairsProposed = int(n)
+	if n, aerr := exact.RowsAffected(); aerr == nil {
+		out.PairsProposedExact = int(n)
 	}
+	out.PairsProposed = out.PairsProposedExact
+
+	if remaining := maxPairs - out.PairsProposed; opts.Similarity.Enabled && remaining > 0 {
+		n, serr := s.discoverSimilarPairs(ctx, projectID, opts.Similarity, remaining)
+		if serr != nil {
+			return nil, serr
+		}
+		out.PairsProposedSimilar = n
+		out.PairsProposed += n
+	}
+
 	if n, aerr := staled.RowsAffected(); aerr == nil {
 		out.PairsStaled = int(n)
 	}
@@ -278,6 +518,73 @@ func (s *Service) DiscoverConsolidationPairs(ctx context.Context, projectID uuid
 		return nil, fmt.Errorf("count consolidation queue: %w", err)
 	}
 	return out, nil
+}
+
+// discoverSimilarPairs runs the band-3 anchor walk for one project and advances
+// the project's sweep watermark. Splitting it out keeps the budget arithmetic of
+// DiscoverConsolidationPairs readable: the exact bands run first, this pass only
+// sees what they left.
+func (s *Service) discoverSimilarPairs(ctx context.Context, projectID uuid.UUID, opts ConsolidationSimilarityOptions, budget int) (int, error) {
+	db := s.repo.DB()
+	anchors := opts.maxAnchors()
+
+	var storedCursor *uuid.UUID
+	err := db.NewRaw(`
+		SELECT similar_anchor_cursor FROM kb.consolidation_discovery_state
+		WHERE project_id = ?`, projectID).Scan(ctx, &storedCursor)
+	if err != nil && err != sql.ErrNoRows {
+		return 0, fmt.Errorf("read consolidation anchor watermark: %w", err)
+	}
+	cursor := uuid.Nil
+	if storedCursor != nil {
+		cursor = *storedCursor
+	}
+
+	// Cosine distance from the similarity floor; the query compares the raw
+	// `<=>` distance so the HNSW index can serve the ordering.
+	maxDistance := float64(1 - opts.threshold())
+	res, err := db.NewRaw(consolidationSimilarDiscoveryInsert,
+		projectID,
+		cursor,
+		anchors,
+		maxDistance,
+		opts.neighbors(),
+		budget,
+	).Exec(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("propose similar consolidation pairs: %w", err)
+	}
+	proposed := 0
+	if n, aerr := res.RowsAffected(); aerr == nil {
+		proposed = int(n)
+	}
+
+	// Advance the watermark by exactly the anchors this run examined. A run that
+	// did not fill its anchor budget reached the end of the corpus, so the next
+	// sweep starts over from the beginning. A run whose pair budget ran out keeps
+	// the watermark where it was: the chunk was not drained (the insert orders
+	// unseen pairs first), so the next run takes the rest of it instead of
+	// abandoning the candidates it could not write.
+	inspected := 0
+	var maxID *uuid.UUID
+	if err := db.NewRaw(consolidationSimilarAnchorPage, projectID, cursor, anchors).
+		Scan(ctx, &inspected, &maxID); err != nil {
+		return 0, fmt.Errorf("read consolidation anchor watermark page: %w", err)
+	}
+	var next *uuid.UUID
+	if inspected >= anchors && proposed < budget && maxID != nil && *maxID != uuid.Nil {
+		next = maxID
+	}
+	if _, err := db.NewRaw(`
+		INSERT INTO kb.consolidation_discovery_state (project_id, similar_anchor_cursor, updated_at)
+		VALUES (?, ?, now())
+		ON CONFLICT (project_id) DO UPDATE
+		SET similar_anchor_cursor = EXCLUDED.similar_anchor_cursor,
+		    updated_at = now()`, projectID, next).Exec(ctx); err != nil {
+		return 0, fmt.Errorf("advance consolidation anchor watermark: %w", err)
+	}
+
+	return proposed, nil
 }
 
 // ConsolidationPairView is one queue row enriched with both sides of the pair,
@@ -304,7 +611,8 @@ type ConsolidationPairView struct {
 	BDegree      int       `bun:"b_degree" json:"b_degree"`
 }
 
-// ConsolidationQueuePage is one page of the queue, ordered oldest first.
+// ConsolidationQueuePage is one page of the queue, ordered oldest first (or by
+// descending similarity when the caller filters band 3).
 type ConsolidationQueuePage struct {
 	Pairs      []ConsolidationPairView `json:"pairs"`
 	NextCursor string                  `json:"next_cursor,omitempty"`
@@ -333,10 +641,47 @@ const consolidationQueueQuery = `
 	 AND b.branch_id IS NULL AND b.supersedes_id IS NULL AND b.deleted_at IS NULL
 	WHERE cp.project_id = ? AND cp.status = 'proposed'`
 
+// consolidationSimilarityCursor is the keyset for a similarity-ordered queue
+// page. It cannot reuse Cursor: that is (created_at, id), and band 3 is ordered
+// by descending similarity first, so the cursor has to carry the score or a
+// page boundary would replay or skip rows.
+type consolidationSimilarityCursor struct {
+	Order      string    `json:"order"`
+	Similarity float32   `json:"similarity"`
+	CreatedAt  time.Time `json:"created_at"`
+	ID         uuid.UUID `json:"id"`
+}
+
+const consolidationSimilarityCursorOrder = "similarity"
+
+func encodeConsolidationSimilarityCursor(similarity float32, createdAt time.Time, id uuid.UUID) string {
+	data, _ := json.Marshal(consolidationSimilarityCursor{
+		Order:      consolidationSimilarityCursorOrder,
+		Similarity: similarity,
+		CreatedAt:  createdAt,
+		ID:         id,
+	})
+	return string(data)
+}
+
+func decodeConsolidationSimilarityCursor(encoded string) (*consolidationSimilarityCursor, error) {
+	var c consolidationSimilarityCursor
+	if err := json.Unmarshal([]byte(encoded), &c); err != nil {
+		return nil, err
+	}
+	if c.Order != consolidationSimilarityCursorOrder {
+		return nil, fmt.Errorf("cursor is not a similarity queue cursor")
+	}
+	return &c, nil
+}
+
 // ListConsolidationPairs returns the proposed queue, oldest first, with a
 // cursor. A cursor (not an offset) is what makes the queue drainable: a decider
 // that stops halfway resumes where it stopped instead of re-reading the same
 // first page, and a decided pair never comes back to the front.
+//
+// Filtering by band=similar_same_type orders by descending similarity instead:
+// band 3 exists to surface the strongest near-duplicate evidence first.
 func (s *Service) ListConsolidationPairs(ctx context.Context, projectID uuid.UUID, cursor string, limit int, band string) (*ConsolidationQueuePage, error) {
 	if limit <= 0 {
 		limit = DefaultConsolidationQueueLimit
@@ -344,6 +689,8 @@ func (s *Service) ListConsolidationPairs(ctx context.Context, projectID uuid.UUI
 	if limit > maxConsolidationQueueLimit {
 		limit = maxConsolidationQueueLimit
 	}
+
+	similarOrder := band == ConsolidationBandSimilarSameType
 
 	query := consolidationQueueQuery
 	var args []any
@@ -359,15 +706,28 @@ func (s *Service) ListConsolidationPairs(ctx context.Context, projectID uuid.UUI
 					ConsolidationBandExactCrossType, ConsolidationBandSimilarSameType))
 		}
 	}
-	if cursor != "" {
-		c, err := decodeCursor(cursor)
-		if err != nil {
-			return nil, apperror.New(400, "invalid_cursor", "cursor is not a valid queue cursor")
+	if similarOrder {
+		if cursor != "" {
+			c, err := decodeConsolidationSimilarityCursor(cursor)
+			if err != nil {
+				return nil, apperror.New(400, "invalid_cursor", "cursor is not a valid queue cursor")
+			}
+			query += ` AND (COALESCE(cp.similarity, -1) < ?
+			          OR (COALESCE(cp.similarity, -1) = ? AND (cp.created_at, cp.id) > (?, ?)))`
+			args = append(args, c.Similarity, c.Similarity, c.CreatedAt, c.ID)
 		}
-		query += ` AND (cp.created_at, cp.id) > (?, ?)`
-		args = append(args, c.CreatedAt, c.ID)
+		query += ` ORDER BY COALESCE(cp.similarity, -1) DESC, cp.created_at ASC, cp.id ASC LIMIT ?`
+	} else {
+		if cursor != "" {
+			c, err := decodeCursor(cursor)
+			if err != nil {
+				return nil, apperror.New(400, "invalid_cursor", "cursor is not a valid queue cursor")
+			}
+			query += ` AND (cp.created_at, cp.id) > (?, ?)`
+			args = append(args, c.CreatedAt, c.ID)
+		}
+		query += ` ORDER BY cp.created_at ASC, cp.id ASC LIMIT ?`
 	}
-	query += ` ORDER BY cp.created_at ASC, cp.id ASC LIMIT ?`
 	args = append(args, limit+1)
 
 	var rows []ConsolidationPairView
@@ -379,7 +739,13 @@ func (s *Service) ListConsolidationPairs(ctx context.Context, projectID uuid.UUI
 	if len(rows) > limit {
 		page.Pairs = rows[:limit]
 		last := page.Pairs[len(page.Pairs)-1]
-		page.NextCursor = encodeCursor(last.CreatedAt, last.ID)
+		if similarOrder {
+			if last.Similarity != nil {
+				page.NextCursor = encodeConsolidationSimilarityCursor(*last.Similarity, last.CreatedAt, last.ID)
+			}
+		} else {
+			page.NextCursor = encodeCursor(last.CreatedAt, last.ID)
+		}
 	}
 	if page.Pairs == nil {
 		page.Pairs = []ConsolidationPairView{}

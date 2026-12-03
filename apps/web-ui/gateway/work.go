@@ -164,6 +164,13 @@ func (s *Server) loadWorkInsights(ctx context.Context, c echo.Context, data *wor
 		data.InsightsErr = userFacingError(err)
 		return nil
 	}
+	// A nil payload with no error is an empty window, not a panic. The template
+	// routes nil to the empty state through workInsightsIsEmpty, but the day-series
+	// slice below reads the type directly — guard here so the type is non-nil from
+	// this point on instead of relying on a predicate downstream.
+	if stats == nil {
+		stats = &WorkItemStatsResponse{Window: data.InsightsWindow}
+	}
 	data.Insights = stats
 	days, page, total := workInsightsPage(stats.Activity.Days, page)
 	data.InsightsDays = days

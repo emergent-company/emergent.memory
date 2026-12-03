@@ -1338,6 +1338,69 @@ const server = http.createServer((req, res) => {
     return json(res, { status: "revoked" });
   }
 
+  // --- work insights (GET /work/insights) ------------------------------------
+  //
+  // The page renders six metric families from one stats read
+  // (GET /api/projects/:id/work-items/stats?window=…). Serving a populated
+  // 30-day series is what makes the gateway-smoke 390px crawl exercise the real
+  // tables and their stacked mobile reflows instead of the section's error
+  // state: the feed and dwell layouts are the surfaces that overflowed at phone
+  // width (#1829), and an error card would hide both.
+  if (path === "/api/projects/p1/work-items/stats" && req.method === "GET") {
+    const days = Array.from({ length: 30 }, (_, i) => ({
+      date: `2026-11-${String(i + 1).padStart(2, "0")}`,
+      created: 3,
+      completed: 1,
+      transitioned: 5,
+    }));
+    const phases = ["ready", "in_progress", "review", "revision", "blocked"];
+    return json(res, {
+      success: true,
+      data: {
+        projectId: "p1",
+        window: url.searchParams.get("window") || "30d",
+        cycleTime: { completed: 41, meanHours: 120, p50Hours: 96, throughputPerWeek: 9.6 },
+        dwell: {
+          phases: phases.map((phase, i) => ({
+            phase,
+            meanHours: [12, 40.8, 33.6, 19.2, 14.4][i],
+            p50Hours: [7.2, 26.4, 24, 12, 9.6][i],
+            count: [52, 49, 44, 21, 12][i],
+            shareOfCycle: [0.1, 0.34, 0.28, 0.16, 0.12][i],
+          })),
+        },
+        steps: {
+          completed: { mean: 5.8, p50: 5 },
+          open: { mean: 1.5, p50: 1 },
+        },
+        activity: { days },
+        rework: { completed: 41, reworked: 12, firstPassYield: 0.71 },
+        backlog: {
+          phases: [
+            {
+              phase: "ready",
+              buckets: [
+                { bucket: "0-7", count: 4 },
+                { bucket: "8-30", count: 3 },
+                { bucket: "31-90", count: 2 },
+                { bucket: "90+", count: 1 },
+              ],
+            },
+            {
+              phase: "in_progress",
+              buckets: [
+                { bucket: "0-7", count: 2 },
+                { bucket: "8-30", count: 1 },
+                { bucket: "31-90", count: 0 },
+                { bucket: "90+", count: 0 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+  }
+
   // --- shell tenancy (best-effort, keeps the owner page shell quiet) ---------
 
   if (path === "/api/projects" && req.method === "GET") {

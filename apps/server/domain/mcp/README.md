@@ -973,15 +973,34 @@ type, so a cross-type duplicate is never looked at again. This tool is the pass
 that closes it, in six actions.
 
 `discover` materialises candidate pairs for the project into
-`kb.consolidation_pairs` — deterministic SQL, no model, idempotent. Two bands:
-`exact_same_type` (same normalised name and type under different keys: the write
-key was bypassed) and `exact_cross_type` (same name, different types: the
+`kb.consolidation_pairs` — deterministic SQL, no model, idempotent. Two exact
+bands: `exact_same_type` (same normalised name and type under different keys: the
+write key was bypassed) and `exact_cross_type` (same name, different types: the
 fragmentation band). `max_pairs` caps one run (default 5000). Discovery also
 retires pairs whose endpoint is no longer a live head as `stale`.
+
+`similar: true` additionally emits band 3 (`similar_same_type`): near-duplicate
+names that do not normalise to the same string — `Ignis` vs `Ignis Burner`,
+`Plant 7` vs `Plant 07`, a typo, a legal suffix — within one type. It is
+same-type only (a cross-type near-match is almost always two real things) and
+opt-in because it costs one vector index probe per anchor: the query walks
+`similar_max_anchors` embedded heads (default 2000) per run in canonical-id
+order from a per-project watermark, so successive runs cover the corpus rather
+than re-reading its head, and keeps each head's `k` nearest same-type
+neighbours (default 5) that pass a lexical prefilter (trigram or substring
+containment) and a cosine-similarity floor (default 0.86). The pair
+carries `similarity`, so the decider sees the evidence. `max_pairs` is spent
+exact-bands-first; band 3 can never crowd an exact duplicate out of a run. The
+scheduler's hourly discovery reads the same switch per project from
+`pipeline_policy.consolidation.similar_enabled` (with `similar_threshold`,
+`similar_neighbors`, `similar_max_anchors` overrides); it is off by default
+because the cost gate is a measurement on the production corpus.
 
 `queue` reads the work queue, oldest first, with an optional `band` filter and
 `limit`/`cursor` paging; each row carries both sides (id, type, name, version,
 live relationship degree) so a decider does not need a second read.
+`band=similar_same_type` instead orders by descending `similarity`, so the
+strongest near-duplicate candidates come first.
 
 `preview` computes the merge plan without writing: which properties are filled,
 which conflict, which edges are repointed/collapsed/dropped, and any warning

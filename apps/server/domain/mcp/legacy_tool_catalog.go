@@ -772,8 +772,8 @@ func staticEntityWriteToolDefinitions() []ToolDefinition {
 		{
 			Name:         "entity-merge",
 			OutputSchema: envelopeOutputSchema(),
-			Description: "Consolidate duplicate objects that survived extraction. action=discover materialises duplicate pairs into the queue (deterministic, no model: exact same-name objects across types, plus same-type duplicates); " +
-				"action=queue lists proposed pairs oldest first, each with both objects' type/name/description/version/relationship degree, plus a next_cursor; " +
+			Description: "Consolidate duplicate objects that survived extraction. action=discover materialises duplicate pairs into the queue (deterministic, no model: exact same-name objects across types, plus same-type duplicates; pass similar=true to also emit band-3 near-duplicates, which costs a vector index probe per anchor); " +
+				"action=queue lists proposed pairs oldest first (band=similar_same_type orders by descending similarity instead), each with both objects' type/name/description/version/relationship degree, plus a next_cursor; " +
 				"action=preview returns the exact plan a merge would apply (survivor type, properties filled, property conflicts, labels added, relationships repointed/collapsed/dropped) and writes nothing; " +
 				"action=merge absorbs one object into the other in a single transaction — the loser is tombstoned with merged_to_canonical_id set, its relationships are repointed to the survivor (duplicates collapsed, self-loops dropped), provenance is unioned, and the pair is recorded merged; requires confirm=true; " +
 				"action=distinct records that a pair is NOT a duplicate so it stops being re-asked, and reopens only if one of the two objects gains a new version; " +
@@ -828,7 +828,11 @@ func staticEntityWriteToolDefinitions() []ToolDefinition {
 					"band": {
 						Type:        "string",
 						Enum:        []string{"exact_same_type", "exact_cross_type", "similar_same_type"},
-						Description: "Filter action=queue by discovery band.",
+						Description: "Filter action=queue by discovery band. band=similar_same_type orders the page by descending similarity so the strongest near-duplicate evidence comes first.",
+					},
+					"similar": {
+						Type:        "boolean",
+						Description: "For action=discover: also emit band 3 (similar_same_type) near-duplicate pairs for same-type objects with embedding_v2 vectors. Costs one vector index probe per anchor, so it is opt-in; exact bands always spend the max_pairs budget first.",
 					},
 					"limit": {
 						Type:        "integer",

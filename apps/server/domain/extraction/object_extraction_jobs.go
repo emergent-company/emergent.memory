@@ -14,6 +14,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
 	"github.com/emergent-company/emergent.memory/domain/modelconfig"
 	"github.com/emergent-company/emergent.memory/internal/jobs"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -519,6 +520,10 @@ type ObjectExtractionResults struct {
 	CreatedObjects       JSONArray
 	CreatedObjectIDs     []string
 	DebugInfo            JSON
+	// DecodeLoss counts model-output elements the lenient decode had to repair
+	// or drop. MarkCompleted writes it to debug_info, so extraction loss is
+	// measurable from the job record instead of only from a log line (#1826).
+	DecodeLoss agents.DecodeLoss
 	// VarianceWarning is set when this run's object count deviates strongly
 	// from the previous completed run over the same document and schema
 	// configuration. It rides into the job's debug_info and the run's outcome
