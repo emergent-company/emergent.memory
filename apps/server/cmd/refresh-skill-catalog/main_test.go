@@ -26,10 +26,10 @@ func fakeGitHub(t *testing.T, license string, files map[string]string) *httptest
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/acme/skills", func(w http.ResponseWriter, _ *http.Request) {
 		if license == "" {
-			json.NewEncoder(w).Encode(map[string]any{"license": nil})
+			_ = json.NewEncoder(w).Encode(map[string]any{"license": nil})
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"license": map[string]any{"spdx_id": license},
 		})
 	})
@@ -44,7 +44,7 @@ func fakeGitHub(t *testing.T, license string, files map[string]string) *httptest
 				"path": p, "mode": mode, "type": "blob", "size": len(content),
 			})
 		}
-		json.NewEncoder(w).Encode(map[string]any{"tree": tree, "truncated": false})
+		_ = json.NewEncoder(w).Encode(map[string]any{"tree": tree, "truncated": false})
 	})
 	mux.HandleFunc("/acme/skills/"+testSHA+"/", func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/acme/skills/"+testSHA+"/")
@@ -53,7 +53,7 @@ func fakeGitHub(t *testing.T, license string, files map[string]string) *httptest
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(content))
+		_, _ = w.Write([]byte(content))
 	})
 	return httptest.NewServer(mux)
 }
@@ -202,17 +202,17 @@ func TestRunNeverOverwritesOnDownloadFailure(t *testing.T) {
 	// The tree names a file the raw endpoint does not serve.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/repos/acme/skills", func(w http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"license": map[string]any{"spdx_id": "MIT"}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"license": map[string]any{"spdx_id": "MIT"}})
 	})
 	mux.HandleFunc("/repos/acme/skills/git/trees/"+testSHA, func(w http.ResponseWriter, _ *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"tree": []map[string]any{
+		_ = json.NewEncoder(w).Encode(map[string]any{"tree": []map[string]any{
 			{"path": "skills/sample-skill/SKILL.md", "mode": "100644", "type": "blob", "size": len(testSkillMD)},
 			{"path": "skills/sample-skill/missing.md", "mode": "100644", "type": "blob", "size": 3},
 		}})
 	})
 	mux.HandleFunc("/acme/skills/"+testSHA+"/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "SKILL.md") {
-			w.Write([]byte(testSkillMD))
+			_, _ = w.Write([]byte(testSkillMD))
 			return
 		}
 		http.NotFound(w, r)
