@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/pkg/auth"
@@ -416,4 +419,113 @@ func TestStreamableOperatorEndpointDoesNotNegotiateAppsUI(t *testing.T) {
 	session := h.getSession(initRec.Header().Get("Mcp-Session-Id"))
 	require.NotNil(t, session)
 	require.False(t, session.SupportsAppsUI)
+}
+
+// TestSSETransportNegotiatesAppsUI covers the deprecated transport for the same
+// reason as the streamable one: it keeps its own session state, so a host that
+// negotiates there must be answered there — advertisement, tool metadata, the
+// app in resources/list, and the document with this session's client name.
+func TestSSETransportNegotiatesAppsUI(t *testing.T) {
+	svc := &Service{publicBaseURL: "https://api.example.com", webUIURL: "https://app.example.com"}
+	h := NewSSEHandler(svc, NewHandler(svc, slog.Default(), nil), slog.Default())
+	user := appsUITestUser()
+
+	e := echo.New()
+	newCtx := func() *echo.Context {
+		c := e.NewContext(httptest.NewRequest(http.MethodPost, "/api/mcp/sse/messages", nil), httptest.NewRecorder())
+		c.Set(string(auth.UserContextKey), user)
+		return c
+	}
+	initReq := Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "initialize",
+		Params: mustJSON(t, InitializeParams{
+			ProtocolVersion: LatestProtocolVersion,
+			ClientInfo:      ClientInfo{Name: "claude-ai", Version: "1.0"},
+			Capabilities:    appsUITestCapabilities(),
+		}),
+	}
+
+	initResp := h.processRequest(newCtx(), &initReq, streamTestProjectID, user, "sse-ui")
+	require.Nil(t, initResp.Error)
+	initResult := initResp.Result.(InitializeResult)
+	require.Contains(t, initResult.Capabilities.Extensions, appsUIExtension,
+		"SSE must advertise the extension it is willing to serve")
+
+	var tools ToolsListResult
+	toolsResp := h.processRequest(newCtx(), &Request{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/list"}, streamTestProjectID, user, "sse-ui")
+	require.Nil(t, toolsResp.Error)
+	require.NoError(t, json.Unmarshal(mustJSON(t, toolsResp.Result), &tools))
+	var entityFound bool
+	for _, tool := range tools.Tools {
+		if tool.Name != appsUIToolName {
+			require.Nil(t, tool.Meta)
+			continue
+		}
+		entityFound = true
+		ui, ok := tool.Meta["ui"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, appsUIEntityCardURI, ui["resourceUri"])
+	}
+	require.True(t, entityFound, "the catalog must include entity")
+
+	var listed ResourcesListResult
+	listResp := h.processRequest(newCtx(), &Request{JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: "resources/list"}, streamTestProjectID, user, "sse-ui")
+	require.Nil(t, listResp.Error)
+	require.NoError(t, json.Unmarshal(mustJSON(t, listResp.Result), &listed))
+	var uris []string
+	for _, resource := range listed.Resources {
+		uris = append(uris, resource.URI)
+	}
+	require.Contains(t, uris, appsUIEntityCardURI)
+
+	readResp := h.processRequest(newCtx(), &Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`4`), Method: "resources/read",
+		Params: mustJSON(t, ResourceReadParams{URI: appsUIEntityCardURI}),
+	}, streamTestProjectID, user, "sse-ui")
+	require.Nil(t, readResp.Error)
+	readResult, ok := readResp.Result.(*ResourceReadResult)
+	require.True(t, ok)
+	require.Len(t, readResult.Contents, 1)
+	require.Equal(t, appsUIMIMEType, readResult.Contents[0].MimeType)
+	ui, ok := readResult.Contents[0].Meta["ui"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "e3f1c1d43aca0a395cb18d5947e1c79a.claudemcpcontent.com", ui["domain"],
+		"the SSE session's client name must reach the domain rule")
+}
+
+// TestSSETransportLeavesPlainHostsAlone is the degradation counterpart on SSE.
+func TestSSETransportLeavesPlainHostsAlone(t *testing.T) {
+	svc := &Service{publicBaseURL: "https://api.example.com"}
+	h := NewSSEHandler(svc, NewHandler(svc, slog.Default(), nil), slog.Default())
+	user := appsUITestUser()
+
+	e := echo.New()
+	newCtx := func() *echo.Context {
+		c := e.NewContext(httptest.NewRequest(http.MethodPost, "/api/mcp/sse/messages", nil), httptest.NewRecorder())
+		c.Set(string(auth.UserContextKey), user)
+		return c
+	}
+	h.processRequest(newCtx(), &Request{
+		JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "initialize",
+		Params: mustJSON(t, InitializeParams{
+			ProtocolVersion: LatestProtocolVersion,
+			ClientInfo:      ClientInfo{Name: "some-other-client", Version: "1.0"},
+		}),
+	}, streamTestProjectID, user, "sse-plain")
+
+	var tools ToolsListResult
+	toolsResp := h.processRequest(newCtx(), &Request{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/list"}, streamTestProjectID, user, "sse-plain")
+	require.Nil(t, toolsResp.Error)
+	require.NoError(t, json.Unmarshal(mustJSON(t, toolsResp.Result), &tools))
+	for _, tool := range tools.Tools {
+		require.Nil(t, tool.Meta, "tool %v must stay plain", tool.Name)
+	}
+
+	var listed ResourcesListResult
+	listResp := h.processRequest(newCtx(), &Request{JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: "resources/list"}, streamTestProjectID, user, "sse-plain")
+	require.Nil(t, listResp.Error)
+	require.NoError(t, json.Unmarshal(mustJSON(t, listResp.Result), &listed))
+	for _, resource := range listed.Resources {
+		require.NotEqual(t, appsUIEntityCardURI, resource.URI)
+	}
 }
