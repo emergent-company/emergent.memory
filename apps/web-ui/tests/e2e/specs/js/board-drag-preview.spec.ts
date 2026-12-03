@@ -81,12 +81,32 @@ const CUSTOM_BOARD_HTML = `<!doctype html><html><body>
   </div>
 </body></html>`;
 
+// Two type matrices on one board, each rendering its own lanes. They share
+// status names (`ready`/`done`), which is what makes a cross-matrix drop
+// possible to write by mistake: the status exists, but not in the matrix the
+// user was looking at.
+const TWO_MATRICES_HTML = `<!doctype html><html><body>
+  <div id="work-board" data-work-board>
+    <div data-work-matrix="Task" data-work-columns="ready,done">
+      <section class="memory-board__lane" data-board-column="ready"><div class="lane-body">
+        <div id="card-task" draggable="true" data-board-card data-board-status="ready"
+             data-board-open-preview aria-haspopup="dialog" role="button" tabindex="0"
+             data-canonical-id="w1">task card</div>
+      </div></section>
+      <section class="memory-board__lane" data-board-column="done"><div class="lane-body"></div></section>
+    </div>
+    <div data-work-matrix="Bug" data-work-columns="ready,done">
+      <section class="memory-board__lane" data-board-column="ready"><div class="lane-body"></div></section>
+      <section class="memory-board__lane" data-board-column="done"><div class="lane-body"></div></section>
+    </div>
+  </div>
+</body></html>`;
+
 interface AjaxCall {
   method: string;
   url: string;
   opts: unknown;
 }
-
 interface FetchCall {
   url: string;
   opts: RequestInit;
@@ -114,10 +134,9 @@ async function bootstrap(page: Page, html: string = BOARD_HTML): Promise<string[
         return Promise.resolve();
       },
     };
-    // An exact-status move reloads the page on success (window.location.reload),
-    // which would tear this fixture down mid-assertion. The stub records the
-    // request and never settles, which is enough: the wiring under test is the
-    // request the move issues, not the reload.
+    // fetch is only the no-htmx fallback: with htmx stubbed the drop path never
+    // reaches it. The stub stays so a regression back to the reload path shows
+    // up as a recorded fetch call instead of tearing this fixture down.
     w.fetch = (url: string, opts: RequestInit) => {
       w.__fetchCalls.push({ url, opts });
       return new Promise(() => {});
@@ -213,13 +232,18 @@ test.describe('Work board drag + preview wiring (app.js)', () => {
     await drag(page, 'card-ready', 'in_progress');
 
     // The matrix is per type, so a non-canonical pair is an exact status write
-    // through the Work endpoint; the board reloads itself after it lands.
-    const fired = await fetchCalls(page);
+    // through the Work endpoint, answered by the board frame the client morphs
+    // in place — never a document reload.
+    const fired = await calls(page);
     expect(fired).toHaveLength(1);
+    expect(fired[0].method).toBe('POST');
     expect(fired[0].url).toBe('/work/items/w2/status');
-    expect(fired[0].opts.method).toBe('POST');
-    expect(fired[0].opts.body).toBe('status=in_progress');
-    expect(await calls(page)).toHaveLength(0);
+    expect(fired[0].opts).toEqual({
+      target: '#work-board',
+      swap: 'outerMorph',
+      values: { status: 'in_progress' },
+    });
+    expect(await fetchCalls(page)).toHaveLength(0);
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
@@ -500,17 +524,79 @@ test.describe('Work board drag wiring — custom-mapped statuses (app.js)', () =
   // posts the exact status and lets the item's type validate it. Before, the
   // client rejected every pair outside the canonical map with no request and no
   // feedback — which made custom-status boards undraggable.
-  test('an unmapped custom pair posts the exact status', async ({ page }) => {
+  //
+  // The write goes through htmx and swaps the board frame in place: the old
+  // JSON + `window.location.reload()` path confirmed a one-cell change by
+  // abandoning the live stream and re-drawing the page, which is what left the
+  // card in its original lane until the user refreshed by hand.
+  test('an unmapped custom pair posts the exact status and morphs the board in place', async ({ page }) => {
     const errors = await bootstrap(page, CUSTOM_BOARD_HTML);
 
     await drag(page, 'card-todo', 'doing');
 
-    const fired = await fetchCalls(page);
+    const fired = await calls(page);
     expect(fired).toHaveLength(1);
+    expect(fired[0].method).toBe('POST');
     expect(fired[0].url).toBe('/work/items/w1/status');
-    expect(fired[0].opts.method).toBe('POST');
-    expect(fired[0].opts.body).toBe('status=doing');
+    expect(fired[0].opts).toEqual({
+      target: '#work-board',
+      swap: 'outerMorph',
+      values: { status: 'doing' },
+    });
+    // No document reload: the fallback fetch never runs when htmx is present.
+    expect(await fetchCalls(page)).toHaveLength(0);
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  // The card is painted into the lane the user released it over before the
+  // confirming frame arrives, so a slow round trip does not read as "the drag
+  // did not take".
+  test('a drop paints the card into the destination lane immediately', async ({ page }) => {
+    const errors = await bootstrap(page);
+
+    await drag(page, 'card-ready', 'in_progress');
+
+    const laneOf = () =>
+      page.evaluate(() => {
+        const card = document.getElementById('card-ready');
+        const lane = card?.closest('[data-board-column]');
+        return lane?.getAttribute('data-board-column') ?? null;
+      });
+    expect(await laneOf()).toBe('in_progress');
+    expect(await page.locator('#card-ready').getAttribute('aria-busy')).toBe('true');
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  // Lanes are rendered per type, so the same status name exists in every matrix.
+  // A drop has to stay inside the card's own matrix: a cross-matrix drop would
+  // write a status the matrix the user was looking at never showed.
+  test('a drop is refused across matrices', async ({ page }) => {
+    const errors = await bootstrap(page, TWO_MATRICES_HTML);
+
+    // Drop the Task card on the Bug matrix's `done` lane: same status name, the
+    // wrong matrix. No request may be issued.
+    await page.evaluate(() => {
+      const card = document.getElementById('card-task');
+      const lanes = document.querySelectorAll('[data-board-column="done"]');
+      const foreign = lanes[lanes.length - 1];
+      if (!card || !foreign) throw new Error('missing card or foreign lane');
+      const dt = new DataTransfer();
+      const fire = (el: Element, type: string) =>
+        el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      fire(card, 'dragstart');
+      fire(foreign, 'dragover');
+      fire(foreign, 'drop');
+      fire(card, 'dragend');
+    });
+
     expect(await calls(page)).toHaveLength(0);
+    expect(await fetchCalls(page)).toHaveLength(0);
+
+    // The same drop inside its own matrix does go through.
+    await drag(page, 'card-task', 'done');
+    expect(await calls(page)).toHaveLength(1);
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
@@ -594,10 +680,16 @@ test.describe("Work board drag and the item type's allowed statuses (app.js)", (
 
     await drag(page, 'card-scoped', 'review');
 
-    const fired = await fetchCalls(page);
+    const fired = await calls(page);
     expect(fired).toHaveLength(1);
+    expect(fired[0].method).toBe('POST');
     expect(fired[0].url).toBe('/work/items/w1/status');
-    expect(fired[0].opts.body).toBe('status=review');
+    expect(fired[0].opts).toEqual({
+      target: '#work-board',
+      swap: 'outerMorph',
+      values: { status: 'review' },
+    });
+    expect(await fetchCalls(page)).toHaveLength(0);
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });

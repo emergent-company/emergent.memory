@@ -16,6 +16,7 @@ import fs from 'node:fs';
 
 const HTMX_JS = path.resolve(__dirname, '../../../../gateway/webui/static/js/htmx.min.js');
 const SSE_JS = path.resolve(__dirname, '../../../../gateway/webui/static/js/hx-sse.js');
+const APP_JS = path.resolve(__dirname, '../../../../gateway/webui/static/js/app.js');
 
 // Markup mirroring work.templ / work_board_live.templ: the three stable swap
 // regions (#work-board, #work-board-count, #work-board-health), the connection
@@ -135,6 +136,159 @@ test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () 
 
     // No frames were swapped, so the last good board is still what the user sees.
     await expect(page.locator('#work-board .lane-body')).toHaveText('Stale card');
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  // The stream renders each frame from the lane preferences it read once, when
+  // the connection opened (work_stream.go loadWorkSchema). A lane the user opens
+  // afterwards therefore comes back closed in the next frame, and the morph
+  // collapses it — hiding the card that had just been moved into it until a
+  // manual reload. app.js re-applies the cookie's choice after every board swap;
+  // this drives the real morph to prove the lane survives it.
+  test('a lane the user opened stays open when a live frame re-renders it', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    const LANE = 'Task|Attention';
+    const LANE_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"></head><body>
+  <div id="work-board-live" hx-sse:connect="/work/board/stream" aria-hidden="true"></div>
+  <div id="work-board" data-testid="work-board" data-work-board>
+    <details data-work-lane-key="${LANE}" open><summary>Attention</summary>
+      <div class="lane-body">Stale card</div>
+    </details>
+  </div>
+  <script src="/htmx.min.js"></script>
+  <script src="/hx-sse.js"></script>
+  <script src="/app.js"></script>
+</body></html>`;
+
+    // The frame is the server's render, which carries no `open` attribute.
+    const LANE_FRAMES =
+      'data: <hx-partial hx-target="#work-board" hx-swap="outerMorph"><div id="work-board" data-testid="work-board" data-work-board><details data-work-lane-key="' +
+      LANE +
+      '"><summary>Attention</summary><div class="lane-body">Live card</div></details></div></hx-partial>\n\n';
+
+    // The user's choice is what the toggle handler persisted.
+    await page.context().addCookies([
+      {
+        name: 'memory_work_lanes',
+        value: encodeURIComponent(JSON.stringify({ [LANE]: true })),
+        url: 'http://localhost/',
+      },
+    ]);
+
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/') {
+        return route.fulfill({ contentType: 'text/html', body: LANE_HTML });
+      }
+      if (url.pathname === '/work/board/stream') {
+        return route.fulfill({ contentType: 'text/event-stream', body: LANE_FRAMES });
+      }
+      if (url.pathname === '/htmx.min.js' || url.pathname === '/hx-sse.js' || url.pathname === '/app.js') {
+        const file =
+          url.pathname === '/htmx.min.js' ? HTMX_JS : url.pathname === '/hx-sse.js' ? SSE_JS : APP_JS;
+        return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync(file, 'utf8') });
+      }
+      return route.fulfill({ status: 404, body: 'not found' });
+    });
+
+    await page.goto('http://localhost/');
+
+    // The frame landed...
+    await expect(page.locator('#work-board .lane-body')).toHaveText('Live card');
+    // ...and the lane the user opened is still open, so the card is visible.
+    await expect(page.locator('#work-board details')).toHaveAttribute('open', '');
+    await expect(page.locator('#work-board .lane-body')).toBeVisible();
+
+    expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
+  });
+
+  // The reported defect: a card dragged to another column did not appear there
+  // until the page was reloaded by hand. The exact-status write used to answer
+  // with JSON, and the client "confirmed" the move by reloading the document —
+  // which also tore down the live stream. The board frame must arrive in place
+  // instead, with no navigation.
+  test('a drop morphs the board in place instead of reloading the page', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    const DROP_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"></head><body>
+  <div id="work-board" data-testid="work-board" data-work-board data-board-status-map='{"ready":"ready","done":"done"}'>
+    <section class="memory-board__lane" data-board-column="ready"><div class="lane-body">
+      <div id="card-task" draggable="true" data-board-card data-board-status="ready"
+           data-canonical-id="w1">Task card</div>
+    </div></section>
+    <section class="memory-board__lane" data-board-column="done"><div class="lane-body"></div></section>
+  </div>
+  <script src="/htmx.min.js"></script>
+  <script src="/app.js"></script>
+</body></html>`;
+
+    // What uiWorkSetStatus answers an htmx drop with: the re-rendered frame.
+    const DROPPED_FRAME =
+      '<div id="work-board" data-testid="work-board" data-work-board data-board-status-map=\'{"ready":"ready","done":"done"}\'>' +
+      '<section class="memory-board__lane" data-board-column="ready"><div class="lane-body"></div></section>' +
+      '<section class="memory-board__lane" data-board-column="done"><div class="lane-body">' +
+      '<div id="card-task" draggable="true" data-board-card data-board-status="done" data-canonical-id="w1">Task card</div>' +
+      '</div></section></div>';
+
+    const posts: string[] = [];
+    await page.route('**/*', (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname === '/work/items/w1/status' && request.method() === 'POST') {
+        posts.push(request.postData() || '');
+        return route.fulfill({ contentType: 'text/html', body: DROPPED_FRAME });
+      }
+      if (url.pathname === '/') {
+        return route.fulfill({ contentType: 'text/html', body: DROP_HTML });
+      }
+      if (url.pathname === '/htmx.min.js' || url.pathname === '/app.js') {
+        const file = url.pathname === '/htmx.min.js' ? HTMX_JS : APP_JS;
+        return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync(file, 'utf8') });
+      }
+      return route.fulfill({ status: 404, body: 'not found' });
+    });
+
+    // A document reload would replace this token.
+    await page.addInitScript(() => {
+      (window as unknown as { __pageToken?: string }).__pageToken = 'first-load';
+    });
+    await page.goto('http://localhost/');
+    expect(
+      await page.evaluate(() => (window as unknown as { __pageToken?: string }).__pageToken),
+    ).toBe('first-load');
+
+    // One real drag gesture: start on the card, release over the destination lane.
+    await page.evaluate(() => {
+      const card = document.getElementById('card-task');
+      const lane = document.querySelector('[data-board-column="done"]');
+      if (!card || !lane) throw new Error('missing card or destination lane');
+      const dt = new DataTransfer();
+      const fire = (el: Element, type: string) =>
+        el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      fire(card, 'dragstart');
+      fire(lane, 'dragover');
+      fire(lane, 'drop');
+      fire(card, 'dragend');
+    });
+
+    // The write went to the exact-status endpoint with the target lane...
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts[0]).toContain('status=done');
+
+    // ...and its frame landed in place: the card is in the destination lane.
+    await expect(page.locator('[data-board-column="done"] #card-task')).toHaveCount(1);
+    await expect(page.locator('[data-board-column="ready"] #card-task')).toHaveCount(0);
+
+    // No reload: the live stream was never torn down for a one-cell change.
+    expect(
+      await page.evaluate(() => (window as unknown as { __pageToken?: string }).__pageToken),
+    ).toBe('first-load');
+
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
 });
