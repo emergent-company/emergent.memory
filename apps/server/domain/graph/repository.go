@@ -1206,18 +1206,31 @@ func (r *Repository) CopyEmbedding(ctx context.Context, tx bun.Tx, fromID, toID 
 
 // SoftDelete marks a graph object as deleted by creating a tombstone version.
 func (r *Repository) SoftDelete(ctx context.Context, tx bun.Tx, obj *GraphObject, actorType string, actorID *uuid.UUID, reason *string) error {
+	return r.SoftDeleteInto(ctx, tx, obj, actorType, actorID, reason, nil)
+}
+
+// SoftDeleteInto soft deletes a graph object and, when mergedTo is non-nil,
+// stamps the merge ledger on the tombstone HEAD itself.
+//
+// The tombstone is a new HEAD version, so a pointer written onto the superseded
+// row is not on the row a reader finds by canonical id: the tombstone is. A
+// consolidation merge therefore has to carry merged_to_canonical_id through the
+// version write, or the absorbed object's live head looks like an ordinary
+// deletion and any later push matching its identity resurrects it.
+func (r *Repository) SoftDeleteInto(ctx context.Context, tx bun.Tx, obj *GraphObject, actorType string, actorID *uuid.UUID, reason *string, mergedTo *uuid.UUID) error {
 	now := time.Now()
 	tombstone := &GraphObject{
-		Type:         obj.Type,
-		Name:         obj.Name,
-		Key:          obj.Key,
-		Status:       obj.Status,
-		Properties:   obj.Properties,
-		Labels:       obj.Labels,
-		DeletedAt:    &now,
-		DeleteReason: reason,
-		ActorType:    &actorType,
-		ActorID:      actorID,
+		Type:                obj.Type,
+		Name:                obj.Name,
+		Key:                 obj.Key,
+		Status:              obj.Status,
+		Properties:          obj.Properties,
+		Labels:              obj.Labels,
+		DeletedAt:           &now,
+		MergedToCanonicalID: mergedTo,
+		DeleteReason:        reason,
+		ActorType:           &actorType,
+		ActorID:             actorID,
 	}
 
 	return r.CreateVersion(ctx, tx, obj, tombstone)

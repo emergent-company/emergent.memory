@@ -42,6 +42,7 @@ func (s *Service) executeEntityMerge(ctx context.Context, projectID string, args
 		}
 		return envelopeResult(true, map[string]any{
 			"pairs_proposed": res.PairsProposed,
+			"pairs_queued":   res.PairsQueued,
 			"pairs_staled":   res.PairsStaled,
 		}, nil, "")
 
@@ -99,15 +100,19 @@ func (s *Service) executeEntityMerge(ctx context.Context, projectID string, args
 		}
 		return envelopeResult(true, out, nil, "")
 
-	case "distinct":
+	case "distinct", "defer":
 		pairID, perr := uuidArg(args, "pair_id")
 		if perr != nil {
 			return nil, perr
 		}
 		reason, _ := args["reason"].(string)
 		decidedBy, _ := args["decided_by"].(string)
+		status := graph.ConsolidationStatusDistinct
+		if action == "defer" {
+			status = graph.ConsolidationStatusDeferred
+		}
 		pair, derr := s.graphService.DecideConsolidationPair(ctx, projectUUID, pairID,
-			graph.ConsolidationStatusDistinct, reason, decidedBy)
+			status, reason, decidedBy)
 		if derr != nil {
 			return nil, derr
 		}
@@ -117,7 +122,7 @@ func (s *Service) executeEntityMerge(ctx context.Context, projectID string, args
 		}, nil, "")
 	}
 
-	return nil, toolArgErrorf("unknown action %q (one of: discover, queue, preview, merge, distinct)", action)
+	return nil, toolArgErrorf("unknown action %q (one of: discover, queue, preview, merge, distinct, defer)", action)
 }
 
 // mergeRequestFromArgs builds a merge request from either a pair id or explicit

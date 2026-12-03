@@ -93,8 +93,13 @@ type ConsolidationDiscoveryOptions struct {
 
 // ConsolidationDiscoveryResult reports what one discovery run did.
 type ConsolidationDiscoveryResult struct {
-	// PairsProposed counts rows inserted or reopened as `proposed`.
+	// PairsProposed counts rows this run actually wrote or reopened as
+	// `proposed` (an existing proposed row whose sides are unchanged is not
+	// re-written, so a second run reports zero).
 	PairsProposed int
+	// PairsQueued is the project's total `proposed` backlog after the run, so a
+	// driver can tell a drained queue from a run that merely added nothing.
+	PairsQueued int
 	// PairsStaled counts proposed rows retired because an endpoint no longer
 	// exists as a live main-graph head (absorbed, deleted or re-keyed).
 	PairsStaled int
@@ -133,10 +138,16 @@ const consolidationStaleSweep = `
 // n-1 pairs (not n²), and the anchor is stable across runs, so a pair that was
 // decided `distinct` is not replaced by a different pairing of the same rows.
 //
-// The upsert is the reopen rule: a pair that is `stale` or `deferred` becomes
-// `proposed` again, and a `distinct` verdict reopens only when one of the two
-// heads has advanced past the version recorded at decision time — i.e. when
-// there is genuinely new evidence. `merged` is terminal.
+// The upsert is the reopen rule. A `stale` pair comes back if both objects are
+// live heads again, and a `merged` pair comes back for the same reason — the
+// absorbed object was resurrected, which is exactly when the duplicate exists
+// again. A candidate row can only exist for a pair whose two sides are live
+// heads now, so being a candidate is the evidence. A `deferred` pair reopens with
+// new evidence like `distinct`; a `distinct` verdict reopens only when one of the
+// two heads has advanced past the version recorded at decision time. A
+// `proposed` row whose sides are unchanged is left alone so a re-run writes
+// nothing, but one whose sides moved is refreshed: the merge refuses a plan built
+// from stale heads.
 const consolidationDiscoveryInsert = `
 	WITH heads AS (
 		SELECT go.project_id,
@@ -175,7 +186,9 @@ const consolidationDiscoveryInsert = `
 		SELECT a.project_id, a.name_key, a.anchor_id, a.anchor_type,
 		       a.anchor_version, a.anchor_updated_at,
 		       h.canonical_id AS other_id, h.type AS other_type,
-		       h.version AS other_version, h.updated_at AS other_updated_at
+		       h.version AS other_version, h.updated_at AS other_updated_at,
+		       LEAST(a.anchor_id, h.canonical_id) AS pair_a,
+		       GREATEST(a.anchor_id, h.canonical_id) AS pair_b
 		FROM anchors a
 		JOIN heads h
 		  ON h.project_id = a.project_id
@@ -187,8 +200,8 @@ const consolidationDiscoveryInsert = `
 		a_version, b_version, a_head_updated_at, b_head_updated_at
 	)
 	SELECT c.project_id,
-	       LEAST(c.anchor_id, c.other_id),
-	       GREATEST(c.anchor_id, c.other_id),
+	       c.pair_a,
+	       c.pair_b,
 	       CASE WHEN c.anchor_type = c.other_type
 	            THEN 'exact_same_type' ELSE 'exact_cross_type' END,
 	       c.name_key,
@@ -197,7 +210,13 @@ const consolidationDiscoveryInsert = `
 	       CASE WHEN c.anchor_id < c.other_id THEN c.anchor_updated_at ELSE c.other_updated_at END,
 	       CASE WHEN c.anchor_id < c.other_id THEN c.other_updated_at ELSE c.anchor_updated_at END
 	FROM candidates c
-	ORDER BY c.name_key, c.other_id
+	LEFT JOIN kb.consolidation_pairs existing
+	  ON existing.project_id = c.project_id
+	 AND existing.a_canonical_id = c.pair_a
+	 AND existing.b_canonical_id = c.pair_b
+	-- Pairs the queue has never seen go first, so a backlog larger than
+	-- max_pairs cannot starve the tail run after run.
+	ORDER BY (existing.id IS NULL) DESC, c.name_key, c.other_id
 	LIMIT ?
 	ON CONFLICT (project_id, a_canonical_id, b_canonical_id) DO UPDATE
 	SET status = 'proposed',
@@ -207,10 +226,16 @@ const consolidationDiscoveryInsert = `
 	    b_version = EXCLUDED.b_version,
 	    a_head_updated_at = EXCLUDED.a_head_updated_at,
 	    b_head_updated_at = EXCLUDED.b_head_updated_at,
+	    -- A row that is proposed again is not merged: leaving the old survivor
+	    -- would make the queue claim a verdict it no longer holds.
+	    merge_canonical_id = NULL,
 	    updated_at = now()
-	WHERE kb.consolidation_pairs.status IN ('stale', 'deferred')
+	WHERE kb.consolidation_pairs.status IN ('stale', 'merged')
 	   OR (
-		kb.consolidation_pairs.status = 'distinct'
+		-- proposed rows are refreshed only when a head moved, so an unchanged
+		-- queue costs no writes but a pair whose version advanced does not keep
+		-- serving a stale plan (the merge refuses a plan built from old heads).
+		kb.consolidation_pairs.status IN ('proposed', 'distinct', 'deferred')
 		AND (
 			kb.consolidation_pairs.a_version IS DISTINCT FROM EXCLUDED.a_version
 			OR kb.consolidation_pairs.b_version IS DISTINCT FROM EXCLUDED.b_version
@@ -246,6 +271,11 @@ func (s *Service) DiscoverConsolidationPairs(ctx context.Context, projectID uuid
 	}
 	if n, aerr := staled.RowsAffected(); aerr == nil {
 		out.PairsStaled = int(n)
+	}
+	if err := db.NewRaw(`
+		SELECT count(*) FROM kb.consolidation_pairs
+		WHERE project_id = ? AND status = 'proposed'`, projectID).Scan(ctx, &out.PairsQueued); err != nil {
+		return nil, fmt.Errorf("count consolidation queue: %w", err)
 	}
 	return out, nil
 }
@@ -442,6 +472,7 @@ func (s *Service) DecideConsolidationPair(ctx context.Context, projectID, pairID
 	if err := tx.NewSelect().Model(pair).
 		Where("id = ?", pairID).
 		Where("project_id = ?", projectID).
+		For("UPDATE").
 		Scan(ctx); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, apperror.ErrNotFound

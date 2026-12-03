@@ -530,7 +530,7 @@ sets keep their per-verb names on the surface that serves them. A project's
 endpoint also serves its relay tools, which are appended per project.
 
 Tools that had no sibling keep their name: `relationship-list`,
-`entity-bulk-update`, `session-get-messages`, `remember`, `forget`, `remember-status`,
+`entity-bulk-update`, `entity-merge`, `session-get-messages`, `remember`, `forget`, `remember-status`,
 `search-knowledge`, `journal-list`, `journal-add-note`, `feedback-submit`, `agent-hook-list`,
 `agent-question-respond`, `web-search-brave`, `web-fetch`, `web-search-reddit`,
 the `embedding-*`, `provider-*` and `trace-*` operator tools (their surface is
@@ -886,6 +886,58 @@ Note on trust boundaries: this tool is **not** in the share-link deny set by
 accident — it is denied to share runs, requires the `graph:write` scope, and
 enforces the agent's per-type write rules. Agents that may not delete a type
 cannot soft-delete or hard-delete it through a filter.
+
+**`entity-merge`** - Drain the duplicate-object queue: discover, inspect, judge, absorb
+
+Duplicate objects survive the whole pipeline when one real-world thing is typed
+differently by different documents: write-time identity resolution only matches
+`(project_id, type, name)`, and branch merge only probes the source object's own
+type, so a cross-type duplicate is never looked at again. This tool is the pass
+that closes it, in six actions.
+
+`discover` materialises candidate pairs for the project into
+`kb.consolidation_pairs` — deterministic SQL, no model, idempotent. Two bands:
+`exact_same_type` (same normalised name and type under different keys: the write
+key was bypassed) and `exact_cross_type` (same name, different types: the
+fragmentation band). `max_pairs` caps one run (default 5000). Discovery also
+retires pairs whose endpoint is no longer a live head as `stale`.
+
+`queue` reads the work queue, oldest first, with an optional `band` filter and
+`limit`/`cursor` paging; each row carries both sides (id, type, name, version,
+live relationship degree) so a decider does not need a second read.
+
+`preview` computes the merge plan without writing: which properties are filled,
+which conflict, which edges are repointed/collapsed/dropped, and any warning
+(type change, owner decision). `merge` applies it, and requires `confirm: true`.
+
+A pair is addressed by `pair_id` with `keep` naming the survivor — `"a"` (the
+default) or `"b"` — or by explicit `target`/`source` (canonical id, entity id or
+key). `strategy` is `enrich` (default: fill the survivor's empty properties, the
+survivor wins conflicts), `overwrite` (the absorbed side wins conflicts) or
+`keep_richer` (on a conflict keep the longer/more populated value).
+`keep_type` picks which side's type the survivor takes; it must be one of the
+two and cannot invent a third.
+
+The absorb is one transaction: the survivor's new HEAD version, the absorbed
+object's tombstone (stamped `merged_to_canonical_id`), every repointed
+relationship and the queue rows it settles all land or none do. An edge the two
+objects shared collapses to one, an edge that becomes a self-loop is dropped,
+provenance (`_sources`) is unioned regardless of strategy, and a plan the caller
+previewed against an older version is refused (`409 merge_plan_stale`) instead of
+applied to data it never saw.
+
+`distinct` is the negative verdict, and it is part of the queue's value: the
+pair leaves the queue and stays out while both heads are unchanged, reopening
+only when one of them gains a version — new evidence, which is the only thing
+that can change the answer. `defer` parks a pair that needs evidence the decider
+does not have yet, on the same reopen rule. `merged` is terminal: absorbing one
+object retires every other pair naming it as `stale`, and a later write that
+matches the absorbed identity is refused (`409 object_merged`, naming the
+survivor) rather than resurrecting the duplicate.
+
+A merge is destructive, so the tool is in the share-link deny set and requires
+`graph:write`. `remember-status` counts a completed merge as one object updated
+(the survivor version) and one deleted (the absorbed tombstone).
 
 ---
 

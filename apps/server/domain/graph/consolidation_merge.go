@@ -206,27 +206,36 @@ func (s *Service) buildObjectMergePlan(ctx context.Context, db bun.IDB, projectI
 
 	// A survivor whose type changes keeps its key, so the (project, type, key)
 	// uniqueness of main-graph heads must be checked here rather than discovered
-	// as a unique-violation mid-transaction.
+	// as a unique-violation mid-transaction. The uniqueness index is partial
+	// (`deleted_at IS NULL`), so a tombstone under the new type does not block —
+	// and FindHeadByTypeAndKey does return tombstones, because the upsert restore
+	// path needs them.
 	if plan.TypeChanged && target.Key != nil && *target.Key != "" {
 		conflict, ferr := s.repo.FindHeadByTypeAndKey(ctx, db, projectID, nil, keepType, *target.Key)
 		if ferr != nil {
 			return nil, nil, nil, fmt.Errorf("check keep_type key conflict: %w", ferr)
 		}
-		if conflict != nil && conflict.CanonicalID != target.CanonicalID {
+		if conflict != nil && conflict.DeletedAt == nil && conflict.CanonicalID != target.CanonicalID {
 			return nil, nil, nil, apperror.New(409, "keep_type_key_conflict",
 				fmt.Sprintf("another %s object already uses key %q; keep the survivor's own type or merge the other way round",
 					keepType, *target.Key))
 		}
 	}
 
-	// Property plan, computed exactly as the merge will apply it.
+	// Property plan, computed exactly as the merge will apply it. Provenance is
+	// exempt from the strategy: both sides' sources always survive, so a
+	// provenance key is neither a fill nor a conflict, whatever the policy.
 	_, filled, conflicting := planObjectProperties(strategy, target.Properties, source.Properties)
-	plan.PropertiesFilled = filled
-	plan.PropertiesConflicting = conflicting
+	plan.PropertiesFilled = withoutProvenanceKeys(filled)
+	plan.PropertiesConflicting = withoutProvenanceKeys(conflicting)
 	plan.LabelsAdded = labelsOnlyIn(source.Labels, target.Labels)
-	if len(conflicting) > 0 && strategy != MergeStrategyOverwrite {
+	if len(plan.PropertiesConflicting) > 0 && strategy != MergeStrategyOverwrite {
+		rule := "in the survivor's favour"
+		if strategy == MergeStrategyKeepRicher {
+			rule = "towards the richer value"
+		}
 		plan.Warnings = append(plan.Warnings,
-			fmt.Sprintf("%d property conflict(s) resolved in the survivor's favour", len(conflicting)))
+			fmt.Sprintf("%d property conflict(s) resolved %s", len(plan.PropertiesConflicting), rule))
 	}
 	if target.Type != source.Type {
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf("types differ: %s → %s (survivor keeps %s)",
@@ -248,6 +257,13 @@ func (s *Service) buildObjectMergePlan(ctx context.Context, db bun.IDB, projectI
 		existing, herr := s.repo.GetRelationshipHead(ctx, db, projectID, nil, rel.Type, newSrc, newDst)
 		if herr != nil {
 			return nil, nil, nil, fmt.Errorf("check relationship collision: %w", herr)
+		}
+		if existing != nil && existing.DeletedAt != nil {
+			plan.RelationshipsDropped++
+			plan.Warnings = append(plan.Warnings, fmt.Sprintf(
+				"edge %s→%s was deleted; the duplicate assertion is dropped, not revived",
+				rel.Type, newDst))
+			continue
 		}
 		if existing != nil && existing.CanonicalID != rel.CanonicalID {
 			plan.RelationshipsCollapsed++
@@ -392,22 +408,16 @@ func (s *Service) MergeObjects(ctx context.Context, req *ObjectMergeRequest) (*O
 		return nil, err
 	}
 
-	// Stamp the merge ledger on the absorbed head before tombstoning it: the
-	// tombstone does not carry the pointer, so the superseded row is the only
-	// place that records where the object went.
-	if _, err := tx.NewUpdate().
-		Model((*GraphObject)(nil)).
-		Set("merged_to_canonical_id = ?", target.CanonicalID).
-		Where("id = ?", source.ID).
-		Exec(ctx); err != nil {
-		return nil, fmt.Errorf("stamp merged_to on absorbed object: %w", err)
-	}
+	// Tombstone the absorbed head with the merge ledger on it. The tombstone is
+	// the live HEAD, so the pointer has to ride the version write: stamping the
+	// superseded row would leave the head looking like an ordinary deletion.
 	actorType, actorID := actorFromContext(ctx, nil)
 	reasonPtr := &reason
 	if reason == "" {
 		reasonPtr = nil
 	}
-	if err := s.repo.SoftDelete(ctx, tx.Tx, source, actorType, actorID, reasonPtr); err != nil {
+	if err := s.repo.SoftDeleteInto(ctx, tx.Tx, source, actorType, actorID, reasonPtr,
+		&target.CanonicalID); err != nil {
 		return nil, fmt.Errorf("tombstone absorbed object: %w", err)
 	}
 
@@ -659,6 +669,19 @@ func (s *Service) repointObjectRelationships(
 			return stats, nil, fmt.Errorf("resolve relationship collision %s: %w", rel.CanonicalID, err)
 		}
 
+		// A tombstoned edge is a decision, not a collision: someone said this
+		// edge is not true. Reviving it because another document asserted it
+		// would silently undo that decision, so the duplicate assertion is
+		// dropped instead — and the plan says so.
+		if existing != nil && existing.DeletedAt != nil {
+			if err := s.repo.SoftDeleteRelationship(ctx, tx, rel, actorType, actorID,
+				mergeReasonPtr("duplicate of a relationship that was deleted")); err != nil {
+				return stats, nil, fmt.Errorf("drop duplicate of deleted relationship %s: %w", rel.CanonicalID, err)
+			}
+			stats.dropped++
+			continue
+		}
+
 		if existing != nil && existing.CanonicalID != rel.CanonicalID {
 			mergedProps, _, _ := planObjectProperties(strategy, existing.Properties, rel.Properties)
 			mergedProps = applyProvenanceUnion(mergedProps, existing.Properties, rel.Properties)
@@ -755,9 +778,16 @@ func (s *Service) refuseConsolidationOverExclusiveOwner(ctx context.Context, pro
 }
 
 // settleConsolidationPairs records a merge on the queue: the exact pair becomes
-// `merged`, and every other proposed pair naming the absorbed object becomes
-// `stale` in the same transaction. Leaving them proposed is not merely untidy —
-// it would hand a decider a pair whose side no longer exists.
+// `merged`, and every other pair naming the absorbed object becomes `stale` in
+// the same transaction. Every status except `merged` is settled, not just
+// `proposed`: once the object is absorbed, a `distinct` or `deferred` verdict
+// about it is obsolete — the two entities it judged no longer exist — and
+// leaving it would show a decider a pair whose side is gone.
+//
+// The pair rows are locked first so a verdict landing concurrently cannot slip
+// between this read and the write: a `distinct` that commits first is overwritten
+// here (the graph is merged, so the verdict is moot), and one that arrives after
+// sees the locked, already-merged row and refuses.
 func settleConsolidationPairs(
 	ctx context.Context,
 	tx bun.Tx,
@@ -775,6 +805,14 @@ func settleConsolidationPairs(
 		decidedByPtr = &d
 	}
 
+	if _, err := tx.NewRaw(`
+		SELECT id FROM kb.consolidation_pairs
+		WHERE project_id = ? AND (a_canonical_id = ? OR b_canonical_id = ?)
+		ORDER BY id
+		FOR UPDATE`, projectID, absorbed, absorbed).Exec(ctx); err != nil {
+		return 0, fmt.Errorf("lock consolidation pairs: %w", err)
+	}
+
 	res, err := tx.NewUpdate().
 		Model((*ConsolidationPair)(nil)).
 		Set("status = CASE WHEN a_canonical_id = ? AND b_canonical_id = ? THEN ? ELSE ? END",
@@ -786,13 +824,16 @@ func settleConsolidationPairs(
 			minCanonical(survivor, absorbed), maxCanonical(survivor, absorbed), strategy).
 		Set("plan = CASE WHEN a_canonical_id = ? AND b_canonical_id = ? THEN ?::jsonb ELSE plan END",
 			minCanonical(survivor, absorbed), maxCanonical(survivor, absorbed), planJSON(plan)).
-		Set("merge_canonical_id = ?", survivor).
+		// Only the merged pair names a survivor: a staled row was never decided,
+		// and writing the survivor onto it would claim a verdict it did not get.
+		Set("merge_canonical_id = CASE WHEN a_canonical_id = ? AND b_canonical_id = ? THEN ? ELSE merge_canonical_id END",
+			minCanonical(survivor, absorbed), maxCanonical(survivor, absorbed), survivor).
 		Set("reason = COALESCE(?, reason)", reasonPtr).
 		Set("decided_by = COALESCE(?, decided_by)", decidedByPtr).
 		Set("decided_at = now()").
 		Set("updated_at = now()").
 		Where("project_id = ?", projectID).
-		Where("status = ?", ConsolidationStatusProposed).
+		Where("status <> ?", ConsolidationStatusMerged).
 		Where("(a_canonical_id = ? OR b_canonical_id = ?)", absorbed, absorbed).
 		Exec(ctx)
 	if err != nil {
@@ -800,6 +841,24 @@ func settleConsolidationPairs(
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil
+}
+
+// withoutProvenanceKeys drops the reserved provenance keys from a property-key
+// list: they are unioned whatever the strategy, so they are never a fill and
+// never a conflict.
+func withoutProvenanceKeys(keys []string) []string {
+	if len(keys) == 0 {
+		return keys
+	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		switch k {
+		case provenanceSourcesKey, provenanceSourceIDKey, provenanceJobIDKey:
+			continue
+		}
+		out = append(out, k)
+	}
+	return out
 }
 
 func minCanonical(a, b uuid.UUID) uuid.UUID {

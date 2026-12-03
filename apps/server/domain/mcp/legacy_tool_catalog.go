@@ -776,19 +776,20 @@ func staticEntityWriteToolDefinitions() []ToolDefinition {
 				"action=queue lists proposed pairs oldest first, each with both objects' type/name/description/version/relationship degree, plus a next_cursor; " +
 				"action=preview returns the exact plan a merge would apply (survivor type, properties filled, property conflicts, labels added, relationships repointed/collapsed/dropped) and writes nothing; " +
 				"action=merge absorbs one object into the other in a single transaction — the loser is tombstoned with merged_to_canonical_id set, its relationships are repointed to the survivor (duplicates collapsed, self-loops dropped), provenance is unioned, and the pair is recorded merged; requires confirm=true; " +
-				"action=distinct records that a pair is NOT a duplicate so it stops being re-asked, and reopens only if one of the two objects gains a new version. " +
+				"action=distinct records that a pair is NOT a duplicate so it stops being re-asked, and reopens only if one of the two objects gains a new version; " +
+				"action=defer parks a pair that needs evidence you do not have yet, reopening on the same rule; " +
 				"Pass pair_id with keep=\"a\"|\"b\" (default a), or target + source (canonical id, entity id or key) for a pair discovery did not propose.",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertySchema{
 					"action": {
 						Type:        "string",
-						Enum:        []string{"discover", "queue", "preview", "merge", "distinct"},
-						Description: "discover | queue | preview | merge | distinct",
+						Enum:        []string{"discover", "queue", "preview", "merge", "distinct", "defer"},
+						Description: "discover | queue | preview | merge | distinct | defer",
 					},
 					"pair_id": {
 						Type:        "string",
-						Description: "Queue pair UUID from action=queue. With preview/merge, `keep` picks the survivor; with distinct it is the pair to close.",
+						Description: "Queue pair UUID from action=queue. With preview/merge, `keep` picks the survivor; with distinct/defer it is the pair to close.",
 					},
 					"keep": {
 						Type:        "string",

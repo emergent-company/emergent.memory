@@ -1632,6 +1632,17 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 
 	// Object exists - check if it was deleted
 	if existing.DeletedAt != nil {
+		// A merge-ledger tombstone is not an ordinary deletion: this identity was
+		// absorbed into another object on purpose. Restoring it would resurrect
+		// the duplicate the merge removed and would leave the ledger pointing at
+		// a live object it no longer owns, so the ledger wins and the write is
+		// refused with the survivor named. Branch merge reads the same pointer
+		// the same way (classifyMergeObject): merged means merged.
+		if existing.MergedToCanonicalID != nil {
+			return nil, false, apperror.New(409, "object_merged", fmt.Sprintf(
+				"object %s (%s %q) was merged into canonical %s; write to that object instead",
+				existing.ID, existing.Type, derefString(existing.Name), existing.MergedToCanonicalID))
+		}
 		// Was deleted, create new version to "restore" with new properties. The
 		// restore keeps the tombstoned title unless the caller names it: the
 		// name is not part of the property payload that triggered the upsert.
