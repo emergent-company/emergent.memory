@@ -35,10 +35,9 @@ name: Meta CI
 #     (new issues only), the `apps/server` lint ratchets and test-coverage
 #     guard, and the CLI installer image-pin guards. `server.yml` and `cli.yml`
 #     have no `pull_request` trigger either, so `server / Lint` and `cli / Lint`
-#     only ran at the promotion: of the 40 most recent completed
-#     `promotion.yml` runs as of 2026-12-03, 10 failed and 8 of them carried a
-#     Lint failure (server ×6, cli ×6 job failures); the other 2 failed
-#     elsewhere. Scoped
+#     only ran at the promotion: of the 40 most recent `promotion.yml` runs as of
+#     2026-12-03, 10 failed and 8 of them carried a Lint failure (server ×6,
+#     cli ×6 job failures); the other 2 failed elsewhere. Scoped
 #     like the gateway block below; see the block at the end of this job for the
 #     exact window and its measured cost.
 # See emergent-company/emergent.memory#1673. The Go-lint gates' driving issue
@@ -677,9 +676,10 @@ jobs:
       # v0.109.0's promotion burned 68 min over 3 attempts while the finding took
       # 3m49s to fix.
       #
-      # THE CLASS, COUNTED. Over the 40 most recent completed `promotion.yml`
-      # runs as of 2026-12-03 (2026-11-30T00:07Z .. 2026-12-03T08:24Z):
-      # 10 failed. 8 of the 10 carried a `server / Lint` and/or `cli / Lint`
+      # THE CLASS, COUNTED. Over the 40 most recent `promotion.yml` runs as of
+      # 2026-12-03 (2026-11-30T00:07Z .. 2026-12-03T08:24Z; three of the 40 were
+      # cancelled and are neither a failure nor a pass): 10 failed. 8 of the 10
+      # carried a `server / Lint` and/or `cli / Lint`
       # failure — server ×6, cli ×6 job failures across those 8 runs, 4 runs
       # carrying both — and in 5 of the 8 no other test suite failed. The other
       # 2 failed elsewhere: `server / Unit Tests` and `ios / ios-lint`. So Lint
