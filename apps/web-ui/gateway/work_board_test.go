@@ -645,13 +645,18 @@ func TestWorkPreviewActionButtonsGateByStatus(t *testing.T) {
 	if strings.Contains(done, "/work/items/w1/cancel") || strings.Contains(done, "/work/items/w1/approve") {
 		t.Errorf("done item must expose neither cancel nor approve:\n%s", done)
 	}
+
+	cancelled := renderHTML(t, workPreviewActionButtons(&WorkItem{CanonicalID: "w1", Status: "cancelled"}, defaultBoardStatusMap(), nil))
+	if strings.Contains(cancelled, "/work/items/w1/cancel") {
+		t.Errorf("cancelled item must not offer cancel again:\n%s", cancelled)
+	}
 }
 
 // TestWorkPreviewActionButtonsUseCustomStatusMap pins that the actions are
 // selected through the project's configured work-path mapping, not the literal
 // status names.
 func TestWorkPreviewActionButtonsUseCustomStatusMap(t *testing.T) {
-	sm := boardStatusMap{Ready: "todo", InProgress: "doing", Review: "checking", Revision: "rework", Blocked: "rejected", Done: "shipped"}
+	sm := boardStatusMap{Ready: "todo", InProgress: "doing", Review: "checking", Revision: "rework", Blocked: "rejected", Cancelled: "discarded", Done: "shipped"}
 
 	review := renderHTML(t, workPreviewActionButtons(&WorkItem{CanonicalID: "w1", Status: "checking"}, sm, nil))
 	for _, want := range []string{`/work/items/w1/approve`, `name="feedback"`} {
@@ -996,7 +1001,7 @@ func TestListAgentDefinitionsWorkConfigFlowsToStatusMap(t *testing.T) {
 
 	want := boardStatusMap{
 		Ready: "todo", InProgress: "doing", Review: "checking",
-		Revision: "rework", Blocked: "rejected", Done: "shipped",
+		Revision: "rework", Blocked: "rejected", Cancelled: "cancelled", Done: "shipped",
 	}
 	if got := boardStatusMapFromDefinitions(defs); got != want {
 		t.Errorf("status map = %+v, want %+v", got, want)

@@ -349,6 +349,49 @@ func TestComputeWorkItemStats_ReopenedAndCompletedAgain(t *testing.T) {
 	require.Equal(t, 1.0, stats.Dwell.Phases[0].ShareOfCycle)
 }
 
+// TestComputeWorkItemStats_CancelledIsNotBacklog pins issue #1816: a human
+// cancel writes the terminal cancelled status, and a cancelled item is closed —
+// it must not appear in the backlog-age table nor in the open-item step mean.
+func TestComputeWorkItemStats_CancelledIsNotBacklog(t *testing.T) {
+	const cancelledID = "00000000-0000-0000-0000-000000000030"
+	const openID = "00000000-0000-0000-0000-000000000031"
+	versions := []*graph.GraphObject{
+		ver(cancelledID, 1, strptr("ready"), statsNow.Add(-10*24*time.Hour)),
+		ver(cancelledID, 2, strptr("in_progress"), statsNow.Add(-9*24*time.Hour)),
+		ver(cancelledID, 3, strptr("cancelled"), statsNow.Add(-8*24*time.Hour)),
+		ver(openID, 1, strptr("ready"), statsNow.Add(-5*24*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, AgentWorkStatusConfig{}, statsNow, statsWindow)
+
+	// Only the genuinely open item is backlogged.
+	require.Len(t, stats.Backlog.Phases, 1)
+	require.Equal(t, "ready", stats.Backlog.Phases[0].Phase)
+	require.Equal(t, 1, stats.Backlog.Phases[0].Buckets[0].Count)
+
+	// Cancelled is terminal, so the open-step mean covers one item (the ready
+	// one), not two. The cancelled item's three transitions still count toward
+	// activity/rework history.
+	require.Equal(t, 1.0, stats.Steps.Open.Mean)
+	require.Equal(t, 0, stats.CycleTime.Completed)
+}
+
+// TestComputeWorkItemStats_CustomCancelledStatus pins that a project's custom
+// cancelled status is recognised through the phase map rather than hardcoded.
+func TestComputeWorkItemStats_CustomCancelledStatus(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000032"
+	phases := AgentWorkStatusConfig{Blocked: "blocked", Cancelled: "wontfix"}
+	versions := []*graph.GraphObject{
+		ver(id, 1, strptr("ready"), statsNow.Add(-4*24*time.Hour)),
+		ver(id, 2, strptr("wontfix"), statsNow.Add(-3*24*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, phases, statsNow, statsWindow)
+
+	require.Empty(t, stats.Backlog.Phases)
+	require.Equal(t, 0.0, stats.Steps.Open.Mean)
+}
+
 func TestComputeWorkItemStats_CustomStatusBacklogBucket(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000008"
 	// A status that matches no configured phase surfaces under its own name.
@@ -596,6 +639,7 @@ func TestResolveWorkPhases(t *testing.T) {
 		require.Equal(t, "done", m.Done)
 		require.Equal(t, "ready", m.Ready)
 		require.Equal(t, "review", m.Review)
+		require.Equal(t, "cancelled", m.Cancelled)
 	})
 
 	t.Run("unanimous override", func(t *testing.T) {

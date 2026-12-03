@@ -48,6 +48,7 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 			phases.Review:     "review",
 			phases.Revision:   "revision",
 			phases.Blocked:    "blocked",
+			phases.Cancelled:  "cancelled",
 			phases.Done:       "done",
 		}
 		seenTriggers := make(map[string]bool, len(r.Triggers))

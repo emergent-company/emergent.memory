@@ -80,7 +80,9 @@ func TestAgentWorkConfigStatusDefaultsExtended(t *testing.T) {
 	require.Equal(t, "review", (AgentWorkConfig{}).ReviewStatus())
 	require.Equal(t, "revision", (AgentWorkConfig{}).RevisionStatus())
 	require.Equal(t, "blocked", (AgentWorkConfig{}).BlockedStatus())
+	require.Equal(t, "cancelled", (AgentWorkConfig{}).CancelledStatus())
 	require.Equal(t, "done", (AgentWorkConfig{}).DoneStatus())
+	require.Equal(t, "discarded", (AgentWorkConfig{Status: AgentWorkStatusConfig{Cancelled: "discarded"}}).CancelledStatus())
 	require.Equal(t, defaultWorkFailureLimit, (AgentWorkConfig{}).FailureLimitValue())
 	require.Equal(t, 7, (AgentWorkConfig{FailureLimit: 7}).FailureLimitValue())
 }

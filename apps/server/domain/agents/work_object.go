@@ -55,8 +55,10 @@ type WorkObjectStore interface {
 	// set-status action). needs_review is set when the target is the review
 	// status; reviewed_by/reviewed_at are untouched.
 	UpdateWorkObjectStatus(ctx context.Context, projectID, canonicalID, status, reviewStatus string) (bool, error)
-	// CancelWorkObject closes a work item: any→blocked.
-	CancelWorkObject(ctx context.Context, projectID, canonicalID, blockedStatus string) (bool, error)
+	// CancelWorkObject closes a work item: any→cancelled. The cancelled status
+	// is terminal and distinct from blocked, so a cancelled item is not counted
+	// as backlog (issue #1816).
+	CancelWorkObject(ctx context.Context, projectID, canonicalID, cancelledStatus string) (bool, error)
 	// ListWorkObjectsByStatus returns the HEAD projections of board-enabled work
 	// objects currently in the given status (projectID empty = all projects;
 	// olderThan non-zero restricts to objects last written before olderThan).

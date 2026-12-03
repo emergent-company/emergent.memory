@@ -259,7 +259,7 @@ templ workPreviewActionButtons(item *WorkItem, statusMap boardStatusMap, view ur
 			{{ action := workAttentionAction(*item) }}
 			@workActionButton(workActionLabel(action), "lucide--rotate-cw", ui.ButtonPrimary, workActionPath(item.CanonicalID, action, view))
 		}
-		if item.Status != statusMap.Done {
+		if item.Status != statusMap.Done && item.Status != statusMap.Cancelled {
 			@workActionButton("Cancel", "lucide--ban", ui.ButtonGhost, workActionPath(item.CanonicalID, "cancel", view))
 		}
 	</div>

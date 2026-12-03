@@ -24,6 +24,7 @@ func TestApplyAgentWorkSection(t *testing.T) {
 			"workStatus.review":       {"in_review"},
 			"workStatus.revision":     {"rework"},
 			"workStatus.blocked":      {"waiting"},
+			"workStatus.cancelled":    {"discarded"},
 			"workStatus.done":         {"shipped"},
 			"workRequiresReview":      {"false", "true"},
 			"failureLimit":            {"5"},
@@ -45,7 +46,8 @@ func TestApplyAgentWorkSection(t *testing.T) {
 			t.Fatal("WorkConfig must be set")
 		}
 		if wc.Status.Ready != "todo" || wc.Status.InProgress != "doing" || wc.Status.Review != "in_review" ||
-			wc.Status.Revision != "rework" || wc.Status.Blocked != "waiting" || wc.Status.Done != "shipped" {
+			wc.Status.Revision != "rework" || wc.Status.Blocked != "waiting" ||
+			wc.Status.Cancelled != "discarded" || wc.Status.Done != "shipped" {
 			t.Errorf("status mapping wrong: %+v", wc.Status)
 		}
 		if !wc.RequiresReview {
@@ -206,6 +208,7 @@ func TestAgentWorkSettingsForm(t *testing.T) {
 		`name="workStatus.review"`,
 		`name="workStatus.revision"`,
 		`name="workStatus.blocked"`,
+		`name="workStatus.cancelled"`,
 		`name="workStatus.done"`,
 		`name="workRequiresReview"`,
 		`name="failureLimit"`,

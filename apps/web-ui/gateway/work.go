@@ -289,7 +289,7 @@ func applyWorkBoardItems(data *workData, items []WorkItem, q url.Values) {
 		if !data.FilterExplicit && data.TypeCounts[t.Name] == 0 {
 			continue // default view hides empty types
 		}
-		data.Matrices = append(data.Matrices, buildWorkMatrix(t.Name, items, compiled))
+		data.Matrices = append(data.Matrices, buildWorkMatrix(t.Name, items, compiled, data.StatusMap.Cancelled))
 	}
 }
 
@@ -376,9 +376,27 @@ type workRow struct {
 	Count int
 }
 
+// workItemsHaveStatus reports whether any item of typeName carries status. It is
+// used to add a lane for a status a type's declared vocabulary omits (the
+// cancelled terminal status, issue #1816) only when an item actually needs it.
+func workItemsHaveStatus(items []WorkItem, typeName, status string) bool {
+	for _, it := range items {
+		if it.Type == typeName && it.Status == status {
+			return true
+		}
+	}
+	return false
+}
+
 // buildWorkMatrix buckets one type's items into status columns and
 // active/attention/idle rows. Every item appears once.
-func buildWorkMatrix(typeName string, items []WorkItem, compiled *CompiledSchemaTypes) workMatrix {
+//
+// cancelledStatus is the project's configured cancelled phase. A type whose
+// declared allowedStatuses omit it would otherwise collapse a cancelled item
+// into the "No status" column; when such an item exists its lane is appended so
+// the item is visible. Types with no declared statuses already carry the lane
+// through boardStatusOrder.
+func buildWorkMatrix(typeName string, items []WorkItem, compiled *CompiledSchemaTypes, cancelledStatus string) workMatrix {
 	m := workMatrix{Type: typeName}
 	if typeName == "" {
 		return m
@@ -396,6 +414,9 @@ func buildWorkMatrix(typeName string, items []WorkItem, compiled *CompiledSchema
 	statuses := boardStatusOrder
 	if typeDef != nil {
 		statuses = boardLanesForType(*typeDef)
+	}
+	if cancelledStatus != "" && !slices.Contains(statuses, cancelledStatus) && workItemsHaveStatus(items, typeName, cancelledStatus) {
+		statuses = append(append([]string(nil), statuses...), cancelledStatus)
 	}
 	known := make(map[string]bool, len(statuses))
 	for _, s := range statuses {

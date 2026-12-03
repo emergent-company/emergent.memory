@@ -836,7 +836,7 @@ func applyAgentDelegationSection(def *AgentDefinition, c echo.Context) error {
 }
 
 // applyAgentWorkSection maps the Work form onto the definition's WorkConfig: the
-// six status-name phases, requiresReview, failureLimit, revisionLimit,
+// status-name phases, requiresReview, failureLimit, revisionLimit,
 // retryPolicy, workContract, and triggerStatuses. An empty status name or a zero
 // limit inherits the platform default (the server resolver treats ≤ 0 / empty as
 // "use the built-in default"), so a typed 0 is stored as the default sentinel
@@ -850,6 +850,7 @@ func applyAgentWorkSection(def *AgentDefinition, c echo.Context) error {
 	wc.Status.Review = strings.TrimSpace(c.FormValue("workStatus.review"))
 	wc.Status.Revision = strings.TrimSpace(c.FormValue("workStatus.revision"))
 	wc.Status.Blocked = strings.TrimSpace(c.FormValue("workStatus.blocked"))
+	wc.Status.Cancelled = strings.TrimSpace(c.FormValue("workStatus.cancelled"))
 	wc.Status.Done = strings.TrimSpace(c.FormValue("workStatus.done"))
 
 	// requiresReview is a checkbox: a hidden companion guarantees the field is
