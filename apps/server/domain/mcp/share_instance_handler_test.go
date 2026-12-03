@@ -389,7 +389,7 @@ func TestSSEToolsListAppliesInstanceAllowlist(t *testing.T) {
 
 	e := echo.New()
 	c := e.NewContext(httptest.NewRequest(http.MethodPost, "/api/mcp/sse/proj-1/message", nil), httptest.NewRecorder())
-	resp := h.handleToolsList(c, &Request{JSONRPC: "2.0", ID: json.RawMessage(`1`)}, "proj-1", user)
+	resp := h.handleToolsList(c, &Request{JSONRPC: "2.0", ID: json.RawMessage(`1`)}, "proj-1", user, false)
 	require.Nil(t, resp.Error)
 	result := resp.Result.(ToolsListResult)
 	require.Len(t, result.Tools, 1)

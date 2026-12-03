@@ -272,6 +272,67 @@ Require `X-Project-ID` header or `project_id` in URI.
 
 ---
 
+## MCP Apps (interactive UI)
+
+MCP Apps (SEP-1865, extension `io.modelcontextprotocol/ui`) lets a tool return
+interactive HTML that the host renders in a sandboxed iframe. Claude (web and
+desktop), ChatGPT, VS Code Copilot, Goose and other hosts support it; every other
+client keeps getting the plain text result.
+
+Negotiation happens on every transport that serves this server — the Streamable
+HTTP endpoint `/api/mcp` (the connector URL every client is handed), the SSE
+endpoint and the legacy RPC endpoint — so the answer does not depend on which
+handler replied.
+
+The server participates only when the host asks:
+
+1. `initialize` — if the client advertises the extension with
+   `mimeTypes: ["text/html;profile=mcp-app"]`, the session is marked UI-capable
+   and the server advertises the same extension back.
+2. `tools/list` — the `entity` tool then carries
+   `_meta.ui.resourceUri: "ui://memory/entity-card"`. No other tool does, and no
+   tool carries it for a host that did not negotiate.
+3. `resources/read ui://memory/entity-card` — returns the single-file app as
+   `text/html;profile=mcp-app` with `_meta.ui.csp`, plus `_meta.ui.domain` when the
+   host is Claude.
+
+The app renders the entities from the `entity` tool result (`action=query`): name,
+type, key, up to four scalar properties, a **Relationships** button that calls
+`entity` back with `action=edges`, and **Open in Memory**, which asks the host to
+open the object page. It types no colour or font stack of its own: it reads the
+host's `hostContext.styles.variables` (`--color-text-primary`,
+`--color-border-secondary`, `--font-sans`, …) and falls back to CSS system colours,
+so the card matches whatever host renders it and stays out of the brand-token
+rule's way. Spacing is its own — hosts publish no spacing scale.
+
+Deployment requirements:
+
+- `MCP_PUBLIC_URL` must be the externally reachable API origin. For Claude the
+  sandbox origin is `first-32-hex(sha256(<MCP_PUBLIC_URL>/api/mcp)) +
+  ".claudemcpcontent.com"`, and the hash covers the exact connector URL Claude is
+  configured with (a trailing slash changes it). The whole `_meta.ui.domain` field
+  is Claude-specific and host-specific by spec, so it is emitted only when the
+  negotiated client name contains `claude`; every other host gets the same bundle
+  with no domain and falls back to its own sandbox origin. When
+  `MCP_PUBLIC_URL` is unset the field is omitted and Claude uses a
+  per-conversation origin — the app still renders, it just does not get a stable
+  one.
+- `WEB_UI_URL` (falling back to the app URL) is injected into the bundle so
+  **Open in Memory** links are absolute.
+- The bundle imports the pinned MCP Apps client SDK from `unpkg.com`, which is
+  the only external origin declared in the resource CSP (`resourceDomains`; the
+  app makes no `fetch`/XHR calls, so `connectDomains` is empty). Self-hosting the
+  SDK means changing `appsUIAppSDKURL` and `appsUIAppSDKOrigin` together.
+
+The agent-owned endpoint (`/api/mcp/agents/...`) is not a UI surface: it serves a
+fixed five-tool catalog with no `entity` tool and no resources, so it neither
+negotiates the extension nor advertises it.
+
+Tests: `mcpapps_test.go` — including the streamable `/api/mcp` endpoint end to
+end (negotiate, tool metadata, resource read) plus the Claude domain vector,
+per-host domain gating and tool annotations. The rendering itself is host-side and
+is not covered here.
+
 ## Prompts (Guided Workflows)
 
 Prompts generate **formatted guidance** for common tasks. Each prompt accepts arguments and returns a structured message.

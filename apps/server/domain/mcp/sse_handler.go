@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,7 +49,11 @@ type sessionInitState struct {
 	// ClientName is the sanitized clientInfo.name from initialize, carried into
 	// tools/call so tools can name the real client (issue #472).
 	ClientName string
-	CreatedAt  time.Time
+	// SupportsAppsUI records that this session's host negotiated the MCP Apps
+	// extension. The SSE transport keeps its own session state, so it has to
+	// carry the flag itself rather than reading the legacy Handler's session.
+	SupportsAppsUI bool
+	CreatedAt      time.Time
 }
 
 // SSESession represents an active SSE streaming connection
@@ -303,8 +308,10 @@ func (h *SSEHandler) processRequest(c *echo.Context, req *Request, projectID str
 
 	initialized := stateExists && state.Initialized
 	clientName := ""
+	supportsAppsUI := false
 	if stateExists {
 		clientName = state.ClientName
+		supportsAppsUI = state.SupportsAppsUI
 	}
 
 	// Handle notifications (no id = no response expected per JSON-RPC 2.0)
@@ -340,6 +347,7 @@ func (h *SSEHandler) processRequest(c *echo.Context, req *Request, projectID str
 			}
 			h.sessionState[sessionID].Initialized = true
 			h.sessionState[sessionID].ClientName = sanitizeClientName(initializeClientName(req))
+			h.sessionState[sessionID].SupportsAppsUI = clientSupportsAppsUIFromRequest(req)
 			h.sessionStateMu.Unlock()
 		}
 		return h.handleInitialize(req, projectID)
@@ -351,7 +359,7 @@ func (h *SSEHandler) processRequest(c *echo.Context, req *Request, projectID str
 				map[string]string{"hint": "Call initialize method first to establish session"},
 			)
 		}
-		return h.handleToolsList(c, req, projectID, user)
+		return h.handleToolsList(c, req, projectID, user, supportsAppsUI)
 
 	case "tools/call":
 		if !initialized {
@@ -361,6 +369,24 @@ func (h *SSEHandler) processRequest(c *echo.Context, req *Request, projectID str
 			)
 		}
 		return h.handleToolsCall(c, req, projectID, user, clientName)
+
+	case "resources/list":
+		if !initialized {
+			return NewErrorResponse(req.ID, ErrCodeInvalidRequest,
+				"Client must call initialize before resources/list",
+				map[string]string{"hint": "Call initialize method first to establish session"},
+			)
+		}
+		return h.handleResourcesList(c, req, user, supportsAppsUI)
+
+	case "resources/read":
+		if !initialized {
+			return NewErrorResponse(req.ID, ErrCodeInvalidRequest,
+				"Client must call initialize before resources/read",
+				map[string]string{"hint": "Call initialize method first to establish session"},
+			)
+		}
+		return h.handleResourcesRead(c, req, user, clientName)
 
 	default:
 		return h.handler.routeMethod(c, req, user)
@@ -406,11 +432,62 @@ func (h *SSEHandler) handleInitialize(req *Request, projectID string) *Response 
 		ProjectContext: map[string]string{"projectId": projectID},
 	}
 
+	// Advertise the MCP Apps extension to a host that negotiated it. This
+	// transport has to answer it here rather than defer to the legacy handler:
+	// it keeps its own session state, and a host reads the advertisement from
+	// the initialize result it just received.
+	if clientSupportsAppsUI(params.Capabilities) {
+		result.Capabilities.Extensions = map[string]any{
+			appsUIExtension: map[string]any{
+				"mimeTypes": []string{appsUIMIMEType},
+			},
+		}
+	}
+
 	return NewSuccessResponse(req.ID, result)
 }
 
+// handleResourcesList serves resources/list for the SSE transport. The JSON
+// resources are transport-independent; the app documents are advertised only to
+// a host that negotiated the extension, exactly as on /api/mcp.
+func (h *SSEHandler) handleResourcesList(c *echo.Context, req *Request, user *auth.AuthUser, supportsAppsUI bool) *Response {
+	if resp := h.handler.denyInstanceContent(c, req, user, "Resources"); resp != nil {
+		return resp
+	}
+	resources := h.svc.GetResourceDefinitions()
+	if supportsAppsUI {
+		resources = append(resources, h.svc.appsUIResourceDefinitions()...)
+	}
+	return NewSuccessResponse(req.ID, ResourcesListResult{Resources: resources})
+}
+
+// handleResourcesRead serves an MCP Apps `ui://` document on the SSE transport.
+// It has to happen here, not on the legacy handler: the client name that decides
+// the Claude sandbox domain lives in this transport's session state, so the
+// legacy handler would answer without one. Every other URI stays on the legacy
+// path, which owns the project-scoped JSON resources.
+func (h *SSEHandler) handleResourcesRead(c *echo.Context, req *Request, user *auth.AuthUser, clientName string) *Response {
+	var params ResourceReadParams
+	if len(req.Params) > 0 {
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return NewErrorResponse(req.ID, ErrCodeInvalidParams,
+				"Invalid resources/read params", map[string]string{"error": err.Error()})
+		}
+	}
+	if !strings.HasPrefix(params.URI, "ui://") {
+		return h.handler.routeMethod(c, req, user)
+	}
+	if resp := h.handler.denyInstanceContent(c, req, user, "Resources"); resp != nil {
+		return resp
+	}
+	if result, ok := h.svc.readUIResource(params.URI, clientName); ok {
+		return NewSuccessResponse(req.ID, result)
+	}
+	return h.handler.routeMethod(c, req, user)
+}
+
 // handleToolsList handles tools/list for SSE transport
-func (h *SSEHandler) handleToolsList(c *echo.Context, req *Request, projectID string, user *auth.AuthUser) *Response {
+func (h *SSEHandler) handleToolsList(c *echo.Context, req *Request, projectID string, user *auth.AuthUser, supportsAppsUI bool) *Response {
 	tools := h.svc.GetToolDefinitionsForProject(c.Request().Context(), projectID)
 	tools = FilterToolsForScopes(tools, user.Scopes)
 	// Hard split: operator tools are never listed on the project endpoint,
@@ -423,6 +500,9 @@ func (h *SSEHandler) handleToolsList(c *echo.Context, req *Request, projectID st
 			"Failed to resolve share instance scope", nil)
 	}
 	tools = FilterToolsForInstance(tools, scope)
+	if supportsAppsUI {
+		tools = annotateToolsForAppsUI(tools)
+	}
 	return NewSuccessResponse(req.ID, ToolsListResult{Tools: tools})
 }
 
