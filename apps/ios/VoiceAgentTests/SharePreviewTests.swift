@@ -22,10 +22,17 @@ struct SharePreviewTests {
     /// The title keeps the whole selection (the view clamps it to three lines);
     /// the detail used to be its first 160 characters plus an ellipsis, which is
     /// still a second line saying the same thing.
+    ///
+    /// The fixture joins words rather than repeating `"Remember "`: a repeated
+    /// trailing separator ends the selection in whitespace, which the title is
+    /// required to trim (the two tests above), so the equality below could never
+    /// hold. The length assertion is what keeps this test about a *long*
+    /// selection instead of merely a trimmed one.
     @Test func aLongTextSelectionDrawsOneLine() {
-        let text = String(repeating: "Remember ", count: 40)
+        let text = Array(repeating: "Remember", count: 40).joined(separator: " ")
         let payload = SharedPayload(kind: .text, text: text)
 
+        #expect(payload.previewTitle.count > 160)
         #expect(payload.previewTitle == text)
         #expect(payload.previewDetail.isEmpty)
     }
