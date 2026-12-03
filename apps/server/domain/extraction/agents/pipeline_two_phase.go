@@ -450,9 +450,9 @@ func (p *TwoPhaseExtractionPipeline) createEntityProcessorAgent() (agent.Agent, 
 				evt.Author = "TwoPhase_EntityProcessor"
 				evt.Content = genai.NewContentFromText(
 					fmt.Sprintf("Two-phase: processed %d entities", len(internalEntities)), "model")
-				evt.Actions.StateDelta = map[string]any{
-					"extracted_entities": internalEntities,
-				}
+				evtDelta := entityDecodeLossState(decodeStats)
+				evtDelta["extracted_entities"] = internalEntities
+				evt.Actions.StateDelta = evtDelta
 				span.SetStatus(codes.Ok, "")
 				yield(evt, nil)
 			}
@@ -477,6 +477,7 @@ func (p *TwoPhaseExtractionPipeline) createRelationshipProcessorAgent() (agent.A
 				// nil event, because the ADK runner turns that into a fatal
 				// pipeline error and discards the entities already extracted.
 				var relationships []ExtractedRelationship
+				var decodeStats tolerantDecodeStats
 				relsRaw, err := state.Get("extracted_relationships")
 				if err != nil {
 					log.Warn("two-phase: no relationship output in state; continuing with zero relationships",
@@ -484,11 +485,12 @@ func (p *TwoPhaseExtractionPipeline) createRelationshipProcessorAgent() (agent.A
 					span.SetStatus(codes.Ok, "no relationships")
 				} else {
 					var problem string
-					relationships, problem = parseRelationships(relsRaw)
+					relationships, problem, decodeStats = parseRelationshipsWithStats(relsRaw)
 					if problem != "" {
 						log.Warn("two-phase: relationship output unusable; continuing with zero relationships",
 							slog.String("problem", problem))
 					}
+					logTolerantDecode(log, span, "relationship", decodeStats)
 				}
 
 				log.Debug("two-phase: processed relationships", slog.Int("count", len(relationships)))
@@ -505,7 +507,9 @@ func (p *TwoPhaseExtractionPipeline) createRelationshipProcessorAgent() (agent.A
 				evt.Author = "TwoPhase_RelationshipProcessor"
 				evt.Content = genai.NewContentFromText(
 					fmt.Sprintf("Two-phase: processed %d relationships", len(relationships)), "model")
-				evt.Actions.StateDelta = map[string]any{"extracted_relationships": relationships}
+				evtDelta := relationshipDecodeLossState(decodeStats)
+				evtDelta["extracted_relationships"] = relationships
+				evt.Actions.StateDelta = evtDelta
 				span.SetStatus(codes.Ok, "")
 				yield(evt, nil)
 			}
@@ -556,5 +560,6 @@ func (p *TwoPhaseExtractionPipeline) extractResults(sess session.Session) (*Extr
 	return &ExtractionPipelineOutput{
 		Entities:      entities,
 		Relationships: relationships,
+		DecodeLoss:    decodeLossFromState(state),
 	}, nil
 }

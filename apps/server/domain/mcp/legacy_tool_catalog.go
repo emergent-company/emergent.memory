@@ -770,6 +770,87 @@ func staticEntityWriteToolDefinitions() []ToolDefinition {
 			},
 		},
 		{
+			Name:         "entity-merge",
+			OutputSchema: envelopeOutputSchema(),
+			Description: "Consolidate duplicate objects that survived extraction. action=discover materialises duplicate pairs into the queue (deterministic, no model: exact same-name objects across types, plus same-type duplicates; pass similar=true to also emit band-3 near-duplicates, which costs a vector index probe per anchor); " +
+				"action=queue lists proposed pairs oldest first (band=similar_same_type orders by descending similarity instead), each with both objects' type/name/description/version/relationship degree, plus a next_cursor; " +
+				"action=preview returns the exact plan a merge would apply (survivor type, properties filled, property conflicts, labels added, relationships repointed/collapsed/dropped) and writes nothing; " +
+				"action=merge absorbs one object into the other in a single transaction — the loser is tombstoned with merged_to_canonical_id set, its relationships are repointed to the survivor (duplicates collapsed, self-loops dropped), provenance is unioned, and the pair is recorded merged; requires confirm=true; " +
+				"action=distinct records that a pair is NOT a duplicate so it stops being re-asked, and reopens only if one of the two objects gains a new version; " +
+				"action=defer parks a pair that needs evidence you do not have yet, reopening on the same rule; " +
+				"Pass pair_id with keep=\"a\"|\"b\" (default a), or target + source (canonical id, entity id or key) for a pair discovery did not propose.",
+			InputSchema: InputSchema{
+				Type: "object",
+				Properties: map[string]PropertySchema{
+					"action": {
+						Type:        "string",
+						Enum:        []string{"discover", "queue", "preview", "merge", "distinct", "defer"},
+						Description: "discover | queue | preview | merge | distinct | defer",
+					},
+					"pair_id": {
+						Type:        "string",
+						Description: "Queue pair UUID from action=queue. With preview/merge, `keep` picks the survivor; with distinct/defer it is the pair to close.",
+					},
+					"keep": {
+						Type:        "string",
+						Enum:        []string{"a", "b"},
+						Description: "Which side of the pair survives a preview/merge. Default a. The other side is absorbed.",
+					},
+					"target": {
+						Type:        "string",
+						Description: "Survivor object: canonical id, entity id or key. Used instead of pair_id (with source).",
+					},
+					"source": {
+						Type:        "string",
+						Description: "Object to absorb: canonical id, entity id or key. Used instead of pair_id (with target).",
+					},
+					"keep_type": {
+						Type:        "string",
+						Description: "Optional type override for the survivor when the two objects were typed differently. Must be one of the two objects' types; an object is never retyped to a third type.",
+					},
+					"strategy": {
+						Type:        "string",
+						Enum:        []string{"enrich", "overwrite", "keep_richer"},
+						Description: "Property policy for conflicts: enrich (default) keeps the survivor and fills its empties; overwrite lets the absorbed object win; keep_richer keeps the value with more content. Provenance is unioned under every strategy.",
+					},
+					"reason": {
+						Type:        "string",
+						Description: "Why these are the same object. Stored on the version's change summary and on the pair row so the decision stays attributable.",
+					},
+					"decided_by": {
+						Type:        "string",
+						Description: "Optional label for the deciding agent or person, recorded on the pair.",
+					},
+					"confirm": {
+						Type:        "boolean",
+						Description: "Required true for action=merge. The absorbed object is soft-deleted and its relationships are repointed; nothing about that is a property update.",
+					},
+					"band": {
+						Type:        "string",
+						Enum:        []string{"exact_same_type", "exact_cross_type", "similar_same_type"},
+						Description: "Filter action=queue by discovery band. band=similar_same_type orders the page by descending similarity so the strongest near-duplicate evidence comes first.",
+					},
+					"similar": {
+						Type:        "boolean",
+						Description: "For action=discover: also emit band 3 (similar_same_type) near-duplicate pairs for same-type objects with embedding_v2 vectors. Costs one vector index probe per anchor, so it is opt-in; exact bands always spend the max_pairs budget first.",
+					},
+					"limit": {
+						Type:        "integer",
+						Description: "Queue page size (default 25, max 100).",
+					},
+					"cursor": {
+						Type:        "string",
+						Description: "next_cursor from the previous queue page.",
+					},
+					"max_pairs": {
+						Type:        "integer",
+						Description: "action=discover cap on pairs this run may write (default 5000).",
+					},
+				},
+				Required: []string{"action"},
+			},
+		},
+		{
 			Name:         "session-get-messages",
 			OutputSchema: objectOutputSchema(),
 			Description:  "Get messages from a graph session. Returns paginated messages with role, content, speaker, and sequence_number. Use this to read conversation history stored as graph Session/Message objects.",

@@ -96,6 +96,12 @@ type ExtractionPipelineOutput struct {
 
 	// Relationships are the extracted relationships.
 	Relationships []ExtractedRelationship
+
+	// DecodeLoss reports model-output elements the lenient decoder had to repair
+	// or drop. It is recorded in the job's debug_info so "this document had no
+	// entities/relationships" and "they were thrown away by a malformed model
+	// response" are distinguishable after the fact (#1826).
+	DecodeLoss DecodeLoss
 }
 
 // ExtractionPipeline orchestrates entity and relationship extraction using ADK agents.
@@ -465,9 +471,9 @@ func (p *ExtractionPipeline) createEntityProcessorAgent() (agent.Agent, error) {
 				event := session.NewEvent(ctx, ctx.InvocationID())
 				event.Author = "EntityProcessor"
 				event.Content = genai.NewContentFromText(fmt.Sprintf("Processed %d entities with temp_ids", len(internalEntities)), "model")
-				event.Actions.StateDelta = map[string]any{
-					"extracted_entities": internalEntities,
-				}
+				eventDelta := entityDecodeLossState(decodeStats)
+				eventDelta["extracted_entities"] = internalEntities
+				event.Actions.StateDelta = eventDelta
 				span.SetStatus(codes.Ok, "")
 				yield(event, nil)
 			}
@@ -529,6 +535,7 @@ func (p *ExtractionPipeline) extractResults(sess session.Session) (*ExtractionPi
 	return &ExtractionPipelineOutput{
 		Entities:      entities,
 		Relationships: relationships,
+		DecodeLoss:    decodeLossFromState(state),
 	}, nil
 }
 
@@ -602,13 +609,13 @@ func GetOrphanTempIDs(entities []InternalEntity, relationships []ExtractedRelati
 // readRelationshipsFromState parses the relationship builder output without
 // failing the pipeline. A missing or malformed value degrades to an empty set,
 // records the cause on the span, and lets the bounded quality loop retry.
-func (p *ExtractionPipeline) readRelationshipsFromState(span trace.Span, state session.State) []ExtractedRelationship {
+func (p *ExtractionPipeline) readRelationshipsFromState(span trace.Span, state session.State) ([]ExtractedRelationship, tolerantDecodeStats) {
 	relsRaw, err := state.Get("extracted_relationships")
 	if err != nil {
 		p.log.Warn("no relationship output in state; continuing with zero relationships",
 			slog.String("error", err.Error()))
 		span.SetAttributes(attribute.Bool("memory.extraction.relationship_output_missing", true))
-		return nil
+		return nil, tolerantDecodeStats{}
 	}
 
 	relationships, problem, stats := parseRelationshipsWithStats(relsRaw)
@@ -618,7 +625,7 @@ func (p *ExtractionPipeline) readRelationshipsFromState(span trace.Span, state s
 		span.SetAttributes(attribute.Bool("memory.extraction.relationship_output_invalid", true))
 	}
 	logTolerantDecode(p.log, span, "relationship", stats)
-	return relationships
+	return relationships, stats
 }
 
 // logTolerantDecode reports a lenient decode that had to repair or drop elements.
@@ -704,7 +711,7 @@ func (p *ExtractionPipeline) buildRelationshipProcessorEvent(ctx agent.Invocatio
 	defer span.End()
 
 	state := ctx.Session().State()
-	relationships := p.readRelationshipsFromState(span, state)
+	relationships, decodeStats := p.readRelationshipsFromState(span, state)
 
 	p.log.Debug("processed relationships", slog.Int("count", len(relationships)))
 	span.SetAttributes(attribute.Int("memory.extraction.relationship_count", len(relationships)))
@@ -720,9 +727,9 @@ func (p *ExtractionPipeline) buildRelationshipProcessorEvent(ctx agent.Invocatio
 	event := session.NewEvent(ctx, ctx.InvocationID())
 	event.Author = "RelationshipProcessor"
 	event.Content = genai.NewContentFromText(fmt.Sprintf("Processed %d relationships", len(relationships)), "model")
-	event.Actions.StateDelta = map[string]any{
-		"extracted_relationships": relationships,
-	}
+	eventDelta := relationshipDecodeLossState(decodeStats)
+	eventDelta["extracted_relationships"] = relationships
+	event.Actions.StateDelta = eventDelta
 	span.SetStatus(codes.Ok, "")
 	return event, nil
 }

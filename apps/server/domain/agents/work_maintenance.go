@@ -577,46 +577,66 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 	resumedRun := false
 	stepLimitExhaustions := 0
 	if block, err := rc.repo.GetWorkBlock(ctx, h.CanonicalID); err == nil && block != nil {
-		switch {
-		case isBudgetBlock(block):
-			// A budget park is auto-recoverable: clearing it is what makes a raised
-			// cap or reset window resume the item without a human unblock. While
-			// the project is still over cap, returning here is the reconciler's
-			// stop condition — no run is attempted, so no refusal is logged per
-			// tick.
-			budgetErr, ok := budgetErrs[h.ProjectID]
-			if !ok {
-				budgetErr = rc.repo.checkBudgetGate(ctx, h.ProjectID)
-				budgetErrs[h.ProjectID] = budgetErr
-			}
-			if budgetErr != nil {
+		// A run-scoped park describes one run against one head. The row is
+		// keyed on the canonical id (the pull request), so a new head used to
+		// inherit the previous head's park and the item stayed stuck with no
+		// run and no visible cause (#1822). A block recorded against a head
+		// that is no longer live is stale: clear it and enqueue the new head.
+		if !blockAppliesToHead(block, h) {
+			if !rc.clearStaleHeadBlock(ctx, h, block) {
 				return
 			}
-			if _, cerr := rc.repo.ClearWorkBlock(ctx, h.CanonicalID); cerr != nil {
-				rc.log.Warn("failed to clear budget work block",
+		} else {
+			switch {
+			case isBudgetBlock(block):
+				// A budget park is auto-recoverable: clearing it is what makes a raised
+				// cap or reset window resume the item without a human unblock. While
+				// the project is still over cap, returning here is the reconciler's
+				// stop condition — no run is attempted, so no refusal is logged per
+				// tick.
+				budgetErr, ok := budgetErrs[h.ProjectID]
+				if !ok {
+					budgetErr = rc.repo.checkBudgetGate(ctx, h.ProjectID)
+					budgetErrs[h.ProjectID] = budgetErr
+				}
+				if budgetErr != nil {
+					return
+				}
+				if _, cerr := rc.repo.ClearWorkBlock(ctx, h.CanonicalID); cerr != nil {
+					rc.log.Warn("failed to clear budget work block",
+						slog.String("canonical_id", h.CanonicalID),
+						slog.String("error", cerr.Error()),
+					)
+					return
+				}
+				rc.log.Info("budget block cleared; work item is dispatchable again",
 					slog.String("canonical_id", h.CanonicalID),
-					slog.String("error", cerr.Error()),
+				)
+			case rc.stepLimitPark(ctx, block):
+				// A run that stopped at its step budget is a dead or over-long run,
+				// not a failed item: clear the park and dispatch a fresh run that
+				// continues from the repository/PR state. Bounded, because a repeat
+				// exhaustion is a signal for a human (issue #993 follow-up).
+				exhaustions, ok := rc.resumeStepLimitPark(ctx, h, block)
+				if !ok {
+					return
+				}
+				resumedRun = true
+				stepLimitExhaustions = exhaustions
+			default:
+				// Any other block is a deliberate stop (human, deterministic
+				// failure, poison item): only an unblock or retry clears it.
+				// Say so with the cause: a silent skip is what left a stalled
+				// required check with nothing to investigate (#1822).
+				rc.log.Warn("skipping reconciled work object: durable work block",
+					slog.String("canonical_id", h.CanonicalID),
+					slog.String("object_type", h.Type),
+					slog.String("failure_class", blockFailureClass(block)),
+					slog.String("block_age", blockAge(block).String()),
+					slog.String("reason", block.Reason),
 				)
 				return
 			}
-			rc.log.Info("budget block cleared; work item is dispatchable again",
-				slog.String("canonical_id", h.CanonicalID),
-			)
-		case rc.stepLimitPark(ctx, block):
-			// A run that stopped at its step budget is a dead or over-long run,
-			// not a failed item: clear the park and dispatch a fresh run that
-			// continues from the repository/PR state. Bounded, because a repeat
-			// exhaustion is a signal for a human (issue #993 follow-up).
-			exhaustions, ok := rc.resumeStepLimitPark(ctx, h, block)
-			if !ok {
-				return
-			}
-			resumedRun = true
-			stepLimitExhaustions = exhaustions
-		default:
-			// Any other block is a deliberate stop (human, deterministic
-			// failure, poison item): only an unblock or retry clears it.
-			return
 		}
 	}
 	if skipUnassignedIssue(ctx, rc.workInvocation, h.ProjectID, h.Type, h.Assignee, h) {
@@ -719,6 +739,90 @@ func (rc *WorkReconciler) enqueue(ctx context.Context, h *graph.WorkObjectHead, 
 		}
 		rc.log.Info("reconciled work object enqueued", slog.String("canonical_id", h.CanonicalID), slog.String("agent", agent.Name))
 	}
+}
+
+// clearStaleHeadBlock removes a run-scoped block whose recorded head is not the
+// subject's live head, and the failure ledger that block carried, so the new
+// head is dispatched as fresh work. It reports whether the caller may continue
+// to enqueue: a failed clear leaves the item parked and must not be bypassed.
+func (rc *WorkReconciler) clearStaleHeadBlock(ctx context.Context, h *graph.WorkObjectHead, block *WorkBlock) bool {
+	if block == nil || block.HeadSHA == nil {
+		return false
+	}
+	staleHead := strings.TrimSpace(*block.HeadSHA)
+	if staleHead == "" {
+		// blockAppliesToHead only rejects a block that names a head, so this is
+		// defensive: an unreadable block stays in force.
+		return false
+	}
+	// Clear the failure ledger while the block is still present. If the clear
+	// fails the item remains parked, so a stale attempt/ledger state is never
+	// dispatched; then delete the block only if it still names the stale head.
+	if err := rc.repo.ClearWorkItemState(ctx, h.ProjectID, h.CanonicalID); err != nil {
+		rc.log.Warn("failed to clear work item state for a superseded-head block; leaving the item parked",
+			slog.String("canonical_id", h.CanonicalID),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	cleared, err := rc.repo.ClearWorkBlockForHead(ctx, h.CanonicalID, staleHead)
+	if err != nil {
+		rc.log.Warn("failed to clear a work block recorded for a superseded head",
+			slog.String("canonical_id", h.CanonicalID),
+			slog.String("error", err.Error()),
+		)
+		return false
+	}
+	if !cleared {
+		// Either another pass cleared the stale block, or a run for the new head
+		// wrote a fresh block between our read and the delete. Only the first may
+		// continue to enqueue, so re-read and let a live block park the item.
+		current, gerr := rc.repo.GetWorkBlock(ctx, h.CanonicalID)
+		if gerr != nil {
+			rc.log.Warn("failed to re-read a work block after a superseded-head clear",
+				slog.String("canonical_id", h.CanonicalID),
+				slog.String("error", gerr.Error()),
+			)
+			return false
+		}
+		if current != nil {
+			rc.log.Warn("a fresh work block replaced the superseded-head block; leaving the item parked",
+				slog.String("canonical_id", h.CanonicalID),
+				slog.String("object_type", h.Type),
+				slog.String("failure_class", blockFailureClass(current)),
+				slog.String("block_head_sha", staleHead),
+				slog.String("head_sha", workObjectHeadSHA(h)),
+			)
+			return false
+		}
+		return true
+	}
+	rc.log.Info("cleared a work block recorded for a superseded head; dispatching the new head",
+		slog.String("canonical_id", h.CanonicalID),
+		slog.String("object_type", h.Type),
+		slog.String("failure_class", blockFailureClass(block)),
+		slog.String("block_head_sha", staleHead),
+		slog.String("head_sha", workObjectHeadSHA(h)),
+		slog.String("block_age", blockAge(block).String()),
+		slog.String("reason", block.Reason),
+	)
+	return true
+}
+
+// blockFailureClass names a block's failure class for a log or check summary.
+func blockFailureClass(block *WorkBlock) string {
+	if block == nil || block.FailureClass == nil || strings.TrimSpace(*block.FailureClass) == "" {
+		return "unclassified"
+	}
+	return *block.FailureClass
+}
+
+// blockAge is how long the block has been in force, for a skip log.
+func blockAge(block *WorkBlock) time.Duration {
+	if block == nil || block.BlockedAt.IsZero() {
+		return 0
+	}
+	return time.Since(block.BlockedAt)
 }
 
 // isBudgetBlock reports whether a durable block is a spending-cap park, as

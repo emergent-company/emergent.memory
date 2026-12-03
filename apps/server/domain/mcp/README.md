@@ -272,6 +272,83 @@ Require `X-Project-ID` header or `project_id` in URI.
 
 ---
 
+## MCP Apps (interactive UI)
+
+MCP Apps (SEP-1865, extension `io.modelcontextprotocol/ui`) lets a tool return
+interactive HTML that the host renders in a sandboxed iframe. Claude (web and
+desktop), ChatGPT, VS Code Copilot, Goose and other hosts support it; every other
+client keeps getting the plain text result.
+
+Negotiation happens on every transport that serves this server — the Streamable
+HTTP endpoint `/api/mcp` (the connector URL every client is handed), the SSE
+endpoint and the legacy RPC endpoint — so the answer does not depend on which
+handler replied.
+
+The server participates only when the host asks:
+
+1. `initialize` — if the client advertises the extension with
+   `mimeTypes: ["text/html;profile=mcp-app"]`, the session is marked UI-capable
+   and the server advertises the same extension back.
+2. `tools/list` — the `entity` tool then carries
+   `_meta.ui.resourceUri: "ui://memory/entity-card"`. No other tool does, and no
+   tool carries it for a host that did not negotiate.
+3. `resources/read ui://memory/entity-card` — returns the single-file app as
+   `text/html;profile=mcp-app` with `_meta.ui.csp`, plus `_meta.ui.domain` when the
+   host is Claude.
+
+The app renders the entities from the `entity` tool result (`action=query`): name,
+type, key, up to four scalar properties, a **Relationships** button that calls
+`entity` back with `action=edges`, and **Open in Memory**, which asks the host to
+open the object page. It types no colour or font stack of its own: it reads the
+host's `hostContext.styles.variables` (`--color-text-primary`,
+`--color-border-secondary`, `--font-sans`, …) and falls back to CSS system colours,
+so the card matches whatever host renders it and stays out of the brand-token
+rule's way. Spacing is its own — hosts publish no spacing scale.
+
+Deployment requirements:
+
+- `MCP_PUBLIC_URL` must be the externally reachable API origin. For Claude the
+  sandbox origin is `first-32-hex(sha256(<MCP_PUBLIC_URL>/api/mcp)) +
+  ".claudemcpcontent.com"`, and the hash covers the exact connector URL Claude is
+  configured with (a trailing slash changes it). The whole `_meta.ui.domain` field
+  is Claude-specific and host-specific by spec, so it is emitted only when the
+  negotiated client name contains `claude`; every other host gets the same bundle
+  with no domain and falls back to its own sandbox origin. When
+  `MCP_PUBLIC_URL` is unset the field is omitted and Claude uses a
+  per-conversation origin — the app still renders, it just does not get a stable
+  one.
+- `WEB_UI_URL` (falling back to the app URL) is injected into the bundle so
+  **Open in Memory** links are absolute.
+- The bundle imports the pinned MCP Apps client SDK from `unpkg.com`, which is
+  the only external origin declared in the resource CSP (`resourceDomains`; the
+  app makes no `fetch`/XHR calls, so `connectDomains` is empty). Self-hosting the
+  SDK means changing `appsUIAppSDKURL` and `appsUIAppSDKOrigin` together.
+
+The agent-owned endpoint (`/api/mcp/agents/...`) is not a UI surface: it serves a
+fixed five-tool catalog with no `entity` tool and no resources, so it neither
+negotiates the extension nor advertises it.
+
+Tests: `mcpapps_test.go` — including the streamable `/api/mcp` endpoint end to
+end (negotiate, tool metadata, resource read) plus the Claude domain vector,
+per-host domain gating and tool annotations.
+
+The render itself is covered too, as far as a host-free rig can go:
+`mcpapps_fixture_test.go` regenerates the exact served document into
+`apps/web-ui/tests/e2e/specs/js/fixtures/mcp-entity-card.html` (and fails when
+the committed copy drifts), and the hermetic Playwright spec
+`mcp-entity-card.spec.ts` loads it in Chromium with the pinned SDK import stubbed
+to a recording host. That executes the card, its escaping, the Relationships
+round-trip (`entity` `action=edges`) and the Open in Memory link:
+
+```sh
+go test ./domain/mcp -run TestMCPAppsEntityCardFixtureRatchet
+cd ../../web-ui/tests/e2e && npx playwright test --config=js-dom.config.ts mcp-entity-card.spec.ts
+```
+
+What a host-free rig cannot prove is the host side: Claude's sandbox origin
+(`_meta.ui.domain`), CSP enforcement, and how the host serves its palette. Those
+remain a manual check against a real host (issue #1869).
+
 ## Prompts (Guided Workflows)
 
 Prompts generate **formatted guidance** for common tasks. Each prompt accepts arguments and returns a structured message.
@@ -530,7 +607,7 @@ sets keep their per-verb names on the surface that serves them. A project's
 endpoint also serves its relay tools, which are appended per project.
 
 Tools that had no sibling keep their name: `relationship-list`,
-`entity-bulk-update`, `session-get-messages`, `remember`, `forget`, `remember-status`,
+`entity-bulk-update`, `entity-merge`, `session-get-messages`, `remember`, `forget`, `remember-status`,
 `search-knowledge`, `journal-list`, `journal-add-note`, `feedback-submit`, `agent-hook-list`,
 `agent-question-respond`, `web-search-brave`, `web-fetch`, `web-search-reddit`,
 the `embedding-*`, `provider-*` and `trace-*` operator tools (their surface is
@@ -886,6 +963,79 @@ Note on trust boundaries: this tool is **not** in the share-link deny set by
 accident — it is denied to share runs, requires the `graph:write` scope, and
 enforces the agent's per-type write rules. Agents that may not delete a type
 cannot soft-delete or hard-delete it through a filter.
+
+**`entity-merge`** - Drain the duplicate-object queue: discover, inspect, judge, absorb
+
+Duplicate objects survive the whole pipeline when one real-world thing is typed
+differently by different documents: write-time identity resolution only matches
+`(project_id, type, name)`, and branch merge only probes the source object's own
+type, so a cross-type duplicate is never looked at again. This tool is the pass
+that closes it, in six actions.
+
+`discover` materialises candidate pairs for the project into
+`kb.consolidation_pairs` — deterministic SQL, no model, idempotent. Two exact
+bands: `exact_same_type` (same normalised name and type under different keys: the
+write key was bypassed) and `exact_cross_type` (same name, different types: the
+fragmentation band). `max_pairs` caps one run (default 5000). Discovery also
+retires pairs whose endpoint is no longer a live head as `stale`.
+
+`similar: true` additionally emits band 3 (`similar_same_type`): near-duplicate
+names that do not normalise to the same string — `Ignis` vs `Ignis Burner`,
+`Plant 7` vs `Plant 07`, a typo, a legal suffix — within one type. It is
+same-type only (a cross-type near-match is almost always two real things) and
+opt-in because it costs one vector index probe per anchor: the query walks
+`similar_max_anchors` embedded heads (default 2000) per run in canonical-id
+order from a per-project watermark, so successive runs cover the corpus rather
+than re-reading its head, and keeps each head's `k` nearest same-type
+neighbours (default 5) that pass a lexical prefilter (trigram or substring
+containment) and a cosine-similarity floor (default 0.86). The pair
+carries `similarity`, so the decider sees the evidence. `max_pairs` is spent
+exact-bands-first; band 3 can never crowd an exact duplicate out of a run. The
+scheduler's hourly discovery reads the same switch per project from
+`pipeline_policy.consolidation.similar_enabled` (with `similar_threshold`,
+`similar_neighbors`, `similar_max_anchors` overrides); it is off by default
+because the cost gate is a measurement on the production corpus.
+
+`queue` reads the work queue, oldest first, with an optional `band` filter and
+`limit`/`cursor` paging; each row carries both sides (id, type, name, version,
+live relationship degree) so a decider does not need a second read.
+`band=similar_same_type` instead orders by descending `similarity`, so the
+strongest near-duplicate candidates come first.
+
+`preview` computes the merge plan without writing: which properties are filled,
+which conflict, which edges are repointed/collapsed/dropped, and any warning
+(type change, owner decision). `merge` applies it, and requires `confirm: true`.
+
+A pair is addressed by `pair_id` with `keep` naming the survivor — `"a"` (the
+default) or `"b"` — or by explicit `target`/`source` (canonical id, entity id or
+key). `strategy` is `enrich` (default: fill the survivor's empty properties, the
+survivor wins conflicts), `overwrite` (the absorbed side wins conflicts) or
+`keep_richer` (on a conflict keep the longer/more populated value).
+`keep_type` picks which side's type the survivor takes; it must be one of the
+two and cannot invent a third.
+
+The absorb is one transaction: the survivor's new HEAD version, the absorbed
+object's tombstone (stamped `merged_to_canonical_id`), every repointed
+relationship and the queue rows it settles all land or none do. An edge the two
+objects shared collapses to one, an edge that becomes a self-loop is dropped,
+provenance (`_sources`) is unioned regardless of strategy, and a plan the caller
+previewed against an older version is refused (`409 merge_plan_stale`) instead of
+applied to data it never saw.
+
+`distinct` is the negative verdict, and it is part of the queue's value: the
+pair leaves the queue and stays out while both heads are unchanged, reopening
+only when one of them gains a version — new evidence, which is the only thing
+that can change the answer. `defer` parks a pair that needs evidence the decider
+does not have yet, on the same reopen rule. `merged` is terminal: absorbing one
+object retires every other pair naming it as `stale`, and a later write that
+matches the absorbed identity is refused (`409 object_merged`, naming the
+survivor) rather than resurrecting the duplicate. The explicit restore endpoint
+refuses a merge tombstone the same way, so a merge cannot be undone by restoring
+the absorbed row; unmerging is not an operation this tool offers.
+
+A merge is destructive, so the tool is in the share-link deny set and requires
+`graph:write`. `remember-status` counts a completed merge as one object updated
+(the survivor version) and one deleted (the absorbed tombstone).
 
 ---
 

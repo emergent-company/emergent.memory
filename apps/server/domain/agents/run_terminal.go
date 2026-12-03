@@ -21,6 +21,10 @@ type RunTerminalEvent struct {
 	// Reason carries the run's error_message, or its skip_reason for a skipped
 	// run. Empty for a run that finished without a message.
 	Reason string
+	// FailureClass is the run-outcome classification (for example no_artifact).
+	// Unlike Reason it is a closed vocabulary, so a listener may publish it in a
+	// repository-visible check summary.
+	FailureClass string
 	// SubjectObjectID is the work object the run was dispatched for, if any.
 	SubjectObjectID string
 	ObjectType      string
@@ -94,6 +98,9 @@ func (r *Repository) notifyRunTerminal(ctx context.Context, runID string) {
 	}
 	if ev.Reason == "" && run.SkipReason != nil {
 		ev.Reason = strings.TrimSpace(*run.SkipReason)
+	}
+	if run.FailureClass != nil {
+		ev.FailureClass = strings.TrimSpace(*run.FailureClass)
 	}
 	r.NotifyRunTerminal(ctx, ev)
 }

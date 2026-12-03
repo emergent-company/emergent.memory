@@ -179,7 +179,9 @@ func TestSourceEventDispatcher(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rec.Code)
 	require.JSONEq(t, `{"error":{"code":"source_app_not_found","message":"unknown app"}}`, rec.Body.String())
 
-	// Disabled trigger: a new head claims but does not enqueue.
+	// Disabled trigger: a new head claims but does not enqueue. The claim the
+	// delivery created must be retired, not left pending with run_id NULL: no run
+	// will ever bind it (issue #1823).
 	trigger.Enabled = false
 	require.NoError(t, repo.UpdateSourceTrigger(ctx, trigger))
 	currentHead = strings.Repeat("c", 40)
@@ -188,6 +190,11 @@ func TestSourceEventDispatcher(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, SourceEventSkipped, ev3.State)
 	require.Equal(t, 1, countSourceRuns(t, db, agentID))
+	claimD3, err := repo.FindSourceEventClaim(ctx, projectID, sourceID, "owner/repo#7", currentHead)
+	require.NoError(t, err)
+	require.Equal(t, SourceClaimCancelled, claimD3.State,
+		"a delivery that dispatches no run must not leave a pending claim")
+	require.Nil(t, claimD3.RunID)
 
 	// Uninstall disables the source.
 	require.NoError(t, dispatcher.HandleWebhook(ctx, app.WebhookKey, "installation", "d4",

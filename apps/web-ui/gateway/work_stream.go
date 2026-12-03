@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -244,6 +245,12 @@ type workStreamState struct {
 
 	countSent bool
 	lastCount string
+
+	// boardSent/lastBoard suppress a repeated morph of matrices that did not
+	// change. A hash, not the rendered HTML: a frame is hundreds of KB and this
+	// state lives for the whole connection.
+	boardSent bool
+	lastBoard [sha256.Size]byte
 }
 
 // push renders one frame set from the newest state: the matrices, then the count
@@ -260,8 +267,18 @@ func (st *workStreamState) push() error {
 	if err != nil {
 		return err
 	}
-	if err := writeSSEPartial(st.w, "#work-board", "outerMorph", boardHTML); err != nil {
-		return err
+	// Morph the matrices only when they actually changed. Every board-relevant
+	// event re-renders, including agent-run changes that move no card, and a
+	// frame is the whole board: morphing identical HTML still costs the client a
+	// full-region diff, which is what made the board appear to jump on its own.
+	// The count and health readouts keep their own signatures below.
+	sum := sha256.Sum256([]byte(boardHTML))
+	if !st.boardSent || sum != st.lastBoard {
+		if err := writeSSEPartial(st.w, "#work-board", "outerMorph", boardHTML); err != nil {
+			return err
+		}
+		st.boardSent = true
+		st.lastBoard = sum
 	}
 	if err := st.pushCount(); err != nil {
 		return err
@@ -394,10 +411,12 @@ func writeSSEPartial(w http.ResponseWriter, target, swap, html string) error {
 	return nil
 }
 
-// renderWorkBoard re-renders the board's swap region after a drawer action, with
-// the failure rendered inside it. The action's own response is the refreshed
-// board because the drawer closes on success (object-preview.js) and the board
-// behind it is what the user is looking at.
+// renderWorkBoard re-renders the board's swap region after an item action — a
+// drawer action, or a card dropped on another lane — with the failure rendered
+// inside it. The action's own response is the refreshed board because the drawer
+// closes on success (object-preview.js) and a drop's confirmation is the frame
+// the card lands in; either way the board behind it is what the user is looking
+// at.
 func (s *Server) renderWorkBoard(c echo.Context, actionErr error) error {
 	ctx := c.Request().Context()
 	data := workData{Section: workBoardSection}

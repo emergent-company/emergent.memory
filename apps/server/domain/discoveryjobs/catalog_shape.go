@@ -12,13 +12,17 @@ import (
 // to invent a name that alignment later has to undo. Bounded on every axis: the
 // query text, how many candidates are resolved, and how many reach the prompt.
 const (
-	// catalogHintLimit caps the canonical types one prompt offers. Fifteen keeps
-	// the section a few hundred tokens; the alignment phase still catches a type
-	// the hints miss.
-	catalogHintLimit = 15
+	// catalogHintLimit caps the canonical types one prompt offers. Forty keeps the
+	// section to roughly a thousand tokens while giving the model a realistic
+	// chance to reuse a canonical name at mint time; raising it from fifteen is
+	// part of making the alignment pass succeed at production scale, because a
+	// name the prompt never sees is a name the model has to invent.
+	catalogHintLimit = 40
 	// catalogHintResolveLimit over-fetches lexical matches so that dropping the
-	// ones the project already installed still leaves a full hint list.
-	catalogHintResolveLimit = 30
+	// ones the project already installed still leaves a full hint list. It is the
+	// catalog resolver's own ceiling (maxResolveLimit); asking for more would be
+	// silently clamped.
+	catalogHintResolveLimit = 50
 	// catalogHintDocRunes is how much of one document the query reads. The first
 	// paragraph or so carries the entity vocabulary; the rest is detail.
 	catalogHintDocRunes = 600

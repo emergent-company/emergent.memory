@@ -401,7 +401,7 @@ func TestRememberStatusFromRunStatus(t *testing.T) {
 }
 
 func TestGraphMutatingToolAllowlist(t *testing.T) {
-	for _, name := range []string{"entity-create", "entity-update", "entity-relationship-create", "entity-delete", "relationship-delete"} {
+	for _, name := range []string{"entity-create", "entity-update", "entity-relationship-create", "entity-delete", "entity-merge", "relationship-delete"} {
 		if !isGraphMutatingTool(name) {
 			t.Errorf("expected %q in allowlist", name)
 		}
@@ -1055,5 +1055,45 @@ func TestAggregateRememberStatus_EntityBulkUpdate(t *testing.T) {
 	}
 	if agg.ObjectsUpdated != 4 {
 		t.Errorf("ObjectsUpdated = %d, want 4 (status update affected rows only)", agg.ObjectsUpdated)
+	}
+}
+
+func TestAggregateRememberStatus_EntityMerge(t *testing.T) {
+	calls := []*AgentRunToolCall{
+		// A completed merge: the survivor gained a version (update) and the
+		// absorbed object was tombstoned (delete).
+		tc("entity-merge", map[string]any{"action": "merge", "pair_id": "pair-1"}, map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"merged_version_id": "ver-2",
+				"pairs_settled":     float64(1),
+				"plan": map[string]any{
+					"target": map[string]any{"canonical_id": "survivor", "entity_id": "survivor-head"},
+					"source": map[string]any{"canonical_id": "absorbed", "entity_id": "absorbed-head"},
+				},
+			},
+		}),
+		// A preview returns a plan with no merged_version_id: nothing changed.
+		tc("entity-merge", map[string]any{"action": "preview", "pair_id": "pair-2"}, map[string]any{
+			"ok":   true,
+			"data": map[string]any{"plan": map[string]any{}},
+		}),
+		// discover/queue/distinct mutate the queue, not the graph.
+		tc("entity-merge", map[string]any{"action": "distinct"}, map[string]any{
+			"ok":   true,
+			"data": map[string]any{"pair_id": "pair-3", "status": "distinct"},
+		}),
+	}
+
+	agg := aggregateRememberStatus(calls)
+
+	if agg.ObjectsUpdated != 1 {
+		t.Errorf("ObjectsUpdated = %d, want 1 (the survivor version)", agg.ObjectsUpdated)
+	}
+	if agg.ObjectsDeleted != 1 {
+		t.Errorf("ObjectsDeleted = %d, want 1 (the absorbed tombstone)", agg.ObjectsDeleted)
+	}
+	if len(agg.DeletedObjectIDs) != 1 || agg.DeletedObjectIDs[0] != "absorbed" {
+		t.Errorf("DeletedObjectIDs = %v, want [absorbed]", agg.DeletedObjectIDs)
 	}
 }

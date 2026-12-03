@@ -122,8 +122,8 @@ type bundleFile struct {
 
 // exportFrontmatterOf maps a stored skill's metadata onto the frontmatter an
 // export writes. The optional agentskills.io fields are read from the metadata
-// keys the server stores them under: `license`, `compatibility`, `version` and
-// `allowed_tools`.
+// keys the server stores them under: `license`, `compatibility`, `version`,
+// `allowed_tools` and the opaque `frontmatter_metadata` extension map.
 func exportFrontmatterOf(s *skills.Skill) skillbundle.Frontmatter {
 	fm := skillbundle.Frontmatter{
 		Name:        s.Name,
@@ -136,7 +136,21 @@ func exportFrontmatterOf(s *skills.Skill) skillbundle.Frontmatter {
 	fm.Compatibility = metadataString(s.Metadata, "compatibility")
 	fm.Version = metadataString(s.Metadata, "version")
 	fm.AllowedTools = metadataStringList(s.Metadata, "allowed_tools")
+	fm.Metadata = metadataObject(s.Metadata, "frontmatter_metadata")
 	return fm
+}
+
+// metadataObject returns the nested map stored under key. The server keeps the
+// agentskills.io `metadata:` extension map under its own metadata key, as jsonb,
+// so an export that did not read it back would drop the map the import stored.
+// The value is passed through unchanged: it is opaque third-party content, and
+// the import anchor compares it through canonical JSON, which is exactly the
+// form jsonb-decoded values already have.
+func metadataObject(meta map[string]any, key string) map[string]any {
+	if v, ok := meta[key].(map[string]any); ok {
+		return v
+	}
+	return nil
 }
 
 func metadataString(meta map[string]any, key string) string {

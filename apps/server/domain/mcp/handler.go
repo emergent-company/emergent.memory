@@ -41,6 +41,10 @@ type Session struct {
 	// project — via initialize project_id or `project` action=use. It gates write
 	// tools when MCP_REQUIRE_PROJECT_SWITCH is enabled (issue #1163).
 	ProjectSwitched bool
+	// SupportsAppsUI records that the host negotiated the MCP Apps extension
+	// (`io.modelcontextprotocol/ui`). tools/list attaches UI metadata only when
+	// it is set, so a host that did not negotiate it sees the plain catalog.
+	SupportsAppsUI bool
 }
 
 // NewHandler creates a new MCP handler
@@ -281,6 +285,8 @@ func (h *Handler) handleInitialize(c *echo.Context, req *Request, user *auth.Aut
 		return NewErrorResponse(req.ID, ErrCodeForbidden, "Project access denied", nil)
 	}
 
+	supportsAppsUI := clientSupportsAppsUI(params.Capabilities)
+
 	if token != "" {
 		h.sessionsMu.Lock()
 		previous := h.sessions[token]
@@ -298,6 +304,7 @@ func (h *Handler) handleInitialize(c *echo.Context, req *Request, user *auth.Aut
 			ProjectID:       projectID,
 			ClientName:      sanitizeClientName(params.ClientInfo.Name),
 			ProjectSwitched: switched,
+			SupportsAppsUI:  supportsAppsUI,
 		}
 		h.sessionsMu.Unlock()
 	}
@@ -311,6 +318,17 @@ func (h *Handler) handleInitialize(c *echo.Context, req *Request, user *auth.Aut
 			Prompts:   PromptsCapability{ListChanged: false},
 		},
 		ServerInfo: ServerInfo,
+	}
+
+	// Advertise the MCP Apps extension only to a host that negotiated it: the
+	// capability is a promise that `ui://` resources are readable, and a host
+	// that did not ask has no renderer to hand them to.
+	if supportsAppsUI {
+		result.Capabilities.Extensions = map[string]any{
+			appsUIExtension: map[string]any{
+				"mimeTypes": []string{appsUIMIMEType},
+			},
+		}
 	}
 
 	if projectID != "" {
@@ -351,6 +369,11 @@ func (h *Handler) handleToolsList(c *echo.Context, req *Request, user *auth.Auth
 			"Failed to resolve share instance scope", nil)
 	}
 	tools = FilterToolsForInstance(tools, scope)
+	// UI metadata is host-negotiated: only a host that advertised the MCP Apps
+	// extension is offered a rendered view of the tool's result.
+	if session.SupportsAppsUI {
+		tools = annotateToolsForAppsUI(tools)
+	}
 	return NewSuccessResponse(req.ID, ToolsListResult{Tools: tools})
 }
 
@@ -646,6 +669,12 @@ func (h *Handler) handleResourcesList(c *echo.Context, req *Request, user *auth.
 		return resp
 	}
 	resources := h.svc.GetResourceDefinitions()
+	// MCP Apps resources are advertised only to a host that negotiated the
+	// extension. The spec lets a server omit them entirely (they are discovered
+	// through tool metadata), so listing them is a convenience for inspectors.
+	if session := h.getSession(extractToken(c)); session != nil && session.SupportsAppsUI {
+		resources = append(resources, h.svc.appsUIResourceDefinitions()...)
+	}
 	result := ResourcesListResult{Resources: resources}
 
 	return NewSuccessResponse(req.ID, result)
@@ -668,6 +697,17 @@ func (h *Handler) handleResourcesRead(c *echo.Context, req *Request, user *auth.
 			"Missing required parameter: uri",
 			map[string]any{"required": []string{"uri"}},
 		)
+	}
+
+	// MCP Apps resources are static HTML with no project data, so they are
+	// served before the project gate: a host may fetch the template while it is
+	// still choosing which project the session addresses.
+	clientName := ""
+	if session := h.getSession(extractToken(c)); session != nil {
+		clientName = session.ClientName
+	}
+	if result, ok := h.svc.readUIResource(params.URI, clientName); ok {
+		return NewSuccessResponse(req.ID, result)
 	}
 
 	projectID := h.resolveSessionProject(c, user)

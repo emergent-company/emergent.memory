@@ -45,7 +45,18 @@ type SourceEventDispatcher struct {
 	objectTypes ObjectTypeProvisioner
 	reviewGates *ReviewGateService
 	reworker    WorkItemReworker
+	laneRetries ReviewLaneRetryStore
 	log         *slog.Logger
+}
+
+// ReviewLaneRetryStore clears the per-item failure state a review lane earned
+// while pinned to an older head. A durable block and the failure ledger are
+// scoped to the head that produced them; a new head is new work and must be
+// dispatchable again (issue #1823). The agents repository implements it; the
+// dispatcher only needs these two writes.
+type ReviewLaneRetryStore interface {
+	ClearWorkBlock(ctx context.Context, canonicalID string) (bool, error)
+	ClearWorkItemState(ctx context.Context, projectID, canonicalID string) error
 }
 
 // SetObjectTypes installs the schema-pack provisioner so an issue event can
@@ -99,7 +110,7 @@ func NewSourceEventDispatcher(repo *Repository, agentsRepo *agents.Repository, c
 		log.Error("sources: invalid LLM_ENCRYPTION_KEY; source app credentials are unreadable", "error", err)
 		key = nil
 	}
-	return &SourceEventDispatcher{
+	d := &SourceEventDispatcher{
 		repo:       repo,
 		agents:     agentsRepo,
 		key:        key,
@@ -110,6 +121,12 @@ func NewSourceEventDispatcher(repo *Repository, agentsRepo *agents.Repository, c
 		},
 		log: log.With(logger.Scope("sources.events")),
 	}
+	// Only install the retry store when the repository is real: a typed nil in
+	// the interface would panic on its first method call.
+	if agentsRepo != nil {
+		d.laneRetries = agentsRepo
+	}
+	return d
 }
 
 // VerifiedSourceEvent is an authenticated, parsed delivery ready to process.
@@ -263,7 +280,11 @@ func (d *SourceEventDispatcher) handlePullRequest(ctx context.Context, v *Verifi
 		}
 		return nil
 	}
-	if p.ShouldSkipPullRequest() {
+	// Only a merged/closed pull request is skipped outright. A draft still needs
+	// its review-lane bookkeeping: the lane's head_sha is written on this path,
+	// and dropping a draft's synchronize pinned every later retry to the stale
+	// head the lane was created with (#1822).
+	if p.PullRequest.Merged || (p.PullRequest.State != "" && p.PullRequest.State != "open") {
 		return nil
 	}
 	if !p.IsRelevantPullRequestAction() && p.Action != "labeled" && p.Action != "unlabeled" {
@@ -279,7 +300,21 @@ func (d *SourceEventDispatcher) handlePullRequest(ctx context.Context, v *Verifi
 	if err != nil {
 		return err
 	}
-	if state.Draft || state.Merged || (state.State != "" && state.State != "open") {
+	if state.Merged || (state.State != "" && state.State != "open") {
+		return nil
+	}
+	if state.Draft {
+		// Bookkeeping only for a draft: refresh the review subject and the lane
+		// head (retiring the stale reviewer run) but dispatch no review run.
+		// The lane is left in a non-pickup status, so the reconciler does not
+		// start one either. Without this a draft keeps the head the lane was
+		// created with for as long as it stays a draft, and a retry then
+		// re-dispatches a run the live head has already invalidated (#1822).
+		for _, src := range allowed {
+			if err := d.ensureReviewSubject(ctx, v, src, p, state, subject); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 
@@ -449,6 +484,12 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 		laneRef := githubRef(src.ID, repoName, p.PullNumber(), reviewer.Name)
 		laneName := title + " · " + reviewer.Name
 		status := "ready"
+		if state != nil && state.Draft {
+			// A draft head is bookkept but not reviewed. Keep the lane out of
+			// the pickup status so the reconciler does not dispatch a run for
+			// an unreviewable draft (#1822).
+			status = "draft"
+		}
 		existing, err := d.workObjects.FindHeadObjectByExternalRef(ctx, src.ProjectID.String(), "GitHubReviewLane", laneRef)
 		if err != nil {
 			return err
@@ -458,14 +499,28 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 			switch {
 			case oldHead == headSHA:
 				// A label/comment replay on the same head must not reset a lane
-				// that is already reviewed or running.
-				if existing.Status != nil && *existing.Status != "" {
+				// that is already reviewed or running. A draft transition in
+				// either direction is the exception: entering a draft must
+				// leave the pickup status so the reconciler does not review an
+				// unreviewable head, and leaving one must restore it — without a
+				// push, `ready_for_review` is the only event that says the head
+				// is reviewable now (#1822).
+				switch {
+				case state != nil && state.Draft:
+					status = "draft"
+				case existing.Status != nil && *existing.Status != "" && (state == nil || *existing.Status != "draft"):
+					// An unknown draft state (state == nil) keeps a lane parked as
+					// draft: without a live read we cannot tell whether the head
+					// is reviewable.
 					status = *existing.Status
 				}
 			case oldHead != "":
 				// New head: retire the stale reviewer run. The same lane object
 				// is updated to the new head below, so nothing is re-created.
 				d.cancelSubjectRuns(ctx, existing.CanonicalID.String())
+				// The old head's block and failure budget must not keep the
+				// reconciler from dispatching the live head (issue #1823).
+				d.resetSupersededLaneFailure(ctx, src.ProjectID, existing)
 			}
 		}
 		assignee := reviewer.Name
@@ -570,6 +625,10 @@ func (d *SourceEventDispatcher) processPullRequestSource(ctx context.Context, v 
 		return err
 	}
 	if trigger == nil {
+		// Nothing will bind this claim to a run, so retire it: a pending claim
+		// with run_id NULL is a lease nothing honours, and the gap it leaves is
+		// invisible on the pull request (issue #1823).
+		d.retireUnusedClaim(ctx, claim)
 		d.markEvent(ctx, src.ProjectID, ev.ID, SourceEventSkipped, nil, nil)
 		return nil
 	}
@@ -1705,6 +1764,21 @@ func (d *SourceEventDispatcher) mintToken(ctx context.Context, app *SourceApp, i
 		})
 }
 
+// retireUnusedClaim cancels a claim the delivery could not bind to a run, so a
+// skipped delivery does not leave a pending lease that nothing will ever honour.
+// ClaimSourceSubject only reuses a claim in a terminal state, so retiring it also
+// lets the next delivery for the same head start a run instead of reusing a dead
+// marker (issue #1823).
+func (d *SourceEventDispatcher) retireUnusedClaim(ctx context.Context, claim *SourceEventClaim) {
+	if d == nil || d.repo == nil || claim == nil || claim.ID == uuid.Nil {
+		return
+	}
+	if _, err := d.repo.SetSourceEventClaimState(ctx, claim.ProjectID, claim.ID, SourceClaimCancelled); err != nil {
+		d.logWarn("could not retire the claim of a delivery that dispatched no run",
+			"claim_id", claim.ID.String(), "error", err)
+	}
+}
+
 func (d *SourceEventDispatcher) markEvent(ctx context.Context, projectID, id uuid.UUID, state string, runID *uuid.UUID, cause error) {
 	var msg *string
 	if cause != nil {
@@ -1954,6 +2028,9 @@ func (d *SourceEventDispatcher) processWorkflowEvent(ctx context.Context, src *S
 				}
 			} else if oldHead != "" {
 				d.cancelSubjectRuns(ctx, existing.CanonicalID.String())
+				// A new head supersedes the failure state the previous head's
+				// review run left on the lane (issue #1823).
+				d.resetSupersededLaneFailure(ctx, src.ProjectID, existing)
 			}
 		}
 		laneProps := map[string]any{
@@ -2011,6 +2088,31 @@ func triggersServePullRequests(triggers []*SourceTrigger) bool {
 		}
 	}
 	return false
+}
+
+// resetSupersededLaneFailure clears the durable block and failure ledger a
+// review lane earned while pinned to an older head. Without this, a run that
+// failed closed at the old head (no_artifact because the pull request had moved)
+// aged the lane into its failure budget or a durable block; the reconciler then
+// refused to dispatch the lane even though the head it had to review was new.
+// The lane was re-pinned, but still stranded, and the required `reviewed` check
+// stayed in_progress (issue #1823).
+//
+// Best effort: a failure to clear is logged and the webhook still succeeds, so a
+// transient error cannot fail a delivery or lose the re-pin above.
+func (d *SourceEventDispatcher) resetSupersededLaneFailure(ctx context.Context, projectID uuid.UUID, lane *graph.GraphObject) {
+	if d == nil || d.laneRetries == nil || lane == nil || lane.CanonicalID == uuid.Nil {
+		return
+	}
+	canonicalID := lane.CanonicalID.String()
+	if _, err := d.laneRetries.ClearWorkBlock(ctx, canonicalID); err != nil {
+		d.logWarn("could not clear a superseded review lane's block",
+			"canonical_id", canonicalID, "error", err)
+	}
+	if err := d.laneRetries.ClearWorkItemState(ctx, projectID.String(), canonicalID); err != nil {
+		d.logWarn("could not clear a superseded review lane's failure ledger",
+			"canonical_id", canonicalID, "error", err)
+	}
 }
 
 func (d *SourceEventDispatcher) cancelSubjectRuns(ctx context.Context, canonicalID string) {
