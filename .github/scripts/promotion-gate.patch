@@ -1,0 +1,56 @@
+--- a/.github/workflows/promotion.yml
++++ b/.github/workflows/promotion.yml
+@@ -97,8 +97,15 @@
+ 
+   # The required context. Always runs (even when the calls above are skipped on a
+   # draft), so branch protection never waits on an "Expected" check that never
+-  # appears. A suite that failed or was cancelled fails the gate; a skipped suite
+-  # (draft, or a suite that chose not to run) does not.
++  # appears — but it must NOT report success before it has proved anything
++  # (#1815). A draft skips every suite above, so a gate that treats `skipped` as
++  # acceptable went green in ~2 s having run nothing: between `gh pr ready` and
++  # the `ready_for_review` run registering on the same SHA, every required
++  # context on the head is green, and a merge that reads that rollup lands a
++  # `dev -> main` promotion with no server DB tests, no Playwright, no e2e, no
++  # SDK and no iOS suite. A draft is not mergeable, so the honest verdict there
++  # is a failure that says why; `ready_for_review` re-runs the workflow with
++  # draft=false, and that run is the first honest result.
+   promotion:
+     name: promotion
+     if: always()
+@@ -108,13 +115,33 @@
+       - name: Require every promotion suite
+         env:
+           NEEDS: ${{ toJson(needs) }}
++          # `github.event.pull_request` is empty on workflow_dispatch, where
++          # every suite runs and `false` is the right verdict. On a draft PR it
++          # is `true`, and every suite above was skipped by the draft condition.
++          PR_DRAFT: ${{ github.event.pull_request.draft || false }}
+         run: |
+           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
++          # Refuse a draft (#1815): the suites above were skipped by the draft
++          # condition, so a pass here would prove nothing. Fail closed on a value
++          # that is not a boolean, too -- an unreadable draft state is not a pass.
++          case "${PR_DRAFT:-}" in
++            true)
++              echo "::error::draft: promotion suites not run -- mark the PR ready for review to run and prove them"
++              exit 1
++              ;;
++            false) ;;
++            *)
++              echo "::error::cannot read the PR's draft state (PR_DRAFT='${PR_DRAFT:-}'); refusing to pass"
++              exit 1
++              ;;
++          esac
++          # A skipped suite is not a pass (#1815): a job gated off by a condition,
++          # or a suite that chose not to run, leaves the proof missing.
+           bad=$(echo "$NEEDS" | jq -r 'to_entries[]
+-            | select(.value.result == "failure" or .value.result == "cancelled")
++            | select(.value.result == "failure" or .value.result == "cancelled" or .value.result == "skipped")
+             | .key')
+           if [ -n "$bad" ]; then
+             echo "::error::promotion suite(s) did not pass: $(echo $bad | tr '\n' ' ')"
+             exit 1
+           fi
+-          echo "promotion: every invoked suite passed or was skipped"
++          echo "promotion: every invoked suite ran and passed"
