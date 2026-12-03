@@ -201,7 +201,43 @@ fi
 # guards above -- no `workflows` permission -- so the suite runs here, drives
 # the helper against a stub `gh`, and fails on a new blind creator or a stale
 # baseline entry.
-for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh sandbox-runtime.test.sh; do
+# promotion-gate.sh is #1815: the required `promotion` context must not go green
+# before it has proved anything. `promotion.yml` skips every suite on a draft PR,
+# and its aggregator failed only on `failure`/`cancelled` -- so a skipped suite
+# passed the gate, and a draft `dev -> main` PR reported `promotion` green in ~2 s
+# having run nothing. Between `gh pr ready` and the `ready_for_review` run
+# registering on the same SHA every required context on the head is green, so a
+# merge that reads that rollup can land a promotion with no DB tests, no
+# Playwright, no e2e, no SDK and no iOS suite. The guard drives the workflow's
+# own aggregator block over a truth table (draft => fail, skipped => fail,
+# unreadable draft state => fail) and its suite pins the shapes it must reject.
+# The workflow hunk is .github/scripts/promotion-gate.patch, baselined in
+# promotion-gate.baseline for the same reason sandbox-runtime is: the lane's
+# GitHub App token has no `workflows` permission (#1900 applies it). The guard
+# exits 3 while the defect is baselined, and 3 is NOT a pass: this block reports
+# BASELINED, never PASSED, and the OK summary below does not claim the promotion
+# draft gate. Printing PASSED for a still-fail-open required gate is the exact
+# "green list that is not proof" this file exists to prevent.
+promotion_gate_baselined=0
+echo "==> .github/scripts/promotion-gate.sh"
+set +e
+bash "$root/.github/scripts/promotion-gate.sh"
+promotion_gate_status=$?
+set -e
+case "$promotion_gate_status" in
+  0)
+    echo "==> .github/scripts/promotion-gate.sh PASSED"
+    ;;
+  3)
+    echo "==> .github/scripts/promotion-gate.sh BASELINED -- NOT a pass: the required promotion gate is still fail-open on a draft PR (#1815); the workflow hunk needs a token with workflows: write (tracked in #1900)"
+    promotion_gate_baselined=1
+    ;;
+  *)
+    echo "==> .github/scripts/promotion-gate.sh FAILED"
+    status=1
+    ;;
+esac
+for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh sandbox-runtime.test.sh promotion-gate.test.sh; do
   echo "==> .github/scripts/$suite"
   if bash "$root/.github/scripts/$suite"; then
     echo "==> .github/scripts/$suite PASSED"
@@ -248,4 +284,9 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests)"
+if [ "$promotion_gate_baselined" -eq 1 ]; then
+  echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests)"
+  echo "preflight: WARN: promotion-gate.sh is BASELINED, so this run did NOT verify the required promotion gate -- the workflow hunk needs workflows: write (#1900)"
+else
+  echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests, promotion draft gate)"
+fi
