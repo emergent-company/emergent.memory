@@ -204,10 +204,11 @@ struct AppShellView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 1 * .grid) {
                 Text("agents.title")
-                    .font(.largeTitle.bold())
+                    .font(MemoryFont.screenTitle)
+                    .tracking(-0.4) // `.headtxt .h` letter-spacing −0.02em
                     .foregroundStyle(.fg0)
                 Text("agents.intro")
-                    .font(.subheadline)
+                    .font(MemoryFont.meta) // `.headtxt .s` (11.5px)
                     .foregroundStyle(.fg3)
             }
             Spacer()
@@ -323,15 +324,7 @@ struct AppShellView: View {
     /// load error. Nothing is known about agents before a project exists, and
     /// nothing is fetched.
     private func noProjectView() -> some View {
-        EmptyStateView(
-            title: "projects.onboarding.title",
-            description: "projects.onboarding.description",
-            systemImage: "qrcode.viewfinder",
-            topPadding: 6 * .grid,
-            actionLabel: "projects.onboarding.action",
-            actionImage: "qrcode.viewfinder",
-            action: { qrPresented = true }
-        )
+        OnboardingEmptyStateView(onScan: { qrPresented = true })
     }
 
     /// Load failure — a connected project whose control plane the app cannot
