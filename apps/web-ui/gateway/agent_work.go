@@ -357,10 +357,14 @@ func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaType
 				if strings.TrimSpace(m.Path) == "" {
 					return fmt.Errorf("%s: a review condition requires a property name", r.ObjectType)
 				}
-				switch strings.ToLower(strings.TrimSpace(m.Operator)) {
+				op := strings.ToLower(strings.TrimSpace(m.Operator))
+				switch op {
 				case "", "equals", "eq", "contains", "exists":
 				default:
 					return fmt.Errorf("%s: review condition operator %q must be equals, contains or exists", r.ObjectType, m.Operator)
+				}
+				if op != "exists" && (m.Value == nil || strings.TrimSpace(fmt.Sprint(m.Value)) == "") {
+					return fmt.Errorf("%s: review condition %q needs a value; write the property alone to mean \"is set\"", r.ObjectType, m.Path)
 				}
 			}
 		}
@@ -509,6 +513,12 @@ func parseReviewMatchLines(raw string) []ReactionPropertyMatch {
 		}
 		if value = strings.TrimSpace(value); value != "" {
 			m.Value = value
+		}
+		// `equals`/`contains` with nothing to compare against would only match a
+		// missing property, which is what `exists` says directly. Normalising it
+		// here keeps a typo in the form from saving a condition that never holds.
+		if m.Value == nil && (m.Operator == "equals" || m.Operator == "contains") {
+			m.Operator = "exists"
 		}
 		out = append(out, m)
 	}

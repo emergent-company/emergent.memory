@@ -66,4 +66,29 @@ func TestMatchWorkPickupUpdatedIsReviewOnly(t *testing.T) {
 			t.Fatalf("updated woke a rules definition with no review rule: %#v", tr)
 		}
 	})
+
+	// Several pickup statuses leave the config-wide status Match empty (the
+	// predicates are AND-only), so the per-rule status check in the `updated`
+	// branch is the only thing keeping a parked lane parked.
+	t.Run("multi-status review rule wakes only its own statuses", func(t *testing.T) {
+		multi := &AgentDefinition{WorkConfig: AgentWorkConfig{
+			ObjectRules: []AgentObjectRule{{
+				ObjectType: ReviewLaneObjectType,
+				Triggers:   []AgentWorkTrigger{{Status: "ready", Prompt: "review"}, {Status: "revision", Prompt: "re-review"}},
+				Review:     &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"},
+			}},
+		}}
+		if rc := DeriveReactionConfig(multi); len(rc.Match) != 0 {
+			t.Fatalf("two statuses must leave the config match empty, got %#v", rc.Match)
+		}
+		for _, status := range []string{"ready", "revision"} {
+			tr, ok := matchWorkPickup(EventTypeUpdated, nil, multi, ReviewLaneObjectType, map[string]any{"status": status})
+			if !ok || tr == nil || tr.Status != status {
+				t.Fatalf("updated lane at %q = %#v, %v; want that status's trigger", status, tr, ok)
+			}
+		}
+		if tr, ok := matchWorkPickup(EventTypeUpdated, nil, multi, ReviewLaneObjectType, map[string]any{"status": "draft"}); ok {
+			t.Fatalf("updated lane outside the rule's statuses woke a run with %#v", tr)
+		}
+	})
 }

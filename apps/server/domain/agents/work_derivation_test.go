@@ -159,6 +159,12 @@ func TestValidateWorkRulesReview(t *testing.T) {
 		t.Fatalf("valid review rule rejected: %v", err)
 	}
 
+	badValue := valid()
+	badValue.WorkConfig.ObjectRules[1].Review.Match = []ReactionPropertyMatch{{Path: "/draft", Operator: "equals"}}
+	if err := ValidateWorkRules(badValue, nil); err == nil {
+		t.Fatal("an equals condition with no value must be rejected; it can never match")
+	}
+
 	two := valid()
 	two.WorkConfig.ObjectRules[0].Review = &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"}
 	if err := ValidateWorkRules(two, nil); err == nil {

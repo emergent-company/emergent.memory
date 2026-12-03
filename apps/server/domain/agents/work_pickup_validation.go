@@ -116,10 +116,16 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 				if strings.TrimSpace(m.Path) == "" {
 					return fmt.Errorf("%s: a review match requires a property path", r.ObjectType)
 				}
-				switch strings.ToLower(strings.TrimSpace(m.Operator)) {
+				op := strings.ToLower(strings.TrimSpace(m.Operator))
+				switch op {
 				case "", "equals", "eq", "contains", "exists":
 				default:
 					return fmt.Errorf("%s: review match operator %q must be equals, contains or exists", r.ObjectType, m.Operator)
+				}
+				// equals/contains with nothing to compare against would only ever
+				// match a missing property; `exists` is how that is expressed.
+				if op != "exists" && matchValueMissing(m.Value) {
+					return fmt.Errorf("%s: review match %q needs a value; use exists to test that a property is set", r.ObjectType, m.Path)
 				}
 			}
 		}
@@ -220,4 +226,17 @@ func ValidateWorkPickup(hasWorkConfig bool, rc *ReactionConfig) error {
 		return fmt.Errorf("work agent must set concurrencyStrategy: skip (got %q)", rc.ConcurrencyStrategy)
 	}
 	return nil
+}
+
+// matchValueMissing reports whether a review condition has nothing to compare
+// against. A numeric or boolean zero is a real value; only nil and a blank
+// string mean the operator was left without one.
+func matchValueMissing(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(x) == ""
+	}
+	return false
 }
