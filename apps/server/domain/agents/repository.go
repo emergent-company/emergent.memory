@@ -68,6 +68,14 @@ type Repository struct {
 	workBudgetParkMu        sync.RWMutex
 	workBudgetParkListeners []WorkBudgetParkListener
 
+	// workBlockListeners are invoked when a durable work block is recorded.
+	// They publish the block's cause on the surfaces a human looks at (the
+	// head-bound `reviewed` check on a review lane) instead of leaving a stalled
+	// item with no visible reason (#1822). Registered once at construction by
+	// the sources module; nil-safe.
+	workBlockMu        sync.RWMutex
+	workBlockListeners []WorkBlockedListener
+
 	// agentDisabledSkipListeners are invoked when a queued run is skipped
 	// because its agent was disabled. They release the source-event claim the
 	// run held and resolve any head-bound check instead of leaving the claim
