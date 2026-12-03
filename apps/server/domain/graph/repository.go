@@ -4089,6 +4089,27 @@ func (r *Repository) PendingExtractionBranches(ctx context.Context, projectID uu
 	return branches, nil
 }
 
+// ProjectPipelinePolicy returns the project's stored pipeline mode and policy
+// JSON so callers can resolve the effective merge policy. A missing row or a
+// project without a policy returns zero values; callers apply their own safe
+// default.
+func (r *Repository) ProjectPipelinePolicy(ctx context.Context, projectID uuid.UUID) (string, json.RawMessage, error) {
+	var row struct {
+		PipelineMode   string          `bun:"pipeline_mode"`
+		PipelinePolicy json.RawMessage `bun:"pipeline_policy"`
+	}
+	err := r.db.NewRaw(
+		`SELECT pipeline_mode, pipeline_policy FROM kb.projects WHERE id = ?`, projectID,
+	).Scan(ctx, &row)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return "", nil, nil
+		}
+		return "", nil, apperror.NewDatabase("project pipeline policy lookup failed", err)
+	}
+	return row.PipelineMode, row.PipelinePolicy, nil
+}
+
 // CountMainGraphObjects returns the number of live HEAD objects a default graph
 // read sees for a project (branch_id IS NULL).
 func (r *Repository) CountMainGraphObjects(ctx context.Context, projectID uuid.UUID) (int, error) {

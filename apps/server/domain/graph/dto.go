@@ -1069,6 +1069,11 @@ type BranchMergeResponse struct {
 	HardLimit          *int                        `json:"hard_limit,omitempty"`
 	Applied            bool                        `json:"applied,omitempty"`
 	AppliedObjects     *int                        `json:"applied_objects,omitempty"`
+	// SourceBranchMerged reports whether the source branch row was stamped
+	// merged_at by this call. It is the authoritative "did this branch leave the
+	// pending backlog" signal; a partial merge applies what it can but leaves the
+	// branch open, so Applied alone cannot tell a caller whether to retry (#1844).
+	SourceBranchMerged bool `json:"source_branch_merged,omitempty"`
 	// Relationship merge info
 	RelationshipsTotal            *int                              `json:"relationships_total,omitempty"`
 	RelationshipsUnchangedCount   *int                              `json:"relationships_unchanged_count,omitempty"`
@@ -1116,10 +1121,26 @@ type ExtractionBacklogResponse struct {
 	// Stranded is true when extraction produced objects but the main graph is
 	// empty, i.e. every default read reports an empty knowledge base.
 	Stranded bool `json:"stranded"`
-	// Branches is capped at extractionBacklogBranchPageSize; the aggregate counts
-	// above always cover every branch.
+	// Branches is one page of the backlog, ordered oldest first; the aggregate
+	// counts above always cover every branch.
 	Branches          []*ExtractionBacklogBranch `json:"branches"`
 	BranchesTruncated bool                       `json:"branches_truncated,omitempty"`
+	// NextCursor is the opaque value to pass back as ?cursor= to read the next
+	// page. Empty when this page reached the end of the backlog. It exists so a
+	// backlog larger than one page can actually be drained: the branch list is
+	// capped, and without a way to continue a client could only ever see the
+	// oldest page (#1844).
+	NextCursor string `json:"next_cursor,omitempty"`
+}
+
+// ExtractionBacklogQuery pages the backlog read. Cursor is the NextCursor from
+// a previous page; empty starts from the oldest branch. Limit bounds the
+// returned branch list (default extractionBacklogBranchPageSize, max
+// maxExtractionBacklogBranchPageSize); the aggregate counts always cover every
+// pending branch regardless of the page.
+type ExtractionBacklogQuery struct {
+	Cursor string
+	Limit  int
 }
 
 // ExtractionBacklogMergeRequest is the request for the one-click backlog merge.
@@ -1132,6 +1153,16 @@ type ExtractionBacklogMergeRequest struct {
 	// WaitForEmbeddings refuses to merge a branch whose objects are not fully
 	// embedded, so similarity classification has full coverage.
 	WaitForEmbeddings bool `json:"wait_for_embeddings,omitempty"`
+	// Policy is the named merge preset applied to every branch. When both Policy
+	// and ConflictStrategy are empty the project's configured pipeline merge
+	// policy is used, falling back to "partial". "partial" leaves every conflict
+	// for review and therefore never closes a branch, so a caller draining a
+	// backlog should pick a resolving policy (e.g. "newest" or "mine_no_sim")
+	// when the project policy is "partial" (#1844).
+	Policy string `json:"policy,omitempty"`
+	// ConflictStrategy is the legacy conflict strategy, passed through to the
+	// per-branch merge when Policy is empty.
+	ConflictStrategy string `json:"conflict_strategy,omitempty"`
 }
 
 // ExtractionBacklogMergeItem is the outcome for one branch in a backlog merge.
@@ -1142,15 +1173,29 @@ type ExtractionBacklogMergeItem struct {
 	Result *BranchMergeResponse `json:"result,omitempty"`
 	// Error is set when this branch could not be merged; other branches still run.
 	Error string `json:"error,omitempty"`
+	// Closed reports whether the merge stamped the branch as merged, i.e. it is
+	// no longer part of the pending backlog. A branch that was processed but
+	// left conflicts for review is not closed and will be returned by the next
+	// backlog read, so a client can distinguish progress from a livelock.
+	Closed bool `json:"closed"`
 }
 
 // ExtractionBacklogMergeResponse is the response for the backlog merge action.
 type ExtractionBacklogMergeResponse struct {
-	DryRun            bool                          `json:"dry_run"`
-	BranchesTotal     int                           `json:"branches_total"`
-	BranchesProcessed int                           `json:"branches_processed"`
-	BranchesRemaining int                           `json:"branches_remaining"`
-	Results           []*ExtractionBacklogMergeItem `json:"results"`
+	DryRun            bool `json:"dry_run"`
+	BranchesTotal     int  `json:"branches_total"`
+	BranchesProcessed int  `json:"branches_processed"`
+	// BranchesClosed is how many processed branches were stamped merged and so
+	// left the backlog. It is 0 for a dry run.
+	BranchesClosed int `json:"branches_closed"`
+	// BranchesRemaining is the number of branches still pending after this call
+	// (total minus closed), not merely total minus processed. A branch that was
+	// tried and stayed open still counts, so a caller looping until this is 0
+	// can see a livelock instead of a shrinking number that never drains (#1844).
+	BranchesRemaining int `json:"branches_remaining"`
+	// Policy is the merge policy applied to every branch in this call.
+	Policy  string                        `json:"policy"`
+	Results []*ExtractionBacklogMergeItem `json:"results"`
 	// LeftForReviewCount aggregates the objects the partial policy deliberately
 	// left on their branch, so a caller can tell a complete merge from a
 	// merge that needs human review.

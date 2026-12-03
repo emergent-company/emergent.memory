@@ -23,6 +23,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/domain/events"
 	"github.com/emergent-company/emergent.memory/domain/extraction/agents"
+	"github.com/emergent-company/emergent.memory/domain/pipeline"
 
 	"github.com/emergent-company/emergent.memory/internal/database"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -5118,7 +5119,11 @@ func (s *Service) BranchMergeReadiness(ctx context.Context, projectID, branchID 
 // counts cover every branch regardless. A merge call processes a bounded slice
 // so one HTTP request cannot hold a transaction for the whole backlog.
 const (
-	extractionBacklogBranchPageSize    = 200
+	extractionBacklogBranchPageSize = 200
+	// maxExtractionBacklogBranchPageSize bounds a single backlog page request.
+	// The aggregate counts still cover every branch; only the listed rows are
+	// capped.
+	maxExtractionBacklogBranchPageSize = 500
 	defaultExtractionBacklogMergeLimit = 25
 	maxExtractionBacklogMergeLimit     = 100
 )
@@ -5128,6 +5133,15 @@ const (
 // resolve to the main graph (branch_id IS NULL), so a project whose extraction
 // ran with auto-merge off appears empty even though the pipeline succeeded.
 func (s *Service) ExtractionBacklog(ctx context.Context, projectID uuid.UUID) (*ExtractionBacklogResponse, error) {
+	return s.ExtractionBacklogPage(ctx, projectID, ExtractionBacklogQuery{})
+}
+
+// ExtractionBacklogPage is ExtractionBacklog with page/cursor support. The
+// pending list is read in full and ordered created_at ASC, so a cursor is an
+// opaque offset into that deterministic order. It lives in next_cursor rather
+// than a bare offset so a client need not know the ordering contract, and so
+// the encoding can change without breaking callers (#1844).
+func (s *Service) ExtractionBacklogPage(ctx context.Context, projectID uuid.UUID, q ExtractionBacklogQuery) (*ExtractionBacklogResponse, error) {
 	branches, err := s.repo.PendingExtractionBranches(ctx, projectID)
 	if err != nil {
 		return nil, err
@@ -5136,12 +5150,46 @@ func (s *Service) ExtractionBacklog(ctx context.Context, projectID uuid.UUID) (*
 	if err != nil {
 		return nil, err
 	}
-	return buildExtractionBacklogResponse(branches, mainCount, extractionBacklogBranchPageSize), nil
+
+	pageSize := q.Limit
+	if pageSize <= 0 {
+		pageSize = extractionBacklogBranchPageSize
+	}
+	if pageSize > maxExtractionBacklogBranchPageSize {
+		pageSize = maxExtractionBacklogBranchPageSize
+	}
+	offset, err := parseExtractionBacklogCursor(q.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	return buildExtractionBacklogResponsePage(branches, mainCount, pageSize, offset), nil
 }
 
-// buildExtractionBacklogResponse folds per-branch rows into the response. It is
-// pure so the aggregate/truncation contract is unit-testable without a database.
+// parseExtractionBacklogCursor decodes the opaque cursor a previous response
+// returned. An unparseable cursor is a client error, not a silent restart from
+// page 0 (a silent restart would loop over the same page forever).
+func parseExtractionBacklogCursor(cursor string) (int, error) {
+	if cursor == "" {
+		return 0, nil
+	}
+	offset, err := strconv.Atoi(cursor)
+	if err != nil || offset < 0 {
+		return 0, apperror.NewBadRequest("invalid extraction backlog cursor: pass the next_cursor value from a previous page")
+	}
+	return offset, nil
+}
+
+// buildExtractionBacklogResponse folds per-branch rows into the first page of
+// the response. It is pure so the aggregate/truncation contract is unit-testable
+// without a database.
 func buildExtractionBacklogResponse(branches []*PendingExtractionBranch, mainGraphObjectCount, pageSize int) *ExtractionBacklogResponse {
+	return buildExtractionBacklogResponsePage(branches, mainGraphObjectCount, pageSize, 0)
+}
+
+// buildExtractionBacklogResponsePage is buildExtractionBacklogResponse with an
+// offset into the oldest-first branch order. Aggregate counts cover every
+// branch; only the Branches slice is windowed.
+func buildExtractionBacklogResponsePage(branches []*PendingExtractionBranch, mainGraphObjectCount, pageSize, offset int) *ExtractionBacklogResponse {
 	resp := &ExtractionBacklogResponse{
 		Branches:             make([]*ExtractionBacklogBranch, 0),
 		MainGraphObjectCount: mainGraphObjectCount,
@@ -5150,10 +5198,18 @@ func buildExtractionBacklogResponse(branches []*PendingExtractionBranch, mainGra
 		resp.BranchCount++
 		resp.ObjectCount += b.ObjectCount
 		resp.RelationshipCount += b.RelationshipCount
-		if pageSize > 0 && len(resp.Branches) >= pageSize {
-			resp.BranchesTruncated = true
-			continue
-		}
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(branches) {
+		offset = len(branches)
+	}
+	end := len(branches)
+	if pageSize > 0 && offset+pageSize < end {
+		end = offset + pageSize
+	}
+	for _, b := range branches[offset:end] {
 		resp.Branches = append(resp.Branches, &ExtractionBacklogBranch{
 			ID:                b.ID,
 			Name:              b.Name,
@@ -5163,6 +5219,10 @@ func buildExtractionBacklogResponse(branches []*PendingExtractionBranch, mainGra
 			RelationshipCount: b.RelationshipCount,
 		})
 	}
+	if end < len(branches) {
+		resp.BranchesTruncated = true
+		resp.NextCursor = strconv.Itoa(end)
+	}
 	// "Stranded" is the failure mode in issue #496: extraction produced objects
 	// but every default read resolves to an empty main graph.
 	resp.Stranded = resp.ObjectCount > 0 && mainGraphObjectCount == 0
@@ -5171,13 +5231,29 @@ func buildExtractionBacklogResponse(branches []*PendingExtractionBranch, mainGra
 
 // MergeExtractionBacklog merges pending extraction branches into the main graph
 // in bounded batches. It is an explicit, manual action: Execute defaults to
-// false (dry run), and the merge policy is fixed to "partial" — clean additions
-// and fast-forwards are applied while conflicts and near-duplicates stay on the
-// branch for review. It therefore never discards data and never changes the
-// default behaviour for a project that has not asked for it.
+// false (dry run).
+//
+// The merge policy comes from the request. When the caller names none, the
+// project's configured pipeline merge policy is used, falling back to "partial".
+// It used to be hardcoded to "partial", the one preset that leaves every
+// canonical conflict (and every similarity pair) for review and therefore never
+// stamps a branch merged — so the recovery endpoint could not drain a backlog
+// (#1844). Each result now also reports whether its branch was closed, and
+// BranchesRemaining counts branches still pending rather than branches merely
+// attempted, so a looping client can tell progress from a livelock.
 func (s *Service) MergeExtractionBacklog(ctx context.Context, projectID uuid.UUID, req *ExtractionBacklogMergeRequest) (*ExtractionBacklogMergeResponse, error) {
 	if req == nil {
 		req = &ExtractionBacklogMergeRequest{}
+	}
+
+	policy, strategy := req.Policy, req.ConflictStrategy
+	if policy == "" && strategy == "" {
+		policy = s.backlogMergePolicy(ctx, projectID)
+	}
+	// Reject a typo'd policy up front instead of letting every branch in the
+	// batch fail one at a time.
+	if err := validateMergePolicy(policy, strategy); err != nil {
+		return nil, err
 	}
 
 	branches, err := s.repo.PendingExtractionBranches(ctx, projectID)
@@ -5201,6 +5277,7 @@ func (s *Service) MergeExtractionBacklog(ctx context.Context, projectID uuid.UUI
 	resp := &ExtractionBacklogMergeResponse{
 		DryRun:        !req.Execute,
 		BranchesTotal: len(branches),
+		Policy:        policy,
 		Results:       make([]*ExtractionBacklogMergeItem, 0, len(process)),
 	}
 	for _, b := range process {
@@ -5208,7 +5285,8 @@ func (s *Service) MergeExtractionBacklog(ctx context.Context, projectID uuid.UUI
 		result, mergeErr := s.MergeBranch(ctx, projectID, nil, &BranchMergeRequest{
 			SourceBranchID:    b.ID,
 			Execute:           req.Execute,
-			Policy:            "partial",
+			Policy:            policy,
+			ConflictStrategy:  strategy,
 			WaitForEmbeddings: req.WaitForEmbeddings,
 		})
 		if mergeErr != nil {
@@ -5217,14 +5295,49 @@ func (s *Service) MergeExtractionBacklog(ctx context.Context, projectID uuid.UUI
 			item.Error = mergeErr.Error()
 		} else {
 			item.Result = result
+			item.Closed = result != nil && result.SourceBranchMerged
+			if item.Closed {
+				resp.BranchesClosed++
+			}
 			resp.LeftForReviewCount += result.LeftForReviewCount
 		}
 		resp.Results = append(resp.Results, item)
 	}
 
 	resp.BranchesProcessed = len(process)
-	resp.BranchesRemaining = len(branches) - len(process)
+	// Remaining is what is still pending, not what was not attempted: a branch
+	// that did not close is still backlog, and counting it out would hide a
+	// livelock (#1844).
+	resp.BranchesRemaining = len(branches) - resp.BranchesClosed
 	return resp, nil
+}
+
+// backlogMergePolicy resolves the project's configured pipeline merge policy for
+// a backlog merge that names none. It mirrors the extraction worker's
+// autoMergePolicy and the convergence sweeper so the recovery endpoint uses the
+// same policy the pipeline would have used. Any failure falls back to the safe
+// "partial" preset, which never discards data.
+func (s *Service) backlogMergePolicy(ctx context.Context, projectID uuid.UUID) string {
+	mode, raw, err := s.repo.ProjectPipelinePolicy(ctx, projectID)
+	if err != nil || len(raw) == 0 {
+		return "partial"
+	}
+	pol, err := pipeline.Resolve(mode, raw)
+	if err != nil {
+		return "partial"
+	}
+	return resolveBacklogMergePolicy(pol.Merge.Policy)
+}
+
+// resolveBacklogMergePolicy maps a stored merge-policy enum to a value
+// BranchMergeRequest accepts; anything unrecognised (including the empty
+// string) falls back to partial. The named presets are the authority, so this
+// cannot drift from validateMergePolicy.
+func resolveBacklogMergePolicy(policy string) string {
+	if policy != "" && validateMergePolicy(policy, "") == nil {
+		return policy
+	}
+	return "partial"
 }
 
 // MergeBranch performs dry-run or actual merge of a source branch into target branch.
@@ -5789,6 +5902,11 @@ func (s *Service) MergeBranch(ctx context.Context, projectID uuid.UUID, targetBr
 				s.log.Warn("failed to stamp branch merged_at",
 					slog.String("branch_id", req.SourceBranchID.String()),
 					slog.String("error", err.Error()))
+			} else {
+				// Report the close so the backlog merge can distinguish a branch
+				// that left the backlog from one that merely applied part of its
+				// output (#1844).
+				response.SourceBranchMerged = true
 			}
 		}
 
