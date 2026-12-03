@@ -898,6 +898,24 @@ func matchWorkPickup(eventType ReactionEventType, agent *Agent, agentDef *AgentD
 			return tr, true
 		}
 		return nil, false
+	case EventTypeUpdated:
+		// `updated` exists for review lanes: a new head keeps the lane in its
+		// pickup status and changes only properties, so `created`/`status_changed`
+		// alone would never wake the reviewer for the new commit. It is not a
+		// general content-edit signal: another type a definition also works must
+		// not start a run because its title or body changed, and a lane parked
+		// out of the rule's pickup status (a draft head, #1822) must stay parked.
+		rule := agentDef.WorkConfig.RuleFor(objectType)
+		if rule == nil || rule.Review == nil {
+			return nil, false
+		}
+		status, _ := data["status"].(string)
+		for i := range rule.Triggers {
+			if tr := &rule.Triggers[i]; tr.Status == status {
+				return tr, true
+			}
+		}
+		return nil, false
 	case EventTypeAssigned:
 		return firstTriggerForType(agentDef, objectType), true
 	default:

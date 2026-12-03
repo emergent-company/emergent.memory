@@ -1235,29 +1235,20 @@ func (s *Service) ensureRuntimeAgent(ctx context.Context, projectID, blueprintID
 		return nil, apperror.NewBadRequest("invalid reactionConfig for agent " + m.Name + ": " + err.Error())
 	}
 
+	// The reaction config is a derived cache of the definition's rules: reuse
+	// the one derivation the agents handler uses so a blueprint apply cannot
+	// drop reviewer registration or the `updated` signal a review lane needs.
+	hasRules := len(def.WorkConfig.ObjectRules) > 0
 	reactionConfig := m.ReactionConfig
-	if reactionConfig == nil && len(def.WorkConfig.ObjectRules) > 0 {
-		seen := map[string]bool{}
-		var types []string
-		for _, r := range def.WorkConfig.ObjectRules {
-			if r.ObjectType == "" || seen[r.ObjectType] {
-				continue
-			}
-			seen[r.ObjectType] = true
-			types = append(types, r.ObjectType)
-		}
-		if len(types) > 0 {
-			reactionConfig = &agents.ReactionConfig{
-				ObjectTypes:         types,
-				Events:              []agents.ReactionEventType{agents.EventTypeStatusChanged, agents.EventTypeCreated},
-				ConcurrencyStrategy: agents.ConcurrencySkip,
-			}
-		}
+	derivedFromRules := false
+	if reactionConfig == nil && hasRules {
+		reactionConfig = agents.DeriveReactionConfig(def)
+		derivedFromRules = reactionConfig != nil
 	}
 
 	triggerType := agents.AgentTriggerType(m.TriggerType)
 	if triggerType == "" {
-		if reactionConfig != nil {
+		if hasRules || reactionConfig != nil {
 			triggerType = agents.TriggerTypeReaction
 		} else {
 			triggerType = agents.TriggerTypeSchedule
@@ -1297,7 +1288,7 @@ func (s *Service) ensureRuntimeAgent(ctx context.Context, projectID, blueprintID
 			return nil, nil
 		}
 
-		row, err := s.stampRuntimeAgent(ctx, existing, blueprintID, defID, triggerType, reactionConfig, cron)
+		row, err := s.stampRuntimeAgent(ctx, existing, blueprintID, defID, triggerType, reactionConfig, derivedFromRules, cron)
 		if err == nil {
 			return row, nil
 		}
@@ -1329,7 +1320,7 @@ func (s *Service) ensureRuntimeAgent(ctx context.Context, projectID, blueprintID
 			// and the apply still succeeds, mirroring the create path.
 			return nil, nil
 		}
-		return s.stampRuntimeAgent(ctx, winner, blueprintID, defID, triggerType, reactionConfig, cron)
+		return s.stampRuntimeAgent(ctx, winner, blueprintID, defID, triggerType, reactionConfig, derivedFromRules, cron)
 	}
 
 	agent := &agents.Agent{
@@ -1361,14 +1352,14 @@ func (s *Service) ensureRuntimeAgent(ctx context.Context, projectID, blueprintID
 	if bid, _ := winner.Config["sourceBlueprintId"].(string); bid != blueprintID {
 		return nil, nil
 	}
-	return s.stampRuntimeAgent(ctx, winner, blueprintID, defID, triggerType, reactionConfig, cron)
+	return s.stampRuntimeAgent(ctx, winner, blueprintID, defID, triggerType, reactionConfig, derivedFromRules, cron)
 }
 
 // stampRuntimeAgent applies the manifest's trigger configuration to row and
 // persists it. The existing-row update, the create, and the #789 bind-race
 // recovery all go through here so the three paths cannot drift on which fields
 // the manifest owns.
-func (s *Service) stampRuntimeAgent(ctx context.Context, row *agents.Agent, blueprintID, defID string, triggerType agents.AgentTriggerType, reactionConfig *agents.ReactionConfig, cron string) (*agents.Agent, error) {
+func (s *Service) stampRuntimeAgent(ctx context.Context, row *agents.Agent, blueprintID, defID string, triggerType agents.AgentTriggerType, reactionConfig *agents.ReactionConfig, derivedFromRules bool, cron string) (*agents.Agent, error) {
 	row.TriggerType = triggerType
 	row.ReactionConfig = reactionConfig
 	row.CronSchedule = cron
@@ -1379,6 +1370,10 @@ func (s *Service) stampRuntimeAgent(ctx context.Context, row *agents.Agent, blue
 		row.Config = map[string]any{}
 	}
 	row.Config["sourceBlueprintId"] = blueprintID
+	// Same marker syncDefinitionWorkTriggers writes: a config this apply
+	// derived from the definition's rules may be cleared when those rules go,
+	// while a manifest-declared config is left alone.
+	agents.MarkReactionConfigDerived(row, derivedFromRules)
 	return row, s.agentRepo.UpdateAgent(ctx, row)
 }
 

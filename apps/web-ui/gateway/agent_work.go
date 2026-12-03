@@ -269,6 +269,11 @@ func parseRuleTransitions(raw string) []AgentTransition {
 	return out
 }
 
+// reviewLaneObjectType is the object type the source review gate mints one lane
+// per required reviewer from (sources.ensureReviewLanes). A review rule works
+// that lane, so it cannot be authored on another type.
+const reviewLaneObjectType = "GitHubReviewLane"
+
 // validateGatewayWorkRules checks rules against the compiled type vocabulary and
 // rejects non-pickup trigger statuses.
 func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaTypes) error {
@@ -281,6 +286,8 @@ func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaType
 			types[t.Name] = t
 		}
 	}
+	reviewRows := 0
+	firstReviewType := ""
 	for _, r := range def.WorkConfig.ObjectRules {
 		if r.ObjectType == "" {
 			return fmt.Errorf("object type is required for every rule row")
@@ -328,6 +335,36 @@ func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaType
 			for _, f := range r.Fields {
 				if len(props) > 0 && !props[f] {
 					return fmt.Errorf("%s: writable field %q is not a declared property of the type", r.ObjectType, f)
+				}
+			}
+		}
+		if r.Review != nil {
+			reviewRows++
+			if reviewRows > 1 {
+				return fmt.Errorf("only one rule may review a parent object (already %q, then %q)", firstReviewType, r.ObjectType)
+			}
+			firstReviewType = r.ObjectType
+			if len(r.Triggers) == 0 {
+				return fmt.Errorf("%s: a review rule requires a pickup trigger, or the reviewer is never woken", r.ObjectType)
+			}
+			if strings.TrimSpace(r.Review.SubjectType) == "" {
+				return fmt.Errorf("%s: a review rule requires the object type it reviews", r.ObjectType)
+			}
+			if r.ObjectType != reviewLaneObjectType {
+				return fmt.Errorf("%s: a review rule must use the review lane object type (%s), because that is the item the gate gives the reviewer", r.ObjectType, reviewLaneObjectType)
+			}
+			for _, m := range r.Review.Match {
+				if strings.TrimSpace(m.Path) == "" {
+					return fmt.Errorf("%s: a review condition requires a property name", r.ObjectType)
+				}
+				op := strings.ToLower(strings.TrimSpace(m.Operator))
+				switch op {
+				case "", "equals", "eq", "contains", "exists":
+				default:
+					return fmt.Errorf("%s: review condition operator %q must be equals, contains or exists", r.ObjectType, m.Operator)
+				}
+				if op != "exists" && (m.Value == nil || strings.TrimSpace(fmt.Sprint(m.Value)) == "") {
+					return fmt.Errorf("%s: review condition %q needs a value; write the property alone to mean \"is set\"", r.ObjectType, m.Path)
 				}
 			}
 		}
@@ -418,4 +455,72 @@ func ruleTransitionsText(r AgentObjectRule) string {
 // ruleFieldsText renders the writable-field allowlist as a comma list.
 func ruleFieldsText(r AgentObjectRule) string {
 	return strings.Join(r.Fields, ", ")
+}
+
+// reviewMatchText renders a review rule's gate predicates as one
+// "path operator value" line each ("status equals ready"). `exists` takes no
+// value.
+func reviewMatchText(r AgentObjectRule) string {
+	if r.Review == nil {
+		return ""
+	}
+	var lines []string
+	for _, m := range r.Review.Match {
+		op := strings.TrimSpace(m.Operator)
+		if op == "" {
+			op = "equals"
+		}
+		if strings.EqualFold(op, "exists") || m.Value == nil {
+			lines = append(lines, strings.TrimSpace(m.Path+" "+op))
+			continue
+		}
+		lines = append(lines, strings.TrimSpace(m.Path+" "+op+" "+fmt.Sprint(m.Value)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// parseReviewMatchLines reads one predicate per line: "path [operator] value".
+// `equals` is the default operator and `exists` takes no value; a bare property
+// name asks for presence, because equality with no value would only match an
+// explicit JSON null and would read as a condition that never holds. The value
+// is everything after the operator, so it may contain spaces.
+func parseReviewMatchLines(raw string) []ReactionPropertyMatch {
+	var out []ReactionPropertyMatch
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		path, rest, _ := strings.Cut(line, " ")
+		m := ReactionPropertyMatch{Path: strings.TrimSpace(path), Operator: "equals"}
+		rest = strings.TrimSpace(rest)
+		if rest == "" {
+			m.Operator = "exists"
+			out = append(out, m)
+			continue
+		}
+		op, value, _ := strings.Cut(rest, " ")
+		switch strings.ToLower(strings.TrimSpace(op)) {
+		case "equals", "eq", "==", "=":
+			m.Operator = "equals"
+		case "contains", "~", "has":
+			m.Operator = "contains"
+		case "exists", "?":
+			m.Operator = "exists"
+		default:
+			// No operator keyword: the whole remainder is the value.
+			value = rest
+		}
+		if value = strings.TrimSpace(value); value != "" {
+			m.Value = value
+		}
+		// `equals`/`contains` with nothing to compare against would only match a
+		// missing property, which is what `exists` says directly. Normalising it
+		// here keeps a typo in the form from saving a condition that never holds.
+		if m.Value == nil && (m.Operator == "equals" || m.Operator == "contains") {
+			m.Operator = "exists"
+		}
+		out = append(out, m)
+	}
+	return out
 }
