@@ -1638,10 +1638,8 @@ func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *Cr
 		// a live object it no longer owns, so the ledger wins and the write is
 		// refused with the survivor named. Branch merge reads the same pointer
 		// the same way (classifyMergeObject): merged means merged.
-		if existing.MergedToCanonicalID != nil {
-			return nil, false, apperror.New(409, "object_merged", fmt.Sprintf(
-				"object %s (%s %q) was merged into canonical %s; write to that object instead",
-				existing.ID, existing.Type, derefString(existing.Name), existing.MergedToCanonicalID))
+		if err := objectMergedRefusal(existing); err != nil {
+			return nil, false, err
 		}
 		// Was deleted, create new version to "restore" with new properties. The
 		// restore keeps the tombstoned title unless the caller names it: the
@@ -2308,6 +2306,14 @@ func (s *Service) Restore(ctx context.Context, projectID, id uuid.UUID, actorID 
 	// Re-fetch HEAD after lock
 	current, err = s.repo.GetHeadByCanonicalID(ctx, tx.Tx, projectID, current.CanonicalID, current.BranchID)
 	if err != nil {
+		return nil, err
+	}
+
+	// The explicit path agrees with the write path: a merge tombstone is not a
+	// deletion to undo. Restoring it would resurrect the absorbed identity the
+	// ledger says is gone and reopen the duplicate on the next discovery run, so
+	// it is refused with the survivor named rather than treated as an unmerge.
+	if err := objectMergedRefusal(current); err != nil {
 		return nil, err
 	}
 

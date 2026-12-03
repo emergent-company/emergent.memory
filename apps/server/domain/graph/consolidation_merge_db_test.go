@@ -2,6 +2,7 @@ package graph_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -438,4 +439,168 @@ func TestConsolidationConcurrentMergesAreSerialized(t *testing.T) {
 	require.Equal(t, 1, liveBrand, "the survivor stays live")
 	require.Zero(t, liveBurner, "the absorbed object stays tombstoned")
 	require.Zero(t, liveEdges, "no live edge may point at the absorbed object")
+}
+
+// TestConsolidationRestoreOfAbsorbedObjectIsRefused pins the explicit restore
+// endpoint to the same ledger rule as the extraction write path. Restoring a
+// merge tombstone would resurrect the duplicate the merge removed and reopen the
+// pair on the next discovery run, so the endpoint refuses it and names the
+// survivor instead of acting as an implicit unmerge.
+func TestConsolidationRestoreOfAbsorbedObjectIsRefused(t *testing.T) {
+	ctx, db, _, svc, pid := setupDeterministicMergeTest(t, "graph_consol_restore_endpoint")
+
+	brand := seedObject(t, ctx, svc, pid, "ProductBrand", "ignis-brand", "Ignis", nil)
+	burner := seedObject(t, ctx, svc, pid, "Burner", "ignis-burner", "Ignis", nil)
+
+	_, err := svc.MergeObjects(ctx, &graph.ObjectMergeRequest{
+		ProjectID:         pid,
+		TargetCanonicalID: brand,
+		SourceCanonicalID: burner,
+		DecidedBy:         "test",
+	})
+	require.NoError(t, err)
+
+	_, err = svc.Restore(ctx, pid, burner, nil)
+	require.Error(t, err, "restoring an absorbed object must be refused")
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, 409, appErr.HTTPStatus)
+	require.Equal(t, "object_merged", appErr.Code)
+	require.Contains(t, appErr.Message, brand.String(),
+		"the refusal must name the survivor the content now lives on")
+
+	var live int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.graph_objects
+		WHERE project_id = ? AND canonical_id = ? AND branch_id IS NULL
+		  AND supersedes_id IS NULL AND deleted_at IS NULL`, pid, burner).Scan(ctx, &live))
+	require.Zero(t, live, "the absorbed identity must stay tombstoned")
+}
+
+// TestConsolidationMergeDropsDuplicateOfDeletedEdge pins the third repoint
+// outcome: when the absorbed object's edge would repoint onto an edge the
+// survivor already had and someone had deleted, the duplicate assertion is
+// dropped and reported, not revived. Reviving it would silently undo the
+// deletion that said this edge is not true.
+func TestConsolidationMergeDropsDuplicateOfDeletedEdge(t *testing.T) {
+	ctx, db, _, svc, pid := setupDeterministicMergeTest(t, "graph_consol_tombstoned_edge")
+
+	brand := seedObject(t, ctx, svc, pid, "ProductBrand", "ignis-brand", "Ignis", nil)
+	burner := seedObject(t, ctx, svc, pid, "Burner", "ignis-burner", "Ignis", nil)
+	factory := seedObject(t, ctx, svc, pid, "Site", "plant-9", "Plant 9", nil)
+
+	// The survivor's edge exists and was deliberately deleted.
+	survivorEdge, err := svc.CreateRelationship(ctx, pid, &graph.CreateGraphRelationshipRequest{
+		Type: "manufactured_at", SrcID: brand, DstID: factory,
+	}, nil)
+	require.NoError(t, err)
+	_, err = svc.DeleteRelationship(ctx, pid, survivorEdge.ID, nil, nil, nil)
+	require.NoError(t, err)
+
+	// The absorbed object asserts the same edge. Once repointed it collides with
+	// the tombstone.
+	_, err = svc.CreateRelationship(ctx, pid, &graph.CreateGraphRelationshipRequest{
+		Type: "manufactured_at", SrcID: burner, DstID: factory,
+	}, nil)
+	require.NoError(t, err)
+
+	req := &graph.ObjectMergeRequest{
+		ProjectID:         pid,
+		TargetCanonicalID: brand,
+		SourceCanonicalID: burner,
+		DecidedBy:         "test",
+	}
+
+	plan, err := svc.PreviewObjectMerge(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, plan.RelationshipsDropped,
+		"the duplicate of a deleted edge is dropped, not repointed")
+	require.Zero(t, plan.RelationshipsRepointed)
+	require.Zero(t, plan.RelationshipsCollapsed)
+	require.Contains(t, strings.Join(plan.Warnings, "\n"), "dropped, not revived",
+		"the plan must warn that the deleted edge was not revived")
+
+	res, err := svc.MergeObjects(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Plan.RelationshipsDropped,
+		"merge must apply the dropped outcome preview reported")
+
+	// The survivor's tombstoned edge is still a tombstone: nothing revived it.
+	var survivorDeleted, absorbedDeleted bool
+	require.NoError(t, db.NewRaw(`
+		SELECT deleted_at IS NOT NULL FROM kb.graph_relationships
+		WHERE project_id = ? AND branch_id IS NULL AND supersedes_id IS NULL
+		  AND type = 'manufactured_at' AND src_id = ? AND dst_id = ?`,
+		pid, brand, factory).Scan(ctx, &survivorDeleted))
+	require.True(t, survivorDeleted, "the surviving edge must stay deleted")
+
+	// The duplicate assertion was tombstoned rather than resurrected.
+	require.NoError(t, db.NewRaw(`
+		SELECT deleted_at IS NOT NULL FROM kb.graph_relationships
+		WHERE project_id = ? AND branch_id IS NULL AND supersedes_id IS NULL
+		  AND type = 'manufactured_at' AND src_id = ? AND dst_id = ?`,
+		pid, burner, factory).Scan(ctx, &absorbedDeleted))
+	require.True(t, absorbedDeleted, "the duplicate edge is dropped")
+
+	var live int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.graph_relationships
+		WHERE project_id = ? AND branch_id IS NULL AND supersedes_id IS NULL
+		  AND deleted_at IS NULL AND type = 'manufactured_at'
+		  AND src_id = ? AND dst_id = ?`, pid, brand, factory).Scan(ctx, &live))
+	require.Zero(t, live, "no live edge may survive the deleted-edge drop")
+}
+
+// TestConsolidationStalingPreservesPriorVerdict pins the audit trail: a merge
+// that stales a pair whose two sides it did not decide must not rewrite that
+// pair's rationale. The status changes to stale; reason, decided_by and the
+// decision time still belong to the decider who judged it.
+func TestConsolidationStalingPreservesPriorVerdict(t *testing.T) {
+	ctx, db, _, svc, pid := setupDeterministicMergeTest(t, "graph_consol_stale_verdict")
+
+	// x and y are the judged pair; z is where y is later absorbed.
+	x := seedObject(t, ctx, svc, pid, "ProductBrand", "ignis-brand", "Ignis", nil)
+	y := seedObject(t, ctx, svc, pid, "Burner", "ignis-burner", "Ignis", nil)
+	z := seedObject(t, ctx, svc, pid, "ProductLine", "zeta-line", "Zeta", nil)
+
+	_, err := svc.DiscoverConsolidationPairs(ctx, pid, graph.ConsolidationDiscoveryOptions{})
+	require.NoError(t, err)
+	page, err := svc.ListConsolidationPairs(ctx, pid, "", 0, "")
+	require.NoError(t, err)
+	require.Len(t, page.Pairs, 1)
+
+	_, err = svc.DecideConsolidationPair(ctx, pid, page.Pairs[0].ID,
+		graph.ConsolidationStatusDistinct, "different things", "alice")
+	require.NoError(t, err)
+
+	_, err = svc.MergeObjects(ctx, &graph.ObjectMergeRequest{
+		ProjectID:         pid,
+		TargetCanonicalID: z,
+		SourceCanonicalID: y,
+		Reason:            "z is the real line",
+		DecidedBy:         "bob",
+	})
+	require.NoError(t, err)
+
+	lo, hi := x, y
+	if lo.String() > hi.String() {
+		lo, hi = hi, lo
+	}
+	var status string
+	var reason, decidedBy *string
+	var decidedAtSet bool
+	require.NoError(t, db.NewRaw(`
+		SELECT status, reason, decided_by, decided_at IS NOT NULL
+		FROM kb.consolidation_pairs
+		WHERE project_id = ? AND a_canonical_id = ? AND b_canonical_id = ?`,
+		pid, lo, hi).Scan(ctx, &status, &reason, &decidedBy, &decidedAtSet))
+
+	require.Equal(t, graph.ConsolidationStatusStale, status)
+	require.NotNil(t, reason, "a staled pair keeps its prior rationale")
+	require.Equal(t, "different things", *reason,
+		"staling must not rewrite the prior verdict's reason")
+	require.NotNil(t, decidedBy)
+	require.Equal(t, "alice", *decidedBy,
+		"staling must not reassign the prior verdict to the merging agent")
+	require.True(t, decidedAtSet, "the prior decision time must be preserved")
 }
