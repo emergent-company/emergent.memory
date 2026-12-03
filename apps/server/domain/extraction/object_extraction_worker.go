@@ -1014,6 +1014,10 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 	// its temp_ids are batch-local (#1622, folded from #1625).
 	total.ProposedRelationships += batch.ProposedRelationships
 	total.OrphanEntities += batch.OrphanEntities
+	// Decode loss is summed per batch: each batch is its own decode of its own
+	// text, so one repaired entity in two batches is two repaired entities. The
+	// run-total payload is rebuilt from this field in syncDebugInfoRunTotals.
+	total.DecodeLoss = total.DecodeLoss.Add(batch.DecodeLoss)
 	// The type lists are dedupe-unions (dev #1616): a type found in several
 	// overlapping batches is one type, in first-seen order.
 	total.DroppedObjectTypes = unionUnique(total.DroppedObjectTypes, batch.DroppedObjectTypes)
@@ -1092,6 +1096,9 @@ func syncDebugInfoRunTotals(result *ObjectExtractionResults) {
 	result.DebugInfo["quarantined"] = result.Quarantined
 	result.DebugInfo["unknown_type_fallback"] = result.ResolvedUnknownTypeFallback
 	result.DebugInfo["rejected_object_type_counts"] = result.RejectedObjectTypeCounts
+	if !result.DecodeLoss.Empty() {
+		result.DebugInfo["decode_loss"] = result.DecodeLoss
+	}
 }
 
 // syncDebugInfoRunPayload applies the run's post-loop payload rewrites to the
@@ -2077,6 +2084,25 @@ func (w *ObjectExtractionWorker) persistResults(
 	// Counted from the same per-batch inputs CalculateOrphanRate uses, so the
 	// payload's ratio and the fold's numerator describe the same proposals.
 	orphanEntities := len(agents.GetOrphanTempIDs(output.Entities, output.Relationships))
+	debugInfo := JSON{
+		"entity_count":                len(output.Entities),
+		"objects_created":             objectsCreated,
+		"objects_merged":              objectsMerged,
+		"relationship_count":          len(output.Relationships),
+		"orphan_rate":                 agents.CalculateOrphanRate(output.Entities, output.Relationships),
+		"dropped_objects":             droppedObjects,
+		"dropped_object_types":        droppedObjectTypes,
+		"dropped_relationships":       droppedRelationships,
+		"unknown_type_fallback":       unknownTypeFallback,
+		"rejected_object_type_counts": rejectedObjectTypeCounts,
+		"quarantined":                 quarantinedCount,
+	}
+	// A clean response adds no key: absence already means "nothing was lost",
+	// while a present decode_loss names exactly how much and of what (#1826).
+	if !output.DecodeLoss.Empty() {
+		debugInfo["decode_loss"] = output.DecodeLoss
+	}
+
 	return &ObjectExtractionResults{
 		ObjectsCreated:        objectsCreated,
 		ObjectsMerged:         objectsMerged,
@@ -2101,19 +2127,8 @@ func (w *ObjectExtractionWorker) persistResults(
 		ResolvedUnknownTypeFallback: runPolicy.UnknownTypeFallback,
 		RejectedObjectTypeCounts:    rejectedObjectTypeCounts,
 		Quarantined:                 quarantinedCount,
-		DebugInfo: JSON{
-			"entity_count":                len(output.Entities),
-			"objects_created":             objectsCreated,
-			"objects_merged":              objectsMerged,
-			"relationship_count":          len(output.Relationships),
-			"orphan_rate":                 agents.CalculateOrphanRate(output.Entities, output.Relationships),
-			"dropped_objects":             droppedObjects,
-			"dropped_object_types":        droppedObjectTypes,
-			"dropped_relationships":       droppedRelationships,
-			"unknown_type_fallback":       unknownTypeFallback,
-			"rejected_object_type_counts": rejectedObjectTypeCounts,
-			"quarantined":                 quarantinedCount,
-		},
+		DecodeLoss:                  output.DecodeLoss,
+		DebugInfo:                   debugInfo,
 	}, nil
 }
 
