@@ -76,7 +76,21 @@ const (
 	maxExpandedPairs = 10_000
 	// maxAncestryPairs bounds the whole catalog after ancestry expansion, so a
 	// deep hierarchy and a wide edge set cannot multiply without limit.
-	maxAncestryPairs = 50_000
+	//
+	// It is sized from a measurement rather than picked as a wall (#1849). At
+	// pack 1.16.0 the shipped tip is 509 types, 47,686 pre-dedup pairs (46,286
+	// deduped). The Organization tail the import plan has left is 103 classes
+	// under a type sixteen declarations name, so it projects to ~120,400 pairs
+	// at the tip (21,527 of them from parent_organization alone). Since Load()
+	// memoizes the parse and expansion (#1850), that is a one-off per-process
+	// cost, so the cap only has to keep a runaway expansion from allocating
+	// without limit. On the dev sandbox BenchmarkLoadShippedTip measures the
+	// shipped tip at ~150 ms and 67 MB allocated; a fixture carrying the tail's
+	// shape (612 types, 116,223 deduped pairs) measures ~240 ms and 150 MB
+	// (BenchmarkLoadOrganizationTail). 150,000 leaves ~25% headroom over the
+	// projection; a batch that pushes the tip past it is a decision, not a
+	// silent load failure.
+	maxAncestryPairs = 150_000
 )
 
 // Load reads the embedded catalog dataset. The dataset is static embedded data,
@@ -105,6 +119,14 @@ var loadShipped = sync.OnceValues(func() (*Catalog, error) {
 })
 
 func load(fsys fs.FS, dir string) (*Catalog, error) {
+	return loadWithLimit(fsys, dir, maxAncestryPairs)
+}
+
+// loadWithLimit is load() with an explicit pair budget. The shipped data is held
+// to maxAncestryPairs; tests use the budget to exercise the bound itself --
+// notably that the Organization tail's projected tip would have been refused by
+// the pre-#1849 cap and is admitted by the current one.
+func loadWithLimit(fsys fs.FS, dir string, limit int) (*Catalog, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
 		return nil, err
@@ -206,7 +228,7 @@ func load(fsys fs.FS, dir string) (*Catalog, error) {
 			for _, pair := range pairs {
 				for _, concrete := range expandAncestry(pair, desc) {
 					expanded++
-					if expanded > maxAncestryPairs {
+					if expanded > limit {
 						return nil, errors.New("catalog relationships expand past the safe pair limit")
 					}
 					key := relationshipKey(concrete)

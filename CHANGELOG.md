@@ -228,6 +228,13 @@
 
 ### Changed
 
+- The shipped catalogue's ancestry-expansion budget is sized from a measurement
+  rather than picked as a wall: `maxAncestryPairs` moved from 50,000 to 150,000
+  after the load was memoized, so the ~120,400 pre-dedup pairs the remaining
+  `Organization` subtree projects to are loadable instead of refused by the cap
+  (#1849). The bound still stops a runaway expansion, and a batch that needs more
+  is a decision carrying its own measurement, not a silent load failure.
+
 - A GitHub issue no longer starts coding work when it is ingested. The
   `github-app-workflow` pack (now 1.7.0) declares a `backlog` lane as the
   `GitHubIssue` initial status, and under the default work rule a new issue
