@@ -1967,15 +1967,17 @@ func (r *Repository) listBoardWorkObjects(ctx context.Context, refs []boardEnabl
 // can reconstruct each item's history in one pass. It backs the work-insights
 // stats endpoint (issue #1811), which re-derives its metrics from version
 // history rather than a stored aggregate.
-func (r *Repository) listBoardWorkObjectVersions(ctx context.Context, refs []boardEnabledTypeRef, doneStatus string, since time.Time) ([]*GraphObject, error) {
+//
+// It selects only the WorkItemVersion projection — canonical id, version, status
+// and created_at — because it reads every version of every item in the project.
+// A full GraphObject row would include `properties` (jsonb) and `fts`
+// (tsvector), turning the read into a payload the size of the object table for
+// four fields' worth of analysis (issue #1817).
+func (r *Repository) listBoardWorkObjectVersions(ctx context.Context, refs []boardEnabledTypeRef, doneStatus string, since time.Time) ([]*WorkItemVersion, error) {
 	if len(refs) == 0 {
-		return []*GraphObject{}, nil
+		return []*WorkItemVersion{}, nil
 	}
 
-	cols := make([]string, 0, len(graphObjectDetailColumns))
-	for _, c := range graphObjectDetailColumns {
-		cols = append(cols, "go."+c)
-	}
 	values := make([]string, 0, len(refs))
 	args := make([]any, 0, len(refs)*2+2)
 	for _, ref := range refs {
@@ -1987,7 +1989,7 @@ func (r *Repository) listBoardWorkObjectVersions(ctx context.Context, refs []boa
 	}
 
 	query := fmt.Sprintf(`
-		SELECT %s
+		SELECT go.canonical_id, go.version, go.status, go.created_at
 		FROM kb.graph_objects go
 		JOIN (VALUES %s) AS bt(project_id, type)
 		  ON go.project_id = bt.project_id AND go.type = bt.type
@@ -2005,14 +2007,14 @@ func (r *Repository) listBoardWorkObjectVersions(ctx context.Context, refs []boa
 		          OR bool_or(g2.updated_at >= ?)
 		  )
 		ORDER BY go.canonical_id ASC, go.version ASC`,
-		strings.Join(cols, ", "), strings.Join(values, ", "), strings.Join(values, ", "))
+		strings.Join(values, ", "), strings.Join(values, ", "))
 	args = append(args, doneStatus, since)
 
-	objs := make([]*GraphObject, 0)
-	if err := r.db.NewRaw(query, args...).Scan(ctx, &objs); err != nil {
+	versions := make([]*WorkItemVersion, 0)
+	if err := r.db.NewRaw(query, args...).Scan(ctx, &versions); err != nil {
 		return nil, fmt.Errorf("list board work object versions: %w", err)
 	}
-	return objs, nil
+	return versions, nil
 }
 
 // listWorkingWorkObjects returns the HEAD rows of board-enabled work objects an

@@ -332,7 +332,7 @@ func (f *fakeWorkObjectStore) GetObjectTypeWorkConfig(ctx context.Context, proje
 	return nil, nil
 }
 
-func (f *fakeWorkObjectStore) ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*graph.GraphObject, error) {
+func (f *fakeWorkObjectStore) ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*graph.WorkItemVersion, error) {
 	return nil, nil
 }
 
