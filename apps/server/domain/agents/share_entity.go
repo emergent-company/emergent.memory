@@ -301,7 +301,7 @@ var defaultDangerousShareTools = []string{
 	"project-create",
 	"provider-configure-project", "provider-test",
 	"token-create", "token-revoke", "token-delete",
-	"skill-create", "skill-update", "skill-patch", "skill-delete",
+	"skill-create", "skill-update", "skill-file-put", "skill-patch", "skill-delete",
 	"blueprint-create", "blueprint-update", "blueprint-publish",
 	"blueprint-apply", "blueprint-unapply", "blueprint-new-version",
 	"blueprint-catalog-install",

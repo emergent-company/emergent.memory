@@ -68,20 +68,6 @@ func downloadSkillFile(ctx context.Context, c *client.Client, s *skills.Skill, p
 	}
 }
 
-// replaceSkillFiles uploads a complete file set for a skill.
-func replaceSkillFiles(ctx context.Context, c *client.Client, s *skills.Skill, files []skills.PutSkillFile) (*skills.Skill, error) {
-	req := &skills.PutSkillFilesRequest{Files: files}
-	sc := skillScopeOf(s)
-	switch {
-	case sc.projectID != "":
-		return c.SDK.Skills.PutProjectSkillFiles(ctx, sc.projectID, s.ID, req)
-	case sc.orgID != "":
-		return c.SDK.Skills.PutOrgSkillFiles(ctx, sc.orgID, s.ID, req)
-	default:
-		return c.SDK.Skills.PutFiles(ctx, s.ID, req)
-	}
-}
-
 // downloadWholeBundle fetches every stored file of a skill, verifying each
 // against the SHA-256 the server recorded, before anything is written to disk.
 // A download that no longer matches its recorded hash is an error: an export
@@ -532,42 +518,38 @@ func skillDirFS(dir string) (fs.FS, string, error) {
 	return os.DirFS(filepath.Dir(abs)), filepath.Base(abs), nil
 }
 
-// uploadSkillBundle writes a created skill's file set. The create API takes the
-// body only and the files are their own resource; when the upload fails the
-// skill is deleted again, so a failed import leaves nothing stored — a partial
-// bundle is never what the caller asked for.
-func uploadSkillBundle(ctx context.Context, c *client.Client, skill *skills.Skill, files []skillbundle.File) error {
+// putSkillFiles converts the shared walker's files to the SDK transfer shape.
+// A skill with no supporting files returns nil so the create request stays a
+// body-only create rather than describing an empty bundle.
+func putSkillFiles(files []skillbundle.File) []skills.PutSkillFile {
 	if len(files) == 0 {
 		return nil
 	}
-	put := make([]skills.PutSkillFile, 0, len(files))
+	out := make([]skills.PutSkillFile, 0, len(files))
 	for _, f := range files {
-		put = append(put, skills.PutSkillFile{
+		out = append(out, skills.PutSkillFile{
 			Path:          f.Path,
 			ContentBase64: base64Encode(f.Content),
 			Mode:          f.Mode,
 		})
 	}
-	if _, err := replaceSkillFiles(ctx, c, skill, put); err != nil {
-		if delErr := deleteSkillByScope(ctx, c, skill); delErr != nil {
-			return fmt.Errorf("uploading %d file(s): %w (and cleaning up the created skill failed: %v)", len(files), err, delErr)
-		}
-		return fmt.Errorf("uploading %d file(s): %w", len(files), err)
-	}
-	return nil
+	return out
 }
 
-// deleteSkillByScope removes a skill from its own scope.
-func deleteSkillByScope(ctx context.Context, c *client.Client, s *skills.Skill) error {
-	sc := skillScopeOf(s)
-	switch {
-	case sc.projectID != "":
-		return c.SDK.Skills.Delete(ctx, s.ID)
-	case sc.orgID != "":
-		return c.SDK.Skills.DeleteOrgSkill(ctx, sc.orgID, s.ID)
-	default:
-		return c.SDK.Skills.Delete(ctx, s.ID)
+// skillFilesFromBundleDir reads a --file bundle directory with the shared
+// walker, returning its body and supporting files. It is the same walker
+// `skills import` and the server use, so create/update cannot accept a bundle
+// the import path would reject.
+func skillFilesFromBundleDir(dir string) (string, []skills.PutSkillFile, error) {
+	fsys, walkDir, err := skillDirFS(dir)
+	if err != nil {
+		return "", nil, err
 	}
+	bundle, _, err := skillbundle.WalkDir(fsys, walkDir)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid bundle directory %s: %w", dir, err)
+	}
+	return bundle.Body, putSkillFiles(bundle.Files), nil
 }
 
 // base64Encode is the transfer encoding a bundle replacement uses: a bundle can

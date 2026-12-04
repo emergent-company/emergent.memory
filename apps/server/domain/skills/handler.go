@@ -104,11 +104,12 @@ func (h *Handler) CreateGlobalSkill(c *echo.Context) error {
 		OrgID:       nil,
 	}
 
-	if err := h.repo.Create(c.Request().Context(), skill); err != nil {
+	out, err := h.createSkillWithBundle(c.Request().Context(), skill, dto)
+	if err != nil {
 		return err
 	}
 
-	return c.JSON(http.StatusCreated, skill.ToDTO())
+	return c.JSON(http.StatusCreated, out)
 }
 
 // GetSkill handles GET /api/skills/:id
@@ -185,7 +186,13 @@ func (h *Handler) UpdateSkill(c *echo.Context) error {
 		return err
 	}
 
-	skill, err := h.repo.Update(c.Request().Context(), id, &dto)
+	// A present `files` array replaces the bundle in the same transaction as the
+	// body update; an absent one leaves the stored files untouched.
+	files, err := FilesFromDTO(dto.Files)
+	if err != nil {
+		return err
+	}
+	skill, err := h.repo.UpdateWithFiles(c.Request().Context(), id, &dto, files)
 	if err != nil {
 		return err
 	}
@@ -311,11 +318,12 @@ func (h *Handler) CreateOrgSkill(c *echo.Context) error {
 		OrgID:       &orgID,
 	}
 
-	if err := h.repo.Create(c.Request().Context(), skill); err != nil {
+	out, err := h.createSkillWithBundle(c.Request().Context(), skill, dto)
+	if err != nil {
 		return err
 	}
 
-	return c.JSON(http.StatusCreated, skill.ToDTO())
+	return c.JSON(http.StatusCreated, out)
 }
 
 // UpdateOrgSkill handles PATCH /api/orgs/:orgId/skills/:id
@@ -458,11 +466,12 @@ func (h *Handler) CreateProjectSkill(c *echo.Context) error {
 		OrgID:       nil,
 	}
 
-	if err := h.repo.Create(c.Request().Context(), skill); err != nil {
+	out, err := h.createSkillWithBundle(c.Request().Context(), skill, dto)
+	if err != nil {
 		return err
 	}
 
-	return c.JSON(http.StatusCreated, skill.ToDTO())
+	return c.JSON(http.StatusCreated, out)
 }
 
 // UpdateProjectSkill handles PATCH /api/projects/:projectId/skills/:id
@@ -557,6 +566,21 @@ func (h *Handler) DeleteProjectSkill(c *echo.Context) error {
 }
 
 // --- Helpers ---
+
+// createSkillWithBundle inserts a skill and, when the request described a
+// bundle, its files in one transaction: a bad file fails the whole create, so a
+// body with no bundle is never stored behind a caller's back. FilesFromDTO
+// returns nil for an absent `files` field, which is a body-only create.
+func (h *Handler) createSkillWithBundle(ctx context.Context, skill *Skill, dto CreateSkillDTO) (*SkillDTO, error) {
+	files, err := FilesFromDTO(dto.Files)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.repo.CreateWithFiles(ctx, skill, files); err != nil {
+		return nil, err
+	}
+	return h.skillWithFiles(ctx, skill)
+}
 
 // withFiles attaches each skill's file metadata to a page in one query. The
 // bytes stay behind the per-file read surface: a list response carries paths,

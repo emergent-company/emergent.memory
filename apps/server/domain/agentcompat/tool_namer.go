@@ -113,6 +113,7 @@ var internalToolNames = map[string]struct{}{
 	"skill-list":     {},
 	"skill-get":      {},
 	"skill-file-get": {},
+	"skill-file-put": {},
 	"skill-create":   {},
 	"skill-update":   {},
 	"skill-patch":    {},

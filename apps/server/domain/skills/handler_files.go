@@ -1,7 +1,6 @@
 package skills
 
 import (
-	"encoding/base64"
 	"net/http"
 	"path"
 	"strconv"
@@ -299,17 +298,9 @@ func (h *Handler) putSkillFiles(c *echo.Context, skill *Skill) error {
 		return apperror.NewValidation("files is required (send an empty array to clear the bundle)")
 	}
 
-	files := make([]SkillFile, 0, len(dto.Files))
-	for _, f := range dto.Files {
-		content, err := base64.StdEncoding.DecodeString(f.ContentBase64)
-		if err != nil {
-			return apperror.NewValidationf("file %q: invalid base64 content", f.Path)
-		}
-		mode := f.Mode
-		if mode == 0 {
-			mode = FileModeData
-		}
-		files = append(files, SkillFile{Path: f.Path, Content: content, Mode: mode})
+	files, err := FilesFromDTO(dto.Files)
+	if err != nil {
+		return err
 	}
 
 	if _, err := h.repo.ReplaceFiles(c.Request().Context(), skill.ID, files); err != nil {

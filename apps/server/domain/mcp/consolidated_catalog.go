@@ -310,12 +310,13 @@ var consolidatedFamilies = []consolidatedFamily{
 	{
 		Name:  "skill-write",
 		Scope: "skills:write",
-		Description: "Create or change project skills. action=create adds a skill; action=update edits its description, " +
-			"content or metadata; action=patch replaces one exact, unique substring of the content (the preferred edit " +
+		Description: "Create or change project skills. action=create adds a skill, optionally with its bundle; action=update edits its description, " +
+			"content, metadata or whole bundle; action=file-put adds or replaces one supporting file; action=patch replaces one exact, unique substring of the content (the preferred edit " +
 			"for learned skills); action=delete removes it.",
 		Actions: []consolidatedAction{
-			{Action: "create", Handler: "skill-create", Description: "create a skill"},
-			{Action: "update", Handler: "skill-update", Description: "update a skill"},
+			{Action: "create", Handler: "skill-create", Description: "create a skill, optionally with files"},
+			{Action: "update", Handler: "skill-update", Description: "update a skill or replace its bundle"},
+			{Action: "file-put", Handler: "skill-file-put", Description: "add or replace one supporting file"},
 			{Action: "patch", Handler: "skill-patch", Description: "replace one exact substring of the content"},
 			{Action: "delete", Handler: "skill-delete", Description: "delete a skill"},
 		},
