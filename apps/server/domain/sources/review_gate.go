@@ -26,6 +26,22 @@ const (
 	// reviewed check must go red with the recorded reason instead of staying
 	// in_progress forever (#1022).
 	ReviewGateUnapprovable = "unapprovable"
+	// ReviewGateAncestryOnly is terminal and approving: the head has no changed
+	// files because it is a merge-back whose tree is byte-identical to the base
+	// tip. It adds only the ancestry edge that a squashed promotion lost and
+	// carries no content to review, so the required reviewed check is green for
+	// it with the reason recorded on the gate (#1910).
+	//
+	// The approval is valid only for the base tip it was verified against. That
+	// evidence is stored on the gate; a retarget or force-push changes the base
+	// SHA and makes the approval stale (see reviewGateAncestryInvalidated).
+	ReviewGateAncestryOnly = "ancestry_only"
+
+	// reviewGateAncestryInvalidatedPrefix marks a gate Ensure reopened because
+	// the base tip moved out from under an ancestry-only approval. The prefix is
+	// persisted as StatusReason so a webhook replay can still recognise the
+	// invalidated approval and keep the required reviewed check red.
+	reviewGateAncestryInvalidatedPrefix = "ancestry-only approval invalidated: "
 
 	// ReviewGateMinReviewersDefault is the quorum for a subject authored by a
 	// human: one configured reviewer agent is enough.
@@ -55,6 +71,15 @@ type ReviewReviewer struct {
 	Name    string `json:"name"`
 }
 
+// ReviewAncestryEvidence is what an ancestry-only approval is bound to: the base
+// tip whose tree the head matches, and the head's own tree SHA. A commit SHA
+// identifies immutable content, so storing the base SHA is enough to decide
+// later whether the claim still holds: any retarget or force-push changes it.
+type ReviewAncestryEvidence struct {
+	BaseSHA     string `json:"baseSha"`
+	HeadTreeSHA string `json:"headTreeSha"`
+}
+
 // ReviewGate is server-owned review aggregation state. It is deliberately not a
 // graph object: agents can submit verdicts, but only this row decides whether a
 // subject is approved.
@@ -70,11 +95,68 @@ type ReviewGate struct {
 	// MinReviewers is the head-bound quorum snapshotted by Ensure. It is raised
 	// (never lowered) when the subject turns out to be source-authored, so an
 	// in-flight single-reviewer gate cannot silently satisfy the aggregate.
-	MinReviewers int       `bun:"min_reviewers,notnull,default:1" json:"minReviewers"`
-	Status       string    `bun:"status,notnull" json:"status"`
-	StatusReason string    `bun:"status_reason,notnull,default:''" json:"statusReason"`
-	CreatedAt    time.Time `bun:"created_at,notnull,default:now()" json:"createdAt"`
-	UpdatedAt    time.Time `bun:"updated_at,notnull,default:now()" json:"updatedAt"`
+	MinReviewers int    `bun:"min_reviewers,notnull,default:1" json:"minReviewers"`
+	Status       string `bun:"status,notnull" json:"status"`
+	StatusReason string `bun:"status_reason,notnull,default:''" json:"statusReason"`
+	// AncestryBaseSHA and AncestryHeadTreeSHA are the evidence an ancestry-only
+	// approval was verified against. They are empty for every other gate. Keeping
+	// them after a base change (rather than clearing them) is deliberate: it lets
+	// the dispatcher tell an invalidated ancestry approval apart from an ordinary
+	// pending gate and republish the required check red.
+	AncestryBaseSHA     string    `bun:"ancestry_base_sha,notnull,default:''" json:"ancestryBaseSha"`
+	AncestryHeadTreeSHA string    `bun:"ancestry_head_tree_sha,notnull,default:''" json:"ancestryHeadTreeSha"`
+	CreatedAt           time.Time `bun:"created_at,notnull,default:now()" json:"createdAt"`
+	UpdatedAt           time.Time `bun:"updated_at,notnull,default:now()" json:"updatedAt"`
+}
+
+// reviewGateAncestryInvalidated reports whether a gate records an ancestry-only
+// approval that no longer applies to the live base. Ensure reopens such a gate
+// with the sentinel reason; the status branch also catches a gate whose base
+// moved before Ensure ran. A gate with no evidence cannot be confirmed against
+// the current base and therefore fails closed.
+func reviewGateAncestryInvalidated(gate *ReviewGate, currentBaseSHA string) bool {
+	if gate == nil {
+		return false
+	}
+	switch gate.Status {
+	case ReviewGatePending:
+		return strings.HasPrefix(gate.StatusReason, reviewGateAncestryInvalidatedPrefix)
+	case ReviewGateAncestryOnly:
+		return gate.AncestryBaseSHA == "" || !strings.EqualFold(gate.AncestryBaseSHA, strings.TrimSpace(currentBaseSHA))
+	default:
+		return false
+	}
+}
+
+// reviewGateBaseSHA reads the live base tip from the Ensure properties. The
+// caller forwards the tip fetched from the provider, not the webhook payload,
+// so a replayed delivery still compares against the current base.
+func reviewGateBaseSHA(properties map[string]any) string {
+	if properties == nil {
+		return ""
+	}
+	base, _ := properties["base_sha"].(string)
+	return strings.TrimSpace(base)
+}
+
+// reviewGateTerminal reports whether a gate status is final for its head: no
+// verdict can change it and a configuration replay must not reopen it. An
+// ancestry-only head is terminal even though its check is green: there is
+// nothing for a reviewer to read, so a late verdict must not overwrite the
+// recorded reason.
+func reviewGateTerminal(status string) bool {
+	return status == ReviewGateUnapprovable || status == ReviewGateAncestryOnly
+}
+
+// reviewGateTerminalReason renders the reason recorded with a terminal gate, so
+// every refusal and check names why the head settled without a verdict.
+func reviewGateTerminalReason(gate *ReviewGate) string {
+	if gate != nil {
+		if reason := strings.TrimSpace(gate.StatusReason); reason != "" {
+			return reason
+		}
+	}
+	return "No verdict can be recorded for this head."
 }
 
 // minimumReviewers returns the gate's effective quorum, treating a zero value (a
@@ -150,6 +232,7 @@ func (s *ReviewGateService) Ensure(ctx context.Context, projectID uuid.UUID, sub
 		return nil, errors.New("sources: review gate requires subject type, subject ref and head sha")
 	}
 	minReviewers := reviewGateMinReviewers(subjectType, properties)
+	currentBaseSHA := reviewGateBaseSHA(properties)
 	if reviewGateAuthorUnknown(subjectType, properties) && s.log != nil {
 		s.log.Warn("sources: review subject has no author metadata; applying the source-authored reviewer quorum",
 			"subject", subjectRef, "head_sha", headSHA)
@@ -193,6 +276,22 @@ func (s *ReviewGateService) Ensure(ctx context.Context, projectID uuid.UUID, sub
 			return fmt.Errorf("sources: read review gate: %w", err)
 		}
 		changed := false
+		// An ancestry-only approval is bound to the base tip it was verified
+		// against. A retarget or force-push changes that SHA, so merging the head
+		// now carries content the approval never covered. Reopen the gate and
+		// discard verdicts cast for the old context; keep the evidence so the
+		// dispatcher can recognise the invalidated approval. A gate with no
+		// recorded evidence cannot be re-confirmed and fails closed the same way.
+		if gate.Status == ReviewGateAncestryOnly &&
+			(gate.AncestryBaseSHA == "" || !strings.EqualFold(currentBaseSHA, gate.AncestryBaseSHA)) {
+			if _, err := tx.NewRaw(`DELETE FROM kb.review_verdicts WHERE gate_id = ?`, gate.ID).Exec(ctx); err != nil {
+				return fmt.Errorf("sources: clear stale review verdicts: %w", err)
+			}
+			gate.Status = ReviewGatePending
+			gate.StatusReason = fmt.Sprintf("%sapproved against base %q, but the pull request base is now %q; the head must be reviewed against the current base",
+				reviewGateAncestryInvalidatedPrefix, gate.AncestryBaseSHA, currentBaseSHA)
+			changed = true
+		}
 		// The quorum only ever rises for a head. A replay that reveals a
 		// source-trigger author must re-open a gate that one agent approved
 		// before the author was known.
@@ -207,17 +306,19 @@ func (s *ReviewGateService) Ensure(ctx context.Context, projectID uuid.UUID, sub
 			}
 		}
 		if changed {
-			// Unapprovable is terminal for the head: a configuration replay
-			// must not turn a terminal gate back into an indefinitely pending
-			// one (#1022).
-			if gate.Status != ReviewGateUnapprovable {
+			// A terminal gate is final for the head: a configuration replay
+			// must not turn it back into an indefinitely pending one (#1022),
+			// and must not reopen an ancestry-only approval (#1910).
+			if !reviewGateTerminal(gate.Status) {
 				gate.Status = s.evaluate(ctx, tx, &gate)
 			}
 			gate.UpdatedAt = time.Now().UTC()
 			raw, _ := json.Marshal(gate.RequiredReviewers)
 			if _, err := tx.NewRaw(`UPDATE kb.review_gates
-				SET required_reviewers = ?::jsonb, min_reviewers = ?, status = ?, updated_at = now()
-				WHERE id = ?`, string(raw), gate.MinReviewers, gate.Status, gate.ID).Exec(ctx); err != nil {
+				SET required_reviewers = ?::jsonb, min_reviewers = ?, status = ?, status_reason = ?,
+					ancestry_base_sha = ?, ancestry_head_tree_sha = ?, updated_at = now()
+				WHERE id = ?`, string(raw), gate.MinReviewers, gate.Status, gate.StatusReason,
+				gate.AncestryBaseSHA, gate.AncestryHeadTreeSHA, gate.ID).Exec(ctx); err != nil {
 				return fmt.Errorf("sources: update review gate: %w", err)
 			}
 		}
@@ -285,6 +386,34 @@ func reviewGateAuthorUnknown(subjectType string, properties map[string]any) bool
 // A missing gate is reported as ErrReviewGateNotFound so legacy sources keep
 // their old path. Any other error is a real write failure.
 func (s *ReviewGateService) MarkUnapprovable(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA, reason string) (*ReviewGate, error) {
+	return s.markTerminal(ctx, projectID, subjectType, subjectRef, headSHA, ReviewGateUnapprovable,
+		"No verdict can be recorded for this head.", reason, ReviewAncestryEvidence{})
+}
+
+// MarkAncestryOnly records that a head with no changed files is an ancestry-only
+// merge-back. Such a head adds no content to the base -- its tree is
+// byte-identical to the base tip's -- so the reviewed check is green with the
+// reason recorded instead of the red unapprovable state that made the
+// documented squashed-promotion repair impossible to land as a PR (#1910).
+//
+// The approval is bound to the evidence passed here. Missing evidence is a
+// validation error, so a mis-call (or a future second caller) fails closed
+// instead of approving a head nobody verified.
+//
+// A missing gate is reported as ErrReviewGateNotFound so legacy sources keep
+// their old path. Any other error is a real write failure.
+func (s *ReviewGateService) MarkAncestryOnly(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA string, evidence ReviewAncestryEvidence, reason string) (*ReviewGate, error) {
+	evidence.BaseSHA = strings.TrimSpace(evidence.BaseSHA)
+	evidence.HeadTreeSHA = strings.TrimSpace(evidence.HeadTreeSHA)
+	return s.markTerminal(ctx, projectID, subjectType, subjectRef, headSHA, ReviewGateAncestryOnly,
+		"Ancestry-only merge-back: the head adds no content to the base.", reason, evidence)
+}
+
+// markTerminal writes a final status and reason for one head. It is shared by
+// MarkUnapprovable and MarkAncestryOnly so both terminal states have the same
+// locking, validation and missing-gate behaviour; only the status word and the
+// default reason differ.
+func (s *ReviewGateService) markTerminal(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA, status, defaultReason, reason string, evidence ReviewAncestryEvidence) (*ReviewGate, error) {
 	if s == nil || s.repo == nil {
 		return nil, errors.New("sources: review gate service is not configured")
 	}
@@ -292,10 +421,20 @@ func (s *ReviewGateService) MarkUnapprovable(ctx context.Context, projectID uuid
 	headSHA = strings.TrimSpace(headSHA)
 	reason = strings.TrimSpace(reason)
 	if subjectType == "" || subjectRef == "" || headSHA == "" {
-		return nil, apperror.NewValidation("sources: unapprovable review gate requires subject type, subject ref and head sha")
+		return nil, apperror.NewValidation("sources: terminal review gate requires subject type, subject ref and head sha")
+	}
+	if !reviewGateTerminal(status) {
+		return nil, apperror.NewValidationf("sources: %q is not a terminal review gate status", status)
+	}
+	if status == ReviewGateAncestryOnly {
+		if evidence.BaseSHA == "" || evidence.HeadTreeSHA == "" {
+			return nil, apperror.NewValidation("sources: ancestry-only review gate requires the verified base sha and head tree sha")
+		}
+	} else {
+		evidence = ReviewAncestryEvidence{}
 	}
 	if reason == "" {
-		reason = "No verdict can be recorded for this head."
+		reason = defaultReason
 	}
 	var result *ReviewGate
 	err := s.repo.projectTx(ctx, projectID, func(ctx context.Context, tx bun.Tx) error {
@@ -313,15 +452,19 @@ func (s *ReviewGateService) MarkUnapprovable(ctx context.Context, projectID uuid
 		if err != nil {
 			return fmt.Errorf("sources: read review gate: %w", err)
 		}
-		gate.Status = ReviewGateUnapprovable
+		gate.Status = status
 		gate.StatusReason = reason
+		gate.AncestryBaseSHA = evidence.BaseSHA
+		gate.AncestryHeadTreeSHA = evidence.HeadTreeSHA
 		gate.UpdatedAt = time.Now().UTC()
 		if _, err := tx.NewUpdate().Model(&gate).
 			Set("status = ?", gate.Status).
 			Set("status_reason = ?", gate.StatusReason).
+			Set("ancestry_base_sha = ?", gate.AncestryBaseSHA).
+			Set("ancestry_head_tree_sha = ?", gate.AncestryHeadTreeSHA).
 			Set("updated_at = ?", gate.UpdatedAt).
 			Where("id = ?", gate.ID).Exec(ctx); err != nil {
-			return fmt.Errorf("sources: mark review gate unapprovable: %w", err)
+			return fmt.Errorf("sources: mark review gate %s: %w", status, err)
 		}
 		result = &gate
 		return nil
@@ -333,8 +476,13 @@ func (s *ReviewGateService) MarkUnapprovable(ctx context.Context, projectID uuid
 		return nil, err
 	}
 	if s.log != nil {
-		s.log.Error("sources: review gate is unapprovable; the reviewed check cannot turn green",
-			"subject", subjectRef, "head_sha", headSHA, "reason", reason)
+		if status == ReviewGateUnapprovable {
+			s.log.Error("sources: review gate is unapprovable; the reviewed check cannot turn green",
+				"subject", subjectRef, "head_sha", headSHA, "reason", reason)
+		} else {
+			s.log.Info("sources: review gate settled without a verdict",
+				"subject", subjectRef, "head_sha", headSHA, "status", status, "reason", reason)
+		}
 	}
 	return result, nil
 }
@@ -400,9 +548,9 @@ func (s *ReviewGateService) RecordVerdict(ctx context.Context, projectID uuid.UU
 		if err != nil {
 			return fmt.Errorf("sources: read review gate: %w", err)
 		}
-		if gate.Status == ReviewGateUnapprovable {
+		if reviewGateTerminal(gate.Status) {
 			result = &gate
-			return apperror.NewValidationf("sources: review gate for %s@%s is unapprovable: %s", subjectRef, headSHA, reviewGateUnapprovableSummary(&gate))
+			return apperror.NewValidationf("sources: review gate for %s@%s is %s: %s", subjectRef, headSHA, gate.Status, reviewGateTerminalReason(&gate))
 		}
 		if !containsReviewer(gate.RequiredReviewers, reviewerID.String()) {
 			result = &gate
@@ -425,9 +573,18 @@ func (s *ReviewGateService) RecordVerdict(ctx context.Context, projectID uuid.UU
 			return fmt.Errorf("sources: record review verdict: %w", err)
 		}
 		gate.Status = s.evaluate(ctx, tx, &gate)
+		// A real verdict supersedes an ancestry approval that a base change
+		// reopened. Drop the stale evidence and its sentinel reason so the
+		// dispatcher stops treating this as an invalidated ancestry approval.
+		gate.StatusReason = ""
+		gate.AncestryBaseSHA = ""
+		gate.AncestryHeadTreeSHA = ""
 		gate.UpdatedAt = time.Now().UTC()
 		if _, err := tx.NewUpdate().Model(&gate).
 			Set("status = ?", gate.Status).
+			Set("status_reason = ?", gate.StatusReason).
+			Set("ancestry_base_sha = ?", gate.AncestryBaseSHA).
+			Set("ancestry_head_tree_sha = ?", gate.AncestryHeadTreeSHA).
 			Set("updated_at = ?", gate.UpdatedAt).
 			Where("id = ?", gate.ID).Exec(ctx); err != nil {
 			return fmt.Errorf("sources: update review gate status: %w", err)

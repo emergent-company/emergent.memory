@@ -57,6 +57,10 @@ type PullRequestState struct {
 	HeadSHA   string   `json:"-"`
 	HeadRef   string   `json:"-"`
 	BaseRef   string   `json:"-"`
+	// BaseSHA is the live tip of the base branch. It identifies the commit an
+	// ancestry-only merge-back is compared against: such a head adds no content
+	// to the base, so its tree must be byte-identical to this commit's tree.
+	BaseSHA string `json:"-"`
 	// ChangedFiles sizes a review lane's step budget (#1078): a review that
 	// reads every changed file needs steps roughly proportional to the number
 	// of files, so dispatch raises the definition's base budget by this count.
@@ -273,6 +277,7 @@ func (c *Client) GetPullRequest(ctx context.Context, repo string, number int) (*
 			Ref string `json:"ref"`
 		} `json:"head"`
 		Base struct {
+			SHA string `json:"sha"`
 			Ref string `json:"ref"`
 		} `json:"base"`
 		ChangedFiles int `json:"changed_files"`
@@ -298,6 +303,7 @@ func (c *Client) GetPullRequest(ctx context.Context, repo string, number int) (*
 		HeadSHA:      raw.Head.SHA,
 		HeadRef:      raw.Head.Ref,
 		BaseRef:      raw.Base.Ref,
+		BaseSHA:      raw.Base.SHA,
 		ChangedFiles: raw.ChangedFiles,
 	}, nil
 }
@@ -340,6 +346,45 @@ func (c *Client) GetCommit(ctx context.Context, repo, sha string) (*CommitDiff, 
 		return nil, err
 	}
 	return &CommitDiff{SHA: raw.SHA, Message: raw.Commit.Message, Files: raw.Files}, nil
+}
+
+// CommitAncestry is a commit's identity: its tree and its parents.
+//
+// A pull request whose head only adds an ancestry edge reports no changed
+// files, so the commit diff says nothing about what merging it would do. The
+// tree comparison is what makes such a head safe to approve: the head's tree is
+// byte-identical to the base tip's tree, so the merge adds no content.
+type CommitAncestry struct {
+	SHA     string
+	TreeSHA string
+	Parents []string
+}
+
+// GetCommitAncestry reads a commit's tree and parents. It is separate from
+// GetCommit because it answers "what does this commit add to history", not
+// "what does its first-parent diff contain".
+func (c *Client) GetCommitAncestry(ctx context.Context, repo, sha string) (*CommitAncestry, error) {
+	var raw struct {
+		SHA    string `json:"sha"`
+		Commit struct {
+			Tree struct {
+				SHA string `json:"sha"`
+			} `json:"tree"`
+		} `json:"commit"`
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
+	}
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/commits/%s", repo, url.PathEscape(sha)), nil, &raw); err != nil {
+		return nil, err
+	}
+	parents := make([]string, 0, len(raw.Parents))
+	for _, parent := range raw.Parents {
+		if parent.SHA != "" {
+			parents = append(parents, parent.SHA)
+		}
+	}
+	return &CommitAncestry{SHA: raw.SHA, TreeSHA: raw.Commit.Tree.SHA, Parents: parents}, nil
 }
 
 // ListPullRequestFiles reads every changed file of a pull request across all
