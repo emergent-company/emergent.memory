@@ -1,0 +1,84 @@
+name: iOS Snapshots
+
+# Captures the SwiftUI snapshot catalogue (`VoiceAgentTests/SnapshotCatalog.swift`)
+# to PNGs on the self-hosted macOS runner and uploads them as an artifact, so
+# the rendered frames can be pulled into `mockups/app-flows/screenshots/` and
+# compared against the authored markup. The capture test is deterministic and
+# cheap, so it also runs (and self-checks dark mode) inside the normal
+# `ios-test` suite; this workflow is only the collection + upload half.
+#
+# Triggered by hand (to re-capture after a design change) and on main pushes
+# that touch the iOS tree, mirroring ios-test.yml's path filter.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/ios/**'
+      - '.github/workflows/ios-snapshots.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-snapshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-snapshots:
+    name: ios-snapshots
+    runs-on: [self-hosted, macOS, ARM64, mac]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        env:
+          # Same deliberate, reported selection as ios-test.yml: pin a
+          # known-good bundle so an App Store auto-update cannot swap the
+          # toolchain under a build.
+          ACCEPTED_XCODE_PATH: ${{ vars.ACCEPTED_XCODE_PATH }}
+        run: |
+          XCODE=$(.github/scripts/select-xcode.sh)
+          CURRENT="$(xcode-select -p 2>/dev/null || true)"
+          if [ "$CURRENT" != "$XCODE/Contents/Developer" ]; then
+            if ! sudo -n xcode-select -s "$XCODE"; then
+              echo "::error::Cannot switch to selected Xcode '$XCODE'"
+              exit 1
+            fi
+          fi
+          xcodebuild -version
+
+      - name: Capture snapshots (iOS Simulator)
+        working-directory: apps/ios
+        run: |
+          set -o pipefail
+          xcodebuild -project VoiceAgent.xcodeproj -scheme VoiceAgent \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+            CODE_SIGNING_ALLOWED=NO test
+
+      - name: Collect PNGs from the simulator
+        run: |
+          # `xcodebuild test` normally leaves the simulator booted; boot again
+          # defensively so `get_app_container booted` never races a shutdown.
+          xcrun simctl boot "iPhone 17 Pro" 2>/dev/null || true
+          DATA=$(xcrun simctl get_app_container booted com.emergent.memory data)
+          mkdir -p "$RUNNER_TEMP/snapshots"
+          cp -R "$DATA/snapshots/." "$RUNNER_TEMP/snapshots/" 2>/dev/null || true
+          count=$(find "$RUNNER_TEMP/snapshots" -name '*.png' | wc -l | tr -d ' ')
+          echo "Collected ${count} PNG(s):"
+          find "$RUNNER_TEMP/snapshots" -name '*.png' -print
+          if [ "$count" -eq 0 ]; then
+            echo "::error::No snapshot PNGs collected — the capture test did not write any."
+            exit 1
+          fi
+
+      - name: Upload snapshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-snapshots
+          path: ${{ runner.temp }}/snapshots/*.png
+          if-no-files-found: error
