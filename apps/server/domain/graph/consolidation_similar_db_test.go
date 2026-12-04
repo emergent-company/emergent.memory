@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -311,4 +312,56 @@ func TestConsolidationSimilarDiscoveryDoesNotDowngradeExactPair(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Pairs, 1)
 	require.Equal(t, graph.ConsolidationBandExactSameType, page.Pairs[0].Band)
+}
+
+// TestConsolidationSimilarQueueCursorSurvivesANullScore pins the band-3 page
+// boundary for a row with no score. The ORDER BY and the keyset predicate both
+// COALESCE similarity to -1, so a NULL-scored last row on a full page must still
+// yield a cursor; otherwise the caller reads a truncated queue as drained.
+func TestConsolidationSimilarQueueCursorSurvivesANullScore(t *testing.T) {
+	ctx, db, _, svc, pid := setupDeterministicMergeTest(t, "graph_consol_similar_null_cursor")
+
+	// Three same-type pairs inserted as proposed band-3 rows with a NULL score.
+	// Band 3 always writes a score today; this pins the schema-permitted case so
+	// a later writer that leaves it NULL cannot silently strand the queue.
+	insert := func(typ, nameA, nameB string, at time.Time) {
+		t.Helper()
+		a := seedObject(t, ctx, svc, pid, typ, strings.ToLower(nameA)+"-a", nameA, nil)
+		b := seedObject(t, ctx, svc, pid, typ, strings.ToLower(nameB)+"-b", nameB, nil)
+		lo, hi := a, b
+		if lo.String() > hi.String() {
+			lo, hi = hi, lo
+		}
+		_, err := db.NewRaw(`
+			INSERT INTO kb.consolidation_pairs
+				(project_id, a_canonical_id, b_canonical_id, band, similarity,
+				 name_key, status, created_at, updated_at)
+			VALUES (?, ?, ?, ?, NULL, ?, 'proposed', ?, ?)`,
+			pid, lo, hi, graph.ConsolidationBandSimilarSameType, nameA, at, at).Exec(ctx)
+		require.NoError(t, err)
+	}
+	base := time.Now().Add(-time.Hour).UTC()
+	insert("AlphaType", "Alpha", "Alpha One", base)
+	insert("BravoType", "Bravo", "Bravo One", base.Add(time.Minute))
+	insert("CharlieType", "Charlie", "Charlie One", base.Add(2*time.Minute))
+
+	first, err := svc.ListConsolidationPairs(ctx, pid, "", 2, graph.ConsolidationBandSimilarSameType)
+	require.NoError(t, err)
+	require.Len(t, first.Pairs, 2)
+	require.NotEmpty(t, first.NextCursor,
+		"a full page must yield a cursor even when its last row has no score")
+
+	second, err := svc.ListConsolidationPairs(ctx, pid, first.NextCursor, 2, graph.ConsolidationBandSimilarSameType)
+	require.NoError(t, err)
+	require.Len(t, second.Pairs, 1)
+	require.Empty(t, second.NextCursor)
+
+	all := append(append([]graph.ConsolidationPairView{}, first.Pairs...), second.Pairs...)
+	require.Len(t, all, 3)
+	seen := make(map[uuid.UUID]bool, len(all))
+	for _, p := range all {
+		require.Nil(t, p.Similarity)
+		require.False(t, seen[p.ID], "a NULL-scored row must not replay across a page boundary")
+		seen[p.ID] = true
+	}
 }
