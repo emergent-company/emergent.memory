@@ -46,7 +46,7 @@ func (f *fakeReviewGate) MarkUnapprovable(context.Context, uuid.UUID, string, st
 	return nil, ErrReviewGateNotFound
 }
 
-func (f *fakeReviewGate) MarkAncestryOnly(context.Context, uuid.UUID, string, string, string, string) (*ReviewGate, error) {
+func (f *fakeReviewGate) MarkAncestryOnly(context.Context, uuid.UUID, string, string, string, ReviewAncestryEvidence, string) (*ReviewGate, error) {
 	return nil, ErrReviewGateNotFound
 }
 

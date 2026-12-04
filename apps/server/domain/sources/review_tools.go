@@ -252,7 +252,7 @@ type ReviewToolHandler struct {
 type reviewGateRecorder interface {
 	RecordVerdict(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA, reviewerAgentID, reviewerName, verdict, evidence string) (*ReviewGate, error)
 	MarkUnapprovable(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA, reason string) (*ReviewGate, error)
-	MarkAncestryOnly(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA, reason string) (*ReviewGate, error)
+	MarkAncestryOnly(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA string, evidence ReviewAncestryEvidence, reason string) (*ReviewGate, error)
 }
 
 // reviewerRunReader reads the run and agent that identify the reviewer behind a
@@ -723,8 +723,8 @@ func (h *ReviewToolHandler) executePullRequestDiff(ctx context.Context, client *
 		return nil, err
 	}
 	if len(files) == 0 {
-		if reason, ok := h.ancestryOnlyMergeBack(ctx, client, repo, state, headSHA); ok {
-			h.markHeadAncestryOnly(ctx, client, projectID, repo, number, headSHA, reason)
+		if reason, evidence, ok := h.ancestryOnlyMergeBack(ctx, client, repo, state, headSHA); ok {
+			h.markHeadAncestryOnly(ctx, client, projectID, repo, number, headSHA, evidence, reason)
 			text := fmt.Sprintf("pull request %s#%d at %s has no changed files: %s. There is nothing to review; the reviewed check has been published as approved for this head, so do not submit a verdict.", repo, number, headSHA, reason)
 			if attribution := resolved.attribution(); attribution != "" {
 				text += "\nsource: " + attribution
@@ -1731,39 +1731,40 @@ func (h *ReviewToolHandler) markHeadUnapprovable(ctx context.Context, client *gi
 // edge the squash dropped -- so approving it cannot authorize a change nobody
 // read. Anything else (a different first parent, a different tree, a non-merge
 // commit, or a missing base sha) fails closed to the existing unapprovable path.
-func (h *ReviewToolHandler) ancestryOnlyMergeBack(ctx context.Context, client *githubapp.Client, repo string, state *githubapp.PullRequestState, headSHA string) (string, bool) {
+func (h *ReviewToolHandler) ancestryOnlyMergeBack(ctx context.Context, client *githubapp.Client, repo string, state *githubapp.PullRequestState, headSHA string) (string, ReviewAncestryEvidence, bool) {
 	if client == nil || state == nil {
-		return "", false
+		return "", ReviewAncestryEvidence{}, false
 	}
 	baseSHA := strings.TrimSpace(state.BaseSHA)
 	if baseSHA == "" || headSHA == "" {
-		return "", false
+		return "", ReviewAncestryEvidence{}, false
 	}
 	head, err := client.GetCommitAncestry(ctx, repo, headSHA)
 	if err != nil || head == nil {
-		return "", false
+		return "", ReviewAncestryEvidence{}, false
 	}
 	// A merge-back applies the upstream merge on top of the base, so the base
 	// tip is the first parent. Any other shape is not the repair this approves.
 	if len(head.Parents) != 2 || !strings.EqualFold(head.Parents[0], baseSHA) {
-		return "", false
+		return "", ReviewAncestryEvidence{}, false
 	}
 	base, err := client.GetCommitAncestry(ctx, repo, baseSHA)
 	if err != nil || base == nil {
-		return "", false
+		return "", ReviewAncestryEvidence{}, false
 	}
 	if head.TreeSHA == "" || !strings.EqualFold(head.TreeSHA, base.TreeSHA) {
-		return "", false
+		return "", ReviewAncestryEvidence{}, false
 	}
 	return fmt.Sprintf("ancestry-only merge-back: head %s is a merge of base %s and %s, and its tree %s is byte-identical to the base tip's tree, so it adds only the ancestry edge and no content to review",
-		headSHA, baseSHA, head.Parents[1], head.TreeSHA), true
+			headSHA, baseSHA, head.Parents[1], head.TreeSHA),
+		ReviewAncestryEvidence{BaseSHA: base.SHA, HeadTreeSHA: head.TreeSHA}, true
 }
 
 // markHeadAncestryOnly records the ancestry-only approval on the head's gate and
 // publishes the green reviewed check with the recorded reason. The gate update is
 // best effort for the same reason as markHeadUnapprovable: the diff tool still
 // owes the caller its result, and a later webhook replay republishes the state.
-func (h *ReviewToolHandler) markHeadAncestryOnly(ctx context.Context, client *githubapp.Client, projectID, repo string, number int, headSHA, reason string) {
+func (h *ReviewToolHandler) markHeadAncestryOnly(ctx context.Context, client *githubapp.Client, projectID, repo string, number int, headSHA string, evidence ReviewAncestryEvidence, reason string) {
 	if h.reviewGates != nil {
 		projectUUID, err := uuid.Parse(projectID)
 		if err != nil {
@@ -1772,7 +1773,7 @@ func (h *ReviewToolHandler) markHeadAncestryOnly(ctx context.Context, client *gi
 			}
 		} else {
 			subjectRef := fmt.Sprintf("%s#%d", repo, number)
-			_, gateErr := h.reviewGates.MarkAncestryOnly(ctx, projectUUID, "GitHubPullRequest", subjectRef, headSHA, reason)
+			_, gateErr := h.reviewGates.MarkAncestryOnly(ctx, projectUUID, "GitHubPullRequest", subjectRef, headSHA, evidence, reason)
 			switch {
 			case gateErr == nil:
 			case errors.Is(gateErr, ErrReviewGateNotFound):
@@ -1984,8 +1985,8 @@ func (h *ReviewToolHandler) requireCompleteDiffRead(ctx context.Context, client 
 	if len(files) == 0 {
 		state, stateErr := client.GetPullRequest(ctx, repo, number)
 		if stateErr == nil {
-			if reason, ok := h.ancestryOnlyMergeBack(ctx, client, repo, state, headSHA); ok {
-				h.markHeadAncestryOnly(ctx, client, projectID, repo, number, headSHA, reason)
+			if reason, evidence, ok := h.ancestryOnlyMergeBack(ctx, client, repo, state, headSHA); ok {
+				h.markHeadAncestryOnly(ctx, client, projectID, repo, number, headSHA, evidence, reason)
 				return nil, apperror.NewValidationf("github app tool: %s. There is nothing to review for this head; the reviewed check is approved, so do not submit a verdict", reason)
 			}
 		}
@@ -2194,6 +2195,23 @@ func reviewGateAncestryOnlySummary(gate *ReviewGate) string {
 		}
 	}
 	return "Ancestry-only merge-back: the head adds no content to the base."
+}
+
+// reviewGateAncestryInvalidatedSummary renders why an ancestry-only approval no
+// longer applies. It is the summary of the red check that replaces a stale
+// green when the pull request base moved after the approval was verified.
+func reviewGateAncestryInvalidatedSummary(gate *ReviewGate, currentBaseSHA string) string {
+	if gate != nil && gate.AncestryBaseSHA != "" {
+		current := currentBaseSHA
+		if current == "" {
+			current = "unknown"
+		}
+		return fmt.Sprintf("Ancestry-only approval is no longer valid: it was verified against base %s, but the pull request base is now %s. The head must be reviewed against the current base.", gate.AncestryBaseSHA, current)
+	}
+	if gate != nil && strings.HasPrefix(gate.StatusReason, reviewGateAncestryInvalidatedPrefix) {
+		return gate.StatusReason
+	}
+	return "Ancestry-only approval is no longer valid for the current base; the head must be reviewed again."
 }
 
 // boolArg reads a boolean tool argument. Models sometimes send "true" as a

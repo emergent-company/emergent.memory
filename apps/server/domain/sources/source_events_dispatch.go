@@ -287,7 +287,7 @@ func (d *SourceEventDispatcher) handlePullRequest(ctx context.Context, v *Verifi
 	if p.PullRequest.Merged || (p.PullRequest.State != "" && p.PullRequest.State != "open") {
 		return nil
 	}
-	if !p.IsRelevantPullRequestAction() && p.Action != "labeled" && p.Action != "unlabeled" {
+	if !p.IsRelevantPullRequestAction() && p.Action != "labeled" && p.Action != "unlabeled" && p.Action != "edited" {
 		return nil
 	}
 
@@ -310,6 +310,18 @@ func (d *SourceEventDispatcher) handlePullRequest(ctx context.Context, v *Verifi
 		// start one either. Without this a draft keeps the head the lane was
 		// created with for as long as it stays a draft, and a retry then
 		// re-dispatches a run the live head has already invalidated (#1822).
+		for _, src := range allowed {
+			if err := d.ensureReviewSubject(ctx, v, src, p, state, subject); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if p.Action == "edited" {
+		// An edit can retarget the base. The same head is then evaluated against
+		// a different tip, so an ancestry-only approval bound to the old base (or
+		// any pending review) must be refreshed. Refresh the review subject only;
+		// a pure edit does not warrant a new review run.
 		for _, src := range allowed {
 			if err := d.ensureReviewSubject(ctx, v, src, p, state, subject); err != nil {
 				return err
@@ -420,9 +432,18 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 			authorType = typ
 		}
 	}
+	// The live base tip comes from the fetched pull request, not the webhook
+	// payload: a replayed delivery carries the base as it was at delivery time,
+	// and the gate must compare against the current base.
+	baseSHA := strings.TrimSpace(p.PullRequest.Base.SHA)
+	if state != nil {
+		if sha := strings.TrimSpace(state.BaseSHA); sha != "" {
+			baseSHA = sha
+		}
+	}
 	props := map[string]any{
 		"repo": repoName, "pr_number": p.PullNumber(), "title": title,
-		"head_sha": headSHA, "base_sha": p.PullRequest.Base.SHA,
+		"head_sha": headSHA, "base_sha": baseSHA,
 		"state": p.PullRequest.State, "labels": reviewSubjectLabels(labels), "status": "open",
 		"author": authorLogin, "author_type": authorType,
 	}
@@ -440,6 +461,17 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 		if err != nil {
 			return fmt.Errorf("sources: ensure review gate: %w", err)
 		}
+		currentBaseSHA := ""
+		if state != nil {
+			currentBaseSHA = strings.TrimSpace(state.BaseSHA)
+		}
+		// An ancestry-only approval is bound to the base tip it was verified
+		// against. When that tip moves (retarget or force-push), the same head
+		// adds content relative to the live base, so a green check computed for
+		// the old base must not be reused. Ensure has reopened the gate; publish
+		// the required check red for this head so branch protection cannot read
+		// the stale green.
+		ancestryInvalidated := reviewGateAncestryInvalidated(gate, currentBaseSHA)
 		switch {
 		case gate == nil:
 		case gate.Status == ReviewGateUnapprovable:
@@ -449,6 +481,21 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 			if v != nil && v.App != nil {
 				if token, terr := d.mintToken(ctx, v.App, p.Installation.ID, repoName); terr == nil {
 					_ = d.newClient(d.apiBaseURL, token).CreateReviewedCheck(ctx, repoName, headSHA, "failure", "reviewed: unapprovable", reviewGateUnapprovableSummary(gate))
+				}
+			}
+		case ancestryInvalidated:
+			// The approval no longer holds for the live base. Republish the
+			// required check as a failure so the head keeps a green check only
+			// while the verified base still matches, then let the ordinary lane
+			// path collect a real review against the current base (#1910 review).
+			if v != nil && v.App != nil {
+				if token, terr := d.mintToken(ctx, v.App, p.Installation.ID, repoName); terr == nil {
+					_ = d.newClient(d.apiBaseURL, token).CreateReviewedCheck(ctx, repoName, headSHA, "failure", "reviewed: unapprovable", reviewGateAncestryInvalidatedSummary(gate, currentBaseSHA))
+				}
+			}
+			if len(gate.RequiredReviewers) > 0 {
+				if err := d.ensureReviewLanes(ctx, src, p, state, subject, headSHA, gate); err != nil {
+					return fmt.Errorf("sources: ensure review lanes: %w", err)
 				}
 			}
 		case gate.Status == ReviewGateAncestryOnly:

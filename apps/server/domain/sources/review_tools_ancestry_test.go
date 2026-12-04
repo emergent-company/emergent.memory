@@ -20,8 +20,9 @@ import (
 // pinned without a database, like fakeReviewGate does for the verdict branches
 // (#1406).
 type ancestryGateRecorder struct {
-	ancestry     []string
-	unapprovable []string
+	ancestry         []string
+	ancestryEvidence []ReviewAncestryEvidence
+	unapprovable     []string
 }
 
 func (f *ancestryGateRecorder) RecordVerdict(context.Context, uuid.UUID, string, string, string, string, string, string, string) (*ReviewGate, error) {
@@ -33,9 +34,13 @@ func (f *ancestryGateRecorder) MarkUnapprovable(_ context.Context, _ uuid.UUID, 
 	return &ReviewGate{Status: ReviewGateUnapprovable, StatusReason: reason}, nil
 }
 
-func (f *ancestryGateRecorder) MarkAncestryOnly(_ context.Context, _ uuid.UUID, _, _, _, reason string) (*ReviewGate, error) {
+func (f *ancestryGateRecorder) MarkAncestryOnly(_ context.Context, _ uuid.UUID, _, _, _ string, evidence ReviewAncestryEvidence, reason string) (*ReviewGate, error) {
 	f.ancestry = append(f.ancestry, reason)
-	return &ReviewGate{Status: ReviewGateAncestryOnly, StatusReason: reason}, nil
+	f.ancestryEvidence = append(f.ancestryEvidence, evidence)
+	return &ReviewGate{
+		Status: ReviewGateAncestryOnly, StatusReason: reason,
+		AncestryBaseSHA: evidence.BaseSHA, AncestryHeadTreeSHA: evidence.HeadTreeSHA,
+	}, nil
 }
 
 // ancestryCommit describes the tree and parents of one commit in the fake API.
@@ -121,6 +126,10 @@ func TestPRDiffAncestryOnlyMergeBackApprovesHead(t *testing.T) {
 	require.Len(t, gate.ancestry, 1, "the gate must record the ancestry-only approval")
 	require.Empty(t, gate.unapprovable)
 	require.Contains(t, gate.ancestry[0], "byte-identical to the base tip's tree")
+	require.Len(t, gate.ancestryEvidence, 1, "the approval must carry the verified evidence")
+	require.Equal(t, base, gate.ancestryEvidence[0].BaseSHA,
+		"the approval is bound to the base tip it was verified against")
+	require.Equal(t, "tree-dev", gate.ancestryEvidence[0].HeadTreeSHA)
 
 	output := checkBody["output"].(map[string]any)
 	require.Equal(t, "success", checkBody["conclusion"], "the required reviewed check is green")
