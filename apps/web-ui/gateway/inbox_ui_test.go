@@ -1069,3 +1069,61 @@ func TestUIInboxListPartial(t *testing.T) {
 		}
 	}
 }
+
+// TestInboxPageBundleRow renders the bundling path end-to-end: two or more
+// notifications sharing a related resource render one <details data-inbox-bundle>
+// listing every member (each keeping its own id="notification-<id>"), a
+// single-member group renders a plain row with no bundle wrapper, and grouping
+// none renders no bundle for any input. This is the render-level half of the
+// exactly-once invariant the pure helpers pin.
+func TestInboxPageBundleRow(t *testing.T) {
+	grouped := inboxView{
+		Scope: inboxScopeAll, Tab: inboxTabAll,
+		Notifications: []Notification{
+			{ID: "n1", Title: "Newer", RelatedResourceType: "graph_branch", RelatedResourceID: "br1", Read: true},
+			{ID: "n2", Title: "Older", RelatedResourceType: "graph_branch", RelatedResourceID: "br1", Read: false},
+		},
+	}
+	html := renderHTML(t, InboxPage(grouped))
+	if strings.Count(html, "data-inbox-bundle") != 1 {
+		t.Errorf("grouped notifications must render exactly one bundle, got %d", strings.Count(html, "data-inbox-bundle"))
+	}
+	if !strings.Contains(html, "data-bundle-key=") {
+		t.Error("bundle must carry a data-bundle-key")
+	}
+	for _, id := range []string{`id="notification-n1"`, `id="notification-n2"`} {
+		if !strings.Contains(html, id) {
+			t.Errorf("bundle must list every member, missing %s", id)
+		}
+	}
+
+	single := inboxView{
+		Scope:         inboxScopeAll,
+		Tab:           inboxTabAll,
+		Notifications: []Notification{{ID: "n1", Title: "Alone"}},
+	}
+	html = renderHTML(t, InboxPage(single))
+	if strings.Contains(html, "data-inbox-bundle") {
+		t.Error("a single-member group must render a plain row, not a bundle")
+	}
+	if !strings.Contains(html, `id="notification-n1"`) {
+		t.Error("single row must keep id=notification-<id>")
+	}
+
+	none := inboxView{
+		Scope:    inboxScopeAll,
+		Tab:      inboxTabAll,
+		Grouping: inboxGroupingNone,
+		Notifications: []Notification{
+			{ID: "n1", Title: "A", RelatedResourceType: "graph_branch", RelatedResourceID: "br1"},
+			{ID: "n2", Title: "B", RelatedResourceType: "graph_branch", RelatedResourceID: "br1"},
+		},
+	}
+	html = renderHTML(t, InboxPage(none))
+	if strings.Contains(html, "data-inbox-bundle") {
+		t.Error("grouping none must not render a bundle")
+	}
+	if strings.Count(html, `id="notification-`) != 2 {
+		t.Errorf("grouping none must render one row per notification, got %d", strings.Count(html, `id="notification-`))
+	}
+}
