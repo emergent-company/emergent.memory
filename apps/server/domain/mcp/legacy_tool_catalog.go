@@ -823,7 +823,8 @@ func staticEntityWriteToolDefinitions() []ToolDefinition {
 					},
 					"max_relationships_dropped": {
 						Type:        "integer",
-						Description: "Optional budget for action=merge (and preview): the most relationships the merge may drop. A drop is an edge internal to the absorbed object (a self-loop once its endpoint moves) or a repointed edge duplicating one that was already deleted. Omitted means no budget; pass 0 to require a lossless merge — it is refused with merge_would_drop_relationships and nothing is written. Must be >= 0.",
+						Description: "Optional budget for action=merge: the most relationships the merge may drop. A drop is an edge internal to the absorbed object (a self-loop once its endpoint moves) or a repointed edge duplicating one that was already deleted. Omitted means no budget; pass 0 to require a lossless merge — it is refused with merge_would_drop_relationships and nothing is written. Must be >= 0. Enforced by merge; preview accepts the same argument for replay but only reports the count, it does not refuse.",
+						Minimum:     intPtr(0),
 					},
 					"confirm": {
 						Type:        "boolean",

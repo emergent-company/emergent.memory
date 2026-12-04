@@ -61,8 +61,9 @@ type ObjectMergeRequest struct {
 	// (an edge internal to the absorbed object, or a repointed edge that
 	// duplicates one already deleted). Nil means no budget — the historical
 	// behaviour — so a caller that does not reason about drops is unaffected.
-	// A caller that does (the consolidation decider passes 0) gets a refusal
-	// instead of silent loss.
+	// A caller that does, and passes 0 so a lossy merge is refused rather than
+	// applied, is the intended use: the point of the budget is that an agent
+	// merging without a preview cannot lose an edge silently.
 	MaxRelationshipsDropped *int
 }
 
@@ -329,10 +330,13 @@ func (s *Service) MergeObjects(ctx context.Context, req *ObjectMergeRequest) (*O
 	if err != nil {
 		return nil, err
 	}
-	// The plan predicts the drops exactly, so refuse before opening the
-	// transaction. The same budget is re-checked against the actual count once
-	// the edges have moved, because an edge written between the plan and the
-	// lock could add a drop the plan never saw.
+	// Refuse before opening the transaction, using the plan's count. It agrees
+	// with the merge's own count unless a concurrent write lands between the
+	// two reads, so the cheap pre-check is exact in the common case and can only
+	// over-count in a race (a spurious refusal, never a silent loss). The budget
+	// is re-checked against the actual count once the edges have moved, because
+	// an edge written between the plan and the lock could also add a drop the
+	// plan never saw.
 	if err := checkRelationshipDropBudget(req.MaxRelationshipsDropped, plan.RelationshipsDropped); err != nil {
 		return nil, err
 	}
