@@ -197,11 +197,19 @@ func TestStageCandidate_AutoApplyExemptFromQueueCap(t *testing.T) {
 	require.Equal(t, ProposalStatusApplied, status)
 }
 
-// TestCountPendingProposals_CountsApplying pins the depth semantics: a proposal
-// being applied is not a decision yet. Counting only `pending` let a queue read
-// 0 while an apply was in flight, resolve the project's inbox row, and then have
-// the apply fail behind a resolved row that nothing reopens.
-func TestCountPendingProposals_CountsApplying(t *testing.T) {
+// TestProposalDepthCounts pins the two counts apart, because they answer
+// different questions and one answer must not be used for the other.
+//
+// Depth (`CountUndecidedProposals`, what the notification title reports) counts
+// `applying`: a decision has not been made yet. Counting only `pending` let a
+// queue read 0 while an apply was in flight, resolve the project's inbox row,
+// and then have the apply fail behind a resolved row that nothing reopens.
+//
+// The cap (`CountPendingProposals`) counts only `pending`: it bounds work sitting
+// in the queue. Counting `applying` there would let a crashed apply hold a slot
+// until someone opened the proposals list — the only place the stale sweep runs —
+// and freeze background capture in the meantime.
+func TestProposalDepthCounts(t *testing.T) {
 	repo, db := newTestRepo(t)
 	ctx := context.Background()
 	_, projectID := seedProject(t, db)
@@ -220,9 +228,13 @@ func TestCountPendingProposals_CountsApplying(t *testing.T) {
 		ProposalStatusApplying, projectID)
 	require.NoError(t, err)
 
-	n, err := repo.CountPendingProposals(ctx, pid)
+	depth, err := repo.CountUndecidedProposals(ctx, pid)
 	require.NoError(t, err)
-	require.Equal(t, 1, n, "an in-flight apply still counts as undecided work")
+	require.Equal(t, 1, depth, "an in-flight apply is still undecided work")
+
+	queued, err := repo.CountPendingProposals(ctx, pid)
+	require.NoError(t, err)
+	require.Zero(t, queued, "an in-flight apply does not consume a queue slot")
 }
 
 // TestStageCandidate_AutoApplyAnnouncesSkillNotProposal pins the other half of

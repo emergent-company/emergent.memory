@@ -31,17 +31,17 @@ type ProposalResolver interface {
 	ResolveSkillProposal(ctx context.Context, projectID, proposalID string, remaining int) error
 }
 
-// pendingProposalDepth reads how many proposals the project still has waiting.
-// -1 means the read failed: a notification then states no number rather than
-// claim an empty queue, and a resolver leaves its row alone rather than clear
-// work that may still be real. Every caller on the notify/resolve path shares
-// this, so the count a title reports and the count a decision measures against
-// cannot disagree.
+// pendingProposalDepth reads how many proposals the project still has undecided
+// (staged or being applied). -1 means the read failed: a notification then
+// states no number rather than claim an empty queue, and a resolver leaves its
+// row alone rather than clear work that may still be real. Every caller on the
+// notify/resolve path shares this, so the count a title reports and the count a
+// decision measures against cannot disagree.
 func pendingProposalDepth(ctx context.Context, repo *Repository, log *slog.Logger, projectID uuid.UUID) int {
 	if repo == nil {
 		return -1
 	}
-	n, err := repo.CountPendingProposals(ctx, projectID)
+	n, err := repo.CountUndecidedProposals(ctx, projectID)
 	if err != nil {
 		log.Warn("failed to count pending skill proposals",
 			logger.Error(err),

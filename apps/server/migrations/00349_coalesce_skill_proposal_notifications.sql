@@ -83,7 +83,8 @@ WHERE n.event_key = 'skill.proposal.staged'
 -- 4. Turn the surviving legacy row into the project's queue row, carrying the
 --    depth the notifier would have written. The depth counts `applying` too: an
 --    apply is not a decision yet, and the notifier's count does the same (see
---    Repository.CountPendingProposals).
+--    Repository.CountUndecidedProposals — not CountPendingProposals, which is
+--    the staging cap and deliberately counts only queued work).
 UPDATE kb.notifications AS n
 SET group_key = 'skill.proposals:' || n.project_id::text,
     title = CASE
