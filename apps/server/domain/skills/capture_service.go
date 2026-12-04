@@ -56,8 +56,14 @@ type RunTranscriptReader interface {
 // ProposalNotifier is an optional hook for delivering an inbox notification
 // when a proposal is staged. Wiring is deliberately optional so the core loop
 // works without the notifications domain.
+//
+// pending is how many proposals the project still has waiting after this one was
+// staged, so the notification can report the queue depth instead of pretending
+// each proposal is a separate event (106 rows for 106 proposals is what filled a
+// real inbox). pending is -1 when the caller could not read the queue, and the
+// notification must then avoid stating a number rather than claim an empty one.
 type ProposalNotifier interface {
-	NotifySkillProposal(ctx context.Context, projectID, agentName, proposalID, kind, name string)
+	NotifySkillProposal(ctx context.Context, projectID, agentName, proposalID, kind, name string, pending int)
 }
 
 // AfterRunInput carries the run facts the executor already has. The capture
@@ -640,6 +646,31 @@ func (s *CaptureService) stageCandidate(ctx context.Context, review *SkillReview
 		}
 	}
 
+	// A candidate that auto-applies never accumulates in the review queue, so
+	// the depth cap only applies to one that will stay pending: refusing to
+	// learn a high-confidence skill because someone else's queue is full would
+	// be a spurious drop. Compute the decision once here and reuse it after the
+	// insert, so the cap and the apply branch cannot disagree.
+	autoApply := s.proposals != nil && s.autoApplyAllowed(ctx, review, *cfg, p, target, norm)
+	if !autoApply {
+		// Queue-depth cap. Capture is a background producer with no human in
+		// the loop, so an undrained review queue grows without bound — one
+		// candidate per completed run, forever. Past the cap the reviewer, not
+		// the model, is the bottleneck, so the candidate is dropped instead of
+		// queued behind a list nobody is reading.
+		queued, err := s.repo.CountPendingProposals(ctx, review.ProjectID)
+		if err != nil {
+			s.log.Warn("skill capture: pending-proposal count failed; staging anyway", logger.Error(err))
+		} else if queued >= norm.MaxPending {
+			s.log.Info("skill capture: pending proposal queue is full; candidate dropped",
+				slog.String("project_id", review.ProjectID.String()),
+				slog.String("name", c.Name),
+				slog.Int("pending", queued),
+				slog.Int("max_pending", norm.MaxPending))
+			return false
+		}
+	}
+
 	// Insert first: auto-apply is recorded on the same audit row, and a crash
 	// between insert and apply leaves a visible pending proposal, never a lost
 	// lesson.
@@ -648,7 +679,7 @@ func (s *CaptureService) stageCandidate(ctx context.Context, review *SkillReview
 		return false
 	}
 
-	if s.proposals != nil && s.autoApplyAllowed(ctx, review, *cfg, p, target, norm) {
+	if autoApply {
 		if _, err := s.proposals.Apply(ctx, p, nil, true); err != nil {
 			s.log.Warn("skill capture: auto-apply failed; proposal marked failed",
 				slog.String("name", p.Name), logger.Error(err))
@@ -657,7 +688,11 @@ func (s *CaptureService) stageCandidate(ctx context.Context, review *SkillReview
 	}
 
 	if s.notifier != nil {
-		s.notifier.NotifySkillProposal(ctx, p.ProjectID.String(), agentName, p.ID.String(), p.Kind, p.Name)
+		// Re-read the queue after the insert: an auto-applied row never became
+		// pending, and a concurrent staging may have landed since the cap check.
+		// A failed read is reported as -1 ("unknown"), never as an empty queue.
+		s.notifier.NotifySkillProposal(ctx, p.ProjectID.String(), agentName, p.ID.String(), p.Kind, p.Name,
+			pendingProposalDepth(ctx, s.repo, s.log, p.ProjectID))
 	}
 	return true
 }

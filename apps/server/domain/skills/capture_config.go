@@ -46,6 +46,14 @@ type ProjectSkillCaptureConfig struct {
 	MaxCandidates int `json:"maxCandidates,omitempty"`
 	// MaxSkillBytes bounds a captured skill's content size.
 	MaxSkillBytes int `json:"maxSkillBytes,omitempty"`
+	// MaxPending caps how many pending proposals one project may accumulate.
+	// A suggest-mode project whose queue nobody drains would otherwise stage
+	// one candidate per completed agent run forever, which is how a project
+	// reached 99 open proposals and 106 inbox rows in five days. At the cap
+	// capture stops staging: a candidate is dropped (and logged) rather than
+	// queued behind a review list that is already the bottleneck. 0 means the
+	// default (defaultMaxPending).
+	MaxPending int `json:"maxPending,omitempty"`
 	// Linter enables the advisory linter (default true). The security scan is
 	// deliberately not configurable: it is an unconditional hard gate on every
 	// staged candidate.
@@ -83,10 +91,14 @@ type AgentSkillCapture struct {
 
 // Defaults for the normalized policy.
 const (
-	defaultNudgeInterval         = 3
-	defaultMaxInputTokens        = 12000
-	defaultMaxCandidates         = 3
-	defaultMaxSkillBytes         = 32 * 1024
+	defaultNudgeInterval  = 3
+	defaultMaxInputTokens = 12000
+	defaultMaxCandidates  = 3
+	defaultMaxSkillBytes  = 32 * 1024
+	// defaultMaxPending is the pending-proposal queue depth at which capture
+	// stops staging. It is a queue bound, not a quality bar: the reviewer is the
+	// bottleneck, so past it more candidates only make the list longer.
+	defaultMaxPending            = 50
 	defaultMinApprovedBeforeAuto = 1
 	defaultAutoApplyConfidence   = 0.80
 	defaultAutoCreatesPerDay     = 1
@@ -123,6 +135,9 @@ func (c ProjectSkillCaptureConfig) Normalized() ProjectSkillCaptureConfig {
 	}
 	if out.MaxSkillBytes <= 0 {
 		out.MaxSkillBytes = defaultMaxSkillBytes
+	}
+	if out.MaxPending <= 0 {
+		out.MaxPending = defaultMaxPending
 	}
 	if out.Linter == nil {
 		v := true
@@ -239,6 +254,7 @@ func ValidateProjectSkillCapture(c *ProjectSkillCaptureConfig) error {
 		"maxInputTokens":        c.MaxInputTokens,
 		"maxCandidates":         c.MaxCandidates,
 		"maxSkillBytes":         c.MaxSkillBytes,
+		"maxPending":            c.MaxPending,
 		"minApprovedBeforeAuto": c.MinApprovedBeforeAuto,
 		"autoCreatesPerDay":     c.AutoCreatesPerDay,
 		"autoPatchesPerDay":     c.AutoPatchesPerDay,

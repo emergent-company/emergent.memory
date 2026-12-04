@@ -17,12 +17,14 @@ import (
 type recordingProposalResolver struct {
 	projects  []string
 	proposals []string
+	remaining []int
 	err       error
 }
 
-func (r *recordingProposalResolver) ResolveSkillProposal(_ context.Context, projectID, proposalID string) error {
+func (r *recordingProposalResolver) ResolveSkillProposal(_ context.Context, projectID, proposalID string, remaining int) error {
 	r.projects = append(r.projects, projectID)
 	r.proposals = append(r.proposals, proposalID)
+	r.remaining = append(r.remaining, remaining)
 	return r.err
 }
 
@@ -44,6 +46,8 @@ func TestResolveProposalCallsResolverAndSwallowsFailure(t *testing.T) {
 	svc.resolveProposal(ctx, p)
 	require.Equal(t, []string{p.ProjectID.String()}, rec.projects)
 	require.Equal(t, []string{p.ID.String()}, rec.proposals)
+	require.Equal(t, []int{-1}, rec.remaining,
+		"a service with no repository cannot know the depth and must report unknown")
 
 	failing := &recordingProposalResolver{err: errors.New("notifications down")}
 	svc.SetResolver(failing)
@@ -79,6 +83,7 @@ func TestProposal_DecisionResolvesStagedNotification(t *testing.T) {
 	_, err := proposals.Approve(ctx, pid, create.ID, uuid.New(), "")
 	require.NoError(t, err)
 	require.Equal(t, []string{create.ID.String()}, resolver.proposals)
+	require.Equal(t, []int{0}, resolver.remaining, "the only pending proposal was just approved")
 
 	reject := &SkillProposal{
 		ProjectID:   pid,
@@ -95,4 +100,5 @@ func TestProposal_DecisionResolvesStagedNotification(t *testing.T) {
 	require.NoError(t, proposals.Reject(ctx, pid, reject.ID, uuid.New(), "not useful"))
 	assert.Equal(t, []string{create.ID.String(), reject.ID.String()}, resolver.proposals)
 	assert.Equal(t, []string{projectID, projectID}, resolver.projects)
+	assert.Equal(t, []int{0, 0}, resolver.remaining)
 }
