@@ -65,6 +65,7 @@ var Module = fx.Module("agents",
 		RegisterShareRoutes,
 		RegisterA2ARoutes,
 		registerAgentTriggers,
+		registerReactionMarkerBackfill,
 		configureAgentRunRecovery,
 		registerOrphanRecovery,
 		registerWorkerPool,
@@ -420,6 +421,27 @@ func registerOrphanRecovery(lc fx.Lifecycle, repo *Repository, sandboxStore *san
 				)
 			} else if n > 0 {
 				log.Warn("recovered orphaned sandbox rows on startup", slog.Int("count", n))
+			}
+			return nil
+		},
+	})
+}
+
+// registerReactionMarkerBackfill stamps the derived-reaction marker on runtime
+// subscriptions a pre-#1898 blueprint apply wrote without it (#1903). Without
+// the marker, deleting the definition's last rule cannot tell that config from
+// one the operator authored directly on the runtime row, so the stale listener
+// survives. Best-effort: a failure is logged and startup continues.
+func registerReactionMarkerBackfill(lc fx.Lifecycle, repo *Repository, log *slog.Logger) {
+	lc.Append(fx.Hook{
+		OnStart: func(ctx context.Context) error {
+			marked, err := backfillDerivedReactionMarkers(ctx, repo, log)
+			if err != nil {
+				log.Warn("failed to backfill derived reaction markers on startup",
+					slog.String("error", err.Error()),
+				)
+			} else if marked > 0 {
+				log.Info("backfilled derived reaction markers on startup", slog.Int("count", marked))
 			}
 			return nil
 		},

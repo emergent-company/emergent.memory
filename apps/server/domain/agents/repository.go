@@ -1426,6 +1426,23 @@ func (r *Repository) FindAgentsByDefinitionID(ctx context.Context, projectID, de
 	return agents, nil
 }
 
+// ListAgentDefinitionsWithWorkRules returns every definition that carries at
+// least one object-work rule. The one-time derived-reaction marker backfill
+// (#1903) uses it to visit only the definitions a pre-#1898 hand-rolled
+// derivation could have written a runtime subscription for; a definition with
+// no rules is never touched.
+func (r *Repository) ListAgentDefinitionsWithWorkRules(ctx context.Context) ([]*AgentDefinition, error) {
+	var defs []*AgentDefinition
+	if err := r.db.NewSelect().Model(&defs).
+		Where("jsonb_typeof(work_config->'objectRules') = 'array'").
+		Where("jsonb_array_length(work_config->'objectRules') > 0").
+		OrderExpr("id ASC").
+		Scan(ctx); err != nil {
+		return nil, err
+	}
+	return defs, nil
+}
+
 // FindRuntimeAgentForDefinition returns the kb.agents row that owns def's
 // definition link in projectID, or nil when the definition owns none. It is the
 // read half of CreateRuntimeAgentForDefinition's conflict recovery and of the
