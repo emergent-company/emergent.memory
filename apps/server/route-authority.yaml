@@ -255,6 +255,10 @@ routes:
       path: /api/admin/sandbox-images/:id
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
+    - method: PATCH
+      path: /api/admin/sandbox-images/:id
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember
     - method: GET
       path: /api/agent-definitions
       level: project-member
