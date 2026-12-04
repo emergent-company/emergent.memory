@@ -244,6 +244,39 @@ func TestWorkInsightsDefaultState(t *testing.T) {
 	}
 }
 
+// TestWorkInsightsDwellShareColumnAligned pins the dwell table's share column
+// (#1931): every row carries the same fixed-length bar track and a fixed-width,
+// right-aligned percentage label. Without the fixed label the text width ("0%"
+// vs "100%") shifts the right-aligned row, so the bar tracks never line up.
+func TestWorkInsightsDwellShareColumnAligned(t *testing.T) {
+	f := &fakeMemory{workItemStats: workInsightsFixture(30)}
+	rec := workInsightsGet(t, f, "/work/insights", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	start := strings.Index(body, `data-testid="work-insights-dwell"`)
+	if start < 0 {
+		t.Fatal("no dwell table")
+	}
+	table := body[start:]
+	if end := strings.Index(table, "</table>"); end >= 0 {
+		table = table[:end]
+	}
+
+	const track = `class="h-1.5 w-16 overflow-hidden rounded-full bg-base-content/10"`
+	const label = `class="w-10 text-right tabular-nums"`
+	if got, want := strings.Count(table, track), 5; got != want {
+		t.Errorf("fixed-length share tracks = %d, want %d (one per phase)", got, want)
+	}
+	if got, want := strings.Count(table, label), 5; got != want {
+		t.Errorf("fixed-width share labels = %d, want %d (one per phase)", got, want)
+	}
+	if !strings.Contains(table, `w-10 text-right tabular-nums">34%<`) {
+		t.Errorf("in_progress share label is not a fixed-width right-aligned percentage")
+	}
+}
+
 // insightsFeedRowDates returns the data-date of each feed row whose markup
 // carries marker, in document order. It exists so a layout assertion can compare
 // the two renderings of the same page rather than just counting them.
