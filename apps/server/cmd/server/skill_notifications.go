@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/emergent-company/emergent.memory/domain/notifications"
@@ -177,23 +178,35 @@ func newSkillProposalResolver(svc *notifications.Service) skills.ProposalResolve
 // shrinks, and left alone when the depth could not be read.
 func (n *proposalResolver) ResolveSkillProposal(ctx context.Context, projectID, proposalID string, remaining int) error {
 	groupKey := skillProposalGroupKey(projectID)
+
+	// The ungrouped row this proposal raised before the queue was coalesced still
+	// names it, and the group reconcile below can never reach it. Clearing it is
+	// a no-op for rows written since, and it covers the rolling-deploy window in
+	// which an old replica writes one last per-proposal row (migration 00349 does
+	// the bulk backfill).
+	var legacyErr error
+	if _, err := n.svc.ResolveUngroupedResource(ctx, projectID,
+		taxonomy.EventSkillProposalStaged, skillResourceType, proposalID); err != nil {
+		legacyErr = err
+	}
+
+	var groupErr error
 	switch {
 	case remaining < 0:
 		// Unknown depth. Resolving here would clear an item that may still name
 		// real work, and staging will correct the row on the next candidate.
-		return nil
 	case remaining == 0:
-		_, err := n.svc.ResolveProjectGroup(ctx, projectID, groupKey)
-		return err
+		_, groupErr = n.svc.ResolveProjectGroup(ctx, projectID, groupKey)
 	default:
 		// The count is the only thing that changed: keep the member's read mark,
 		// its row's message and the structured detail of the last candidate.
 		details, err := json.Marshal(map[string]any{"pending": remaining})
 		if err != nil {
-			return err
+			groupErr = err
+			break
 		}
-		_, err = n.svc.UpdateProjectGroup(ctx, projectID, groupKey,
+		_, groupErr = n.svc.UpdateProjectGroup(ctx, projectID, groupKey,
 			skillProposalQueueTitle(remaining), "", details)
-		return err
 	}
+	return errors.Join(legacyErr, groupErr)
 }

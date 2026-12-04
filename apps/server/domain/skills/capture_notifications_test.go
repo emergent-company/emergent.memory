@@ -142,9 +142,93 @@ func TestStageCandidate_StopsAtPendingQueueCap(t *testing.T) {
 	require.Equal(t, queueCap+1, proposals.calls[0].pending)
 }
 
-// when the proposal is auto-applied, the store's create announcement is the one
-// notification and no staged event is written for the same proposal — one
-// capture never produces two rows.
+// TestStageCandidate_AutoApplyExemptFromQueueCap pins the exemption the cap
+// needs: an auto-appliable candidate never accumulates in the queue, so a full
+// queue must not silently drop a high-confidence lesson that would have been
+// applied immediately.
+func TestStageCandidate_AutoApplyExemptFromQueueCap(t *testing.T) {
+	repo, db := newTestRepo(t)
+	agentName := "coding"
+	proposals := &recordingProposalNotifier{}
+	cs := newCaptureTestService(t, repo, proposals)
+	cs.SetProposalService(NewProposalService(repo, slog.Default()))
+
+	_, projectID := seedProject(t, db)
+	pid := uuid.MustParse(projectID)
+	agentID := uuid.New()
+	review := seedReview(t, repo, pid, agentID, agentName)
+
+	// Earned trust: a previously approved proposal unlocks auto-apply for this
+	// agent (backdated, so it does not consume today's per-agent apply cap).
+	_, err := db.ExecContext(context.Background(),
+		`INSERT INTO kb.skill_proposals
+			(project_id, agent_id, agent_name, kind, name, description, content, status, auto_applied, applied_at)
+		 VALUES (?, ?, ?, 'create', 'coding.previous', 'd', 'c', 'applied', false, now() - interval '3 days')`,
+		projectID, agentID, agentName)
+	require.NoError(t, err)
+
+	// The review queue is already at its cap.
+	require.NoError(t, repo.CreateProposal(context.Background(), &SkillProposal{
+		ProjectID:   pid,
+		AgentName:   agentName,
+		Kind:        ProposalKindCreate,
+		Name:        "coding.queued",
+		Description: "already waiting",
+		Content:     "# Queued\n",
+	}))
+
+	cfg := &ProjectSkillCaptureConfig{Mode: SkillCaptureAuto, AutoApply: true, MaxPending: 1}
+	c := reviewCandidate{
+		Action:      ProposalKindCreate,
+		Name:        "exempt-from-cap",
+		Description: "Applied immediately, so it never joins the queue",
+		Content:     "# Exempt\n\nApply now instead of queueing.\n",
+		Confidence:  0.95,
+	}
+
+	staged := cs.stageCandidate(context.Background(), review, cfg, c, map[string]*Skill{}, agentName)
+	require.True(t, staged, "an auto-applied candidate is exempt from the pending queue cap")
+	require.Empty(t, proposals.calls, "it was applied, not left pending")
+
+	var status string
+	require.NoError(t, db.NewRaw(
+		`SELECT status FROM kb.skill_proposals WHERE project_id = ? AND name = ?`,
+		projectID, "coding.exempt-from-cap").Scan(context.Background(), &status))
+	require.Equal(t, ProposalStatusApplied, status)
+}
+
+// TestCountPendingProposals_CountsApplying pins the depth semantics: a proposal
+// being applied is not a decision yet. Counting only `pending` let a queue read
+// 0 while an apply was in flight, resolve the project's inbox row, and then have
+// the apply fail behind a resolved row that nothing reopens.
+func TestCountPendingProposals_CountsApplying(t *testing.T) {
+	repo, db := newTestRepo(t)
+	ctx := context.Background()
+	_, projectID := seedProject(t, db)
+	pid := uuid.MustParse(projectID)
+
+	require.NoError(t, repo.CreateProposal(ctx, &SkillProposal{
+		ProjectID:   pid,
+		AgentName:   "coding",
+		Kind:        ProposalKindCreate,
+		Name:        "coding.in-flight",
+		Description: "being applied right now",
+		Content:     "# In flight\n",
+	}))
+	_, err := db.ExecContext(ctx,
+		`UPDATE kb.skill_proposals SET status = ? WHERE project_id = ?`,
+		ProposalStatusApplying, projectID)
+	require.NoError(t, err)
+
+	n, err := repo.CountPendingProposals(ctx, pid)
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "an in-flight apply still counts as undecided work")
+}
+
+// TestStageCandidate_AutoApplyAnnouncesSkillNotProposal pins the other half of
+// the auto-apply path: when the proposal is auto-applied, the store's create
+// announcement is the one notification and no staged event is written for the
+// same proposal — one capture never produces two rows.
 func TestStageCandidate_AutoApplyAnnouncesSkillNotProposal(t *testing.T) {
 	repo, db := newTestRepo(t)
 	notifications := &recordingNotifier{}

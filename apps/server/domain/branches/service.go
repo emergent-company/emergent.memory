@@ -202,7 +202,9 @@ func (s *Service) Delete(ctx context.Context, id, projectID string) error {
 	// had already been deleted. Best-effort — the delete has committed, and a
 	// stale inbox row is not a failed delete. The resolver logs its own failure.
 	if s.notifications != nil {
-		_ = s.notifications.ResolveByBranch(ctx, projectID, id)
+		// WithoutCancel: the delete has committed, so a client that walked away
+		// must not cancel the resolve and leave the row demanding action forever.
+		_ = s.notifications.ResolveByBranch(context.WithoutCancel(ctx), projectID, id)
 	}
 
 	return nil

@@ -208,10 +208,81 @@ func TestSkillProposalQueue_OneRowPerProject(t *testing.T) {
 	require.Contains(t, rows[0].Message, "coding.gamma", "a count-only correction keeps the last candidate")
 	require.Nil(t, rows[0].ActionStatus)
 
+	// A per-proposal row written before the queue existed is resolved by the
+	// decision that settles its proposal, while the queue row it shares a
+	// related_resource_id with is left alone: the legacy resolve requires
+	// group_key IS NULL, so a group reconcile and a legacy cleanup can never
+	// clear each other's row.
+	_, err = db.NewRaw(`INSERT INTO kb.notifications
+			(project_id, user_id, title, message, severity, importance, scope,
+			 requires_action, event_key, related_resource_type, related_resource_id)
+		VALUES (?, ?, 'Skill proposal ready for review', 'coding wants to learn "coding.gamma"',
+			'info', 'important', 'project', true, ?, 'skill', ?)`,
+		projectID, memberID, taxonomy.EventSkillProposalStaged, p3).Exec(ctx)
+	require.NoError(t, err)
+	require.NoError(t, resolver.ResolveSkillProposal(ctx, projectID, p3, 2))
+
+	rows = list()
+	require.Len(t, rows, 2)
+	var queueRow, legacyRow *notifications.Notification
+	for i := range rows {
+		if rows[i].GroupKey != nil {
+			queueRow = &rows[i]
+		} else {
+			legacyRow = &rows[i]
+		}
+	}
+	require.NotNil(t, queueRow)
+	require.NotNil(t, legacyRow)
+	require.Nil(t, queueRow.ActionStatus,
+		"resolving a legacy row must not resolve the queue it points at")
+	require.Equal(t, "2 skill proposals waiting for review", queueRow.Title)
+	require.NotNil(t, legacyRow.ActionStatus,
+		"the pre-queue per-proposal row is cleared when its proposal is decided")
+	require.Equal(t, "resolved", *legacyRow.ActionStatus)
+
+	// An unreadable depth leaves the queue row exactly as it is: no count, no
+	// state change, no resolve. Staging corrects it on the next candidate.
+	_, err = db.NewRaw(`UPDATE kb.notifications SET read = false WHERE group_key IS NOT NULL AND project_id = ?`, projectID).Exec(ctx)
+	require.NoError(t, err)
+	require.NoError(t, resolver.ResolveSkillProposal(ctx, projectID, p2, -1))
+	rows = list()
+	for _, row := range rows {
+		if row.GroupKey == nil {
+			continue
+		}
+		require.Equal(t, "2 skill proposals waiting for review", row.Title,
+			"an unknown depth must not rewrite the title")
+		require.False(t, row.Read, "an unknown depth must not reopen the queue")
+		require.Nil(t, row.ActionStatus, "an unknown depth must not resolve the queue")
+	}
+
+	// An unknown depth states no number: a producer that could not read its own
+	// queue must not announce a count it does not know, and must not publish a
+	// stale one from the previous staging.
+	notifier.NotifySkillProposal(ctx, projectID, "coding", uuid.NewString(), "create", "coding.delta", -1)
+	rows = list()
+	for _, row := range rows {
+		if row.GroupKey == nil {
+			continue
+		}
+		require.Equal(t, "Skill proposals waiting for review", row.Title)
+		var deltaDetails map[string]any
+		require.NoError(t, json.Unmarshal(row.Details, &deltaDetails))
+		_, hasPending := deltaDetails["pending"]
+		require.False(t, hasPending, "an unknown depth must not publish a count")
+	}
+
 	// The last decision resolves the row.
 	require.NoError(t, resolver.ResolveSkillProposal(ctx, projectID, p3, 0))
 	rows = list()
-	require.Len(t, rows, 1)
-	require.NotNil(t, rows[0].ActionStatus)
-	require.Equal(t, "resolved", *rows[0].ActionStatus)
+	var resolved *notifications.Notification
+	for i := range rows {
+		if rows[i].GroupKey != nil {
+			resolved = &rows[i]
+		}
+	}
+	require.NotNil(t, resolved)
+	require.NotNil(t, resolved.ActionStatus)
+	require.Equal(t, "resolved", *resolved.ActionStatus)
 }

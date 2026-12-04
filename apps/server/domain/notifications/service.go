@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/uptrace/bun"
+
 	"github.com/emergent-company/emergent.memory/domain/events"
 	"github.com/emergent-company/emergent.memory/domain/notifications/taxonomy"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -424,6 +426,12 @@ func (s *Service) ResolveByBranch(ctx context.Context, projectID, branchID strin
 	return s.repo.ResolveByBranch(ctx, projectID, branchID)
 }
 
+// ResolveByBranchTx resolves a branch's rows inside the caller's transaction, so
+// a branch removal and the notification cleanup commit or roll back together.
+func (s *Service) ResolveByBranchTx(ctx context.Context, db bun.IDB, projectID, branchID string) error {
+	return s.repo.ResolveByBranchTx(ctx, db, projectID, branchID)
+}
+
 // ResolveResource marks actionable notifications referencing a resource as
 // resolved, returning how many were affected. The update is scoped to the
 // project so a resolve-resource call cannot resolve another project's
@@ -445,4 +453,11 @@ func (s *Service) UpdateProjectGroup(ctx context.Context, projectID, groupKey, t
 // zero, so the row cannot outlive the work it names.
 func (s *Service) ResolveProjectGroup(ctx context.Context, projectID, groupKey string) (int64, error) {
 	return s.repo.ResolveProjectGroup(ctx, projectID, groupKey)
+}
+
+// ResolveUngroupedResource clears the ungrouped row a pre-coalescing release
+// raised for one produced item. It never touches a grouped (queue) row, so it is
+// safe to run beside a group reconcile that owns the same resource id.
+func (s *Service) ResolveUngroupedResource(ctx context.Context, projectID, eventKey, resourceType, resourceID string) (int64, error) {
+	return s.repo.ResolveUngroupedResource(ctx, projectID, eventKey, resourceType, resourceID)
 }

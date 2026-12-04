@@ -193,15 +193,21 @@ func (r *Repository) ListProposals(ctx context.Context, projectID uuid.UUID, sta
 	return out, nil
 }
 
-// CountPendingProposals returns how many proposals in the project are waiting
-// for a human decision. It is both the depth the staged-proposal notification
-// reports and the number the staging cap is measured against, so the two cannot
-// disagree about how full the queue is.
+// CountPendingProposals returns how many proposals in the project are undecided:
+// waiting for a human decision, plus the ones currently being applied. It is both
+// the depth the staged-proposal notification reports and the number the staging
+// cap is measured against, so the two cannot disagree about how full the queue is.
+//
+// `applying` counts because it is not a decision yet. A crashed or failed apply
+// returns the proposal to `pending`, so a queue that counted only `pending` could
+// read 0 while an apply was in flight, resolve the project's notification, and
+// then have the apply fail behind a resolved row that nothing reopens. A
+// successful apply re-runs the resolver, which then sees the real 0.
 func (r *Repository) CountPendingProposals(ctx context.Context, projectID uuid.UUID) (int, error) {
 	n, err := r.db.NewSelect().
 		TableExpr("kb.skill_proposals AS sp").
 		Where("sp.project_id = ?", projectID).
-		Where("sp.status = ?", ProposalStatusPending).
+		Where("sp.status IN (?)", bun.In([]string{ProposalStatusPending, ProposalStatusApplying})).
 		Count(ctx)
 	if err != nil {
 		return 0, apperror.NewInternal("failed to count pending skill proposals", err)

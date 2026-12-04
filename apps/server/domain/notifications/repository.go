@@ -816,7 +816,15 @@ func (r *Repository) ListProjectMemberUserIDs(ctx context.Context, projectID str
 // staging branch as resolved. Called after a merge so review-ready alerts stop
 // demanding action once their branch is merged.
 func (r *Repository) ResolveByBranch(ctx context.Context, projectID, branchID string) error {
-	_, err := r.db.NewUpdate().
+	return r.ResolveByBranchTx(ctx, r.db, projectID, branchID)
+}
+
+// ResolveByBranchTx is ResolveByBranch bound to a caller's executor, so a branch
+// that is being removed can resolve its rows in the same transaction as the
+// removal: if the resolve fails the deletion rolls back and the next sweep pass
+// retries, instead of leaving rows that name a branch no one can ever find again.
+func (r *Repository) ResolveByBranchTx(ctx context.Context, db bun.IDB, projectID, branchID string) error {
+	_, err := db.NewUpdate().
 		Model((*Notification)(nil)).
 		Set("action_status = ?", "resolved").
 		Set("action_status_at = ?", time.Now()).
@@ -883,9 +891,43 @@ func (r *Repository) ResolveProjectGroup(ctx context.Context, projectID, groupKe
 		Where("group_key = ?", groupKey).
 		Where("requires_action = true").
 		Where("action_status IS NULL").
+		Where("cleared_at IS NULL").
 		Exec(ctx)
 	if err != nil {
 		r.log.Error("failed to resolve notification group", logger.Error(err))
+		return 0, apperror.NewDatabase("Database operation failed", err)
+	}
+	count, _ := result.RowsAffected()
+	return count, nil
+}
+
+// ResolveUngroupedResource clears the ungrouped row an earlier release raised for
+// one produced item. Those rows have no group_key (they predate a coalesced
+// queue), so a group reconcile never reaches them; this is the self-healing half
+// of migration 00349's one-off backfill, covering rows written by an old replica
+// during a rolling deploy.
+//
+// It deliberately requires group_key IS NULL. A coalesced row points its
+// related_resource_id at the item that refreshed it last, so a resolve by
+// resource id alone would clear the whole queue when that one item was decided
+// ahead of the others.
+func (r *Repository) ResolveUngroupedResource(ctx context.Context, projectID, eventKey, resourceType, resourceID string) (int64, error) {
+	result, err := r.db.NewUpdate().
+		Model((*Notification)(nil)).
+		Set("action_status = ?", "resolved").
+		Set("action_status_at = ?", time.Now()).
+		Set("updated_at = ?", time.Now()).
+		Where("project_id = ?", projectID).
+		Where("event_key = ?", eventKey).
+		Where("related_resource_type = ?", resourceType).
+		Where("related_resource_id = ?", resourceID).
+		Where("group_key IS NULL").
+		Where("requires_action = true").
+		Where("action_status IS NULL").
+		Where("cleared_at IS NULL").
+		Exec(ctx)
+	if err != nil {
+		r.log.Error("failed to resolve ungrouped notification", logger.Error(err))
 		return 0, apperror.NewDatabase("Database operation failed", err)
 	}
 	count, _ := result.RowsAffected()

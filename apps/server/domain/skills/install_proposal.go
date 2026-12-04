@@ -278,6 +278,12 @@ func (s *ProposalService) StageInstall(ctx context.Context, req InstallStageRequ
 		Source:      ProposalSourceForeground,
 		Status:      ProposalStatusPending,
 	}
+	// StageInstall is deliberately exempt from skill_capture.maxPending: that cap
+	// bounds the background capture producer, which has no human in the loop. An
+	// install is staged by a foreground request naming the skill and its files, so
+	// refusing it because the review queue is deep would block the thing the
+	// caller explicitly asked for. The queue it lands in still shows the real
+	// depth, and rejecting installs is the reviewer's call.
 	if err := s.repo.CreateProposal(ctx, p); err != nil {
 		return nil, nil, err
 	}
