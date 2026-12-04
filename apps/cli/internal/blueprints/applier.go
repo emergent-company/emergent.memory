@@ -1178,7 +1178,9 @@ func mustMarshalRaw(v any) json.RawMessage {
 }
 
 // cliReactionConfigToSDK converts the CLI's ReactionConfig into the runtime
-// agent SDK's ReactionConfig (same JSON shape, different package).
+// agent SDK's ReactionConfig (same JSON shape, different package). Every field
+// is carried across: a partial conversion silently clears the review fields the
+// server derives from the definition's object rules (#1905).
 func cliReactionConfigToSDK(rc *ReactionConfig) *sdkruntime.ReactionConfig {
 	if rc == nil {
 		return nil
@@ -1186,10 +1188,60 @@ func cliReactionConfigToSDK(rc *ReactionConfig) *sdkruntime.ReactionConfig {
 	return &sdkruntime.ReactionConfig{
 		ObjectTypes:          rc.ObjectTypes,
 		Events:               rc.Events,
+		Match:                cliReactionMatchesToSDK(rc.Match),
+		Reviewer:             rc.Reviewer,
+		ReviewSubjectType:    rc.ReviewSubjectType,
+		ReviewMatch:          cliReactionMatchesToSDK(rc.ReviewMatch),
 		ConcurrencyStrategy:  rc.ConcurrencyStrategy,
 		IgnoreAgentTriggered: rc.IgnoreAgentTriggered,
 		IgnoreSelfTriggered:  rc.IgnoreSelfTriggered,
 	}
+}
+
+// cliReactionMatchesToSDK converts the CLI's value predicates to the SDK's.
+func cliReactionMatchesToSDK(in []ReactionPropertyMatch) []sdkruntime.ReactionPropertyMatch {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]sdkruntime.ReactionPropertyMatch, len(in))
+	for i, m := range in {
+		out[i] = sdkruntime.ReactionPropertyMatch{Path: m.Path, Operator: m.Operator, Value: m.Value}
+	}
+	return out
+}
+
+// preserveDerivedReactionConfig carries the fields the server derives from a
+// definition's object rules (reviewer/subject/match, the status match and the
+// concurrency strategy) onto a manifest-authored block that omits them. The
+// runtime update replaces the whole reaction_config object, so sending a bare
+// block would clear the derived reviewer registration the definition save just
+// wrote (#1905).
+func preserveDerivedReactionConfig(next, current *sdkruntime.ReactionConfig) *sdkruntime.ReactionConfig {
+	if next == nil || current == nil {
+		return next
+	}
+	if len(next.Match) == 0 {
+		next.Match = current.Match
+	}
+	if !next.Reviewer {
+		next.Reviewer = current.Reviewer
+	}
+	if next.ReviewSubjectType == "" {
+		next.ReviewSubjectType = current.ReviewSubjectType
+	}
+	if len(next.ReviewMatch) == 0 {
+		next.ReviewMatch = current.ReviewMatch
+	}
+	if next.ConcurrencyStrategy == "" {
+		next.ConcurrencyStrategy = current.ConcurrencyStrategy
+	}
+	if next.IgnoreAgentTriggered == nil {
+		next.IgnoreAgentTriggered = current.IgnoreAgentTriggered
+	}
+	if next.IgnoreSelfTriggered == nil {
+		next.IgnoreSelfTriggered = current.IgnoreSelfTriggered
+	}
+	return next
 }
 
 // ensureRuntimeAgent creates-or-updates the runtime kb.agents row bound to the
@@ -1230,9 +1282,18 @@ func (b *Blueprinter) ensureRuntimeAgent(ctx context.Context, ag AgentFile, defI
 			return nil
 		}
 
+		// The definition's object rules are the authored source of the bound
+		// runtime agent's reaction config; the server re-derived it when the
+		// definition was saved. A manifest block that does not author the
+		// derived review/match fields must not clear them (#1905).
+		reactionConfig := cliReactionConfigToSDK(ag.ReactionConfig)
+		if ag.manifestHasObjectRules() {
+			reactionConfig = preserveDerivedReactionConfig(reactionConfig, existing.ReactionConfig)
+		}
+
 		_, err := b.runtimeAgents.Update(ctx, existing.ID, &sdkruntime.UpdateAgentRequest{
 			TriggerType:       &triggerType,
-			ReactionConfig:    cliReactionConfigToSDK(ag.ReactionConfig),
+			ReactionConfig:    reactionConfig,
 			CronSchedule:      &cron,
 			Enabled:           &enabled,
 			AgentDefinitionID: &defID,
