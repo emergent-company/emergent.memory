@@ -55,11 +55,14 @@ jobs:
       - name: Resolve and boot simulator
         run: |
           # Pin the exact device by UDID. `-destination name=iPhone 17 Pro` can
-          # match a leftover clone ("Clone 1 of iPhone 17 Pro") and then the
-          # capture writes into the clone's container, which `get_app_container
-          # booted` cannot address. Resolve the *exact* name (anchored at the
-          # start of the line, so the clone does not match) and use its UDID
-          # for the build, the test and the collection.
+          # match a leftover clone, and (the real failure this fixes) the
+          # scheme's `parallelizable="YES"` makes `xcodebuild test` CLONE the
+          # destination device and run test classes in parallel — writing the
+          # snapshots into a clone whose data container is deleted when the run
+          # ends. Pin the base device by UDID, disable parallel testing below,
+          # and collect from that same UDID, which `xcodebuild` leaves booted.
+          #
+          # The anchored name match excludes clones ("Clone 1 of iPhone 17 Pro").
           UDID=$(xcrun simctl list devices available | grep -E '^[[:space:]]+iPhone 17 Pro \(' | grep -oE '[0-9A-F-]{36}' | head -1)
           if [ -z "$UDID" ]; then
             echo "::error::No available simulator named 'iPhone 17 Pro'."
@@ -76,26 +79,24 @@ jobs:
           set -o pipefail
           xcodebuild -project VoiceAgent.xcodeproj -scheme VoiceAgent \
             -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO test
 
       - name: Collect PNGs from the simulator
         run: |
           mkdir -p "$RUNNER_TEMP/snapshots"
-          # The capture test writes into its process's home directory. For a
-          # hosted test that *should* be the app's data container, but resolving
-          # it through `get_app_container` has twice come back empty, so locate
-          # the PNGs directly on the simulator's on-disk data and copy them out
-          # — that works whatever container (or clone) the write landed in.
-          echo "=== listapps (emergent/memory) ==="
-          xcrun simctl listapps "$SIMULATOR_UDID" 2>/dev/null | grep -iE 'emergent|memory|DataContainer' || true
-          echo "=== get_app_container data ==="
-          xcrun simctl get_app_container "$SIMULATOR_UDID" com.emergent.memory data 2>&1 || true
-          echo "=== matching PNGs across simulator data ==="
-          found=$(find "$HOME/Library/Developer/CoreSimulator/Devices" -name '*-dark.png' 2>/dev/null || true)
-          echo "$found" | while read -r png; do [ -n "$png" ] && ls -la "$png"; done
-          for png in $found; do
-            cp "$png" "$RUNNER_TEMP/snapshots/"
-          done
+          # Re-boot defensively: a non-parallel test run leaves the pinned
+          # device booted, but `get_app_container` cannot address a shutdown
+          # device, so make sure it is up before reading its container.
+          xcrun simctl boot "$SIMULATOR_UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+          DATA=$(xcrun simctl get_app_container "$SIMULATOR_UDID" com.emergent.memory data)
+          echo "App data container: $DATA"
+          if [ -z "$DATA" ] || [ ! -d "$DATA/snapshots" ]; then
+            echo "::error::No snapshots directory in the app container."
+            exit 1
+          fi
+          cp -R "$DATA/snapshots/." "$RUNNER_TEMP/snapshots/"
           count=$(find "$RUNNER_TEMP/snapshots" -name '*.png' | wc -l | tr -d ' ')
           echo "Collected ${count} PNG(s):"
           find "$RUNNER_TEMP/snapshots" -name '*.png' -print
