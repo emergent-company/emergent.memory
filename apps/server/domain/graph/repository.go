@@ -961,6 +961,57 @@ func (r *Repository) GetHeadByCanonicalIDAnyBranch(ctx context.Context, db bun.I
 	return &obj, nil
 }
 
+// maxMergeTargetHops bounds how many merge-ledger pointers ResolveMergeTarget
+// follows before it treats the chain as broken. A convergence chain is a handful
+// of merges; a longer one means the ledger loops or is corrupt, and silently
+// returning an intermediate tombstone would hand the caller a dead object.
+const maxMergeTargetHops = 32
+
+// ResolveMergeTarget follows merged_to_canonical_id from canonicalID until it
+// reaches a canonical whose HEAD records no further merge. A consolidation merge
+// tombstones the absorbed object with the ledger pointer on the tombstone HEAD,
+// so when the survivor is later absorbed itself the ledger forms a chain
+// (A→B→C): following one hop lands on B, which is now a tombstone. The ledger
+// stays a faithful step-by-step record; this helper is the read that gets to the
+// head that is actually live.
+//
+// The returned canonical is not checked for a live head — a canonical deleted
+// outside a merge resolves to itself, and the caller's ordinary head read decides
+// what that means. A pointer cycle, or a chain longer than
+// maxMergeTargetHops, is an error rather than a guess.
+func (r *Repository) ResolveMergeTarget(ctx context.Context, db bun.IDB, projectID, canonicalID uuid.UUID) (uuid.UUID, error) {
+	seen := make(map[uuid.UUID]struct{}, 4)
+	current := canonicalID
+	for hop := 0; hop < maxMergeTargetHops; hop++ {
+		if _, revisited := seen[current]; revisited {
+			return uuid.Nil, apperror.NewInternal(fmt.Sprintf(
+				"merge ledger cycle while resolving canonical %s", canonicalID), nil)
+		}
+		seen[current] = struct{}{}
+
+		var next uuid.UUID
+		err := db.NewRaw(`
+			SELECT merged_to_canonical_id FROM kb.graph_objects
+			WHERE project_id = ?
+			  AND canonical_id = ?
+			  AND supersedes_id IS NULL
+			  AND merged_to_canonical_id IS NOT NULL
+			ORDER BY branch_id ASC NULLS FIRST, id ASC
+			LIMIT 1`, projectID, current).Scan(ctx, &next)
+		if err == sql.ErrNoRows {
+			return current, nil
+		}
+		if err != nil {
+			r.log.Error("failed to follow merge ledger", logger.Error(err),
+				slog.String("canonical_id", current.String()))
+			return uuid.Nil, apperror.NewInternal("failed to follow merge ledger", err)
+		}
+		current = next
+	}
+	return uuid.Nil, apperror.NewInternal(fmt.Sprintf(
+		"merge ledger chain from canonical %s exceeds %d hops", canonicalID, maxMergeTargetHops), nil)
+}
+
 // initGraphObject sets default fields on a new (version 1) GraphObject.
 // Must be called before inserting a new object.
 func initGraphObject(obj *GraphObject) {
