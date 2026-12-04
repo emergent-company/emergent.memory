@@ -20,6 +20,9 @@ import (
 // degrades to one warning line — the skills list below it is the page, the
 // numbers are an addition to it.
 templ skillsLoadSummary(v skillInsightsView, skills []Skill, q skillProposalQuery) {
+	// No report and no error means nobody asked for one (the zero view): an
+	// empty switcher over an empty panel would read as "no loads".
+	if v.Report != nil || v.Err != nil {
 	<section class="mb-6 flex flex-col gap-3" data-testid="skills-insights">
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			@skillsLoadWindowSwitcher(v.Days, "/skills", q)
@@ -38,7 +41,7 @@ templ skillsLoadSummary(v skillInsightsView, skills []Skill, q skillProposalQuer
 				Attrs:   templ.Attributes{"data-testid": "skills-insights-error"},
 			})
 		} else if v.Report != nil {
-			@skillsLoadStats(v, len(skills))
+			@skillsLoadStats(v, visibleSkillCount(skills))
 			@skillsNeverLoadedStrip(v.Report.NeverLoaded)
 			if v.Report.Totals.Loads == 0 {
 				@ui.EmptyNote(ui.EmptyNoteProps{
@@ -50,6 +53,7 @@ templ skillsLoadSummary(v skillInsightsView, skills []Skill, q skillProposalQuer
 			}
 		}
 	</section>
+	}
 }
 
 // skillsLoadWindowSwitcher is the 7d / 30d / 90d control. Each entry is a link
@@ -73,6 +77,19 @@ templ skillsLoadWindowSwitcher(active int, base string, q skillProposalQuery) {
 			}
 		}
 	</div>
+}
+
+// visibleSkillCount is the strip's denominator. It excludes archived skills for
+// the same reason neverLoaded does (the listing selection), so "N of M" and the
+// never-loaded count describe one set instead of two that almost agree.
+func visibleSkillCount(skills []Skill) int {
+	n := 0
+	for _, s := range skills {
+		if !s.Archived() {
+			n++
+		}
+	}
+	return n
 }
 
 // skillsLoadStats is the four-figure header: how many bodies were served, how
@@ -162,6 +179,7 @@ templ skillsNeverLoadedBody(items []SkillNeverLoaded) {
 					Label:   s.Name,
 					Variant: ui.BadgeGhost,
 					Size:    ui.BadgeSizeXS,
+					Href:    "/skills/" + url.PathEscape(s.SkillID),
 				})
 			}
 		</div>
@@ -217,6 +235,8 @@ templ skillLoadLastCell(load SkillLoadBySkill) {
 // site. Every figure comes from the same scoped report the API answers for
 // ?skillId=, so the panel and any other reader of the endpoint agree.
 templ skillLoadsSection(v skillInsightsView, skillID string) {
+	// Nothing asked for, nothing claimed.
+	if v.Report != nil || v.Err != nil {
 	@ui.Section("Loads", ui.SectionProps{Margin: "mb-8"}) {
 		<div data-testid="skill-loads-panel" class="flex flex-col gap-4">
 			<div class="flex flex-wrap items-center justify-between gap-2">
@@ -277,6 +297,7 @@ templ skillLoadsSection(v skillInsightsView, skillID string) {
 				}
 			}
 		</div>
+	}
 	}
 }
 
