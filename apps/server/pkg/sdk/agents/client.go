@@ -69,9 +69,24 @@ type Agent struct {
 }
 
 // ReactionConfig contains configuration for reaction triggers.
+//
+// It mirrors the server's agents.ReactionConfig. The review fields are derived
+// server-side from a definition's workConfig.objectRules[*].review; an update
+// that sends a partial ReactionConfig replaces the whole object, so those
+// fields must survive the round trip or the derived reviewer registration is
+// cleared (#1905).
 type ReactionConfig struct {
 	ObjectTypes []string `json:"objectTypes"`
 	Events      []string `json:"events"`
+	// Match filters the current properties of a changed object.
+	Match []ReactionPropertyMatch `json:"match,omitempty"`
+	// Reviewer marks an object-driven review lane.
+	Reviewer bool `json:"reviewer,omitempty"`
+	// ReviewSubjectType is the parent review subject the gate matches.
+	ReviewSubjectType string `json:"reviewSubjectType,omitempty"`
+	// ReviewMatch is evaluated against the parent subject properties for gate
+	// selection.
+	ReviewMatch []ReactionPropertyMatch `json:"reviewMatch,omitempty"`
 	// ConcurrencyStrategy: "" and "parallel" behave the same (no concurrency
 	// control); "skip" drops a trigger while a non-terminal run exists for the
 	// same agent + target object.
@@ -81,6 +96,15 @@ type ReactionConfig struct {
 	// agent-originated events are ignored.
 	IgnoreAgentTriggered *bool `json:"ignoreAgentTriggered,omitempty"`
 	IgnoreSelfTriggered  *bool `json:"ignoreSelfTriggered,omitempty"`
+}
+
+// ReactionPropertyMatch is one value predicate over an object property. Path is
+// an RFC 6901-style pointer (e.g. "/labels" or "labels"). Supported operators:
+// contains, equals, exists.
+type ReactionPropertyMatch struct {
+	Path     string `json:"path"`
+	Operator string `json:"operator"`
+	Value    any    `json:"value,omitempty"`
 }
 
 // AgentCapabilities defines capability restrictions for agents.
