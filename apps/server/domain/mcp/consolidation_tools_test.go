@@ -62,6 +62,27 @@ func TestEntityMergeCatalogAdvertisesBandThreeOptIn(t *testing.T) {
 	}
 }
 
+// TestEntityMergeCatalogAdvertisesDropBudget pins the guard the decider relies
+// on to merge without a preview: the budget is advertised, integer-typed, and
+// its description says 0 means a refused, write-free merge. A handler that reads
+// an argument the schema hides is an argument no model can pass.
+func TestEntityMergeCatalogAdvertisesDropBudget(t *testing.T) {
+	def := entityMergeDefinition(t)
+	prop, ok := def.InputSchema.Properties["max_relationships_dropped"]
+	if !ok {
+		t.Fatalf("entity-merge schema does not offer max_relationships_dropped")
+	}
+	if prop.Type != "integer" {
+		t.Fatalf("max_relationships_dropped must be an integer, got %q", prop.Type)
+	}
+	desc := strings.ToLower(prop.Description)
+	for _, want := range []string{"budget", "0", "refused"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("max_relationships_dropped description is missing %q: %q", want, prop.Description)
+		}
+	}
+}
+
 // TestEntityMergeDispatchesDefer proves `defer` reaches the decision branch
 // rather than the unknown-action fallback. It needs no database: the action
 // validates its arguments before touching the graph service.

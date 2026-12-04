@@ -775,7 +775,7 @@ func staticEntityWriteToolDefinitions() []ToolDefinition {
 			Description: "Consolidate duplicate objects that survived extraction. action=discover materialises duplicate pairs into the queue (deterministic, no model: exact same-name objects across types, plus same-type duplicates; pass similar=true to also emit band-3 near-duplicates, which costs a vector index probe per anchor); " +
 				"action=queue lists proposed pairs oldest first (band=similar_same_type orders by descending similarity instead), each with both objects' type/name/description/version/relationship degree, plus a next_cursor; " +
 				"action=preview returns the exact plan a merge would apply (survivor type, properties filled, property conflicts, labels added, relationships repointed/collapsed/dropped) and writes nothing; " +
-				"action=merge absorbs one object into the other in a single transaction — the loser is tombstoned with merged_to_canonical_id set, its relationships are repointed to the survivor (duplicates collapsed, self-loops dropped), provenance is unioned, and the pair is recorded merged; requires confirm=true; " +
+				"action=merge absorbs one object into the other in a single transaction — the loser is tombstoned with merged_to_canonical_id set, its relationships are repointed to the survivor (duplicates collapsed, self-loops dropped), provenance is unioned, and the pair is recorded merged; requires confirm=true; pass max_relationships_dropped to require a lossless merge (0 = refuse the merge and write nothing when any edge would be dropped); " +
 				"action=distinct records that a pair is NOT a duplicate so it stops being re-asked, and reopens only if one of the two objects gains a new version; " +
 				"action=defer parks a pair that needs evidence you do not have yet, reopening on the same rule; " +
 				"Pass pair_id with keep=\"a\"|\"b\" (default a), or target + source (canonical id, entity id or key) for a pair discovery did not propose.",
@@ -820,6 +820,10 @@ func staticEntityWriteToolDefinitions() []ToolDefinition {
 					"decided_by": {
 						Type:        "string",
 						Description: "Optional label for the deciding agent or person, recorded on the pair.",
+					},
+					"max_relationships_dropped": {
+						Type:        "integer",
+						Description: "Optional budget for action=merge (and preview): the most relationships the merge may drop. A drop is an edge internal to the absorbed object (a self-loop once its endpoint moves) or a repointed edge duplicating one that was already deleted. Omitted means no budget; pass 0 to require a lossless merge — it is refused with merge_would_drop_relationships and nothing is written. Must be >= 0.",
 					},
 					"confirm": {
 						Type:        "boolean",

@@ -57,6 +57,13 @@ type ObjectMergeRequest struct {
 	// attributable after the absorbed object is gone.
 	Reason    string
 	DecidedBy string
+	// MaxRelationshipsDropped is an optional budget on edges a merge may drop
+	// (an edge internal to the absorbed object, or a repointed edge that
+	// duplicates one already deleted). Nil means no budget — the historical
+	// behaviour — so a caller that does not reason about drops is unaffected.
+	// A caller that does (the consolidation decider passes 0) gets a refusal
+	// instead of silent loss.
+	MaxRelationshipsDropped *int
 }
 
 // ObjectMergeSide is one object as the merge saw it.
@@ -287,6 +294,26 @@ func (s *Service) PreviewObjectMerge(ctx context.Context, req *ObjectMergeReques
 	return plan, nil
 }
 
+// mergeDropBudgetError refuses a merge that would drop more edges than the
+// caller's budget allows. It is refused, never applied: both call sites run
+// before anything is committed, so a refused merge leaves the graph and the
+// queue untouched.
+func mergeDropBudgetError(dropped, budget int) error {
+	return apperror.New(409, "merge_would_drop_relationships", fmt.Sprintf(
+		"this merge drops %d relationship(s) exceeding max_relationships_dropped=%d; nothing was written. "+
+			"Raise the budget only when the drops are accounted for (a self-loop, or a duplicate of a deleted edge), "+
+			"otherwise defer the pair", dropped, budget))
+}
+
+// checkRelationshipDropBudget applies a budget to a drop count. A nil budget
+// allows any number of drops.
+func checkRelationshipDropBudget(budget *int, dropped int) error {
+	if budget == nil || dropped <= *budget {
+		return nil
+	}
+	return mergeDropBudgetError(dropped, *budget)
+}
+
 // MergeObjects absorbs req.SourceCanonicalID into req.TargetCanonicalID.
 //
 // The whole thing is one transaction: the survivor's new version, the absorbed
@@ -300,6 +327,13 @@ func (s *Service) MergeObjects(ctx context.Context, req *ObjectMergeRequest) (*O
 	// by the version check, not silently applied to stale data.
 	plan, _, _, err := s.buildObjectMergePlan(ctx, s.repo.DB(), req.ProjectID, req)
 	if err != nil {
+		return nil, err
+	}
+	// The plan predicts the drops exactly, so refuse before opening the
+	// transaction. The same budget is re-checked against the actual count once
+	// the edges have moved, because an edge written between the plan and the
+	// lock could add a drop the plan never saw.
+	if err := checkRelationshipDropBudget(req.MaxRelationshipsDropped, plan.RelationshipsDropped); err != nil {
 		return nil, err
 	}
 
@@ -405,6 +439,11 @@ func (s *Service) MergeObjects(ctx context.Context, req *ObjectMergeRequest) (*O
 	relStats, relEmbeddingIDs, err := s.repointObjectRelationships(ctx, tx.Tx, req.ProjectID,
 		target.CanonicalID, source.CanonicalID, strategy, changeSummary)
 	if err != nil {
+		return nil, err
+	}
+	// The authoritative drop count. A refusal here rolls the whole transaction
+	// back through the deferred rollback, so the graph is unchanged.
+	if err := checkRelationshipDropBudget(req.MaxRelationshipsDropped, relStats.dropped); err != nil {
 		return nil, err
 	}
 
