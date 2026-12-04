@@ -365,7 +365,7 @@ objectTypeSchemas:
     description:
       type: string
       description: Device description.
-    manufacturer:
+    manufacturer_name:
       type: string
       title: Manufacturer
       description: Manufacturer name.
@@ -503,7 +503,7 @@ objectTypeSchemas:
       type: string
       title: Research field
       description: Discipline or topic the project investigates.
-    funder:
+    funder_name:
       type: string
       title: Funder
       description: Organization or programme funding the work.

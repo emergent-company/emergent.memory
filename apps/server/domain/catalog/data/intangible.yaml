@@ -162,7 +162,7 @@ objectTypeSchemas:
     description:
       type: string
       description: What the service broadcasts and to whom.
-    provider:
+    provider_name:
       type: string
       title: Provider
       description: Operator or broadcaster that runs the service.
@@ -227,7 +227,7 @@ objectTypeSchemas:
       - cable
       - satellite
       - internet
-    provider:
+    provider_name:
       type: string
       title: Provider
       description: Operator that runs the service.
@@ -347,7 +347,7 @@ objectTypeSchemas:
       type: string
       title: Character name
       description: Character played, where the part is fictional.
-    performer:
+    performer_name:
       type: string
       title: Performer
       description: Person who plays the role.
@@ -372,7 +372,7 @@ objectTypeSchemas:
     description:
       type: string
       description: What membership gives the member.
-    provider:
+    provider_name:
       type: string
       title: Provider
       description: Organization that runs the program.
@@ -461,7 +461,7 @@ objectTypeSchemas:
     description:
       type: string
       description: What the program teaches.
-    provider:
+    provider_name:
       type: string
       title: Provider
       description: School, university or employer that runs it.

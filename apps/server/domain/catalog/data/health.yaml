@@ -308,7 +308,7 @@ objectTypeSchemas:
       type: string
       title: Device type
       description: Kind of device, e.g. diagnostic, implant, prosthesis or monitor.
-    manufacturer:
+    manufacturer_name:
       type: string
       description: Organization that manufactures the device.
   required:
