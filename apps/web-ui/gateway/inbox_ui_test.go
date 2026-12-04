@@ -28,7 +28,7 @@ func TestInboxPageAccountEmpty(t *testing.T) {
 		`data-inbox-tab="cleared"`,
 		// The composable filter chips.
 		`data-inbox-unread`,
-		`data-inbox-action`,
+		`data-inbox-action-chip`,
 		`data-inbox-account`,
 		"All caught up",
 		"Mark all read",
@@ -989,7 +989,7 @@ func TestInboxListPartialRefreshesChips(t *testing.T) {
 		`id="inbox-tabs"`,
 		`hx-swap-oob="innerHTML"`,
 		`data-inbox-unread`,
-		`data-inbox-action`,
+		`data-inbox-action-chip`,
 		`data-inbox-account`,
 	} {
 		if !strings.Contains(html, want) {

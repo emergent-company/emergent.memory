@@ -127,7 +127,7 @@ templ inboxFilterBar(d inboxView) {
 templ inboxChips(d inboxView) {
 	{{ hasCounts := d.Counts != nil }}
 	@inboxChip(d.Unread, inboxUnreadHref(d), "Unread", "lucide--circle-dot", d.inboxUnreadCount(), hasCounts, "data-inbox-unread")
-	@inboxChip(d.Action, inboxActionHref(d), "Needs action", "lucide--hand", d.inboxActionCount(), hasCounts, "data-inbox-action")
+	@inboxChip(d.Action, inboxActionHref(d), "Needs action", "lucide--hand", d.inboxActionCount(), hasCounts, "data-inbox-action-chip")
 	@inboxChip(d.Scope == inboxScopeAccount, inboxAccountOnlyHref(d), "Account only", "lucide--user-round", 0, false, "data-inbox-account")
 }
 
