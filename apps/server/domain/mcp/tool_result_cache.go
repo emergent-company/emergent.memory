@@ -41,6 +41,12 @@ import (
 const (
 	defaultToolResultCacheMaxEntries = 64
 	defaultToolResultCacheMaxBytes   = 8 << 20 // 8 MiB
+	// defaultToolResultCacheMaxFileBytes bounds the total bytes retained by the
+	// contents-API file-body memo. A single body is capped by the contents-API
+	// read bound (16 MiB); this holds two of them, so a resumed read of the file
+	// just read stays cached without letting an attacker-controlled pull request
+	// with many large withheld files grow the run's memory without bound (#1891).
+	defaultToolResultCacheMaxFileBytes = 32 << 20 // 32 MiB
 )
 
 // ToolResultCache is a per-run, bounded, in-memory memoisation of read-only tool
@@ -68,7 +74,15 @@ type ToolResultCache struct {
 	// contents-API read bound) from GitHub (#1821 review). Like evidence it is
 	// run-scoped and never shared across runs; the bytes are immutable for a
 	// commit SHA, and callers must treat a returned slice as read-only.
-	fileBodies map[string][]byte
+	//
+	// Unlike evidence, whose size is bounded by the tool surface, this memo holds
+	// attacker-sized payloads: the reviewer must read every withheld file to be
+	// allowed to approve, so it is bounded by total bytes with LRU eviction
+	// (#1891).
+	fileBodies   map[string]*list.Element
+	fileOrder    *list.List // front = least recently used
+	fileBytes    int
+	maxFileBytes int
 }
 
 // evidenceRange is one half-open byte range [start,end) of a file an evidence
@@ -83,6 +97,11 @@ type toolResultCacheEntry struct {
 	data []byte
 }
 
+type cachedFileBody struct {
+	key  string
+	data []byte
+}
+
 // toolResultCacheContextKey is the context key carrying the run's cache. It is a
 // distinct unexported type so no other package can collide with it.
 type toolResultCacheContextKey struct{}
@@ -90,11 +109,14 @@ type toolResultCacheContextKey struct{}
 // NewToolResultCache creates an empty cache with the default bounds.
 func NewToolResultCache() *ToolResultCache {
 	return &ToolResultCache{
-		entries:    make(map[string]*list.Element),
-		order:      list.New(),
-		maxEntries: defaultToolResultCacheMaxEntries,
-		maxBytes:   defaultToolResultCacheMaxBytes,
-		evidence:   make(map[string]struct{}),
+		entries:      make(map[string]*list.Element),
+		order:        list.New(),
+		maxEntries:   defaultToolResultCacheMaxEntries,
+		maxBytes:     defaultToolResultCacheMaxBytes,
+		evidence:     make(map[string]struct{}),
+		fileBodies:   make(map[string]*list.Element),
+		fileOrder:    list.New(),
+		maxFileBytes: defaultToolResultCacheMaxFileBytes,
 	}
 }
 
@@ -182,13 +204,28 @@ func RunCachedFileBody(ctx context.Context, key string) ([]byte, bool) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	data, ok := c.fileBodies[key]
-	return data, ok
+	el, ok := c.fileBodies[key]
+	if !ok {
+		return nil, false
+	}
+	body, _ := el.Value.(*cachedFileBody)
+	if body == nil {
+		c.removeFileBodyLocked(el)
+		return nil, false
+	}
+	// Refresh recency: an actively continued read must not be evicted by the
+	// bodies of other files the run also fetched.
+	c.fileOrder.MoveToBack(el)
+	return body.data, true
 }
 
 // CacheRunFileBody records a repository file body the run fetched so a later
 // byte-range read of the same (repo, path, ref) does not download it again. It
 // is a no-op for an empty body or when ctx carries no run cache.
+//
+// The memo is bounded by total bytes, evicting the least recently used body
+// first; a single body larger than the whole bound is not retained (#1891). A
+// miss only costs a re-download of immutable commit content, never correctness.
 func CacheRunFileBody(ctx context.Context, key string, data []byte) {
 	c := toolResultCacheFromContext(ctx)
 	if c == nil || key == "" || len(data) == 0 {
@@ -197,11 +234,41 @@ func CacheRunFileBody(ctx context.Context, key string, data []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.fileBodies == nil {
-		c.fileBodies = make(map[string][]byte)
+		c.fileBodies = make(map[string]*list.Element)
 	}
-	if _, ok := c.fileBodies[key]; !ok {
-		c.fileBodies[key] = data
+	if c.fileOrder == nil {
+		c.fileOrder = list.New()
 	}
+	if el, ok := c.fileBodies[key]; ok {
+		c.fileOrder.MoveToBack(el)
+		return
+	}
+	if c.maxFileBytes > 0 && len(data) > c.maxFileBytes {
+		return
+	}
+	el := c.fileOrder.PushBack(&cachedFileBody{key: key, data: data})
+	c.fileBodies[key] = el
+	c.fileBytes += len(data)
+	c.evictFileBodiesLocked()
+}
+
+func (c *ToolResultCache) evictFileBodiesLocked() {
+	for c.maxFileBytes > 0 && c.fileBytes > c.maxFileBytes {
+		front := c.fileOrder.Front()
+		if front == nil {
+			return
+		}
+		c.removeFileBodyLocked(front)
+	}
+}
+
+func (c *ToolResultCache) removeFileBodyLocked(el *list.Element) {
+	body, _ := el.Value.(*cachedFileBody)
+	if body != nil {
+		c.fileBytes -= len(body.data)
+		delete(c.fileBodies, body.key)
+	}
+	c.fileOrder.Remove(el)
 }
 
 // RunHasEvidenceCoverage reports whether the byte ranges recorded for key cover

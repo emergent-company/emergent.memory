@@ -138,6 +138,21 @@ func reviewMarker(headSHA, verdict string) string {
 	return fmt.Sprintf("Reviewed-SHA: %s\nVerdict: %s", headSHA, verdict)
 }
 
+// utf8BackoffEnd moves end back to the start of a UTF-8 sequence, so a byte-range
+// read never ends inside a multibyte rune. It is display-only: the caller records
+// the bytes actually returned as coverage, so backing off cannot manufacture
+// coverage of bytes the reader never saw. start is never crossed; end at or past
+// the last byte is already a valid boundary.
+func utf8BackoffEnd(data []byte, start, end int) int {
+	if end >= len(data) {
+		return end
+	}
+	for end > start && !utf8.RuneStart(data[end]) {
+		end--
+	}
+	return end
+}
+
 // truncateUTF8 cuts s to at most max bytes without splitting a UTF-8 sequence.
 func truncateUTF8(s string, max int) string {
 	if len(s) <= max {
@@ -972,6 +987,10 @@ func (h *ReviewToolHandler) executeFileContentRead(ctx context.Context, client *
 		if end > size {
 			end = size
 		}
+		// Never emit a slice that ends inside a multibyte rune: this is display
+		// only (coverage stays exact, and the next offset continues from the same
+		// byte), but a stranded continuation byte renders as mojibake (#1891).
+		end = utf8BackoffEnd(data, start, end)
 		text := contentReadText(repo, number, headSHA, name, file, data, start, end, resolved)
 		candidate := contentReadResult(headSHA, file.Filename, start, end, size, text, resolved)
 		over := len(text) - textLimit
