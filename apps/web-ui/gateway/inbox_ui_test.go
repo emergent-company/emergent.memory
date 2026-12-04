@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,14 +20,16 @@ func TestInboxPageAccountEmpty(t *testing.T) {
 		"data-inbox-page",
 		`data-scope="account"`,
 		`data-tab="all"`,
-		`data-inbox-scope="all"`,
-		`data-inbox-scope="account"`,
-		`data-inbox-scope="project"`,
+		// The triage tab strip (Unread/Action are chips now, not tabs).
 		`data-inbox-tab="all"`,
-		`data-inbox-tab="unread"`,
-		`data-inbox-tab="action"`,
-		`data-inbox-tab="snoozed"`,
+		`data-inbox-tab="primary"`,
+		`data-inbox-tab="other"`,
+		`data-inbox-tab="later"`,
 		`data-inbox-tab="cleared"`,
+		// The composable filter chips.
+		`data-inbox-unread`,
+		`data-inbox-action-chip`,
+		`data-inbox-account`,
 		"All caught up",
 		"Mark all read",
 		"data-inbox-action=\"mark-all-read\"",
@@ -53,9 +56,6 @@ func TestInboxPageEverything(t *testing.T) {
 	html := renderHTML(t, InboxPage(d))
 	for _, want := range []string{
 		`data-scope="all"`,
-		`data-inbox-scope="all"`,
-		`data-inbox-scope="account"`,
-		`data-inbox-scope="project"`,
 		// The filter spans projects in this scope.
 		`data-inbox-project-filter`,
 		// The row is attributed to its project and uses the documents icon.
@@ -71,27 +71,19 @@ func TestInboxPageEverything(t *testing.T) {
 	}
 }
 
-func TestInboxPageProjectNoProject(t *testing.T) {
-	html := renderHTML(t, InboxPage(inboxView{Scope: "project", Tab: "all"}))
-	if !strings.Contains(html, "No project selected") {
-		t.Error("project scope without a project must render the select-a-project empty state")
-	}
-	if !strings.Contains(html, `data-project-id=""`) {
-		t.Error("project scope with no project must render an empty data-project-id")
-	}
-	if strings.Contains(html, "data-inbox-tabs") {
-		t.Error("the tab strip must not render when no project is selected")
-	}
-}
+// TestInboxPageProjectNoProject was the "No project selected" state, which is
+// removed: a project scope with no resolvable project now degrades to the
+// all-projects view (see TestInboxViewFilter) rather than rendering a
+// select-a-project empty state, so there is no such state left to render.
 
 func TestInboxPageProjectOptInEmpty(t *testing.T) {
 	d := inboxView{
-		Scope:           "project",
-		Tab:             "all",
-		Project:         &Project{ID: "p1", Name: "Acme"},
-		ProjectSelected: true,
-		Counts:          &NotificationCounts{All: 0},
-		Notifications:   []Notification{},
+		Scope:         "project",
+		Tab:           "all",
+		Project:       &Project{ID: "p1", Name: "Acme"},
+		ProjectFilter: "p1",
+		Counts:        &NotificationCounts{All: 0},
+		Notifications: []Notification{},
 	}
 	html := renderHTML(t, InboxPage(d))
 	if !strings.Contains(html, "No project activity yet") {
@@ -132,7 +124,7 @@ func TestNotificationPreferencesPageNoProject(t *testing.T) {
 func TestInboxPageProjectGenericEmpty(t *testing.T) {
 	d := inboxView{
 		Scope: "project", Tab: "cleared", Project: &Project{ID: "p1", Name: "Acme"},
-		ProjectSelected: true, Counts: &NotificationCounts{All: 4, Cleared: 0}, Notifications: []Notification{},
+		Counts: &NotificationCounts{All: 4, Cleared: 0}, Notifications: []Notification{},
 	}
 	html := renderHTML(t, InboxPage(d))
 	if strings.Contains(html, "No project activity yet") {
@@ -151,7 +143,7 @@ func TestInboxPageActionableRow(t *testing.T) {
 		CreatedAt: "2026-09-20T10:00:00Z",
 	}
 	html := renderHTML(t, InboxPage(inboxView{
-		Scope: "project", Tab: "action", Project: &Project{ID: "p1"}, ProjectSelected: true,
+		Scope: "project", Tab: "all", Project: &Project{ID: "p1"},
 		Notifications: []Notification{n},
 	}))
 	for _, want := range []string{
@@ -182,7 +174,7 @@ func TestInboxPageActionableRowDeepLink(t *testing.T) {
 		CreatedAt: "2026-09-30T21:19:00Z",
 	}
 	html := renderHTML(t, InboxPage(inboxView{
-		Scope: "project", Tab: "action", Project: &Project{ID: "p1"}, ProjectSelected: true,
+		Scope: "project", Tab: "all", Project: &Project{ID: "p1"},
 		Notifications: []Notification{n},
 	}))
 	for _, want := range []string{
@@ -277,23 +269,21 @@ func TestRenderInboxRowsUseLinkRow(t *testing.T) {
 		`data-notification-open`,
 		`data-notif-id="n-open"`,
 		opened.Title,
-		notificationMeta(opened),
+		notificationActivity(opened),
 	} {
 		if !strings.Contains(anchor, want) {
 			t.Errorf("row anchor missing %q:\n%s", want, anchor)
 		}
 	}
-	// The anchor covers the title block only: the action cluster, the badges
-	// and the message render outside it.
+	// The anchor covers the title block and its state markers (project chip,
+	// New/Action badges) — all inert, so no nesting is introduced. The action
+	// cluster, the forms and the message render outside it.
 	for _, unwanted := range []string{
 		`data-notif-action=`,
 		`data-notif-verb=`,
 		"<button",
 		"<form",
 		"Which fruit?",
-		">New<",
-		"Action",
-		"Acme",
 	} {
 		if strings.Contains(anchor, unwanted) {
 			t.Errorf("anchor contains %q; only the leading/title/meta block may be inside the row link:\n%s", unwanted, anchor)
@@ -308,7 +298,7 @@ func TestRenderInboxRowsUseLinkRow(t *testing.T) {
 		`data-notification-unread="false"`,
 		`data-notif-action="unread"`,
 		untargeted.Title,
-		notificationMeta(untargeted),
+		notificationActivity(untargeted),
 		untargeted.Message,
 	} {
 		if !strings.Contains(plain, want) {
@@ -323,8 +313,8 @@ func TestRenderInboxRowsUseLinkRow(t *testing.T) {
 }
 
 // TestInboxRowWithoutDetailsOmitsBand pins that a read notification with nothing
-// to add — no message, no badges — is not given LinkRow's details band, which
-// would otherwise leave an empty 12px strip under the row.
+// to add — no message — is not given the message band, which would otherwise
+// leave an empty strip under the row.
 func TestInboxRowWithoutDetailsOmitsBand(t *testing.T) {
 	bare := Notification{
 		ID: "n-bare", Scope: "account", Category: "system", Title: "Signed in",
@@ -339,12 +329,12 @@ func TestInboxRowWithoutDetailsOmitsBand(t *testing.T) {
 	}))
 
 	listed := markup[strings.Index(markup, "data-inbox-list"):]
-	if row := inboxRowSlice(t, listed, bare.ID, withBody.ID); strings.Contains(row, "px-4 pb-3") {
-		t.Errorf("row with no details content still rendered the details band:\n%s", row)
+	if row := inboxRowSlice(t, listed, bare.ID, withBody.ID); strings.Contains(row, "pl-[3.25rem]") {
+		t.Errorf("row with no details content still rendered the message band:\n%s", row)
 	}
 	row := inboxRowSlice(t, listed, withBody.ID, "")
-	if !strings.Contains(row, "px-4 pb-3") || !strings.Contains(row, withBody.Message) {
-		t.Errorf("row with a message lost its details band:\n%s", row)
+	if !strings.Contains(row, "pl-[3.25rem]") || !strings.Contains(row, withBody.Message) {
+		t.Errorf("row with a message lost its message band:\n%s", row)
 	}
 }
 
@@ -443,18 +433,19 @@ func TestInboxPageProjectChip(t *testing.T) {
 
 	projectScope := inboxView{
 		Scope: "project", Tab: "all",
-		Project:         &Project{ID: "p1", Name: "Acme"},
-		ProjectSelected: true,
-		ProjectNames:    map[string]string{"p1": "Acme"},
-		Notifications:   []Notification{{ID: "n1", Scope: "project", ProjectID: "p1", Title: "Added to project"}},
+		Project:       &Project{ID: "p1", Name: "Acme"},
+		ProjectFilter: "p1",
+		ProjectNames:  map[string]string{"p1": "Acme"},
+		Notifications: []Notification{{ID: "n1", Scope: "project", ProjectID: "p1", Title: "Added to project"}},
 	}
 	if got := renderHTML(t, InboxPage(projectScope)); strings.Contains(got, "Acme") {
 		t.Error("project scope must not repeat the project label as a chip")
 	}
 }
 
-// TestInboxPageProjectFilter asserts the account scope renders the project
-// filter and the project scope does not.
+// TestInboxPageProjectFilter asserts every scope renders the project filter (it
+// spans projects), and that the account-only scope disables it — the filter is
+// inert there — while the single-project scope leaves it enabled.
 func TestInboxPageProjectFilter(t *testing.T) {
 	account := inboxView{
 		Scope:          "account",
@@ -471,6 +462,7 @@ func TestInboxPageProjectFilter(t *testing.T) {
 		">Acme<",
 		">Globex<",
 		`value="p1"`,
+		`Filter by project" disabled`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("account inbox filter missing %q", want)
@@ -479,13 +471,17 @@ func TestInboxPageProjectFilter(t *testing.T) {
 
 	projectScope := inboxView{
 		Scope: "project", Tab: "all",
-		Project:         &Project{ID: "p1", Name: "Acme"},
-		ProjectSelected: true,
-		ProjectOptions:  []ProjectRef{{ID: "p1", Name: "Acme"}},
-		Notifications:   []Notification{},
+		Project:        &Project{ID: "p1", Name: "Acme"},
+		ProjectFilter:  "p1",
+		ProjectOptions: []ProjectRef{{ID: "p1", Name: "Acme"}},
+		Notifications:  []Notification{},
 	}
-	if got := renderHTML(t, InboxPage(projectScope)); strings.Contains(got, "data-inbox-project-filter") {
-		t.Error("project scope must not render the project filter")
+	got := renderHTML(t, InboxPage(projectScope))
+	if !strings.Contains(got, "data-inbox-project-filter") {
+		t.Error("project scope must render the project filter")
+	}
+	if strings.Contains(got, `Filter by project" disabled`) {
+		t.Error("project scope must leave the project filter enabled")
 	}
 }
 
@@ -543,36 +539,8 @@ func TestAppShellRendersBell(t *testing.T) {
 	}
 }
 
-// TestInboxProjectFilter guards the #1342 root cause: the Account inbox is
-// global and must not be auto-narrowed to the active project. The defect passed
-// the active project id for every scope, so a user with 11 account unread
-// spread across 7 projects saw only the 2 belonging to the active project,
-// while the bell (all account unread) read 11. The account scope's project id
-// is now the user's explicit filter, not the active project.
-func TestInboxProjectFilter(t *testing.T) {
-	p := &Project{ID: "active-project"}
-	for _, tc := range []struct {
-		name   string
-		scope  string
-		proj   *Project
-		filter string
-		want   string
-	}{
-		{"account is global", "account", p, "", ""},
-		{"account passes explicit filter", "account", p, "proj-x", "proj-x"},
-		{"account with no project", "account", nil, "", ""},
-		{"everything is global", "all", p, "", ""},
-		{"everything passes explicit filter", "all", p, "proj-x", "proj-x"},
-		{"project narrows", "project", p, "proj-x", "active-project"},
-		{"project with no project", "project", nil, "", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := inboxProjectFilter(tc.scope, tc.proj, tc.filter); got != tc.want {
-				t.Errorf("inboxProjectFilter(%q, %v, %q) = %q, want %q", tc.scope, tc.proj, tc.filter, got, tc.want)
-			}
-		})
-	}
-}
+// TestInboxProjectFilterResolution was the inboxProjectFilter pure test; the
+// scope+project resolution moved to inboxViewFilter, pinned by TestInboxViewFilter.
 
 // TestUIInboxScopeProjectFilter drives the real inbox handler and asserts the
 // account scope forwards NO project filter to the list or counts, while the
@@ -630,8 +598,11 @@ func TestUIInboxScopeProjectFilter(t *testing.T) {
 }
 
 // TestUIInboxAccountProjectFilter drives the real inbox handler and asserts the
-// account scope forwards an explicit, validated ?project= filter to the list
-// and counts, and ignores unknown values (fail closed).
+// account scope's project filter is inert: an explicit ?project= does not
+// narrow an account-only view (account notifications carry no project, so
+// naming one cannot narrow the list). A bare ?project= without the account
+// scope narrows the all-projects view to that project, and an unknown id is
+// ignored (fail closed).
 func TestUIInboxAccountProjectFilter(t *testing.T) {
 	f := &fakeMemory{
 		project:            &Project{ID: "active-project", Name: "Active"},
@@ -660,18 +631,28 @@ func TestUIInboxAccountProjectFilter(t *testing.T) {
 		}
 	}
 
-	// A known project id narrows the account list and counts to that project.
+	// Account scope is always global: an explicit project is inert, so neither
+	// the list nor the counts forward a project id.
 	serve("/inbox?scope=account&project=p1")
-	if f.lastListParams.Scope != "account" || f.lastListParams.ProjectID != "p1" {
-		t.Errorf("account list forwarded scope/project = %q/%q, want account/p1", f.lastListParams.Scope, f.lastListParams.ProjectID)
+	if f.lastListParams.Scope != "account" || f.lastListParams.ProjectID != "" {
+		t.Errorf("account list forwarded scope/project = %q/%q, want account/''", f.lastListParams.Scope, f.lastListParams.ProjectID)
 	}
-	if f.lastCountsScope != "account" || f.lastCountsProject != "p1" {
-		t.Errorf("account counts forwarded scope/project = %q/%q, want account/p1", f.lastCountsScope, f.lastCountsProject)
+	if f.lastCountsScope != "account" || f.lastCountsProject != "" {
+		t.Errorf("account counts forwarded scope/project = %q/%q, want account/''", f.lastCountsScope, f.lastCountsProject)
 	}
 
-	// An unknown project id is ignored (fail closed): the account inbox stays
+	// A bare project narrows the all-projects view to that project.
+	serve("/inbox?project=p1")
+	if f.lastListParams.Scope != "project" || f.lastListParams.ProjectID != "p1" {
+		t.Errorf("project list forwarded scope/project = %q/%q, want project/p1", f.lastListParams.Scope, f.lastListParams.ProjectID)
+	}
+	if f.lastCountsScope != "project" || f.lastCountsProject != "p1" {
+		t.Errorf("project counts forwarded scope/project = %q/%q, want project/p1", f.lastCountsScope, f.lastCountsProject)
+	}
+
+	// An unknown project id is ignored (fail closed): the inbox stays
 	// unfiltered.
-	serve("/inbox?scope=account&project=does-not-exist")
+	serve("/inbox?project=does-not-exist")
 	if f.lastListParams.ProjectID != "" || f.lastCountsProject != "" {
 		t.Errorf("unknown project must be ignored; list/counts project = %q/%q, want ''/''", f.lastListParams.ProjectID, f.lastCountsProject)
 	}
@@ -834,22 +815,20 @@ func TestHumanizeEventKey(t *testing.T) {
 }
 
 func TestInboxTabCount(t *testing.T) {
-	c := &NotificationCounts{All: 5, Unread: 2, Snoozed: 1, Cleared: 3, RequiresAction: 0}
-	if n, ok := inboxTabCount(c, inboxTabAll); n != 5 || !ok {
-		t.Errorf("all = %d, %v", n, ok)
+	c := &NotificationCounts{All: 5, Important: 2, Other: 1, Snoozed: 3, Cleared: 4, Unread: 2, RequiresAction: 1}
+	for key, want := range map[string]int{
+		inboxTabAll:     5,
+		inboxTabPrimary: 2,
+		inboxTabOther:   1,
+		inboxTabLater:   3,
+		inboxTabCleared: 4,
+	} {
+		if n, show := inboxTabCount(c, key); n != want || !show {
+			t.Errorf("inboxTabCount(%s) = (%d,%v), want (%d,true)", key, n, show, want)
+		}
 	}
-	if n, ok := inboxTabCount(c, inboxTabUnread); n != 2 || !ok {
-		t.Errorf("unread = %d, %v", n, ok)
-	}
-	if _, ok := inboxTabCount(c, inboxTabAction); ok {
-		t.Error("a zero action-required count should not render a badge")
-	}
-	if _, ok := inboxTabCount(nil, inboxTabAll); ok {
+	if _, show := inboxTabCount(nil, inboxTabAll); show {
 		t.Error("nil counts should not render badges")
-	}
-	withAction := &NotificationCounts{RequiresAction: 3}
-	if n, ok := inboxTabCount(withAction, inboxTabAction); n != 3 || !ok {
-		t.Errorf("action = %d, %v", n, ok)
 	}
 }
 
@@ -952,8 +931,9 @@ func TestInboxListPartialRendersRegionAndTabs(t *testing.T) {
 	for _, want := range []string{
 		`id="inbox-list"`,
 		`id="inbox-tabs"`,
+		`id="inbox-chips"`,
 		`hx-swap-oob="innerHTML"`,
-		`data-inbox-tab="action"`,
+		`data-inbox-tab="primary"`,
 		`id="notification-n1"`,
 		`data-notification-id="n1"`,
 		"Review the extraction",
@@ -989,60 +969,56 @@ func TestInboxListPartialFlipsEmptyState(t *testing.T) {
 	}
 }
 
-// TestInboxListPartialRefreshesProjectScopeSwitch pins the second out-of-band
-// fragment: on the Project scope the switch's Project badge is part of the live
-// state, so the list fragment re-renders the switch itself (outerHTML) with the
-// fresh count. Other scopes render no badge and must not carry the extra swap.
-func TestInboxListPartialRefreshesProjectScopeSwitch(t *testing.T) {
+// TestInboxListPartialRefreshesChips pins the second out-of-band fragment: the
+// filter chips are live state (their view-wide Unread / Needs action counts move
+// with the list), so the list fragment re-renders them (innerHTML) alongside
+// the tab strip. The old scope-switch OOB fragment is gone (the scope switch
+// was replaced by the composable chips).
+func TestInboxListPartialRefreshesChips(t *testing.T) {
 	d := inboxView{
-		Scope:           inboxScopeProject,
-		Tab:             inboxTabAll,
-		Project:         &Project{ID: "p1", Name: "Acme"},
-		ProjectSelected: true,
-		Counts:          &NotificationCounts{All: 1, Unread: 7},
-		Notifications:   []Notification{},
+		Scope:         inboxScopeProject,
+		Tab:           inboxTabAll,
+		Project:       &Project{ID: "p1", Name: "Acme"},
+		ProjectFilter: "p1",
+		Counts:        &NotificationCounts{All: 1, Unread: 7, RequiresAction: 2},
+		Notifications: []Notification{},
 	}
 	html := renderHTML(t, inboxListPartial(d))
 	for _, want := range []string{
-		`id="inbox-scope-switch"`,
-		`hx-swap-oob="true"`,
-		`data-inbox-scope-switch`,
-		`data-inbox-scope="project"`,
+		`id="inbox-chips"`,
+		`id="inbox-tabs"`,
+		`hx-swap-oob="innerHTML"`,
+		`data-inbox-unread`,
+		`data-inbox-action-chip`,
+		`data-inbox-account`,
 	} {
 		if !strings.Contains(html, want) {
-			t.Errorf("project fragment missing OOB scope switch marker %q", want)
+			t.Errorf("project fragment missing OOB chips marker %q", want)
 		}
 	}
 
-	// The refreshed Project badge carries the fresh unread count; it appears
-	// after the switch id and before the list region.
-	_, afterSwitch, ok := strings.Cut(html, `id="inbox-scope-switch"`)
+	// The refreshed Unread chip carries the fresh view-wide count.
+	_, afterChips, ok := strings.Cut(html, `id="inbox-chips"`)
 	if !ok {
-		t.Fatal("project fragment has no scope switch")
+		t.Fatal("fragment has no chips")
 	}
-	switchBlock, _, _ := strings.Cut(afterSwitch, `id="inbox-list"`)
-	if !strings.Contains(switchBlock, ">7<") {
-		t.Errorf("scope switch did not refresh the Project badge to 7:\n%s", switchBlock)
-	}
-
-	// The Everything scope renders no Project badge, so its switch is identical
-	// to the page's and the fragment must not carry the extra swap.
-	all := renderHTML(t, inboxListPartial(inboxView{Scope: inboxScopeAll, Tab: inboxTabAll}))
-	if strings.Contains(all, "inbox-scope-switch") {
-		t.Error("non-project fragment must not emit the scope switch out-of-band")
+	chipsBlock, _, _ := strings.Cut(afterChips, `id="inbox-tabs"`)
+	if !strings.Contains(chipsBlock, ">7<") || !strings.Contains(chipsBlock, ">2<") {
+		t.Errorf("chips did not refresh the Unread/Action counts to 7/2:\n%s", chipsBlock)
 	}
 }
 
-// TestInboxListPartialProjectWithoutProject asserts a Project scope with no
-// active project renders the select-a-project state and no tab strip (which the
-// page does not render either), so the out-of-band swap has no missing target.
-func TestInboxListPartialProjectWithoutProject(t *testing.T) {
-	html := renderHTML(t, inboxListPartial(inboxView{Scope: inboxScopeProject, Tab: inboxTabAll}))
-	if !strings.Contains(html, `id="inbox-list"`) || !strings.Contains(html, "No project selected") {
-		t.Error("project fragment without a project must render the select-a-project state in the swap target")
+// TestInboxListPartialLoadErrorOmitsOutOfBand asserts a failed list load renders
+// no chips/tabs out-of-band swaps: the page renders no strip on a load error, so
+// an out-of-band swap would target a missing element.
+func TestInboxListPartialLoadErrorOmitsOutOfBand(t *testing.T) {
+	errBoom := errors.New("boom")
+	html := renderHTML(t, inboxListPartial(inboxView{Scope: inboxScopeAll, Tab: inboxTabAll, LoadErr: errBoom}))
+	if !strings.Contains(html, `id="inbox-list"`) {
+		t.Error("load-error fragment must still carry the swap target")
 	}
 	if strings.Contains(html, "hx-swap-oob") {
-		t.Error("no tab strip is rendered without a project, so the fragment must not emit an out-of-band swap")
+		t.Error("load-error fragment must not emit an out-of-band swap (no strip to target)")
 	}
 }
 
@@ -1068,7 +1044,7 @@ func TestUIInboxListPartial(t *testing.T) {
 	})
 	e.GET("/partial/inbox-list", s.uiInboxList)
 
-	req := httptest.NewRequest(http.MethodGet, "/partial/inbox-list?scope=account&tab=all&project=p1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/partial/inbox-list?tab=all&project=p1", nil)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -1076,11 +1052,11 @@ func TestUIInboxListPartial(t *testing.T) {
 	}
 	body := rec.Body.String()
 
-	if f.lastListParams.Scope != "account" || f.lastListParams.ProjectID != "p1" {
-		t.Errorf("partial list forwarded scope/project = %q/%q, want account/p1", f.lastListParams.Scope, f.lastListParams.ProjectID)
+	if f.lastListParams.Scope != "project" || f.lastListParams.ProjectID != "p1" {
+		t.Errorf("partial list forwarded scope/project = %q/%q, want project/p1", f.lastListParams.Scope, f.lastListParams.ProjectID)
 	}
-	if f.lastCountsScope != "account" || f.lastCountsProject != "p1" {
-		t.Errorf("partial counts forwarded scope/project = %q/%q, want account/p1", f.lastCountsScope, f.lastCountsProject)
+	if f.lastCountsScope != "project" || f.lastCountsProject != "p1" {
+		t.Errorf("partial counts forwarded scope/project = %q/%q, want project/p1", f.lastCountsScope, f.lastCountsProject)
 	}
 	for _, want := range []string{`id="inbox-list"`, `id="notification-n1"`, "New document uploaded", "hx-swap-oob"} {
 		if !strings.Contains(body, want) {
@@ -1091,5 +1067,63 @@ func TestUIInboxListPartial(t *testing.T) {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("partial response must not render page chrome %q", unwanted)
 		}
+	}
+}
+
+// TestInboxPageBundleRow renders the bundling path end-to-end: two or more
+// notifications sharing a related resource render one <details data-inbox-bundle>
+// listing every member (each keeping its own id="notification-<id>"), a
+// single-member group renders a plain row with no bundle wrapper, and grouping
+// none renders no bundle for any input. This is the render-level half of the
+// exactly-once invariant the pure helpers pin.
+func TestInboxPageBundleRow(t *testing.T) {
+	grouped := inboxView{
+		Scope: inboxScopeAll, Tab: inboxTabAll,
+		Notifications: []Notification{
+			{ID: "n1", Title: "Newer", RelatedResourceType: "graph_branch", RelatedResourceID: "br1", Read: true},
+			{ID: "n2", Title: "Older", RelatedResourceType: "graph_branch", RelatedResourceID: "br1", Read: false},
+		},
+	}
+	html := renderHTML(t, InboxPage(grouped))
+	if strings.Count(html, "data-inbox-bundle") != 1 {
+		t.Errorf("grouped notifications must render exactly one bundle, got %d", strings.Count(html, "data-inbox-bundle"))
+	}
+	if !strings.Contains(html, "data-bundle-key=") {
+		t.Error("bundle must carry a data-bundle-key")
+	}
+	for _, id := range []string{`id="notification-n1"`, `id="notification-n2"`} {
+		if !strings.Contains(html, id) {
+			t.Errorf("bundle must list every member, missing %s", id)
+		}
+	}
+
+	single := inboxView{
+		Scope:         inboxScopeAll,
+		Tab:           inboxTabAll,
+		Notifications: []Notification{{ID: "n1", Title: "Alone"}},
+	}
+	html = renderHTML(t, InboxPage(single))
+	if strings.Contains(html, "data-inbox-bundle") {
+		t.Error("a single-member group must render a plain row, not a bundle")
+	}
+	if !strings.Contains(html, `id="notification-n1"`) {
+		t.Error("single row must keep id=notification-<id>")
+	}
+
+	none := inboxView{
+		Scope:    inboxScopeAll,
+		Tab:      inboxTabAll,
+		Grouping: inboxGroupingNone,
+		Notifications: []Notification{
+			{ID: "n1", Title: "A", RelatedResourceType: "graph_branch", RelatedResourceID: "br1"},
+			{ID: "n2", Title: "B", RelatedResourceType: "graph_branch", RelatedResourceID: "br1"},
+		},
+	}
+	html = renderHTML(t, InboxPage(none))
+	if strings.Contains(html, "data-inbox-bundle") {
+		t.Error("grouping none must not render a bundle")
+	}
+	if strings.Count(html, `id="notification-`) != 2 {
+		t.Errorf("grouping none must render one row per notification, got %d", strings.Count(html, `id="notification-`))
 	}
 }
