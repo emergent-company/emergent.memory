@@ -604,3 +604,74 @@ func TestConsolidationStalingPreservesPriorVerdict(t *testing.T) {
 		"staling must not reassign the prior verdict to the merging agent")
 	require.True(t, decidedAtSet, "the prior decision time must be preserved")
 }
+
+// TestConsolidationMergeHonoursRelationshipDropBudget pins the optional budget
+// on edge loss: a merge that would drop an edge is refused before anything is
+// committed, and the refusal leaves the objects, their edges and the queue row
+// exactly as they were — so the same request replayed with a budget that covers
+// the drop still merges. A nil budget keeps the pre-budget behaviour, which the
+// tests above exercise.
+func TestConsolidationMergeHonoursRelationshipDropBudget(t *testing.T) {
+	ctx, db, _, svc, pid := setupDeterministicMergeTest(t, "graph_consol_drop_budget")
+
+	brand := seedObject(t, ctx, svc, pid, "ProductBrand", "ignis-brand", "Ignis", nil)
+	burner := seedObject(t, ctx, svc, pid, "Burner", "ignis-burner", "Ignis", nil)
+	// The edge is internal to the absorbed object: once its endpoint moves,
+	// both ends are the survivor and the edge is dropped.
+	_, err := svc.CreateRelationship(ctx, pid, &graph.CreateGraphRelationshipRequest{
+		Type: "part_of", SrcID: burner, DstID: brand,
+	}, nil)
+	require.NoError(t, err)
+	_, err = svc.DiscoverConsolidationPairs(ctx, pid, graph.ConsolidationDiscoveryOptions{})
+	require.NoError(t, err)
+
+	req := &graph.ObjectMergeRequest{
+		ProjectID:         pid,
+		TargetCanonicalID: brand,
+		SourceCanonicalID: burner,
+		KeepType:          "ProductBrand",
+		DecidedBy:         "test",
+		Reason:            "one real-world thing typed twice",
+	}
+	zero := 0
+	req.MaxRelationshipsDropped = &zero
+
+	_, err = svc.MergeObjects(ctx, req)
+	require.Error(t, err)
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, "merge_would_drop_relationships", appErr.Code)
+
+	// Nothing was written.
+	var liveHeads, liveOnAbsorbed, survivorVersion int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.graph_objects
+		WHERE project_id = ? AND canonical_id IN (?, ?)
+		  AND branch_id IS NULL AND supersedes_id IS NULL AND deleted_at IS NULL`,
+		pid, brand, burner).Scan(ctx, &liveHeads))
+	require.Equal(t, 2, liveHeads, "both heads must still be live after a refused merge")
+	require.NoError(t, db.NewRaw(`
+		SELECT version FROM kb.graph_objects
+		WHERE project_id = ? AND canonical_id = ?
+		  AND branch_id IS NULL AND supersedes_id IS NULL`, pid, brand).Scan(ctx, &survivorVersion))
+	require.Equal(t, 1, survivorVersion, "the survivor must gain no version")
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.graph_relationships
+		WHERE project_id = ? AND branch_id IS NULL AND supersedes_id IS NULL AND deleted_at IS NULL
+		  AND src_id = ? AND dst_id = ?`, pid, burner, brand).Scan(ctx, &liveOnAbsorbed))
+	require.Equal(t, 1, liveOnAbsorbed, "the edge must still belong to the absorbed object")
+	status, _ := consolidationPairRow(t, ctx, db, pid, brand, burner)
+	require.Equal(t, graph.ConsolidationStatusProposed, status, "the pair stays queued")
+
+	// A budget that covers the drop merges the same pair.
+	one := 1
+	req.MaxRelationshipsDropped = &one
+	res, err := svc.MergeObjects(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Plan.RelationshipsDropped, "the self-loop is the one drop")
+
+	status, survivor := consolidationPairRow(t, ctx, db, pid, brand, burner)
+	require.Equal(t, graph.ConsolidationStatusMerged, status)
+	require.NotNil(t, survivor)
+	require.Equal(t, brand, *survivor)
+}

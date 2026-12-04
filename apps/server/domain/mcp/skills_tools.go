@@ -66,6 +66,38 @@ func skillsToolDefinitions() []ToolDefinition {
 			},
 		},
 		{
+			Name:          "skill-file-put",
+			OutputSchema:  objectOutputSchema(),
+			RequiredScope: "skills:write",
+			Description:   "Write one supporting file of a skill. The file is added or replaced; every other stored file is preserved. Content is plain text (`content`) or base64 (`content_base64`) for binary files. Use this to iterate on a bundle without resending its whole file set.",
+			InputSchema: InputSchema{
+				Type: "object",
+				Properties: map[string]PropertySchema{
+					"skill_id": {
+						Type:        "string",
+						Description: "UUID of the skill that owns the file",
+					},
+					"path": {
+						Type:        "string",
+						Description: "File path relative to the skill directory (e.g. 'scripts/run.sh'). Parent directories are created implicitly.",
+					},
+					"content": {
+						Type:        "string",
+						Description: "Plain-text file content. Mutually exclusive with content_base64.",
+					},
+					"content_base64": {
+						Type:        "string",
+						Description: "Base64-encoded bytes for a file that is not valid UTF-8. Mutually exclusive with content.",
+					},
+					"mode": {
+						Type:        "integer",
+						Description: "Stored permission: 420 (0644, the default) or 493 (0755, executable).",
+					},
+				},
+				Required: []string{"skill_id", "path"},
+			},
+		},
+		{
 			Name:          "skill-create",
 			OutputSchema:  objectOutputSchema(),
 			RequiredScope: "skills:write",
@@ -85,6 +117,7 @@ func skillsToolDefinitions() []ToolDefinition {
 						Type:        "string",
 						Description: "The skill content / instructions",
 					},
+					"files": skillFilesSchema(),
 				},
 				Required: []string{"name"},
 			},
@@ -93,7 +126,7 @@ func skillsToolDefinitions() []ToolDefinition {
 			Name:          "skill-update",
 			OutputSchema:  objectOutputSchema(),
 			RequiredScope: "skills:write",
-			Description:   "Update an existing skill's description, content, or metadata.",
+			Description:   "Update an existing skill's description, content, metadata, or bundle. A present `files` array replaces the whole bundle in the same call as the body update; omit it to leave the files untouched.",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]PropertySchema{
@@ -109,6 +142,7 @@ func skillsToolDefinitions() []ToolDefinition {
 						Type:        "string",
 						Description: "New content (optional)",
 					},
+					"files": skillFilesSchema(),
 				},
 				Required: []string{"skill_id"},
 			},
@@ -152,6 +186,38 @@ func skillsToolDefinitions() []ToolDefinition {
 				},
 				Required: []string{"skill_id"},
 			},
+		},
+	}
+}
+
+// skillFilesSchema is the `files` argument shared by skill-create and
+// skill-update. It mirrors the REST authoring DTO (path, text or base64
+// content, mode) so one set of bundle rules validates every authoring surface.
+func skillFilesSchema() PropertySchema {
+	return PropertySchema{
+		Type:        "array",
+		Description: "Supporting files of the bundle. On create they are written with the body atomically; on update the array is the complete new set (a file absent from it is deleted, and an empty array clears the bundle). Never include SKILL.md — the body belongs in `content`.",
+		Items: &PropertySchema{
+			Type: "object",
+			Properties: map[string]PropertySchema{
+				"path": {
+					Type:        "string",
+					Description: "File path relative to the skill directory (e.g. 'scripts/run.sh')",
+				},
+				"content": {
+					Type:        "string",
+					Description: "Plain-text content. Mutually exclusive with content_base64.",
+				},
+				"content_base64": {
+					Type:        "string",
+					Description: "Base64 bytes for a file that is not valid UTF-8.",
+				},
+				"mode": {
+					Type:        "integer",
+					Description: "420 (0644, the default) or 493 (0755, executable).",
+				},
+			},
+			Required: []string{"path"},
 		},
 	}
 }
@@ -338,13 +404,115 @@ func (s *Service) lookupSkillRef(ctx context.Context, projectID, ref string) (*s
 	return nil, notFoundf("skill_not_found", "skill %q not found", ref)
 }
 
+// executePutSkillFile adds or replaces one supporting file of a skill while
+// preserving every other stored file. The storage contract is a whole-bundle
+// replace, so the merge happens here: read the current set, swap the one path,
+// write the result through the same validating repository call every other
+// bundle writer uses. Authorization runs in this function because the write is
+// by UUID and could otherwise cross a project or org boundary.
+func (s *Service) executePutSkillFile(ctx context.Context, args map[string]any) (*ToolResult, error) {
+	idStr, _ := args["skill_id"].(string)
+	if idStr == "" {
+		return nil, toolArgErrorf("skill_file_put: 'skill_id' is required")
+	}
+	filePath, _ := args["path"].(string)
+	if filePath == "" {
+		return nil, toolArgErrorf("skill_file_put: 'path' is required")
+	}
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		return nil, toolArgErrorf("skill_file_put: invalid skill_id UUID: %w", err)
+	}
+
+	sk, err := s.skillsRepo.FindByID(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("skill_file_put: %w", err)
+	}
+	if err := s.skillsRepo.AuthorizeSkillWrite(ctx, sk); err != nil {
+		return nil, fmt.Errorf("skill_file_put: %w", err)
+	}
+	if sk.IsLocked() {
+		return nil, fmt.Errorf("skill_file_put: skill is locked; unlock it before editing")
+	}
+
+	entry := skills.PutSkillFileDTO{Path: filePath}
+	entry.Content, _ = args["content"].(string)
+	entry.ContentBase64, _ = args["content_base64"].(string)
+	if mode, ok := args["mode"].(float64); ok {
+		entry.Mode = int(mode)
+	}
+	one, err := skills.FilesFromDTO([]skills.PutSkillFileDTO{entry})
+	if err != nil {
+		return nil, fmt.Errorf("skill_file_put: %w", err)
+	}
+
+	existing, err := s.skillsRepo.ListFilesWithContent(ctx, sk.ID)
+	if err != nil {
+		return nil, fmt.Errorf("skill_file_put: %w", err)
+	}
+	merged := make([]skills.SkillFile, 0, len(existing)+1)
+	for _, f := range existing {
+		if f.Path != filePath {
+			merged = append(merged, f)
+		}
+	}
+	merged = append(merged, one[0])
+
+	if _, err := s.skillsRepo.ReplaceFiles(ctx, sk.ID, merged); err != nil {
+		return nil, fmt.Errorf("skill_file_put: %w", err)
+	}
+	metas, err := s.skillsRepo.ListFiles(ctx, sk.ID)
+	if err != nil {
+		return nil, fmt.Errorf("skill_file_put: %w", err)
+	}
+	return s.wrapResult(sk.ToDTO().WithFiles(metas))
+}
+
+// skillFileEntriesArg decodes an MCP `files` argument into the REST authoring
+// shape. A nil argument means the call did not describe a bundle at all, which
+// create and update treat differently from an empty array.
+func skillFileEntriesArg(raw any) ([]skills.PutSkillFileDTO, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, toolArgErrorf("'files' must be an array of file objects")
+	}
+	out := make([]skills.PutSkillFileDTO, 0, len(items))
+	for i, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, toolArgErrorf("'files[%d]' must be an object", i)
+		}
+		var f skills.PutSkillFileDTO
+		f.Path, _ = m["path"].(string)
+		f.Content, _ = m["content"].(string)
+		f.ContentBase64, _ = m["content_base64"].(string)
+		if mode, ok := m["mode"].(float64); ok {
+			f.Mode = int(mode)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
 func (s *Service) executeCreateSkill(ctx context.Context, projectID string, args map[string]any) (*ToolResult, error) {
 	name, _ := args["name"].(string)
 	description, _ := args["description"].(string)
 	content, _ := args["content"].(string)
 
+	fileEntries, err := skillFileEntriesArg(args["files"])
+	if err != nil {
+		return nil, fmt.Errorf("create_skill: %w", err)
+	}
+	files, err := skills.FilesFromDTO(fileEntries)
+	if err != nil {
+		return nil, fmt.Errorf("create_skill: %w", err)
+	}
+
 	// Shared validation (same rules as the REST handlers).
-	dto := &skills.CreateSkillDTO{Name: name, Description: description, Content: content}
+	dto := &skills.CreateSkillDTO{Name: name, Description: description, Content: content, Files: fileEntries}
 	if err := skills.ValidateCreateSkill(*dto, s.skillsRepo.MaxContentSize()); err != nil {
 		return nil, fmt.Errorf("create_skill: %w", err)
 	}
@@ -368,10 +536,28 @@ func (s *Service) executeCreateSkill(ctx context.Context, projectID string, args
 			LifecycleState: skills.SkillLifecycleActive,
 		}
 	}
-	if err := s.skillsRepo.Create(ctx, sk); err != nil {
+	// Authorize BEFORE mutating. The bundle read-back below is a by-UUID read
+	// that the mcp-authz guard requires to be paired with a shared Authorize*
+	// helper in this function, but running that helper *after* CreateWithFiles
+	// is the #1040 shape inverted: an unauthorized caller was handed an error
+	// for a skill they had already created, and the row survived. Resolving the
+	// write tier against the project the skill will live in refuses the caller
+	// before anything is written, and the pairing below is then satisfied by a
+	// check that ran first.
+	if err := s.skillsRepo.AuthorizeSkillWrite(ctx, sk); err != nil {
 		return nil, fmt.Errorf("create_skill: %w", err)
 	}
-	return s.wrapResult(sk.ToDTO())
+	// One transaction: a rejected file fails the whole create, so a skill is
+	// never stored with a bundle the caller did not ask for (or without one it
+	// did). A nil files slice is the body-only create.
+	if err := s.skillsRepo.CreateWithFiles(ctx, sk, files); err != nil {
+		return nil, fmt.Errorf("create_skill: %w", err)
+	}
+	metas, err := s.skillsRepo.ListFiles(ctx, sk.ID)
+	if err != nil {
+		return nil, fmt.Errorf("create_skill: %w", err)
+	}
+	return s.wrapResult(sk.ToDTO().WithFiles(metas))
 }
 
 func (s *Service) executeUpdateSkill(ctx context.Context, args map[string]any) (*ToolResult, error) {
@@ -406,6 +592,16 @@ func (s *Service) executeUpdateSkill(ctx context.Context, args map[string]any) (
 	if v, ok := args["content"].(string); ok {
 		dto.Content = &v
 	}
+	// A present `files` array is the complete new bundle and replaces the stored
+	// set in the same transaction as the body update; absent leaves it alone.
+	fileEntries, err := skillFileEntriesArg(args["files"])
+	if err != nil {
+		return nil, fmt.Errorf("update_skill: %w", err)
+	}
+	files, err := skills.FilesFromDTO(fileEntries)
+	if err != nil {
+		return nil, fmt.Errorf("update_skill: %w", err)
+	}
 
 	// Shared validation (same rules as the REST handlers).
 	if err := skills.ValidateUpdateSkill(*dto, s.skillsRepo.MaxContentSize()); err != nil {
@@ -417,11 +613,15 @@ func (s *Service) executeUpdateSkill(ctx context.Context, args map[string]any) (
 		}
 	}
 
-	updated, err := s.skillsRepo.Update(ctx, id, dto)
+	updated, err := s.skillsRepo.UpdateWithFiles(ctx, id, dto, files)
 	if err != nil {
 		return nil, fmt.Errorf("update_skill: %w", err)
 	}
-	return s.wrapResult(updated.ToDTO())
+	metas, err := s.skillsRepo.ListFiles(ctx, updated.ID)
+	if err != nil {
+		return nil, fmt.Errorf("update_skill: %w", err)
+	}
+	return s.wrapResult(updated.ToDTO().WithFiles(metas))
 }
 
 func (s *Service) executeDeleteSkill(ctx context.Context, args map[string]any) (*ToolResult, error) {

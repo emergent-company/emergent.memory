@@ -32,7 +32,9 @@ type ConsolidationDiscoveryTask struct {
 const (
 	// defaultConsolidationProjectBatch bounds how many opted-in projects one run
 	// touches, so a fleet with many projects cannot turn one hourly tick into an
-	// unbounded scan.
+	// unbounded scan. The batch is a rotation, not a prefix: projects are ordered
+	// least-recently-discovered first, so keeping it small costs a project
+	// latency (ceil(N/batch) ticks between turns) rather than coverage.
 	defaultConsolidationProjectBatch = 20
 )
 
@@ -80,6 +82,14 @@ type consolidationProject struct {
 // max_pairs_per_run bounds its own run. The per-run cap defaults to 0, which
 // DiscoverConsolidationPairs maps to its default.
 //
+// The batch is a rotation rather than a fixed prefix: projects are ordered by
+// when discovery last finished for them (NULLS FIRST for a project that has
+// never run), so the oldest-created projects cannot monopolise every tick.
+// last_run_at lives in kb.consolidation_discovery_state, stamped by
+// stampProjectRun after each project's item. Without it a fixed
+// `ORDER BY created_at` re-discovered the same twenty projects forever and
+// project 21 onward never received a queue at all (#1911).
+//
 // Band 3 is the opposite: opt-in via
 // pipeline_policy.consolidation.similar_enabled=true, with optional
 // similar_threshold / similar_neighbors / similar_max_anchors overrides, because
@@ -108,10 +118,21 @@ const consolidationProjectsQuery = `
 	            THEN (p.pipeline_policy->'consolidation'->>'similar_max_anchors')::int
 	            ELSE 0 END AS similar_max_anchors
 	FROM kb.projects p
+	LEFT JOIN kb.consolidation_discovery_state s ON s.project_id = p.id
 	WHERE p.deleted_at IS NULL
 	  AND COALESCE(p.pipeline_policy->'consolidation'->>'enabled', 'true') <> 'false'
-	ORDER BY p.created_at ASC, p.id ASC
+	ORDER BY s.last_run_at ASC NULLS FIRST, p.created_at ASC, p.id ASC
 	LIMIT ?`
+
+// consolidationProjectRunStampedQuery advances one project's rotation watermark.
+// Discovery state also carries the band-3 anchor cursor, so this upserts the
+// single last_run_at column and leaves similar_anchor_cursor untouched.
+const consolidationProjectRunStampedQuery = `
+	INSERT INTO kb.consolidation_discovery_state (project_id, last_run_at, updated_at)
+	VALUES (?, now(), now())
+	ON CONFLICT (project_id) DO UPDATE
+	SET last_run_at = now(),
+	    updated_at = now()`
 
 // Run materialises pairs for a bounded batch of opted-in projects.
 func (t *ConsolidationDiscoveryTask) Run(ctx context.Context) error {
@@ -161,11 +182,17 @@ func (t *ConsolidationDiscoveryTask) Run(ctx context.Context) error {
 			failed++
 			t.log.Warn("consolidation discovery failed for project, continuing",
 				slog.String("project_id", p.ID.String()), logger.Error(derr))
-			continue
+		} else {
+			proposed += res.PairsProposed
+			similar += res.PairsProposedSimilar
+			staled += res.PairsStaled
 		}
-		proposed += res.PairsProposed
-		similar += res.PairsProposedSimilar
-		staled += res.PairsStaled
+		// Stamp the watermark after every attempt, including a run that proposed
+		// nothing and one that failed. Rotation promises every project a turn; a
+		// project that keeps failing would otherwise pin the head of the order and
+		// delay all the projects behind it indefinitely. Its failure is logged and
+		// counted, and its next turn comes back after one rotation.
+		t.stampProjectRun(ctx, p.ID)
 	}
 
 	if proposed > 0 || staled > 0 || failed > 0 {
@@ -182,6 +209,20 @@ func (t *ConsolidationDiscoveryTask) Run(ctx context.Context) error {
 			slog.Duration("duration", time.Since(start)))
 	}
 	return nil
+}
+
+// stampProjectRun records that discovery finished for one project, so the next
+// tick moves on to the least recently run project instead of restarting at the
+// top of a fixed created_at order. It runs after every attempt, success or
+// failure: the guarantee is that each project gets its turn, and a project whose
+// discovery keeps failing must not pin the head of the rotation. A failed stamp
+// is logged, not fatal — the pairs already proposed are valid and the next
+// rotation retries the project.
+func (t *ConsolidationDiscoveryTask) stampProjectRun(ctx context.Context, projectID uuid.UUID) {
+	if _, err := t.db.NewRaw(consolidationProjectRunStampedQuery, projectID).Exec(ctx); err != nil && ctx.Err() == nil {
+		t.log.Warn("failed to stamp consolidation discovery rotation watermark",
+			slog.String("project_id", projectID.String()), logger.Error(err))
+	}
 }
 
 // acquireLock takes a cross-process session-level advisory lock. It returns a

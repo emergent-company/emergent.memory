@@ -6682,6 +6682,12 @@ Create a skill
 
 Create a new skill. Use --project to create a project-scoped skill, or omit for global.
 
+Pass --file <dir> to author a bundle in one call: the directory's SKILL.md
+supplies the body when --content/--content-file is omitted, and its supporting
+files (scripts/, references/, assets/) are written with the skill atomically.
+The directory must be a valid skill bundle (SKILL.md present, name matching the
+directory, contained relative paths).
+
 ```
 memory skills create [flags]
 ```
@@ -6692,6 +6698,7 @@ memory skills create [flags]
       --content string        Skill content (Markdown)
       --content-file string   Path to a file containing the skill content
       --description string    Skill description (required)
+      --file string           Bundle directory whose supporting files are created with the skill (SKILL.md supplies the body when --content is omitted)
   -h, --help                  help for create
       --name string           Skill name (slug, e.g. 'my-skill') (required)
 ```
@@ -6909,7 +6916,10 @@ Update a skill
 Update the description or content of an existing skill.
 
 Prints "Skill updated." followed by the skill's ID and Name on success. At
-least one of --description, --content, or --content-file must be provided.
+least one of --description, --content, --content-file, or --file must be
+provided. --file <dir> replaces the whole bundle with the directory's
+supporting files (SKILL.md is the validity anchor, not the new body); the body
+update and the file replacement happen in one request.
 Use --json to receive the full updated skill as JSON instead.
 
 ```
@@ -6922,6 +6932,7 @@ memory skills update [id] [flags]
       --content string        New content (Markdown)
       --content-file string   Path to file with new content
       --description string    New description
+      --file string           Bundle directory that replaces the stored file set
   -h, --help                  help for update
 ```
 

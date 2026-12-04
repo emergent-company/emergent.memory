@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/emergent-company/emergent.memory/apps/server/pkg/skillbundle"
+	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
 
 // NamePattern is the validation regex for skill names: lowercase alphanumeric
@@ -239,30 +241,76 @@ type PutSkillFilesDTO struct {
 	Files []PutSkillFileDTO `json:"files"`
 }
 
-// PutSkillFileDTO is one file in a bundle replacement. Content is base64 because
-// a bundle may hold bytes that are not valid UTF-8.
+// PutSkillFileDTO is one file in an authoring request: a bundle replacement, a
+// create, or an update. Content is either plain text (`content`) or
+// base64-encoded bytes (`content_base64`) when the file is not valid UTF-8;
+// supplying both is rejected.
 type PutSkillFileDTO struct {
-	Path          string `json:"path"`
-	ContentBase64 string `json:"content_base64"`
+	Path string `json:"path"`
+	// Content is the file's plain-text content. It is an alternative to
+	// ContentBase64, convenient for the cases (MCP, a script, a reference
+	// document) where the caller already holds text.
+	Content       string `json:"content,omitempty"`
+	ContentBase64 string `json:"content_base64,omitempty"`
 	// Mode is the stored permission: 0644 (420, the default when omitted) or
 	// 0755 (493). Any other value is rejected.
 	Mode int `json:"mode,omitempty"`
 }
 
-// CreateSkillDTO is the request body for creating a skill.
+// FilesFromDTO converts request file entries into stored rows. A nil slice
+// yields nil — no bundle described — which is how create and update tell "no
+// files in this request" from "replace the bundle with this (possibly empty)
+// set". Bytes are decoded here; path safety, the caps and the file modes are
+// checked by the repository on write, so every authoring path shares the
+// bundle rules of PUT …/files.
+func FilesFromDTO(files []PutSkillFileDTO) ([]SkillFile, error) {
+	if files == nil {
+		return nil, nil
+	}
+	out := make([]SkillFile, 0, len(files))
+	for _, f := range files {
+		if f.Content != "" && f.ContentBase64 != "" {
+			return nil, apperror.NewValidationf("file %q: provide content or content_base64, not both", f.Path)
+		}
+		content := []byte(f.Content)
+		if f.ContentBase64 != "" {
+			decoded, err := base64.StdEncoding.DecodeString(f.ContentBase64)
+			if err != nil {
+				return nil, apperror.NewValidationf("file %q: invalid base64 content", f.Path)
+			}
+			content = decoded
+		}
+		mode := f.Mode
+		if mode == 0 {
+			mode = FileModeData
+		}
+		out = append(out, SkillFile{Path: f.Path, Content: content, Mode: mode})
+	}
+	return out, nil
+}
+
+// CreateSkillDTO is the request body for creating a skill. Files is optional:
+// when present (including an empty array) the skill and its bundle are written
+// in one transaction, so a rejected file fails the whole create; when absent
+// the skill is body-only.
 type CreateSkillDTO struct {
-	Name        string         `json:"name"        validate:"required"`
-	Description string         `json:"description"`
-	Content     string         `json:"content"`
-	Metadata    *SkillMetadata `json:"metadata,omitempty"`
+	Name        string            `json:"name"        validate:"required"`
+	Description string            `json:"description"`
+	Content     string            `json:"content"`
+	Metadata    *SkillMetadata    `json:"metadata,omitempty"`
+	Files       []PutSkillFileDTO `json:"files,omitempty"`
 }
 
 // UpdateSkillDTO is the request body for partially updating a skill.
-// Only non-nil fields are applied.
+// Only non-nil fields are applied. Files is the bundle's replacement set: a
+// present array (including an empty one) replaces the stored files in the same
+// transaction as the body update, while an absent field leaves the bundle
+// untouched.
 type UpdateSkillDTO struct {
-	Description *string        `json:"description,omitempty"`
-	Content     *string        `json:"content,omitempty"`
-	Metadata    *SkillMetadata `json:"metadata,omitempty"`
+	Description *string           `json:"description,omitempty"`
+	Content     *string           `json:"content,omitempty"`
+	Metadata    *SkillMetadata    `json:"metadata,omitempty"`
+	Files       []PutSkillFileDTO `json:"files,omitempty"`
 }
 
 // RestoreSkillDTO is the optional body for restoring an archived skill.

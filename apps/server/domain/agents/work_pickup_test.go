@@ -231,7 +231,7 @@ func (r *recordingWorkObjectStore) GetObjectTypeWorkConfig(ctx context.Context, 
 	return nil, nil
 }
 
-func (r *recordingWorkObjectStore) ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*graph.GraphObject, error) {
+func (r *recordingWorkObjectStore) ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*graph.WorkItemVersion, error) {
 	return nil, nil
 }
 

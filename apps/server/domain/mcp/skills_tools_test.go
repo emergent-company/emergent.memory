@@ -120,8 +120,10 @@ func TestExecuteCreateSkill_ProjectScopedWithEmbedding(t *testing.T) {
 		repo := skills.NewRepository(db, slog.Default(), skills.WithEmbedder(&fakeEmbedder{vec: testVector()}))
 		svc := &Service{skillsRepo: repo, db: db, log: slog.Default()}
 
-		_, projectID := seedProject(t, db)
-		res, err := svc.executeCreateSkill(ctx, projectID, map[string]any{
+		orgID, projectID := seedProject(t, db)
+		// A real MCP invocation carries the authenticated caller: the create
+		// resolves the write tier against the project's owning org.
+		res, err := svc.executeCreateSkill(memberCtx(seedMember(t, db, orgID)), projectID, map[string]any{
 			"name":        uniqueName("agent-skill"),
 			"description": "A skill created via MCP",
 			"content":     "# Steps\n1. Do the thing",
@@ -145,8 +147,8 @@ func TestExecuteCreateSkill_ProjectScopedWithEmbedding(t *testing.T) {
 		repo := skills.NewRepository(db, slog.Default(), skills.WithEmbedder(&fakeEmbedder{err: errors.New("embeddings down")}))
 		svc := &Service{skillsRepo: repo, db: db, log: slog.Default()}
 
-		_, projectID := seedProject(t, db)
-		res, err := svc.executeCreateSkill(ctx, projectID, map[string]any{
+		orgID, projectID := seedProject(t, db)
+		res, err := svc.executeCreateSkill(memberCtx(seedMember(t, db, orgID)), projectID, map[string]any{
 			"name":        uniqueName("agent-skill"),
 			"description": "skill created despite embedding failure",
 			"content":     "# Still here",
@@ -162,6 +164,30 @@ func TestExecuteCreateSkill_ProjectScopedWithEmbedding(t *testing.T) {
 		stored, ferr := repo.FindByID(ctx, id)
 		require.NoError(t, ferr)
 		assert.Empty(t, stored.DescriptionEmbedding, "embedding must be null when generation fails")
+	})
+
+	t.Run("unauthenticated caller is refused before the write", func(t *testing.T) {
+		// #1916 ran the shared authorizer *after* CreateWithFiles, so an
+		// unauthorized caller received an error for a skill that had already
+		// been stored. The refusal must come first and leave nothing behind.
+		repo := skills.NewRepository(db, slog.Default())
+		svc := &Service{skillsRepo: repo, db: db, log: slog.Default()}
+
+		_, projectID := seedProject(t, db)
+		name := uniqueName("agent-skill")
+		_, err := svc.executeCreateSkill(ctx, projectID, map[string]any{
+			"name":        name,
+			"description": "must not be created",
+			"content":     "# Body",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unauthorized")
+
+		var n int
+		require.NoError(t, db.NewSelect().TableExpr("kb.skills").
+			Where("name = ?", name).ColumnExpr("count(*)").
+			Scan(ctx, &n))
+		assert.Zero(t, n, "an unauthorized create must not leave a skill row behind")
 	})
 
 	t.Run("invalid name rejected via shared validation", func(t *testing.T) {
@@ -202,14 +228,16 @@ func TestExecuteCreateSkill_AgentProvenanceNamesAgent(t *testing.T) {
 	repo := skills.NewRepository(db, slog.Default())
 	svc := &Service{skillsRepo: repo, db: db, log: slog.Default()}
 
-	_, projectID := seedProject(t, db)
+	orgID, projectID := seedProject(t, db)
 	definitionID := uuid.New()
 	_, err := db.ExecContext(ctx,
 		`INSERT INTO kb.agent_definitions (id, project_id, name) VALUES (?, ?, ?)`,
 		definitionID, projectID, "coding")
 	require.NoError(t, err)
 
-	agentCtx := auth.WithActor(ctx, "agent", &definitionID)
+	// An agent write still carries the authenticated caller; the actor adds
+	// provenance attribution on top of it.
+	agentCtx := auth.WithActor(memberCtx(seedMember(t, db, orgID)), "agent", &definitionID)
 	res, err := svc.executeCreateSkill(agentCtx, projectID, map[string]any{
 		"name":        uniqueName("agent-skill"),
 		"description": "A skill created by a foreground agent tool",
@@ -297,7 +325,7 @@ func TestExecuteCreateSkill_AgentProvenanceIsProjectScoped(t *testing.T) {
 	repo := skills.NewRepository(db, slog.Default())
 	svc := &Service{skillsRepo: repo, db: db, log: slog.Default()}
 
-	_, projectA := seedProject(t, db)
+	orgA, projectA := seedProject(t, db)
 	_, projectB := seedProject(t, db)
 	foreignDefinitionID := uuid.New()
 	_, err := db.ExecContext(ctx,
@@ -305,7 +333,7 @@ func TestExecuteCreateSkill_AgentProvenanceIsProjectScoped(t *testing.T) {
 		foreignDefinitionID, projectB, "foreign-agent")
 	require.NoError(t, err)
 
-	agentCtx := auth.WithActor(ctx, "agent", &foreignDefinitionID)
+	agentCtx := auth.WithActor(memberCtx(seedMember(t, db, orgA)), "agent", &foreignDefinitionID)
 	res, err := svc.executeCreateSkill(agentCtx, projectA, map[string]any{
 		"name":        uniqueName("agent-skill"),
 		"description": "A skill created with a foreign agent actor",
@@ -328,7 +356,7 @@ func TestExecuteCreateSkill_AgentProvenanceIsProjectScoped(t *testing.T) {
 
 func TestSkillsToolScopeFiltering(t *testing.T) {
 	defs := skillsToolDefinitions()
-	require.Len(t, defs, 7)
+	require.Len(t, defs, 8)
 
 	t.Run("skills:write implies skills:read", func(t *testing.T) {
 		expanded := expandScopesSet([]string{"skills:write"})
@@ -345,7 +373,7 @@ func TestSkillsToolScopeFiltering(t *testing.T) {
 	t.Run("write scope exposes all skill tools", func(t *testing.T) {
 		filtered := FilterToolsForScopes(defs, []string{"skills:write"})
 		names := toolNames(filtered)
-		assert.ElementsMatch(t, []string{"skill-list", "skill-get", "skill-file-get", "skill-create", "skill-update", "skill-patch", "skill-delete"}, names)
+		assert.ElementsMatch(t, []string{"skill-list", "skill-get", "skill-file-get", "skill-file-put", "skill-create", "skill-update", "skill-patch", "skill-delete"}, names)
 	})
 
 	t.Run("no skills:read hides the file read", func(t *testing.T) {

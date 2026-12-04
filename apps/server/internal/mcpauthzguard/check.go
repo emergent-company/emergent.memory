@@ -36,9 +36,13 @@ var skillRepoRules = map[string]skillRepoRule{
 	"FindAll":              {why: "read-only, project-scoped list/name lookup"},
 	"FindByID":             {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "by-UUID read can cross a project boundary; must be gated by an Authorize* helper"},
 	"Create":               {why: "project-scoped create (ProjectID forced to the caller's project); cannot cross a project boundary"},
+	"CreateWithFiles":      {why: "project-scoped atomic create (ProjectID forced to the caller's project) and its bundle; cannot cross a project boundary"},
 	"Update":               {requiresAuthorizer: []string{"AuthorizeSkillWrite"}, why: "by-UUID mutation can cross a project boundary; must be gated by AuthorizeSkillWrite"},
+	"UpdateWithFiles":      {requiresAuthorizer: []string{"AuthorizeSkillWrite"}, why: "by-UUID mutation, including the bundle replacement, can cross a project boundary; must be gated by AuthorizeSkillWrite"},
 	"Delete":               {requiresAuthorizer: []string{"AuthorizeSkillWrite"}, why: "by-UUID mutation can cross a project boundary; must be gated by AuthorizeSkillWrite"},
+	"ReplaceFiles":         {requiresAuthorizer: []string{"AuthorizeSkillWrite"}, why: "replaces the whole bundle of a by-UUID skill, which can cross a project boundary; must be gated by AuthorizeSkillWrite"},
 	"ListFiles":            {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "lists one skill's file metadata by UUID, which can cross a project boundary; must be gated by an Authorize* helper in the same function"},
+	"ListFilesWithContent": {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "reads a by-UUID skill's stored file bytes, which can cross a project boundary; must be gated by an Authorize* helper in the same function"},
 	"GetFile":              {requiresAuthorizer: []string{"AuthorizeSkillAccess", "AuthorizeSkillWrite"}, why: "reads one stored file by UUID+path, which can cross a project boundary; must be gated by an Authorize* helper in the same function"},
 	"RecordSkillPatch":     {why: "usage telemetry upsert (patch_count/last_patched_at); no content read or write"},
 	// GetOrgIDForProject resolves the caller's project to its org so a load can

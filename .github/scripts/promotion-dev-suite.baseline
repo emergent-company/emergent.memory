@@ -1,0 +1,38 @@
+# Workflow sites where #1902's acceptance is not met yet, for
+# promotion-dev-suite.py.
+#
+# SHRINKING list, not a waiver. Every entry is the bug:
+#
+#   .github/workflows/promotion-dry-run.yml does not exist, so the heavy suites
+#     `promotion.yml` calls (server DB, Playwright, iOS simulator, e2e, SDKs)
+#     still execute only on a `dev -> main` PR. A test that cannot pass lands on
+#     `dev` green and is discovered at the cut -- eight failures, four root
+#     causes and four fix PRs in one measured promotion window.
+#
+#   .github/workflows/web-ui.yml runs its checks and Playwright suites with
+#     `continue-on-error: true` and takes the verdict from a final `Report` step.
+#     A failed suite therefore lists as `success` in the job's step list, and the
+#     red appears only in the aggregate's summary line.
+#
+# This entry is a TODO, NOT an exemption, and it must never read as a pass:
+# `.github/scripts/promotion-dev-suite.py` exits 3 on a baselined site and prints
+# "baselined, NOT satisfied", so `scripts/preflight/all.sh` reports it as
+# BASELINED -- never PASSED -- and keeps it out of its OK summary while this
+# entry exists.
+#
+# The fix is `.github/scripts/promotion-dev-suite.patch`. That hunk is the one
+# tree a coding-agent lane cannot push: the GitHub App installation token has no
+# `workflows` permission, so any push touching `.github/workflows/**` is refused
+# by the remote -- the same constraint promotion-gate.baseline and the other
+# lane-proof guards in scripts/preflight/all.sh record.
+#
+# Apply it in a lane with `workflows: write` (or by hand):
+#
+#     patch -p1 < .github/scripts/promotion-dev-suite.patch
+#
+# then `git rm .github/scripts/promotion-dev-suite.patch`, delete both entries
+# below, and re-run `.github/scripts/promotion-dev-suite.py` -- it must print
+# `ok [promotion-dev-suite]: ...` and exit 0. The guard fails on a stale entry,
+# so the entries and the patch must go in the same commit that applies the hunk.
+.github/workflows/promotion-dry-run.yml
+.github/workflows/web-ui.yml

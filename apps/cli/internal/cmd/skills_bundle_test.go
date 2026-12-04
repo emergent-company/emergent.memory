@@ -89,6 +89,35 @@ func (s *bundleTestServer) handleSkills(w http.ResponseWriter, r *http.Request) 
 			CreatedAt:   time.Now(),
 			UpdatedAt:   time.Now(),
 		}
+		// The create endpoint now carries an optional bundle: mirror the server
+		// so an atomic import is exercised (and a second import sees the files
+		// the first stored) rather than silently storing a body only.
+		if len(req.Files) > 0 {
+			contents := map[string][]byte{}
+			modes := map[string]int{}
+			var hashFiles []skillbundle.File
+			for _, f := range req.Files {
+				content, decErr := base64.StdEncoding.DecodeString(f.ContentBase64)
+				if decErr != nil {
+					s.mu.Unlock()
+					http.Error(w, "bad base64", http.StatusBadRequest)
+					return
+				}
+				mode := f.Mode
+				if mode == 0 {
+					mode = skillbundle.FileModeData
+				}
+				contents[f.Path] = content
+				modes[f.Path] = mode
+				hashFiles = append(hashFiles, skillbundle.File{Path: f.Path, Content: content, Mode: mode})
+			}
+			s.files[skill.ID] = contents
+			s.modes[skill.ID] = modes
+			if skill.Metadata == nil {
+				skill.Metadata = map[string]any{}
+			}
+			skill.Metadata["files_hash"] = skillbundle.BundleHash(hashFiles)
+		}
 		s.skills = append(s.skills, skill)
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")

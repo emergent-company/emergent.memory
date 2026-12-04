@@ -286,7 +286,7 @@ func isWorkPhase(phase string) bool {
 // re-opened inside it therefore contributes to both the completed and the open
 // populations, which is literally true: it was completed in the window and it
 // is open now.
-func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusConfig, now time.Time, window time.Duration) WorkItemStats {
+func computeWorkItemStats(versions []*graph.WorkItemVersion, phases AgentWorkStatusConfig, now time.Time, window time.Duration) WorkItemStats {
 	phases = phases.withDefaults()
 	windowDays := workItemWindowDays(window)
 	windowStart := workItemWindowStart(now, window)
@@ -294,7 +294,7 @@ func computeWorkItemStats(versions []*graph.GraphObject, phases AgentWorkStatusC
 	// window's real length, not the nominal selector value.
 	windowDuration := now.Sub(windowStart)
 
-	byCanonical := map[uuid.UUID][]*graph.GraphObject{}
+	byCanonical := map[uuid.UUID][]*graph.WorkItemVersion{}
 	for _, v := range versions {
 		if v == nil {
 			continue
@@ -373,7 +373,7 @@ type workItemScan struct {
 }
 
 // scanWorkItem reconstructs one item's lifecycle from its ordered versions.
-func scanWorkItem(versions []*graph.GraphObject, phases AgentWorkStatusConfig, now time.Time) workItemScan {
+func scanWorkItem(versions []*graph.WorkItemVersion, phases AgentWorkStatusConfig, now time.Time) workItemScan {
 	m := workItemScan{
 		dwell:           map[string][]float64{},
 		transitionTimes: []time.Time{},

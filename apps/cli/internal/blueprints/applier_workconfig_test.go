@@ -257,3 +257,159 @@ func TestBlueprintAgent_SkipPathReconcilesRuntimeAgent(t *testing.T) {
 		t.Fatal("expected runtime agent to be created on the skip path")
 	}
 }
+
+// TestCLIReactionConfigToSDK_MapsReviewFields pins the lossless conversion of
+// the block: dropping reviewer/reviewSubjectType/reviewMatch/match here is what
+// cleared the derived reviewer registration on a runtime-agent update (#1905).
+func TestCLIReactionConfigToSDK_MapsReviewFields(t *testing.T) {
+	ignore := true
+	rc := &ReactionConfig{
+		ObjectTypes:          []string{"GitHubReviewLane"},
+		Events:               []string{"created", "updated"},
+		Match:                []ReactionPropertyMatch{{Path: "/status", Operator: "equals", Value: "ready"}},
+		Reviewer:             true,
+		ReviewSubjectType:    "GitHubPullRequest",
+		ReviewMatch:          []ReactionPropertyMatch{{Path: "/draft", Operator: "equals", Value: false}},
+		ConcurrencyStrategy:  "skip",
+		IgnoreAgentTriggered: &ignore,
+	}
+	got := cliReactionConfigToSDK(rc)
+	if got == nil {
+		t.Fatal("expected a converted config")
+	}
+	if !got.Reviewer || got.ReviewSubjectType != "GitHubPullRequest" {
+		t.Fatalf("review fields dropped: %+v", got)
+	}
+	if len(got.ReviewMatch) != 1 || got.ReviewMatch[0].Path != "/draft" {
+		t.Fatalf("reviewMatch dropped: %+v", got.ReviewMatch)
+	}
+	if len(got.Match) != 1 || got.Match[0].Path != "/status" {
+		t.Fatalf("match dropped: %+v", got.Match)
+	}
+	if got.ConcurrencyStrategy != "skip" || got.IgnoreAgentTriggered == nil || !*got.IgnoreAgentTriggered {
+		t.Fatalf("unrelated fields dropped: %+v", got)
+	}
+}
+
+// TestEnsureRuntimeAgent_UpdatePreservesDerivedReviewFields reproduces #1905: a
+// CLI-owned runtime row already carries the config the server derived from the
+// definition's review rule. A manifest that authors both the rule and a partial
+// reactionConfig must not clear the derived reviewer/subject/match fields.
+func TestEnsureRuntimeAgent_UpdatePreservesDerivedReviewFields(t *testing.T) {
+	var updateBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/projects/proj-1/agents":
+			// The definition save above this call re-derived the reviewer
+			// registration onto the CLI-owned row.
+			_, _ = w.Write([]byte(`{"success":true,"data":[{"id":"ra-1","name":"reviewer","config":{"source":"blueprints-cli","reactionConfigDerived":true},"strategyType":"agent-def:def-9","reactionConfig":{"objectTypes":["GitHubReviewLane"],"events":["created","updated"],"match":[{"path":"/status","operator":"equals","value":"ready"}],"reviewer":true,"reviewSubjectType":"GitHubPullRequest","reviewMatch":[{"path":"/draft","operator":"equals","value":false}],"concurrencyStrategy":"skip","ignoreAgentTriggered":true}}]}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/projects/proj-1/agents/ra-1":
+			if err := json.NewDecoder(r.Body).Decode(&updateBody); err != nil {
+				t.Fatalf("decode update body: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":{"id":"ra-1"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newRuntimeAgentBlueprinter(srv.URL)
+	ag := AgentFile{
+		Name: "reviewer",
+		WorkConfig: map[string]any{
+			"objectRules": []map[string]any{{
+				"objectType": "GitHubReviewLane",
+				"triggers":   []map[string]any{{"status": "ready"}},
+				"review":     map[string]any{"subjectType": "GitHubPullRequest"},
+			}},
+		},
+		// The manifest block is partial: it names the lane subscription but not
+		// the fields the server derives from the rule.
+		ReactionConfig: &ReactionConfig{ObjectTypes: []string{"GitHubReviewLane"}, Events: []string{"created", "updated"}},
+		// Route through the same update path the issue names.
+		CronSchedule: "0 8 * * *",
+	}
+	if err := b.ensureRuntimeAgent(context.Background(), ag, "def-9"); err != nil {
+		t.Fatalf("ensureRuntimeAgent: %v", err)
+	}
+	if updateBody == nil {
+		t.Fatal("expected an update call")
+	}
+	if updateBody["triggerType"] != "reaction" {
+		t.Fatalf("expected triggerType reaction for a rules-bearing definition, got %v", updateBody["triggerType"])
+	}
+	rc, ok := updateBody["reactionConfig"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected reactionConfig object, got %v", updateBody["reactionConfig"])
+	}
+	if rc["reviewer"] != true {
+		t.Fatalf("derived reviewer cleared: %v", rc)
+	}
+	if rc["reviewSubjectType"] != "GitHubPullRequest" {
+		t.Fatalf("derived reviewSubjectType cleared: %v", rc)
+	}
+	if rm, ok := rc["reviewMatch"].([]any); !ok || len(rm) != 1 {
+		t.Fatalf("derived reviewMatch cleared: %v", rc["reviewMatch"])
+	}
+	if m, ok := rc["match"].([]any); !ok || len(m) != 1 {
+		t.Fatalf("derived match cleared: %v", rc["match"])
+	}
+	if rc["concurrencyStrategy"] != "skip" {
+		t.Fatalf("derived concurrencyStrategy cleared: %v", rc["concurrencyStrategy"])
+	}
+	if rc["ignoreAgentTriggered"] != true {
+		t.Fatalf("operator trigger preference cleared: %v", rc["ignoreAgentTriggered"])
+	}
+}
+
+// TestEnsureRuntimeAgent_ReviewRuleManifestDefaultsToReaction pins the trigger
+// default for a manifest that declares object rules but no explicit trigger
+// type or reactionConfig: the server derives a reaction subscription from the
+// rules, so the CLI must not overwrite the runtime trigger with a schedule.
+func TestEnsureRuntimeAgent_ReviewRuleManifestDefaultsToReaction(t *testing.T) {
+	var updateBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/projects/proj-1/agents":
+			_, _ = w.Write([]byte(`{"success":true,"data":[{"id":"ra-1","name":"reviewer","config":{"source":"blueprints-cli"},"strategyType":"agent-def:def-9"}]}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/projects/proj-1/agents/ra-1":
+			if err := json.NewDecoder(r.Body).Decode(&updateBody); err != nil {
+				t.Fatalf("decode update body: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":{"id":"ra-1"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := newRuntimeAgentBlueprinter(srv.URL)
+	ag := AgentFile{
+		Name: "reviewer",
+		WorkConfig: map[string]any{
+			"objectRules": []map[string]any{{
+				"objectType": "GitHubReviewLane",
+				"triggers":   []map[string]any{{"status": "ready"}},
+				"review":     map[string]any{"subjectType": "GitHubPullRequest"},
+			}},
+		},
+		CronSchedule: "0 8 * * *",
+	}
+	if err := b.ensureRuntimeAgent(context.Background(), ag, "def-9"); err != nil {
+		t.Fatalf("ensureRuntimeAgent: %v", err)
+	}
+	if updateBody == nil {
+		t.Fatal("expected an update call")
+	}
+	if updateBody["triggerType"] != "reaction" {
+		t.Fatalf("expected triggerType reaction, got %v", updateBody["triggerType"])
+	}
+	// No authored reactionConfig means the field is omitted, leaving the
+	// server-derived config untouched.
+	if _, ok := updateBody["reactionConfig"]; ok {
+		t.Fatalf("expected reactionConfig to be omitted, got %v", updateBody["reactionConfig"])
+	}
+}

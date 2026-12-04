@@ -20,13 +20,12 @@ var (
 )
 
 // ver builds a single version row for a work item.
-func ver(canonical string, version int, status *string, at time.Time) *graph.GraphObject {
-	return &graph.GraphObject{
+func ver(canonical string, version int, status *string, at time.Time) *graph.WorkItemVersion {
+	return &graph.WorkItemVersion{
 		CanonicalID: uuid.MustParse(canonical),
 		Version:     version,
 		Status:      status,
 		CreatedAt:   at,
-		UpdatedAt:   at,
 	}
 }
 
@@ -58,7 +57,7 @@ func TestComputeWorkItemStats_EmptyHistory(t *testing.T) {
 func TestComputeWorkItemStats_OneItemThroughAllPhases(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000001"
 	t0 := statsNow.Add(-10 * 24 * time.Hour)
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), t0),
 		ver(id, 2, strptr("review"), t0.Add(2*time.Hour)),
 		ver(id, 3, strptr("done"), t0.Add(10*time.Hour)),
@@ -108,7 +107,7 @@ func TestComputeWorkItemStats_OneItemThroughAllPhases(t *testing.T) {
 func TestComputeWorkItemStats_Rework(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000002"
 	t0 := statsNow.Add(-5 * 24 * time.Hour)
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), t0),
 		ver(id, 2, strptr("review"), t0.Add(2*time.Hour)),
 		ver(id, 3, strptr("revision"), t0.Add(4*time.Hour)),
@@ -138,7 +137,7 @@ func TestComputeWorkItemStats_Rework(t *testing.T) {
 func TestComputeWorkItemStats_OpenItemsAndBacklogBuckets(t *testing.T) {
 	const a = "00000000-0000-0000-0000-00000000000a"
 	const b = "00000000-0000-0000-0000-00000000000b"
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(a, 1, strptr("ready"), statsNow.Add(-100*24*time.Hour)),
 		ver(b, 1, strptr("review"), statsNow.Add(-10*24*time.Hour)),
 	}
@@ -167,7 +166,7 @@ func TestComputeWorkItemStats_WindowUsesFullHistoryForCycleTime(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000003"
 	// Created 100d ago, moved to review 40d ago, done 5d ago: the done event is
 	// in-window, so the item counts, and its cycle time spans the full history.
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), statsNow.Add(-100*24*time.Hour)),
 		ver(id, 2, strptr("review"), statsNow.Add(-40*24*time.Hour)),
 		ver(id, 3, strptr("done"), statsNow.Add(-5*24*time.Hour)),
@@ -186,7 +185,7 @@ func TestComputeWorkItemStats_WindowUsesFullHistoryForCycleTime(t *testing.T) {
 
 func TestComputeWorkItemStats_CompletedOutsideWindowExcluded(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000004"
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), statsNow.Add(-100*24*time.Hour)),
 		ver(id, 2, strptr("done"), statsNow.Add(-60*24*time.Hour)),
 	}
@@ -210,7 +209,7 @@ func TestComputeWorkItemStats_RenamedPhases(t *testing.T) {
 		Done:       "closed",
 	}
 	t0 := statsNow.Add(-3 * 24 * time.Hour)
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), t0),
 		ver(id, 2, strptr("checking"), t0.Add(time.Hour)),
 		ver(id, 3, strptr("closed"), t0.Add(3*time.Hour)),
@@ -228,7 +227,7 @@ func TestComputeWorkItemStats_RenamedPhases(t *testing.T) {
 
 func TestComputeWorkItemStats_OpenItemMultipleTransitions(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000006"
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), statsNow.Add(-10*24*time.Hour)),
 		ver(id, 2, strptr("review"), statsNow.Add(-9*24*time.Hour)),
 		ver(id, 3, strptr("in_progress"), statsNow.Add(-8*24*time.Hour)),
@@ -251,7 +250,7 @@ func TestComputeWorkItemStats_OpenItemMultipleTransitions(t *testing.T) {
 
 func TestComputeWorkItemStats_ReopenedItem(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000007"
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), statsNow.Add(-10*24*time.Hour)),
 		ver(id, 2, strptr("done"), statsNow.Add(-8*24*time.Hour)),
 		ver(id, 3, strptr("blocked"), statsNow.Add(-6*24*time.Hour)),
@@ -288,7 +287,7 @@ func TestComputeWorkItemStats_ReopenedItem(t *testing.T) {
 func TestComputeWorkItemStats_ReopenedAfterCompletionOutsideWindow(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000030"
 	reopenedAt := statsNow.Add(-5 * 24 * time.Hour)
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), statsNow.Add(-100*24*time.Hour)),
 		ver(id, 2, strptr("done"), statsNow.Add(-60*24*time.Hour)),
 		ver(id, 3, strptr("blocked"), reopenedAt),
@@ -327,7 +326,7 @@ func TestComputeWorkItemStats_ReopenedAndCompletedAgain(t *testing.T) {
 	// is after the first done, so the post-re-open blocked dwell must be dropped;
 	// otherwise shareOfCycle would balloon to ~2400.
 	d0 := statsNow.Add(-24 * time.Hour)
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), d0),
 		ver(id, 2, strptr("done"), d0.Add(time.Hour)),
 		ver(id, 3, strptr("blocked"), d0.Add(2*time.Hour)),
@@ -355,7 +354,7 @@ func TestComputeWorkItemStats_ReopenedAndCompletedAgain(t *testing.T) {
 func TestComputeWorkItemStats_CancelledIsNotBacklog(t *testing.T) {
 	const cancelledID = "00000000-0000-0000-0000-000000000030"
 	const openID = "00000000-0000-0000-0000-000000000031"
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(cancelledID, 1, strptr("ready"), statsNow.Add(-10*24*time.Hour)),
 		ver(cancelledID, 2, strptr("in_progress"), statsNow.Add(-9*24*time.Hour)),
 		ver(cancelledID, 3, strptr("cancelled"), statsNow.Add(-8*24*time.Hour)),
@@ -381,7 +380,7 @@ func TestComputeWorkItemStats_CancelledIsNotBacklog(t *testing.T) {
 func TestComputeWorkItemStats_CustomCancelledStatus(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000032"
 	phases := AgentWorkStatusConfig{Blocked: "blocked", Cancelled: "wontfix"}
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), statsNow.Add(-4*24*time.Hour)),
 		ver(id, 2, strptr("wontfix"), statsNow.Add(-3*24*time.Hour)),
 	}
@@ -395,7 +394,7 @@ func TestComputeWorkItemStats_CustomCancelledStatus(t *testing.T) {
 func TestComputeWorkItemStats_CustomStatusBacklogBucket(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000008"
 	// A status that matches no configured phase surfaces under its own name.
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("triaged"), statsNow.Add(-5*24*time.Hour)),
 	}
 
@@ -408,11 +407,32 @@ func TestComputeWorkItemStats_CustomStatusBacklogBucket(t *testing.T) {
 	require.Equal(t, 1, phase.Buckets[0].Count) // "0-7"
 }
 
+// TestComputeWorkItemStats_CustomBlockedStatusInBacklog pins that a project that
+// spells blocked differently is bucketed under the phase name "blocked", not
+// under its raw status string: the phase map translates at the edge
+// (issue #1817).
+func TestComputeWorkItemStats_CustomBlockedStatusInBacklog(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000008"
+	phases := AgentWorkStatusConfig{Blocked: "parked"}
+	versions := []*graph.WorkItemVersion{
+		ver(id, 1, strptr("ready"), statsNow.Add(-9*24*time.Hour)),
+		ver(id, 2, strptr("parked"), statsNow.Add(-8*24*time.Hour)),
+	}
+
+	stats := computeWorkItemStats(versions, phases, statsNow, statsWindow)
+
+	require.Equal(t, 2.0, stats.Steps.Open.Mean, "both transitions count as open steps")
+	require.Len(t, stats.Backlog.Phases, 1)
+	phase := stats.Backlog.Phases[0]
+	require.Equal(t, "blocked", phase.Phase)
+	require.Equal(t, 1, phase.Buckets[1].Count) // "8-30"
+}
+
 func TestComputeWorkItemStats_OutOfOrderVersions(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000009"
 	t0 := statsNow.Add(-10 * 24 * time.Hour)
 	// Deliberately scrambled: the function must group and order by version.
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 3, strptr("done"), t0.Add(10*time.Hour)),
 		ver(id, 1, strptr("ready"), t0),
 		ver(id, 2, strptr("review"), t0.Add(2*time.Hour)),
@@ -438,7 +458,7 @@ func TestComputeWorkItemStats_OutOfOrderVersions(t *testing.T) {
 func TestComputeWorkItemStats_ActivityTodayInSeriesAndTotals(t *testing.T) {
 	const id = "00000000-0000-0000-0000-000000000020"
 	// Both transitions are today: statsNow is noon UTC.
-	versions := []*graph.GraphObject{
+	versions := []*graph.WorkItemVersion{
 		ver(id, 1, strptr("ready"), statsNow.Add(-2*time.Hour)),
 		ver(id, 2, strptr("review"), statsNow.Add(-time.Hour)),
 	}
@@ -521,7 +541,7 @@ func TestComputeWorkItemStats_ActivityWindowBoundaries(t *testing.T) {
 			if tc.completes {
 				status = "done"
 			}
-			versions := []*graph.GraphObject{
+			versions := []*graph.WorkItemVersion{
 				ver(id, 1, strptr("ready"), windowStart.Add(-time.Hour)),
 				ver(id, 2, strptr(status), tc.at),
 			}
@@ -576,7 +596,7 @@ func TestComputeWorkItemStats_ThroughputUsesAlignedWindow(t *testing.T) {
 			elapsedHours := tc.now.Sub(start).Hours()
 
 			// One completion, well inside the window.
-			versions := []*graph.GraphObject{
+			versions := []*graph.WorkItemVersion{
 				ver(id, 1, strptr("ready"), start.Add(2*time.Hour)),
 				ver(id, 2, strptr("done"), start.Add(3*time.Hour)),
 			}

@@ -356,17 +356,42 @@ type AgentFile struct {
 }
 
 // effectiveTriggerType mirrors the server applier's defaulting
-// (apps/server/domain/blueprints/apply.go applyAgent): an empty triggerType is a
-// reaction trigger when a reactionConfig is present, otherwise a schedule. The
-// validator and the CLI applier both branch on it, so it lives with the type.
+// (apps/server/domain/blueprints/apply.go ensureRuntimeAgent): an empty
+// triggerType is a reaction trigger when a reactionConfig is present OR the
+// definition declares object rules, otherwise a schedule. The rules case matters
+// because the server derives the runtime reaction config from those rules; a
+// schedule default would overwrite the derived reaction trigger. The validator
+// and the CLI applier both branch on it, so it lives with the type.
 func (a AgentFile) effectiveTriggerType() string {
 	if a.TriggerType != "" {
 		return a.TriggerType
 	}
-	if a.ReactionConfig != nil {
+	if a.ReactionConfig != nil || a.manifestHasObjectRules() {
 		return "reaction"
 	}
 	return "schedule"
+}
+
+// manifestHasObjectRules reports whether the manifest's workConfig declares
+// per-object work rules. Those rules are the authored source of the bound
+// runtime agent's reaction config: the server derives the config from them when
+// the definition is saved, so the CLI must not overwrite the derived fields with
+// a partial manifest block (#1905).
+func (a AgentFile) manifestHasObjectRules() bool {
+	if a.WorkConfig == nil {
+		return false
+	}
+	raw, err := json.Marshal(a.WorkConfig)
+	if err != nil {
+		return false
+	}
+	var probe struct {
+		ObjectRules []json.RawMessage `json:"objectRules"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return false
+	}
+	return len(probe.ObjectRules) > 0
 }
 
 // hasRuntimeTrigger reports whether the manifest configures runtime trigger
@@ -392,12 +417,36 @@ func (a AgentFile) runtimeTriggerType() string {
 
 // ReactionConfig mirrors the server's reaction trigger configuration for a
 // runtime agent, so memory blueprints round-trips the block losslessly.
+//
+// The review fields are derived server-side from the definition's
+// workConfig.objectRules[*].review. The runtime update replaces the whole
+// reaction_config object, so a manifest that authors any part of the block must
+// preserve the derived fields it does not author or the reviewer registration is
+// cleared (#1905).
 type ReactionConfig struct {
-	ObjectTypes          []string `json:"objectTypes"                   yaml:"objectTypes"`
-	Events               []string `json:"events"                        yaml:"events"`
-	ConcurrencyStrategy  string   `json:"concurrencyStrategy,omitempty" yaml:"concurrencyStrategy,omitempty"`
-	IgnoreAgentTriggered *bool    `json:"ignoreAgentTriggered,omitempty" yaml:"ignoreAgentTriggered,omitempty"`
-	IgnoreSelfTriggered  *bool    `json:"ignoreSelfTriggered,omitempty" yaml:"ignoreSelfTriggered,omitempty"`
+	ObjectTypes []string `json:"objectTypes"                   yaml:"objectTypes"`
+	Events      []string `json:"events"                        yaml:"events"`
+	// Match filters the current properties of a changed object.
+	Match []ReactionPropertyMatch `json:"match,omitempty" yaml:"match,omitempty"`
+	// Reviewer marks an object-driven review lane.
+	Reviewer bool `json:"reviewer,omitempty" yaml:"reviewer,omitempty"`
+	// ReviewSubjectType is the parent review subject the gate matches.
+	ReviewSubjectType string `json:"reviewSubjectType,omitempty" yaml:"reviewSubjectType,omitempty"`
+	// ReviewMatch is evaluated against the parent subject properties for gate
+	// selection.
+	ReviewMatch          []ReactionPropertyMatch `json:"reviewMatch,omitempty"        yaml:"reviewMatch,omitempty"`
+	ConcurrencyStrategy  string                  `json:"concurrencyStrategy,omitempty" yaml:"concurrencyStrategy,omitempty"`
+	IgnoreAgentTriggered *bool                   `json:"ignoreAgentTriggered,omitempty" yaml:"ignoreAgentTriggered,omitempty"`
+	IgnoreSelfTriggered  *bool                   `json:"ignoreSelfTriggered,omitempty" yaml:"ignoreSelfTriggered,omitempty"`
+}
+
+// ReactionPropertyMatch is one value predicate over an object property. Path is
+// an RFC 6901-style pointer (e.g. "/labels" or "labels"). Supported operators:
+// contains, equals, exists.
+type ReactionPropertyMatch struct {
+	Path     string `json:"path"               yaml:"path"`
+	Operator string `json:"operator"           yaml:"operator"`
+	Value    any    `json:"value,omitempty"    yaml:"value,omitempty"`
 }
 
 // AgentToolPolicy controls how a specific tool is invoked by an agent.

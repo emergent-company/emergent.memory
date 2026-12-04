@@ -1717,6 +1717,8 @@ func (s *Service) dispatchTool(ctx context.Context, projectID string, toolName s
 		return s.executeGetSkill(ctx, projectID, args)
 	case "skill-file-get":
 		return s.executeGetSkillFile(ctx, projectID, args)
+	case "skill-file-put":
+		return s.executePutSkillFile(ctx, args)
 	case "skill-create":
 		return s.executeCreateSkill(ctx, projectID, args)
 	case "skill-update":

@@ -72,19 +72,29 @@ type ListSkillsResponse struct {
 }
 
 // CreateSkillRequest is the request to create a new skill.
+//
+// Files is optional: when non-nil the server writes the skill and its bundle in
+// one transaction, so a rejected file fails the whole create. When nil the
+// request is a body-only create.
 type CreateSkillRequest struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	Content     string         `json:"content"`
 	Metadata    map[string]any `json:"metadata,omitempty"`
+	Files       []PutSkillFile `json:"files,omitempty"`
 }
 
 // UpdateSkillRequest is the request to partially update a skill.
 // Only non-nil fields are sent.
+//
+// Files is the bundle's complete replacement set: a non-nil pointer (including a
+// pointer to an empty slice) replaces the stored files in the same transaction
+// as the body update, while nil leaves the bundle untouched.
 type UpdateSkillRequest struct {
-	Description *string        `json:"description,omitempty"`
-	Content     *string        `json:"content,omitempty"`
-	Metadata    map[string]any `json:"metadata,omitempty"`
+	Description *string         `json:"description,omitempty"`
+	Content     *string         `json:"content,omitempty"`
+	Metadata    map[string]any  `json:"metadata,omitempty"`
+	Files       *[]PutSkillFile `json:"files,omitempty"`
 }
 
 // PutSkillFilesRequest replaces a skill's whole supporting-file bundle. It is

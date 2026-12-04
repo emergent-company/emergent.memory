@@ -155,6 +155,28 @@ func (s *Service) mergeRequestFromArgs(ctx context.Context, projectID uuid.UUID,
 	if v, ok := args["decided_by"].(string); ok {
 		req.DecidedBy = v
 	}
+	// Optional drop budget: absent means "no budget" (the pre-budget behaviour),
+	// so only a caller that reasons about edge loss is constrained. Preview
+	// accepts it too so one argument set can be replayed from preview to merge.
+	//
+	// Presence is checked before intArg: intArg reports a wrong-typed value as
+	// "absent", and for a safety guard that is the unsafe direction — a caller
+	// that asked for max_relationships_dropped:"0" would silently get no budget
+	// at all rather than zero. Refuse anything we cannot read as an integer.
+	if raw, present := args["max_relationships_dropped"]; present && raw != nil {
+		v, ok, err := intArg(args, "max_relationships_dropped")
+		if err != nil {
+			return nil, "", err
+		}
+		if !ok {
+			return nil, "", toolArgErrorf(
+				"max_relationships_dropped must be an integer, got %T", raw)
+		}
+		if v < 0 {
+			return nil, "", toolArgErrorf("max_relationships_dropped must be >= 0, got %d", v)
+		}
+		req.MaxRelationshipsDropped = &v
+	}
 
 	pairIDStr, _ := args["pair_id"].(string)
 	if strings.TrimSpace(pairIDStr) == "" {

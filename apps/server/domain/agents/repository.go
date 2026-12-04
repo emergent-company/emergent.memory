@@ -2324,6 +2324,7 @@ func (r *Repository) EnsureCliAssistantAgent(ctx context.Context, projectID stri
 		"skill-list",
 		"skill-get",
 		"skill-file-get",
+		"skill-file-put",
 		"skill-create",
 		"skill-update",
 		"skill-patch",
