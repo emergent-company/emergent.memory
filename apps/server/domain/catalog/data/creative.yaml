@@ -1898,7 +1898,7 @@ objectTypeSchemas:
       type: string
       title: Datasets
       description: Datasets or dataset identifiers the catalog lists.
-    publisher:
+    publisher_name:
       type: string
       description: Organization that publishes the catalog.
   required:

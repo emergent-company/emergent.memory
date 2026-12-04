@@ -57,7 +57,7 @@ objectTypeSchemas:
     description:
       type: string
       description: Equipment description.
-    manufacturer:
+    manufacturer_name:
       type: string
       title: Manufacturer
       description: Manufacturer name.
@@ -96,7 +96,7 @@ objectTypeSchemas:
       type: string
       title: Capacity
       description: Storage capacity, e.g. '100 MWh'.
-    technology:
+    technology_name:
       type: string
       title: Technology
       description: Storage technology, e.g. 'molten iron' or 'lithium-ion'.
