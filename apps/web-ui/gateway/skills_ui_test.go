@@ -1511,6 +1511,22 @@ func TestSkillInsightsWindow(t *testing.T) {
 	}
 }
 
+// TestVisibleSkillCount pins the strip's denominator: archived skills stay in
+// the table but are not part of the set the report counts over.
+func TestVisibleSkillCount(t *testing.T) {
+	skills := []Skill{
+		{Name: "active"},
+		{Name: "archived", Metadata: &SkillMetadata{LifecycleState: "archived"}},
+		{Name: "another"},
+	}
+	if got := visibleSkillCount(skills); got != 2 {
+		t.Errorf("visibleSkillCount = %d, want 2", got)
+	}
+	if got := visibleSkillCount(nil); got != 0 {
+		t.Errorf("visibleSkillCount(nil) = %d, want 0", got)
+	}
+}
+
 // TestUIRouteSkillsInsights exercises the two pages that carry the numbers: the
 // list page's project report and the detail page's scoped one. The report is the
 // fake's, so these pin the plumbing (which skill each page asks for, what it
@@ -1541,6 +1557,10 @@ func TestUIRouteSkillsInsights(t *testing.T) {
 		skills: []Skill{
 			{ID: "s1", Name: "meeting-notes", Description: "Condenses threads", Scope: "project", UpdatedAt: "2026-08-26T11:00:00Z"},
 			{ID: "s2", Name: "house-style", Description: "Voice rules", Scope: "global", UpdatedAt: "2026-08-26T11:00:00Z"},
+			// Archived, so it is listed but not part of the report's visible set
+			// (the same selection neverLoaded uses): "1 of 2", not "1 of 3".
+			{ID: "s3", Name: "old-checklist", Scope: "project", UpdatedAt: "2026-08-01T11:00:00Z",
+				Metadata: &SkillMetadata{LifecycleState: "archived"}},
 		},
 		agents:        []AgentDefinitionSummary{{ID: "a1", Name: "review", Skills: []string{"meeting-notes"}}},
 		skillInsights: report,
