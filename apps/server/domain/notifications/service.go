@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"time"
@@ -429,4 +430,19 @@ func (s *Service) ResolveByBranch(ctx context.Context, projectID, branchID strin
 // notifications.
 func (s *Service) ResolveResource(ctx context.Context, projectID, resourceType, resourceID string) (int64, error) {
 	return s.repo.ResolveResource(ctx, projectID, resourceType, resourceID)
+}
+
+// UpdateProjectGroup corrects the text of one (project, group_key) group without
+// reopening it: a queue row whose backlog shrank stays as read and unresolved as
+// the member left it. Returning 0 means no member currently holds a live row for
+// the group, which a caller treats as "nothing to keep in sync".
+func (s *Service) UpdateProjectGroup(ctx context.Context, projectID, groupKey, title, message string, details json.RawMessage) (int64, error) {
+	return s.repo.UpdateProjectGroup(ctx, projectID, groupKey, title, message, details)
+}
+
+// ResolveProjectGroup marks one (project, group_key) group resolved for every
+// member. It is how a queue-style producer reports that its backlog reached
+// zero, so the row cannot outlive the work it names.
+func (s *Service) ResolveProjectGroup(ctx context.Context, projectID, groupKey string) (int64, error) {
+	return s.repo.ResolveProjectGroup(ctx, projectID, groupKey)
 }

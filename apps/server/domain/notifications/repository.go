@@ -3,6 +3,7 @@ package notifications
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -831,6 +832,64 @@ func (r *Repository) ResolveByBranch(ctx context.Context, projectID, branchID st
 		return apperror.NewDatabase("Database operation failed", err)
 	}
 	return nil
+}
+
+// UpdateProjectGroup rewrites the payload of every member's live row in one
+// (project, group_key) group. It is the decrement half of a queue-style group:
+// when a producer's backlog shrinks but has not emptied, the row must keep its
+// read mark, snooze and unresolved action state — making a member re-read a
+// queue they already looked at is not a new event — so only the text is
+// corrected.
+//
+// title is always written; an empty message and empty details are left as they
+// are, so a count-only correction keeps the last announced item rather than
+// inventing a summary line for it. Details is merged, not replaced, so the count
+// lands beside whatever the staging write recorded.
+func (r *Repository) UpdateProjectGroup(ctx context.Context, projectID, groupKey, title, message string, details json.RawMessage) (int64, error) {
+	q := r.db.NewUpdate().
+		Model((*Notification)(nil)).
+		Set("title = ?", title).
+		Set("updated_at = ?", time.Now()).
+		Where("project_id = ?", projectID).
+		Where("group_key = ?", groupKey).
+		Where("cleared_at IS NULL").
+		Where("action_status IS NULL")
+	if message != "" {
+		q = q.Set("message = ?", message)
+	}
+	if len(details) > 0 {
+		q = q.Set("details = coalesce(details, '{}'::jsonb) || ?::jsonb", string(details))
+	}
+	result, err := q.Exec(ctx)
+	if err != nil {
+		r.log.Error("failed to update notification group", logger.Error(err))
+		return 0, apperror.NewDatabase("Database operation failed", err)
+	}
+	count, _ := result.RowsAffected()
+	return count, nil
+}
+
+// ResolveProjectGroup marks every live row in one (project, group_key) group as
+// resolved. It is the terminal half of a queue-style group: the backlog behind
+// the row reached zero, so the item stops demanding action for every member at
+// once, independently of whether their client's follow-up read landed.
+func (r *Repository) ResolveProjectGroup(ctx context.Context, projectID, groupKey string) (int64, error) {
+	result, err := r.db.NewUpdate().
+		Model((*Notification)(nil)).
+		Set("action_status = ?", "resolved").
+		Set("action_status_at = ?", time.Now()).
+		Set("updated_at = ?", time.Now()).
+		Where("project_id = ?", projectID).
+		Where("group_key = ?", groupKey).
+		Where("requires_action = true").
+		Where("action_status IS NULL").
+		Exec(ctx)
+	if err != nil {
+		r.log.Error("failed to resolve notification group", logger.Error(err))
+		return 0, apperror.NewDatabase("Database operation failed", err)
+	}
+	count, _ := result.RowsAffected()
+	return count, nil
 }
 
 // ResolveResource marks every actionable, unresolved notification referencing a

@@ -2,6 +2,7 @@ package skills
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -15,12 +16,16 @@ import (
 type recordingProposalNotifier struct {
 	calls []struct {
 		projectID, agentName, proposalID, kind, name string
+		pending                                      int
 	}
 }
 
-func (n *recordingProposalNotifier) NotifySkillProposal(_ context.Context, projectID, agentName, proposalID, kind, name string) {
-	n.calls = append(n.calls, struct{ projectID, agentName, proposalID, kind, name string }{
-		projectID, agentName, proposalID, kind, name,
+func (n *recordingProposalNotifier) NotifySkillProposal(_ context.Context, projectID, agentName, proposalID, kind, name string, pending int) {
+	n.calls = append(n.calls, struct {
+		projectID, agentName, proposalID, kind, name string
+		pending                                      int
+	}{
+		projectID, agentName, proposalID, kind, name, pending,
 	})
 }
 
@@ -80,12 +85,63 @@ func TestStageCandidate_NotifiesStagedProposal(t *testing.T) {
 	require.Equal(t, ProposalKindCreate, got.kind)
 	require.NotEmpty(t, got.proposalID)
 	require.Equal(t, "coding.empty-results", got.name)
+	require.Equal(t, 1, got.pending, "the staged proposal is the one item in the queue")
 
 	require.Empty(t, notifications.events,
 		"nothing was written to the library, so the store must not announce a skill")
 }
 
-// TestStageCandidate_AutoApplyAnnouncesSkillNotProposal pins the other branch:
+// TestStageCandidate_StopsAtPendingQueueCap pins the queue bound: once a
+// project has MaxPending pending proposals, background capture drops the
+// candidate instead of stacking another row on a list nobody is draining.
+func TestStageCandidate_StopsAtPendingQueueCap(t *testing.T) {
+	repo, db := newTestRepo(t)
+	agentName := "coding"
+	proposals := &recordingProposalNotifier{}
+	cs := newCaptureTestService(t, repo, proposals)
+
+	_, projectID := seedProject(t, db)
+	pid := uuid.MustParse(projectID)
+	agentID := uuid.New()
+	review := seedReview(t, repo, pid, agentID, agentName)
+
+	const queueCap = 2
+	for i := 0; i < queueCap; i++ {
+		require.NoError(t, repo.CreateProposal(context.Background(), &SkillProposal{
+			ProjectID:   pid,
+			AgentName:   agentName,
+			Kind:        ProposalKindCreate,
+			Name:        fmt.Sprintf("coding.queued-%d", i),
+			Description: "already waiting",
+			Content:     "# Queued\n",
+		}))
+	}
+
+	cfg := &ProjectSkillCaptureConfig{Mode: SkillCaptureSuggest, MaxPending: queueCap}
+	c := reviewCandidate{
+		Action:      ProposalKindCreate,
+		Name:        "one too many",
+		Description: "Should be dropped while the queue is full",
+		Content:     "# One too many\n\nThis candidate must not be staged.\n",
+		Confidence:  0.9,
+	}
+
+	staged := cs.stageCandidate(context.Background(), review, cfg, c, map[string]*Skill{}, agentName)
+	require.False(t, staged, "a full review queue must not accept another candidate")
+	require.Empty(t, proposals.calls, "nothing was staged, so nothing is announced")
+
+	queued, err := repo.CountPendingProposals(context.Background(), pid)
+	require.NoError(t, err)
+	require.Equal(t, queueCap, queued, "the queue depth is unchanged")
+
+	// Raising the cap lets the next candidate through, so the bound is a
+	// setting and not a permanent refusal.
+	cfg.MaxPending = queueCap + 1
+	require.True(t, cs.stageCandidate(context.Background(), review, cfg, c, map[string]*Skill{}, agentName))
+	require.Len(t, proposals.calls, 1)
+	require.Equal(t, queueCap+1, proposals.calls[0].pending)
+}
+
 // when the proposal is auto-applied, the store's create announcement is the one
 // notification and no staged event is written for the same proposal — one
 // capture never produces two rows.

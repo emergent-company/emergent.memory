@@ -193,6 +193,22 @@ func (r *Repository) ListProposals(ctx context.Context, projectID uuid.UUID, sta
 	return out, nil
 }
 
+// CountPendingProposals returns how many proposals in the project are waiting
+// for a human decision. It is both the depth the staged-proposal notification
+// reports and the number the staging cap is measured against, so the two cannot
+// disagree about how full the queue is.
+func (r *Repository) CountPendingProposals(ctx context.Context, projectID uuid.UUID) (int, error) {
+	n, err := r.db.NewSelect().
+		TableExpr("kb.skill_proposals AS sp").
+		Where("sp.project_id = ?", projectID).
+		Where("sp.status = ?", ProposalStatusPending).
+		Count(ctx)
+	if err != nil {
+		return 0, apperror.NewInternal("failed to count pending skill proposals", err)
+	}
+	return n, nil
+}
+
 // ClaimProposal atomically moves a pending proposal into `applying` (or
 // reclaims one left `applying` by a crashed reviewer). Exactly one caller wins,
 // so two concurrent approvals cannot apply the same proposal twice.

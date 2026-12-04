@@ -283,7 +283,8 @@ func (s *ProposalService) StageInstall(ctx context.Context, req InstallStageRequ
 	}
 	plan.SourceRef = p.SourceRef
 	if s.notifier != nil {
-		s.notifier.NotifySkillProposal(ctx, p.ProjectID.String(), p.AgentName, p.ID.String(), p.Kind, p.Name)
+		s.notifier.NotifySkillProposal(ctx, p.ProjectID.String(), p.AgentName, p.ID.String(), p.Kind, p.Name,
+			pendingProposalDepth(ctx, s.repo, s.log, p.ProjectID))
 	}
 	s.log.Info("skill install proposal staged",
 		"proposal_id", p.ID.String(),

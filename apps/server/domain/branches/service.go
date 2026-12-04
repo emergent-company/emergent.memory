@@ -11,9 +11,18 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/branchorigin"
 )
 
+// NotificationResolver clears the review-ready notifications pointing at a
+// branch once that branch stops existing. *notifications.Service satisfies it.
+// It is optional: the branches domain stays usable in a process with no
+// notifications domain (CLI, tests), and a nil resolver is a no-op.
+type NotificationResolver interface {
+	ResolveByBranch(ctx context.Context, projectID, branchID string) error
+}
+
 // Service handles business logic for branches
 type Service struct {
-	store *Store
+	store         *Store
+	notifications NotificationResolver
 }
 
 // NewService creates a new branches service
@@ -185,6 +194,15 @@ func (s *Service) Delete(ctx context.Context, id, projectID string) error {
 	}
 	if !deleted {
 		return apperror.ErrNotFound.WithMessage("branch not found")
+	}
+
+	// A deleted branch leaves nothing to review, so its review-ready rows must
+	// stop demanding action. Without this they outlive the branch: 405 of 757
+	// unresolved review-ready rows in one deployment pointed at branches that
+	// had already been deleted. Best-effort — the delete has committed, and a
+	// stale inbox row is not a failed delete. The resolver logs its own failure.
+	if s.notifications != nil {
+		_ = s.notifications.ResolveByBranch(ctx, projectID, id)
 	}
 
 	return nil

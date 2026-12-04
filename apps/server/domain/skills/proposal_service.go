@@ -14,16 +14,41 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
 
-// ProposalResolver is an optional hook that clears the inbox notification a
-// staged proposal raised once that proposal has been decided — applied (by a
-// reviewer or the auto-apply guardrail) or rejected. Without it the row stays in
-// the Action required tab and counts in the badge forever, because nothing else
-// resolves it.
+// ProposalResolver is an optional hook that keeps the inbox row a staged
+// proposal raised in step with the queue behind it: corrected when the queue
+// shrinks, resolved when it empties. Without it the row stays in the Action
+// required tab and counts in the badge forever, because nothing else touches it.
+//
+// remaining is how many proposals the project still has pending after this
+// decision. 0 resolves the row, a positive value corrects its text without
+// reopening it, and -1 means the caller could not read the queue, so the row
+// must be left exactly as it is — resolving on an unknown would clear an item
+// that may still name real work.
 //
 // Wiring is optional for the same reason as ProposalNotifier: the core loop must
 // work in a process with no notifications domain (CLI, dev MCP, tests).
 type ProposalResolver interface {
-	ResolveSkillProposal(ctx context.Context, projectID, proposalID string) error
+	ResolveSkillProposal(ctx context.Context, projectID, proposalID string, remaining int) error
+}
+
+// pendingProposalDepth reads how many proposals the project still has waiting.
+// -1 means the read failed: a notification then states no number rather than
+// claim an empty queue, and a resolver leaves its row alone rather than clear
+// work that may still be real. Every caller on the notify/resolve path shares
+// this, so the count a title reports and the count a decision measures against
+// cannot disagree.
+func pendingProposalDepth(ctx context.Context, repo *Repository, log *slog.Logger, projectID uuid.UUID) int {
+	if repo == nil {
+		return -1
+	}
+	n, err := repo.CountPendingProposals(ctx, projectID)
+	if err != nil {
+		log.Warn("failed to count pending skill proposals",
+			logger.Error(err),
+			slog.String("project_id", projectID.String()))
+		return -1
+	}
+	return n
 }
 
 // ProposalService applies and rejects staged skill proposals. Apply is the one
@@ -49,15 +74,16 @@ func (s *ProposalService) SetResolver(r ProposalResolver) { s.resolver = r }
 // just does not raise the project's action-required item.
 func (s *ProposalService) SetNotifier(n ProposalNotifier) { s.notifier = n }
 
-// resolveProposal clears the staged-proposal notification after a decision. A
-// failed resolve is logged, never returned: the decision has already committed,
-// and a stale inbox row is not a failed review.
+// resolveProposal keeps the staged-proposal inbox row in step with the queue
+// after a decision. A failed count or resolve is logged, never returned: the
+// decision has already committed, and a stale inbox row is not a failed review.
 func (s *ProposalService) resolveProposal(ctx context.Context, p *SkillProposal) {
 	if s.resolver == nil || p == nil {
 		return
 	}
-	if err := s.resolver.ResolveSkillProposal(ctx, p.ProjectID.String(), p.ID.String()); err != nil {
-		s.log.Warn("failed to resolve skill proposal notification",
+	remaining := pendingProposalDepth(ctx, s.repo, s.log, p.ProjectID)
+	if err := s.resolver.ResolveSkillProposal(ctx, p.ProjectID.String(), p.ID.String(), remaining); err != nil {
+		s.log.Warn("failed to reconcile skill proposal notification",
 			logger.Error(err),
 			slog.String("proposal_id", p.ID.String()))
 	}
