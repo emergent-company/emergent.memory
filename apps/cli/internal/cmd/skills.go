@@ -1102,6 +1102,7 @@ var (
 	skillInsightsDaysFlag  int
 	skillInsightsSinceFlag string
 	skillInsightsUntilFlag string
+	skillInsightsSkillFlag string
 )
 
 var skillInsightsCmd = &cobra.Command{
@@ -1160,7 +1161,12 @@ The default window is the last 30 days (--days), and it may not exceed 366.`,
 		if err != nil {
 			return err
 		}
-		report, err := c.SDK.Skills.Insights(context.Background(), projectID, since, until)
+		var report *sdkskills.SkillInsights
+		if skillInsightsSkillFlag != "" {
+			report, err = c.SDK.Skills.InsightsForSkill(context.Background(), projectID, skillInsightsSkillFlag, since, until)
+		} else {
+			report, err = c.SDK.Skills.Insights(context.Background(), projectID, since, until)
+		}
 		if err != nil {
 			return fmt.Errorf("failed to load skill insights: %w", err)
 		}
@@ -1271,6 +1277,7 @@ func init() {
 	skillInsightsCmd.Flags().IntVar(&skillInsightsDaysFlag, "days", 30, "Window size in days (ignored when --since is given)")
 	skillInsightsCmd.Flags().StringVar(&skillInsightsSinceFlag, "since", "", "Start of the window (RFC3339)")
 	skillInsightsCmd.Flags().StringVar(&skillInsightsUntilFlag, "until", "", "End of the window (RFC3339, default now)")
+	skillInsightsCmd.Flags().StringVar(&skillInsightsSkillFlag, "skill", "", "Scope the report to one skill (id)")
 
 	skillsCmd.AddCommand(skillListCmd)
 	skillsCmd.AddCommand(skillGetCmd)

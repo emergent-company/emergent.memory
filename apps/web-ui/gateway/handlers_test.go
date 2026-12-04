@@ -554,12 +554,15 @@ type fakeMemory struct {
 	migrationJobID   string
 
 	skills          []Skill
-	skillErr        error   // failure for any skill method
-	createdSkills   []Skill // skills passed to CreateSkill
-	updatedSkillID  string  // last id passed to UpdateSkill
-	deletedSkillID  string  // last id passed to DeleteSkill
-	restoredSkillID string  // last id passed to RestoreSkill
-	restoredPinned  bool    // last pin flag passed to RestoreSkill
+	skillErr        error          // failure for any skill method
+	skillInsights   *SkillInsights // report GetSkillInsights answers with
+	insightsErr     error          // failure for GetSkillInsights
+	insightsCalls   []string       // the skillID each insights call carried ("" = project)
+	createdSkills   []Skill        // skills passed to CreateSkill
+	updatedSkillID  string         // last id passed to UpdateSkill
+	deletedSkillID  string         // last id passed to DeleteSkill
+	restoredSkillID string         // last id passed to RestoreSkill
+	restoredPinned  bool           // last pin flag passed to RestoreSkill
 
 	skillFiles             []SkillFileMeta   // returned by ListSkillFiles
 	skillFilesErr          error             // failure for ListSkillFiles only
@@ -2582,6 +2585,17 @@ func (f *fakeMemory) GetSkill(ctx context.Context, id string) (*Skill, error) {
 		}
 	}
 	return nil, fmt.Errorf("not found")
+}
+
+// GetSkillInsights records the skill scope it was asked for ("" is the whole
+// project) so a test can pin that the list page asks for the project and the
+// detail page asks for its own skill.
+func (f *fakeMemory) GetSkillInsights(ctx context.Context, skillID string, days int) (*SkillInsights, error) {
+	f.insightsCalls = append(f.insightsCalls, skillID)
+	if f.insightsErr != nil {
+		return nil, f.insightsErr
+	}
+	return f.skillInsights, nil
 }
 
 func (f *fakeMemory) CreateSkill(ctx context.Context, name, description, content string) (*Skill, error) {

@@ -6879,6 +6879,7 @@ memory skills insights [flags]
       --days int       Window size in days (ignored when --since is given) (default 30)
   -h, --help           help for insights
       --since string   Start of the window (RFC3339)
+      --skill string   Scope the report to one skill (id)
       --until string   End of the window (RFC3339, default now)
 ```
 

@@ -676,7 +676,7 @@ func TestUIInstallSkillPageDeepLinkPrefills(t *testing.T) {
 // TestSkillsPageOffersInstallEntryPoint is 5.3's menu and empty state: both
 // ways to add a skill are reachable from the list, including when it is empty.
 func TestSkillsPageOffersInstallEntryPoint(t *testing.T) {
-	empty := renderHTML(t, SkillsPage(nil, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil))
+	empty := renderHTML(t, SkillsPage(nil, nil, nil, nil, newSkillProposalQuery("", ""), "", nil, "", nil, skillInsightsView{}))
 	for _, want := range []string{
 		`href="/skills/install"`,
 		"Install from GitHub or URL",
@@ -705,7 +705,7 @@ func TestSkillProvenanceRendersForInstalledSkill(t *testing.T) {
 		},
 	}
 	files := []SkillFileMeta{{Path: "scripts/run.sh", Size: 64, Mode: 0o755}}
-	html := renderHTML(t, SkillDetailPage(installed, files, nil, nil, "", nil))
+	html := renderHTML(t, SkillDetailPage(installed, files, nil, nil, "", nil, skillInsightsView{}))
 	for _, want := range []string{
 		`data-testid="skill-provenance"`,
 		"GitHub",
@@ -721,7 +721,7 @@ func TestSkillProvenanceRendersForInstalledSkill(t *testing.T) {
 	}
 
 	handwritten := &Skill{ID: "s2", Name: "meeting-notes", Description: "Notes", Scope: "project", Content: "body"}
-	plain := renderHTML(t, SkillDetailPage(handwritten, nil, nil, nil, "", nil))
+	plain := renderHTML(t, SkillDetailPage(handwritten, nil, nil, nil, "", nil, skillInsightsView{}))
 	if strings.Contains(plain, `data-testid="skill-provenance"`) {
 		t.Error("hand-written skill rendered a provenance block")
 	}
@@ -737,7 +737,7 @@ func TestSkillProvenanceWithoutCommit(t *testing.T) {
 		ID: "s1", Name: "pdf", Scope: "org",
 		Metadata: &SkillMetadata{Source: "archive", OriginID: "archive:https://example.com/pdf.tar.gz"},
 	}
-	html := renderHTML(t, SkillDetailPage(sk, nil, nil, nil, "", nil))
+	html := renderHTML(t, SkillDetailPage(sk, nil, nil, nil, "", nil, skillInsightsView{}))
 	if !strings.Contains(html, "no commit") {
 		t.Error("an archive's provenance did not explain the missing commit")
 	}
@@ -754,7 +754,7 @@ func TestSkillProvenanceReadFailedSaysUnknown(t *testing.T) {
 		ID: "s1", Name: "pdf", Scope: "org",
 		Metadata: &SkillMetadata{Source: "github", OriginID: "github:a/b", OriginCommit: "abc123"},
 	}
-	html := renderHTML(t, SkillDetailPage(sk, nil, errors.New("files unavailable"), nil, "", nil))
+	html := renderHTML(t, SkillDetailPage(sk, nil, errors.New("files unavailable"), nil, "", nil, skillInsightsView{}))
 	for _, want := range []string{
 		"Sandbox requirement",
 		"could not be read",
