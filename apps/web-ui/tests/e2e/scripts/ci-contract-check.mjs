@@ -19,6 +19,15 @@
 //     id `Report` reads, and check 4 asserts `Report` does not accept `skipped`
 //     as a pass.
 //
+// (c) #1902 removed the softening entirely: a failed suite used to list as
+//     `success` in the job's step list, which is the "green-looking list that is
+//     not proof" problem (#205) one layer up. The fixed `web-ui` job has no
+//     `continue-on-error` steps, and every step after `Build` carries an `if:`
+//     on the build's outcome so one failure cannot skip its siblings. Check 3
+//     accepts both states while the workflow hunk is pending (the lane token
+//     cannot push `.github/workflows/**`); checks 5 and 6 enforce the fixed
+//     shape only once it is the shape in the tree.
+//
 // Static: no browser, no gateway, no build. Run it from CI as the
 // `Contract: e2e suite gates` step, or locally:
 //
@@ -228,7 +237,6 @@ assert(verdict, 'the `Report` step has no verdict switch on the step outcome');
 const softened = blocks.filter((block) => /^\s*continue-on-error:\s*true\s*$/m.test(block));
 
 check('every continue-on-error step has an id the Report step reads', () => {
-  assert(softened.length > 0, 'no continue-on-error steps found — the parser is wrong, not the job');
   // Match the Report step's own invocation, not any mention of the id: a YAML
   // comment or a different step naming `steps.<id>.outcome` must not satisfy
   // this, or the row could be deleted and still read as covered.
@@ -253,8 +261,51 @@ check('every continue-on-error step has an id the Report step reads', () => {
     missing.length === 0,
     `a softened step that Report does not read is a step that can fail green (#205):\n${missing.join('\n')}`,
   );
+  if (softened.length === 0) {
+    return 'no continue-on-error steps: a failing suite stays red in the step list (#1902)';
+  }
   return `${ids.length} softened steps: ${ids.join(', ')}`;
 });
+
+// ── 5 & 6. The post-#1902 shape, once it is the shape in the tree ────────────
+// These run only while `softened` is empty: before the workflow hunk lands (the
+// lane token cannot push `.github/workflows/**`), a step after Build legitimately
+// relies on the implicit `success()` and Report is what turns the job red. The
+// guard `.github/scripts/promotion-dev-suite.py` tracks the hand-off; once the
+// hunk lands, these checks hold the shape here too.
+const buildAt = blocks.findIndex((block) => /^ {6}- name: Build$/m.test(block));
+assert(buildAt !== -1, 'the `web-ui` job has no `Build` step');
+
+if (softened.length === 0) {
+  check('every step after Build carries an if:, so one failure cannot skip its siblings', () => {
+    const bare = [];
+    for (const block of blocks.slice(buildAt + 1)) {
+      const name = /^ {6}- (?:name|uses): (.+)$/m.exec(block)?.[1]?.trim() ?? '<unnamed step>';
+      if (!/^\s*if:/m.test(block)) bare.push(name);
+    }
+    assert(
+      bare.length === 0,
+      `a step after Build with no \`if:\` is skipped after the first failure, so the remaining suites never report (#1902):\n${bare.join('\n')}`,
+    );
+    return `${blocks.length - buildAt - 1} gated steps`;
+  });
+
+  check('no step after Build gates on a previous step conclusion', () => {
+    const conditional = [];
+    for (const block of blocks.slice(buildAt + 1)) {
+      const name = /^ {6}- (?:name|uses): (.+)$/m.exec(block)?.[1]?.trim() ?? '<unnamed step>';
+      const condition = /^\s*if:\s*(.+)$/m.exec(block)?.[1]?.trim();
+      if (condition && /(?:^|[^.\w])(?:success|failure)\(\)/.test(condition)) {
+        conditional.push(`${name}: ${condition}`);
+      }
+    }
+    assert(
+      conditional.length === 0,
+      `a post-Build \`if:\` that reads \`success()\`/\`failure()\` still skips the rest of the suites behind the first failure (#1902):\n${conditional.join('\n')}`,
+    );
+    return 'every post-Build condition is independent of earlier conclusions';
+  });
+}
 
 check('Report does not accept a step that never ran as a pass', () => {
   assert(

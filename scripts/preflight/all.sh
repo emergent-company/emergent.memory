@@ -237,7 +237,39 @@ case "$promotion_gate_status" in
     status=1
     ;;
 esac
-for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh sandbox-runtime.test.sh promotion-gate.test.sh; do
+
+# promotion-dev-suite.py is #1902: the heavy suites `promotion.yml` calls
+# (server DB, Playwright, iOS simulator, e2e, SDKs) ran only on a `dev -> main`
+# PR, so a test that cannot pass merged to `dev` green and was discovered at the
+# cut -- eight failures, four root causes and four fix PRs in one measured
+# promotion window. The same window's `web-ui` job ran every suite with
+# `continue-on-error`, so a failed suite listed as `success` in the job's step
+# list. The guard requires both halves: a scheduled dispatch of `promotion.yml`
+# at ref `dev`, and no softened step in the `web-ui` job. Its workflow hunk is
+# `.github/scripts/promotion-dev-suite.patch`; the lane token has no `workflows`
+# permission, so the two sites are baseline entries (a visible TODO, never a
+# pass) until a credential that can push `.github/workflows/**` applies it.
+# Like promotion-gate below, exit 3 is BASELINED and does NOT count as a pass.
+promotion_dev_suite_baselined=0
+echo "==> .github/scripts/promotion-dev-suite.py"
+set +e
+python3 "$root/.github/scripts/promotion-dev-suite.py"
+promotion_dev_suite_status=$?
+set -e
+case "$promotion_dev_suite_status" in
+  0)
+    echo "==> .github/scripts/promotion-dev-suite.py PASSED"
+    ;;
+  3)
+    echo "==> .github/scripts/promotion-dev-suite.py BASELINED -- NOT a pass: the promotion-only suites still run only at the cut, and a failing web-ui suite can still list as success (#1902); apply .github/scripts/promotion-dev-suite.patch from a lane with workflows: write"
+    promotion_dev_suite_baselined=1
+    ;;
+  *)
+    echo "==> .github/scripts/promotion-dev-suite.py FAILED"
+    status=1
+    ;;
+esac
+for suite in reconcile-release-tag.test.sh dispatch-release-tag.test.sh review-gate.test.sh check-secret-environments.test.sh ensure-release.test.sh sandbox-runtime.test.sh promotion-gate.test.sh promotion-dev-suite.test.sh; do
   echo "==> .github/scripts/$suite"
   if bash "$root/.github/scripts/$suite"; then
     echo "==> .github/scripts/$suite PASSED"
@@ -284,9 +316,14 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-if [ "$promotion_gate_baselined" -eq 1 ]; then
+if [ "$promotion_gate_baselined" -eq 1 ] || [ "$promotion_dev_suite_baselined" -eq 1 ]; then
   echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests)"
-  echo "preflight: WARN: promotion-gate.sh is BASELINED, so this run did NOT verify the required promotion gate -- the workflow hunk needs workflows: write (#1900)"
+  if [ "$promotion_gate_baselined" -eq 1 ]; then
+    echo "preflight: WARN: promotion-gate.sh is BASELINED, so this run did NOT verify the required promotion gate -- the workflow hunk needs workflows: write (#1900)"
+  fi
+  if [ "$promotion_dev_suite_baselined" -eq 1 ]; then
+    echo "preflight: WARN: promotion-dev-suite.py is BASELINED, so this run did NOT verify the promotion dev dry run or the softened-step visibility -- the workflow hunk needs workflows: write (#1902)"
+  fi
 else
-  echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests, promotion draft gate)"
+  echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests, promotion draft gate, promotion dev dry run)"
 fi
