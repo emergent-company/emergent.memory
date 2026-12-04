@@ -662,6 +662,22 @@ type consolidationSimilarityCursor struct {
 
 const consolidationSimilarityCursorOrder = "similarity"
 
+// consolidationSimilarityFloor mirrors the COALESCE(cp.similarity, -1) used by
+// the band-3 ORDER BY and keyset predicate. A cursor must carry the same value
+// the ordering uses: a NULL score sorts at the floor, and a page whose last row
+// had a NULL score used to end without a cursor, so the caller read a truncated
+// queue as drained.
+const consolidationSimilarityFloor = float32(-1)
+
+// consolidationSimilarityOrFloor returns the score a row is ordered by, so a
+// NULL similarity is encoded as the floor rather than dropped from the cursor.
+func consolidationSimilarityOrFloor(similarity *float32) float32 {
+	if similarity == nil {
+		return consolidationSimilarityFloor
+	}
+	return *similarity
+}
+
 func encodeConsolidationSimilarityCursor(similarity float32, createdAt time.Time, id uuid.UUID) string {
 	data, _ := json.Marshal(consolidationSimilarityCursor{
 		Order:      consolidationSimilarityCursorOrder,
@@ -754,9 +770,8 @@ func (s *Service) ListConsolidationPairs(ctx context.Context, projectID uuid.UUI
 		page.Pairs = rows[:limit]
 		last := page.Pairs[len(page.Pairs)-1]
 		if similarOrder {
-			if last.Similarity != nil {
-				page.NextCursor = encodeConsolidationSimilarityCursor(*last.Similarity, last.CreatedAt, last.ID)
-			}
+			page.NextCursor = encodeConsolidationSimilarityCursor(
+				consolidationSimilarityOrFloor(last.Similarity), last.CreatedAt, last.ID)
 		} else {
 			page.NextCursor = encodeCursor(last.CreatedAt, last.ID)
 		}
