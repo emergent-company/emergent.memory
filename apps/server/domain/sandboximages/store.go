@@ -114,6 +114,29 @@ func (s *Store) UpdateStatus(ctx context.Context, id string, status ImageStatus,
 	return err
 }
 
+// UpdateDockerRefAndStatus atomically rewrites the mutable execution fields of
+// an image: docker_ref, status and error_msg. Identity fields (name, type,
+// provider, project_id) are never touched, so a repin cannot rename or retype
+// the row (issue #1940). It is also the rollback path: a failed pull restores
+// the previous docker_ref and marks the row error.
+func (s *Store) UpdateDockerRefAndStatus(ctx context.Context, id, dockerRef string, status ImageStatus, errMsg *string) error {
+	q := s.db.NewUpdate().
+		Model((*SandboxImage)(nil)).
+		Set("docker_ref = ?", dockerRef).
+		Set("status = ?", status).
+		Set("updated_at = ?", time.Now()).
+		Where("id = ?", id)
+
+	if errMsg != nil {
+		q = q.Set("error_msg = ?", *errMsg)
+	} else {
+		q = q.Set("error_msg = NULL")
+	}
+
+	_, err := q.Exec(ctx)
+	return err
+}
+
 // DeleteByIDForProject removes a workspace image by ID, scoped to a project.
 // A mismatched image is a no-op, so a caller cannot delete another project's
 // image by ID (issue #968).

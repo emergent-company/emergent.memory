@@ -346,13 +346,27 @@ curl -X POST https://api.example.com/api/admin/sandbox-images \
   -H "Content-Type: application/json" \
   -d '{
     "name": "node-18-sandbox",
-    "dockerRef": "my-registry.example.com/node-18-sandbox:latest",
-    "provider": "gvisor",
-    "type": "custom"
+    "docker_ref": "my-registry.example.com/node-18-sandbox:latest",
+    "provider": "gvisor"
   }'
 ```
 
 Image status transitions: `pending → pulling → ready` (or `error` on failure).
+
+### Repin a custom image
+
+Change a custom image's `docker_ref` in place and re-run the pull. Only `docker_ref`
+can be changed: `name`, `type` and `provider` are immutable. The row moves to
+`pulling` while the new ref is validated, then to `ready`; if the pull fails the
+previous ref is restored and the image is marked `error` (fail closed). Each repin
+is audited with its old and new ref.
+
+```bash
+curl -X PATCH https://api.example.com/api/admin/sandbox-images/<id> \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"docker_ref": "my-registry.example.com/node-18-sandbox:sha-abc123"}'
+```
 
 ### Delete an image
 

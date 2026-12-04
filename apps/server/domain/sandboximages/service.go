@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/docker/docker/api/types/image"
 	dockerclient "github.com/docker/docker/client"
@@ -28,12 +29,23 @@ type ServiceConfig struct {
 	FirecrackerDataDir string
 }
 
+// pullRollback carries what a failed repin pull needs to fail closed: the ref
+// that was live before the request and the audit context to record the failure.
+type pullRollback struct {
+	OldRef string
+	Audit  repinAuditEntry
+}
+
 // Service provides business logic for workspace image management.
 type Service struct {
-	store  *Store
-	config ServiceConfig
-	log    *slog.Logger
-	mu     sync.Mutex // protects concurrent Docker pulls
+	store   *Store
+	config  ServiceConfig
+	log     *slog.Logger
+	mu      sync.Mutex // protects concurrent Docker pulls
+	auditor repinAuditor
+	// pullFn performs the background pull. It is a field so tests can observe
+	// the scheduling decision without a Docker daemon.
+	pullFn func(imageID, dockerRef string, rollback *pullRollback)
 }
 
 // NewService creates a new workspace images service.
@@ -41,11 +53,16 @@ func NewService(store *Store, log *slog.Logger, cfg ServiceConfig) *Service {
 	if cfg.FirecrackerDataDir == "" {
 		cfg.FirecrackerDataDir = "/var/lib/firecracker"
 	}
-	return &Service{
+	svc := &Service{
 		store:  store,
 		config: cfg,
 		log:    log.With(slog.String("component", "workspaceimages.service")),
 	}
+	svc.pullFn = svc.pullDockerImage
+	if store != nil && store.db != nil {
+		svc.auditor = &dbRepinAuditor{db: store.db, log: svc.log}
+	}
+	return svc
 }
 
 // Resolve looks up an image by name in a project's catalog.
@@ -107,7 +124,7 @@ func (s *Service) Create(ctx context.Context, projectID string, req *CreateSandb
 		}
 
 		// Start background Docker pull
-		go s.pullDockerImage(created.ID, ref)
+		go s.pullFn(created.ID, ref, nil)
 
 		return created, nil
 	}
@@ -146,6 +163,69 @@ func (s *Service) List(ctx context.Context, projectID string) ([]*SandboxImage, 
 // missing or foreign-project image returns (nil, nil) (issue #968).
 func (s *Service) Get(ctx context.Context, projectID, id string) (*SandboxImage, error) {
 	return s.store.GetByIDForProject(ctx, projectID, id)
+}
+
+// Repin rewrites a custom image's docker_ref in place and re-runs the pull
+// (issue #1940). It replaces the delete+create window that used to be the only
+// way to move an image to a new tag: the row's name never stops resolving.
+//
+// The row moves to "pulling" while the new ref is validated. On success it is
+// "ready" with the new ref. On failure the previous ref is restored and the row
+// is marked "error", so the unverified ref is never left live (fail closed).
+// Name, type and provider are immutable; only docker_ref is accepted.
+func (s *Service) Repin(ctx context.Context, projectID, id string, req *UpdateSandboxImageRequest, actor RepinActor) (*SandboxImage, error) {
+	newRef, err := req.Validate()
+	if err != nil {
+		return nil, err
+	}
+
+	img, err := s.store.GetByIDForProject(ctx, projectID, id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get image: %w", err)
+	}
+	if img == nil {
+		return nil, ErrNotFound
+	}
+	if img.Type == ImageTypeBuiltIn {
+		return nil, ErrBuiltInImmutable
+	}
+
+	var oldRef string
+	if img.DockerRef != nil {
+		oldRef = *img.DockerRef
+	}
+
+	// A ready image already on the requested ref needs no pull. A non-ready
+	// image on the same ref is retried: that is how an operator re-runs a
+	// failed pull without inventing a different tag.
+	if oldRef == newRef && img.Status == ImageStatusReady {
+		return img, nil
+	}
+
+	if err := s.store.UpdateDockerRefAndStatus(ctx, img.ID, newRef, ImageStatusPulling, nil); err != nil {
+		return nil, fmt.Errorf("failed to repin image: %w", err)
+	}
+	now := time.Now()
+	img.DockerRef = &newRef
+	img.Status = ImageStatusPulling
+	img.ErrorMsg = nil
+	img.UpdatedAt = now
+
+	entry := repinAuditEntry{
+		Outcome:   "success",
+		UserID:    actor.UserID,
+		UserEmail: actor.UserEmail,
+		ImageID:   img.ID,
+		ImageName: img.Name,
+		ProjectID: img.ProjectID,
+		OldRef:    oldRef,
+		NewRef:    newRef,
+	}
+	s.recordRepinAudit(ctx, entry)
+
+	go s.pullFn(img.ID, newRef, &pullRollback{OldRef: oldRef, Audit: entry})
+
+	return img, nil
 }
 
 // Delete removes a custom workspace image by ID, scoped to the caller's
@@ -215,15 +295,23 @@ func (s *Service) SeedBuiltIns(ctx context.Context, projectID string) error {
 	return nil
 }
 
-// pullDockerImage pulls an image via the Docker SDK and updates the catalog status.
-// Uses the Docker daemon socket instead of shelling out to the docker CLI,
-// so it works inside containers without the docker binary installed.
-func (s *Service) pullDockerImage(imageID, dockerRef string) {
+// pullDockerImage pulls an image via the Docker SDK and updates the catalog
+// status. It uses the Docker daemon socket instead of shelling out to the docker
+// CLI, so it works inside containers without the docker binary installed.
+//
+// A non-nil rollback makes this a repin: a failed pull restores the ref that was
+// live before the request and records the failure, so the image is never left
+// pointing at a ref that was not validated.
+func (s *Service) pullDockerImage(imageID, dockerRef string, rollback *pullRollback) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	ctx := context.Background()
 	s.log.Info("pulling Docker image via SDK", "image_id", imageID, "docker_ref", dockerRef)
+
+	if s.store == nil {
+		return
+	}
 
 	cli, err := dockerclient.NewClientWithOpts(dockerclient.FromEnv, dockerclient.WithAPIVersionNegotiation())
 	if err != nil {
@@ -233,7 +321,7 @@ func (s *Service) pullDockerImage(imageID, dockerRef string) {
 			"docker_ref", dockerRef,
 			"error", errMsg,
 		)
-		_ = s.store.UpdateStatus(ctx, imageID, ImageStatusError, &errMsg)
+		s.handlePullFailure(ctx, imageID, dockerRef, errMsg, rollback)
 		return
 	}
 	defer cli.Close()
@@ -246,7 +334,7 @@ func (s *Service) pullDockerImage(imageID, dockerRef string) {
 			"docker_ref", dockerRef,
 			"error", errMsg,
 		)
-		_ = s.store.UpdateStatus(ctx, imageID, ImageStatusError, &errMsg)
+		s.handlePullFailure(ctx, imageID, dockerRef, errMsg, rollback)
 		return
 	}
 	defer reader.Close()
@@ -259,7 +347,7 @@ func (s *Service) pullDockerImage(imageID, dockerRef string) {
 			"docker_ref", dockerRef,
 			"error", errMsg,
 		)
-		_ = s.store.UpdateStatus(ctx, imageID, ImageStatusError, &errMsg)
+		s.handlePullFailure(ctx, imageID, dockerRef, errMsg, rollback)
 		return
 	}
 
@@ -268,6 +356,25 @@ func (s *Service) pullDockerImage(imageID, dockerRef string) {
 		"docker_ref", dockerRef,
 	)
 	_ = s.store.UpdateStatus(ctx, imageID, ImageStatusReady, nil)
+}
+
+// handlePullFailure records a failed pull. A create has no previous ref, so it
+// simply becomes "error"; a repin restores the previous ref first and audits the
+// rollback, leaving the row error with the old ref still readable.
+func (s *Service) handlePullFailure(ctx context.Context, imageID, dockerRef, errMsg string, rollback *pullRollback) {
+	if rollback == nil {
+		_ = s.store.UpdateStatus(ctx, imageID, ImageStatusError, &errMsg)
+		return
+	}
+
+	_ = s.store.UpdateDockerRefAndStatus(ctx, imageID, rollback.OldRef, ImageStatusError, &errMsg)
+
+	entry := rollback.Audit
+	entry.Outcome = "error"
+	entry.OldRef = rollback.OldRef
+	entry.NewRef = dockerRef
+	entry.ErrorMessage = errMsg
+	s.recordRepinAudit(ctx, entry)
 }
 
 // rootfsPath returns the expected path for a named variant's rootfs file.

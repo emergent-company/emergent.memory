@@ -1,6 +1,7 @@
 package sandboximages
 
 import (
+	"strings"
 	"time"
 
 	"github.com/emergent-company/emergent.memory/pkg/httputil"
@@ -97,6 +98,40 @@ func (r *CreateSandboxImageRequest) Validate() error {
 		return ErrNameRequired
 	}
 	return nil
+}
+
+// UpdateSandboxImageRequest is the API request to repin a custom image in
+// place (issue #1940). Only docker_ref is mutable: name, type and provider
+// identify the image and are deliberately not updatable. The immutable fields
+// are decoded only so an attempted change is a 400 rather than a silently
+// ignored key.
+type UpdateSandboxImageRequest struct {
+	DockerRef *string `json:"docker_ref"`
+	Name      *string `json:"name,omitempty"`
+	Type      *string `json:"type,omitempty"`
+	Provider  *string `json:"provider,omitempty"`
+}
+
+// Validate returns the trimmed docker_ref to apply. It fails closed when the
+// body asks to change an immutable field or omits docker_ref.
+func (r *UpdateSandboxImageRequest) Validate() (string, error) {
+	if r == nil {
+		return "", ErrDockerRefRequired
+	}
+	if r.Name != nil || r.Type != nil || r.Provider != nil {
+		return "", ErrImmutableField
+	}
+	if r.DockerRef == nil || strings.TrimSpace(*r.DockerRef) == "" {
+		return "", ErrDockerRefRequired
+	}
+	return strings.TrimSpace(*r.DockerRef), nil
+}
+
+// RepinActor identifies who requested an in-place repin so the audit record
+// names the operator. It is zero-valued for a system-originated change.
+type RepinActor struct {
+	UserID    string
+	UserEmail string
 }
 
 // APIResponse wraps a response with a standard envelope.
