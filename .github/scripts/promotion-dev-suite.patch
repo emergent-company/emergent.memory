@@ -1,0 +1,267 @@
+diff --git a/.github/workflows/promotion-dry-run.yml b/.github/workflows/promotion-dry-run.yml
+new file mode 100644
+index 0000000..fb51017
+--- /dev/null
++++ b/.github/workflows/promotion-dry-run.yml
+@@ -0,0 +1,62 @@
++name: Promotion Dry Run (dev)
++
++# `promotion.yml` is the full-suite gate, but it only fires on a `dev -> main`
++# PR. A feature PR runs `ci` (fast, touched-package unit tests) and nothing else,
++# so a test that cannot pass lands on `dev` green and is discovered at the cut.
++# In one promotion window that was four independent breaks, each needing its own
++# fix PR before `dev` could be promoted (#1902).
++#
++# This workflow makes "the promotion will fail" a standing signal instead of a
++# discovery at the cut: once a day it runs the SAME suites `promotion.yml` runs,
++# against `dev`'s head.
++#
++# It re-implements nothing. `promotion.yml` already accepts `workflow_dispatch`,
++# and dispatching it at ref `dev` runs every called reusable workflow on that
++# ref's head, with the same environment it will use at the promotion. That is
++# also why this cannot be a `schedule:` on `promotion.yml` itself: a scheduled
++# run executes the DEFAULT branch (`main`), and the called workflows check out
++# the caller's ref — so a schedule there would re-test `main`, not `dev`.
++#
++# Cost: one full-suite run a day, and it is not a required context, so it cannot
++# block a merge. A failed dry run reds this workflow's own run (a standing
++# signal in the Actions list) and names the failing suite in its `promotion`
++# gate, exactly as a promotion would.
++#
++# The schedule is deliberately not a `push` to `dev`: that would run every heavy
++# suite on every feature merge, which is the cost the heavy suites were removed
++# from feature PRs to avoid. A `workflow_dispatch` trigger stays for an on-demand
++# dry run before opening a promotion PR.
++on:
++  schedule:
++    # 04:17 UTC daily — off the hour so it does not race the other crons, and
++    # early enough that a failure is waiting for the first reviewer of the day.
++    - cron: '17 4 * * *'
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++jobs:
++  dispatch:
++    name: Dispatch the promotion suite on dev
++    runs-on: ubuntu-latest
++    timeout-minutes: 5
++    permissions:
++      # Required to dispatch a workflow run with the repository token.
++      actions: write
++      contents: read
++    steps:
++      - name: Dispatch promotion.yml at ref dev
++        env:
++          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
++          # The ref and workflow name are literals in the command, not `${{ }}`
++          # interpolations: the workflow injection guard rejects dynamic refs in
++          # a `run:` body, and the dry run must always target `dev` and always
++          # dispatch the full promotion suite. `workflow_dispatch` is the
++          # documented exception to "events raised by GITHUB_TOKEN start no
++          # workflow run", so the repository token is enough here (auto-tag.yml
++          # dispatches the release fan-out the same way).
++        run: |
++          set -euo pipefail
++          gh workflow run promotion.yml --repo "$GITHUB_REPOSITORY" --ref dev
++          echo "dispatched promotion.yml at dev"
+diff --git a/.github/workflows/web-ui.yml b/.github/workflows/web-ui.yml
+index 0480f9a..3ed0230 100644
+--- a/.github/workflows/web-ui.yml
++++ b/.github/workflows/web-ui.yml
+@@ -27,11 +27,15 @@ name: Web UI CI
+ # drops 5 → 1, and the build/browser-install cost is paid once instead of four
+ # times.
+ #
+-# A suite failure does not abort its siblings: every check and suite runs with
+-# `continue-on-error` and the verdict is decided by the final `Report` step from
+-# each step's `outcome` (which, unlike `conclusion`, keeps the real result). An
+-# honest red that names every failing suite is worth more here than a fast abort
+-# that hides two of the four behind the first one.
++# A suite failure does not abort its siblings, but it is NOT softened. Every
++# check and suite after `Build` is gated on `steps.build.outcome == 'success'`
++# instead of the implicit `success()`, so a failing vet/test/lint/Playwright step
++# stays red in the job's step list -- `continue-on-error` would list it as
++# `success` even when it failed (#1902) -- while the next step still runs. The
++# final `Report` step names every failing suite in one annotation and treats a
++# step that never ran as a failure too. An honest red that names every failing
++# suite is worth more here than a fast abort that hides two of the four behind
++# the first one.
+ 
+ on:
+   push:
+@@ -189,19 +193,23 @@ jobs:
+         working-directory: apps/web-ui/gateway
+         run: go build ./...
+ 
++      # `if:` (not `continue-on-error`) is how a failure stays visible in the
++      # step list while the steps after it still run: the condition reads the
++      # build's outcome only, so it is true even when the step before it failed.
+       - name: Vet
+         id: vet
++        if: steps.build.outcome == 'success'
+         working-directory: apps/web-ui/gateway
+-        continue-on-error: true
+         run: go vet ./...
+ 
+       - name: Test
+         id: test
++        if: steps.build.outcome == 'success'
+         working-directory: apps/web-ui/gateway
+-        continue-on-error: true
+         run: go test ./...
+ 
+       - name: Install golangci-lint
++        if: steps.build.outcome == 'success'
+         run: |
+           # Installed into this job's run-scoped GOBIN, set by the
+           # "Point GOBIN at a run-scoped directory" step.
+@@ -210,8 +218,8 @@ jobs:
+ 
+       - name: golangci-lint
+         id: lint
++        if: steps.build.outcome == 'success'
+         working-directory: apps/web-ui/gateway
+-        continue-on-error: true
+         env:
+           # Per-job cache dir: the self-hosted runner shares HOME across
+           # concurrent jobs, which makes the default golangci-lint lock collide.
+@@ -222,12 +230,14 @@ jobs:
+       # This restore cost 51–101 s per job and was paid four times in parallel
+       # against the same cache key; it is paid once here.
+       - name: Cache Playwright browsers
++        if: steps.build.outcome == 'success'
+         uses: actions/cache@v4
+         with:
+           path: ~/.cache/ms-playwright
+           key: ms-playwright-${{ runner.os }}-${{ hashFiles('apps/web-ui/tests/e2e/package-lock.json') }}
+ 
+       - name: Install Playwright Chromium
++        if: steps.build.outcome == 'success'
+         # The `memory` pool spans two hosts and only one is apt-based: there
+         # `--with-deps` installs the Chromium runtime libs, while on the other
+         # host Playwright does not recognise the distribution — it falls back to
+@@ -247,8 +257,8 @@ jobs:
+       # would declare a stranger ready. It must exit non-zero naming the port.
+       - name: Port provenance guard
+         id: ports_provenance
++        if: steps.build.outcome == 'success'
+         working-directory: apps/web-ui/tests/e2e
+-        continue-on-error: true
+         run: bash scripts/provenance-race-test.sh
+ 
+       # The two invariants #205 asks for, read from source: no hermetic suite
+@@ -259,8 +269,8 @@ jobs:
+       # Static, sub-second, no browser and no gateway.
+       - name: 'Contract: e2e suite gates'
+         id: ci_contract
++        if: steps.build.outcome == 'success'
+         working-directory: apps/web-ui/tests/e2e
+-        continue-on-error: true
+         run: node scripts/ci-contract-check.mjs
+ 
+       # ── Suite 1: static-JS wiring (no gateway) ─────────────────────────────
+@@ -277,8 +287,8 @@ jobs:
+       # precise message, before the browser run.
+       - name: Syntax-check static JS
+         id: js_syntax
++        if: steps.build.outcome == 'success'
+         working-directory: apps/web-ui
+-        continue-on-error: true
+         run: |
+           for f in gateway/webui/static/js/*.js; do
+             node --check "$f"
+@@ -286,19 +296,19 @@ jobs:
+ 
+       - name: Run DOM wiring specs
+         id: js
++        if: steps.build.outcome == 'success'
+         working-directory: apps/web-ui/tests/e2e
+-        continue-on-error: true
+         run: npx playwright test --config=js-dom.config.ts
+ 
+       # A red run otherwise leaves only a log line: the Playwright configs write
+       # reports and per-test traces under the e2e directory, but nothing ever
+-      # uploaded them (#63). The suite steps are `continue-on-error: true` and
+-      # the job verdict comes from the final `Report` step, so a plain
+-      # `if: failure()` here would never fire (the softened conclusion is
+-      # `success`). `steps.<id>.outcome` keeps the real result, `always()` lets
+-      # the step run after an earlier hard failure, and `if-no-files-found:
+-      # ignore` keeps a suite that wrote nothing (port collision, webServer
+-      # timeout) from adding a second, confusing failure.
++      # uploaded them (#63). The test is the suite's OWN outcome, not
++      # `failure()`: after #1902 a suite step is no longer softened, so a
++      # `failure()` here would also fire for a sibling suite that failed earlier
++      # and upload this suite's empty output dir. `steps.<id>.outcome` names the
++      # real result, `always()` lets the step run after an earlier failure, and
++      # `if-no-files-found: ignore` keeps a suite that wrote nothing (port
++      # collision, webServer timeout) from adding a second, confusing failure.
+       #
+       # `defaults.run.working-directory` does not apply to `uses:` steps, so the
+       # paths are workspace-relative. The per-config output dirs differ:
+@@ -322,8 +332,8 @@ jobs:
+       # credential-free and deterministic — no live Drive, no OIDC session.
+       - name: Run data sources specs
+         id: datasources
++        if: steps.build.outcome == 'success'
+         working-directory: apps/web-ui/tests/e2e
+-        continue-on-error: true
+         run: npx playwright test --config=datasources.config.ts
+ 
+       # See the `js` suite above for why this is upload-on-failure by outcome (#63).
+@@ -350,8 +360,8 @@ jobs:
+       # save scope.
+       - name: Run gateway smoke specs
+         id: smoke
++        if: steps.build.outcome == 'success'
+         working-directory: apps/web-ui/tests/e2e
+-        continue-on-error: true
+         run: npx playwright test --config=gateway-smoke.config.ts
+ 
+       # See the `js` suite above for why this is upload-on-failure by outcome (#63).
+@@ -373,8 +383,8 @@ jobs:
+       # authored but never invoked, so the whole surface could regress green.
+       - name: Run share specs
+         id: share
++        if: steps.build.outcome == 'success'
+         working-directory: apps/web-ui/tests/e2e
+-        continue-on-error: true
+         run: npx playwright test --config=share.config.ts
+ 
+       # See the `js` suite above for why this is upload-on-failure by outcome (#63).
+@@ -393,21 +403,21 @@ jobs:
+           if-no-files-found: ignore
+ 
+       # ── The verdict ────────────────────────────────────────────────────────
+-      # Turns the run red when any check or suite above did not succeed, and
+-      # names which ones — this is what keeps the `continue-on-error` steps from
+-      # reading as a partial green. `steps.<id>.outcome` holds the real result
+-      # even when `conclusion` was softened by `continue-on-error`.
++      # Names every check or suite above that did not succeed in one annotation.
++      # Since #1902 the steps themselves are no longer softened, so this is not
++      # what makes a failure visible — the failing step is already red in the
++      # step list. This still matters for the aggregate ("which suites failed"
++      # in one message) and for the skipped case below.
+       #
+-      # `success` is the ONLY pass. None of the steps listed below is
+-      # conditional, so `skipped` means an earlier *hard* step (checkout,
+-      # `npm ci`, templ generate, the Playwright install) stranded the run before
+-      # the suites — and a suite that never ran is not a suite that passed
+-      # (#205). The job is already red from that stranding step, but the verdict
+-      # must not depend on the coupling: an `if:` on a suite step would otherwise
+-      # let the job read green while that suite never ran.
++      # `success` is the ONLY pass. `skipped` means the step never ran — the
++      # build failed, or the job was stranded before it — and a suite that never
++      # ran is not a suite that passed (#205). The `if: steps.build.outcome ==
++      # 'success'` gates preserve the real result in `steps.<id>.outcome`; an
++      # `if:` that let a suite read green while it never ran would still fail
++      # here.
+       #
+-      # `scripts/ci-contract-check.mjs` asserts this shape — every softened step
+-      # has an id the report reads, and `skipped` is not accepted.
++      # `scripts/ci-contract-check.mjs` asserts the pair: no step may soften its
++      # conclusion with `continue-on-error`, and `skipped` is not accepted.
+       - name: Report
+         if: always()
+         run: |
