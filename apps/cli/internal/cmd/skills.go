@@ -51,6 +51,7 @@ var (
 	skillDescFlag        string
 	skillContentFlag     string
 	skillContentFileFlag string
+	skillBundleDirFlag   string
 	skillConfirmFlag     bool
 	// import flags
 	skillImportFromDirFlag      string
@@ -283,7 +284,13 @@ JSON response instead.`,
 var skillCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Create a skill",
-	Long:  "Create a new skill. Use --project to create a project-scoped skill, or omit for global.",
+	Long: `Create a new skill. Use --project to create a project-scoped skill, or omit for global.
+
+Pass --file <dir> to author a bundle in one call: the directory's SKILL.md
+supplies the body when --content/--content-file is omitted, and its supporting
+files (scripts/, references/, assets/) are written with the skill atomically.
+The directory must be a valid skill bundle (SKILL.md present, name matching the
+directory, contained relative paths).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if skillNameFlag == "" {
 			return fmt.Errorf("--name is required")
@@ -299,8 +306,22 @@ var skillCreateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		// --file is a bundle directory: SKILL.md supplies the body when no
+		// --content/--content-file was given, and every sibling file is sent
+		// with the create so the bundle is stored atomically.
+		var bundleFiles []sdkskills.PutSkillFile
+		if skillBundleDirFlag != "" {
+			body, files, berr := skillFilesFromBundleDir(skillBundleDirFlag)
+			if berr != nil {
+				return berr
+			}
+			if content == "" {
+				content = body
+			}
+			bundleFiles = files
+		}
 		if content == "" {
-			return fmt.Errorf("provide skill content via --content or --content-file")
+			return fmt.Errorf("provide skill content via --content, --content-file, or a --file bundle directory")
 		}
 
 		projectID, orgID, err := resolveSkillScope(cmd)
@@ -317,6 +338,7 @@ var skillCreateCmd = &cobra.Command{
 			Name:        skillNameFlag,
 			Description: skillDescFlag,
 			Content:     content,
+			Files:       bundleFiles,
 		}
 
 		var skill *sdkskills.Skill
@@ -352,7 +374,10 @@ var skillUpdateCmd = &cobra.Command{
 	Long: `Update the description or content of an existing skill.
 
 Prints "Skill updated." followed by the skill's ID and Name on success. At
-least one of --description, --content, or --content-file must be provided.
+least one of --description, --content, --content-file, or --file must be
+provided. --file <dir> replaces the whole bundle with the directory's
+supporting files (SKILL.md is the validity anchor, not the new body); the body
+update and the file replacement happen in one request.
 Use --json to receive the full updated skill as JSON instead.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -375,8 +400,20 @@ Use --json to receive the full updated skill as JSON instead.`,
 			}
 		}
 
+		if skillBundleDirFlag != "" {
+			// A bundle directory replaces the whole stored file set. The
+			// directory's SKILL.md is only a validity anchor here: the body
+			// stays controlled by --content/--content-file.
+			_, files, berr := skillFilesFromBundleDir(skillBundleDirFlag)
+			if berr != nil {
+				return berr
+			}
+			req.Files = &files
+			hasUpdate = true
+		}
+
 		if !hasUpdate {
-			return fmt.Errorf("provide at least one of --description, --content, or --content-file")
+			return fmt.Errorf("provide at least one of --description, --content, --content-file, or --file")
 		}
 
 		c, err := getClient(cmd)
@@ -840,13 +877,13 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 			Content:     body,
 			Metadata: buildSkillImportMetadata(s.Version, s.License,
 				s.Compatibility, []string(s.AllowedTools), s.Metadata),
+			Files: putSkillFiles(files),
 		}
 
-		var created *sdkskills.Skill
 		if orgID != "" {
-			created, err = c.SDK.Skills.CreateOrgSkill(context.Background(), orgID, req)
+			_, err = c.SDK.Skills.CreateOrgSkill(context.Background(), orgID, req)
 		} else {
-			created, err = c.SDK.Skills.Create(context.Background(), projectID, req)
+			_, err = c.SDK.Skills.Create(context.Background(), projectID, req)
 		}
 		if err != nil {
 			// Name already exists (matched by name) — idempotent re-run.
@@ -855,12 +892,6 @@ func importFoundSkills(cmd *cobra.Command, c *client.Client, projectID, orgID st
 				skipped++
 				continue
 			}
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
-			errors++
-			continue
-		}
-
-		if err := uploadSkillBundle(context.Background(), c, created, files); err != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Error importing '%s': %v\n", s.Name, err)
 			errors++
 			continue
@@ -1205,10 +1236,12 @@ func init() {
 	skillCreateCmd.Flags().StringVar(&skillDescFlag, "description", "", "Skill description (required)")
 	skillCreateCmd.Flags().StringVar(&skillContentFlag, "content", "", "Skill content (Markdown)")
 	skillCreateCmd.Flags().StringVar(&skillContentFileFlag, "content-file", "", "Path to a file containing the skill content")
+	skillCreateCmd.Flags().StringVar(&skillBundleDirFlag, "file", "", "Bundle directory whose supporting files are created with the skill (SKILL.md supplies the body when --content is omitted)")
 
 	skillUpdateCmd.Flags().StringVar(&skillDescFlag, "description", "", "New description")
 	skillUpdateCmd.Flags().StringVar(&skillContentFlag, "content", "", "New content (Markdown)")
 	skillUpdateCmd.Flags().StringVar(&skillContentFileFlag, "content-file", "", "Path to file with new content")
+	skillUpdateCmd.Flags().StringVar(&skillBundleDirFlag, "file", "", "Bundle directory that replaces the stored file set")
 
 	skillDeleteCmd.Flags().BoolVar(&skillConfirmFlag, "confirm", false, "Skip confirmation prompt")
 

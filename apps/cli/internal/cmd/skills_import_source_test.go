@@ -917,7 +917,8 @@ func TestImportSkillArg_LocalDirectoryUploadsClientSide(t *testing.T) {
 	assert.Contains(t, out.String(), "Imported 'deploy-checklist' (3 file(s))")
 	require.Len(t, s.creates, 1, "the local path creates the skill through the project-scoped route")
 	assert.Equal(t, "deploy-checklist", s.creates[0].Name)
-	assert.Equal(t, 1, s.filesPuts, "the bundle is uploaded by this client")
+	require.Len(t, s.creates[0].Files, 3, "the bundle travels with the atomic create")
+	assert.Zero(t, s.filesPuts, "the create carries the bundle; there is no second round trip")
 	assert.Zero(t, s.planCalls+s.confirmCalls, "a local path must not reach the import endpoint")
 }
 
@@ -1007,7 +1008,8 @@ func TestImportSkillArg_ExistingPathWinsOverASourceSpelling(t *testing.T) {
 
 			assert.Contains(t, out.String(), "Imported '"+leaf+"'")
 			require.Len(t, s.creates, 1, "an existing path takes the client-side upload")
-			assert.Equal(t, 1, s.filesPuts)
+			require.Len(t, s.creates[0].Files, 3, "the bundle travels with the atomic create")
+			assert.Zero(t, s.filesPuts, "the create carries the bundle; there is no second round trip")
 			assert.Zero(t, s.planCalls+s.confirmCalls, "an existing path must never reach the import endpoint")
 		})
 	}
