@@ -1434,8 +1434,7 @@ func (r *Repository) FindAgentsByDefinitionID(ctx context.Context, projectID, de
 func (r *Repository) ListAgentDefinitionsWithWorkRules(ctx context.Context) ([]*AgentDefinition, error) {
 	var defs []*AgentDefinition
 	if err := r.db.NewSelect().Model(&defs).
-		Where("jsonb_typeof(work_config->'objectRules') = 'array'").
-		Where("jsonb_array_length(work_config->'objectRules') > 0").
+		Where("CASE WHEN jsonb_typeof(work_config->'objectRules') = 'array' THEN jsonb_array_length(work_config->'objectRules') ELSE 0 END > 0").
 		OrderExpr("id ASC").
 		Scan(ctx); err != nil {
 		return nil, err
