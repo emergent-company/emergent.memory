@@ -237,8 +237,12 @@ func resolveSourceImportScope(ctx context.Context, c *client.Client, projectID s
 //
 // --json is a document mode, not a confirmation shortcut: stdout carries exactly
 // one JSON value and never prose — the plan for --dry-run, the install response
-// for a real import, and {"error":{"code","message"}} for a typed refusal — so a
-// script can decode it whole. The prompt and every diagnostic go to stderr.
+// for a real import, and {"error":{"code","message"}} for every refusal once the
+// plan has been requested (no candidate, conflict, missing confirmation,
+// cancelled) — so a script that reaches a decision can decode stdout whole. A
+// malformed invocation that never reaches the plan (an invalid --ref, a missing
+// scope) is a usage error: it exits non-zero with the message on stderr and
+// writes nothing to stdout. The prompt and every diagnostic go to stderr.
 func importSkillSource(cmd *cobra.Command, c *client.Client, projectID, source string) error {
 	out := cmd.OutOrStdout()
 	asJSON := skillImportWantsJSON()
@@ -304,16 +308,25 @@ func importSkillSource(cmd *cobra.Command, c *client.Client, projectID, source s
 		printImportPlan(cmd, label, plan)
 	}
 
+	// Every refusal from here on is a decision the caller can act on, so in
+	// JSON mode it is a document with a code: "nothing to do" (source_no_skill)
+	// reads differently from a conflict, a missing confirmation, or a cancel.
 	if len(plan.Candidates) == 0 {
-		return fmt.Errorf("the source yielded no candidates to install")
+		return jsonRefusal(cmd, asJSON, &importRefusal{
+			code:    refusalSourceNoSkill,
+			message: "the source yielded no candidates to install",
+		})
 	}
 	if conflicts := countImportConflicts(plan); conflicts > 0 {
-		return fmt.Errorf(
-			"%d of %d candidate(s) conflict with a skill in this scope — the install is all-or-nothing and writes nothing; rename or select another candidate",
-			conflicts, len(plan.Candidates))
+		return jsonRefusal(cmd, asJSON, &importRefusal{
+			code: refusalConflict,
+			message: fmt.Sprintf(
+				"%d of %d candidate(s) conflict with a skill in this scope — the install is all-or-nothing and writes nothing; rename or select another candidate",
+				conflicts, len(plan.Candidates)),
+		})
 	}
 	if err := confirmSourceInstall(cmd, asJSON); err != nil {
-		return err
+		return jsonRefusal(cmd, asJSON, err)
 	}
 
 	// The plan's commit is what the user reviewed. Sending it back is the whole
@@ -336,6 +349,22 @@ func importSkillSource(cmd *cobra.Command, c *client.Client, projectID, source s
 func skillImportWantsJSON() bool {
 	return skillJSONFlag || output == "json"
 }
+
+// Refusal codes a --json caller branches on. Every one is a decision reached
+// after the plan was requested, so each is emitted as a document rather than
+// only as an exit status and stderr text.
+const (
+	// refusalSourceNoSkill is a source with nothing to install: "nothing to do"
+	// rather than a failure, but still a refusal to write.
+	refusalSourceNoSkill = "source_no_skill"
+	// refusalConflict is a plan whose install would be refused all-or-nothing.
+	refusalConflict = "conflict"
+	// refusalConfirmationRequired is a non-interactive caller that passed no
+	// --yes: the command will not default to writing.
+	refusalConfirmationRequired = "confirmation_required"
+	// refusalCancelled is a prompt answered with anything but yes, or ended.
+	refusalCancelled = "cancelled"
+)
 
 // importRefusal is a typed API refusal, kept structured so one refusal can be
 // rendered twice: as the "<code>: <message>" text the CLI prints, and as the
@@ -415,7 +444,10 @@ func confirmSourceInstall(cmd *cobra.Command, asJSON bool) error {
 		return nil
 	}
 	if isNonInteractive() {
-		return fmt.Errorf("refusing to install without confirmation — re-run with --yes, or --dry-run to print the plan only")
+		return &importRefusal{
+			code:    refusalConfirmationRequired,
+			message: "refusing to install without confirmation — re-run with --yes, or --dry-run to print the plan only",
+		}
 	}
 	prompt := cmd.OutOrStdout()
 	if asJSON {
@@ -423,12 +455,16 @@ func confirmSourceInstall(cmd *cobra.Command, asJSON bool) error {
 	}
 	_, _ = fmt.Fprint(prompt, "\nInstall these skills? [y/N]: ")
 	scanner := bufio.NewScanner(cmd.InOrStdin())
+	cancelled := &importRefusal{
+		code:    refusalCancelled,
+		message: "install cancelled — nothing was written",
+	}
 	if !scanner.Scan() {
-		return fmt.Errorf("install cancelled — nothing was written")
+		return cancelled
 	}
 	answer := strings.TrimSpace(strings.ToLower(scanner.Text()))
 	if answer != "y" && answer != "yes" {
-		return fmt.Errorf("install cancelled — nothing was written")
+		return cancelled
 	}
 	return nil
 }
