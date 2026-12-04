@@ -3631,9 +3631,10 @@ func extensionFor(canonicalName string, proposed any, declared JSONMap, proposal
 // and `required` because extensionFor compares them on their own. A key the
 // proposal omits is not a change: it is a subset.
 //
-// The proposal side is the pack builder's shape (typesToObjectSchemas emits only
-// `type`, `required`, `properties` and an optional `parent`), while the declared
-// side is the registry row's stored json_schema and may carry any type-level key.
+// The proposal side is the pack builder's shape (typesToObjectSchemas emits
+// `type`, `description`, `required`, `properties` and an optional `parent`), while
+// the declared side is the registry row's stored json_schema and may carry any
+// type-level key.
 // In a live run this branch therefore only reaches the declaration's own `type`:
 // the pipeline proposes `"object"`, so a row declared with a different top-level
 // type (or, before typeLevelKeysAgree, with none at all) is the only thing it can
@@ -3641,11 +3642,15 @@ func extensionFor(canonicalName string, proposed any, declared JSONMap, proposal
 // because the proposal does not carry one; that is the stored-declaration shape
 // this branch is written for, not the pipeline's. The direct unit test
 // TestExtensionForComparesTypeLevelKeys exercises that fuller shape.
+//
+// `description` is excluded too: it is prose about the type, not part of its
+// structural declaration, so a run that phrases the same type differently must
+// not read as a redefinition of a registered name.
 func changedTypeLevelKeys(proposed, declared map[string]any) []string {
 	var changed []string
 	for _, key := range sortedMapKeys(proposed) {
 		switch key {
-		case "parent", "properties", "required":
+		case "parent", "properties", "required", "description":
 			continue
 		}
 		declaredValue, declaredHas := declared[key]
@@ -4099,10 +4104,13 @@ func (s *Service) buildIncludedTypeSchemas(types []IncludedType) (JSONMap, JSONM
 			continue
 		}
 		definition := map[string]any{
-			"type":       "object",
-			"required":   t.RequiredProperties,
-			"properties": t.Properties,
+			"type":        "object",
+			"description": t.Description,
+			"required":    t.RequiredProperties,
+			"properties":  t.Properties,
 		}
+		// The description travels inside the definition, which is where
+		// BuildEntityExtractionPrompt reads it; ui_configs is for the UI (#1806).
 		// A type the catalog placed under a canonical supertype carries that edge
 		// into the installed pack, exactly as the reconciler's own schemas do;
 		// the install tree gate validates and projects it.
@@ -4141,10 +4149,15 @@ func (s *Service) typesToObjectSchemas(types []DiscoveredType) JSONMap {
 	schemas := make(JSONMap)
 	for _, t := range types {
 		definition := map[string]any{
-			"type":       "object",
-			"required":   t.RequiredProperties,
-			"properties": t.Properties,
+			"type":        "object",
+			"description": t.Description,
+			"required":    t.RequiredProperties,
+			"properties":  t.Properties,
 		}
+		// The description must travel inside the object definition: it is the
+		// only place BuildEntityExtractionPrompt reads it from, and a pack that
+		// omits it hands extraction a bare list of type names (#1806). The
+		// relationship half already carries it; this is the object half.
 		// The catalog parent is written into the definition, which is where the
 		// install tree gate reads a declared edge (schemas.TypeNodeFromDefinition).
 		if t.Parent != "" {
