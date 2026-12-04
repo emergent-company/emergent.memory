@@ -13,6 +13,17 @@ const (
 	repinEventType = "sandbox_image.repin"
 	// repinEndpoint is the route that exposes the repin operation.
 	repinEndpoint = "/api/admin/sandbox-images/:id"
+
+	// repinRollbackApplied means the failed pull's ref was replaced by the ref
+	// that was live before the request, so the row fails closed.
+	repinRollbackApplied = "applied"
+	// repinRollbackSuperseded means a newer repin took ownership of the row
+	// while this pull was in flight; the rollback was deliberately skipped so a
+	// stale ref could not be resurrected over the newer request.
+	repinRollbackSuperseded = "superseded"
+	// repinRollbackFailed means the restore UPDATE itself failed; the row may
+	// still point at the unvalidated ref.
+	repinRollbackFailed = "failed"
 )
 
 // repinAuditEntry is the normalized audit record for one repin request or its
@@ -29,6 +40,9 @@ type repinAuditEntry struct {
 	OldRef       string
 	NewRef       string
 	ErrorMessage string
+	// RollbackOutcome records what became of a failed pull's rollback:
+	// "applied", "superseded" or "failed". Empty for a request-accepted entry.
+	RollbackOutcome string
 }
 
 // repinAuditor persists repin audit records. The DB implementation writes
@@ -48,12 +62,16 @@ type dbRepinAuditor struct {
 // the identity columns name the operator and the image. A write failure is
 // logged and swallowed (auditing must not become an availability bottleneck).
 func (w *dbRepinAuditor) RecordRepin(ctx context.Context, e repinAuditEntry) {
-	details, err := json.Marshal(map[string]any{
+	details := map[string]any{
 		"old_docker_ref": e.OldRef,
 		"new_docker_ref": e.NewRef,
 		"image_name":     e.ImageName,
 		"project_id":     e.ProjectID,
-	})
+	}
+	if e.RollbackOutcome != "" {
+		details["rollback_outcome"] = e.RollbackOutcome
+	}
+	rawDetails, err := json.Marshal(details)
 	if err != nil {
 		w.log.Warn("sandbox image repin audit details marshal failed",
 			slog.String("image_id", e.ImageID), slog.Any("error", err))
@@ -75,7 +93,7 @@ func (w *dbRepinAuditor) RecordRepin(ctx context.Context, e repinAuditEntry) {
 			 action, endpoint, http_method, error_message, details)
 		VALUES (?, ?, ?::uuid, ?, 'sandbox_image', ?, 'repin', ?, 'PATCH', ?, ?::jsonb)`,
 		repinEventType, e.Outcome, userID, e.UserEmail, e.ImageID,
-		repinEndpoint, errMsg, string(details),
+		repinEndpoint, errMsg, string(rawDetails),
 	).Exec(ctx)
 	if err != nil {
 		w.log.Warn("sandbox image repin audit write failed",
@@ -97,6 +115,7 @@ func (s *Service) recordRepinAudit(ctx context.Context, e repinAuditEntry) {
 		slog.String("old_docker_ref", e.OldRef),
 		slog.String("new_docker_ref", e.NewRef),
 		slog.String("error", e.ErrorMessage),
+		slog.String("rollback_outcome", e.RollbackOutcome),
 	)
 	if s.auditor != nil {
 		s.auditor.RecordRepin(ctx, e)

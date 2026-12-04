@@ -3,6 +3,7 @@ package sandboximages
 import (
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/emergent-company/emergent.memory/pkg/httputil"
 	"github.com/uptrace/bun"
@@ -33,6 +34,12 @@ const (
 	ProviderFirecracker ProviderName = "firecracker"
 	ProviderGVisor      ProviderName = "gvisor"
 )
+
+// maxDockerRefLen bounds the length of a docker reference accepted from the API.
+// A docker reference is name[:tag][@digest]; the longest legal names sit well
+// under this, so anything beyond it is not a reference we should hand to the
+// daemon.
+const maxDockerRefLen = 512
 
 // SandboxImage represents a sandbox image entry in the catalog.
 type SandboxImage struct {
@@ -92,10 +99,18 @@ type CreateSandboxImageRequest struct {
 	Provider  string `json:"provider,omitempty"` // defaults based on docker_ref presence
 }
 
-// Validate checks the create request for basic correctness.
+// Validate checks the create request for basic correctness. A docker_ref, when
+// present, is held to exactly the same shape rules as a repin: create must not
+// admit a reference that repin would reject, or the stricter of the two paths
+// means nothing.
 func (r *CreateSandboxImageRequest) Validate() error {
 	if r.Name == "" {
 		return ErrNameRequired
+	}
+	if r.DockerRef != "" {
+		if _, err := normalizeDockerRef(r.DockerRef); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -121,10 +136,38 @@ func (r *UpdateSandboxImageRequest) Validate() (string, error) {
 	if r.Name != nil || r.Type != nil || r.Provider != nil {
 		return "", ErrImmutableField
 	}
-	if r.DockerRef == nil || strings.TrimSpace(*r.DockerRef) == "" {
+	if r.DockerRef == nil {
 		return "", ErrDockerRefRequired
 	}
-	return strings.TrimSpace(*r.DockerRef), nil
+	return normalizeDockerRef(*r.DockerRef)
+}
+
+// normalizeDockerRef trims and shape-checks a docker reference. It rejects only
+// malformed input — whitespace, control characters, a scheme or URL punctuation,
+// a leading dash, an over-long value — because this string goes straight to
+// cli.ImagePull. Registry host allow-listing is a deployment policy decision
+// (which internal registries the daemon may reach) and is deliberately not
+// encoded here; both create and repin go through this same check.
+func normalizeDockerRef(ref string) (string, error) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return "", ErrDockerRefRequired
+	}
+	if len(trimmed) > maxDockerRefLen {
+		return "", ErrDockerRefInvalid
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return "", ErrDockerRefInvalid
+	}
+	if strings.Contains(trimmed, "://") || strings.ContainsAny(trimmed, "\\?#") {
+		return "", ErrDockerRefInvalid
+	}
+	for _, r := range trimmed {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", ErrDockerRefInvalid
+		}
+	}
+	return trimmed, nil
 }
 
 // RepinActor identifies who requested an in-place repin so the audit record

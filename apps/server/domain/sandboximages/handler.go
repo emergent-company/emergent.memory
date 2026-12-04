@@ -104,10 +104,10 @@ func (h *Handler) Create(c *echo.Context) error {
 
 	img, err := h.svc.Create(c.Request().Context(), user.ProjectID, &req)
 	if err != nil {
-		if err == ErrNameRequired {
+		if errors.Is(err, ErrNameRequired) || errors.Is(err, ErrDockerRefInvalid) {
 			return apperror.NewBadRequest(err.Error())
 		}
-		if err == ErrNameConflict {
+		if errors.Is(err, ErrNameConflict) {
 			return c.JSON(http.StatusConflict, map[string]string{
 				"error":   "conflict",
 				"message": err.Error(),
@@ -158,6 +158,7 @@ func (h *Handler) Repin(c *echo.Context) error {
 			return apperror.NewNotFound("workspace_image", id)
 		case errors.Is(err, ErrBuiltInImmutable),
 			errors.Is(err, ErrDockerRefRequired),
+			errors.Is(err, ErrDockerRefInvalid),
 			errors.Is(err, ErrImmutableField):
 			return apperror.NewBadRequest(err.Error())
 		default:

@@ -279,7 +279,7 @@ func TestHandlePullFailure_RestoresPreviousRef(t *testing.T) {
 	auditor := &recordingRepinAuditor{}
 	svc.auditor = auditor
 
-	mock.ExpectExec(`UPDATE "kb"\."sandbox_images" AS "wi" SET docker_ref = 'registry\.example\.com/coding-workspace:sha-old', status = 'error', updated_at = '.*', error_msg = 'pull failed' WHERE \(id = 'img-1'\)`).
+	mock.ExpectExec(`UPDATE "kb"\."sandbox_images" AS "wi" SET docker_ref = 'registry\.example\.com/coding-workspace:sha-old', status = 'error', updated_at = '.*', error_msg = 'pull failed' WHERE \(id = 'img-1'\) AND \(docker_ref = 'registry\.example\.com/coding-workspace:sha-new'\)`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	audit := repinAuditEntry{
@@ -300,6 +300,7 @@ func TestHandlePullFailure_RestoresPreviousRef(t *testing.T) {
 	assert.Equal(t, audit.OldRef, entries[0].OldRef)
 	assert.Equal(t, audit.NewRef, entries[0].NewRef)
 	assert.Equal(t, "pull failed", entries[0].ErrorMessage)
+	assert.Equal(t, repinRollbackApplied, entries[0].RollbackOutcome)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
