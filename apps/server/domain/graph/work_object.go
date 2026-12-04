@@ -28,6 +28,22 @@ type WorkObjectHead struct {
 	Properties  map[string]any
 }
 
+// WorkItemVersion is the narrow read projection of one board work-object version
+// used by the work-insights stats endpoint (issue #1811): identity, version,
+// status and the version timestamp — the only fields computeWorkItemStats reads.
+//
+// It is deliberately not a GraphObject. The stats read scans every version of
+// every item in the project, so selecting the full detail row would drag
+// `properties` (jsonb) and `fts` (tsvector) across the wire for four fields'
+// worth of analysis (issue #1817). Keep it narrow: a new metric that needs a
+// column extends this type and the SELECT together.
+type WorkItemVersion struct {
+	CanonicalID uuid.UUID `bun:"canonical_id,type:uuid"`
+	Version     int       `bun:"version"`
+	Status      *string   `bun:"status"`
+	CreatedAt   time.Time `bun:"created_at"`
+}
+
 // workObjectHead builds a WorkObjectHead from a HEAD GraphObject.
 func workObjectHead(obj *GraphObject) *WorkObjectHead {
 	head := &WorkObjectHead{
@@ -704,11 +720,15 @@ func (s *Service) ListWorkObjectsByStatus(ctx context.Context, projectID, status
 // objects in a project whose canonical id is relevant to a stats window:
 // currently open (HEAD status != doneStatus) or last written at/after since.
 // Ordered by canonical id then version ascending. It backs the work-insights
-// stats endpoint (issue #1811). Unlike the list-status siblings, an empty
-// projectID is an error here rather than "all projects": the endpoint is always
-// project-scoped, and the all-projects shape is the multi-tenant leak
-// listBoardEnabledTypeRefs warns about.
-func (s *Service) ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*GraphObject, error) {
+// stats endpoint (issue #1811) and returns the narrow WorkItemVersion projection
+// — identity, version, status and created_at — not full GraphObject rows, since
+// it scans every version of every item in the project (issue #1817).
+//
+// Unlike the list-status siblings, an empty projectID is an error here rather
+// than "all projects": the endpoint is always project-scoped, and the
+// all-projects shape is the multi-tenant leak listBoardEnabledTypeRefs warns
+// about.
+func (s *Service) ListWorkItemVersions(ctx context.Context, projectID, doneStatus string, since time.Time) ([]*WorkItemVersion, error) {
 	pid, err := uuid.Parse(projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list work item versions: invalid project id: %w", err)

@@ -150,7 +150,9 @@ func reclassifyChangeSummary(oldProps, newProps map[string]any, fromType, toType
 // default staging-branch path the write is published by a merge as a NEW row
 // with a NEW canonical id, so a physical id is resolved through the merge
 // ledger (merged_to_canonical_id) before the write; the merge target's own
-// branch is honoured rather than assumed to be main.
+// branch is honoured rather than assumed to be main. The ledger is followed
+// transitively (ResolveMergeTarget): a survivor that was itself absorbed later
+// forms a chain, and one hop would land on a tombstone.
 //
 // A merged root object is retyped whole: the object carries the merged content,
 // and the marker only names the last proposal's type. Splitting the proposed
@@ -190,6 +192,17 @@ func (s *Service) ReclassifyObject(ctx context.Context, projectID, id uuid.UUID,
 		return nil, apperror.NewInternal("failed to begin reclassify transaction", err)
 	}
 	defer s.rollbackTx(tx)
+
+	// A merged row's ledger pointer can itself be a tombstone: a convergence
+	// chain (A→B→C) leaves B deleted and merged into C, so following one
+	// hop would read B's tombstone as if it were the live survivor. Resolve the
+	// chain to its exit before locking and reading the head.
+	if followMerge {
+		canonicalID, err = s.repo.ResolveMergeTarget(ctx, tx.Tx, projectID, canonicalID)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	if err := s.repo.AcquireObjectLock(ctx, tx.Tx, canonicalID); err != nil {
 		return nil, err

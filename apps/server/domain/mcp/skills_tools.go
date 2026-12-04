@@ -536,17 +536,21 @@ func (s *Service) executeCreateSkill(ctx context.Context, projectID string, args
 			LifecycleState: skills.SkillLifecycleActive,
 		}
 	}
+	// Authorize BEFORE mutating. The bundle read-back below is a by-UUID read
+	// that the mcp-authz guard requires to be paired with a shared Authorize*
+	// helper in this function, but running that helper *after* CreateWithFiles
+	// is the #1040 shape inverted: an unauthorized caller was handed an error
+	// for a skill they had already created, and the row survived. Resolving the
+	// write tier against the project the skill will live in refuses the caller
+	// before anything is written, and the pairing below is then satisfied by a
+	// check that ran first.
+	if err := s.skillsRepo.AuthorizeSkillWrite(ctx, sk); err != nil {
+		return nil, fmt.Errorf("create_skill: %w", err)
+	}
 	// One transaction: a rejected file fails the whole create, so a skill is
 	// never stored with a bundle the caller did not ask for (or without one it
 	// did). A nil files slice is the body-only create.
 	if err := s.skillsRepo.CreateWithFiles(ctx, sk, files); err != nil {
-		return nil, fmt.Errorf("create_skill: %w", err)
-	}
-	// Reading the bundle metadata back is a by-UUID read; pair it with the same
-	// shared authorizer every other skill read uses (the skill was just created
-	// in this project, so the check passes, but the guard's lexical pairing and
-	// the #1040 shape stay intact).
-	if err := s.skillsRepo.AuthorizeSkillAccess(ctx, sk); err != nil {
 		return nil, fmt.Errorf("create_skill: %w", err)
 	}
 	metas, err := s.skillsRepo.ListFiles(ctx, sk.ID)

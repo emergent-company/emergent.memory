@@ -444,3 +444,53 @@ func TestListWorkItemsWorkingOn_Attribution(t *testing.T) {
 	require.False(t, got[otherAgent.CanonicalID.String()], "another definition's live run is not this agent's work")
 	require.Len(t, items, 3)
 }
+
+// TestListWorkItemVersions_NarrowProjection verifies the work-insights stats read
+// returns the narrow WorkItemVersion projection — identity, version, status and
+// created_at — rather than full GraphObject rows, and that it still returns every
+// version of an item that is currently open (issue #1817).
+func TestListWorkItemVersions_NarrowProjection(t *testing.T) {
+	ctx, svc, projectID, _, db := setupTwoProjectService(t)
+
+	// A schema pack declaring BoardTask board-enabled for this project.
+	schemaID := uuid.NewString()
+	_, err := db.NewRaw(`
+		INSERT INTO kb.graph_schemas (id, name, version, object_type_schemas, relationship_type_schemas, created_at, updated_at)
+		VALUES (?::uuid, 'narrow-pack', '1.0.0', ?::jsonb, '{}'::jsonb, NOW(), NOW())
+	`, schemaID, `[{"name":"BoardTask","boardEnabled":true}]`).Exec(ctx)
+	require.NoError(t, err)
+
+	assignmentID := uuid.NewString()
+	_, err = db.NewRaw(`
+		INSERT INTO kb.project_schemas (id, project_id, schema_id, active, installed_at, created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?::uuid, true, NOW(), NOW(), NOW())
+	`, assignmentID, projectID, schemaID).Exec(ctx)
+	require.NoError(t, err)
+
+	ready, inProgress := "ready", "in_progress"
+	obj, err := svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+		Type:       "BoardTask",
+		Key:        strPtr("narrow-1"),
+		Status:     &ready,
+		Properties: map[string]any{"description": "a body the stats read must not carry"},
+	}, nil)
+	require.NoError(t, err)
+
+	claimed, err := svc.ClaimWorkObject(ctx, projectID.String(), obj.CanonicalID.String(), ready, inProgress)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	versions, err := svc.ListWorkItemVersions(ctx, projectID.String(), "done", time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	require.Len(t, versions, 2, "an open item's full history is returned")
+
+	require.Equal(t, obj.CanonicalID, versions[0].CanonicalID)
+	require.Equal(t, 1, versions[0].Version)
+	require.NotNil(t, versions[0].Status)
+	require.Equal(t, ready, *versions[0].Status)
+	require.False(t, versions[0].CreatedAt.IsZero(), "the version timestamp is selected")
+
+	require.Equal(t, 2, versions[1].Version)
+	require.NotNil(t, versions[1].Status)
+	require.Equal(t, inProgress, *versions[1].Status)
+}

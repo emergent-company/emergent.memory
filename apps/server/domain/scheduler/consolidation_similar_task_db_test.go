@@ -89,3 +89,50 @@ func setSchedEmbedding(t *testing.T, ctx context.Context, db *bun.DB, pid, canon
 	require.NoError(t, err)
 	require.Equal(t, int64(1), n, "exactly one live head must receive the embedding")
 }
+
+// TestConsolidationProjectsQueryParsesBandThreeOverrides pins the regex guards
+// and CASE casts behind pipeline_policy.consolidation's band-3 knobs. Discovery
+// reads them every tick, and the fractional-threshold guard is the one that
+// cannot be exercised by similar_enabled alone: a malformed value must fall back
+// to the 0 "use the default" sentinel instead of half-parsing.
+func TestConsolidationProjectsQueryParsesBandThreeOverrides(t *testing.T) {
+	db, _, _, pid := mergeSweepFixture(t, "sched_consolidation_policy")
+	ctx := context.Background()
+
+	read := func() consolidationProject {
+		t.Helper()
+		var projects []consolidationProject
+		require.NoError(t, db.NewRaw(consolidationProjectsQuery, 100).Scan(ctx, &projects))
+		for _, p := range projects {
+			if p.ID == pid {
+				return p
+			}
+		}
+		t.Fatalf("project %s missing from the consolidation projects query", pid)
+		return consolidationProject{}
+	}
+
+	_, err := db.NewRaw(`
+		UPDATE kb.projects
+		SET pipeline_policy = '{"consolidation":{"similar_enabled":true,"similar_threshold":"0.92","similar_neighbors":7,"similar_max_anchors":42}}'::jsonb
+		WHERE id = ?`, pid).Exec(ctx)
+	require.NoError(t, err)
+
+	p := read()
+	require.True(t, p.SimilarEnabled)
+	require.InDelta(t, 0.92, p.SimilarThreshold, 1e-9)
+	require.Equal(t, 7, p.SimilarNeighbors)
+	require.Equal(t, 42, p.SimilarMaxAnchors)
+
+	_, err = db.NewRaw(`
+		UPDATE kb.projects
+		SET pipeline_policy = '{"consolidation":{"similar_enabled":true,"similar_threshold":"0.9.2","similar_neighbors":"many","similar_max_anchors":-3}}'::jsonb
+		WHERE id = ?`, pid).Exec(ctx)
+	require.NoError(t, err)
+
+	p = read()
+	require.True(t, p.SimilarEnabled)
+	require.Zero(t, p.SimilarThreshold, "a junk threshold must fall back to the default sentinel")
+	require.Zero(t, p.SimilarNeighbors, "a non-numeric neighbour count must fall back to the default sentinel")
+	require.Zero(t, p.SimilarMaxAnchors, "a non-integer anchor budget must fall back to the default sentinel")
+}

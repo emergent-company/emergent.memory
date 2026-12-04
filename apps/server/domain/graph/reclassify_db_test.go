@@ -230,3 +230,80 @@ func TestReclassifyFollowsMergePointer(t *testing.T) {
 	require.Contains(t, sourceProps, graph.UnclassifiedMarkerKey,
 		"the source ledger row is left for the merge record")
 }
+
+// TestReclassifyResolvesMergeChain covers the ledger a convergence pass leaves
+// behind: the staging source was merged into a main-graph object, and that
+// survivor was later absorbed into another. Following one hop from the source
+// lands on the intermediate tombstone, so the retype must resolve the chain to
+// the live end before it reads a head.
+func TestReclassifyResolvesMergeChain(t *testing.T) {
+	ctx, svc, repo, db, projectID := setupReclassifyTest(t)
+
+	branch := &graph.Branch{ID: uuid.New(), ProjectID: projectID, Name: "extraction/ada/1", Origin: "extraction"}
+	require.NoError(t, repo.CreateBranch(ctx, branch))
+
+	// A→B→C: the source is a staging row, the intermediate is the object its
+	// merge published, and the survivor is what the intermediate was absorbed
+	// into later. The two main-graph objects use different keys so they are
+	// distinct identities, not a uniqueness collision.
+	source := createUnclassified(t, ctx, svc, projectID, &branch.ID, "Ada", "Personage")
+	intermediate := createUnclassified(t, ctx, svc, projectID, nil, "Ada", "Personage")
+	survivor := createUnclassified(t, ctx, svc, projectID, nil, "Ada Prime", "Personage")
+
+	// The staging merge stamps the source row's ledger pointer at the published
+	// canonical; the source row itself is not deleted, it is the merge record.
+	_, err := db.NewRaw(`UPDATE kb.graph_objects SET merged_to_canonical_id = ? WHERE id = ?`,
+		intermediate.CanonicalID, source.ID).Exec(ctx)
+	require.NoError(t, err)
+
+	// The later consolidation merge tombstones the intermediate head with the
+	// next ledger hop on it.
+	_, err = db.NewRaw(`UPDATE kb.graph_objects
+		SET deleted_at = now(), merged_to_canonical_id = ?
+		WHERE id = ?`, survivor.CanonicalID, intermediate.ID).Exec(ctx)
+	require.NoError(t, err)
+
+	// The exit condition: resolving from the first hop reaches the survivor,
+	// and a canonical with no pointer resolves to itself.
+	resolved, err := repo.ResolveMergeTarget(ctx, db, projectID, intermediate.CanonicalID)
+	require.NoError(t, err)
+	require.Equal(t, survivor.CanonicalID, resolved)
+
+	resolved, err = repo.ResolveMergeTarget(ctx, db, projectID, survivor.CanonicalID)
+	require.NoError(t, err)
+	require.Equal(t, survivor.CanonicalID, resolved)
+
+	got, err := svc.ReclassifyObject(ctx, projectID, source.ID, nil)
+	require.NoError(t, err)
+	require.Equal(t, survivor.CanonicalID, got.CanonicalID,
+		"the retype must reach the live end of the merge chain")
+
+	typ, _, _ := headType(t, db, projectID, survivor.CanonicalID)
+	require.Equal(t, "Personage", typ)
+
+	// Both earlier hops stay exactly as the ledger recorded them.
+	intermediateType, _, _ := headType(t, db, projectID, intermediate.CanonicalID)
+	require.Equal(t, catalog.RootTypeName, intermediateType)
+	sourceType, _, _ := headType(t, db, projectID, source.CanonicalID)
+	require.Equal(t, catalog.RootTypeName, sourceType)
+}
+
+// TestResolveMergeTargetRejectsCycle keeps the hop guard honest: a ledger that
+// loops must not spin and must not silently resolve to an arbitrary member.
+func TestResolveMergeTargetRejectsCycle(t *testing.T) {
+	ctx, svc, repo, db, projectID := setupReclassifyTest(t)
+
+	first := createUnclassified(t, ctx, svc, projectID, nil, "Loop A", "Personage")
+	second := createUnclassified(t, ctx, svc, projectID, nil, "Loop B", "Personage")
+
+	_, err := db.NewRaw(`UPDATE kb.graph_objects SET merged_to_canonical_id = ? WHERE id = ?`,
+		second.CanonicalID, first.ID).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.NewRaw(`UPDATE kb.graph_objects SET merged_to_canonical_id = ? WHERE id = ?`,
+		first.CanonicalID, second.ID).Exec(ctx)
+	require.NoError(t, err)
+
+	_, err = repo.ResolveMergeTarget(ctx, db, projectID, first.CanonicalID)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "cycle")
+}
