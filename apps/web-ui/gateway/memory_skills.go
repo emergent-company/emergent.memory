@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 )
 
 // Branch is one graph branch (GET /api/graph/branches). The "main" branch is
@@ -473,6 +474,95 @@ func (m *MemoryClient) InstallSkillSource(ctx context.Context, req SkillImportRe
 	req.Confirm = true
 	var out SkillImportResult
 	if err := m.doImport(ctx, http.MethodPost, "/api/skills/import", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// --- Load insights ---
+
+// SkillInsights is the skill load report (GET
+// /api/projects/{projectID}/skills/insights): how often each skill body was
+// actually served in one window, split by skill, agent, counting site and UTC
+// day. Counts come from the load events recorded when a body is served, so a
+// skill that is assigned to agents but never loads reads 0 rather than "used".
+type SkillInsights struct {
+	Since       string              `json:"since"`
+	Until       string              `json:"until"`
+	Totals      SkillLoadTotals     `json:"totals"`
+	Daily       []SkillLoadDay      `json:"daily"`
+	BySkill     []SkillLoadBySkill  `json:"bySkill"`
+	ByAgent     []SkillLoadByAgent  `json:"byAgent"`
+	BySource    []SkillLoadBySource `json:"bySource"`
+	NeverLoaded []SkillNeverLoaded  `json:"neverLoaded"`
+}
+
+// SkillLoadTotals is the window summary.
+type SkillLoadTotals struct {
+	Loads        int64 `json:"loads"`
+	SkillsLoaded int   `json:"skillsLoaded"`
+	Agents       int   `json:"agents"`
+}
+
+// SkillLoadDay is one UTC day of the series; zero-load days are present.
+type SkillLoadDay struct {
+	Day   string `json:"day"`
+	Loads int64  `json:"loads"`
+}
+
+// SkillLoadBySkill is one skill's loads in the window.
+type SkillLoadBySkill struct {
+	SkillID      string `json:"skillId"`
+	Name         string `json:"name"`
+	Loads        int64  `json:"loads"`
+	Agents       int    `json:"agents"`
+	LastLoadedAt string `json:"lastLoadedAt"`
+}
+
+// SkillLoadByAgent is one agent definition's loads in the window. An empty
+// AgentDefinitionID holds loads no agent run produced (external MCP clients and
+// system callers), so the rows add up to the window total.
+type SkillLoadByAgent struct {
+	AgentDefinitionID string `json:"agentDefinitionId"`
+	AgentName         string `json:"agentName"`
+	Loads             int64  `json:"loads"`
+	Skills            int    `json:"skills"`
+	LastLoadedAt      string `json:"lastLoadedAt"`
+}
+
+// SkillLoadBySource splits the window by counting site (agent-tool, mcp-get,
+// backfill).
+type SkillLoadBySource struct {
+	Source string `json:"source"`
+	Loads  int64  `json:"loads"`
+}
+
+// SkillNeverLoaded is a skill visible to the project that has never been
+// loaded. All-time, not windowed.
+type SkillNeverLoaded struct {
+	SkillID string `json:"skillId"`
+	Name    string `json:"name"`
+}
+
+// GetSkillInsights reads the project's load report for the last days calendar
+// days, inclusive of today. An empty skillID asks for the whole project; a
+// non-empty one scopes every breakdown to that skill, which is the detail
+// page's read.
+func (m *MemoryClient) GetSkillInsights(ctx context.Context, skillID string, days int) (*SkillInsights, error) {
+	if days <= 0 {
+		days = skillInsightsDefaultDays
+	}
+	until := time.Now().UTC()
+	since := until.AddDate(0, 0, -(days - 1))
+	q := url.Values{}
+	q.Set("since", since.Format(time.RFC3339))
+	q.Set("until", until.Format(time.RFC3339))
+	if skillID != "" {
+		q.Set("skillId", skillID)
+	}
+	reqURL := "/api/projects/" + m.projectIDFor(ctx) + "/skills/insights?" + q.Encode()
+	var out SkillInsights
+	if err := m.do(ctx, http.MethodGet, reqURL, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -2004,6 +2004,9 @@ func provenanceLabel(m *SkillMetadata) string {
 
 // skillUsage counts, for each skill name, how many agent definitions list it
 // in their Skills. The list summary now carries Skills, so no per-agent fetch.
+// It is the static assignment count — distinct from the load count, which is
+// what actually happens at run time. The pair is the point: a skill assigned to
+// three agents and loaded zero times is the row the page exists to show.
 func (s *Server) skillUsage(agents []AgentDefinitionSummary) map[string]int {
 	counts := map[string]int{}
 	for _, a := range agents {
@@ -2014,11 +2017,11 @@ func (s *Server) skillUsage(agents []AgentDefinitionSummary) map[string]int {
 	return counts
 }
 
-// usageLabel renders a skill's agent-usage count as a short label.
+// usageLabel renders a skill's agent-assignment count as a short label.
 func usageLabel(n int) string {
 	switch n {
 	case 0:
-		return "Unused"
+		return "Unassigned"
 	case 1:
 		return "1 agent"
 	default:
@@ -2263,16 +2266,131 @@ func skillProposalsEmptyLabel(status string) string {
 	}
 }
 
-// uiSkills renders the skills management page: the pending-proposal review
-// panel plus the list of skills. A failed skills list fetch renders the
-// whole-page error state; a failed proposals fetch degrades only that panel.
-// ?created=1 / ?deleted=1 / ?proposalApproved=1 / ?proposalRejected=1 / ?err=
-// surface PRG feedback from the create/delete/review flows.
+// --- Skill load insights (the numbers the skills pages show) ---
+
+const skillInsightsDefaultDays = 30
+
+// skillInsightsWindows is the window switcher, in display order. The API caps a
+// request at 366 days; these are the three a person actually compares.
+var skillInsightsWindows = []int{7, 30, 90}
+
+// skillInsightsView is one windowed load report as a page renders it. Report is
+// nil when the fetch failed, and Err holds the user-facing message: the numbers
+// are an addition to the page, so a failed insights read degrades its panel
+// rather than replacing a working list with an error state.
+type skillInsightsView struct {
+	Days   int
+	Report *SkillInsights
+	Err    error
+}
+
+// parseSkillInsightsDays normalises ?days= to one of the offered windows, so the
+// page never sends the API a window it would reject: an unknown or malformed
+// value is the default, not an error page for a number the person did not type.
+func parseSkillInsightsDays(raw string) int {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return skillInsightsDefaultDays
+	}
+	for _, w := range skillInsightsWindows {
+		if n == w {
+			return n
+		}
+	}
+	return skillInsightsDefaultDays
+}
+
+// skillInsightsHref is the window switcher's target for one window: base with
+// days replaced and the proposals filter carried over, so switching the window
+// does not silently reset the panel above it.
+func skillInsightsHref(base string, days int, q skillProposalQuery) string {
+	v := url.Values{}
+	v.Set("days", strconv.Itoa(days))
+	if q.Status != "" && q.Status != proposalStatusPending {
+		v.Set("status", q.Status)
+	}
+	if q.Limit > 0 && q.Limit != defaultSkillProposalLimit {
+		v.Set("limit", strconv.Itoa(q.Limit))
+	}
+	return base + "?" + v.Encode()
+}
+
+// skillInsightsWindowLabel is the human window name ("last 30 days").
+func skillInsightsWindowLabel(days int) string {
+	if days == 1 {
+		return "last day"
+	}
+	return "last " + strconv.Itoa(days) + " days"
+}
+
+// skillLoadDay is the date part of an RFC3339 instant from the report, which is
+// always rendered on the UTC axis the rollup uses.
+func skillLoadDay(instant string) string {
+	if len(instant) >= 10 {
+		return instant[:10]
+	}
+	return instant
+}
+
+// loadsBySkillID indexes the window's per-skill rows for the list table: a skill
+// absent from the map was not loaded in the window.
+func (v skillInsightsView) loadsBySkillID() map[string]SkillLoadBySkill {
+	rows := map[string]SkillLoadBySkill{}
+	if v.Report == nil {
+		return rows
+	}
+	for _, row := range v.Report.BySkill {
+		rows[row.SkillID] = row
+	}
+	return rows
+}
+
+// maxSkillLoads is the largest per-skill count in the window, the scale for the
+// table's proportional bars. 0 when nothing was loaded.
+func (v skillInsightsView) maxSkillLoads() int64 {
+	var max int64
+	if v.Report == nil {
+		return 0
+	}
+	for _, row := range v.Report.BySkill {
+		if row.Loads > max {
+			max = row.Loads
+		}
+	}
+	return max
+}
+
+// externalLoads is the window's unattributed load count — external MCP clients
+// and system callers, the rows whose agent definition is empty. It is what the
+// "Agents" card's helper line adds, so the count is never silently lost.
+func (v skillInsightsView) externalLoads() int64 {
+	var n int64
+	if v.Report == nil {
+		return 0
+	}
+	for _, row := range v.Report.ByAgent {
+		if row.AgentDefinitionID == "" {
+			n += row.Loads
+		}
+	}
+	return n
+}
+
+// uiSkills renders the skills management page: the windowed load report, the
+// pending-proposal review panel and the list of skills. A failed skills list
+// fetch renders the whole-page error state; a failed proposals or insights
+// fetch degrades only its own panel. ?days= picks the report's window
+// (7/30/90, default 30). ?created=1 / ?deleted=1 / ?proposalApproved=1 /
+// ?proposalRejected=1 / ?err= surface PRG feedback from the create/delete/review
+// flows.
 func (s *Server) uiSkills(c echo.Context) error {
 	ctx := c.Request().Context()
 	// The status/limit filter is validated before the request, so memory only
 	// ever sees an accepted status and a limit within its ceiling.
 	q := newSkillProposalQuery(c.QueryParam("status"), c.QueryParam("limit"))
+	// The window is normalised the same way: an unknown ?days= is the default,
+	// so the insights request is always one the API accepts.
+	insightsView := skillInsightsView{Days: parseSkillInsightsDays(c.QueryParam("days"))}
 	var (
 		skills       []Skill
 		skillsErr    error
@@ -2280,6 +2398,8 @@ func (s *Server) uiSkills(c echo.Context) error {
 		agentErr     error
 		proposals    []SkillCaptureProposal
 		proposalsErr error
+		insights     *SkillInsights
+		insightsErr  error
 	)
 	var g errgroup.Group
 	g.Go(func() error { skills, skillsErr = s.memory.ListSkillsIncludingArchived(ctx); return nil })
@@ -2288,7 +2408,16 @@ func (s *Server) uiSkills(c echo.Context) error {
 		proposals, proposalsErr = s.memory.ListSkillCaptureProposals(ctx, q.Status, q.Limit)
 		return nil
 	})
+	g.Go(func() error {
+		insights, insightsErr = s.memory.GetSkillInsights(ctx, "", insightsView.Days)
+		return nil
+	})
 	_ = g.Wait()
+	insightsView.Report = insights
+	if insightsErr != nil {
+		captureError(insightsErr)
+		insightsView.Err = userFacingError(insightsErr)
+	}
 
 	var flashMsg string
 	flashErr := flashError(c)
@@ -2316,13 +2445,14 @@ func (s *Server) uiSkills(c echo.Context) error {
 	if proposalsErr != nil {
 		proposalsLoadErr = userFacingError(proposalsErr)
 	}
-	return s.page(c, pageTitle("Skills"), SkillsPage(skills, loadErr, proposals, proposalsLoadErr, q, flashMsg, flashErr, assistant, usedBy))
+	return s.page(c, pageTitle("Skills"), SkillsPage(skills, loadErr, proposals, proposalsLoadErr, q, flashMsg, flashErr, assistant, usedBy, insightsView))
 }
 
-// uiSkill renders one skill: scope + provenance badges, the full content, the
-// read-only Files panel, the edit form (description + content only — name is
-// immutable), and a delete button with a confirm dialog. The files listing is a
-// separate read, so a failure there degrades the panel instead of the page.
+// uiSkill renders one skill: scope + provenance badges, the windowed load panel
+// for this skill, the full content, the read-only Files panel, the edit form
+// (description + content only — name is immutable), and a delete button with a
+// confirm dialog. The files listing and the load report are separate reads, so
+// a failure in either degrades its own panel instead of the page.
 // ?updated=1 / ?err=1 surface PRG feedback from the update flow.
 func (s *Server) uiSkill(c echo.Context) error {
 	ctx := c.Request().Context()
@@ -2340,7 +2470,7 @@ func (s *Server) uiSkill(c echo.Context) error {
 		flashMsg = "Skill installed from its source."
 	}
 	if err != nil {
-		return s.page(c, pageTitle("Skill"), SkillDetailPage(nil, nil, nil, userFacingError(err), "", nil))
+		return s.page(c, pageTitle("Skill"), SkillDetailPage(nil, nil, nil, userFacingError(err), "", nil, skillInsightsView{}))
 	}
 	files, filesErr := s.memory.ListSkillFiles(ctx, id)
 	var filesLoadErr error
@@ -2348,7 +2478,17 @@ func (s *Server) uiSkill(c echo.Context) error {
 		captureError(filesErr)
 		filesLoadErr = userFacingError(filesErr)
 	}
-	return s.page(c, pageTitle(skill.Name), SkillDetailPage(skill, files, filesLoadErr, nil, flashMsg, flashErr))
+	// The load panel reads the same report scoped to this skill: one window, one
+	// subject. It is a separate read from the page's data, so a failure degrades
+	// the panel instead of hiding a skill the person can still edit.
+	loads := skillInsightsView{Days: parseSkillInsightsDays(c.QueryParam("days"))}
+	insights, insightsErr := s.memory.GetSkillInsights(ctx, id, loads.Days)
+	loads.Report = insights
+	if insightsErr != nil {
+		captureError(insightsErr)
+		loads.Err = userFacingError(insightsErr)
+	}
+	return s.page(c, pageTitle(skill.Name), SkillDetailPage(skill, files, filesLoadErr, nil, flashMsg, flashErr, loads))
 }
 
 // uiNewSkill renders the create form page. ?err=1 surfaces PRG feedback from
