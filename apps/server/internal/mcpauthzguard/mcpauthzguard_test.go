@@ -39,6 +39,25 @@ func TestCheckRepositoryPairing(t *testing.T) {
 		}
 	})
 
+	t.Run("bundle authoring methods are classified", func(t *testing.T) {
+		res := &Result{RepoCalls: []RepositoryCall{
+			{File: "skills_tools.go", Line: 10, Func: "executeCreateSkill", Method: "CreateWithFiles"},
+			{File: "skills_tools.go", Line: 12, Func: "executeCreateSkill", Method: "AuthorizeSkillAccess"},
+			{File: "skills_tools.go", Line: 14, Func: "executeCreateSkill", Method: "ListFiles"},
+		}}
+		if vs := Check(res, &Table{}); len(vs) != 0 {
+			t.Fatalf("expected the atomic create + paired file read to pass, got %v", vs)
+		}
+
+		res = &Result{RepoCalls: []RepositoryCall{
+			{File: "skills_tools.go", Line: 20, Func: "executePutSkillFile", Method: "ReplaceFiles"},
+		}}
+		vs := Check(res, &Table{})
+		if len(vs) != 1 || vs[0].Kind != "missing-authorizer" {
+			t.Fatalf("expected a bundle replace without an authorizer to fail, got %v", vs)
+		}
+	})
+
 	t.Run("unclassified method fails closed", func(t *testing.T) {
 		res := &Result{RepoCalls: []RepositoryCall{
 			{File: "skills_tools.go", Line: 10, Func: "executeListSkills", Method: "FindForAgent"},

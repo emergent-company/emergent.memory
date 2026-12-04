@@ -542,6 +542,13 @@ func (s *Service) executeCreateSkill(ctx context.Context, projectID string, args
 	if err := s.skillsRepo.CreateWithFiles(ctx, sk, files); err != nil {
 		return nil, fmt.Errorf("create_skill: %w", err)
 	}
+	// Reading the bundle metadata back is a by-UUID read; pair it with the same
+	// shared authorizer every other skill read uses (the skill was just created
+	// in this project, so the check passes, but the guard's lexical pairing and
+	// the #1040 shape stay intact).
+	if err := s.skillsRepo.AuthorizeSkillAccess(ctx, sk); err != nil {
+		return nil, fmt.Errorf("create_skill: %w", err)
+	}
 	metas, err := s.skillsRepo.ListFiles(ctx, sk.ID)
 	if err != nil {
 		return nil, fmt.Errorf("create_skill: %w", err)
