@@ -46,6 +46,10 @@ func (f *fakeReviewGate) MarkUnapprovable(context.Context, uuid.UUID, string, st
 	return nil, ErrReviewGateNotFound
 }
 
+func (f *fakeReviewGate) MarkAncestryOnly(context.Context, uuid.UUID, string, string, string, string) (*ReviewGate, error) {
+	return nil, ErrReviewGateNotFound
+}
+
 // fakeReviewerRuns identifies a reviewer agent for the run in context, which is
 // what routes a verdict through the gate instead of the legacy path.
 type fakeReviewerRuns struct {

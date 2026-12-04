@@ -26,6 +26,12 @@ const (
 	// reviewed check must go red with the recorded reason instead of staying
 	// in_progress forever (#1022).
 	ReviewGateUnapprovable = "unapprovable"
+	// ReviewGateAncestryOnly is terminal and approving: the head has no changed
+	// files because it is a merge-back whose tree is byte-identical to the base
+	// tip. It adds only the ancestry edge that a squashed promotion lost and
+	// carries no content to review, so the required reviewed check is green for
+	// it with the reason recorded on the gate (#1910).
+	ReviewGateAncestryOnly = "ancestry_only"
 
 	// ReviewGateMinReviewersDefault is the quorum for a subject authored by a
 	// human: one configured reviewer agent is enough.
@@ -75,6 +81,26 @@ type ReviewGate struct {
 	StatusReason string    `bun:"status_reason,notnull,default:''" json:"statusReason"`
 	CreatedAt    time.Time `bun:"created_at,notnull,default:now()" json:"createdAt"`
 	UpdatedAt    time.Time `bun:"updated_at,notnull,default:now()" json:"updatedAt"`
+}
+
+// reviewGateTerminal reports whether a gate status is final for its head: no
+// verdict can change it and a configuration replay must not reopen it. An
+// ancestry-only head is terminal even though its check is green: there is
+// nothing for a reviewer to read, so a late verdict must not overwrite the
+// recorded reason.
+func reviewGateTerminal(status string) bool {
+	return status == ReviewGateUnapprovable || status == ReviewGateAncestryOnly
+}
+
+// reviewGateTerminalReason renders the reason recorded with a terminal gate, so
+// every refusal and check names why the head settled without a verdict.
+func reviewGateTerminalReason(gate *ReviewGate) string {
+	if gate != nil {
+		if reason := strings.TrimSpace(gate.StatusReason); reason != "" {
+			return reason
+		}
+	}
+	return "No verdict can be recorded for this head."
 }
 
 // minimumReviewers returns the gate's effective quorum, treating a zero value (a
@@ -207,10 +233,10 @@ func (s *ReviewGateService) Ensure(ctx context.Context, projectID uuid.UUID, sub
 			}
 		}
 		if changed {
-			// Unapprovable is terminal for the head: a configuration replay
-			// must not turn a terminal gate back into an indefinitely pending
-			// one (#1022).
-			if gate.Status != ReviewGateUnapprovable {
+			// A terminal gate is final for the head: a configuration replay
+			// must not turn it back into an indefinitely pending one (#1022),
+			// and must not reopen an ancestry-only approval (#1910).
+			if !reviewGateTerminal(gate.Status) {
 				gate.Status = s.evaluate(ctx, tx, &gate)
 			}
 			gate.UpdatedAt = time.Now().UTC()
@@ -285,6 +311,28 @@ func reviewGateAuthorUnknown(subjectType string, properties map[string]any) bool
 // A missing gate is reported as ErrReviewGateNotFound so legacy sources keep
 // their old path. Any other error is a real write failure.
 func (s *ReviewGateService) MarkUnapprovable(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA, reason string) (*ReviewGate, error) {
+	return s.markTerminal(ctx, projectID, subjectType, subjectRef, headSHA, ReviewGateUnapprovable,
+		"No verdict can be recorded for this head.", reason)
+}
+
+// MarkAncestryOnly records that a head with no changed files is an ancestry-only
+// merge-back. Such a head adds no content to the base -- its tree is
+// byte-identical to the base tip's -- so the reviewed check is green with the
+// reason recorded instead of the red unapprovable state that made the
+// documented squashed-promotion repair impossible to land as a PR (#1910).
+//
+// A missing gate is reported as ErrReviewGateNotFound so legacy sources keep
+// their old path. Any other error is a real write failure.
+func (s *ReviewGateService) MarkAncestryOnly(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA, reason string) (*ReviewGate, error) {
+	return s.markTerminal(ctx, projectID, subjectType, subjectRef, headSHA, ReviewGateAncestryOnly,
+		"Ancestry-only merge-back: the head adds no content to the base.", reason)
+}
+
+// markTerminal writes a final status and reason for one head. It is shared by
+// MarkUnapprovable and MarkAncestryOnly so both terminal states have the same
+// locking, validation and missing-gate behaviour; only the status word and the
+// default reason differ.
+func (s *ReviewGateService) markTerminal(ctx context.Context, projectID uuid.UUID, subjectType, subjectRef, headSHA, status, defaultReason, reason string) (*ReviewGate, error) {
 	if s == nil || s.repo == nil {
 		return nil, errors.New("sources: review gate service is not configured")
 	}
@@ -292,10 +340,13 @@ func (s *ReviewGateService) MarkUnapprovable(ctx context.Context, projectID uuid
 	headSHA = strings.TrimSpace(headSHA)
 	reason = strings.TrimSpace(reason)
 	if subjectType == "" || subjectRef == "" || headSHA == "" {
-		return nil, apperror.NewValidation("sources: unapprovable review gate requires subject type, subject ref and head sha")
+		return nil, apperror.NewValidation("sources: terminal review gate requires subject type, subject ref and head sha")
+	}
+	if !reviewGateTerminal(status) {
+		return nil, apperror.NewValidationf("sources: %q is not a terminal review gate status", status)
 	}
 	if reason == "" {
-		reason = "No verdict can be recorded for this head."
+		reason = defaultReason
 	}
 	var result *ReviewGate
 	err := s.repo.projectTx(ctx, projectID, func(ctx context.Context, tx bun.Tx) error {
@@ -313,7 +364,7 @@ func (s *ReviewGateService) MarkUnapprovable(ctx context.Context, projectID uuid
 		if err != nil {
 			return fmt.Errorf("sources: read review gate: %w", err)
 		}
-		gate.Status = ReviewGateUnapprovable
+		gate.Status = status
 		gate.StatusReason = reason
 		gate.UpdatedAt = time.Now().UTC()
 		if _, err := tx.NewUpdate().Model(&gate).
@@ -321,7 +372,7 @@ func (s *ReviewGateService) MarkUnapprovable(ctx context.Context, projectID uuid
 			Set("status_reason = ?", gate.StatusReason).
 			Set("updated_at = ?", gate.UpdatedAt).
 			Where("id = ?", gate.ID).Exec(ctx); err != nil {
-			return fmt.Errorf("sources: mark review gate unapprovable: %w", err)
+			return fmt.Errorf("sources: mark review gate %s: %w", status, err)
 		}
 		result = &gate
 		return nil
@@ -333,8 +384,13 @@ func (s *ReviewGateService) MarkUnapprovable(ctx context.Context, projectID uuid
 		return nil, err
 	}
 	if s.log != nil {
-		s.log.Error("sources: review gate is unapprovable; the reviewed check cannot turn green",
-			"subject", subjectRef, "head_sha", headSHA, "reason", reason)
+		if status == ReviewGateUnapprovable {
+			s.log.Error("sources: review gate is unapprovable; the reviewed check cannot turn green",
+				"subject", subjectRef, "head_sha", headSHA, "reason", reason)
+		} else {
+			s.log.Info("sources: review gate settled without a verdict",
+				"subject", subjectRef, "head_sha", headSHA, "status", status, "reason", reason)
+		}
 	}
 	return result, nil
 }
@@ -400,9 +456,9 @@ func (s *ReviewGateService) RecordVerdict(ctx context.Context, projectID uuid.UU
 		if err != nil {
 			return fmt.Errorf("sources: read review gate: %w", err)
 		}
-		if gate.Status == ReviewGateUnapprovable {
+		if reviewGateTerminal(gate.Status) {
 			result = &gate
-			return apperror.NewValidationf("sources: review gate for %s@%s is unapprovable: %s", subjectRef, headSHA, reviewGateUnapprovableSummary(&gate))
+			return apperror.NewValidationf("sources: review gate for %s@%s is %s: %s", subjectRef, headSHA, gate.Status, reviewGateTerminalReason(&gate))
 		}
 		if !containsReviewer(gate.RequiredReviewers, reviewerID.String()) {
 			result = &gate

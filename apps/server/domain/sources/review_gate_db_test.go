@@ -97,3 +97,54 @@ func TestReviewGateSingleReviewerApprovesWhenQuorumCapped(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ReviewGateApproved, gate.Status)
 }
+
+// TestReviewGateAncestryOnlyIsTerminalAndApproving is the database half of
+// #1910: an ancestry-only merge-back is recorded as its own terminal, approving
+// status with the reason, a late verdict cannot overwrite it, and a webhook
+// replay (Ensure) does not reopen it as pending.
+func TestReviewGateAncestryOnlyIsTerminalAndApproving(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	db := testdb.SetupTestDBOrFail(t, ctx, "review_gate_ancestry")
+	defer db.Close()
+	repo := NewRepository(db.DB, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	orgID, projectID := uuid.New(), uuid.New()
+	_, err := db.DB.ExecContext(ctx, `INSERT INTO kb.orgs (id, name) VALUES (?, ?)`, orgID, "review-ancestry-org")
+	require.NoError(t, err)
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.projects (id, organization_id, name) VALUES (?, ?, ?)`, projectID, orgID, "review-ancestry-project")
+	require.NoError(t, err)
+
+	reviewer := uuid.New()
+	required := `[{"agentId":"` + reviewer.String() + `","name":"review"}]`
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.review_gates
+		(project_id, subject_type, subject_ref, head_sha, required_reviewers, status)
+		VALUES (?, 'GitHubPullRequest', 'owner/repo#7', 'head-1', ?::jsonb, 'pending')`, projectID, required)
+	require.NoError(t, err)
+
+	svc := NewReviewGateService(repo, nil, log)
+	reason := "ancestry-only merge-back: the head tree is byte-identical to the base tip's tree"
+	gate, err := svc.MarkAncestryOnly(ctx, projectID, "GitHubPullRequest", "owner/repo#7", "head-1", reason)
+	require.NoError(t, err)
+	require.Equal(t, ReviewGateAncestryOnly, gate.Status)
+	require.Equal(t, reason, gate.StatusReason)
+
+	// No verdict can be recorded on the terminal head, so the reason cannot be
+	// replaced by an approval nobody earned.
+	_, err = svc.RecordVerdict(ctx, projectID, "GitHubPullRequest", "owner/repo#7", "head-1",
+		reviewer.String(), "review", "MERGE", "looks good")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), ReviewGateAncestryOnly)
+
+	// A webhook replay that raises the reviewer quorum must not reopen the gate
+	// as pending (the terminal-state guard in Ensure).
+	gate, err = svc.Ensure(ctx, projectID, "GitHubPullRequest", "owner/repo#7", "head-1", map[string]any{
+		"repo": "owner/repo", "author": "memory-coding-memory-coding[bot]", "author_type": "Bot",
+	})
+	require.NoError(t, err)
+	require.Equal(t, ReviewGateAncestryOnly, gate.Status)
+	require.Equal(t, reason, gate.StatusReason)
+}

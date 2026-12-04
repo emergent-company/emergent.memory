@@ -451,6 +451,17 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 					_ = d.newClient(d.apiBaseURL, token).CreateReviewedCheck(ctx, repoName, headSHA, "failure", "reviewed: unapprovable", reviewGateUnapprovableSummary(gate))
 				}
 			}
+		case gate.Status == ReviewGateAncestryOnly:
+			// The head is an ancestry-only merge-back: its tree is identical to
+			// the base tip, so there is nothing to review and the required check
+			// is green. Do not materialize reviewer lanes for it, and republish
+			// the recorded reason so a webhook replay keeps the check green
+			// (#1910).
+			if v != nil && v.App != nil {
+				if token, terr := d.mintToken(ctx, v.App, p.Installation.ID, repoName); terr == nil {
+					_ = d.newClient(d.apiBaseURL, token).CreateReviewedCheck(ctx, repoName, headSHA, "success", "reviewed: approved", reviewGateAncestryOnlySummary(gate))
+				}
+			}
 		case len(gate.RequiredReviewers) > 0:
 			if err := d.ensureReviewLanes(ctx, src, p, state, subject, headSHA, gate); err != nil {
 				return fmt.Errorf("sources: ensure review lanes: %w", err)
