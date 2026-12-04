@@ -19,7 +19,18 @@ struct SnapshotCaptureTests {
 
         for entry in entries {
             let image = try SnapshotRenderer.render(entry.build(), colorScheme: entry.colorScheme)
-            #expect(isDark(image), "\(entry.id) rendered light — dark mode did not resolve")
+            // Printed before the assertion so a failure is diagnosable from the
+            // xcodebuild stdout alone (Swift Testing records the assertion
+            // detail to the .xcresult, which the workflow log does not carry).
+            let stats = brightnessStats(image)
+            print("SNAPSHOT \(entry.id) \(Int(image.size.width))x\(Int(image.size.height)) avg=\(Int(stats.average)) min=\(Int(stats.minimum)) max=\(Int(stats.maximum))")
+            #expect(stats.average < 80, "\(entry.id) rendered light (avg \(stats.average)) — dark mode did not resolve")
+            // A correct dark render has bright text (fg0) over the dark page, so
+            // the frame must contain both a dark floor and a light pixel. This
+            // catches a blank/black frame that `drawHierarchy` can return when a
+            // view is rasterised before it has drawn, which the avg check alone
+            // would wrongly accept as "dark".
+            #expect(stats.maximum > 120, "\(entry.id) has no light pixels (max \(stats.maximum)) — frame is blank or unrendered")
             guard let data = image.pngData() else {
                 throw SnapshotError.pngEncodingFailed
             }
@@ -29,25 +40,44 @@ struct SnapshotCaptureTests {
         }
     }
 
-    /// Whether a render resolved to the dark palette. Averages the RGB channels
-    /// over a pixel stride; the dark `bg1` page averages well under 80, while a
-    /// light-mode render (page ~245) fails the threshold.
-    private func isDark(_ image: UIImage) -> Bool {
+    /// Min/mean/max of the RGB channels over a pixel stride. The dark `bg1`
+    /// page averages well under 80 while its `fg0` text pushes the max well
+    /// over 120; a light-mode render averages ~245, and a blank frame has no
+    /// light pixels at all.
+    private struct BrightnessStats {
+        let minimum: Double
+        let maximum: Double
+        let average: Double
+    }
+
+    private func brightnessStats(_ image: UIImage) -> BrightnessStats {
         guard let bitmap = image.cgImage,
               let data = bitmap.dataProvider?.data,
-              let ptr = CFDataGetBytePtr(data) else { return false }
+              let ptr = CFDataGetBytePtr(data) else { return BrightnessStats(minimum: 255, maximum: 255, average: 255) }
         let bpp = bitmap.bitsPerPixel / 8
         let bytesPerRow = bitmap.bytesPerRow
         var total: UInt64 = 0
         var count: UInt64 = 0
+        var lowest = 255
+        var highest = 0
         for row in stride(from: 0, to: bitmap.height, by: 16) {
-            for col in stride(from: 0, to: bitmap.width, by: 16) {
-                let offset = row * bytesPerRow + col * bpp
-                total += UInt64(ptr[offset]) + UInt64(ptr[offset + 1]) + UInt64(ptr[offset + 2])
+            for column in stride(from: 0, to: bitmap.width, by: 16) {
+                let offset = row * bytesPerRow + column * bpp
+                let red = Int(ptr[offset])
+                let green = Int(ptr[offset + 1])
+                let blue = Int(ptr[offset + 2])
+                let value = (red + green + blue) / 3
+                lowest = min(lowest, value)
+                highest = max(highest, value)
+                total += UInt64(red) + UInt64(green) + UInt64(blue)
                 count += 3
             }
         }
-        guard count > 0 else { return false }
-        return Double(total) / Double(count) < 80
+        guard count > 0 else { return BrightnessStats(minimum: 255, maximum: 255, average: 255) }
+        return BrightnessStats(
+            minimum: Double(lowest),
+            maximum: Double(highest),
+            average: Double(total) / Double(count)
+        )
     }
 }

@@ -74,6 +74,11 @@ struct SnapshotPhoneFrame: View {
 /// Renders a SwiftUI view into a `UIImage` at the phone's logical size and the
 /// capture scale, with the colour scheme fixed so the adaptive brand tokens
 /// resolve to the same palette in a test host as they do on the phone.
+///
+/// `ImageRenderer` returns a nil `uiImage` when there is no live window (a unit
+/// test host), so the render hosts the view in a `UIHostingController` — the
+/// same mechanism every layout test in this target already uses — forces a
+/// layout pass, and draws the backing layer into a bitmap context.
 enum SnapshotRenderer {
     @MainActor
     static func render(
@@ -81,13 +86,27 @@ enum SnapshotRenderer {
         colorScheme: ColorScheme
     ) throws -> UIImage {
         let frame = SnapshotPhoneFrame(content: AnyView(content))
-            .environment(\.colorScheme, colorScheme)
-        let renderer = ImageRenderer(content: frame)
-        renderer.scale = SnapshotMetrics.scale
-        renderer.proposedSize = ProposedViewSize(SnapshotMetrics.size)
-        guard let image = renderer.uiImage else {
-            throw SnapshotError.renderFailed
+            .preferredColorScheme(colorScheme)
+
+        let size = SnapshotMetrics.size
+        let host = UIHostingController(rootView: frame)
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        // The adaptive `UIColor` providers in `MemoryBrand` read the view's
+        // trait collection, so pin it at the hosting view too: `.environment`/
+        // `.preferredColorScheme` fix SwiftUI `Color`s, this fixes `UIColor`s.
+        host.view.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = SnapshotMetrics.scale
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: format)
+        return renderer.image { _ in
+            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
         }
-        return image
     }
 }
