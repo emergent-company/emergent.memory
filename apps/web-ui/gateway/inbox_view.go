@@ -57,10 +57,10 @@ func notificationIcon(n Notification) string {
 
 // notificationProjectLabel returns the originating project's display name for
 // an inbox row, or "" when there is nothing to attribute: the row carries no
-// project id, the scope is the project inbox (it already labels its project in
-// the scope switch), or the id is not in the fetched project list (best-effort
-// attribution degrades to no chip). Everything lists rows from several
-// projects, so it attributes exactly like Account does.
+// project id, the view is narrowed to a single project (the filter already
+// names it), or the id is not in the fetched project list (best-effort
+// attribution degrades to no chip). The all-projects and account-only views
+// span projects, so they attribute exactly alike.
 func notificationProjectLabel(d inboxView, n Notification) string {
 	if d.Scope == inboxScopeProject || n.ProjectID == "" {
 		return ""
@@ -68,13 +68,11 @@ func notificationProjectLabel(d inboxView, n Notification) string {
 	return d.ProjectNames[n.ProjectID]
 }
 
-// notificationMeta builds the muted metadata line: when + category + optional
-// source. Empty segments are dropped.
-func notificationMeta(n Notification) string {
-	parts := make([]string, 0, 3)
-	if when := notificationWhen(n.CreatedAt); when != "" {
-		parts = append(parts, when)
-	}
+// notificationActivity builds the row's activity line: the humanized event
+// category and optional source. The timestamp moved to the row's first line, so
+// it is not repeated here.
+func notificationActivity(n Notification) string {
+	parts := make([]string, 0, 2)
 	if label := humanizeEventKey(cmpOr(n.Category, n.EventKey)); label != "" {
 		parts = append(parts, label)
 	}
@@ -114,20 +112,16 @@ func notificationActionClass(a NotificationAction) string {
 	}
 }
 
-// inboxShowsTabs reports whether the tab strip (and the project filter above it)
-// renders for this view. The Project scope without a resolvable project, and a
-// failed list load, render only the list region's own state — the page and the
-// list fragment both branch on this so a swap cannot add or drop the strip.
+// inboxShowsTabs reports whether the filter bar and tab strip render for this
+// view. A failed list load renders only the list region's own state — the page
+// and the list fragment both branch on this so a swap cannot add or drop the
+// strip.
 func inboxShowsTabs(d inboxView) bool {
-	if d.LoadErr != nil {
-		return false
-	}
-	return d.Scope != inboxScopeProject || d.ProjectSelected
+	return d.LoadErr == nil
 }
 
 // inboxTabCount returns the badge count for one tab and whether it should be
-// shown. The action-required count is optional (the counts endpoint may omit
-// it), so it only shows when non-zero; all other tabs show whenever counts are
+// shown. Every tab reads its own bucket count; tabs show whenever counts are
 // available.
 func inboxTabCount(counts *NotificationCounts, key string) (int, bool) {
 	if counts == nil {
@@ -136,11 +130,11 @@ func inboxTabCount(counts *NotificationCounts, key string) (int, bool) {
 	switch key {
 	case inboxTabAll:
 		return counts.All, true
-	case inboxTabUnread:
-		return counts.Unread, true
-	case inboxTabAction:
-		return counts.RequiresAction, counts.RequiresAction > 0
-	case inboxTabSnoozed:
+	case inboxTabPrimary:
+		return counts.Important, true
+	case inboxTabOther:
+		return counts.Other, true
+	case inboxTabLater:
 		return counts.Snoozed, true
 	case inboxTabCleared:
 		return counts.Cleared, true
@@ -149,27 +143,36 @@ func inboxTabCount(counts *NotificationCounts, key string) (int, bool) {
 	}
 }
 
-// inboxProjectAllOptional reports whether the Project inbox is empty because
+// inboxProjectAllOptional reports whether a single-project view is empty because
 // nothing has been opted into (no delivered items at all), so the empty state
 // can point at the preferences instead of implying there is simply nothing new.
 func inboxProjectAllOptional(d inboxView) bool {
 	if d.Scope != "project" || d.Counts == nil {
 		return false
 	}
-	if d.Tab == inboxTabSnoozed || d.Tab == inboxTabCleared {
+	if d.Tab == inboxTabLater || d.Tab == inboxTabCleared {
 		return false
 	}
 	return d.Counts.All == 0
 }
 
-// inboxEmptyDescription is the tab-aware empty-state copy.
+// inboxEmptyDescription is the tab- and filter-aware empty-state copy. When the
+// selected chips are what emptied the list, the copy names them.
 func inboxEmptyDescription(d inboxView) string {
-	switch d.Tab {
-	case inboxTabUnread:
-		return "No unread notifications in this inbox."
-	case inboxTabAction:
+	switch {
+	case d.Unread && d.Action:
+		return "No unread notifications that need action in this view."
+	case d.Unread:
+		return "No unread notifications in this view."
+	case d.Action:
 		return "Nothing needs your action right now."
-	case inboxTabSnoozed:
+	}
+	switch d.Tab {
+	case inboxTabPrimary:
+		return "No primary notifications."
+	case inboxTabOther:
+		return "No other notifications."
+	case inboxTabLater:
 		return "No snoozed notifications."
 	case inboxTabCleared:
 		return "Nothing has been cleared yet."
@@ -181,13 +184,14 @@ func inboxEmptyDescription(d inboxView) string {
 	}
 }
 
-// inboxProjectID returns the active project id for the page's data attribute,
-// or "" when none is selected.
+// inboxProjectID returns the selected project id for the page's data attribute,
+// or "" when the view is not narrowed to one project. The client streams that
+// project's live events while the inbox is open.
 func inboxProjectID(d inboxView) string {
-	if d.Project == nil {
-		return ""
+	if d.Scope == inboxScopeProject {
+		return d.ProjectFilter
 	}
-	return d.Project.ID
+	return ""
 }
 
 // bellUnreadLabel caps the bell count at "9+".
