@@ -85,6 +85,11 @@ WHERE n.event_key = 'skill.proposal.staged'
 --    apply is not a decision yet, and the notifier's count does the same (see
 --    Repository.CountUndecidedProposals — not CountPendingProposals, which is
 --    the staging cap and deliberately counts only queued work).
+--
+--    A snooze is dropped: it was placed on one proposal, and letting it silence
+--    the whole queue would hide work the member never deferred. The read mark is
+--    kept, because it describes whether this member already looked at the row
+--    that survives.
 UPDATE kb.notifications AS n
 SET group_key = 'skill.proposals:' || n.project_id::text,
     title = CASE
@@ -93,6 +98,7 @@ SET group_key = 'skill.proposals:' || n.project_id::text,
             END,
     details = COALESCE(n.details, '{}'::jsonb) || jsonb_build_object('pending', d.depth),
     action_label = 'Review proposals',
+    snoozed_until = NULL,
     updated_at = now()
 FROM (
     SELECT project_id, count(*) AS depth

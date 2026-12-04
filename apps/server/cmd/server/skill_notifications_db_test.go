@@ -207,6 +207,16 @@ func TestSkillProposalQueue_OneRowPerProject(t *testing.T) {
 	require.True(t, rows[0].Read, "a shrinking queue must not clear the member's read mark")
 	require.Contains(t, rows[0].Message, "coding.gamma", "a count-only correction keeps the last candidate")
 	require.Nil(t, rows[0].ActionStatus)
+	// The structured detail is merged, not replaced: a count-only correction
+	// updates the depth and leaves the candidate it describes intact, so a client
+	// rendering the row still knows what it points at.
+	details = map[string]any{}
+	require.NoError(t, json.Unmarshal(rows[0].Details, &details))
+	require.Equal(t, float64(2), details["pending"], "the depth is corrected")
+	require.Equal(t, "coding.gamma", details["skill_name"], "the last candidate survives the correction")
+	require.Equal(t, p3, details["proposal_id"])
+	require.Equal(t, "create", details["kind"])
+	require.Equal(t, "coding", details["agent"])
 
 	// A per-proposal row written before the queue existed is resolved by the
 	// decision that settles its proposal, while the queue row it shares a

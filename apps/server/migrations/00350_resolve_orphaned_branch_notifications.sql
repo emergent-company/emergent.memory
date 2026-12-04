@@ -4,15 +4,16 @@
 -- Resolve the action-required rows whose branch no longer exists (#1944 review).
 --
 -- `extraction.review_ready` asks a member to review a staging branch. Merge has
--- resolved its rows since the row was introduced, but two other paths remove a
--- branch without touching notifications: the API delete route (now covered in
--- code) and the two background cleaners — the extraction branch sweep
--- (unmerged branches past retention) and the branch row GC (merged branches past
--- retention). Measured on the live deployment 2026-12-04: 757 unresolved
--- review-ready rows account-wide, 405 of them naming branches that were already
--- deleted (381 + 23 in Yggdrasil projects, 1 in mcj-kb). Those rows are already
--- orphaned, so no future resolver run can reach them; this migration is the
--- one-off repair, and the code change keeps new ones from accumulating.
+-- resolved its rows since the row was introduced, but three other paths remove a
+-- branch without touching notifications: the API delete route and the two
+-- background cleaners — the extraction branch sweep (unmerged branches past
+-- retention) and the branch row GC (merged branches past retention). All three
+-- now resolve in code (the cleaners inside the removal transaction).
+--
+-- The rows written before that fix are already orphaned: in one deployment, of
+-- 757 unresolved review-ready rows, 405 named a branch that no longer existed.
+-- No future resolver run can reach them, so this migration is the one-off
+-- repair, and the code change keeps new ones from accumulating.
 --
 -- Rows are resolved, not cleared: that is what the merge resolver already does,
 -- so the row leaves the action-required count and the inbox's action filter
