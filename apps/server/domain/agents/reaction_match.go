@@ -170,6 +170,30 @@ func (r *Repository) FindReviewerAgentsForObject(ctx context.Context, projectID,
 	return out, nil
 }
 
+// HasWorkRulePickup reports whether an enabled definition declares a pickup
+// trigger for (objectType, status). The review path uses it to decide whether a
+// configured work rule already owns rework: when one does, the source must not
+// also enqueue the linked issue's coding agent, or one blocking verdict starts
+// two runs for the same finding.
+func (r *Repository) HasWorkRulePickup(ctx context.Context, projectID, objectType, status string) (bool, error) {
+	if r == nil || strings.TrimSpace(projectID) == "" || strings.TrimSpace(objectType) == "" || strings.TrimSpace(status) == "" {
+		return false, nil
+	}
+	defs, err := r.FindAllDefinitions(ctx, projectID, true)
+	if err != nil {
+		return false, err
+	}
+	for _, def := range defs {
+		if def == nil || !def.Enabled {
+			continue
+		}
+		if def.MatchWorkTrigger(objectType, status) != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func reactionMatchList(matches []ReactionPropertyMatch, properties map[string]any) bool {
 	if len(matches) == 0 {
 		return true

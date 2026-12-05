@@ -189,10 +189,37 @@ the trusted `Reviewed-SHA` marker. The PR is linked to its coding issue by
 
 - **MERGE**: the issue item moves to `done`, the issue is closed, and auto-merge
   completes once required checks are green.
-- **CHANGES_REQUESTED**: the issue item moves to `revision`, the review text is
-  stored as work feedback, and the coding agent is enqueued again with the PR
-  number and branch. It must push to the same branch; opening a second PR is a
-  failure. The PR `synchronize` event triggers a fresh review.
+- **CHANGES_REQUESTED**: the review text is stored as work feedback and the work
+  is sent back with the PR number and branch. It must push to the same branch;
+  opening a second PR is a failure. The PR `synchronize` event triggers a fresh
+  review.
+
+The verdict is also a **fact on the pull-request object**, not only an event the
+source reacts to in code. The aggregate verdict moves the `GitHubPullRequest`
+status to `approved` or `changes_requested` and stores `review_verdict`,
+`reviewed_sha`, `reviewed_at` and `review_summary`. The write is bound to the
+reviewed head: a verdict for a superseded head is refused, and the next subject
+sync clears the properties so a new head starts unreviewed.
+
+Rework is expressed as a **work rule**. A repair agent declares a pickup for
+`GitHubPullRequest` in `changes_requested`, exactly like an issue coding rule:
+
+```json
+{
+  "objectRules": [
+    {
+      "objectType": "GitHubPullRequest",
+      "triggers": [{"status": "changes_requested", "prompt": "Repair this pull request from the review finding."}]
+    }
+  ]
+}
+```
+
+When such a rule is configured, it owns the rework pickup — the source does not
+also enqueue the linked issue's coding agent, which would start two competing
+runs for one finding. Until a rule exists (and whenever the fact write is
+refused for a superseded head), the automatic issue `review` → `revision`
+dispatch remains the fallback, so a blocking verdict always has a consumer.
 
 A pull request authored by a source-trigger run (a GitHub App bot) needs at
 least two reviewer agents. The server snapshots that quorum on the review gate
