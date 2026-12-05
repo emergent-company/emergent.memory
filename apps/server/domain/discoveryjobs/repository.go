@@ -703,23 +703,38 @@ type RegisteredType struct {
 // its prompt, and a map would make the rendered order depend on Go's randomised
 // iteration, i.e. make the prompt differ between two runs over the same project.
 // The ordering therefore comes from this ORDER BY, never from the caller.
+//
+// Only rows from packs the project actually has installed are read: a registry
+// row whose schema_id names a pack with no live assignment is residue of an
+// uninstalled (or discarded) pack, and offering it would tell the model the
+// project already tracks a type its schema no longer carries (issue #1792). A
+// project-authored row (schema_id NULL, including a projected catalogue ancestor)
+// is never pack-owned, so it is always offered.
 func (r *Repository) RegisteredTypes(ctx context.Context, projectID uuid.UUID) ([]RegisteredType, error) {
 	var rows []RegisteredType
-	err := r.db.NewSelect().
-		Table("kb.project_object_schema_registry").
-		Column("type_name").
-		// COALESCE keeps a NULL parent scanable into a plain string without a
-		// nullable field at every call site; "" is "no parent", exactly as the
-		// NULL means.
-		ColumnExpr("COALESCE(parent_type, '') AS parent_type").
-		Column("json_schema").
-		Where("project_id = ?", projectID).
-		// A retired row keeps its definition history under a `~superseded`
-		// spelling; offering it would tell the model that spelling is a type to
-		// reuse, and the semantic reconcile would fold a new type into it.
-		Where("superseded_at IS NULL").
-		Order("type_name ASC").
-		Scan(ctx, &rows)
+	err := r.db.NewRaw(`
+		SELECT r.type_name,
+		       COALESCE(r.parent_type, '') AS parent_type,
+		       r.json_schema
+		FROM kb.project_object_schema_registry r
+		WHERE r.project_id = ?
+		  -- A retired row keeps its definition history under a ~superseded
+		  -- spelling; offering it would tell the model that spelling is a type to
+		  -- reuse, and the semantic reconcile would fold a new type into it.
+		  AND r.superseded_at IS NULL
+		  AND (
+		      r.schema_id IS NULL
+		      OR EXISTS (
+		          SELECT 1
+		          FROM kb.project_schemas ps
+		          WHERE ps.project_id = r.project_id
+		            AND ps.schema_id = r.schema_id
+		            AND ps.removed_at IS NULL
+		            AND ps.active = true
+		      )
+		  )
+		ORDER BY r.type_name ASC
+	`, projectID).Scan(ctx, &rows)
 	if err != nil {
 		r.log.Error("failed to list registered types", logger.Error(err))
 		return nil, apperror.ErrInternal.WithInternal(err)

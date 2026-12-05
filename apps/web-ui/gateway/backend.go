@@ -310,6 +310,9 @@ type MemoryBackend interface {
 	CreateSchemaPack(ctx context.Context, req *SchemaPackWriteRequest) (*BlueprintSchema, error)
 	UpdateSchemaPack(ctx context.Context, packID string, edit ObjectTypeEdit) error
 	AssignSchemaPack(ctx context.Context, schemaID string) error
+	// DeleteSchemaPack discards a pack the project owns. It is the review page's
+	// reject action; the server refuses a pack that is still installed.
+	DeleteSchemaPack(ctx context.Context, packID string) error
 	ListBlueprintVersions(ctx context.Context, name string) ([]BlueprintRecord, error)
 	ListBlueprints(ctx context.Context) ([]BlueprintRecord, error)
 	CreateBlueprint(ctx context.Context, req *createBlueprintRequest) (*BlueprintRecord, error)
