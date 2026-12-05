@@ -192,7 +192,9 @@ func TestWorkStatusReaper_CustomStatuses(t *testing.T) {
 	require.NoError(t, err)
 	// Terminal run: not "live", but still the latest subject run so the reaper
 	// can resolve the owning agent (and its custom statuses).
-	_, err = db.ExecContext(ctx, `UPDATE kb.agent_runs SET status = 'error' WHERE id = ?`, run.ID)
+	// 'error' is the pre-00113 name for the terminal 'failed', so a row seeded
+	// with it is neither live nor terminal; bind the canonical value.
+	_, err = db.ExecContext(ctx, `UPDATE kb.agent_runs SET status = ? WHERE id = ?`, string(RunStatusError), run.ID)
 	require.NoError(t, err)
 
 	store := &recordingReaperStore{
