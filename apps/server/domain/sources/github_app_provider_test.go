@@ -124,7 +124,7 @@ func TestGitHubAppPackProvenanceAndPresentation(t *testing.T) {
 	if pack == nil {
 		t.Fatal("github app provider declares no pack")
 	}
-	if pack.Name != "github-app-workflow" || pack.Version != "1.7.0" {
+	if pack.Name != "github-app-workflow" || pack.Version != "1.8.0" {
 		t.Errorf("pack identity = %s@%s", pack.Name, pack.Version)
 	}
 	if pack.Source != "provider:github_app" {

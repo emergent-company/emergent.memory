@@ -86,7 +86,7 @@ func (p *githubAppProvider) Catalog() Provider {
 		// The pack this provider installs, so the Schema UI can group it under
 		// Data Sources and link it to the installed apps.
 		SchemaPack:        "github-app-workflow",
-		SchemaPackVersion: "1.7.0",
+		SchemaPackVersion: "1.8.0",
 	}
 }
 
@@ -276,10 +276,18 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 		// what a re-sync resolves the object by; the internal key is unused.
 		"source_id":   map[string]any{"type": "string"},
 		"external_id": map[string]any{"type": "string"},
+		// The review verdict is a fact about the pull request, bound to the
+		// head it reviewed. The object's status carries the same verdict
+		// (approved / changes_requested) so a work rule can pick the repair
+		// up; these properties keep the durable fact and its evidence.
+		"review_verdict": map[string]any{"type": "string"},
+		"reviewed_sha":   map[string]any{"type": "string"},
+		"reviewed_at":    map[string]any{"type": "string"},
+		"review_summary": map[string]any{"type": "string"},
 	}
 	return &ObjectTypePack{
 		Name:          "github-app-workflow",
-		Version:       "1.7.0",
+		Version:       "1.8.0",
 		Description:   "GitHub App issue and pull-request workflow objects.",
 		Source:        "provider:github_app",
 		SkipDiscovery: true,
