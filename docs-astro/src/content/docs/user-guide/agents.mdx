@@ -79,7 +79,7 @@ The server rejects a schedule that fires more often than every 15 minutes
 every 5 minutes, because an idle conditional tick costs one count query rather
 than a full run. A deployment can raise both floors with
 `AGENT_MIN_CRON_INTERVAL_MINUTES`: a positive value applies to every agent, and
-the adaptive 15/5 defaults apply only while it is unset.
+the adaptive 15/5 defaults apply while it is unset or 0.
 
 </TabItem>
 <TabItem label="Reaction (graph events)">
