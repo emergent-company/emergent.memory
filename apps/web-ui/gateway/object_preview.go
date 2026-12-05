@@ -300,6 +300,21 @@ func objectPreviewTypeFields(o GraphObject, schema objectPreviewSchema) []object
 	return out
 }
 
+// objectPreviewFieldCounts reports how many fields in a panel carry a value and
+// how many are empty. A panel folds its empty rows only when at least one filled
+// row would remain visible (the same rule as objectPropertyRowsSplit on the
+// object page), so an all-empty panel still shows the type's declared shape.
+func objectPreviewFieldCounts(fields []objectPreviewField) (valued, unset int) {
+	for _, f := range fields {
+		if f.Empty {
+			unset++
+			continue
+		}
+		valued++
+	}
+	return valued, unset
+}
+
 // objectPropertyDefMarkdown reports whether a schema property's value renders as
 // markdown on every read surface. The schema's explicit `format: markdown`
 // content declaration wins — that is the contract an author states, and it beats

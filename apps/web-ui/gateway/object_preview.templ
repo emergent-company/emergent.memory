@@ -147,9 +147,11 @@ templ objectPreviewDrawer() {
 // explains itself and offers its safe actions in the drawer too; its forms swap
 // this body in place instead of navigating away.
 //
-// Empty values still render (de-emphasised with a muted em dash) so the shape of
-// every field is visible; each row carries data-empty="true" so a future
-// "hide empties" toggle can fold them without a markup change.
+// Empty rows are folded away by default (the app's shared empty-property
+// pattern: the object page's key facts and the schema editor fold them too),
+// with the eye control at the foot of each panel unfolding them. They keep the
+// muted em dash and data-empty="true", and a panel with no filled rows stays
+// unfolded so the shape of the type is still visible instead of going blank.
 templ objectPreviewContent(obj *GraphObject, typeUIByType map[string]typeUI, relLabel string, schema objectPreviewSchema, actions templ.Component, chrome ...objectPreviewChrome) {
 	{{
 		var opts objectPreviewChrome
@@ -199,21 +201,9 @@ templ objectPreviewContent(obj *GraphObject, typeUIByType map[string]typeUI, rel
 		}
 		@objectWorkControls(obj, opts.Status, opts.Assignees, opts.Surface)
 		@objectWorkBlockPanel(obj, opts.Work, opts.Surface)
-		@objectPreviewSection("Properties") {
-			<dl class="divide-base-content/10 flex flex-col divide-y">
-				for i, f := range builtins {
-					@objectPreviewFieldRow(f, "object-preview-builtin-"+strconv.Itoa(i))
-				}
-			</dl>
-		}
+		@objectPreviewFieldsSection("Properties", "object-preview-builtin-properties", "object-preview-builtin-", builtins)
 		if len(typeFields) > 0 {
-			@objectPreviewSection(schema.typePanelTitle()) {
-				<dl class="divide-base-content/10 flex flex-col divide-y">
-					for i, f := range typeFields {
-						@objectPreviewFieldRow(f, "object-preview-type-"+strconv.Itoa(i))
-					}
-				</dl>
-			}
+			@objectPreviewFieldsSection(schema.typePanelTitle(), "object-preview-type-properties", "object-preview-type-", typeFields)
 		}
 		@objectPreviewSection("Labels") {
 			if len(obj.Labels) == 0 {
@@ -267,6 +257,34 @@ templ objectPreviewContent(obj *GraphObject, typeUIByType map[string]typeUI, rel
 	</div>
 }
 
+// objectPreviewFieldsSection renders one property panel: a titled <dl> of field
+// rows plus, when the panel mixes filled and empty rows, the shared eye control
+// that unfolds the empty ones. The empty rows ship folded with the `hidden`
+// utility class, exactly like the object page's key-facts table and the schema
+// editor: a wall of
+// em dashes buries the values a reader opened the drawer to find. A panel whose
+// rows are all empty stays unfolded — then it says "declared, not filled"
+// rather than going blank, and no control has anything to reveal.
+//
+// objectUnsetPropertiesToggle (object_wiki.templ) owns the control's markup and
+// app.js the flip; the scope id is the <dl>'s id.
+templ objectPreviewFieldsSection(title, scopeID, dialogPrefix string, fields []objectPreviewField) {
+	{{ valued, unset := objectPreviewFieldCounts(fields)
+	fold := valued > 0 && unset > 0 }}
+	@objectPreviewSection(title) {
+		<dl id={ scopeID } class="divide-base-content/10 flex flex-col divide-y">
+			for i, f := range fields {
+				@objectPreviewFieldRow(f, dialogPrefix+strconv.Itoa(i), fold && f.Empty)
+			}
+		</dl>
+		if fold {
+			<div class="mt-2 flex justify-start">
+				@objectUnsetPropertiesToggle(scopeID)
+			</div>
+		}
+	}
+}
+
 // objectPreviewSection is the drawer's lightweight titled section: a muted
 // eyebrow heading over its content. Lighter than ui.Section's card chrome,
 // which reads too heavy inside the narrow drawer.
@@ -279,9 +297,11 @@ templ objectPreviewSection(title string) {
 
 // objectPreviewFieldRow renders one field of the summary: the label (with the
 // schema description as an info-icon tooltip after it, not a visible block), and
-// the value. A value that is empty ("") is visually de-emphasised and its row is
-// tagged data-empty="true" for a future fold-empties toggle. The raw property
-// name, when set, is the label's tooltip because the visible label is humanised.
+// the value. A value that is empty ("") is visually de-emphasised, tagged
+// data-empty="true", and — when the section has filled rows to keep — folded
+// with the `hidden` utility class until the section's eye control unfolds it. The
+// raw property name, when set, is the label's tooltip because the visible label
+// is humanised.
 // A long-form prose value (f.Markdown) renders through renderMarkdown into the
 // same .memory-md wrapper the transcript uses, so an issue body's headings,
 // tables and code read as authored rather than as literal markdown source. The
@@ -295,8 +315,8 @@ templ objectPreviewSection(title string) {
 // bounds the inline preview and never hides content (the same pattern the board's
 // run-outcome row uses). dialogID is supplied by the caller because both field
 // panels render rows and the id must stay unique in the swapped preview body.
-templ objectPreviewFieldRow(f objectPreviewField, dialogID string) {
-	<div class="flex flex-col gap-0.5 py-2" data-preview-field data-empty?={ f.Empty }>
+templ objectPreviewFieldRow(f objectPreviewField, dialogID string, folded bool) {
+	<div class={ "flex flex-col gap-0.5 py-2", templ.KV("hidden", folded) } data-preview-field data-empty?={ f.Empty }>
 		<dt class="text-muted flex items-center gap-1 text-xs font-medium">
 			if f.Name != "" {
 				<span title={ f.Name }>{ f.Label }</span>

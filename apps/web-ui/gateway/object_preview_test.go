@@ -136,6 +136,99 @@ func TestObjectPreviewContentIdentity(t *testing.T) {
 	}
 }
 
+// TestObjectPreviewFoldsEmptyProperties pins the drawer's empty-property rule:
+// it reuses the app's established pattern (the object page's key facts and the
+// schema editor) rather than inventing a second one. A panel that mixes filled
+// and empty rows folds the empty rows with the `hidden` utility class and offers
+// the shared eye control; an all-filled panel offers no control; and an all-empty
+// panel stays unfolded so the type's declared shape is still visible.
+func TestObjectPreviewFoldsEmptyProperties(t *testing.T) {
+	const typeScope = `data-empties-toggle="object-preview-type-properties"`
+
+	t.Run("mixed panel folds the empty rows and offers the eye", func(t *testing.T) {
+		obj := &GraphObject{
+			ID:        "11111111-1111-1111-1111-111111111111",
+			Type:      "Note",
+			Key:       "n-1",
+			CreatedAt: "2026-01-01T00:00:00Z",
+			Properties: map[string]any{
+				"summary": "A note",
+				"extra":   "",
+			},
+		}
+		html := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{
+			TypeLabel:  "Note",
+			Properties: []objectPropertyDef{{Name: "summary"}, {Name: "extra"}},
+		}, nil))
+
+		for _, want := range []string{
+			typeScope,
+			`aria-controls="object-preview-type-properties"`,
+			`data-label-show="Show all"`,
+			`data-label-hide="Hide empty"`,
+			`id="object-preview-type-properties"`,
+			`data-empty`,
+			`gap-0.5 py-2 hidden`,
+		} {
+			if !strings.Contains(html, want) {
+				t.Errorf("folded preview missing %q\n%s", want, html)
+			}
+		}
+		// Every built-in row carries a value here, so that panel has nothing to
+		// fold and must not offer a control.
+		if strings.Contains(html, `data-empties-toggle="object-preview-builtin-properties"`) {
+			t.Errorf("all-filled built-in panel must not offer a fold control\n%s", html)
+		}
+	})
+
+	t.Run("all-filled panel offers no control", func(t *testing.T) {
+		obj := &GraphObject{
+			ID:        "11111111-1111-1111-1111-111111111111",
+			Type:      "Note",
+			Key:       "n-1",
+			CreatedAt: "2026-01-01T00:00:00Z",
+			Properties: map[string]any{
+				"summary": "A note",
+			},
+		}
+		html := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{
+			TypeLabel:  "Note",
+			Properties: []objectPropertyDef{{Name: "summary"}},
+		}, nil))
+		if strings.Contains(html, "data-empties-toggle") {
+			t.Errorf("all-filled preview must not offer a fold control\n%s", html)
+		}
+	})
+
+	t.Run("all-empty panel stays unfolded", func(t *testing.T) {
+		obj := &GraphObject{
+			ID:         "11111111-1111-1111-1111-111111111111",
+			Type:       "Note",
+			Key:        "n-1",
+			CreatedAt:  "2026-01-01T00:00:00Z",
+			Properties: map[string]any{"body": ""},
+		}
+		html := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{
+			TypeLabel:  "Note",
+			Properties: []objectPropertyDef{{Name: "body"}},
+		}, nil))
+		if strings.Contains(html, typeScope) {
+			t.Errorf("all-empty type panel must not offer a fold control\n%s", html)
+		}
+		start := strings.Index(html, `id="object-preview-type-properties"`)
+		if start < 0 {
+			t.Fatalf("type property panel missing\n%s", html)
+		}
+		scope := html[start:]
+		if end := strings.Index(scope, "</dl>"); end >= 0 {
+			scope = scope[:end]
+		}
+		if strings.Contains(scope, "gap-0.5 py-2 hidden") {
+			t.Errorf("all-empty panel must render its declared rows unfolded\n%s", html)
+		}
+	})
+}
+
 // TestObjectPreviewStatusPlacement pins where an object's status is read: a
 // type that declares a workflow shows the editable top-strip status picker, and
 // a `status` property is ordinary data that renders in the type panel beside it
