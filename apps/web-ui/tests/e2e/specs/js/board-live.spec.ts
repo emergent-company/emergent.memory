@@ -172,9 +172,14 @@ test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () 
 
     await page.goto('http://localhost/');
 
+    // Build the replacement fragment here, in Node: Playwright serialises only
+    // the callback's own source, so a closure over `boardHTML` is undefined in
+    // the page and throws. Pass the markup in as an argument instead.
+    const liveBoard = boardHTML('Live ').split('<body>')[1].split('<script')[0];
+
     // Scroll a real overflow container, then replace the board the way a morph
     // would (new nodes, same scroll key) between app.js's before/after hooks.
-    const offset = await page.evaluate(() => {
+    const offset = await page.evaluate((fragment) => {
       const lane = document.querySelector('[data-board-scroll-key="ready"]') as HTMLElement;
       lane.scrollTop = 140;
       const target = '<hx-partial hx-target="#work-board" hx-swap="outerMorph"></hx-partial>';
@@ -183,13 +188,13 @@ test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () 
       );
       const board = document.getElementById('work-board');
       if (!board) throw new Error('missing board');
-      board.outerHTML = boardHTML('Live ').split('<body>')[1].split('<script')[0];
+      board.outerHTML = fragment;
       document.dispatchEvent(
         new CustomEvent('htmx:sse:after:message', { detail: { message: { data: target } } }),
       );
       const next = document.querySelector('[data-board-scroll-key="ready"]');
       return next ? (next as HTMLElement).scrollTop : -1;
-    });
+    }, liveBoard);
 
     expect(offset).toBe(140);
     await expect(page.locator('[data-board-scroll-key="ready"]')).toContainText('Live');
