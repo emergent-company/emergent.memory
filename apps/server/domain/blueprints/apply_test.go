@@ -273,6 +273,43 @@ func TestValidateManifest_UsesConfiguredMinCronInterval(t *testing.T) {
 	}))
 }
 
+// TestValidateManifest_ConditionalCronFloorFollowsConfig verifies apply passes
+// an unset AGENT_MIN_CRON_INTERVAL_MINUTES (0) through to the shared floor
+// resolver: a */10 agent that declares a triggerCondition gets the 5-minute
+// conditional floor, while the same cadence without one is rejected at the
+// unconditional 15-minute floor (#1958).
+func TestValidateManifest_ConditionalCronFloorFollowsConfig(t *testing.T) {
+	svc := &Service{skillsRepo: skills.NewRepository(nil, testLogger())}
+	conditional := map[string]any{
+		"triggerCondition": map[string]any{
+			"checks": []any{map[string]any{
+				"type":   "time_window",
+				"params": map[string]any{"from": "09:00", "to": "17:00"},
+			}},
+		},
+	}
+
+	require.NoError(t, svc.validateManifest(&BlueprintManifest{
+		Agents: []AgentManifest{{
+			Name:         "every-ten-conditional",
+			TriggerType:  "schedule",
+			CronSchedule: "*/10 * * * *",
+			Config:       conditional,
+		}},
+	}), "a conditional agent may run every 10 minutes")
+
+	err := svc.validateManifest(&BlueprintManifest{
+		Agents: []AgentManifest{{
+			Name:         "every-ten-unconditional",
+			TriggerType:  "schedule",
+			CronSchedule: "*/10 * * * *",
+		}},
+	})
+	require.Error(t, err, "without a triggerCondition the 15-minute floor must reject */10")
+	assertAppErrorCode(t, err, apperror.ErrBadRequest.Code)
+	assert.Contains(t, err.Error(), "below minimum")
+}
+
 func derefString(s *string) string {
 	if s == nil {
 		return ""

@@ -493,6 +493,21 @@ func TestShutdownAndPoolDefaults(t *testing.T) {
 	}
 }
 
+// TestAgentMinCronIntervalDefaultIsUnset pins the declared default of the agent
+// cron safeguard by reading the struct tag, so ambient CI environment variables
+// cannot mask a regression. Zero must stay the default: a pre-set 15 makes the
+// conditional 5-minute floor in agents.MinCronIntervalForConfig unreachable
+// (#1958).
+func TestAgentMinCronIntervalDefaultIsUnset(t *testing.T) {
+	f, ok := reflect.TypeOf(AgentSafeguardsConfig{}).FieldByName("MinCronIntervalMinutes")
+	if !ok {
+		t.Fatal("field MinCronIntervalMinutes not found on AgentSafeguardsConfig")
+	}
+	if got := f.Tag.Get("envDefault"); got != "0" {
+		t.Fatalf("MinCronIntervalMinutes envDefault = %q, want %q (0 means use the built-in floors)", got, "0")
+	}
+}
+
 // TestSourceOAuthConfigGoogleProvidersShareDeploymentApp pins the provider map
 // that backs "Gmail reuses the deployment Google app": both Google-backed
 // providers resolve the one deployment client and the one env-var hint, and a
