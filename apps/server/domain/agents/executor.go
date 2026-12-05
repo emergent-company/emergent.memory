@@ -6154,17 +6154,18 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 	}
 
 	deps := skills.SkillToolDeps{
-		Repo:             ae.skillRepo,
-		EmbeddingsSvc:    ae.embeddingsSvc,
-		Logger:           ae.log,
-		ProjectID:        req.ProjectID,
-		OrgID:            req.OrgID,
-		TriggerMessage:   triggerMsg,
-		AgentName:        agentName,
-		AgentDescription: agentDesc,
-		Skills:           skillNames,
-		AutoLoadSkills:   req.AgentDefinition.AutoLoadSkills,
-		Layout:           req.SkillLayout,
+		Repo:                 ae.skillRepo,
+		EmbeddingsSvc:        ae.embeddingsSvc,
+		Logger:               ae.log,
+		ProjectID:            req.ProjectID,
+		OrgID:                req.OrgID,
+		TriggerMessage:       triggerMsg,
+		AgentName:            agentName,
+		AgentDescription:     agentDesc,
+		Skills:               skillNames,
+		AutoLoadSkills:       req.AgentDefinition.AutoLoadSkills,
+		AutoLoadSkillsExcept: excludedLearnedSkills(req.AgentDefinition),
+		Layout:               req.SkillLayout,
 		// The run's one file-map read: nil for a run with a workspace, otherwise
 		// the skills whose scripts cannot run here (see runPipeline).
 		NeedsSandbox: req.SkillNeedsSandbox,
@@ -6840,6 +6841,7 @@ func (ae *AgentExecutor) buildSkillsSystemPrompt(req ExecuteRequest) string {
 		req.AgentDefinition.Skills,
 		req.AgentDefinition.AutoLoadSkills,
 		req.AgentDefinition.Name,
+		excludedLearnedSkills(req.AgentDefinition),
 		all,
 	)
 	if len(matched) == 0 {

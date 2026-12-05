@@ -37,6 +37,9 @@ import (
 var Module = fx.Module("agents",
 	fx.Provide(
 		NewRepository,
+		// The skills review applies a capture; this adapter turns on the
+		// learning agent's loader so approval needs no second step.
+		NewLearnedSkillEnabler,
 		NewTestLLMFlagChecker,
 		provideADKTestLLMChecker,
 		provideEmbeddingsTestLLMChecker,

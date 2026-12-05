@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	ui "github.com/emergent-company/go-daisy/components/ui"
 	"github.com/labstack/echo/v4"
@@ -156,6 +157,23 @@ type agentSettingsData struct {
 	// the rest of the page intact.
 	RelayNodes []relayNode
 	Skills     []Skill
+	// SkillsKnown reports whether the project library read succeeded, so the
+	// Skills form only rewrites the learned-skill exclusion list from a page
+	// that actually rendered the learned set.
+	SkillsKnown bool
+	// SkillLoads and SkillLastLoaded are the project's load report for the
+	// Skills page's window, keyed by skill name (names are what an agent's
+	// skills list holds). InsightsKnown reports whether that read succeeded:
+	// a failed read renders a dash, never "never loaded", because a skill that
+	// did not report still loads.
+	SkillLoads      map[string]int64
+	SkillLastLoaded map[string]string
+	InsightsKnown   bool
+	// SkillProposals are this agent's pending captures, waiting for a person.
+	// ProposalsKnown reports whether the read succeeded, so an empty banner
+	// means "none" only when the read answered.
+	SkillProposals []SkillCaptureProposal
+	ProposalsKnown bool
 	// ProjectCaptureMode is the active project's automatic skill-capture mode
 	// ("off" by default) and EffectiveCaptureMode is what this agent's override
 	// resolves to. CaptureKnown reports whether the project fetch succeeded, so
@@ -701,6 +719,13 @@ func applyToolGroups(def *AgentDefinition, form url.Values, policies map[string]
 // the fetched value untouched rather than silently clearing an API-set true.
 func applyAgentSkillsSection(def *AgentDefinition, c echo.Context) error {
 	def.Skills = c.Request().Form["skill"]
+	// Initialise the capture blob before either branch writes into it: the
+	// learned section posts its exclusion list on the same save, and an agent
+	// that inherits the project policy has no blob yet. Dereferencing it here
+	// was a 500 on the common case.
+	if def.SkillCapture == nil {
+		def.SkillCapture = &AgentSkillCapture{}
+	}
 	if vals, ok := c.Request().Form["autoLoadSkills"]; ok {
 		last := ""
 		for _, v := range vals {
@@ -711,10 +736,26 @@ func applyAgentSkillsSection(def *AgentDefinition, c echo.Context) error {
 		autoLoad := last == "true"
 		def.AutoLoadSkills = &autoLoad
 	}
-	mode := strings.ToLower(strings.TrimSpace(c.FormValue("skillCaptureMode")))
-	if def.SkillCapture == nil {
-		def.SkillCapture = &AgentSkillCapture{}
+	// Learned skills are managed as an exclusion list: the form posts every
+	// learned skill it rendered (learnedKnown) and the ones still switched on
+	// (learnedSkill), and the difference is what this agent must not load.
+	// "learnedManaged" marks a render that actually read the library — without
+	// it (an older caller, or a failed read) the stored list is left untouched
+	// rather than wiped.
+	if c.FormValue("learnedManaged") == "1" {
+		kept := make(map[string]struct{})
+		for _, n := range c.Request().Form["learnedSkill"] {
+			kept[n] = struct{}{}
+		}
+		excluded := make([]string, 0)
+		for _, n := range c.Request().Form["learnedKnown"] {
+			if _, ok := kept[n]; !ok {
+				excluded = append(excluded, n)
+			}
+		}
+		def.SkillCapture.ExcludedSkills = excluded
 	}
+	mode := strings.ToLower(strings.TrimSpace(c.FormValue("skillCaptureMode")))
 	switch mode {
 	case "":
 		def.SkillCapture.Mode = nil
@@ -783,40 +824,238 @@ func captureModeShort(mode string) string {
 	}
 }
 
-// captureSkippedWithoutAutoLoad reports whether skill capture is effectively on
-// for this agent but CaptureService.AfterRun will skip it because the agent does
-// not auto-load its own prefix skills (apps/server/domain/skills/
-// capture_service.go: the agentLoadsPrefixSkills gate). It is derived from the
-// resolved values — never from the rendered mode label, which says "Suggest" or
-// "Auto" even when the gate will drop the run.
-func captureSkippedWithoutAutoLoad(effectiveMode string, agent *AgentDefinition) bool {
-	switch strings.ToLower(strings.TrimSpace(effectiveMode)) {
-	case "suggest", "auto":
-		return !agentLoadsPrefixSkills(agent)
-	default:
-		return false
-	}
-}
-
-// agentLoadsPrefixSkills mirrors memory's agentLoadsPrefixSkills gate
-// (apps/server/domain/skills/capture_service.go): a run loads its own prefix
-// skills when auto-load is on or when the agent declares the "*" wildcard, so
-// a wildcard agent must not be warned about a capture skip that will not
-// happen.
-func agentLoadsPrefixSkills(agent *AgentDefinition) bool {
-	if agent == nil {
-		return false
-	}
-	if agent.AutoLoadSkills != nil && *agent.AutoLoadSkills {
-		return true
-	}
-	return containsString(agent.Skills, "*")
-}
-
 // autoLoadSkillsOn is the toggle's checked state. A nil pointer means the field
 // was absent (an older API response), which renders as off.
 func autoLoadSkillsOn(agent *AgentDefinition) bool {
 	return agent != nil && agent.AutoLoadSkills != nil && *agent.AutoLoadSkills
+}
+
+// agentSkillPrefix mirrors memory's skills.AgentSkillPrefix
+// (apps/server/domain/skills/capture_config.go). Learned skills are named
+// "{slugified agent name}.{topic}", and a run auto-loads every skill with that
+// prefix, so the Skills page derives the learned set with the same rule the run
+// uses. The gateway cannot import the server package, so the slugification is
+// restated here — keep the two in step (the same rule as
+// resolveSkillCaptureMode below).
+func agentSkillPrefix(name string) string {
+	var b strings.Builder
+	lastDash := true // suppress a leading separator
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastDash = false
+		default:
+			if !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		slug = "agent"
+	}
+	return slug + "."
+}
+
+// learnedSkills returns the library skills this agent learned: the ones named
+// with its own prefix. A skill can also be assigned, which the row reports
+// separately because an assignment wins over the learned set.
+func learnedSkills(all []Skill, agent *AgentDefinition) []Skill {
+	if agent == nil || agent.Name == "" {
+		return nil
+	}
+	prefix := agentSkillPrefix(agent.Name)
+	out := make([]Skill, 0, len(all)/4)
+	for _, sk := range all {
+		if strings.HasPrefix(sk.Name, prefix) {
+			out = append(out, sk)
+		}
+	}
+	return out
+}
+
+// skillAssigned reports whether the agent's declaration selects this skill. A
+// wildcard declaration selects every skill, matching skills.SelectForAgent.
+func skillAssigned(agent *AgentDefinition, name string) bool {
+	if agent == nil {
+		return false
+	}
+	if len(agent.Skills) == 1 && agent.Skills[0] == "*" {
+		return true
+	}
+	return containsString(agent.Skills, name)
+}
+
+// skillExcluded reports whether the agent's stored exclusion list drops this
+// learned skill. An assigned skill always loads, so it is never excluded — the
+// same precedence skills.SelectForAgent applies.
+func skillExcluded(agent *AgentDefinition, name string) bool {
+	if agent == nil || agent.SkillCapture == nil || skillAssigned(agent, name) {
+		return false
+	}
+	return containsString(agent.SkillCapture.ExcludedSkills, name)
+}
+
+// skillLearnedMeta is a learned row's provenance line: who wrote it, which run
+// it came from, and when. Agent-created skills carry all three in their
+// metadata; an older capture may have none, so each part is optional and the
+// line never invents one.
+func skillLearnedMeta(sk Skill) string {
+	parts := make([]string, 0, 3)
+	if sk.Metadata != nil {
+		if sk.Metadata.Author != "" {
+			parts = append(parts, "Learned by "+sk.Metadata.Author)
+		}
+		if sk.Metadata.RunID != "" {
+			parts = append(parts, "run "+sk.Metadata.RunID)
+		}
+	}
+	if sk.CreatedAt != "" {
+		if t, err := time.Parse(time.RFC3339, sk.CreatedAt); err == nil {
+			parts = append(parts, t.Format("2 Jan 2006"))
+		}
+	}
+	if len(parts) == 0 {
+		return "Learned from this agent's own runs."
+	}
+	if len(parts) == 1 && (sk.Metadata == nil || (sk.Metadata.Author == "" && sk.Metadata.RunID == "")) {
+		// Date only: avoid a bare "25 Nov 2026" with nothing to explain it.
+		return "Learned " + parts[0]
+	}
+	return strings.Join(parts, " · ")
+}
+
+// agentSkillProposals keeps the pending captures that belong to this agent.
+// The API reports the project's inbox; the page speaks for one agent, and a
+// proposal whose agent could not be named is matched by the agent's own skill
+// prefix rather than shown to everyone.
+func agentSkillProposals(all []SkillCaptureProposal, agent *AgentDefinition) []SkillCaptureProposal {
+	if agent == nil {
+		return nil
+	}
+	prefix := agentSkillPrefix(agent.Name)
+	out := make([]SkillCaptureProposal, 0, len(all))
+	for _, p := range all {
+		switch {
+		case p.AgentID != "":
+			if p.AgentID == agent.ID {
+				out = append(out, p)
+			}
+		case prefix != "" && strings.HasPrefix(p.Name, prefix):
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// skillCapturedBadge labels a library row with who captured it, so the picker
+// explains a prefixed name the agent never assigned. Another agent's capture is
+// assignable here like any other library skill; naming the author is what stops
+// its prefix from reading as a mistake.
+func skillCapturedBadge(agent *AgentDefinition, sk Skill) string {
+	own := agent != nil && strings.HasPrefix(sk.Name, agentSkillPrefix(agent.Name))
+	captured := sk.Metadata != nil &&
+		(sk.Metadata.CreatedBy == "agent" || sk.Metadata.Source == "agent")
+	// A prefixed row with no provenance is still this agent's learning: the
+	// prefix is the capture convention, and old rows may predate the metadata.
+	if !captured && !own {
+		return ""
+	}
+	if own {
+		return "learned by this agent"
+	}
+	if author := strings.TrimSpace(sk.Metadata.Author); author != "" {
+		return "learned by " + author
+	}
+	return "learned skill"
+}
+
+// skillLoadText is one learned row's load cell. A failed insights read renders
+// a dash: the skill still loads, so "never loaded" would be a false claim.
+func skillLoadText(data agentSettingsData, name string) string {
+	if !data.InsightsKnown {
+		return "—"
+	}
+	loads := data.SkillLoads[name]
+	if loads == 0 {
+		return "not loaded in 30 days"
+	}
+	if last := humanizeAgo(data.SkillLastLoaded[name]); last != "" {
+		return countLabel(int(loads), "load", "loads") + " · last " + last
+	}
+	return countLabel(int(loads), "load", "loads")
+}
+
+// agentLoadedSkills counts the union skills that loaded inside the page's
+// window — the summary's "N loaded in the last 30 days" chip.
+func agentLoadedSkills(data agentSettingsData, union []string) int {
+	if !data.InsightsKnown {
+		return 0
+	}
+	n := 0
+	for _, name := range union {
+		if data.SkillLoads[name] > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// humanizeAgo renders an RFC3339 instant as a short age ("3d ago"). It returns
+// "" when the timestamp is missing or unparseable, so a caller can drop the
+// clause instead of printing a zero time.
+func humanizeAgo(iso string) string {
+	if iso == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339, iso)
+	if err != nil {
+		return ""
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return strconv.Itoa(int(d.Minutes())) + "m ago"
+	case d < 24*time.Hour:
+		return strconv.Itoa(int(d.Hours())) + "h ago"
+	case d < 30*24*time.Hour:
+		return strconv.Itoa(int(d.Hours()/24)) + "d ago"
+	default:
+		return t.Format("2 Jan 2006")
+	}
+}
+
+// skillLoadSummary counts the union the agent loads on a run: assigned plus
+// learned minus excluded, each skill once. both is the overlap, so the numbers
+// beside the total do not read as a sum; union is the names, for the load
+// window's count.
+func skillLoadSummary(all []Skill, agent *AgentDefinition) (total, assigned, learned, both int, union []string) {
+	if agent == nil {
+		return 0, 0, 0, 0, nil
+	}
+	prefix := agentSkillPrefix(agent.Name)
+	for _, sk := range all {
+		a := skillAssigned(agent, sk.Name)
+		l := strings.HasPrefix(sk.Name, prefix)
+		if a {
+			assigned++
+		}
+		if l {
+			learned++
+		}
+		if a && l {
+			both++
+		}
+		if a || (l && !skillExcluded(agent, sk.Name)) {
+			total++
+			union = append(union, sk.Name)
+		}
+	}
+	return total, assigned, learned, both, union
 }
 
 // applyAgentDelegationSection maps the Delegation form onto the definition:
@@ -1040,6 +1279,27 @@ func (s *Server) loadAgentSettings(ctx context.Context, id string, data *agentSe
 		skills, err := s.memory.ListSkills(ctx)
 		captureError(err)
 		data.Skills = skills
+		data.SkillsKnown = err == nil
+		// Load numbers are decoration on this page: a failed read leaves the
+		// per-skill cells as a dash and the summary chip off, never "never
+		// loaded" (the page's own rule, mirrored from the mockup).
+		if ins, ierr := s.memory.GetSkillInsights(ctx, "", skillInsightsDefaultDays); ierr == nil && ins != nil {
+			data.InsightsKnown = true
+			data.SkillLoads = make(map[string]int64, len(ins.BySkill))
+			data.SkillLastLoaded = make(map[string]string, len(ins.BySkill))
+			for _, row := range ins.BySkill {
+				data.SkillLoads[row.Name] = row.Loads
+				if row.LastLoadedAt != "" {
+					data.SkillLastLoaded[row.Name] = row.LastLoadedAt
+				}
+			}
+		}
+		// Pending captures for this agent: the banner is the page's one
+		// promise that nothing loads until a person read it.
+		if props, perr := s.memory.ListSkillCaptureProposals(ctx, proposalStatusPending, 50); perr == nil {
+			data.ProposalsKnown = true
+			data.SkillProposals = agentSkillProposals(props, agent)
+		}
 		// The per-agent override only narrows the project policy, so the form
 		// needs the project mode to explain the effective outcome. Best-effort:
 		// a failed fetch leaves CaptureKnown false and the form omits the hint.

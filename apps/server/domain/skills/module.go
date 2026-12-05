@@ -37,13 +37,14 @@ var Module = fx.Module("skills",
 	// just has no inbox row to clear.
 	fx.Provide(
 		fx.Annotate(
-			func(repo *Repository, log *slog.Logger, resolver ProposalResolver, notifier ProposalNotifier) *ProposalService {
+			func(repo *Repository, log *slog.Logger, resolver ProposalResolver, notifier ProposalNotifier, enabler LearnedSkillEnabler) *ProposalService {
 				ps := NewProposalService(repo, log)
 				ps.SetResolver(resolver)
 				ps.SetNotifier(notifier)
+				ps.SetLearnedSkillEnabler(enabler)
 				return ps
 			},
-			fx.ParamTags(``, ``, `optional:"true"`, `optional:"true"`),
+			fx.ParamTags(``, ``, `optional:"true"`, `optional:"true"`, `optional:"true"`),
 		),
 	),
 	fx.Provide(NewCurator),
@@ -63,15 +64,16 @@ var Module = fx.Module("skills",
 	// when the notifications domain is present.
 	fx.Provide(
 		fx.Annotate(
-			func(repo *Repository, log *slog.Logger, superadmin *superadmin.Repository, resolver ProposalResolver, imports *ImportSupport) *Handler {
+			func(repo *Repository, log *slog.Logger, superadmin *superadmin.Repository, resolver ProposalResolver, imports *ImportSupport, enabler LearnedSkillEnabler) *Handler {
 				h := NewHandler(repo, log, superadmin)
 				// The handler owns its own ProposalService (tests build a handler
 				// without the fx graph), so install the resolver on that instance.
 				h.proposals.SetResolver(resolver)
+				h.proposals.SetLearnedSkillEnabler(enabler)
 				h.configureImports(imports)
 				return h
 			},
-			fx.ParamTags(``, ``, `optional:"true"`, `optional:"true"`),
+			fx.ParamTags(``, ``, `optional:"true"`, `optional:"true"`, ``, `optional:"true"`),
 		),
 	),
 	fx.Invoke(RegisterRoutes),
