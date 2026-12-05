@@ -89,8 +89,10 @@ templ workBoardView(data workData) {
 }
 
 // workBoardTabs is the one-type-per-page switcher: nav.TabMenu with one tab per
-// board-enabled type, carrying its filtered item count. It is a swap region of its
-// own so the live stream can refresh the counts without morphing the matrix.
+// board-enabled type, carrying the type's unfiltered item count (the execution
+// filter narrows the board, not the "which type has work?" signal). It is a swap
+// region of its own so the live stream can refresh the counts without morphing
+// the matrix.
 templ workBoardTabs(data workData) {
 	<div id="work-board-tabs" data-testid="work-board-tabs" class="min-w-0 overflow-x-auto">
 		@nav.TabMenu(workBoardTabItems(data), templ.Attributes{"data-testid": "work-board-type-tabs"}, "-")

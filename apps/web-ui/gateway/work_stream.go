@@ -286,11 +286,10 @@ func (st *workStreamState) push() error {
 	return st.pushHealth()
 }
 
-// pushTabs sends the tab strip when a per-type count (or the selected type / the
-// execution filter) changed since the last frame. It is separate from push()
-// because the matrix is re-rendered on every change while the counts rarely move
-// — and a frame for an unchanged readout is a morph of identical content on every
-// event.
+// pushTabs sends the tab strip when a per-type count (or the selected type)
+// changed since the last frame. It is separate from push() because the matrix is
+// re-rendered on every change while the counts rarely move — and a frame for an
+// unchanged readout is a morph of identical content on every event.
 func (st *workStreamState) pushTabs() error {
 	sig := boardTabsSignature(st.data)
 	if st.tabsSent && sig == st.lastTabs {

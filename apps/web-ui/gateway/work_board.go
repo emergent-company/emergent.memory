@@ -35,7 +35,7 @@ const boardItemLimit = 200
 // the reader a notice. It reads the unfiltered counts: the cap is about what the
 // fetch window held, not about how many items the execution filter shows.
 func workBoardCapReached(data workData) bool {
-	for _, n := range data.FetchCounts {
+	for _, n := range data.TypeCounts {
 		if n >= boardItemLimit {
 			return true
 		}
@@ -216,14 +216,13 @@ func boardTypesFromCompiled(compiled *CompiledSchemaTypes) []CompiledType {
 	return out
 }
 
-// boardTabsSignature identifies the rendered tab strip: the selected type, the
-// execution checklist and each type's filtered count. A per-type count change (or
-// a view-state change) re-sends the tabs; anything else does not.
+// boardTabsSignature identifies the rendered tab strip: the selected type and
+// each type's unfiltered count. A count change (or a selected-type change)
+// re-sends the tabs; the execution filter does not, because it is not drawn
+// there.
 func boardTabsSignature(data workData) string {
 	var b strings.Builder
 	b.WriteString(data.SelectedType)
-	b.WriteByte('\x00')
-	b.WriteString(strings.Join(data.ExecFilters, ","))
 	b.WriteByte('\x00')
 	for _, t := range data.BoardTypes {
 		b.WriteString(t.Name)

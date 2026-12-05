@@ -46,11 +46,12 @@ type workData struct {
 	// ?type=, or the first board type when it is absent or unknown. The tab strip
 	// switches between types, so the page never stacks several matrices.
 	SelectedType string
-	// TypeCounts is the per-type count of items that pass the execution filter —
-	// the tab counts. FetchCounts is the same count over the unfiltered fetch, so
-	// the cap notice still reports what the 200-item window actually held.
-	TypeCounts  map[string]int
-	FetchCounts map[string]int
+	// TypeCounts is the per-type count over the whole fetch — the tab counts. The
+	// tab strip answers "which type has work?", so it deliberately ignores the
+	// execution filter: a filter that draws none of a type's items must not make
+	// the type look empty. The filtered set is what the matrix, its column headers
+	// and the item readout draw. The cap notice reads this same unfiltered count.
+	TypeCounts map[string]int
 	// Matrix is the selected type's status columns. Execution is a filter here,
 	// not a second dimension: each card appears once in its status column.
 	Matrix workMatrix
@@ -280,25 +281,23 @@ func (s *Server) loadWorkHealth(ctx context.Context, data *workData) {
 // again per frame while keeping the schema-derived inputs it loaded at connect
 // time.
 //
-// The execution filter is applied before the counts and the matrix, so the tab
-// counts, the column header counts and the cards on screen always describe the
-// same set. FetchCounts is taken from the unfiltered slice: the cap notice is
-// about what the per-type fetch window held, not about what the filter shows.
+// The execution filter is applied to the matrix, so its column header counts and
+// the cards on screen describe the filtered set. TypeCounts is taken from the
+// unfiltered slice, because the tab strip is a "which type has work?" signal and
+// must not go empty when the filter hides a type's items. The cap notice reads
+// the same unfiltered count: it is about what the per-type fetch window held, not
+// about what the filter shows.
 func applyWorkBoardItems(data *workData, items []WorkItem, q url.Values) {
 	compiled := &CompiledSchemaTypes{ObjectTypes: data.ObjectTypes}
 	data.Items = items
 	data.SelectedType = resolveBoardType(data.BoardTypes, q.Get("type"))
 	data.ExecFilterExplicit = q.Get("execFilter") == "1"
 	data.ExecFilters = resolveWorkExecFilter(q["exec"], data.ExecFilterExplicit)
-	data.FetchCounts = map[string]int{}
-	for _, it := range items {
-		data.FetchCounts[it.Type]++
-	}
-	filtered := workItemsForExec(items, data.ExecFilters)
 	data.TypeCounts = map[string]int{}
-	for _, it := range filtered {
+	for _, it := range items {
 		data.TypeCounts[it.Type]++
 	}
+	filtered := workItemsForExec(items, data.ExecFilters)
 	data.Matrix = workMatrix{}
 	if data.SelectedType != "" {
 		data.Matrix = buildWorkMatrix(data.SelectedType, filtered, compiled, data.StatusMap.Cancelled)

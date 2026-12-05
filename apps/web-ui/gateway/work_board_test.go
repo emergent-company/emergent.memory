@@ -259,6 +259,39 @@ func TestWorkBoardTabsReadout(t *testing.T) {
 	}
 }
 
+// TestWorkBoardTabsCountIgnoresExecutionFilter pins the tab strip's count
+// semantics end to end: applying an execution filter narrows the matrix, but the
+// tab still carries the type's whole workload, so a filter that hides every item
+// of a type does not make that type look empty.
+func TestWorkBoardTabsCountIgnoresExecutionFilter(t *testing.T) {
+	types := []CompiledType{
+		{Name: "Bug", BoardEnabled: true, AllowedStatuses: []string{"open", "closed"}},
+		{Name: "Task", BoardEnabled: true, AllowedStatuses: []string{"ready", "done"}},
+	}
+	data := workData{
+		ObjectTypes: types,
+		BoardTypes:  boardTypesFromCompiled(&CompiledSchemaTypes{ObjectTypes: types}),
+	}
+	items := []WorkItem{
+		{Type: "Bug", Status: "open", CanonicalID: "b1"},
+		{Type: "Bug", Status: "open", CanonicalID: "b2"},
+		{Type: "Task", Status: "ready", CanonicalID: "t1"},
+	}
+	applyWorkBoardItems(&data, items, url.Values{"type": {"Bug"}, "execFilter": {"1"}, "exec": {"blocked"}})
+	if data.Matrix.Total != 0 {
+		t.Fatalf("filtered matrix total = %d, want 0", data.Matrix.Total)
+	}
+	body := renderHTML(t, workBoardTabs(data))
+	for _, want := range []string{"Bug · 2", "Task · 1"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("tab strip missing unfiltered count %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "Bug · 0") {
+		t.Errorf("tab strip must not narrow a type count to the execution filter:\n%s", body)
+	}
+}
+
 // TestBoardViewQuery pins the board's view-state reduction. The selected type
 // and the execution checklist are the state that has to survive a re-render, and
 // they must survive intact: dropping them widens a filtered board behind controls
