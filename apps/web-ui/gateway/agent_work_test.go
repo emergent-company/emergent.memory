@@ -69,32 +69,44 @@ func TestApplyWorkBoardItemsPerType(t *testing.T) {
 		BoardTypes:  boardTypesFromCompiled(&CompiledSchemaTypes{ObjectTypes: types}),
 	}
 	applyWorkBoardItems(&data, items, nil)
-	if len(data.Matrices) != 2 {
-		t.Fatalf("matrices = %d, want 2 (empty type hidden)", len(data.Matrices))
+	// One type per page: the first board type (alphabetical) is selected when no
+	// ?type= is given.
+	if data.SelectedType != "Bug" || data.Matrix.Type != "Bug" {
+		t.Fatalf("selected type = %q matrix = %q, want Bug", data.SelectedType, data.Matrix.Type)
 	}
-	if data.Matrices[0].Type != "Bug" || data.Matrices[1].Type != "Task" {
-		t.Fatalf("matrix order = %s, %s", data.Matrices[0].Type, data.Matrices[1].Type)
+	if len(data.Matrix.Columns) != 3 || data.Matrix.Columns[0].Status != "open" || data.Matrix.Columns[0].Count != 2 {
+		t.Fatalf("Bug columns = %#v", data.Matrix.Columns)
 	}
-	if len(data.Matrices[0].Columns) != 3 || data.Matrices[0].Columns[0].Status != "open" {
-		t.Fatalf("Bug columns = %#v", data.Matrices[0].Columns)
-	}
-	if len(data.Matrices[1].Columns) != 3 || data.Matrices[1].Columns[0].Status != "ready" {
-		t.Fatalf("Task columns = %#v", data.Matrices[1].Columns)
+	// The tab counts cover every board type; the matrix covers the one selected.
+	if data.TypeCounts["Bug"] != 2 || data.TypeCounts["Task"] != 1 || data.TypeCounts["Empty"] != 0 {
+		t.Fatalf("type counts = %#v", data.TypeCounts)
 	}
 
-	// An explicit filter that selects the empty type renders it with its lanes
-	// and no items (the empty type is hidden by the default view, not by the
-	// projection).
+	// An explicit type renders that type's lanes even when it has no items.
 	filtered := workData{
 		ObjectTypes: types,
 		BoardTypes:  data.BoardTypes,
 	}
-	applyWorkBoardItems(&filtered, items, url.Values{"filter": {"1"}, "type": {"Empty"}})
-	if len(filtered.Matrices) != 1 || filtered.Matrices[0].Type != "Empty" {
-		t.Fatalf("explicit filter matrices = %+v, want the Empty type", filtered.Matrices)
+	applyWorkBoardItems(&filtered, items, url.Values{"type": {"Empty"}})
+	if filtered.SelectedType != "Empty" || filtered.Matrix.Type != "Empty" {
+		t.Fatalf("explicit type = %q matrix = %q, want Empty", filtered.SelectedType, filtered.Matrix.Type)
 	}
-	if len(filtered.Matrices[0].Columns) != 2 || filtered.Matrices[0].Total != 0 {
-		t.Errorf("Empty matrix = %+v, want 2 empty lanes", filtered.Matrices[0])
+	if len(filtered.Matrix.Columns) != 2 || filtered.Matrix.Total != 0 {
+		t.Errorf("Empty matrix = %+v, want 2 empty lanes", filtered.Matrix)
+	}
+
+	// The execution filter is applied before the matrix and the counts: the
+	// blocked-only view drops every card and the tab count moves with it.
+	blocked := workData{
+		ObjectTypes: types,
+		BoardTypes:  data.BoardTypes,
+	}
+	applyWorkBoardItems(&blocked, items, url.Values{"type": {"Bug"}, "execFilter": {"1"}, "exec": {"blocked"}})
+	if blocked.Matrix.Total != 0 || blocked.TypeCounts["Bug"] != 0 {
+		t.Fatalf("blocked-only view = matrix %+v counts %#v, want empty", blocked.Matrix, blocked.TypeCounts)
+	}
+	if blocked.FetchCounts["Bug"] != 2 {
+		t.Fatalf("fetch counts = %#v, want the unfiltered Bug count", blocked.FetchCounts)
 	}
 }
 

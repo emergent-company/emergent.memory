@@ -408,6 +408,17 @@ var daisyFixtures = map[string]daisyFixtureSpec{
 		Description: "A table row with an optional id and hover; shown in its composed context.",
 		Render:      galleryTableFixture,
 	},
+	"TabMenu": {
+		PropsType:   "tabs []Tab, attrs templ.Attributes, target string",
+		Description: "A tab strip of navigational links; the active tab is marked and the non-HTMX variant is a plain-link strip.",
+		Render: func() templ.Component {
+			return nav.TabMenu([]nav.Tab{
+				{Label: "Board", Href: "#", Active: true},
+				{Label: "Insights", Href: "#"},
+				{Label: "Settings", Href: "#"},
+			}, nil, "-")
+		},
+	},
 	"TableWithProps": {
 		PropsType:   "TableProps",
 		Description: "A DaisyUI table with a canonical wrapper; the table family, shown in its composed context.",

@@ -93,18 +93,21 @@ templ workBoardView(data workData) {
 // own so the live stream can refresh the counts without morphing the matrix.
 templ workBoardTabs(data workData) {
 	<div id="work-board-tabs" data-testid="work-board-tabs" class="min-w-0 overflow-x-auto">
-		@nav.TabMenu(workBoardTabItems(data), templ.Attributes{"data-testid": "work-board-type-tabs", "class": "border-0 bg-transparent"}, "-")
+		@nav.TabMenu(workBoardTabItems(data), templ.Attributes{"data-testid": "work-board-type-tabs"}, "-")
 	</div>
 }
 
+// workBoardTabItems builds the type tabs. The count rides in the label rather
+// than nav.Tab.Count: the non-HTMX (plain-anchor) TabMenu variant renders the
+// label only, and these tabs must be ordinary links so the page shell's boosted
+// navigation carries the whole view state to the new type.
 func workBoardTabItems(data workData) []nav.Tab {
 	tabs := make([]nav.Tab, 0, len(data.BoardTypes))
 	for _, t := range data.BoardTypes {
 		tabs = append(tabs, nav.Tab{
-			Label:  workTypeLabel(t, t.Name),
+			Label:  workTypeLabel(t, t.Name) + " · " + strconv.Itoa(data.TypeCounts[t.Name]),
 			Href:   workBoardTypeHref(data, t.Name),
 			Active: t.Name == data.SelectedType,
-			Count:  data.TypeCounts[t.Name],
 			Attrs:  templ.Attributes{"data-testid": "work-type-tab-" + t.Name},
 		})
 	}
