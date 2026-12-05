@@ -387,12 +387,13 @@ func TestWorkCardBusySpinner(t *testing.T) {
 // TestWorkBoardCapReached pins the per-type cap notice: the board fetches the
 // newest boardItemLimit items of EACH type, so the notice belongs to a type that
 // filled its own window — not to the page's total, which two types can exceed
-// without anything being hidden.
+// without anything being hidden. The counts are unfiltered, so a narrowing
+// execution filter cannot hide the notice.
 func TestWorkBoardCapReached(t *testing.T) {
-	if workBoardCapReached(workData{FetchCounts: map[string]int{"GitHubIssue": 3, "GitHubReviewLane": 7}}) {
+	if workBoardCapReached(workData{TypeCounts: map[string]int{"GitHubIssue": 3, "GitHubReviewLane": 7}}) {
 		t.Error("a board below the per-type limit must not claim it is capped")
 	}
-	if !workBoardCapReached(workData{FetchCounts: map[string]int{"GitHubIssue": boardItemLimit, "GitHubReviewLane": 1}}) {
+	if !workBoardCapReached(workData{TypeCounts: map[string]int{"GitHubIssue": boardItemLimit, "GitHubReviewLane": 1}}) {
 		t.Error("a type at the per-type limit must raise the notice")
 	}
 	if workBoardCapReached(workData{}) {
