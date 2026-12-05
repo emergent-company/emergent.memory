@@ -384,6 +384,45 @@ func TestWorkCardBusySpinner(t *testing.T) {
 	}
 }
 
+// TestWorkCardShowsOneAssignee pins issue #1990's feedback: a running agent is
+// the card's effective assignee, so the empty "Unassigned" chip must not appear
+// beside the agent chip in the same row.
+func TestWorkCardShowsOneAssignee(t *testing.T) {
+	busy := renderHTML(t, workCard(WorkItem{
+		CanonicalID:        "card-1",
+		Type:               "GitHubIssue",
+		Status:             "ready",
+		IsWorking:          true,
+		LatestRunStatus:    "working",
+		LatestRunAgentName: "coding",
+	}, workData{}))
+	if !strings.Contains(busy, "coding") {
+		t.Error("working card must name the agent that owns it")
+	}
+	if strings.Contains(busy, "Unassigned") {
+		t.Errorf("working card must not render the empty assignee chip beside the agent:\n%s", busy)
+	}
+
+	idle := renderHTML(t, workCard(WorkItem{
+		CanonicalID: "card-2",
+		Type:        "GitHubIssue",
+		Status:      "ready",
+	}, workData{}))
+	if !strings.Contains(idle, "Unassigned") {
+		t.Error("an idle card with no assignee must still render the empty assignee chip")
+	}
+
+	assigned := renderHTML(t, workCard(WorkItem{
+		CanonicalID: "card-3",
+		Type:        "GitHubIssue",
+		Status:      "ready",
+		Assignee:    "Ada Lovelace",
+	}, workData{}))
+	if strings.Contains(assigned, "Unassigned") {
+		t.Error("an assigned card must not render the empty assignee chip")
+	}
+}
+
 // TestWorkBoardCapReached pins the per-type cap notice: the board fetches the
 // newest boardItemLimit items of EACH type, so the notice belongs to a type that
 // filled its own window — not to the page's total, which two types can exceed
