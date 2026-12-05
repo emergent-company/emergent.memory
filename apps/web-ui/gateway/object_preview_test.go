@@ -1194,3 +1194,53 @@ func TestObjectWorkControlMenusUnfoldRightInDrawer(t *testing.T) {
 		t.Errorf("object page rail should keep the end alignment, got %d:\n%s", got, page)
 	}
 }
+
+// TestObjectWorkOutcomePanelPinsActionOnTheRight is the captured feedback from
+// #1994: the attention box stacked its explanation above the action button, so
+// the reader saw a lone button on its own line under the text. The box must be
+// one row — the class badge and its explanation leading, the action button
+// trailing.
+//
+// The assertion walks the DOM rather than matching a class string: the action
+// form must sit in the row's trailing child and the content block must be the
+// row's leading child. That is also the shape the captured anchor
+// [data-testid="object-work-attention"] > div:nth-of-type(2) depends on, so the
+// element stays findable (stable anchor) after the layout change. Moving the
+// button above the text, unwrapping the row, or folding the button into the
+// content block fails here.
+func TestObjectWorkOutcomePanelPinsActionOnTheRight(t *testing.T) {
+	obj := &GraphObject{ID: "o1", CanonicalID: "o1", Type: "Task", Key: "t1", Status: "in_progress"}
+	work := &WorkItem{CanonicalID: "o1", Status: "in_progress", LatestRunStatus: "failed", LatestRunFailureClass: "step_watchdog"}
+	dom := parseDOM(t, renderHTML(t, objectWorkOutcomePanel(obj, work, objectWorkControlTarget{ObjectID: obj.ID, Preview: true})))
+
+	box := findElementByAttrValue(dom, "data-testid", "object-work-attention")
+	if box == nil || box.Data != "section" {
+		t.Fatalf("attention box not found (got %s)", nodeDesc(box))
+	}
+	if !hasClasses(box, "flex", "flex-wrap", "items-center", "justify-between", "gap-2") {
+		t.Fatalf("attention box must be the one-row flex container, got %s", nodeDesc(box))
+	}
+
+	leading := firstElementChild(box)
+	if leading == nil || !hasClasses(leading, "flex", "items-center", "gap-2") {
+		t.Fatalf("attention box's leading child must be the class + explanation block, got %s", nodeDesc(leading))
+	}
+	if text := elementText(leading); !strings.Contains(text, workAttentionText(work.LatestRunFailureClass)) {
+		t.Errorf("leading block lost the explanation %q, got %q", workAttentionText(work.LatestRunFailureClass), text)
+	}
+
+	form := findElementByAttrValue(box, "action", "/work/items/o1/retry")
+	if form == nil || form.Data != "form" {
+		t.Fatalf("retry form not found in the attention box (got %s)", nodeDesc(form))
+	}
+	trailing := form.Parent
+	if trailing == nil || trailing.Parent != box {
+		t.Fatalf("retry form must sit in the row's trailing wrapper, got %s", nodeDesc(trailing))
+	}
+	if last := lastElementChild(box); last != trailing {
+		t.Errorf("the button's wrapper must be the row's trailing child (justify-between right-aligns it); trailing child is %s", nodeDesc(last))
+	}
+	if btn := findElementByTag(form, "button"); btn == nil || !strings.Contains(elementText(btn), "Retry") {
+		t.Errorf("retry form must contain the Retry button, got %s", nodeDesc(btn))
+	}
+}
