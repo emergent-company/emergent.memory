@@ -413,16 +413,37 @@ type workColumn struct {
 	Items  []WorkItem
 }
 
-// workColumnStatusList publishes a matrix's status order to the column-resize
-// client (#1484) as the comma-separated value of data-work-columns. Statuses
-// are schema keys (letters, digits, underscores), so a comma separator is
-// unambiguous without HTML-escaped JSON.
+// workNoStatusColumnKey is the resize key for the "No status" lane. That lane's
+// schema status is the empty string, which cannot be published as an entry of a
+// comma-separated list (an empty entry reads as a missing column) nor used as a
+// non-empty localStorage/map key. A dash is outside the schema-key alphabet the
+// workColumnStatusList comment documents (letters, digits, underscores), so it
+// cannot collide with a real column (#1987).
+const workNoStatusColumnKey = "-"
+
+// workColumnResizeKey maps a column's schema status to the token the column
+// resize contract publishes on the grip (data-work-col-resize) and in
+// data-work-columns.
+func workColumnResizeKey(status string) string {
+	if status == "" {
+		return workNoStatusColumnKey
+	}
+	return status
+}
+
+// workColumnStatusList publishes a matrix's column order to the column-resize
+// client (#1484) as the comma-separated value of data-work-columns. Every
+// rendered column must appear, including the "No status" lane: the client
+// builds one grid track per published entry, and a count short of the rendered
+// cells makes CSS Grid wrap the surplus column onto a second row (the done lane
+// dropping under "No status" in #1987). Statuses are schema keys (letters,
+// digits, underscores), so a comma separator is unambiguous without
+// HTML-escaped JSON; the unstatused lane is published as
+// workNoStatusColumnKey.
 func workColumnStatusList(cols []workColumn) string {
 	names := make([]string, 0, len(cols))
 	for _, c := range cols {
-		if c.Status != "" {
-			names = append(names, c.Status)
-		}
+		names = append(names, workColumnResizeKey(c.Status))
 	}
 	return strings.Join(names, ",")
 }
