@@ -54,7 +54,7 @@ func TestListQuestionsByProject_ResolvesConversationID(t *testing.T) {
 	linkedRunID := uuid.NewString()
 	_, err = tdb.DB.ExecContext(ctx,
 		`INSERT INTO kb.agent_runs (id, agent_id, status, started_at, session_id) VALUES (?, ?, ?, now(), ?)`,
-		linkedRunID, agentID, "running", sessionID)
+		linkedRunID, agentID, string(RunStatusRunning), sessionID)
 	require.NoError(t, err)
 	insertAgentQuestion(t, tdb.DB, ctx, linkedRunID, agentID, projectID)
 
@@ -62,7 +62,7 @@ func TestListQuestionsByProject_ResolvesConversationID(t *testing.T) {
 	plainRunID := uuid.NewString()
 	_, err = tdb.DB.ExecContext(ctx,
 		`INSERT INTO kb.agent_runs (id, agent_id, status, started_at) VALUES (?, ?, ?, now())`,
-		plainRunID, agentID, "running")
+		plainRunID, agentID, string(RunStatusRunning))
 	require.NoError(t, err)
 	insertAgentQuestion(t, tdb.DB, ctx, plainRunID, agentID, projectID)
 
