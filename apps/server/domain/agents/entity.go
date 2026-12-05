@@ -364,6 +364,11 @@ type CreateRunOptions struct {
 	// for the default build profile. Persisted so a paused run resumes in the
 	// profile it started in instead of silently widening to build.
 	Profile *string
+	// WorkLease, when set, makes the run insert and the atomic claim one
+	// transaction. A losing claim rolls the run insert back and returns a
+	// *WorkLeaseHeldError. Scheduled dispatches use scope WorkLeaseScopeAgentRun
+	// keyed by agent id; other callers leave it nil.
+	WorkLease *WorkLeaseRequest
 }
 
 // SourceSubject is the verified GitHub source subject for a run.

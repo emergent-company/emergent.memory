@@ -885,6 +885,12 @@ type ExecuteRequest struct {
 	// the background goroutine, so the ID can be returned in the HTTP response.
 	PreCreatedRun *AgentRun
 
+	// WorkLease, when set, makes this run's insert and a hard claim one
+	// transaction (CreateRunWithOptions). The scheduled dispatch path uses it so
+	// two replicas cannot both start the same agent; a losing claim returns a
+	// *WorkLeaseHeldError before any model work happens.
+	WorkLease *WorkLeaseRequest
+
 	// PreApprovedToolName is set by Resume when the user approved a tool-policy confirmation.
 	// beforeToolCb will skip the policy gate for the first call to this tool name.
 	PreApprovedToolName string
@@ -1675,6 +1681,7 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		// work run (or another inline listener) on the same object. Only the
 		// source credential needs the trusted subject; reaction dedupe stays on
 		// TriggerMetadata.
+		WorkLease: req.WorkLease,
 	}
 	if req.AgentDefinition != nil {
 		createOpts.AgentDefinitionID = &req.AgentDefinition.ID

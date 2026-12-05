@@ -616,6 +616,10 @@ func (r *Repository) MarkOrphanedRunsAsError(ctx context.Context) (int, error) {
 			SELECT id
 			  FROM kb.agent_runs
 			 WHERE status = ?
+		), released AS (
+			DELETE FROM kb.work_leases
+			 WHERE holder_run_id IN (SELECT id FROM orphaned)
+			RETURNING 1
 		), retired AS (
 			UPDATE kb.agent_run_jobs
 			   SET status = ?,
@@ -2878,10 +2882,30 @@ func (r *Repository) CreateRunWithOptions(ctx context.Context, opts CreateRunOpt
 		}
 	}
 	run := newAgentRun(opts)
-	_, err := r.db.NewInsert().
-		Model(run).
-		Returning("*").
-		Exec(ctx)
+	if opts.WorkLease == nil {
+		_, err := r.db.NewInsert().
+			Model(run).
+			Returning("*").
+			Exec(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return run, nil
+	}
+
+	// The run and its claim must become visible together: inserting the run
+	// outside a transaction would leave a live-looking row behind when the
+	// claim loses, which is exactly the suppressed-work row the guard promises
+	// not to create.
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, insErr := tx.NewInsert().
+			Model(run).
+			Returning("*").
+			Exec(ctx); insErr != nil {
+			return insErr
+		}
+		return acquireWorkLeaseTx(ctx, tx, *opts.WorkLease, run.ID)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -3167,6 +3191,12 @@ func (r *Repository) ClaimPausedRunForResume(ctx context.Context, runID string) 
 		return false, fmt.Errorf("ClaimPausedRunForResume: %w", err)
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		// The pause is consumed without going through a terminal writer, so
+		// release the lease here; otherwise a resumed scheduled run would keep
+		// its old slot until expiry.
+		r.releaseWorkLeaseBestEffort(ctx, runID)
+	}
 	return n > 0, nil
 }
 
@@ -3220,6 +3250,13 @@ func (r *Repository) CreateResumedRunFromPause(ctx context.Context, priorRunID s
 			return nil
 		}
 		claimed = true
+		// The prior run is finalized in this same transaction, so release its
+		// claim here as well: the resumed child is not a scheduled dispatch and
+		// does not take a new slot.
+		if _, delErr := tx.NewRaw(
+			"DELETE FROM kb.work_leases WHERE holder_run_id = ?::uuid", priorRunID).Exec(ctx); delErr != nil {
+			return fmt.Errorf("release prior run work lease: %w", delErr)
+		}
 		run = newAgentRun(opts)
 		if _, insErr := tx.NewInsert().Model(run).Returning("*").Exec(ctx); insErr != nil {
 			return fmt.Errorf("insert resumed run: %w", insErr)
