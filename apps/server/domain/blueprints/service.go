@@ -70,9 +70,11 @@ type Service struct {
 	encryptor *crypto.Encryptor
 
 	// minCronIntervalMinutes is the configured AGENT_MIN_CRON_INTERVAL_MINUTES
-	// floor (0 = unset, use agents.DefaultMinCronIntervalMinutes). Apply uses
-	// the same floor as the agents API and trigger service so it can never
-	// persist a schedule the trigger service refuses (#354).
+	// floor; 0 means the deployment did not set one, and apply then resolves the
+	// adaptive floors through agents.MinCronIntervalForConfig (15 minutes, or 5
+	// for an agent that declares a triggerCondition). Apply uses the same floor
+	// as the agents API and trigger service so it can never persist a schedule
+	// the trigger service refuses (#354).
 	minCronIntervalMinutes int
 
 	// catalogEmbedder powers semantic catalog type resolution. Nil means
