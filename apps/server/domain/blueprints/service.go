@@ -70,9 +70,11 @@ type Service struct {
 	encryptor *crypto.Encryptor
 
 	// minCronIntervalMinutes is the configured AGENT_MIN_CRON_INTERVAL_MINUTES
-	// floor (0 = unset, use agents.DefaultMinCronIntervalMinutes). Apply uses
-	// the same floor as the agents API and trigger service so it can never
-	// persist a schedule the trigger service refuses (#354).
+	// floor; 0 means the deployment did not set one, and apply then resolves the
+	// adaptive floors through agents.MinCronIntervalForConfig (15 minutes, or 5
+	// for an agent that declares a triggerCondition). Apply uses the same floor
+	// as the agents API and trigger service so it can never persist a schedule
+	// the trigger service refuses (#354).
 	minCronIntervalMinutes int
 
 	// catalogEmbedder powers semantic catalog type resolution. Nil means
@@ -131,17 +133,17 @@ func NewService(p ServiceParams) *Service {
 	return s
 }
 
-// minCronInterval returns the minimum cron interval apply enforces. It mirrors
-// the agents create/update handlers: the configured
-// AGENT_MIN_CRON_INTERVAL_MINUTES safeguard when set, otherwise the shared
-// default. Using the SAME floor as the trigger service is what makes this gate
-// trustworthy — a looser one would let apply persist a schedule the service
-// refuses (the #354 symptom), a stricter one would reject valid blueprints.
+// minCronInterval returns the configured AGENT_MIN_CRON_INTERVAL_MINUTES floor,
+// or 0 when the deployment did not set one. 0 is passed through to
+// agents.MinCronIntervalForConfig, which resolves the built-in floors: 15
+// minutes, or 5 for an agent that declares a config.triggerCondition, because an
+// idle conditional tick costs one count query rather than a run.
+//
+// Returning the 15-minute constant here when unset would look like an operator
+// setting 15 and would override the conditional floor, so apply would refuse a
+// */10 blueprint agent the agents API accepts.
 func (s *Service) minCronInterval() int {
-	if s.minCronIntervalMinutes > 0 {
-		return s.minCronIntervalMinutes
-	}
-	return agents.DefaultMinCronIntervalMinutes
+	return s.minCronIntervalMinutes
 }
 
 // initEncryptor builds the GitHub PAT encryptor from GITHUB_TOKEN_ENCRYPTION_KEY,
