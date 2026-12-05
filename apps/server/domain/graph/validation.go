@@ -700,6 +700,78 @@ func validateProperties(
 	return validated, nil
 }
 
+// SchemaViolationsProperty is the object property under which a lenient write
+// records the property-schema violations it tolerated instead of rejecting the
+// object (#1802). It is underscore-prefixed internal provenance, so the prompt
+// renderer and property allowlists ignore it, but a reviewer reading the object
+// sees exactly which declared values were withheld.
+const SchemaViolationsProperty = "_schema_violations"
+
+// SchemaViolationCount returns how many advisory violations a persisted object
+// records under SchemaViolationsProperty. It reads both the []string the service
+// writes in memory and the []any a JSON round-trip produces.
+func SchemaViolationCount(props map[string]any) int {
+	switch violations := props[SchemaViolationsProperty].(type) {
+	case []string:
+		return len(violations)
+	case []any:
+		return len(violations)
+	default:
+		return 0
+	}
+}
+
+// validatePropertiesLenient is validateProperties for a caller whose input is
+// best-effort rather than authoritative — extraction (#1802). A value the
+// declared type, enum or format cannot coerce is dropped and the failure
+// recorded as a violation; every other property is kept and coerced. A declared
+// required field is advisory too: its absence is recorded, not enforced. The
+// function therefore never rejects the object, and an unconstrained `string`
+// property is not privileged over any other declared type.
+//
+// The returned violations are human-readable one-liners naming the field, so the
+// caller can persist them on the object and report them on the run.
+func validatePropertiesLenient(
+	props map[string]any,
+	schema agents.ObjectSchema,
+) (map[string]any, []string) {
+	if len(schema.Properties) == 0 && len(schema.Required) == 0 {
+		return props, nil
+	}
+
+	validated := make(map[string]any, len(props))
+	violations := make([]string, 0)
+
+	for key, value := range props {
+		propDef, hasDef := schema.Properties[key]
+		if !hasDef {
+			// Unknown properties are passed through as-is (the schema is not an
+			// allowlist), exactly as the strict path does.
+			validated[key] = value
+			continue
+		}
+		if value == nil {
+			validated[key] = nil
+			continue
+		}
+
+		coerced, err := coercePropertyValue(value, propDef)
+		if err != nil {
+			violations = append(violations, fmt.Sprintf("%s: %v", key, err))
+			continue
+		}
+		validated[key] = coerced
+	}
+
+	for _, required := range schema.Required {
+		if _, ok := validated[required]; !ok {
+			violations = append(violations, fmt.Sprintf("missing required field: %s", required))
+		}
+	}
+
+	return validated, violations
+}
+
 // applySchemaDefaults fills schema-declared default values for properties
 // absent from the supplied map, then derives a confidence value from the
 // "source" property when the schema declares both "confidence" and "source"

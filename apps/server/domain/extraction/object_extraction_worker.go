@@ -1009,6 +1009,7 @@ func accumulateBatchResults(total, batch *ObjectExtractionResults) {
 	// folded rather than left at the first batch's value, because
 	// syncDebugInfoRunTotals rebuilds the payload's `quarantined` key from it.
 	total.Quarantined += batch.Quarantined
+	total.SchemaViolations += batch.SchemaViolations
 	// Proposed counts add: each batch is its own pipeline run over its own text,
 	// so the same real-world edge proposed in two batches is two proposals and
 	// its temp_ids are batch-local (#1622, folded from #1625).
@@ -1096,6 +1097,10 @@ func syncDebugInfoRunTotals(result *ObjectExtractionResults) {
 	result.DebugInfo["quarantined"] = result.Quarantined
 	result.DebugInfo["unknown_type_fallback"] = result.ResolvedUnknownTypeFallback
 	result.DebugInfo["rejected_object_type_counts"] = result.RejectedObjectTypeCounts
+	// A constraint withheld from an entity is not a failed item: the entity is
+	// written and only the offending property is missing (#1802). Report the
+	// count separately so the supersede gate is not tripped by it.
+	result.DebugInfo["schema_violations"] = result.SchemaViolations
 	if !result.DecodeLoss.Empty() {
 		result.DebugInfo["decode_loss"] = result.DecodeLoss
 	}
@@ -1805,6 +1810,10 @@ func (w *ObjectExtractionWorker) persistResults(
 	// objectsCreated counts only genuinely new graph rows (created=true).
 	objectsCreated := 0
 	objectsMerged := 0
+	// schemaViolations counts the property-schema constraints a lenient write
+	// withheld instead of rejecting the entity (#1802). The entity is kept, so
+	// this is a report of questionable values, not a loss.
+	schemaViolations := 0
 	droppedObjects := 0
 	droppedObjectTypes := []string{}
 	seenDroppedObjectTypes := map[string]bool{}
@@ -1950,6 +1959,9 @@ func (w *ObjectExtractionWorker) persistResults(
 				Status:          stringPtr("suggested"),
 				BranchID:        stagingBranchID,
 				ExtractionJobID: &jobUUID,
+				// The model's answer is best-effort: a declared constraint it cannot
+				// satisfy withholds that property, not the entity (#1802).
+				LenientProperties: true,
 			}, nil)
 			if err != nil {
 				w.log.Warn("failed to persist graph object",
@@ -1969,6 +1981,7 @@ func (w *ObjectExtractionWorker) persistResults(
 			} else {
 				objectsMerged++
 			}
+			schemaViolations += graph.SchemaViolationCount(graphObj.Properties)
 		} else {
 			// No name → cannot key for dedup, fall back to plain Create.
 			graphObj, err := w.graphWriter.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
@@ -1977,6 +1990,8 @@ func (w *ObjectExtractionWorker) persistResults(
 				Status:          stringPtr("suggested"),
 				BranchID:        stagingBranchID,
 				ExtractionJobID: &jobUUID,
+				// Same best-effort contract as the keyed upsert above.
+				LenientProperties: true,
 			}, nil)
 			if err != nil {
 				w.log.Warn("failed to create graph object (no name)",
@@ -1991,6 +2006,7 @@ func (w *ObjectExtractionWorker) persistResults(
 			tempIDToObjectID[entity.TempID] = graphObj.ID
 			createdObjectIDs = append(createdObjectIDs, graphObj.ID.String())
 			objectsCreated++
+			schemaViolations += graph.SchemaViolationCount(graphObj.Properties)
 		}
 
 		if unclassified {
@@ -2096,6 +2112,7 @@ func (w *ObjectExtractionWorker) persistResults(
 		"unknown_type_fallback":       unknownTypeFallback,
 		"rejected_object_type_counts": rejectedObjectTypeCounts,
 		"quarantined":                 quarantinedCount,
+		"schema_violations":           schemaViolations,
 	}
 	// A clean response adds no key: absence already means "nothing was lost",
 	// while a present decode_loss names exactly how much and of what (#1826).
@@ -2127,6 +2144,7 @@ func (w *ObjectExtractionWorker) persistResults(
 		ResolvedUnknownTypeFallback: runPolicy.UnknownTypeFallback,
 		RejectedObjectTypeCounts:    rejectedObjectTypeCounts,
 		Quarantined:                 quarantinedCount,
+		SchemaViolations:            schemaViolations,
 		DecodeLoss:                  output.DecodeLoss,
 		DebugInfo:                   debugInfo,
 	}, nil
