@@ -15,18 +15,27 @@ import (
 
 // --- Skills ---
 
-// SkillsPage renders the skill browser: the pending-proposal review panel and
-// the list of skills. A failed list fetch renders the whole-page error state;
-// a failed proposals fetch degrades only the panel. flashMsg/flashErr surface
-// PRG feedback from the create/delete/review flows. assistantAgent gates the
-// "Add with assistant" button ("" hides it); usedBy maps each skill name to its
-// agent-usage count. proposalsQuery is the validated ?status=/?limit= state of
-// the proposals panel, shared with the handler so the request, the controls and
-// the count line cannot disagree.
-templ SkillsPage(skills []Skill, loadErr error, proposals []SkillCaptureProposal, proposalsErr error, proposalsQuery skillProposalQuery, flashMsg string, flashErr error, assistantAgent string, usedBy map[string]int) {
+// SkillsPage renders the skill browser: the load insights strip, the
+// pending-proposal review panel and the list of skills. A failed list fetch
+// renders the whole-page error state; a failed proposals or insights fetch
+// degrades only its own panel. flashMsg/flashErr surface PRG feedback from the
+// create/delete/review flows. assistantAgent gates the "Add with assistant"
+// button ("" hides it); usedBy maps each skill name to its agent-assignment
+// count and insights carries the windowed load report — the two numbers are
+// deliberately side by side, because "assigned but never served" is the row the
+// page exists to surface. proposalsQuery is the validated ?status=/?limit= state
+// of the proposals panel, shared with the handler so the request, the controls
+// and the count line cannot disagree.
+templ SkillsPage(skills []Skill, loadErr error, proposals []SkillCaptureProposal, proposalsErr error, proposalsQuery skillProposalQuery, flashMsg string, flashErr error, assistantAgent string, usedBy map[string]int, insights skillInsightsView) {
 	@layout.Container(layout.ContainerLG, nil) {
 		@skillsHeader(assistantAgent)
 		@flashToasts(flashMsg, flashErr)
+		// The strip counts "of N visible skills", so it needs the list it is
+		// describing: without one (fetch failed, or nothing to list) it would
+		// report a total against a set it does not know.
+		if loadErr == nil && len(skills) > 0 {
+			@skillsLoadSummary(insights, skills, proposalsQuery)
+		}
 		@skillProposalsPanel(proposals, proposalsErr, proposalsQuery)
 		if loadErr != nil {
 			@pageErrorNotice("Failed to load skills", loadErr)
@@ -35,7 +44,7 @@ templ SkillsPage(skills []Skill, loadErr error, proposals []SkillCaptureProposal
 				@skillsEmpty()
 			} else {
 				@sectionCount(countLabel(len(skills), "skill", "skills"))
-				@skillsTable(skills, usedBy)
+				@skillsTable(skills, usedBy, insights)
 			}
 		}
 	}
@@ -429,27 +438,31 @@ templ skillsEmpty() {
 	}
 }
 
-templ skillsTable(skills []Skill, usedBy map[string]int) {
+templ skillsTable(skills []Skill, usedBy map[string]int, insights skillInsightsView) {
+	{{ loads := insights.loadsBySkillID()
+	maxLoads := insights.maxSkillLoads() }}
 	@components.TableCard(nil) {
-		@table.TableWithProps(table.TableProps{Bordered: false, WrapperClass: "stacked-table", Attrs: templ.Attributes{"style": "--h1:'Skill';--h2:'Used by';--h3:'Updated';--h4:''"}}) {
+		@table.TableWithProps(table.TableProps{Bordered: false, WrapperClass: "stacked-table", Attrs: templ.Attributes{"data-testid": "skills-table", "style": "--h1:'Skill';--h2:'Loads';--h3:'Assigned';--h4:'Updated';--h5:'Last loaded';--h6:''"}}) {
 			@table.TableHead() {
 				@table.TableHeadRow() {
 					@table.TableHeadCell("Skill")
-					@table.TableHeadCell("Used by")
+					@table.TableHeadCell("Loads")
+					@table.TableHeadCell("Assigned")
 					@table.TableHeadCell("Updated")
+					@table.TableHeadCell("Last loaded")
 					@table.TableHeadCell("")
 				}
 			}
 			@table.TableBody() {
 				for i, s := range skills {
-					@skillRow(strconv.Itoa(i), s, usedBy[s.Name])
+					@skillRow(strconv.Itoa(i), s, usedBy[s.Name], insights.Report != nil, loads[s.ID], maxLoads)
 				}
 			}
 		}
 	}
 }
 
-templ skillRow(rowID string, s Skill, usedBy int) {
+templ skillRow(rowID string, s Skill, usedBy int, loadsKnown bool, load SkillLoadBySkill, maxLoads int64) {
 	@table.TableRow(s.ID, true, templ.Attributes{"class": "memory-rise"}) {
 		@table.TableCell("", nil) {
 			<a class="flex items-center gap-3 hover:opacity-80" href={ templ.URL("/skills/" + url.PathEscape(s.ID)) }>
@@ -473,6 +486,9 @@ templ skillRow(rowID string, s Skill, usedBy int) {
 			</a>
 		}
 		@table.TableCell("", nil) {
+			@skillsLoadCell(loadsKnown, load, maxLoads)
+		}
+		@table.TableCell("", nil) {
 			@ui.Badge(ui.BadgeProps{
 				Label:   usageLabel(usedBy),
 				Variant: usageIntent(usedBy),
@@ -482,6 +498,9 @@ templ skillRow(rowID string, s Skill, usedBy int) {
 		}
 		@table.TableCell("", nil) {
 			<span class="text-muted text-xs whitespace-nowrap">{ relTime(s.UpdatedAt) }</span>
+		}
+		@table.TableCell("", nil) {
+			@skillLoadLastCell(load)
 		}
 		@table.TableCell("text-right", nil) {
 			<div class="flex flex-wrap items-center justify-end gap-2">
@@ -520,14 +539,15 @@ templ skillRow(rowID string, s Skill, usedBy int) {
 
 // --- Skill detail ---
 
-// SkillDetailPage renders one skill: scope + provenance badges, the full
-// content, the read-only Files panel (a bundle's stored files, with a download
-// and an on-demand text preview), the provenance block for a skill an import
-// installed, an edit form (description + content only — name is immutable), and
-// a delete confirm dialog. A failed fetch renders the whole-page error state; a
-// failed files fetch degrades only that panel; flashMsg/flashErr surface PRG
-// feedback from the update flow.
-templ SkillDetailPage(skill *Skill, files []SkillFileMeta, filesErr error, loadErr error, flashMsg string, flashErr error) {
+// SkillDetailPage renders one skill: scope + provenance badges, the load panel
+// (how often the body was actually served in the window, by agent and by
+// counting site), the full content, the read-only Files panel (a bundle's stored
+// files, with a download and an on-demand text preview), the provenance block of
+// an import-installed skill, an edit form (description + content only — name is
+// immutable), and a delete confirm dialog. A failed fetch renders the whole-page
+// error state; a failed files or loads fetch degrades only that panel;
+// flashMsg/flashErr surface PRG feedback from the update flow.
+templ SkillDetailPage(skill *Skill, files []SkillFileMeta, filesErr error, loadErr error, flashMsg string, flashErr error, loads skillInsightsView) {
 	@layout.Container(layout.ContainerLG, nil) {
 		if loadErr != nil {
 			@pageError("Skill unavailable", loadErr)
@@ -536,6 +556,7 @@ templ SkillDetailPage(skill *Skill, files []SkillFileMeta, filesErr error, loadE
 			@skillDetailMeta(skill)
 			@skillLifecycleSection(skill)
 			@flashToasts(flashMsg, flashErr)
+			@skillLoadsSection(loads, skill.ID)
 			@skillContentBlock(skill)
 			@skillFilesSection(skill.ID, files, filesErr)
 			if skill.InstalledFromSource() {

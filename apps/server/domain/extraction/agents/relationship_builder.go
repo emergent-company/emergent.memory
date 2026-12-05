@@ -10,10 +10,18 @@ import (
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/agent/llmagent"
 	"google.golang.org/adk/v2/model"
+	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 
 	"github.com/emergent-company/emergent.memory/pkg/adk"
 )
+
+// emptyRelationshipOutput is the synthetic model answer used when a document
+// produced no entities: a valid, empty relationship list. Returning it from a
+// before-model callback skips the model call entirely, so an entity-free
+// document is a deterministic no-op for the relationship phase (#1793) instead
+// of a prompt the model has to answer (and can fail to answer).
+const emptyRelationshipOutput = `{"relationships":[]}`
 
 // RelationshipBuilderConfig holds configuration for the relationship builder agent.
 type RelationshipBuilderConfig struct {
@@ -23,6 +31,64 @@ type RelationshipBuilderConfig struct {
 	OutputKey      string
 	Logger         *slog.Logger
 	TraceLogger    TraceLogger
+}
+
+// parseEntitiesFromState reads "extracted_entities" from session state in every
+// shape it can hold: the processor stores []InternalEntity, while a session
+// rehydrated from storage carries the generic []any form. A missing or
+// unexpected value is an error (the pipeline cannot build relationships without
+// knowing whether there were entities); an empty list is not.
+func parseEntitiesFromState(state session.ReadonlyState) ([]InternalEntity, error) {
+	entitiesRaw, err := state.Get("extracted_entities")
+	if err != nil {
+		return nil, fmt.Errorf("extracted_entities is required in session state: %w", err)
+	}
+
+	switch e := entitiesRaw.(type) {
+	case []InternalEntity:
+		return e, nil
+	case []any:
+		entities := make([]InternalEntity, 0, len(e))
+		for _, item := range e {
+			data, err := json.Marshal(item)
+			if err != nil {
+				continue
+			}
+			var entity InternalEntity
+			if err := json.Unmarshal(data, &entity); err == nil {
+				entities = append(entities, entity)
+			}
+		}
+		return entities, nil
+	default:
+		return nil, fmt.Errorf("extracted_entities must be []InternalEntity, got %T", entitiesRaw)
+	}
+}
+
+// skipModelCallWhenNoEntities is the before-model gate that turns the
+// relationship phase into a no-op for an entity-free document (#1793). Zero
+// entities is a legitimate extraction outcome — a page of links, a logo list —
+// so the phase must complete with zero relationships rather than dead-letter
+// the whole job. It returns a synthetic empty relationship list and never calls
+// the model; with entities present it returns nil so the normal request runs.
+//
+// A state-read error deliberately falls through to the instruction provider,
+// which reports it with the same message the phase used before this gate.
+func skipModelCallWhenNoEntities(log *slog.Logger) llmagent.BeforeModelCallback {
+	if log == nil {
+		log = slog.Default()
+	}
+	return func(ctx agent.Context, _ *model.LLMRequest) (*model.LLMResponse, error) {
+		entities, err := parseEntitiesFromState(ctx.ReadonlyState())
+		if err != nil || len(entities) > 0 {
+			return nil, nil
+		}
+		log.Info("relationship extraction skipped: the document produced no entities",
+			slog.String("reason", "no_entities"))
+		return &model.LLMResponse{
+			Content: genai.NewContentFromText(emptyRelationshipOutput, "model"),
+		}, nil
+	}
 }
 
 // NewRelationshipBuilderAgent creates an ADK agent for relationship extraction.
@@ -68,40 +134,28 @@ func NewRelationshipBuilderAgent(cfg RelationshipBuilderConfig) (agent.Agent, er
 		OutputSchema:          outputSchema,
 		OutputKey:             outputKey,
 
+		// Entity-free documents never reach the model: the phase completes with
+		// an empty relationship list, which is the same result an answer would
+		// produce but without a call that can fail and dead-letter the job.
+		BeforeModelCallbacks: []llmagent.BeforeModelCallback{
+			skipModelCallWhenNoEntities(log),
+		},
+
 		InstructionProvider: func(ctx agent.ReadonlyContext) (string, error) {
 			state := ctx.ReadonlyState()
 
 			// Get extracted entities (required)
-			entitiesRaw, err := state.Get("extracted_entities")
+			entities, err := parseEntitiesFromState(state)
 			if err != nil {
-				return "", fmt.Errorf("extracted_entities is required in session state: %w", err)
-			}
-
-			var entities []InternalEntity
-			switch e := entitiesRaw.(type) {
-			case []InternalEntity:
-				entities = e
-			case []any:
-				// Convert from generic slice
-				for _, item := range e {
-					if data, err := json.Marshal(item); err == nil {
-						var entity InternalEntity
-						if err := json.Unmarshal(data, &entity); err == nil {
-							entities = append(entities, entity)
-						}
-					}
-				}
-			default:
-				return "", fmt.Errorf("extracted_entities must be []InternalEntity, got %T", entitiesRaw)
+				return "", err
 			}
 
 			if len(entities) == 0 {
-				// Nothing to relate: instruct the model to emit an empty
-				// relationship list rather than failing the whole pipeline.
-				// parseRelationships already degrades an empty/non-object
-				// answer to zero relationships, so a thin document completes
-				// with objects and no relationships instead of dead-lettering.
-				return "No entities were extracted from the document, so there are no relationships to build. Return an empty relationship list.", nil
+				// Unreachable in the pipeline: the before-model gate returns the
+				// empty relationship list first. Kept as an empty instruction so
+				// this provider can never fail the phase on a zero-entity
+				// document if the gate is ever bypassed (#1793).
+				return "", nil
 			}
 
 			// Get document text (required)

@@ -771,8 +771,13 @@ func RegisterEmbeddingSweepWorkerLifecycle(lc fx.Lifecycle, worker *EmbeddingSwe
 }
 
 // provideBranchSweepWorker creates the extraction-branch retention sweep worker.
-func provideBranchSweepWorker(db bun.IDB, log *slog.Logger, cfg *ExtractionConfig) *BranchSweepWorker {
-	return NewBranchSweepWorker(db, log, cfg.BranchSweep)
+// The notifications service is attached so a reaped branch resolves its
+// review-ready rows in the same transaction, rather than leaving them to demand
+// action for a branch nobody can review.
+func provideBranchSweepWorker(db bun.IDB, log *slog.Logger, cfg *ExtractionConfig, notif *notifications.Service) *BranchSweepWorker {
+	w := NewBranchSweepWorker(db, log, cfg.BranchSweep)
+	w.notifications = notif
+	return w
 }
 
 // RegisterBranchSweepWorkerLifecycle registers the branch sweep worker with fx.

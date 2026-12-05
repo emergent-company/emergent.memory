@@ -65,6 +65,17 @@ func runHasWorkspace(wsResult *sandbox.ProvisioningResult) bool {
 // (including the legacy "skill"-in-tools wildcard) and the prompt's
 // SelectForAgent set are the same set, because both call SelectForAgent.
 //
+// excludedLearnedSkills returns the learned skills this definition must not
+// auto-load. It lives in the skill-capture blob (see
+// skills.AgentSkillCapture.ExcludedSkills), so the list needs no migration and
+// travels with the agent definition the same way its capture policy does.
+func excludedLearnedSkills(def *AgentDefinition) []string {
+	if def == nil || def.SkillCapture == nil {
+		return nil
+	}
+	return def.SkillCapture.ExcludedSkills
+}
+
 // A nil result is the common case and means "mark nothing": no workspace
 // question, no skill opted in, no bundle capability, or a read failure. The
 // catalog then reads exactly as it did before this mark existed.
@@ -99,7 +110,7 @@ func (ae *AgentExecutor) resolveSkillNeedsSandbox(ctx context.Context, req Execu
 	if len(declared) == 0 && !def.AutoLoadSkills {
 		declared = []string{"*"}
 	}
-	matched := skills.SelectForAgent(declared, def.AutoLoadSkills, def.Name, all)
+	matched := skills.SelectForAgent(declared, def.AutoLoadSkills, def.Name, excludedLearnedSkills(def), all)
 	return skills.SkillsNeedingSandbox(ctx, ae.skillRepo, matched)
 }
 
@@ -132,7 +143,7 @@ func (ae *AgentExecutor) materializeSkills(ctx context.Context, run *AgentRun, r
 	if err != nil || len(all) == 0 {
 		return
 	}
-	matched := skills.SelectForAgent(def.Skills, def.AutoLoadSkills, def.Name, all)
+	matched := skills.SelectForAgent(def.Skills, def.AutoLoadSkills, def.Name, excludedLearnedSkills(def), all)
 	if len(matched) == 0 {
 		return
 	}

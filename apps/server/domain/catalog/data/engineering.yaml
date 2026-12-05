@@ -232,7 +232,7 @@ objectTypeSchemas:
       type: string
       title: Component type
       description: Kind of part, e.g. 'heat exchanger', 'pump', 'valve', 'sensor'.
-    manufacturer:
+    manufacturer_name:
       type: string
       title: Manufacturer
       description: Manufacturer name.

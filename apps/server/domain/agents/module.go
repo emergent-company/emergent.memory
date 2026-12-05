@@ -2,12 +2,15 @@ package agents
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 	"time"
 
 	"go.uber.org/fx"
+
+	"github.com/google/uuid"
 
 	"github.com/emergent-company/emergent.memory/domain/apitoken"
 	"github.com/emergent-company/emergent.memory/domain/events"
@@ -34,6 +37,9 @@ import (
 var Module = fx.Module("agents",
 	fx.Provide(
 		NewRepository,
+		// The skills review applies a capture; this adapter turns on the
+		// learning agent's loader so approval needs no second step.
+		NewLearnedSkillEnabler,
 		NewTestLLMFlagChecker,
 		provideADKTestLLMChecker,
 		provideEmbeddingsTestLLMChecker,
@@ -65,6 +71,7 @@ var Module = fx.Module("agents",
 		RegisterShareRoutes,
 		RegisterA2ARoutes,
 		registerAgentTriggers,
+		registerReactionMarkerBackfill,
 		configureAgentRunRecovery,
 		registerOrphanRecovery,
 		registerWorkerPool,
@@ -78,6 +85,7 @@ var Module = fx.Module("agents",
 		registerWorkObjectStore,
 		registerWorkStatusReaper,
 		registerWorkReconciler,
+		registerConsolidationWorkSource,
 		registerHandlerWorkActions,
 		registerHandlerTriggerService,
 		registerCitationSchemaRepo,
@@ -426,6 +434,27 @@ func registerOrphanRecovery(lc fx.Lifecycle, repo *Repository, sandboxStore *san
 	})
 }
 
+// registerReactionMarkerBackfill stamps the derived-reaction marker on runtime
+// subscriptions a pre-#1898 blueprint apply wrote without it (#1903). Without
+// the marker, deleting the definition's last rule cannot tell that config from
+// one the operator authored directly on the runtime row, so the stale listener
+// survives. Best-effort: a failure is logged and startup continues.
+func registerReactionMarkerBackfill(lc fx.Lifecycle, repo *Repository, log *slog.Logger) {
+	lc.Append(fx.Hook{
+		OnStart: func(ctx context.Context) error {
+			marked, err := backfillDerivedReactionMarkers(ctx, repo, log)
+			if err != nil {
+				log.Warn("failed to backfill derived reaction markers on startup",
+					slog.String("error", err.Error()),
+				)
+			} else if marked > 0 {
+				log.Info("backfilled derived reaction markers on startup", slog.Int("count", marked))
+			}
+			return nil
+		},
+	})
+}
+
 // registerAgentTriggers syncs all agent triggers on startup.
 func registerAgentTriggers(lc fx.Lifecycle, ts *TriggerService) {
 	lc.Append(fx.Hook{
@@ -652,4 +681,22 @@ func provideADKTestLLMChecker(c *TestLLMFlagChecker) adk.TestLLMChecker {
 // provideEmbeddingsTestLLMChecker exposes the test-LLM flag checker to pkg/embeddings.
 func provideEmbeddingsTestLLMChecker(c *TestLLMFlagChecker) embeddings.TestLLMChecker {
 	return c
+}
+
+// registerConsolidationWorkSource exposes the consolidation queue as a named
+// pending-work source, so a scheduled decider can declare
+// triggerCondition.pending_work_min("consolidation_pairs") and skip a tick with
+// an empty queue. This is the composition point (it has both the graph service
+// and the agents registry); a new queue is one more RegisterWorkSource call.
+func registerConsolidationWorkSource(svc *graph.Service) {
+	if svc == nil {
+		return
+	}
+	RegisterWorkSource("consolidation_pairs", func(ctx context.Context, projectID string) (int, error) {
+		id, err := uuid.Parse(projectID)
+		if err != nil {
+			return 0, fmt.Errorf("parse project id: %w", err)
+		}
+		return svc.SuggestedPairCount(ctx, id)
+	})
 }

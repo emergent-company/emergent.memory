@@ -1,6 +1,7 @@
 package sandboximages
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/labstack/echo/v5"
@@ -103,10 +104,10 @@ func (h *Handler) Create(c *echo.Context) error {
 
 	img, err := h.svc.Create(c.Request().Context(), user.ProjectID, &req)
 	if err != nil {
-		if err == ErrNameRequired {
+		if errors.Is(err, ErrNameRequired) || errors.Is(err, ErrDockerRefInvalid) {
 			return apperror.NewBadRequest(err.Error())
 		}
-		if err == ErrNameConflict {
+		if errors.Is(err, ErrNameConflict) {
 			return c.JSON(http.StatusConflict, map[string]string{
 				"error":   "conflict",
 				"message": err.Error(),
@@ -116,6 +117,56 @@ func (h *Handler) Create(c *echo.Context) error {
 	}
 
 	return c.JSON(http.StatusCreated, APIResponse[SandboxImageDTO]{Data: img.ToDTO()})
+}
+
+// Repin changes a custom image's docker_ref in place and re-runs its pull.
+// @Summary      Repin sandbox image
+// @Description  Updates docker_ref on a custom image and re-triggers the pull. Only docker_ref is mutable; a failed pull restores the previous ref and marks the image error.
+// @Tags         sandbox-images
+// @Accept       json
+// @Produce      json
+// @Param        id path string true "Image ID"
+// @Param        body body UpdateSandboxImageRequest true "New docker_ref"
+// @Success      200 {object} APIResponse[SandboxImageDTO]
+// @Failure      400 {object} apperror.Error
+// @Failure      401 {object} apperror.Error
+// @Failure      404 {object} apperror.Error
+// @Router       /api/admin/sandbox-images/{id} [patch]
+func (h *Handler) Repin(c *echo.Context) error {
+	user := auth.MustGetUser(c)
+	if user.ProjectID == "" {
+		return apperror.NewBadRequest("X-Project-ID header is required")
+	}
+
+	id := c.Param("id")
+	if id == "" {
+		return apperror.NewBadRequest("image ID is required")
+	}
+
+	var req UpdateSandboxImageRequest
+	if err := c.Bind(&req); err != nil {
+		return apperror.NewBadRequest("invalid request body")
+	}
+
+	img, err := h.svc.Repin(c.Request().Context(), user.ProjectID, id, &req, RepinActor{
+		UserID:    user.ID,
+		UserEmail: user.Email,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return apperror.NewNotFound("workspace_image", id)
+		case errors.Is(err, ErrBuiltInImmutable),
+			errors.Is(err, ErrDockerRefRequired),
+			errors.Is(err, ErrDockerRefInvalid),
+			errors.Is(err, ErrImmutableField):
+			return apperror.NewBadRequest(err.Error())
+		default:
+			return apperror.NewInternal("failed to repin workspace image", err)
+		}
+	}
+
+	return c.JSON(http.StatusOK, APIResponse[SandboxImageDTO]{Data: img.ToDTO()})
 }
 
 // Delete removes a custom sandbox image.

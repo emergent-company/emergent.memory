@@ -515,6 +515,51 @@ func (r *Repository) CompleteRun(ctx context.Context, runID string, summary map[
 	return nil
 }
 
+// RecordSkippedRun inserts a run row that is already terminal, recording that a
+// trigger was suppressed before any model work started. Unlike CreateRun
+// followed by SkipRun this never leaves a non-terminal row behind for an
+// executor to pick up, which would defeat the suppression it is recording.
+func (r *Repository) RecordSkippedRun(ctx context.Context, agentID, triggerSource, reason string) (*AgentRun, error) {
+	now := time.Now()
+	run := &AgentRun{
+		AgentID:       agentID,
+		Status:        RunStatusSkipped,
+		StartedAt:     now,
+		CompletedAt:   &now,
+		SkipReason:    &reason,
+		Summary:       map[string]any{"skipped": true, "reason": reason},
+		TriggerSource: nilIfEmpty(&triggerSource),
+		Tools:         []string{},
+	}
+	if _, err := r.db.NewInsert().Model(run).Returning("*").Exec(ctx); err != nil {
+		return nil, fmt.Errorf("record skipped run: %w", err)
+	}
+	return run, nil
+}
+
+// ActiveRunIDsForAgent returns up to limit non-terminal run ids for the agent,
+// newest first. Used by the single-flight guard: a scheduled agent may start a
+// run only while fewer than maxConcurrentRuns are active, and the id names the
+// run that caused a skip. The status set matches ConcurrencyStrategy=skip so the
+// two guards cannot disagree about what "active" means.
+func (r *Repository) ActiveRunIDsForAgent(ctx context.Context, agentID string, limit int) ([]string, error) {
+	if limit < 1 {
+		limit = 1
+	}
+	var ids []string
+	if err := r.db.NewSelect().
+		TableExpr("kb.agent_runs AS ar").
+		Column("ar.id").
+		Where("ar.agent_id = ?", agentID).
+		Where("ar.status IN (?)", bun.In(nonTerminalRunStatuses())).
+		Order("ar.started_at DESC").
+		Limit(limit).
+		Scan(ctx, &ids); err != nil {
+		return nil, fmt.Errorf("list active runs for agent: %w", err)
+	}
+	return ids, nil
+}
+
 // SkipRun marks a run as skipped. A durable cancel committed while the run was
 // in flight wins: the run finalizes as cancelled instead (issue #1166).
 func (r *Repository) SkipRun(ctx context.Context, runID string, reason string) error {
@@ -571,6 +616,10 @@ func (r *Repository) MarkOrphanedRunsAsError(ctx context.Context) (int, error) {
 			SELECT id
 			  FROM kb.agent_runs
 			 WHERE status = ?
+		), released AS (
+			DELETE FROM kb.work_leases
+			 WHERE holder_run_id IN (SELECT id FROM orphaned)
+			RETURNING 1
 		), retired AS (
 			UPDATE kb.agent_run_jobs
 			   SET status = ?,
@@ -1424,6 +1473,22 @@ func (r *Repository) FindAgentsByDefinitionID(ctx context.Context, projectID, de
 		return nil, err
 	}
 	return agents, nil
+}
+
+// ListAgentDefinitionsWithWorkRules returns every definition that carries at
+// least one object-work rule. The one-time derived-reaction marker backfill
+// (#1903) uses it to visit only the definitions a pre-#1898 hand-rolled
+// derivation could have written a runtime subscription for; a definition with
+// no rules is never touched.
+func (r *Repository) ListAgentDefinitionsWithWorkRules(ctx context.Context) ([]*AgentDefinition, error) {
+	var defs []*AgentDefinition
+	if err := r.db.NewSelect().Model(&defs).
+		Where("CASE WHEN jsonb_typeof(work_config->'objectRules') = 'array' THEN jsonb_array_length(work_config->'objectRules') ELSE 0 END > 0").
+		OrderExpr("id ASC").
+		Scan(ctx); err != nil {
+		return nil, err
+	}
+	return defs, nil
 }
 
 // FindRuntimeAgentForDefinition returns the kb.agents row that owns def's
@@ -2645,6 +2710,20 @@ func (r *Repository) UpdateDefinition(ctx context.Context, def *AgentDefinition)
 	return err
 }
 
+// EnableAutoLoadSkills turns on the learned-skill loader for one definition.
+// It is a single-column update on purpose: accepting a capture must not
+// rewrite the rest of a definition, and it must not race the settings form,
+// which posts every unchanged field back on each save.
+func (r *Repository) EnableAutoLoadSkills(ctx context.Context, projectID, agentID string) error {
+	_, err := r.db.NewUpdate().
+		Model((*AgentDefinition)(nil)).
+		Set("auto_load_skills = true").
+		Set("updated_at = ?", time.Now()).
+		Where("id = ? AND project_id = ?", agentID, projectID).
+		Exec(ctx)
+	return err
+}
+
 // DeleteDefinition deletes an agent definition by ID.
 func (r *Repository) DeleteDefinition(ctx context.Context, id string) error {
 	_, err := r.db.NewDelete().
@@ -2803,10 +2882,30 @@ func (r *Repository) CreateRunWithOptions(ctx context.Context, opts CreateRunOpt
 		}
 	}
 	run := newAgentRun(opts)
-	_, err := r.db.NewInsert().
-		Model(run).
-		Returning("*").
-		Exec(ctx)
+	if opts.WorkLease == nil {
+		_, err := r.db.NewInsert().
+			Model(run).
+			Returning("*").
+			Exec(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return run, nil
+	}
+
+	// The run and its claim must become visible together: inserting the run
+	// outside a transaction would leave a live-looking row behind when the
+	// claim loses, which is exactly the suppressed-work row the guard promises
+	// not to create.
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, insErr := tx.NewInsert().
+			Model(run).
+			Returning("*").
+			Exec(ctx); insErr != nil {
+			return insErr
+		}
+		return acquireWorkLeaseTx(ctx, tx, *opts.WorkLease, run.ID)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -3092,6 +3191,12 @@ func (r *Repository) ClaimPausedRunForResume(ctx context.Context, runID string) 
 		return false, fmt.Errorf("ClaimPausedRunForResume: %w", err)
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		// The pause is consumed without going through a terminal writer, so
+		// release the lease here; otherwise a resumed scheduled run would keep
+		// its old slot until expiry.
+		r.releaseWorkLeaseBestEffort(ctx, runID)
+	}
 	return n > 0, nil
 }
 
@@ -3145,6 +3250,13 @@ func (r *Repository) CreateResumedRunFromPause(ctx context.Context, priorRunID s
 			return nil
 		}
 		claimed = true
+		// The prior run is finalized in this same transaction, so release its
+		// claim here as well: the resumed child is not a scheduled dispatch and
+		// does not take a new slot.
+		if _, delErr := tx.NewRaw(
+			"DELETE FROM kb.work_leases WHERE holder_run_id = ?::uuid", priorRunID).Exec(ctx); delErr != nil {
+			return fmt.Errorf("release prior run work lease: %w", delErr)
+		}
 		run = newAgentRun(opts)
 		if _, insErr := tx.NewInsert().Model(run).Returning("*").Exec(ctx); insErr != nil {
 			return fmt.Errorf("insert resumed run: %w", insErr)

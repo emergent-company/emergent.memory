@@ -885,6 +885,12 @@ type ExecuteRequest struct {
 	// the background goroutine, so the ID can be returned in the HTTP response.
 	PreCreatedRun *AgentRun
 
+	// WorkLease, when set, makes this run's insert and a hard claim one
+	// transaction (CreateRunWithOptions). The scheduled dispatch path uses it so
+	// two replicas cannot both start the same agent; a losing claim returns a
+	// *WorkLeaseHeldError before any model work happens.
+	WorkLease *WorkLeaseRequest
+
 	// PreApprovedToolName is set by Resume when the user approved a tool-policy confirmation.
 	// beforeToolCb will skip the policy gate for the first call to this tool name.
 	PreApprovedToolName string
@@ -1675,6 +1681,7 @@ func (ae *AgentExecutor) Execute(ctx context.Context, req ExecuteRequest) (*Exec
 		// work run (or another inline listener) on the same object. Only the
 		// source credential needs the trusted subject; reaction dedupe stays on
 		// TriggerMetadata.
+		WorkLease: req.WorkLease,
 	}
 	if req.AgentDefinition != nil {
 		createOpts.AgentDefinitionID = &req.AgentDefinition.ID
@@ -6154,17 +6161,18 @@ func (ae *AgentExecutor) buildSkillTool(ctx context.Context, run *AgentRun, req 
 	}
 
 	deps := skills.SkillToolDeps{
-		Repo:             ae.skillRepo,
-		EmbeddingsSvc:    ae.embeddingsSvc,
-		Logger:           ae.log,
-		ProjectID:        req.ProjectID,
-		OrgID:            req.OrgID,
-		TriggerMessage:   triggerMsg,
-		AgentName:        agentName,
-		AgentDescription: agentDesc,
-		Skills:           skillNames,
-		AutoLoadSkills:   req.AgentDefinition.AutoLoadSkills,
-		Layout:           req.SkillLayout,
+		Repo:                 ae.skillRepo,
+		EmbeddingsSvc:        ae.embeddingsSvc,
+		Logger:               ae.log,
+		ProjectID:            req.ProjectID,
+		OrgID:                req.OrgID,
+		TriggerMessage:       triggerMsg,
+		AgentName:            agentName,
+		AgentDescription:     agentDesc,
+		Skills:               skillNames,
+		AutoLoadSkills:       req.AgentDefinition.AutoLoadSkills,
+		AutoLoadSkillsExcept: excludedLearnedSkills(req.AgentDefinition),
+		Layout:               req.SkillLayout,
 		// The run's one file-map read: nil for a run with a workspace, otherwise
 		// the skills whose scripts cannot run here (see runPipeline).
 		NeedsSandbox: req.SkillNeedsSandbox,
@@ -6840,6 +6848,7 @@ func (ae *AgentExecutor) buildSkillsSystemPrompt(req ExecuteRequest) string {
 		req.AgentDefinition.Skills,
 		req.AgentDefinition.AutoLoadSkills,
 		req.AgentDefinition.Name,
+		excludedLearnedSkills(req.AgentDefinition),
 		all,
 	)
 	if len(matched) == 0 {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/emergent-company/emergent.memory/domain/branches"
 	"github.com/emergent-company/emergent.memory/domain/graph"
+	"github.com/emergent-company/emergent.memory/domain/notifications"
 	"github.com/emergent-company/emergent.memory/domain/pipeline"
 	"github.com/emergent-company/emergent.memory/internal/config"
 	"github.com/emergent-company/emergent.memory/internal/testdb"
@@ -368,4 +369,42 @@ func TestNewBranchRowGCTask_Defaults(t *testing.T) {
 // TestBranchRowGCRetentionDefault pins the unset-retention fallback.
 func TestBranchRowGCRetentionDefault(t *testing.T) {
 	require.Equal(t, 7, defaultBranchRowGCRetentionDays)
+}
+
+// TestBranchRowGCResolvesBranchNotifications pins that removing a closed branch
+// also clears the action-required rows still naming it. Merge resolves them at
+// merge time, so this is the backstop for a row re-raised afterwards or left by
+// an older release — the shape that left 405 rows pointing at branches that no
+// longer existed.
+func TestBranchRowGCResolvesBranchNotifications(t *testing.T) {
+	ctx := context.Background()
+	db, repo, svc, pid := branchRowGCFixture(t, "sched_gc_notify")
+
+	branchID := createGCExtractionBranch(t, ctx, repo, pid, "extraction/doc/gc-notify", time.Now().Add(-40*24*time.Hour))
+	aID, aCanonical := createGCObject(t, ctx, svc, pid, &branchID, "gc-notify-a")
+	bID, bCanonical := createGCObject(t, ctx, svc, pid, &branchID, "gc-notify-b")
+	createGCRelationship(t, ctx, db, pid, &branchID, aCanonical, bCanonical)
+	stampGCMerged(t, ctx, db, branchID, time.Now().Add(-40*24*time.Hour), []uuid.UUID{aID, bID})
+
+	userID := uuid.NewString()
+	_, err := db.NewRaw(`INSERT INTO core.user_profiles (id, zitadel_user_id, display_name, created_at, updated_at)
+		VALUES (?, ?, 'Ada', now(), now())`, userID, "zitadel-"+userID).Exec(ctx)
+	require.NoError(t, err)
+	notificationID := uuid.NewString()
+	_, err = db.NewRaw(`INSERT INTO kb.notifications
+		(id, project_id, user_id, title, message, requires_action, related_resource_type, related_resource_id, event_key)
+		VALUES (?, ?, ?, 'Review extraction results', 'review', true, 'graph_branch', ?, 'extraction.review_ready')`,
+		notificationID, pid, userID, branchID).Exec(ctx)
+	require.NoError(t, err)
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	task := NewBranchRowGCTask(db, log, 100)
+	task.notifications = notifications.NewService(notifications.NewRepository(db, log), nil, log)
+	require.NoError(t, task.Run(ctx))
+
+	require.False(t, branchExists(t, ctx, db, branchID))
+	var status *string
+	require.NoError(t, db.NewRaw(`SELECT action_status FROM kb.notifications WHERE id = ?`, notificationID).Scan(ctx, &status))
+	require.NotNil(t, status, "a removed branch must not leave its review-ready row unresolved")
+	require.Equal(t, "resolved", *status)
 }

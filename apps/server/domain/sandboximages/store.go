@@ -96,10 +96,47 @@ func (s *Store) Update(ctx context.Context, img *SandboxImage) (*SandboxImage, e
 	return img, nil
 }
 
-// UpdateStatus updates just the status and error fields of an image.
-func (s *Store) UpdateStatus(ctx context.Context, id string, status ImageStatus, errMsg *string) error {
+// UpdateStatusForRef updates just the status and error fields of an image, and
+// only while the row still points at dockerRef. The predicate is what makes a
+// background pull's completion safe: a repin that landed while the pull was in
+// flight has already written a different docker_ref, so this update matches no
+// row and the unvalidated ref is never published as ready (issue #1940 review).
+//
+// The bool reports whether a row was updated. false therefore means the write
+// was superseded by a newer request, not that the image is gone.
+func (s *Store) UpdateStatusForRef(ctx context.Context, id, dockerRef string, status ImageStatus, errMsg *string) (bool, error) {
 	q := s.db.NewUpdate().
 		Model((*SandboxImage)(nil)).
+		Set("status = ?", status).
+		Set("updated_at = ?", time.Now()).
+		Where("id = ?", id).
+		Where("docker_ref = ?", dockerRef)
+
+	if errMsg != nil {
+		q = q.Set("error_msg = ?", *errMsg)
+	} else {
+		q = q.Set("error_msg = NULL")
+	}
+
+	res, err := q.Exec(ctx)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// UpdateDockerRefAndStatus atomically rewrites the mutable execution fields of
+// an image: docker_ref, status and error_msg. Identity fields (name, type,
+// provider, project_id) are never touched, so a repin cannot rename or retype
+// the row (issue #1940).
+func (s *Store) UpdateDockerRefAndStatus(ctx context.Context, id, dockerRef string, status ImageStatus, errMsg *string) error {
+	q := s.db.NewUpdate().
+		Model((*SandboxImage)(nil)).
+		Set("docker_ref = ?", dockerRef).
 		Set("status = ?", status).
 		Set("updated_at = ?", time.Now()).
 		Where("id = ?", id)
@@ -112,6 +149,37 @@ func (s *Store) UpdateStatus(ctx context.Context, id string, status ImageStatus,
 
 	_, err := q.Exec(ctx)
 	return err
+}
+
+// RollbackDockerRefIfCurrent restores docker_ref to restoreRef and marks the row
+// error, but only while the row still points at currentRef (the ref whose pull
+// failed). A repin issued after currentRef took ownership of the row: rolling it
+// back then would resurrect a stale ref over the newer request (issue #1940
+// review), so this update matches no row and the bool reports false.
+func (s *Store) RollbackDockerRefIfCurrent(ctx context.Context, id, currentRef, restoreRef string, errMsg *string) (bool, error) {
+	q := s.db.NewUpdate().
+		Model((*SandboxImage)(nil)).
+		Set("docker_ref = ?", restoreRef).
+		Set("status = ?", ImageStatusError).
+		Set("updated_at = ?", time.Now()).
+		Where("id = ?", id).
+		Where("docker_ref = ?", currentRef)
+
+	if errMsg != nil {
+		q = q.Set("error_msg = ?", *errMsg)
+	} else {
+		q = q.Set("error_msg = NULL")
+	}
+
+	res, err := q.Exec(ctx)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // DeleteByIDForProject removes a workspace image by ID, scoped to a project.

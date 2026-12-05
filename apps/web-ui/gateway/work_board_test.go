@@ -240,48 +240,55 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 	}
 }
 
-// TestWorkBoardCountReadout pins the "N of M types" readout as its own swap
-// region: the live stream refreshes it without touching the matrices.
-func TestWorkBoardCountReadout(t *testing.T) {
+// TestWorkBoardTabsReadout pins the tab strip as its own swap region: the live
+// stream refreshes the per-type counts without touching the matrix.
+func TestWorkBoardTabsReadout(t *testing.T) {
 	data := workData{
-		BoardTypes: []CompiledType{{Name: "Bug"}, {Name: "Task"}, {Name: "Note"}},
-		Matrices:   []workMatrix{{Type: "Bug"}, {Type: "Task"}},
+		BoardTypes:   []CompiledType{{Name: "Bug"}, {Name: "Task"}, {Name: "Note"}},
+		SelectedType: "Task",
+		TypeCounts:   map[string]int{"Bug": 2, "Task": 3, "Note": 0},
 	}
-	body := renderHTML(t, workBoardCount(data))
-	if !strings.Contains(body, `id="work-board-count"`) {
-		t.Errorf("count readout is not a swap region:\n%s", body)
+	body := renderHTML(t, workBoardTabs(data))
+	if !strings.Contains(body, `id="work-board-tabs"`) {
+		t.Errorf("tab strip is not a swap region:\n%s", body)
 	}
-	if !strings.Contains(body, "2") || !strings.Contains(body, "3 types") {
-		t.Errorf("count readout = %q, want \"2 of 3 types\"", body)
+	for _, want := range []string{`data-testid="work-type-tab-Bug"`, `data-testid="work-type-tab-Task"`, `data-testid="work-type-tab-Note"`, "Bug · 2", "Task · 3", "Note · 0"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("tab strip missing %q:\n%s", want, body)
+		}
 	}
 }
 
-// TestBoardViewQuery pins the board's view-state reduction. The type filter is
-// the only thing that has to survive a re-render, and it must survive intact:
-// dropping it widens a filtered board to every type behind a control that still
-// shows the subset, and carrying unrelated params would leak the rest of the
-// request into every action URL.
+// TestBoardViewQuery pins the board's view-state reduction. The selected type
+// and the execution checklist are the state that has to survive a re-render, and
+// they must survive intact: dropping them widens a filtered board behind controls
+// that still show the subset, and carrying unrelated params would leak the rest of
+// the request into every action URL.
 //
-// The values are also resolved against the board's own types (#878), so the
-// published query and the rendered matrices come from one set: a repeat, an
-// unknown type and a type the board does not enable are all dropped here rather
-// than published and then ignored by the renderer.
+// Values are resolved against the board's own types and bucket set (#878), so the
+// published query and the rendered board come from one set: a repeat, an unknown
+// type and a type the board does not enable are all dropped here rather than
+// published and then ignored by the renderer.
 func TestBoardViewQuery(t *testing.T) {
 	boardTypes := []CompiledType{{Name: "Task", BoardEnabled: true}, {Name: "Bug", BoardEnabled: true}}
 	tests := []struct {
 		name, in, want string
 	}{
 		{"empty", "", ""},
-		{"filter only", "filter=1", "filter=1"},
-		{"types only", "type=Task", "type=Task"},
-		{"filter and types", "filter=1&type=Task&type=Bug", "filter=1&type=Task&type=Bug"},
-		{"blank type dropped", "filter=1&type=&type=Task", "filter=1&type=Task"},
-		{"repeated type dropped", "filter=1&type=Task&type=Task", "filter=1&type=Task"},
-		{"unknown type dropped", "filter=1&type=Task&type=Nope", "filter=1&type=Task"},
-		{"non-board type dropped", "filter=1&type=Task&type=Note", "filter=1&type=Task"},
-		{"unknown type alone leaves the filter", "filter=1&type=Nope", "filter=1"},
-		{"unrelated params dropped", "filter=1&type=Task&section=board&agent=a1&q=x", "filter=1&type=Task"},
-		{"filter flag must be exactly 1", "filter=0&type=Task", "type=Task"},
+		{"legacy filter flag dropped", "filter=1", ""},
+		{"type only", "type=Task", "type=Task"},
+		{"repeated type collapses to one", "type=Task&type=Bug", "type=Task"},
+		{"blank type first falls back to the default", "type=&type=Task", ""},
+		{"repeated type dropped", "type=Task&type=Task", "type=Task"},
+		{"unknown type dropped", "type=Nope", ""},
+		{"non-board type dropped", "type=Note", ""},
+		{"unrelated params dropped", "type=Task&section=board&agent=a1&q=x", "type=Task"},
+		{"exec filter only", "execFilter=1&exec=working&exec=idle", "exec=working&exec=idle&execFilter=1"},
+		{"unknown exec bucket dropped", "execFilter=1&exec=working&exec=nope", "exec=working&execFilter=1"},
+		{"repeated exec bucket dropped", "execFilter=1&exec=working&exec=working", "exec=working&execFilter=1"},
+		{"exec values without the flag are ignored", "exec=working", ""},
+		{"explicit empty exec filter", "execFilter=1", "execFilter=1"},
+		{"type and exec", "type=Task&execFilter=1&exec=blocked", "exec=blocked&execFilter=1&type=Task"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -302,12 +309,12 @@ func TestBoardViewQuery(t *testing.T) {
 // filtered board must not widen on a schema hiccup) while still dropping the
 // values that cannot mean anything.
 func TestBoardViewQueryWithoutSchema(t *testing.T) {
-	in, err := url.ParseQuery("filter=1&type=Task&type=Task&type=&type=Bug")
+	in, err := url.ParseQuery("type=Task&type=Task&type=&execFilter=1&exec=working&exec=working")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := boardViewQuery(in, nil).Encode(); got != "filter=1&type=Task&type=Bug" {
-		t.Errorf("boardViewQuery without schema = %q, want filter=1&type=Task&type=Bug", got)
+	if got := boardViewQuery(in, nil).Encode(); got != "exec=working&execFilter=1&type=Task" {
+		t.Errorf("boardViewQuery without schema = %q, want exec=working&execFilter=1&type=Task", got)
 	}
 }
 
@@ -318,9 +325,9 @@ func TestWorkBoardStreamURLCarriesTheView(t *testing.T) {
 	if got := workBoardStreamURL(workData{}); got != "/work/board/stream" {
 		t.Errorf("unfiltered stream URL = %q, want /work/board/stream", got)
 	}
-	data := workData{Query: url.Values{"filter": {"1"}, "type": {"Task"}}}
-	if got := workBoardStreamURL(data); got != "/work/board/stream?filter=1&type=Task" {
-		t.Errorf("filtered stream URL = %q, want /work/board/stream?filter=1&type=Task", got)
+	data := workData{Query: url.Values{"type": {"Task"}, "execFilter": {"1"}, "exec": {"blocked"}}}
+	if got := workBoardStreamURL(data); got != "/work/board/stream?exec=blocked&execFilter=1&type=Task" {
+		t.Errorf("filtered stream URL = %q, want /work/board/stream?exec=blocked&execFilter=1&type=Task", got)
 	}
 }
 
@@ -331,9 +338,9 @@ func TestWorkActionPathCarriesTheView(t *testing.T) {
 	if got := workActionPath("w1", "approve", nil); got != "/work/items/w1/approve" {
 		t.Errorf("unfiltered action path = %q, want /work/items/w1/approve", got)
 	}
-	view := url.Values{"filter": {"1"}, "type": {"Task"}}
-	if got := workActionPath("w1", "approve", view); got != "/work/items/w1/approve?filter=1&type=Task" {
-		t.Errorf("filtered action path = %q, want /work/items/w1/approve?filter=1&type=Task", got)
+	view := url.Values{"type": {"Task"}, "execFilter": {"1"}, "exec": {"blocked"}}
+	if got := workActionPath("w1", "approve", view); got != "/work/items/w1/approve?exec=blocked&execFilter=1&type=Task" {
+		t.Errorf("filtered action path = %q, want /work/items/w1/approve?exec=blocked&execFilter=1&type=Task", got)
 	}
 }
 
@@ -343,17 +350,16 @@ func TestWorkActionPathCarriesTheView(t *testing.T) {
 // same query.
 func TestWorkBoardViewConnectsTheStreamWithItsView(t *testing.T) {
 	data := workData{
-		BoardTypes:     []CompiledType{{Name: "Task", BoardEnabled: true}},
-		SelectedTypes:  []string{"Task"},
-		FilterExplicit: true,
-		Query:          url.Values{"filter": {"1"}, "type": {"Task"}},
-		TypeCounts:     map[string]int{"Task": 1},
-		StatusMap:      defaultBoardStatusMap(),
+		BoardTypes:   []CompiledType{{Name: "Task", BoardEnabled: true}},
+		SelectedType: "Task",
+		Query:        url.Values{"type": {"Task"}, "execFilter": {"1"}, "exec": {"blocked"}},
+		TypeCounts:   map[string]int{"Task": 1},
+		StatusMap:    defaultBoardStatusMap(),
 	}
 	body := renderHTML(t, workBoardView(data))
 	for _, want := range []string{
-		`data-board-query="filter=1&amp;type=Task"`,
-		`hx-sse:connect="/work/board/stream?filter=1&amp;type=Task"`,
+		`data-board-query="exec=blocked&amp;execFilter=1&amp;type=Task"`,
+		`hx-sse:connect="/work/board/stream?exec=blocked&amp;execFilter=1&amp;type=Task"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("filtered board missing %q:\n%s", want, body)
@@ -361,10 +367,10 @@ func TestWorkBoardViewConnectsTheStreamWithItsView(t *testing.T) {
 	}
 
 	unfiltered := renderHTML(t, workBoardView(workData{
-		BoardTypes:    []CompiledType{{Name: "Task", BoardEnabled: true}},
-		SelectedTypes: []string{"Task"},
-		TypeCounts:    map[string]int{"Task": 1},
-		StatusMap:     defaultBoardStatusMap(),
+		BoardTypes:   []CompiledType{{Name: "Task", BoardEnabled: true}},
+		SelectedType: "Task",
+		TypeCounts:   map[string]int{"Task": 1},
+		StatusMap:    defaultBoardStatusMap(),
 	}))
 	if !strings.Contains(unfiltered, `hx-sse:connect="/work/board/stream"`) {
 		t.Errorf("unfiltered board must connect without a query:\n%s", unfiltered)
@@ -386,14 +392,14 @@ func TestWorkActionRefreshKeepsTheTypeFilter(t *testing.T) {
 			{Name: "Bug", BoardEnabled: true, AllowedStatuses: []string{"open", "closed"}},
 		}},
 		workItems: []WorkItem{
-			{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "review"},
+			{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "review", NeedsReview: true},
 			{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"},
 		},
 		workAction: &WorkItemAction{Item: &WorkItemActionItem{CanonicalID: "w1", Status: "done"}},
 	}
 	_, e := newWorkBoardEcho(f)
 	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/work/items/w1/approve?filter=1&type=Task", nil))
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/work/items/w1/approve?type=Task&execFilter=1&exec=review", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
@@ -404,7 +410,7 @@ func TestWorkActionRefreshKeepsTheTypeFilter(t *testing.T) {
 	if strings.Contains(body, `data-testid="work-type-Bug"`) {
 		t.Errorf("filtered action refresh widened the board to every type:\n%s", body)
 	}
-	if !strings.Contains(body, `data-board-query="filter=1&amp;type=Task"`) {
+	if !strings.Contains(body, `data-board-query="exec=review&amp;execFilter=1&amp;type=Task"`) {
 		t.Errorf("filtered action refresh lost the view state:\n%s", body)
 	}
 }
@@ -823,14 +829,14 @@ func TestObjectPreviewBoardActionsSlotCarriesTheView(t *testing.T) {
 	}
 	_, e := newWorkBoardEcho(f)
 	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/objects/w1/preview?actions=board&filter=1&type=BoardTask", nil))
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/objects/w1/preview?actions=board&type=BoardTask&execFilter=1&exec=review", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		`/work/items/w1/approve?filter=1&amp;type=BoardTask`,
-		`/work/items/w1/request-changes?filter=1&amp;type=BoardTask`,
+		`/work/items/w1/approve?exec=review&amp;execFilter=1&amp;type=BoardTask`,
+		`/work/items/w1/request-changes?exec=review&amp;execFilter=1&amp;type=BoardTask`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("board preview action slot lost the board's view state, missing %q:\n%s", want, body)

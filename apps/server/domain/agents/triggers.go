@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -277,11 +278,13 @@ func (ts *TriggerService) syncCronTriggers(cronAgents []*Agent) (int, []string) 
 func (ts *TriggerService) registerCronTrigger(agent *Agent) error {
 	taskName := triggerTaskName(agent.ID)
 
-	// Validate minimum cron interval before registering.
-	minMinutes := DefaultMinCronIntervalMinutes
-	if ts.executor != nil && ts.executor.safeguards.MinCronIntervalMinutes > 0 {
-		minMinutes = ts.executor.safeguards.MinCronIntervalMinutes
+	// Validate minimum cron interval before registering. A conditional agent gets
+	// the lower floor because its idle tick is nearly free.
+	configuredFloor := 0
+	if ts.executor != nil {
+		configuredFloor = ts.executor.safeguards.MinCronIntervalMinutes
 	}
+	minMinutes := MinCronIntervalForAgent(agent, configuredFloor)
 	if err := ValidateCronInterval(agent.CronSchedule, minMinutes); err != nil {
 		return fmt.Errorf("cron validation failed for agent %q: %w", agent.Name, err)
 	}
@@ -1174,6 +1177,21 @@ func (ts *TriggerService) executeTriggeredAgent(ctx context.Context, agentID str
 		return nil
 	}
 
+	// Trigger guards, before any model work. A scheduled tick is single-flight by
+	// default (a previous run of the same agent is still active), and an agent may
+	// declare a precondition that must hold. A suppression here costs one DB
+	// query and leaves a skipped run row; today it costs a full model run that
+	// discovers it has nothing to do.
+	triggerSource := string(TriggerTypeReaction)
+	scheduled := objectID == ""
+	if scheduled {
+		triggerSource = string(TriggerTypeSchedule)
+	}
+	if out := gateTrigger(ctx, ts.repo, agent, projectID, triggerSource,
+		scheduled && agent.TriggerType == TriggerTypeSchedule, ts.log); out.Suppressed {
+		return nil
+	}
+
 	// Look up the corresponding AgentDefinition for config (system prompt, tools, etc.)
 	var agentDef *AgentDefinition
 	agentDef, _ = ts.repo.ResolveDefinitionForAgent(ctx, agent)
@@ -1229,6 +1247,22 @@ func (ts *TriggerService) executeTriggeredAgent(ctx context.Context, agentID str
 		}
 	}
 
+	// A scheduled single-flight agent takes a hard claim in the same transaction
+	// that inserts its run. The read-only gate above is the cheap pre-filter; this
+	// is what closes the check-then-act window between two replicas.
+	var workLease *WorkLeaseRequest
+	if scheduled && agent.TriggerType == TriggerTypeSchedule {
+		cfg := agent.ConcurrencyConfig()
+		if cfg.OnOverlap != ConcurrencyOnOverlapParallel {
+			workLease = &WorkLeaseRequest{
+				ProjectID:     projectID,
+				Scope:         WorkLeaseScopeAgentRun,
+				TargetID:      agent.ID,
+				MaxConcurrent: cfg.MaxConcurrentRuns,
+			}
+		}
+	}
+
 	// Execute the agent
 	result, err := ts.executor.Execute(ctx, ExecuteRequest{
 		Agent:             agent,
@@ -1242,9 +1276,17 @@ func (ts *TriggerService) executeTriggeredAgent(ctx context.Context, agentID str
 		SubjectObjectType: subjectObjectType,
 		SourceSubject:     sourceSubject,
 		TrustedInternal:   true, // scheduled runs are a trusted surface (full internal coordination)
+		WorkLease:         workLease,
 	})
 	if result != nil && result.Cleanup != nil {
 		defer result.Cleanup()
+	}
+	// Losing the atomic claim is a normal suppression, not an execution fault:
+	// record the skipped run (naming the holder) and report success, exactly as
+	// the read-only gate does.
+	if leaseHeld, ok := errors.AsType[*WorkLeaseHeldError](err); ok {
+		recordWorkLeaseSkip(ctx, ts.repo, agent, triggerSource, leaseHeld, ts.log)
+		return nil
 	}
 	// An inline run is the one shape that fires with nobody asking, so it must
 	// account for its failures the way a queued run does. Without this the

@@ -14,16 +14,53 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/logger"
 )
 
-// ProposalResolver is an optional hook that clears the inbox notification a
-// staged proposal raised once that proposal has been decided — applied (by a
-// reviewer or the auto-apply guardrail) or rejected. Without it the row stays in
-// the Action required tab and counts in the badge forever, because nothing else
-// resolves it.
+// ProposalResolver is an optional hook that keeps the inbox row a staged
+// proposal raised in step with the queue behind it: corrected when the queue
+// shrinks, resolved when it empties. Without it the row stays in the Action
+// required tab and counts in the badge forever, because nothing else touches it.
+//
+// remaining is how many proposals the project still has pending after this
+// decision. 0 resolves the row, a positive value corrects its text without
+// reopening it, and -1 means the caller could not read the queue, so the row
+// must be left exactly as it is — resolving on an unknown would clear an item
+// that may still name real work.
 //
 // Wiring is optional for the same reason as ProposalNotifier: the core loop must
 // work in a process with no notifications domain (CLI, dev MCP, tests).
 type ProposalResolver interface {
-	ResolveSkillProposal(ctx context.Context, projectID, proposalID string) error
+	ResolveSkillProposal(ctx context.Context, projectID, proposalID string, remaining int) error
+}
+
+// pendingProposalDepth reads how many proposals the project still has undecided
+// (staged or being applied). -1 means the read failed: a notification then
+// states no number rather than claim an empty queue, and a resolver leaves its
+// row alone rather than clear work that may still be real. Every caller on the
+// notify/resolve path shares this, so the count a title reports and the count a
+// decision measures against cannot disagree.
+func pendingProposalDepth(ctx context.Context, repo *Repository, log *slog.Logger, projectID uuid.UUID) int {
+	if repo == nil {
+		return -1
+	}
+	n, err := repo.CountUndecidedProposals(ctx, projectID)
+	if err != nil {
+		log.Warn("failed to count pending skill proposals",
+			logger.Error(err),
+			slog.String("project_id", projectID.String()))
+		return -1
+	}
+	return n
+}
+
+// LearnedSkillEnabler turns on the learned-skill loader for the agent that
+// learned a skill. Applying a capture must make the skill available on that
+// agent's next run with no second configuration step; the loader is the agent's
+// own auto-load flag, and only the agents domain may write it. The interface
+// lives here, implemented by agents, so this domain never imports agents.
+//
+// Optional: a process without the agents domain (tests, standalone tooling)
+// still applies proposals; it just cannot flip the loader.
+type LearnedSkillEnabler interface {
+	EnsureLoadsLearnedSkills(ctx context.Context, projectID, agentID uuid.UUID) error
 }
 
 // ProposalService applies and rejects staged skill proposals. Apply is the one
@@ -34,6 +71,7 @@ type ProposalService struct {
 	log      *slog.Logger
 	resolver ProposalResolver
 	notifier ProposalNotifier
+	enabler  LearnedSkillEnabler
 }
 
 // NewProposalService creates the proposal applier.
@@ -49,6 +87,34 @@ func (s *ProposalService) SetResolver(r ProposalResolver) { s.resolver = r }
 // just does not raise the project's action-required item.
 func (s *ProposalService) SetNotifier(n ProposalNotifier) { s.notifier = n }
 
+// SetLearnedSkillEnabler installs the optional hook that turns on the learning
+// agent's loader when its capture is applied.
+func (s *ProposalService) SetLearnedSkillEnabler(e LearnedSkillEnabler) { s.enabler = e }
+
+// ensureLoadsLearnedSkills makes an applied capture available to the agent that
+// learned it. It runs after the proposal is marked applied, so a failure here
+// reports a half-done review rather than undoing a committed write; the skill
+// still exists, and the next apply (or a save from the agent page) flips the
+// flag again.
+func (s *ProposalService) ensureLoadsLearnedSkills(ctx context.Context, p *SkillProposal) {
+	if s.enabler == nil || p == nil || p.AgentID == nil {
+		return
+	}
+	// An install is a bundle a human chose from a source; it is never
+	// auto-applied and is not this agent's learning. Deletes have nothing to
+	// load. Creates and patches are the capture loop's own writes.
+	if p.Kind != ProposalKindCreate && p.Kind != ProposalKindPatch {
+		return
+	}
+	if err := s.enabler.EnsureLoadsLearnedSkills(ctx, p.ProjectID, *p.AgentID); err != nil {
+		s.log.Warn("skill proposal applied but the learning agent's loader could not be enabled",
+			slog.String("proposal_id", p.ID.String()),
+			slog.String("agent_id", p.AgentID.String()),
+			logger.Error(err),
+		)
+	}
+}
+
 // resolveProposal clears the staged-proposal notification after a decision. A
 // failed resolve is logged, never returned: the decision has already committed,
 // and a stale inbox row is not a failed review.
@@ -56,8 +122,9 @@ func (s *ProposalService) resolveProposal(ctx context.Context, p *SkillProposal)
 	if s.resolver == nil || p == nil {
 		return
 	}
-	if err := s.resolver.ResolveSkillProposal(ctx, p.ProjectID.String(), p.ID.String()); err != nil {
-		s.log.Warn("failed to resolve skill proposal notification",
+	remaining := pendingProposalDepth(ctx, s.repo, s.log, p.ProjectID)
+	if err := s.resolver.ResolveSkillProposal(ctx, p.ProjectID.String(), p.ID.String(), remaining); err != nil {
+		s.log.Warn("failed to reconcile skill proposal notification",
 			logger.Error(err),
 			slog.String("proposal_id", p.ID.String()))
 	}
@@ -231,6 +298,9 @@ func (s *ProposalService) apply(ctx context.Context, p *SkillProposal, actorID *
 	// The proposal is decided: clear the action-required inbox item it raised,
 	// whichever path decided it.
 	s.resolveProposal(ctx, p)
+	// Accepting a capture is the only configuration step: the agent that
+	// learned it starts loading it from the next run.
+	s.ensureLoadsLearnedSkills(ctx, p)
 	if note != "" {
 		s.log.Info("skill proposal applied", slog.String("proposal_id", p.ID.String()), slog.String("note", note))
 	}

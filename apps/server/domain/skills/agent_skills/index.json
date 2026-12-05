@@ -27,7 +27,7 @@
       "type": "skill-md",
       "description": "Full Memory CLI command reference with all subcommands and flags. Use when you need exact command syntax, flag names, or usage examples for any `memory` CLI command.",
       "url": "memory-cli-reference/SKILL.md",
-      "digest": "sha256:0f2ad64ffe127c131e18082570817f3de2ffadaa37de15dbc001e265edf859e6"
+      "digest": "sha256:d38a07fcefeb8feb72051678bf56e6808eae558f37c5d742185f18a9acdc45ef"
     },
     {
       "name": "memory-graph",

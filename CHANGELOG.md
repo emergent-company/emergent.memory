@@ -239,6 +239,25 @@
 
 ### Changed
 
+- The built-in catalogue now spells a free-text relationship one way: the
+  `_name` suffix. Fourteen properties that shipped as a bare noun —
+  `provider` on `BroadcastService`, `CableOrSatelliteService`, `MemberProgram`
+  and `EducationalOccupationalProgram`; `manufacturer` on `Equipment`, `Device`,
+  `Component` and `MedicalDevice`; `publisher` on `ComicSeries` and
+  `DataCatalog`; `composer` on `SheetMusic`; `funder` on `ResearchProject`;
+  `technology` on `StorageSystem`; and `performer` on `PerformanceRole` — are
+  now `provider_name`, `manufacturer_name`, `publisher_name`, `composer_name`,
+  `funder_name`, `technology_name` and `performer_name`, joining the types that
+  already used the suffix. The
+  rename is data-only: an installed project schema pack keeps the property
+  definitions it was installed with, and object properties already written under
+  a bare key are not rewritten. A project that stored values there must migrate
+  them (for example `UPDATE kb.graph_objects SET properties = properties -
+  'manufacturer' || jsonb_build_object('manufacturer_name',
+  properties->'manufacturer') WHERE type = 'Equipment' AND properties ?
+  'manufacturer'`) or keep treating the old key as legacy. A catalogue test now
+  fails when one concept is answered by both property shapes.
+
 - The shipped catalogue's ancestry-expansion budget is sized from a measurement
   rather than picked as a wall: `maxAncestryPairs` moved from 50,000 to 150,000
   after the load was memoized, so the ~120,400 pre-dedup pairs the remaining

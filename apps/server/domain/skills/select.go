@@ -15,12 +15,16 @@ import "strings"
 //     order declared, and an unknown name is simply absent;
 //   - autoLoad merges in every skill named "{agentSlug}.{suffix}"
 //     (AgentSkillPrefix), after the explicit names;
+//   - excluded names are dropped from that auto-loaded set only. An explicit
+//     declaration always wins, so a skill the author named is loaded even when
+//     it is also excluded: the exclusion exists to remove a learned skill the
+//     agent acquired on its own, not to veto an assignment;
 //   - a name selected twice (explicit and auto-loaded, or declared twice)
 //     appears once, at its first position.
 //
 // It returns nil when nothing is declared and auto-load is off, and when the
 // declared names match nothing. It never mutates its inputs.
-func SelectForAgent(declared []string, autoLoad bool, agentName string, all []*Skill) []*Skill {
+func SelectForAgent(declared []string, autoLoad bool, agentName string, excluded []string, all []*Skill) []*Skill {
 	if len(declared) == 1 && declared[0] == "*" {
 		return all
 	}
@@ -58,11 +62,18 @@ func SelectForAgent(declared []string, autoLoad bool, agentName string, all []*S
 
 	if autoLoad && agentName != "" {
 		prefix := AgentSkillPrefix(agentName)
+		skip := make(map[string]struct{}, len(excluded))
+		for _, name := range excluded {
+			skip[name] = struct{}{}
+		}
 		for _, s := range all {
 			if s == nil || !strings.HasPrefix(s.Name, prefix) {
 				continue
 			}
 			if _, dup := seen[s.Name]; dup {
+				continue
+			}
+			if _, out := skip[s.Name]; out {
 				continue
 			}
 			selected = append(selected, s)

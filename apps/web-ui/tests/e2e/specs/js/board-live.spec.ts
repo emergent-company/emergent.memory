@@ -19,12 +19,12 @@ const SSE_JS = path.resolve(__dirname, '../../../../gateway/webui/static/js/hx-s
 const APP_JS = path.resolve(__dirname, '../../../../gateway/webui/static/js/app.js');
 
 // Markup mirroring work.templ / work_board_live.templ: the three stable swap
-// regions (#work-board, #work-board-count, #work-board-health), the connection
-// anchor, and the type filter outside the swapped region (a morph must not close
-// an open dropdown).
+// regions (#work-board, #work-board-tabs, #work-board-health), the connection
+// anchor, and the type/execution controls outside the swapped region (a morph
+// must not close an open dropdown).
 const BASE_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"></head><body>
-  <div id="work-board-count" data-testid="work-board-count">2 of 3 types</div>
+  <div id="work-board-tabs" data-testid="work-board-tabs">2 types</div>
   <div id="work-board-health" data-testid="work-board-health"></div>
   <div id="work-board-live" hx-sse:connect="/work/board/stream" aria-hidden="true"></div>
   <div id="work-board" data-testid="work-board" tabindex="-1" data-work-board data-board-status-map='{"ready":"ready"}'>
@@ -41,7 +41,7 @@ const BASE_HTML = `<!doctype html>
 const FRAMES =
   'data: <hx-partial hx-target="#work-board" hx-swap="outerMorph"><div id="work-board" data-testid="work-board" tabindex="-1" data-work-board data-board-status-map=\'{"ready":"ready"}\'><section class="memory-board__lane" data-board-column="ready"><div class="lane-body">Live card</div></section></div></hx-partial>\n' +
   '\n' +
-  'data: <hx-partial hx-target="#work-board-count" hx-swap="outerMorph"><div id="work-board-count" data-testid="work-board-count">3 of 3 types</div></hx-partial>\n' +
+  'data: <hx-partial hx-target="#work-board-tabs" hx-swap="outerMorph"><div id="work-board-tabs" data-testid="work-board-tabs">3 types</div></hx-partial>\n' +
   '\n' +
   'data: <hx-partial hx-target="#work-board-health" hx-swap="outerMorph"><div id="work-board-health" data-testid="work-board-health"><p id="health">degraded</p></div></hx-partial>\n' +
   '\n';
@@ -75,7 +75,7 @@ async function routePage(page: Page): Promise<string[]> {
 }
 
 test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () => {
-  test('the stream morphs #work-board, #work-board-count and #work-board-health in place', async ({ page }) => {
+  test('the stream morphs #work-board, #work-board-tabs and #work-board-health in place', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));
     const streamRequests = await routePage(page);
@@ -88,10 +88,10 @@ test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () 
     // #work-board is replaced by the frame's fragment (outerMorph on the same id).
     await expect(page.locator('#work-board .lane-body')).toHaveText('Live card');
 
-    // The count and health readouts are outside #work-board; they update only if
+    // The tabs and health readouts are outside #work-board; they update only if
     // their own partials are applied, which is what makes them live.
     await expect(page.locator('#health')).toHaveText('degraded');
-    await expect(page.locator('#work-board-count')).toHaveText('3 of 3 types');
+    await expect(page.locator('#work-board-tabs')).toHaveText('3 types');
 
     // Morphing in place keeps the focusable board node, so keyboard users do not
     // lose their place on every update.
@@ -139,68 +139,60 @@ test.describe('work board live refresh (htmx hx-sse + <hx-partial> frames)', () 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });
 
-  // The stream renders each frame from the lane preferences it read once, when
-  // the connection opened (work_stream.go loadWorkSchema). A lane the user opens
-  // afterwards therefore comes back closed in the next frame, and the morph
-  // collapses it — hiding the card that had just been moved into it until a
-  // manual reload. app.js re-applies the cookie's choice after every board swap;
-  // this drives the real morph to prove the lane survives it.
-  test('a lane the user opened stays open when a live frame re-renders it', async ({ page }) => {
+  // Each status lane is its own vertical scroll region. A live morph replaces the
+  // lane markup, which drops scrollTop; the reader's place in a long column must
+  // survive the refresh. app.js captures the visible lanes' offsets before a
+  // #work-board frame and re-applies them after the swap.
+  test('a scrolled column keeps its offset when a live frame re-renders it', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));
 
-    const LANE = 'Task|Attention';
-    const LANE_HTML = `<!doctype html>
+    const cards = Array.from({ length: 60 }, (_, i) => `<div class="card">Card ${i}</div>`).join('');
+    const boardHTML = (label: string) => `<!doctype html>
 <html><head><meta charset="utf-8"></head><body>
-  <div id="work-board-live" hx-sse:connect="/work/board/stream" aria-hidden="true"></div>
   <div id="work-board" data-testid="work-board" data-work-board>
-    <details data-work-lane-key="${LANE}" open><summary>Attention</summary>
-      <div class="lane-body">Stale card</div>
-    </details>
+    <div data-work-matrix>
+      <div data-board-column="ready" data-board-scroll-key="ready"
+           style="height:120px; overflow-y:auto">${label}${cards}</div>
+    </div>
   </div>
-  <script src="/htmx.min.js"></script>
-  <script src="/hx-sse.js"></script>
   <script src="/app.js"></script>
 </body></html>`;
-
-    // The frame is the server's render, which carries no `open` attribute.
-    const LANE_FRAMES =
-      'data: <hx-partial hx-target="#work-board" hx-swap="outerMorph"><div id="work-board" data-testid="work-board" data-work-board><details data-work-lane-key="' +
-      LANE +
-      '"><summary>Attention</summary><div class="lane-body">Live card</div></details></div></hx-partial>\n\n';
-
-    // The user's choice is what the toggle handler persisted.
-    await page.context().addCookies([
-      {
-        name: 'memory_work_lanes',
-        value: encodeURIComponent(JSON.stringify({ [LANE]: true })),
-        url: 'http://localhost/',
-      },
-    ]);
 
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url());
       if (url.pathname === '/') {
-        return route.fulfill({ contentType: 'text/html', body: LANE_HTML });
+        return route.fulfill({ contentType: 'text/html', body: boardHTML('Stale ') });
       }
-      if (url.pathname === '/work/board/stream') {
-        return route.fulfill({ contentType: 'text/event-stream', body: LANE_FRAMES });
-      }
-      if (url.pathname === '/htmx.min.js' || url.pathname === '/hx-sse.js' || url.pathname === '/app.js') {
-        const file =
-          url.pathname === '/htmx.min.js' ? HTMX_JS : url.pathname === '/hx-sse.js' ? SSE_JS : APP_JS;
-        return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync(file, 'utf8') });
+      if (url.pathname === '/app.js') {
+        return route.fulfill({ contentType: 'application/javascript', body: fs.readFileSync(APP_JS, 'utf8') });
       }
       return route.fulfill({ status: 404, body: 'not found' });
     });
 
     await page.goto('http://localhost/');
 
-    // The frame landed...
-    await expect(page.locator('#work-board .lane-body')).toHaveText('Live card');
-    // ...and the lane the user opened is still open, so the card is visible.
-    await expect(page.locator('#work-board details')).toHaveAttribute('open', '');
-    await expect(page.locator('#work-board .lane-body')).toBeVisible();
+    // Scroll a real overflow container, then replace the board the way a morph
+    // would (new nodes, same scroll key) between app.js's before/after hooks.
+    const offset = await page.evaluate(() => {
+      const lane = document.querySelector('[data-board-scroll-key="ready"]') as HTMLElement;
+      lane.scrollTop = 140;
+      const target = '<hx-partial hx-target="#work-board" hx-swap="outerMorph"></hx-partial>';
+      document.dispatchEvent(
+        new CustomEvent('htmx:sse:before:message', { detail: { message: { data: target } } }),
+      );
+      const board = document.getElementById('work-board');
+      if (!board) throw new Error('missing board');
+      board.outerHTML = boardHTML('Live ').split('<body>')[1].split('<script')[0];
+      document.dispatchEvent(
+        new CustomEvent('htmx:sse:after:message', { detail: { message: { data: target } } }),
+      );
+      const next = document.querySelector('[data-board-scroll-key="ready"]');
+      return next ? (next as HTMLElement).scrollTop : -1;
+    });
+
+    expect(offset).toBe(140);
+    await expect(page.locator('[data-board-scroll-key="ready"]')).toContainText('Live');
 
     expect(errors, `uncaught page errors: ${errors.join(' | ')}`).toEqual([]);
   });

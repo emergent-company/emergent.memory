@@ -792,6 +792,12 @@ type ToolPolicy struct {
 type AgentSkillCapture struct {
 	Mode      *string `json:"mode,omitempty"`
 	AutoApply *bool   `json:"autoApply,omitempty"`
+	// ExcludedSkills names learned ("{agentSlug}."-prefixed) skills this agent
+	// must not load. It subtracts from the auto-loaded set only: an explicit
+	// declaration still wins, the skill stays in the project library, and no
+	// other agent is affected. Stored in memory's skill-capture jsonb blob, so
+	// it needs no migration and round-trips with the rest of the override.
+	ExcludedSkills []string `json:"excludedSkills,omitempty"`
 }
 
 // ToolGroup is the server-computed capability group on an agent definition

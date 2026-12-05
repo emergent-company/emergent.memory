@@ -436,15 +436,31 @@ func (r *Repository) compilePack(tp *GraphMemorySchema, response *CompiledTypesR
 	}
 }
 
-// applyUIConfigFallback fills each object type's ui metadata from the pack's
-// top-level ui_configs map (typeName → {icon, color}) when the type declares no
-// inline ui of its own. ui_configs entries whose raw value is a JSON null are
-// treated as absent.
+// applyUIConfigFallback fills each object type's ui metadata and description from
+// the pack's top-level ui_configs map (typeName → {icon, color, description}) when
+// the type declares none of its own. ui_configs entries whose raw value is a JSON
+// null are treated as absent.
+//
+// The description fallback is what makes an already-installed pack serve type
+// descriptions: discovery runs before #1806 wrote a description into ui_configs
+// but not into the object definition, and a pack is not re-generated to pick up
+// the fix. The compiled view is the read every consumer goes through, so the
+// definition's own description still wins when it has one.
 func applyUIConfigFallback(objectTypes []ObjectTypeSchema, uiConfigs map[string]json.RawMessage) {
 	for i := range objectTypes {
+		cfg, ok := uiConfigs[objectTypes[i].Name]
+		if !ok || isNullJSON(cfg) {
+			continue
+		}
 		if len(objectTypes[i].UI) == 0 {
-			if cfg, ok := uiConfigs[objectTypes[i].Name]; ok && !isNullJSON(cfg) {
-				objectTypes[i].UI = cfg
+			objectTypes[i].UI = cfg
+		}
+		if objectTypes[i].Description == "" {
+			var meta struct {
+				Description string `json:"description"`
+			}
+			if err := json.Unmarshal(cfg, &meta); err == nil {
+				objectTypes[i].Description = strings.TrimSpace(meta.Description)
 			}
 		}
 	}

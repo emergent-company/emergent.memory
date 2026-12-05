@@ -307,6 +307,13 @@ func (s *Service) validateManifest(m *BlueprintManifest) error {
 				return apperror.NewBadRequest(fmt.Sprintf("agent %q: %v", am.Name, err))
 			}
 		}
+		// A trigger condition or concurrency block is part of the agent's
+		// scheduling behaviour, so it is validated here too (the same function
+		// the agents API and MCP tool use). Apply must not store an agent whose
+		// condition can never fire.
+		if err := agents.ValidateAgentConfig(am.Config); err != nil {
+			return apperror.NewBadRequest(fmt.Sprintf("agent %q: %v", am.Name, err))
+		}
 		// A declared cronSchedule on a schedule-triggered agent must pass the
 		// SAME validator the agents create handler runs (#354): standard 5-field
 		// parse plus the minimum interval. The runtime trigger service refuses a
@@ -315,7 +322,7 @@ func (s *Service) validateManifest(m *BlueprintManifest) error {
 		// the value unused, so they are skipped — exactly like the agents API and
 		// `memory blueprints validate` (#320) do.
 		if am.DeclaresScheduleTrigger() && am.CronSchedule != "" {
-			if err := agents.ValidateCronInterval(am.CronSchedule, s.minCronInterval()); err != nil {
+			if err := agents.ValidateCronInterval(am.CronSchedule, agents.MinCronIntervalForConfig(am.Config, s.minCronInterval())); err != nil {
 				return apperror.NewBadRequest(fmt.Sprintf(
 					"agent %q: invalid cronSchedule: %v (runtime agents use standard 5-field cron — minute hour day-of-month month day-of-week; a seconds field is not accepted)",
 					am.Name, err))
@@ -1265,7 +1272,7 @@ func (s *Service) ensureRuntimeAgent(ctx context.Context, projectID, blueprintID
 	// persist a dead scheduled agent — including when the reaction trigger was
 	// derived from objectRules rather than declared.
 	if triggerType == agents.TriggerTypeSchedule {
-		if err := agents.ValidateCronInterval(cron, s.minCronInterval()); err != nil {
+		if err := agents.ValidateCronInterval(cron, agents.MinCronIntervalForConfig(m.Config, s.minCronInterval())); err != nil {
 			return nil, apperror.NewBadRequest(fmt.Sprintf(
 				"agent %q: invalid cronSchedule: %v (runtime agents use standard 5-field cron — minute hour day-of-month month day-of-week; a seconds field is not accepted)",
 				m.Name, err))

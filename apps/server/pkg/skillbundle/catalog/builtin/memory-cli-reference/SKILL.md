@@ -6831,6 +6831,15 @@ conflict — and asks before installing. --dry-run prints the plan and writes
 nothing. With no scope flag it installs into the organisation of your project and
 says which; a local path keeps today's project scope.
 
+With --json, stdout is exactly one document and nothing else: the plan for
+--dry-run, the install response, or {"error":{"code","message"}} for every
+refusal once the plan has been requested — source_no_skill (nothing to install),
+conflict (the install is all-or-nothing), confirmation_required (non-interactive
+without --yes), or cancelled (the prompt was declined). The prompt and every
+diagnostic go to stderr. A malformed invocation that never reaches the plan (an
+invalid --ref, a missing scope) exits non-zero with its message on stderr and
+writes nothing to stdout.
+
 ```
 memory skills import [path|source] [flags]
 ```
@@ -6879,6 +6888,7 @@ memory skills insights [flags]
       --days int       Window size in days (ignored when --since is given) (default 30)
   -h, --help           help for insights
       --since string   Start of the window (RFC3339)
+      --skill string   Scope the report to one skill (id)
       --until string   End of the window (RFC3339, default now)
 ```
 

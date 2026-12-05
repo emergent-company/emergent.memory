@@ -395,6 +395,7 @@ func mergeSchemaAssignments(assignments []ProjectMemorySchema, opts schemaReadOp
 		// definition universe ignores the per-assignment filter); it is offered
 		// only by an assignment that contributes it.
 		objSchemas := parseObjectTypeSchemas(schema.ObjectTypeSchemas)
+		applyUIConfigDescriptions(objSchemas, schema.UIConfigs)
 		for typeName, objSchema := range objSchemas {
 			if overrides, ok := schemaOverrides[typeName]; ok {
 				objSchema = applySchemaOverrides(objSchema, overrides)
@@ -431,6 +432,36 @@ func mergeSchemaAssignments(assignments []ProjectMemorySchema, opts schemaReadOp
 	}
 
 	return declared, offered, relationshipSchemas
+}
+
+// applyUIConfigDescriptions fills each type's description from the pack's
+// top-level ui_configs map when the object definition carries none. Discovery
+// runs before #1806 wrote a description into ui_configs but not into the object
+// definition, and an installed pack is not regenerated to pick up the fix; the
+// extraction prompt reads this definition, so without the fallback those packs
+// would keep offering bare type names. A definition's own description wins.
+func applyUIConfigDescriptions(objSchemas map[string]agents.ObjectSchema, uiConfigs JSON) {
+	if len(uiConfigs) == 0 {
+		return
+	}
+	for typeName, objSchema := range objSchemas {
+		if strings.TrimSpace(objSchema.Description) != "" {
+			continue
+		}
+		cfg, ok := uiConfigs[typeName]
+		if !ok {
+			continue
+		}
+		meta, ok := cfg.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		description, _ := meta["description"].(string)
+		if description = strings.TrimSpace(description); description != "" {
+			objSchema.Description = description
+			objSchemas[typeName] = objSchema
+		}
+	}
 }
 
 // projectAuthoredType is one live registry definition the project holds without

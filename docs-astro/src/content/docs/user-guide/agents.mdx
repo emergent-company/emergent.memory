@@ -73,8 +73,13 @@ memory agents create \
 
 Cron format: `minute hour dom month dow` (standard 5-field).
 
-The server also rejects a schedule that fires more often than every 15
-minutes (its default safeguard).
+The server rejects a schedule that fires more often than every 15 minutes
+(its default safeguard). An agent that declares a
+[trigger condition](#trigger-conditions-and-single-flight) may run as often as
+every 5 minutes, because an idle conditional tick costs one count query rather
+than a full run. A deployment can raise both floors with
+`AGENT_MIN_CRON_INTERVAL_MINUTES`: a positive value applies to every agent, and
+the adaptive 15/5 defaults apply only while it is unset.
 
 </TabItem>
 <TabItem label="Reaction (graph events)">
@@ -129,6 +134,81 @@ memory agents runs <agent-id> --limit 10
 ```
 
 **Statuses:** `running` · `completed` · `failed` · `skipped` · `cancelled`
+
+A `skipped` run carries a `skipReason`, so a tick that did nothing explains
+itself: `agent-run get` and `agent-run list` return it.
+
+---
+
+## Trigger Conditions and Single-Flight
+
+A scheduled agent normally runs on every tick whether or not there is work. For
+an agent that drains a queue, most ticks are wasted: the model starts, reads the
+queue, and stops. Two opt-in mechanisms fix that without slowing the cadence.
+
+### Skip a tick when there is no work
+
+Declare `config.triggerCondition` on the runtime agent — through the REST API or
+the MCP `agent-write` tool, which both accept the `config` object. The condition
+is evaluated **before any model work**; when it blocks, the tick is recorded as
+a `skipped` run with a reason and no model call is made.
+
+```json
+{
+  "config": {
+    "triggerCondition": {
+      "mode": "all",
+      "checks": [
+        { "type": "pending_work_min", "params": { "source": "consolidation_pairs", "min": 1 } }
+      ]
+    }
+  }
+}
+```
+
+Two checks are available:
+
+| Check | Params | Fires when |
+|---|---|---|
+| `pending_work_min` | `source`, `min` | the named work source has at least `min` pending items |
+| `time_window` | `from`, `to`, `tz` (optional, default UTC) | the local time is inside the window (`from` inclusive, `to` exclusive; the window may wrap midnight) |
+
+`mode` is `all` (default) or `any`. Checks are evaluated in order and
+short-circuit.
+
+An unknown check type or work source is **rejected when the agent is written**,
+not ignored at run time: a condition that can never fire is invisible from the
+outside. A check that fails to *evaluate* (for example a database error) fails
+open and logs a warning, so a transient problem cannot stall the agent. Set
+`"onError": "skip"` on a check to suppress the run instead.
+
+### One run at a time
+
+Scheduled agents are single-flight by default: a tick does not start when a
+previous run of the same agent is still `queued`, `running`, `paused` or
+`cancelling`. The overlapping tick is recorded as `skipped` with a reason naming
+the run that blocked it. The check reads the run table rather than process
+memory, so a replica sees a run another replica started. It is not a mutual
+exclusion lock: two ticks that land in the same instant can both start. Work that
+must never overlap should also be guarded by its own row locks.
+
+To allow overlap, opt out explicitly:
+
+```json
+{ "config": { "concurrency": { "maxConcurrentRuns": 1, "onOverlap": "parallel" } } }
+```
+
+:::caution
+`onOverlap: "skip"` starves an agent whose runs always outlive its interval — it
+would skip for ever. That configuration is already broken; the recorded skip
+reason is what makes it visible. Shorten the work or raise the interval.
+:::
+
+### Manual triggers
+
+`memory agents trigger` and `POST /api/admin/agents/{id}/trigger` bypass the
+condition and the single-flight guard: an operator asking for a run is the
+decision. Pass `force: false` (REST) to honour the gates instead.
 
 ---
 

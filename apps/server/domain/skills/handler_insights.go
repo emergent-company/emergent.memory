@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
@@ -60,6 +61,7 @@ func parseInsightsWindow(c *echo.Context) (time.Time, time.Time, error) {
 // @Param        projectId path  string true  "Project ID (UUID)"
 // @Param        since     query string false "Start of the window (RFC3339, default: 30 days before until)"
 // @Param        until     query string false "End of the window (RFC3339, default: now)"
+// @Param        skillId   query string false "Scope every breakdown to one skill (UUID)"
 // @Success      200 {object} SkillInsights
 // @Failure      400 {object} apperror.Error
 // @Failure      401 {object} apperror.Error
@@ -84,15 +86,37 @@ func (h *Handler) GetProjectSkillInsights(c *echo.Context) error {
 	}
 
 	ctx := c.Request().Context()
-	// The never-loaded list is "visible to this project", which is the same
-	// selection rule the skills page uses (project > org > global, deduped by
-	// name, archived excluded) — not a second SQL version of it.
-	visible, err := h.repo.FindForProjectListing(ctx, projectID, orgID, false)
-	if err != nil {
-		return err
+
+	// ?skillId= scopes the report to one skill — the skill detail page's read.
+	var skillID *uuid.UUID
+	if raw := c.QueryParam("skillId"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			return apperror.NewBadRequest("skillId must be a UUID")
+		}
+		skillID = &id
 	}
 
-	report, err := h.repo.SkillLoadInsights(ctx, projectID, since, until, visible)
+	// The never-loaded list is "visible to this project", which is the same
+	// selection rule the skills page uses (project > org > global, deduped by
+	// name, archived excluded) — not a second SQL version of it. A scoped read
+	// does not need it, and the report leaves it empty.
+	var visible []*Skill
+	if skillID == nil {
+		var err error
+		visible, err = h.repo.FindForProjectListing(ctx, projectID, orgID, false)
+		if err != nil {
+			return err
+		}
+	}
+
+	report, err := h.repo.SkillLoadInsights(ctx, SkillInsightsQuery{
+		ProjectID: projectID,
+		Since:     since,
+		Until:     until,
+		SkillID:   skillID,
+		Visible:   visible,
+	})
 	if err != nil {
 		return err
 	}

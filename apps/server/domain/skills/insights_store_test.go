@@ -180,7 +180,9 @@ func TestSkillLoadInsights_BreakdownsAndNeverLoaded(t *testing.T) {
 	require.NoError(t, err)
 
 	since := today.AddDate(0, 0, -29)
-	rep, err := repo.SkillLoadInsights(ctx, projectID, since, today, visible)
+	rep, err := repo.SkillLoadInsights(ctx, SkillInsightsQuery{
+		ProjectID: projectID, Since: since, Until: today, Visible: visible,
+	})
 	require.NoError(t, err)
 
 	assert.Equal(t, int64(8), rep.Totals.Loads)
@@ -227,7 +229,9 @@ func TestSkillLoadInsights_BreakdownsAndNeverLoaded(t *testing.T) {
 	assert.Equal(t, global.Name, rep.NeverLoaded[0].Name)
 
 	// The window excludes the older loads.
-	narrow, err := repo.SkillLoadInsights(ctx, projectID, d1, today, visible)
+	narrow, err := repo.SkillLoadInsights(ctx, SkillInsightsQuery{
+		ProjectID: projectID, Since: d1, Until: today, Visible: visible,
+	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), narrow.Totals.Loads)
 	assert.Len(t, narrow.Daily, 2)
@@ -235,7 +239,9 @@ func TestSkillLoadInsights_BreakdownsAndNeverLoaded(t *testing.T) {
 
 	// A project with no loads still answers with the full zero-filled series.
 	_, emptyProject := seedProject(t, db)
-	emptyRep, err := repo.SkillLoadInsights(ctx, emptyProject, since, today, nil)
+	emptyRep, err := repo.SkillLoadInsights(ctx, SkillInsightsQuery{
+		ProjectID: emptyProject, Since: since, Until: today,
+	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), emptyRep.Totals.Loads)
 	assert.Empty(t, emptyRep.BySkill)
@@ -259,11 +265,80 @@ func TestSkillLoadInsights_OrderStableAndSourceBreakdown(t *testing.T) {
 	seedRollupRow(t, db, a.ID, projectID, "", LoadSourceBackfill, today, 3)
 	seedRollupRow(t, db, b.ID, projectID, "", LoadSourceBackfill, today, 3)
 
-	rep, err := repo.SkillLoadInsights(ctx, projectID, today, today, nil)
+	rep, err := repo.SkillLoadInsights(ctx, SkillInsightsQuery{
+		ProjectID: projectID, Since: today, Until: today,
+	})
 	require.NoError(t, err)
 	require.Len(t, rep.BySkill, 2)
 	assert.Equal(t, a.Name, rep.BySkill[0].Name)
 	assert.Equal(t, b.Name, rep.BySkill[1].Name)
 	require.Len(t, rep.BySource, 1)
 	assert.Equal(t, LoadSourceBackfill, rep.BySource[0].Source)
+}
+
+// TestSkillLoadInsights_ScopedToSkill pins the ?skillId= read the skill detail
+// page uses: the same window and zero-filled series, but every breakdown
+// describes one skill, and never-loaded is not answered because it is a fact
+// about the visible set rather than about one skill.
+func TestSkillLoadInsights_ScopedToSkill(t *testing.T) {
+	repo, db := newTestRepo(t)
+	ctx := context.Background()
+	orgID, projectID := seedProject(t, db)
+
+	subject := testSkill("scoped-"+uuid.NewString(), &projectID)
+	other := testSkill("other-"+uuid.NewString(), &projectID)
+	never := testSkill("never-"+uuid.NewString(), &projectID)
+	for _, s := range []*Skill{subject, other, never} {
+		require.NoError(t, repo.Create(ctx, s))
+	}
+	defID, _, _ := seedLoadAgent(t, db, projectID, "reviewer")
+
+	today := time.Now().UTC()
+	d2 := today.AddDate(0, 0, -2)
+	seedRollupRow(t, db, subject.ID, projectID, defID, LoadSourceAgentTool, d2, 4)
+	seedRollupRow(t, db, subject.ID, projectID, "", LoadSourceMCPGet, d2, 2)
+	seedRollupRow(t, db, other.ID, projectID, defID, LoadSourceAgentTool, today, 9)
+
+	visible, err := repo.FindForProjectListing(ctx, projectID, orgID, false)
+	require.NoError(t, err)
+
+	since := today.AddDate(0, 0, -29)
+	rep, err := repo.SkillLoadInsights(ctx, SkillInsightsQuery{
+		ProjectID: projectID,
+		Since:     since,
+		Until:     today,
+		SkillID:   &subject.ID,
+		Visible:   visible,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, int64(6), rep.Totals.Loads, "the other skill's 9 loads are outside the scope")
+	assert.Equal(t, 1, rep.Totals.SkillsLoaded)
+	assert.Equal(t, 1, rep.Totals.Agents)
+
+	require.Len(t, rep.BySkill, 1)
+	assert.Equal(t, subject.ID.String(), rep.BySkill[0].SkillID)
+	assert.Equal(t, int64(6), rep.BySkill[0].Loads)
+
+	// The agent split for THIS skill keeps the unattributed bucket, so the
+	// detail page can label it "external MCP" rather than dropping it.
+	require.Len(t, rep.ByAgent, 2)
+	assert.Equal(t, defID, rep.ByAgent[0].AgentDefinitionID)
+	assert.Equal(t, int64(4), rep.ByAgent[0].Loads)
+	assert.Equal(t, "", rep.ByAgent[1].AgentDefinitionID)
+	assert.Equal(t, int64(2), rep.ByAgent[1].Loads)
+
+	require.Len(t, rep.BySource, 2)
+	assert.Len(t, rep.Daily, 30)
+	assert.Empty(t, rep.NeverLoaded, "a scoped read does not answer never-loaded")
+
+	// The unscoped read of the same window still sees both skills and the
+	// never-loaded one, so the filter narrows rather than replaces.
+	all, err := repo.SkillLoadInsights(ctx, SkillInsightsQuery{
+		ProjectID: projectID, Since: since, Until: today, Visible: visible,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(15), all.Totals.Loads)
+	require.Len(t, all.NeverLoaded, 1)
+	assert.Equal(t, never.Name, all.NeverLoaded[0].Name)
 }

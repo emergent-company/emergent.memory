@@ -351,6 +351,9 @@ type MemoryBackend interface {
 	ListSkills(ctx context.Context) ([]Skill, error)
 	ListSkillsIncludingArchived(ctx context.Context) ([]Skill, error)
 	GetSkill(ctx context.Context, id string) (*Skill, error)
+	// GetSkillInsights reads the windowed load report; an empty skillID is the
+	// whole project, a non-empty one scopes every breakdown to that skill.
+	GetSkillInsights(ctx context.Context, skillID string, days int) (*SkillInsights, error)
 	CreateSkill(ctx context.Context, name, description, content string) (*Skill, error)
 	UpdateSkill(ctx context.Context, id, description, content string) (*Skill, error)
 	DeleteSkill(ctx context.Context, id string) error

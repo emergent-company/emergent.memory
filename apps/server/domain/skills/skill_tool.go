@@ -67,6 +67,9 @@ type SkillToolDeps struct {
 	RunID             string   // kb.agent_runs.id
 	Skills            []string // declared skill names from agent definition; ["*"] means all
 	AutoLoadSkills    bool     // also expose skills named "{agentSlug}." (see SelectForAgent)
+	// AutoLoadSkillsExcept names learned skills this agent must not auto-load.
+	// It subtracts from the prefix set only; an explicit declaration still wins.
+	AutoLoadSkillsExcept []string
 	// Layout is where this run's skills were materialised, or nil when they were
 	// not (no workspace, a write failure, or a skill with no files). It only
 	// adds a directory to the catalog and the tool result; nothing depends on
@@ -353,7 +356,7 @@ func selectRelevantSkills(ctx context.Context, deps SkillToolDeps, all []*Skill)
 // A declared name that matches no visible skill is logged: it is an authoring
 // mistake worth surfacing, but not a runtime error.
 func filterByDeclaredSkills(deps SkillToolDeps, all []*Skill) []*Skill {
-	selected := SelectForAgent(deps.Skills, deps.AutoLoadSkills, deps.AgentName, all)
+	selected := SelectForAgent(deps.Skills, deps.AutoLoadSkills, deps.AgentName, deps.AutoLoadSkillsExcept, all)
 	if deps.Logger != nil && len(deps.Skills) > 0 {
 		present := make(map[string]struct{}, len(all))
 		for _, s := range all {

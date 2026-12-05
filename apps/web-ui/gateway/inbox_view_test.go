@@ -35,9 +35,11 @@ func TestNotificationProjectLabel(t *testing.T) {
 	}
 }
 
-// TestInboxShowsTabs pins the shared page/partial branch: the strip renders
-// only for a scope that can list (not Project-without-a-project) and only when
-// the list load succeeded, so a fragment swap cannot add or drop it.
+// TestInboxShowsTabs pins the shared page/partial branch: the strip and filter
+// bar render only when the list load succeeded, so a fragment swap cannot add
+// or drop them. The Project-without-a-project state no longer exists — a
+// project scope with no resolvable project degrades to the all-projects view —
+// so a project scope with a nil LoadErr always shows the strip.
 func TestInboxShowsTabs(t *testing.T) {
 	errBoom := errors.New("boom")
 	cases := []struct {
@@ -47,8 +49,7 @@ func TestInboxShowsTabs(t *testing.T) {
 	}{
 		{"everything", inboxView{Scope: inboxScopeAll}, true},
 		{"account", inboxView{Scope: inboxScopeAccount}, true},
-		{"project selected", inboxView{Scope: inboxScopeProject, ProjectSelected: true}, true},
-		{"project without project", inboxView{Scope: inboxScopeProject}, false},
+		{"project selected", inboxView{Scope: inboxScopeProject, ProjectFilter: "p1"}, true},
 		{"load error", inboxView{Scope: inboxScopeAll, LoadErr: errBoom}, false},
 	}
 	for _, tc := range cases {
@@ -58,17 +59,26 @@ func TestInboxShowsTabs(t *testing.T) {
 	}
 }
 
-// TestInboxTabCountActionRequired asserts the Action-required badge reads the
-// count the API now returns; before the server sent requiresAction the badge
-// was permanently hidden over a non-empty tab.
-func TestInboxTabCountActionRequired(t *testing.T) {
-	counts := &NotificationCounts{All: 4, RequiresAction: 3}
-	if n, show := inboxTabCount(counts, inboxTabAction); !show || n != 3 {
-		t.Errorf("action tab count = (%d,%v), want (3,true)", n, show)
+// TestInboxChipCounts pins the view-wide chip counts: Unread reads Counts.Unread
+// and Needs action reads Counts.RequiresAction, each 0 (not absent) when the
+// counts are unavailable or the bucket is empty — a chip count is a view-wide
+// total, so zero does not mean the tab is empty.
+func TestInboxChipCounts(t *testing.T) {
+	if n := (inboxView{}).inboxUnreadCount(); n != 0 {
+		t.Errorf("nil counts unread chip = %d, want 0", n)
 	}
-	empty := &NotificationCounts{All: 4}
-	if _, show := inboxTabCount(empty, inboxTabAction); show {
-		t.Error("action tab must not render a badge when the count is zero")
+	if n := (inboxView{}).inboxActionCount(); n != 0 {
+		t.Errorf("nil counts action chip = %d, want 0", n)
+	}
+	counts := &NotificationCounts{Unread: 4, RequiresAction: 3}
+	if n := (inboxView{Counts: counts}).inboxUnreadCount(); n != 4 {
+		t.Errorf("unread chip = %d, want 4", n)
+	}
+	if n := (inboxView{Counts: counts}).inboxActionCount(); n != 3 {
+		t.Errorf("action chip = %d, want 3", n)
+	}
+	if n := (inboxView{Counts: &NotificationCounts{All: 4}}).inboxActionCount(); n != 0 {
+		t.Errorf("zero action chip = %d, want 0", n)
 	}
 }
 
