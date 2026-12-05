@@ -857,6 +857,7 @@ func main() {
 	e.GET("/board", s.uiBoardRedirect)
 	e.GET("/work", s.uiWork)
 	e.GET("/work/board/partial", s.uiWorkBoardPartial)
+	e.GET("/work/board/more", s.uiWorkBoardMore)
 	e.GET("/work/board/stream", s.workBoardStream)
 	e.GET("/work/:section", s.uiWorkSection)
 	e.GET("/work/settings/rules/new", s.uiWorkRuleNew)

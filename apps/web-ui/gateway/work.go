@@ -50,8 +50,16 @@ type workData struct {
 	// tab strip answers "which type has work?", so it deliberately ignores the
 	// execution filter: a filter that draws none of a type's items must not make
 	// the type look empty. The filtered set is what the matrix, its column headers
-	// and the item readout draw. The cap notice reads this same unfiltered count.
+	// and the item readout draw. The load-more predicate reads this same
+	// unfiltered count against ItemLimit: a type that filled the fetch window may
+	// have older items beyond it (#2004).
 	TypeCounts map[string]int
+	// ItemLimit is the per-type fetch window this frame was loaded with. The
+	// board starts at boardItemLimit and grows it by boardPageSize as the reader
+	// scrolls a lane to its end; the live stream and every action response carry
+	// it in Query so they re-render the same window instead of dropping the
+	// older cards that were loaded on demand.
+	ItemLimit int
 	// Matrix is the selected type's status columns. Execution is a filter here,
 	// not a second dimension: each card appears once in its status column.
 	Matrix workMatrix
@@ -224,12 +232,16 @@ func (s *Server) loadWorkSettings(ctx context.Context, c echo.Context, data *wor
 func (s *Server) loadWorkBoard(ctx context.Context, c echo.Context, data *workData) error {
 	s.loadWorkSchema(ctx, c, data)
 	s.loadWorkHealth(ctx, data)
-	items, err := s.memory.ListWorkItems(ctx, "", "", boardItemLimit, true)
+	// The view state is resolved before the read: it carries the fetch window a
+	// load-more request asked for, and the frame has to publish the same window
+	// it drew so the stream and the action URLs keep it.
+	view := boardViewQuery(c.Request().URL.Query(), data.BoardTypes)
+	data.Query = view
+	data.ItemLimit = workBoardLimit(view.Get("limit"))
+	items, err := s.memory.ListWorkItems(ctx, "", "", data.ItemLimit, true)
 	if err != nil {
 		return err
 	}
-	view := boardViewQuery(c.Request().URL.Query(), data.BoardTypes)
-	data.Query = view
 	applyWorkBoardItems(data, items, view)
 	return nil
 }
@@ -284,12 +296,13 @@ func (s *Server) loadWorkHealth(ctx context.Context, data *workData) {
 // The execution filter is applied to the matrix, so its column header counts and
 // the cards on screen describe the filtered set. TypeCounts is taken from the
 // unfiltered slice, because the tab strip is a "which type has work?" signal and
-// must not go empty when the filter hides a type's items. The cap notice reads
-// the same unfiltered count: it is about what the per-type fetch window held, not
-// about what the filter shows.
+// must not go empty when the filter hides a type's items. The load-more predicate
+// reads the same unfiltered count against the fetch window: it is about what the
+// per-type fetch returned, not about what the filter shows.
 func applyWorkBoardItems(data *workData, items []WorkItem, q url.Values) {
 	compiled := &CompiledSchemaTypes{ObjectTypes: data.ObjectTypes}
 	data.Items = items
+	data.ItemLimit = workBoardLimit(q.Get("limit"))
 	data.SelectedType = resolveBoardType(data.BoardTypes, q.Get("type"))
 	data.ExecFilterExplicit = q.Get("execFilter") == "1"
 	data.ExecFilters = resolveWorkExecFilter(q["exec"], data.ExecFilterExplicit)
@@ -587,12 +600,14 @@ func workExecChecked(data workData, key string) bool {
 }
 
 // boardViewQuery reduces a request's query to the board's own view state: the
-// selected type and the execution checklist. That state has to survive the three
-// surfaces that re-render the board without the user's filter form: the live
-// stream (which renders from the query it connected with), the deferred partial
-// refresh, and a drawer action's response. Each carries this query forward, so a
-// filtered board cannot silently reset to the defaults while the controls still
-// show the selected subset. Everything else in the request's query is dropped.
+// selected type, the execution checklist and the fetch window. That state has to
+// survive the surfaces that re-render the board without the user's filter form:
+// the live stream (which renders from the query it connected with), the deferred
+// partial refresh, a drawer action's response and a load-more request. Each
+// carries this query forward, so a filtered board cannot silently reset to the
+// defaults while the controls still show the selected subset, and a board that
+// loaded older cards on scroll does not lose them on the next live frame.
+// Everything else in the request's query is dropped.
 //
 // The type is resolved through the same validation the board renders with, and
 // the execution keys through the same bucket set the checklist draws. A stale
@@ -620,6 +635,12 @@ func boardViewQuery(q url.Values, boardTypes []CompiledType) url.Values {
 		for _, key := range resolveWorkExecFilter(q["exec"], true) {
 			out.Add("exec", key)
 		}
+	}
+	// Only a window beyond the default is published: the initial board's URLs stay
+	// free of a limit param, and an invalid one cannot ride into the stream and
+	// every action URL. workBoardLimit normalizes and clamps it.
+	if limit := workBoardLimit(q.Get("limit")); limit > boardItemLimit {
+		out.Set("limit", strconv.Itoa(limit))
 	}
 	return out
 }

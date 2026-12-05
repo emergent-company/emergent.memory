@@ -1045,6 +1045,31 @@
     });
   }
 
+  /* Infinite scroll for the board's lanes (#2004). Each lane is its own vertical
+     scroll region; when the reader reaches the end of one and the frame published
+     a data-board-more-url, ask for the next fetch window. The response morphs
+     #work-board in place, and refreshBoardPreferences re-applies the lane offsets,
+     so the older cards land below the reader instead of jumping the column to the
+     top. The URL is empty once the selected type's window is not full, which is
+     how "all loaded" is expressed — there is no cap notice to dismiss.
+
+     One request at a time: scroll events fire in bursts, and a second request
+     while the first is in flight would fetch the same window again. */
+  var boardMoreLoading = false;
+
+  document.addEventListener("scroll", function (ev) {
+    var lane = ev.target && ev.target.closest ? ev.target.closest("[data-board-scroll-key]") : null;
+    if (!lane) return;
+    var board = workBoardRoot(lane);
+    if (!board || boardMoreLoading || !window.htmx) return;
+    var moreURL = board.getAttribute("data-board-more-url");
+    if (!moreURL) return;
+    if (lane.scrollHeight - lane.scrollTop - lane.clientHeight > 200) return;
+    boardMoreLoading = true;
+    htmx.ajax("GET", MemoryScope.path(moreURL), { target: "#work-board", swap: "outerMorph" })
+      .finally(function () { boardMoreLoading = false; });
+  }, true);
+
   /* submitWorkMove performs a drop. action is the move decision boardMoveAction
      returned: a canonical pair posts its own endpoint, so approve/retry/cancel
      keep their semantics (review intent and run dispatch) instead of degenerating

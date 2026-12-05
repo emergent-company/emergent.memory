@@ -45,6 +45,7 @@ func newWorkBoardEcho(f MemoryBackend) (*Server, *echo.Echo) {
 	s := &Server{cfg: Config{}, memory: f}
 	e := echo.New()
 	e.GET("/work/board/partial", s.uiWorkBoardPartial)
+	e.GET("/work/board/more", s.uiWorkBoardMore)
 	e.GET("/work/board/stream", s.workBoardStream)
 	e.GET("/work/:section", s.uiWorkSection)
 	e.POST("/work/items/:canonicalId/approve", s.uiWorkApprove)
@@ -100,6 +101,47 @@ func TestWorkBoardPartialRendersTheFrame(t *testing.T) {
 	e2.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/work/board/partial", nil))
 	if !strings.Contains(rec2.Body.String(), `id="work-board"`) {
 		t.Errorf("an empty board rendered no swap region:\n%s", rec2.Body.String())
+	}
+}
+
+// TestWorkBoardMoreReconnectsStreamAtTheNewWindow pins the load-more response: it
+// is the board frame, loaded with the larger window the request asked for, plus an
+// out-of-band replacement of the live-stream element whose connect URL names that
+// same window. Without the replacement the still-open stream would morph the older
+// cards away on its next event, because a connection's query is fixed for its
+// lifetime (#2004).
+func TestWorkBoardMoreReconnectsStreamAtTheNewWindow(t *testing.T) {
+	const window = 400
+	items := make([]WorkItem, 0, window)
+	for i := 0; i < window; i++ {
+		items = append(items, WorkItem{CanonicalID: fmt.Sprintf("w%d", i), Type: "Task", Status: "ready"})
+	}
+	f := &fakeMemory{
+		compiled: &CompiledSchemaTypes{ObjectTypes: []CompiledType{
+			{Name: "Task", BoardEnabled: true, AllowedStatuses: []string{"ready"}},
+		}},
+		workItems: items,
+	}
+	_, e := newWorkBoardEcho(f)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/work/board/more?type=Task&limit=400", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if f.lastWorkItemsLimit != window {
+		t.Errorf("load-more fetched limit %d, want the requested %d", f.lastWorkItemsLimit, window)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`id="work-board"`,
+		`data-board-query="limit=400&amp;type=Task"`,
+		`id="work-board-live"`,
+		`hx-swap-oob="true"`,
+		`hx-sse:connect="/work/board/stream?limit=400&amp;type=Task"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("load-more response missing %q:\n%s", want, body)
+		}
 	}
 }
 
@@ -292,10 +334,12 @@ func TestWorkBoardTabsCountIgnoresExecutionFilter(t *testing.T) {
 	}
 }
 
-// TestWorkBoardCapNoticeIgnoresExecutionFilter pins the cap notice end to end: a
-// type that filled the per-type fetch window is still capped when the execution
-// filter draws none of its items, because the notice reads the unfiltered count.
-func TestWorkBoardCapNoticeIgnoresExecutionFilter(t *testing.T) {
+// TestWorkBoardLoadMoreIgnoresExecutionFilter pins the load-more trigger end to
+// end: the per-type fetch window is a property of the read, so a type that filled
+// it still offers the next window when the execution filter draws none of its
+// items. The frame carries the next window's URL on the swap region and no cap
+// notice — the notice was removed in #2004 in favour of loading on scroll.
+func TestWorkBoardLoadMoreIgnoresExecutionFilter(t *testing.T) {
 	types := []CompiledType{{Name: "Issue", BoardEnabled: true, AllowedStatuses: []string{"open"}}}
 	items := make([]WorkItem, 0, boardItemLimit)
 	for i := 0; i < boardItemLimit; i++ {
@@ -304,13 +348,23 @@ func TestWorkBoardCapNoticeIgnoresExecutionFilter(t *testing.T) {
 	data := workData{
 		ObjectTypes: types,
 		BoardTypes:  boardTypesFromCompiled(&CompiledSchemaTypes{ObjectTypes: types}),
+		Query:       url.Values{"type": {"Issue"}},
 	}
 	applyWorkBoardItems(&data, items, url.Values{"type": {"Issue"}, "execFilter": {"1"}, "exec": {"blocked"}})
 	if data.Matrix.Total != 0 {
 		t.Fatalf("filtered matrix total = %d, want 0", data.Matrix.Total)
 	}
-	if !workBoardCapReached(data) {
-		t.Error("a narrowing execution filter must not hide the per-type cap notice")
+	if !workBoardHasMore(data) {
+		t.Fatal("a narrowing execution filter must not hide that the fetch window is full")
+	}
+	body := renderHTML(t, WorkBoardFrame(data, ""))
+	if !strings.Contains(body, `data-board-more-url="/work/board/more?limit=400&amp;type=Issue"`) {
+		t.Errorf("frame missing the next-window URL:\n%s", body)
+	}
+	for _, forbidden := range []string{"work-board-cap-notice", "Showing the newest"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("frame still carries the removed cap notice %q:\n%s", forbidden, body)
+		}
 	}
 }
 
@@ -344,6 +398,11 @@ func TestBoardViewQuery(t *testing.T) {
 		{"exec values without the flag are ignored", "exec=working", ""},
 		{"explicit empty exec filter", "execFilter=1", "execFilter=1"},
 		{"type and exec", "type=Task&execFilter=1&exec=blocked", "exec=blocked&execFilter=1&type=Task"},
+		{"default window dropped", "type=Task&limit=200", "type=Task"},
+		{"malformed window dropped", "type=Task&limit=abc", "type=Task"},
+		{"grown window kept", "type=Task&limit=400", "limit=400&type=Task"},
+		{"window rounded to a page", "type=Task&limit=250", "limit=400&type=Task"},
+		{"window clamped to the API cap", "type=Task&limit=99999", "limit=1000&type=Task"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
