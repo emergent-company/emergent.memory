@@ -292,6 +292,28 @@ func TestWorkBoardTabsCountIgnoresExecutionFilter(t *testing.T) {
 	}
 }
 
+// TestWorkBoardCapNoticeIgnoresExecutionFilter pins the cap notice end to end: a
+// type that filled the per-type fetch window is still capped when the execution
+// filter draws none of its items, because the notice reads the unfiltered count.
+func TestWorkBoardCapNoticeIgnoresExecutionFilter(t *testing.T) {
+	types := []CompiledType{{Name: "Issue", BoardEnabled: true, AllowedStatuses: []string{"open"}}}
+	items := make([]WorkItem, 0, boardItemLimit)
+	for i := 0; i < boardItemLimit; i++ {
+		items = append(items, WorkItem{Type: "Issue", Status: "open", CanonicalID: fmt.Sprintf("i%d", i)})
+	}
+	data := workData{
+		ObjectTypes: types,
+		BoardTypes:  boardTypesFromCompiled(&CompiledSchemaTypes{ObjectTypes: types}),
+	}
+	applyWorkBoardItems(&data, items, url.Values{"type": {"Issue"}, "execFilter": {"1"}, "exec": {"blocked"}})
+	if data.Matrix.Total != 0 {
+		t.Fatalf("filtered matrix total = %d, want 0", data.Matrix.Total)
+	}
+	if !workBoardCapReached(data) {
+		t.Error("a narrowing execution filter must not hide the per-type cap notice")
+	}
+}
+
 // TestBoardViewQuery pins the board's view-state reduction. The selected type
 // and the execution checklist are the state that has to survive a re-render, and
 // they must survive intact: dropping them widens a filtered board behind controls

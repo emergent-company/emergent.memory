@@ -218,8 +218,10 @@ func boardTypesFromCompiled(compiled *CompiledSchemaTypes) []CompiledType {
 
 // boardTabsSignature identifies the rendered tab strip: the selected type and
 // each type's unfiltered count. A count change (or a selected-type change)
-// re-sends the tabs; the execution filter does not, because it is not drawn
-// there.
+// re-sends the tabs. The execution checklist is not in the signature: each tab's
+// href carries the current filter, but the strip's own rendered content does not
+// depend on it, and st.query is fixed for the connection's life — a filter change
+// is a new page load that re-renders the strip from scratch.
 func boardTabsSignature(data workData) string {
 	var b strings.Builder
 	b.WriteString(data.SelectedType)
