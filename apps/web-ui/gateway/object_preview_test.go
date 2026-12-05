@@ -889,6 +889,54 @@ func TestObjectPreviewBodyRendersMarkdown(t *testing.T) {
 	}
 }
 
+// TestObjectPreviewProseRowOffersFullTextModal is the captured feedback from
+// #1995: the preview's Body field was clamped with no way to read the rest of
+// the document. Every markdown row now carries a "Full text" action that opens
+// a modal rendering the full, uncapped value, while a plain row offers none.
+func TestObjectPreviewProseRowOffersFullTextModal(t *testing.T) {
+	tail := "TAIL-MARKER-1995"
+	// Past maxTextPreviewChars so the inline preview is capped and the tail
+	// only survives in the modal's uncapped render.
+	huge := strings.Repeat("a ", maxTextPreviewChars/2+10) + tail
+	obj := &GraphObject{
+		ID:   "11111111-1111-1111-1111-111111111111",
+		Type: "GitHubIssue",
+		Key:  "issue-1995",
+		Properties: map[string]any{
+			"body":  huge,
+			"title": "A short title",
+		},
+	}
+	html := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{
+		TypeLabel:  "GitHub issue",
+		Properties: []objectPropertyDef{{Name: "body"}, {Name: "title"}},
+	}, nil))
+
+	for _, want := range []string{
+		`data-testid="object-preview-field-expand"`,
+		`data-dialog-open="object-preview-type-0"`,
+		`id="object-preview-type-0"`,
+		`data-testid="object-preview-field-full"`,
+		`>Full text<`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("prose row missing full-text control %q\n%s", want, html)
+		}
+	}
+	// The modal carries the stored value past the inline cap, so "full text"
+	// really is full; the inline preview stays truncated.
+	if !strings.Contains(html, tail) {
+		t.Errorf("full-text modal must render the uncapped value (missing %q)", tail)
+	}
+	if !strings.Contains(html, "data-preview-truncated") {
+		t.Errorf("inline preview should still report truncation\n%s", html)
+	}
+	// Only the prose row opens a modal; the plain title row must not.
+	if n := strings.Count(html, `data-testid="object-preview-field-expand"`); n != 1 {
+		t.Errorf("expected exactly one full-text action (the body row), got %d\n%s", n, html)
+	}
+}
+
 // TestObjectPreviewEmptyBodyStaysPlain pins the empty-row rule: an empty prose
 // value shows the muted em dash, and no markdown wrapper is emitted for it.
 func TestObjectPreviewEmptyBodyStaysPlain(t *testing.T) {

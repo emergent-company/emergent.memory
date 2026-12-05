@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/url"
+	"strconv"
 
 	components "github.com/emergent-company/emergent.memory/apps/web-ui/components"
 	ui "github.com/emergent-company/go-daisy/components/ui"
@@ -200,16 +201,16 @@ templ objectPreviewContent(obj *GraphObject, typeUIByType map[string]typeUI, rel
 		@objectWorkBlockPanel(obj, opts.Work, opts.Surface)
 		@objectPreviewSection("Properties") {
 			<dl class="divide-base-content/10 flex flex-col divide-y">
-				for _, f := range builtins {
-					@objectPreviewFieldRow(f)
+				for i, f := range builtins {
+					@objectPreviewFieldRow(f, "object-preview-builtin-"+strconv.Itoa(i))
 				}
 			</dl>
 		}
 		if len(typeFields) > 0 {
 			@objectPreviewSection(schema.typePanelTitle()) {
 				<dl class="divide-base-content/10 flex flex-col divide-y">
-					for _, f := range typeFields {
-						@objectPreviewFieldRow(f)
+					for i, f := range typeFields {
+						@objectPreviewFieldRow(f, "object-preview-type-"+strconv.Itoa(i))
 					}
 				</dl>
 			}
@@ -286,7 +287,15 @@ templ objectPreviewSection(title string) {
 // tables and code read as authored rather than as literal markdown source. The
 // markdown is sanitized by renderMarkdown, and the row's own data-preview-field
 // anchor stays in place (the wrapper is inside the dd).
-templ objectPreviewFieldRow(f objectPreviewField) {
+//
+// The rendered prose is clamped to max-h-96 so one document cannot push the rest
+// of the drawer off the pane, and the source is capped by markdownPreviewHTML.
+// Every prose row carries a "Full text" action that opens dialogID: a modal with
+// the whole stored value rendered from the uncapped source, so the clamp only
+// bounds the inline preview and never hides content (the same pattern the board's
+// run-outcome row uses). dialogID is supplied by the caller because both field
+// panels render rows and the id must stay unique in the swapped preview body.
+templ objectPreviewFieldRow(f objectPreviewField, dialogID string) {
 	<div class="flex flex-col gap-0.5 py-2" data-preview-field data-empty?={ f.Empty }>
 		<dt class="text-muted flex items-center gap-1 text-xs font-medium">
 			if f.Name != "" {
@@ -303,11 +312,51 @@ templ objectPreviewFieldRow(f objectPreviewField) {
 				—
 			} else if f.Markdown {
 				{{ body, truncated := markdownPreviewHTML(f.Value) }}
+				{{ full := renderMarkdown(f.Value) }}
 				<div class="memory-md max-h-96 overflow-auto" data-preview-markdown>@templ.Raw(body)</div>
 				if truncated {
 					<div data-preview-truncated>
 						@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Class: "mt-1"}) {
-							Truncated in this preview; the stored value is unchanged.
+							Truncated in this preview; open Full text for the whole value.
+						}
+					</div>
+				}
+				<div class="mt-1 flex justify-end">
+					@ui.Button(ui.ButtonProps{
+						Type:    ui.ButtonTypeButton,
+						Variant: ui.ButtonGhost,
+						Size:    ui.ButtonXS,
+						Icon:    "lucide--maximize-2",
+						Attrs: templ.Attributes{
+							"data-dialog-open": dialogID,
+							"data-testid":      "object-preview-field-expand",
+						},
+					}) {
+						Full text
+					}
+				</div>
+				@ui.Dialog(ui.DialogProps{
+					ID:       dialogID,
+					BoxClass: "max-w-2xl",
+					Attrs: templ.Attributes{
+						"aria-labelledby": dialogID + "-title",
+						"data-testid":     "object-preview-field-modal",
+					},
+				}) {
+					@ui.DialogTitle(ui.DialogTitleProps{ID: dialogID + "-title"}) {
+						{ f.Label }
+					}
+					<div class="mt-2" data-testid="object-preview-field-full">
+						<div class="memory-md max-h-[70vh] overflow-auto text-sm">@templ.Raw(full)</div>
+					</div>
+					<div class="modal-action">
+						@ui.Button(ui.ButtonProps{
+							Type:    ui.ButtonTypeButton,
+							Variant: ui.ButtonGhost,
+							Size:    ui.ButtonSM,
+							Attrs:   templ.Attributes{"data-dialog-close": ""},
+						}) {
+							Close
 						}
 					</div>
 				}
