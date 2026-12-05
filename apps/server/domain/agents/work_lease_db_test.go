@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/emergent-company/emergent.memory/internal/testdb"
+	"github.com/emergent-company/emergent.memory/pkg/runstatus"
 )
 
 // TestWorkLeaseClaimDB is the load test for the hard mutual-exclusion claim
@@ -106,10 +108,24 @@ func TestWorkLeaseClaimDB(t *testing.T) {
 		`SELECT count(*) FROM kb.work_leases WHERE project_id = ?`, projectID).Scan(&leases))
 	require.Equal(t, maxConcurrent, leases)
 
+	// Take the live statuses from runstatus rather than spelling them: the
+	// canonical values are submitted/working/input-required (renamed in 00113),
+	// so literals written against the old names silently match nothing. A
+	// cancelling run has not finalized yet either and still owns its slot.
+	live := append(runstatus.LiveStrings(), string(runstatus.Cancelling))
+	args := make([]any, 0, len(live)+1)
+	args = append(args, agentID)
+	for _, s := range live {
+		args = append(args, s)
+	}
+	placeholders := make([]string, len(live))
+	for i := range placeholders {
+		placeholders[i] = "?"
+	}
 	var activeRuns int
 	require.NoError(t, tdb.DB.QueryRowContext(ctx,
-		`SELECT count(*) FROM kb.agent_runs WHERE agent_id = ?
-		  AND status IN ('queued', 'running', 'paused', 'cancelling')`, agentID).Scan(&activeRuns))
+		"SELECT count(*) FROM kb.agent_runs WHERE agent_id = ? AND status IN ("+
+			strings.Join(placeholders, ", ")+")", args...).Scan(&activeRuns))
 	require.Equal(t, maxConcurrent, activeRuns)
 
 	// A losing dispatch records an already-terminal skipped run naming the
