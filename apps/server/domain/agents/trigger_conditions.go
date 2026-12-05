@@ -755,6 +755,11 @@ func gateTrigger(ctx context.Context, repo *Repository, agent *Agent, projectID,
 // gateSingleFlight suppresses a scheduled tick while the agent already has
 // maxConcurrentRuns active runs. The guard is a database read, not an in-process
 // wrapper, because the scheduler runs more than one replica.
+//
+// The read is the cheap pre-filter, not the guarantee: two replicas can both
+// pass it in the same instant. The binding claim is taken atomically while the
+// run row is inserted (see WorkLeaseRequest / CreateRunWithOptions); this
+// function just keeps the common, uncontended case from creating a run at all.
 func gateSingleFlight(ctx context.Context, repo *Repository, agent *Agent, triggerSource string, log *slog.Logger) (TriggerGateOutcome, bool) {
 	cfg := agent.ConcurrencyConfig()
 	if cfg.OnOverlap == ConcurrencyOnOverlapParallel {
@@ -794,4 +799,33 @@ func gateSingleFlight(ctx context.Context, repo *Repository, agent *Agent, trigg
 		slog.Int("max_concurrent_runs", cfg.MaxConcurrentRuns),
 	)
 	return outcome, true
+}
+
+// recordWorkLeaseSkip records the losing dispatch when the hard claim at run
+// creation refuses it. Unlike gateSingleFlight this outcome is not a guess, so
+// the skipped run names the actual holder returned by the claim.
+func recordWorkLeaseSkip(ctx context.Context, repo *Repository, agent *Agent, triggerSource string, held *WorkLeaseHeldError, log *slog.Logger) TriggerGateOutcome {
+	if log == nil {
+		log = slog.Default()
+	}
+	reason := fmt.Sprintf("concurrency: run %s still active (max %d concurrent)",
+		held.HolderRunID, held.MaxConcurrent)
+	outcome := TriggerGateOutcome{Suppressed: true, Reason: reason}
+	run, err := repo.RecordSkippedRun(ctx, agent.ID, triggerSource, reason)
+	if err != nil {
+		log.Warn("could not record skipped run",
+			slog.String("agent_id", agent.ID),
+			slog.String("reason", reason),
+			slog.String("error", err.Error()),
+		)
+	} else if run != nil {
+		outcome.RunID = run.ID
+	}
+	log.Info("skipping scheduled tick: work lease held",
+		slog.String("agent", agent.Name),
+		slog.String("agent_id", agent.ID),
+		slog.String("holder_run_id", held.HolderRunID),
+		slog.Int("max_concurrent_runs", held.MaxConcurrent),
+	)
+	return outcome
 }
