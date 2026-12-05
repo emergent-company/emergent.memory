@@ -3397,6 +3397,10 @@ func TestRenderAgentSkillsLearnedSection(t *testing.T) {
 		"1 assigned",
 		"3 learned by this agent",
 		"1 both",
+		// The excluded row is not part of the "on every run" total, and the
+		// summary says so instead of leaving the arithmetic to the reader.
+		`data-testid="skills-excluded-count"`,
+		"1 excluded here",
 		`data-testid="skills-learned"`,
 		// Every rendered learned skill submits its name, so the applier can
 		// diff what is still switched on.
@@ -3433,6 +3437,59 @@ func TestRenderAgentSkillsLearnedSection(t *testing.T) {
 	// Another agent's skill is neither learned nor assigned here.
 	if strings.Contains(body, `name="learnedKnown" value="coding.migration-notes"`) {
 		t.Error("another agent's learned skill must not appear in this agent's learned set")
+	}
+}
+
+// TestSkillLoadSummaryIsLoadingAware pins the two counts the summary must not
+// overstate: an excluded learned skill is not "on every run", and with the
+// master switch off a learned-but-unassigned skill does not load at all.
+func TestSkillLoadSummaryIsLoadingAware(t *testing.T) {
+	on, off := true, false
+	all := []Skill{
+		{Name: "support-triage.triage-playbook"},
+		{Name: "support-triage.refund-policy"},
+		{Name: "support-triage.legacy-macros"},
+	}
+	withExclusion := &AgentDefinition{
+		Name:           "Support Triage",
+		AutoLoadSkills: &on,
+		Skills:         []string{"support-triage.triage-playbook"},
+		SkillCapture:   &AgentSkillCapture{ExcludedSkills: []string{"support-triage.legacy-macros"}},
+	}
+	total, assigned, learned, both, excluded, union := skillLoadSummary(all, withExclusion)
+	if total != 2 || assigned != 1 || learned != 3 || both != 1 || excluded != 1 {
+		t.Errorf("with-exclusion = total %d, assigned %d, learned %d, both %d, excluded %d; want 2,1,3,1,1", total, assigned, learned, both, excluded)
+	}
+	if len(union) != 2 {
+		t.Errorf("union = %v; want the assigned skill and the one learned skill left on", union)
+	}
+
+	loadingOff := &AgentDefinition{
+		Name:           "Support Triage",
+		AutoLoadSkills: &off,
+		Skills:         []string{"support-triage.triage-playbook"},
+	}
+	total, assigned, learned, _, _, union = skillLoadSummary(all, loadingOff)
+	if total != 1 || assigned != 1 || learned != 3 {
+		t.Errorf("loading-off = total %d, assigned %d, learned %d; want 1,1,3", total, assigned, learned)
+	}
+	if len(union) != 1 || union[0] != "support-triage.triage-playbook" {
+		t.Errorf("loading-off union = %v; want only the assigned skill", union)
+	}
+}
+
+// TestAgentSkillPrefixMatchesServerTruncation pins the 40-character cap the
+// server applies in skills.SlugifyAgentName. Without it, every learned row for
+// a long-named agent hides and its switches become unreachable.
+func TestAgentSkillPrefixMatchesServerTruncation(t *testing.T) {
+	long := strings.Repeat("a", 46)
+	if got := agentSkillPrefix(long); got != strings.Repeat("a", 40)+"." {
+		t.Errorf("prefix = %q (len %d); want the first 40 characters and a dot", got, len(got))
+	}
+	// A separator landing on the cut is trimmed, matching the server.
+	withDash := strings.Repeat("a", 39) + "-" + strings.Repeat("b", 10)
+	if got := agentSkillPrefix(withDash); got != strings.Repeat("a", 39)+"." {
+		t.Errorf("prefix = %q; want the trailing dash trimmed at the cut", got)
 	}
 }
 

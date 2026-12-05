@@ -856,6 +856,12 @@ func agentSkillPrefix(name string) string {
 	if slug == "" {
 		slug = "agent"
 	}
+	// Room for ".{topic}" inside the 64-character name limit. The server
+	// truncates at the same point (skills.SlugifyAgentName); a longer name
+	// here would hide every learned row and make its switches unreachable.
+	if len(slug) > 40 {
+		slug = strings.Trim(slug[:40], "-")
+	}
 	return slug + "."
 }
 
@@ -1033,11 +1039,14 @@ func humanizeAgo(iso string) string {
 // learned minus excluded, each skill once. both is the overlap, so the numbers
 // beside the total do not read as a sum; union is the names, for the load
 // window's count.
-func skillLoadSummary(all []Skill, agent *AgentDefinition) (total, assigned, learned, both int, union []string) {
+func skillLoadSummary(all []Skill, agent *AgentDefinition) (total, assigned, learned, both, excluded int, union []string) {
 	if agent == nil {
-		return 0, 0, 0, 0, nil
+		return 0, 0, 0, 0, 0, nil
 	}
 	prefix := agentSkillPrefix(agent.Name)
+	// Loading off means the run loads assigned skills only; counting learned
+	// ones here would overstate the "on every run" line and the 30-day chip.
+	loading := autoLoadSkillsOn(agent)
 	for _, sk := range all {
 		a := skillAssigned(agent, sk.Name)
 		l := strings.HasPrefix(sk.Name, prefix)
@@ -1050,12 +1059,16 @@ func skillLoadSummary(all []Skill, agent *AgentDefinition) (total, assigned, lea
 		if a && l {
 			both++
 		}
-		if a || (l && !skillExcluded(agent, sk.Name)) {
+		excludedHere := !a && skillExcluded(agent, sk.Name)
+		if excludedHere {
+			excluded++
+		}
+		if a || (l && loading && !excludedHere) {
 			total++
 			union = append(union, sk.Name)
 		}
 	}
-	return total, assigned, learned, both, union
+	return total, assigned, learned, both, excluded, union
 }
 
 // applyAgentDelegationSection maps the Delegation form onto the definition:

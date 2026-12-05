@@ -966,13 +966,16 @@ templ agentSkillsSettingsForm(data agentSettingsData) {
 // this agent actually see?", which neither list can answer alone — the picker
 // shows the library and the learned rows show what capture added.
 templ agentSkillsLoadSummary(data agentSettingsData) {
-	{{ total, assigned, learned, both, union := skillLoadSummary(data.Skills, data.Agent) }}
+	{{ total, assigned, learned, both, excluded, union := skillLoadSummary(data.Skills, data.Agent) }}
 	<div class="mb-4 flex flex-wrap items-baseline gap-x-3 gap-y-1" data-testid="skills-load-summary">
 		<span class="text-sm font-medium">{ countLabel(total, "skill", "skills") } on every run</span>
 		if autoLoadSkillsOn(data.Agent) {
 			<span class="text-xs text-muted">{ assigned } assigned · { learned } learned by this agent</span>
 			if both > 0 {
 				<span class="text-xs text-muted">{ both } both</span>
+			}
+			if excluded > 0 {
+				<span class="text-xs text-muted" data-testid="skills-excluded-count">{ countLabel(excluded, "excluded", "excluded") } here</span>
 			}
 		} else {
 			<span class="text-xs text-muted">{ assigned } assigned · loading learned skills is off</span>
