@@ -184,6 +184,18 @@ func TestRefactorOutputExact(t *testing.T) {
 	want = `<div class="rounded-box border border-line-translucent bg-base-200/40 p-3 flex flex-col"><label class="label flex items-start gap-2 py-1.5"><input name="skill" type="checkbox" value="summarize-email" checked class="checkbox checkbox-sm mt-0.5"> <span class="min-w-0 whitespace-normal"><span class="block text-sm font-medium">summarize-email</span> <span class="text-muted block text-xs">Condenses threads</span></span></label><label class="label flex items-start gap-2 py-1.5"><input name="skill" type="checkbox" value="recall-memory" class="checkbox checkbox-sm mt-0.5"> <span class="min-w-0 whitespace-normal"><span class="block text-sm font-medium">recall-memory</span> </span></label> </div>`
 	check("checkboxPicker skill checked", got, want)
 
+	// checkboxPicker — a badged row (the agent Skills picker's captured marker)
+	// wraps its title in a flex line so the badge sits beside the name.
+	got = render(checkboxPicker(checkboxPickerProps{
+		Name: "skill", EmptyContent: skillEmptyContent(),
+		LabelClass: "items-start gap-2 py-1.5", CheckboxClass: "checkbox checkbox-sm mt-0.5",
+		TitleClass: "block text-sm font-medium", DescClass: "text-muted block text-xs", WrapTitle: true,
+		Items: skillPickerItemsAnnotated([]Skill{{Name: "support.triage-playbook", Description: "How to triage"}}, nil,
+			func(sk Skill) string { return "learned by this agent" }),
+	}))
+	want = `<div class="rounded-box border border-line-translucent bg-base-200/40 p-3 flex flex-col"><label class="label flex items-start gap-2 py-1.5"><input name="skill" type="checkbox" value="support.triage-playbook" class="checkbox checkbox-sm mt-0.5"> <span class="min-w-0 whitespace-normal"><span class="flex flex-wrap items-center gap-2"><span class="block text-sm font-medium">support.triage-playbook</span><span class="badge gap-1 badge-ghost badge-xs"><span class="">learned by this agent</span></span></span> <span class="text-muted block text-xs">How to triage</span></span></label> </div>`
+	check("checkboxPicker badged row", got, want)
+
 	// checkboxPicker — delegate, modal style (wrap id + empty id)
 	ag := []AgentDefinitionSummary{{Name: "diane"}, {Name: "milo"}}
 	got = render(checkboxPicker(checkboxPickerProps{
