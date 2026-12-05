@@ -80,6 +80,16 @@ func TestWorkObjectClaimAtEnqueueDB(t *testing.T) {
 		`SELECT count(*) FROM kb.agent_runs WHERE subject_object_id = ?::uuid`, objectID).Scan(&runCount))
 	require.Equal(t, 1, runCount, "the losing dispatch must not create a run row")
 
+	// The dispatch job is inserted after the claim, so the losing transaction
+	// must leave no job behind either.
+	var jobCount int
+	require.NoError(t, tdb.DB.QueryRowContext(ctx, `
+		SELECT count(*)
+		FROM kb.agent_run_jobs j
+		JOIN kb.agent_runs r ON r.id = j.run_id
+		WHERE r.subject_object_id = ?::uuid`, objectID).Scan(&jobCount))
+	require.Equal(t, 1, jobCount, "the losing dispatch must not create a dispatch job")
+
 	var leaseCount int
 	require.NoError(t, tdb.DB.QueryRowContext(ctx,
 		`SELECT count(*) FROM kb.work_leases WHERE project_id = ?::uuid AND scope = 'work_object'`,
@@ -116,7 +126,7 @@ func TestWorkObjectClaimAtEnqueueDB(t *testing.T) {
 	// out the TTL. Leave expires_at in the future to prove liveness, not expiry,
 	// is what frees it.
 	_, err = tdb.DB.ExecContext(ctx,
-		`UPDATE kb.agent_runs SET status = 'success', completed_at = now() WHERE id = ?`, retaken.ID)
+		`UPDATE kb.agent_runs SET status = 'completed', completed_at = now() WHERE id = ?`, retaken.ID)
 	require.NoError(t, err)
 	require.NoError(t, tdb.DB.QueryRowContext(ctx, `
 		SELECT count(*) FROM kb.work_leases
@@ -130,7 +140,11 @@ func TestWorkObjectClaimAtEnqueueDB(t *testing.T) {
 	// A live holder keeps its claim even past the TTL: a run parked on a human
 	// can outlive any expiry, and the claim is the record of who holds the
 	// object. The dispatch is refused by the live-run invariant, and the claim
-	// row is not swept out from under the live holder.
+	// row is not swept out from under the live holder. `input-required` is the
+	// status that most often outlives a TTL, so it is the one seeded here.
+	_, err = tdb.DB.ExecContext(ctx,
+		`UPDATE kb.agent_runs SET status = 'input-required' WHERE id = ?`, afterLeak.ID)
+	require.NoError(t, err)
 	_, err = tdb.DB.ExecContext(ctx, `
 		UPDATE kb.work_leases
 		SET expires_at = now() - interval '1 second'
@@ -218,11 +232,14 @@ func TestEnsureWorkObjectClaimDB(t *testing.T) {
 	require.Equal(t, successor, holderOf(objectB))
 
 	// A live holder's claim is left alone and the caller learns it was refused.
+	// The lease is seeded already expired: for an object claim expiry is not a
+	// release path, so a live holder must survive it and the acquire must not
+	// sweep the row out from under it.
 	objectC := uuid.NewString()
 	liveHolder := insertRun("working")
 	_, err = tdb.DB.ExecContext(ctx,
 		`INSERT INTO kb.work_leases (project_id, scope, target_id, slot, holder_run_id, expires_at)
-		 VALUES (?::uuid, 'work_object', ?::uuid, 0, ?::uuid, now() + interval '1 hour')`,
+		 VALUES (?::uuid, 'work_object', ?::uuid, 0, ?::uuid, now() - interval '1 hour')`,
 		projectID, objectC, liveHolder)
 	require.NoError(t, err)
 	contender := insertRun("working")

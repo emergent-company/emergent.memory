@@ -4212,7 +4212,10 @@ func (r *Repository) enqueueWorkRunInTx(ctx context.Context, tx bun.Tx, agentID 
 	if lease := WorkObjectLease(projectID, derefString(o.SubjectObjectID)); lease != nil {
 		if err := acquireWorkLeaseTx(ctx, tx, *lease, run.ID); err != nil {
 			if IsWorkLeaseHeld(err) {
-				return nil, fmt.Errorf("%w: %v", ErrWorkItemBusy, err)
+				// Keep the concrete lease error in the chain as well as the
+				// busy sentinel: callers assert errors.Is(ErrWorkItemBusy) and
+				// some also inspect the holder via IsWorkLeaseHeld.
+				return nil, fmt.Errorf("%w: %w", ErrWorkItemBusy, err)
 			}
 			return nil, fmt.Errorf("claim work object: %w", err)
 		}
