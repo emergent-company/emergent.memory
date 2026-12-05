@@ -137,9 +137,13 @@ func inboxBundleRequiresAction(members []Notification) bool {
 	return false
 }
 
-// inboxPeriod maps a timestamp to its date header: Today, Yesterday, or the
-// month and year. now is injected so the boundary is deterministic in tests. An
-// empty or unparseable timestamp returns "" (no header).
+// inboxPeriod maps a timestamp to its section header: Today, Yesterday, or the
+// specific day for anything older. One day is one section, so a list reads as a
+// dated timeline (ClickUp-style) rather than one long month. The older-day
+// header follows the row date's convention (inboxRowDate): no year inside the
+// current year, the year once it is not. now is injected so the boundary is
+// deterministic in tests. An empty or unparseable timestamp returns "" (no
+// header).
 func inboxPeriod(ts string, now time.Time) string {
 	if ts == "" {
 		return ""
@@ -160,8 +164,10 @@ func inboxPeriod(ts string, now time.Time) string {
 		return "Today"
 	case tDay.Equal(nowDay.AddDate(0, 0, -1)):
 		return "Yesterday"
+	case t.Year() == now.Year():
+		return t.Format("2 Jan")
 	default:
-		return t.Format("January 2006")
+		return t.Format("2 Jan 2006")
 	}
 }
 
@@ -211,4 +217,30 @@ func stampPeriods(rows []inboxDisplayRow, now time.Time) []inboxDisplayRow {
 		}
 	}
 	return rows
+}
+
+// inboxSection is one date group: the header to render above it and the display
+// rows that belong under it. Sections are what the page renders as separate
+// blocks, so a period reads as a titled list rather than a stripe inside one
+// long list. A section with an empty Header (only possible for rows whose
+// timestamp is missing or unparseable) still renders its rows, untitled.
+type inboxSection struct {
+	Header string
+	Rows   []inboxDisplayRow
+}
+
+// inboxSections folds stamped rows into date sections: a row that carries a
+// Header opens the next section, and every row after it joins that section until
+// the next header. Rows are not reordered, so "every row lands in exactly one
+// section" matches the bundle invariant above.
+func inboxSections(rows []inboxDisplayRow) []inboxSection {
+	sections := make([]inboxSection, 0, len(rows))
+	for _, r := range rows {
+		if len(sections) == 0 || r.Header != "" {
+			sections = append(sections, inboxSection{Header: r.Header})
+		}
+		last := &sections[len(sections)-1]
+		last.Rows = append(last.Rows, r)
+	}
+	return sections
 }

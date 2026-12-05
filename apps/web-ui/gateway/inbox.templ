@@ -264,18 +264,25 @@ templ inboxTab(d inboxView, t inboxTabDef) {
 	</a>
 }
 
-// inboxRows is the notification list container inside #inbox-list: date headers
-// interleaved with display rows (bundles or plain notifications), separated by
-// hairlines. divide-y gives every child except the first a top border, so a
-// header and the rows under it are separated without a double border.
+// inboxRows is the notification list inside #inbox-list: one section per date
+// period (Today, Yesterday, then the specific day), each a visible text header
+// with its rows listed under it in their own bordered card. The section split is
+// what makes the timeline read at a glance; divide-y still gives every row inside
+// a card a hairline against its neighbour.
 templ inboxRows(d inboxView) {
 	{{ rows := inboxDisplayRows(d.Notifications, d.Grouping, inboxNow()) }}
-	<div class="rounded-box border-base-content/10 bg-base-100 divide-base-content/5 overflow-hidden border divide-y" data-inbox-list>
-		for _, r := range rows {
-			if r.Header != "" {
-				<div class="bg-base-200/40 px-4 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted">{ r.Header }</div>
-			}
-			@inboxRowEntry(d, r)
+	<div class="flex flex-col gap-6" data-inbox-list>
+		for _, s := range inboxSections(rows) {
+			<section class="flex flex-col gap-2" data-inbox-section>
+				if s.Header != "" {
+					<h2 class="px-1 text-sm font-semibold text-base-content/70">{ s.Header }</h2>
+				}
+				<div class="rounded-box border-base-content/10 bg-base-100 divide-base-content/5 overflow-hidden border divide-y">
+					for _, r := range s.Rows {
+						@inboxRowEntry(d, r)
+					}
+				</div>
+			</section>
 		}
 	</div>
 }
