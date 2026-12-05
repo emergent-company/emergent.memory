@@ -175,13 +175,22 @@ case "$verdict" in
       || echo "warning: could not dispatch merge-guard"
     # The method follows the PR's shape (#1473). Squash is right for a feature,
     # docs, chore or hotfix branch: one linear commit on the base. It is wrong
-    # for the two shapes that exist to carry *ancestry*:
+    # for the shapes that exist to carry *ancestry*:
     #
     #   * `dev -> main` (the promotion). Squashed, `dev`'s commits never join
     #     `main`'s history, the merge base stays where the last unsquashed
     #     promotion left it, and every later promotion re-presents the whole
     #     divergence to a reviewer -- that is #1464: one real change, 102 files
     #     re-reviewed, and the change still had to ship as a hotfix to `main`;
+    #   * a *pinned* promotion -- `chore/promote-* -> main` (#1984). The rig
+    #     opens one when `dev` churns under the review suite: the lane pins a
+    #     SHA on a `chore/promote-*` branch so the head stops moving, and that
+    #     branch still exists only to carry `dev`'s ancestry into `main`. Its
+    #     tip is a single commit, so the merge-commit test below does not see
+    #     it -- squashed, it is the same ancestry loss as the `dev -> main`
+    #     shape, only harder to spot (v0.114.0, #1978). The prefix match is
+    #     deliberate: a hotfix (`fix/*`) targeting `main` is a real linear
+    #     change and stays squashed;
     #   * any PR whose head *tip* is itself a merge commit -- the `main -> dev`
     #     merge-back that is the cheap way out of a squashed promotion. Squash
     #     keeps the tree and deletes the ancestry the PR was opened to add, so
@@ -192,7 +201,7 @@ case "$verdict" in
     base=$(gh pr view "$PR" --repo "$REPO" --json baseRefName --jq '.baseRefName')
     head_ref=$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq '.headRefName')
     method=--squash
-    if [[ "$base" == main && "$head_ref" == dev ]]; then
+    if [[ "$base" == main && ( "$head_ref" == dev || "$head_ref" == chore/promote* ) ]]; then
       method=--merge
     else
       parents=$(gh api "repos/${REPO}/commits/${head}" --jq '.parents | length' 2>/dev/null || true)

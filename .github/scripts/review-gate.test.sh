@@ -20,6 +20,8 @@
 #   * an *unlisted* App (`[bot]` login or `user.type: Bot`) is never a trusted
 #     human either -- it is advisory, so it neither arms nor disarms (#1219);
 #   * a stale marker or an unmarked comment does nothing;
+#   * a *pinned* promotion (`chore/promote-* -> main`, single-parent tip) arms as
+#     a merge commit, and a hotfix (`fix/* -> main`) still squashes (#1984);
 #   * an unreadable or empty head parent count fails closed to `--squash` -- the
 #     method must never drift to a merge commit because a read broke -- and a
 #     non-numeric count arms nothing at all (#1477).
@@ -385,6 +387,32 @@ if ((status == 0)) || armed || disarmed || release_started; then
   bad "a non-numeric head shape arms nothing and fails the run (#1477) (exit ${status})"
 else
   ok "a non-numeric head shape arms nothing and fails the run (#1477)"
+fi
+
+# 25. A PINNED PROMOTION arms as a MERGE COMMIT (#1984). When `dev` churns under
+#     the review suite the lane pins the promotion SHA to a `chore/promote-*`
+#     branch and opens `chore/promote-* -> main`. That branch exists only to
+#     carry `dev`'s ancestry into `main`, but its tip is a single commit, so the
+#     merge-commit test above does not see it: squashed it recorded no ancestry
+#     and v0.114.0 (#1978) left `dev` outside `main`'s history again.
+run_case "$BOT" MEMBER 357094646 "$(comment "$HEAD" MERGE)" \
+  GH_STUB_BASE=main GH_STUB_HEAD_REF=chore/promote-v0.114.0 GH_STUB_PARENTS=1 \
+  BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
+if ((status != 0)) || ! armed_merge || armed_squash; then
+  bad "a pinned chore/promote-* -> main promotion arms --merge (#1984) (exit ${status})"
+else
+  ok "a pinned chore/promote-* -> main promotion arms --merge (#1984)"
+fi
+
+# 26. ... and the exception stays narrow: a hotfix targeting `main` is a real
+#     linear change, not a carrier of ancestry, so it still squashes (#1984).
+run_case "$BOT" MEMBER 357094646 "$(comment "$HEAD" MERGE)" \
+  GH_STUB_BASE=main GH_STUB_HEAD_REF=fix/urgent-thing GH_STUB_PARENTS=1 \
+  BOT_LOGINS="$BOT" TRUSTED_IDS="$ALLOW"
+if ((status != 0)) || ! armed_squash || armed_merge; then
+  bad "a fix/* -> main hotfix still arms --squash (#1984) (exit ${status})"
+else
+  ok "a fix/* -> main hotfix still arms --squash (#1984)"
 fi
 
 if ((fail)); then
