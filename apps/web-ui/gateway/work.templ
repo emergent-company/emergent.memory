@@ -177,14 +177,14 @@ templ workExecFilterTrigger(data workData) {
 }
 
 // workBoardTypeIdentity folds the per-type block header into one compact identity
-// line: the type tile, its label and its filtered item count. The page draws one
-// type, so there is no block header to repeat per matrix.
+// line: the type tile and its label. The page draws one type, so the tab above
+// already names it and carries its workload count; printing a second number here
+// repeated the same figure (#2001).
 templ workBoardTypeIdentity(data workData) {
 	{{ t := workTypeByName(data.BoardTypes, data.SelectedType) }}
 	<header class="mb-2 flex shrink-0 items-center gap-2" data-testid={ "work-type-" + data.SelectedType }>
 		@typeIconTile(compiledTypeIcon(t), compiledTypeColor(t), typeIconTileCompact)
 		<span class="text-sm font-semibold">{ workTypeLabel(t, data.SelectedType) }</span>
-		<span class="font-mono text-[11px] text-muted-faint">{ strconv.Itoa(data.Matrix.Total) }</span>
 	</header>
 }
 
