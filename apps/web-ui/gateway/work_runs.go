@@ -203,14 +203,7 @@ func boardRunDuration(run WorkItemRun) string {
 // stuck item looked identical on the board — both read "queued" for as long as
 // anyone stared at them. "queued · 49m" is the observation that separates them.
 func workCardRunLabel(it WorkItem) string {
-	state := workCardRunStatusLabel(it.LatestRunStatus)
-	// A run row is submitted and its job pending in one transaction; claiming is
-	// what flips the job to processing, and the run row follows. So a submitted
-	// run that no longer counts as queued is executing, and the chip says so
-	// rather than repeating the stale state.
-	if state == "queued" && !it.LatestRunQueued {
-		state = "running"
-	}
+	state := workCardRunState(it)
 	// Only the two states where elapsed time is an execution signal carry it: a
 	// queued item's wait and a running item's runtime. A paused run's age is how
 	// long it has been waiting for a human, which is a different question and
@@ -222,6 +215,43 @@ func workCardRunLabel(it WorkItem) string {
 		}
 	}
 	return state
+}
+
+// workCardRunState is the state the card's run chip says out loud. A run row is
+// submitted and its job pending in one transaction; claiming is what flips the
+// job to processing, and the run row follows. So a submitted run that no longer
+// counts as queued is executing, and the chip says so rather than repeating the
+// stale state.
+func workCardRunState(it WorkItem) string {
+	state := workCardRunStatusLabel(it.LatestRunStatus)
+	if state == "queued" && !it.LatestRunQueued {
+		state = "running"
+	}
+	return state
+}
+
+// workCardRunTooltip is the run badge's hover text: the status detail the short
+// label cannot carry. The label already names the state, so the tooltip only
+// appears when there is something extra to say — who is executing the item, why
+// a run paused, or that a retry is already scheduled. An empty return means no
+// title attribute at all rather than an empty tooltip (#2003).
+func workCardRunTooltip(it WorkItem) string {
+	if workRunNeedsInput(it.LatestRunStatus) {
+		return "Run paused — waiting for your response"
+	}
+	if it.NextRunAt != "" && it.LatestRunStatus == runStatusSubmitted {
+		return "Retry scheduled — a new run starts automatically"
+	}
+	switch workCardRunState(it) {
+	case "running":
+		if it.LatestRunAgentName != "" {
+			return it.LatestRunAgentName + " is working on this now"
+		}
+		return "An agent is working on this now"
+	case "queued":
+		return "Queued — waiting for an agent to pick this up"
+	}
+	return ""
 }
 
 // workWaitLabel renders an elapsed duration compactly: "45s", "49m", "2h 5m".

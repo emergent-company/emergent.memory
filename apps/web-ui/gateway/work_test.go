@@ -330,8 +330,8 @@ func TestBuildWorkMatrixCancelledLaneShowsEvenWhenUndeclared(t *testing.T) {
 // TestBuildWorkMatrixDefaultLanesHaveNoInProgress pins the retired lane. A
 // worker's claim is an assertion, not a status write, so nothing ever sets
 // in_progress; the lane only ever held items a human dragged there before the
-// reaper moved them back. Liveness is the card's spinner instead, so a type that
-// declares no statuses must not be offered the lane at all.
+// reaper moved them back. Liveness is the card's glowing run dot instead, so a
+// type that declares no statuses must not be offered the lane at all.
 func TestBuildWorkMatrixDefaultLanesHaveNoInProgress(t *testing.T) {
 	m := buildWorkMatrix("Task", nil, &CompiledSchemaTypes{ObjectTypes: []CompiledType{
 		{Name: "Task", BoardEnabled: true},
@@ -350,10 +350,11 @@ func TestBuildWorkMatrixDefaultLanesHaveNoInProgress(t *testing.T) {
 	}
 }
 
-// TestWorkCardBusySpinner pins liveness on the card: the column already says
-// where the item is, so the card carries an animated spinner only while a live
-// run owns it — and the agent chip beside it names who.
-func TestWorkCardBusySpinner(t *testing.T) {
+// TestWorkCardFooterRunBadge pins issue #2003's card feedback: the execution and
+// assignee chips sit in a rule-separated footer, the run state is an outline
+// badge whose own dot glows while a run is live (no separate spinner), and run
+// status the short label cannot carry rides on the badge as a tooltip.
+func TestWorkCardFooterRunBadge(t *testing.T) {
 	busy := renderHTML(t, workCard(WorkItem{
 		CanonicalID:        "card-1",
 		Type:               "GitHubIssue",
@@ -363,24 +364,63 @@ func TestWorkCardBusySpinner(t *testing.T) {
 		LatestRunAgentName: "coding",
 	}, workData{}))
 	for _, want := range []string{
+		`data-testid="work-card-footer-card-1"`,
 		`data-testid="work-card-busy-card-1"`,
-		"lucide--loader-circle",
-		"animate-spin",
-		`title="An agent is working on this"`,
+		"border-t",
+		"badge-outline",
+		"work-run-badge",
+		`title="coding is working on this now"`,
 		"coding",
 	} {
 		if !strings.Contains(busy, want) {
-			t.Errorf("working card missing %q", want)
+			t.Errorf("working card missing %q:\n%s", want, busy)
 		}
+	}
+	if strings.Contains(busy, "lucide--loader-circle") || strings.Contains(busy, "animate-spin") {
+		t.Errorf("a live run's dot replaces the spinner; the card must not render one:\n%s", busy)
+	}
+
+	// A paused run is live, so its chip shows, but it is not executing: no glow,
+	// and the reason for the pause is the tooltip.
+	paused := renderHTML(t, workCard(WorkItem{
+		CanonicalID:     "card-2",
+		Type:            "GitHubIssue",
+		Status:          "ready",
+		LatestRunStatus: "input-required",
+	}, workData{}))
+	if !strings.Contains(paused, `title="Run paused — waiting for your response"`) {
+		t.Errorf("paused card missing its tooltip:\n%s", paused)
+	}
+	if strings.Contains(paused, "work-run-badge") {
+		t.Errorf("a paused run is not executing; its dot must not glow:\n%s", paused)
+	}
+
+	// A scheduled retry is additional status: it belongs in the tooltip, not in
+	// a second badge repeating the run state.
+	retry := renderHTML(t, workCard(WorkItem{
+		CanonicalID:     "card-3",
+		Type:            "GitHubIssue",
+		Status:          "ready",
+		LatestRunStatus: "submitted",
+		LatestRunQueued: true,
+		NextRunAt:       "2026-12-05T17:00:00Z",
+	}, workData{}))
+	if !strings.Contains(retry, `title="Retry scheduled — a new run starts automatically"`) {
+		t.Errorf("retry card missing its tooltip:\n%s", retry)
+	}
+	if strings.Contains(retry, ">retry scheduled<") {
+		t.Errorf("the retry note belongs in the tooltip, not a second badge:\n%s", retry)
 	}
 
 	idle := renderHTML(t, workCard(WorkItem{
-		CanonicalID: "card-2",
+		CanonicalID: "card-4",
 		Type:        "GitHubIssue",
 		Status:      "ready",
 	}, workData{}))
-	if strings.Contains(idle, "lucide--loader-circle") {
-		t.Error("an idle card must not carry the busy spinner")
+	for _, unwanted := range []string{"work-card-run-", "work-run-badge", "badge-outline"} {
+		if strings.Contains(idle, unwanted) {
+			t.Errorf("an idle card must not carry a run badge (%q):\n%s", unwanted, idle)
+		}
 	}
 }
 

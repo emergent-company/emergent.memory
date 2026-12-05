@@ -602,6 +602,30 @@ main#main-content {
   50% { opacity: 1; }
 }
 
+/* Work card footer run badge (#2003). The badge is outline-only so the footer
+   reads as state rather than a filled chip; while a run is live its status dot
+   becomes the liveness signal — a slow glow, hardware-LED style — replacing the
+   spinner that used to sit beside the badge. */
+.work-run-badge > .status {
+  animation: work-run-led 1.8s ease-in-out infinite;
+}
+@keyframes work-run-led {
+  0%, 100% {
+    opacity: 0.55;
+    box-shadow: 0 0 0.15rem color-mix(in oklab, currentColor 35%, transparent);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 0.45rem 0.1rem color-mix(in oklab, currentColor 60%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .work-run-badge > .status {
+    animation: none;
+    opacity: 1;
+  }
+}
+
 /* Session-start line — the transcript's own heading. It sits above the first
    message (the transcript is bottom-anchored, so it scrolls with the history
    rather than pinning to the pane). chat.js fills the <time> in the reader's

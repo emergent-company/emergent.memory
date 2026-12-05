@@ -321,42 +321,72 @@ templ workCard(it WorkItem, data workData) {
 			}
 		</div>
 		@workAttentionStrip(it)
-		<div class="mt-1.5 flex flex-wrap items-center gap-2">
-			// Liveness: the column already says where the item is; this says an
-			// agent is executing it right now. The agent chip beside it names
-			// who, so the spinner itself is decorative.
-			if it.IsWorking {
-				<span class="inline-flex shrink-0 items-center" title="An agent is working on this" aria-hidden="true" data-testid={ "work-card-busy-" + it.CanonicalID }>
-					@ui.IconSpan("lucide--loader-circle", "size-3 animate-spin")
-				</span>
-			}
-			if runAgent != "" {
-				@workPersonChip(runAgent)
-			}
-			// The run chip is state, not progress: it renders whenever a run is
-			// live, including a paused one, so "needs input" is visible even when
-			// IsWorking has not caught up with the run row. The label is humanised
-			// (the wire values are "input-required" / "submitted") and the card
-			// says "paused" where the preview spells out "needs input".
-			if showRunStatus {
-				@ui.Badge(ui.BadgeProps{Label: workCardRunLabel(it), Variant: workRunStatusIntent(it.LatestRunStatus), Size: ui.BadgeSizeXS, Dot: true})
-			}
-			if it.Assignee != "" && it.Assignee != runAgent {
-				@workPersonChip(it.Assignee)
-			}
-			// The agent chip in this slot is the effective assignee while a run
-			// owns the item: trigger-dispatched work leaves the object's own
-			// Assignee empty, so rendering the empty state beside the agent read
-			// as "assigned to agent" and "Unassigned" at the same time.
-			if it.Assignee == "" && runAgent == "" {
-				@workUnassignedChip()
-			}
-			if it.NextRunAt != "" && it.LatestRunStatus == runStatusSubmitted {
-				@ui.Badge(ui.BadgeProps{Label: "retry scheduled", Variant: ui.BadgeWarning, Size: ui.BadgeSizeXS})
-			}
-		</div>
+		@workCardFooter(it, runAgent, showRunStatus)
 	</div>
 }
+
+
+// workCardFooter is the card's bottom strip. It is divided from the identity
+// and attention content by a rule that spans the full card width — the negative
+// inline margins cancel the card's p-2 — so the card reads as "what this is"
+// above, "who is on it and where the run is" below (#2003).
+templ workCardFooter(it WorkItem, runAgent string, showRunStatus bool) {
+	<div class="-mx-2 -mb-2 mt-2 flex flex-wrap items-center gap-2 rounded-b-field border-t border-base-content/10 px-2 pb-2 pt-1.5" data-testid={ "work-card-footer-" + it.CanonicalID }>
+		if runAgent != "" {
+			@workPersonChip(runAgent)
+		}
+		// The run chip is state, not progress: it renders whenever a run is
+		// live, including a paused one, so "needs input" is visible even when
+		// IsWorking has not caught up with the run row. The label is humanised
+		// (the wire values are "input-required" / "submitted") and the card
+		// says "paused" where the preview spells out "needs input".
+		if showRunStatus {
+			@workCardRunBadge(it)
+		}
+		if it.Assignee != "" && it.Assignee != runAgent {
+			@workPersonChip(it.Assignee)
+		}
+		// The agent chip in this slot is the effective assignee while a run
+		// owns the item: trigger-dispatched work leaves the object's own
+		// Assignee empty, so rendering the empty state beside the agent read
+		// as "assigned to agent" and "Unassigned" at the same time.
+		if it.Assignee == "" && runAgent == "" {
+			@workUnassignedChip()
+		}
+	</div>
+}
+
+// workCardRunBadge renders the footer's run state. It is an outline badge so the
+// footer reads as state rather than a filled chip, and a live run's status dot
+// is given the glowing treatment instead of a separate spinner: the dot is the
+// state, so animating it keeps one signal per fact. Extra run status the short
+// label cannot spell out (who is running it, why it paused, a scheduled retry)
+// rides on the badge as a hover tooltip (#2003).
+templ workCardRunBadge(it WorkItem) {
+	{{ attrs := templ.Attributes{"data-testid": "work-card-run-" + it.CanonicalID}
+	if it.IsWorking {
+		attrs["data-testid"] = "work-card-busy-" + it.CanonicalID
+	}
+	if tip := workCardRunTooltip(it); tip != "" {
+		attrs["title"] = tip
+	}
+	class := ""
+	if it.IsWorking {
+		class = "work-run-badge"
+	} }}
+	@components.BadgeWithClass(components.BadgeWithClassProps{
+		BadgeProps: ui.BadgeProps{
+			Label:   workCardRunLabel(it),
+			Variant: workRunStatusIntent(it.LatestRunStatus),
+			Style:   ui.BadgeStyleOutline,
+			Size:    ui.BadgeSizeXS,
+			Dot:     true,
+			Attrs:   attrs,
+		},
+		Class: class,
+	})
+}
+
 
 // workAttentionStrip is the card-level "this stopped and nobody is on it"
 // state. It is rendered from the existing latest-run failure class — no new
