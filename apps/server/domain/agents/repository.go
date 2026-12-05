@@ -2706,6 +2706,20 @@ func (r *Repository) UpdateDefinition(ctx context.Context, def *AgentDefinition)
 	return err
 }
 
+// EnableAutoLoadSkills turns on the learned-skill loader for one definition.
+// It is a single-column update on purpose: accepting a capture must not
+// rewrite the rest of a definition, and it must not race the settings form,
+// which posts every unchanged field back on each save.
+func (r *Repository) EnableAutoLoadSkills(ctx context.Context, projectID, agentID string) error {
+	_, err := r.db.NewUpdate().
+		Model((*AgentDefinition)(nil)).
+		Set("auto_load_skills = true").
+		Set("updated_at = ?", time.Now()).
+		Where("id = ? AND project_id = ?", agentID, projectID).
+		Exec(ctx)
+	return err
+}
+
 // DeleteDefinition deletes an agent definition by ID.
 func (r *Repository) DeleteDefinition(ctx context.Context, id string) error {
 	_, err := r.db.NewDelete().

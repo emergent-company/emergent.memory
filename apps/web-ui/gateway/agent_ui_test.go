@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -3349,5 +3350,368 @@ func TestUIAgentSandboxPreservesUncarriedFields(t *testing.T) {
 	}
 	if f.sandboxConfig.RunMode != "" || f.sandboxConfig.OutputProxy != "sqz" {
 		t.Errorf("behaviour selects not applied (run_mode %q, output_proxy %q)", f.sandboxConfig.RunMode, f.sandboxConfig.OutputProxy)
+	}
+}
+
+// TestRenderAgentSkillsLearnedSection pins the Skills page's union: assigned
+// plus learned, counted once, with the learned rows carrying their provenance
+// and a per-agent exclusion that never touches the other rows.
+func TestRenderAgentSkillsLearnedSection(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+	f := &fakeMemory{
+		defs: map[string]*AgentDefinition{
+			"a1": {
+				ID:             "a1",
+				Name:           "Support Triage",
+				Skills:         []string{"support-triage.triage-playbook"},
+				AutoLoadSkills: boolPtr(true),
+				SkillCapture:   &AgentSkillCapture{ExcludedSkills: []string{"support-triage.legacy-macros"}},
+			},
+		},
+		skills: []Skill{
+			{
+				Name:      "support-triage.triage-playbook",
+				CreatedAt: "2026-11-20T10:00:00Z",
+				Metadata:  &SkillMetadata{Author: "Support Triage", RunID: "r_8f21"},
+			},
+			{Name: "support-triage.refund-policy", CreatedAt: "2026-11-25T10:00:00Z"},
+			{Name: "support-triage.legacy-macros"},
+			{Name: "coding.migration-notes", Metadata: &SkillMetadata{CreatedBy: "agent", Author: "coding"}},
+		},
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/agents/:id/settings/:section", s.uiAgentSettingsSection)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/settings/skills", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+
+	for _, want := range []string{
+		`data-testid="skills-load-summary"`,
+		// assigned (1) + learned-and-on (1), with triage-playbook counted once.
+		"2 skills on every run",
+		"1 assigned",
+		"3 learned by this agent",
+		"1 both",
+		// The excluded row is not part of the "on every run" total, and the
+		// summary says so instead of leaving the arithmetic to the reader.
+		`data-testid="skills-excluded-count"`,
+		"1 excluded here",
+		`data-testid="skills-learned"`,
+		// Every rendered learned skill submits its name, so the applier can
+		// diff what is still switched on.
+		`name="learnedKnown" value="support-triage.refund-policy"`,
+		`name="learnedKnown" value="support-triage.legacy-macros"`,
+		// The excluded one is off; the on one is on.
+		`name="learnedSkill" value="support-triage.refund-policy"`,
+		`value="support-triage.legacy-macros" class="checkbox checkbox-sm"`,
+		`value="support-triage.refund-policy" class="checkbox checkbox-sm" checked`,
+		// An assigned skill is not switchable: it submits a kept value instead.
+		`name="learnedSkill" value="support-triage.triage-playbook"`,
+		"also assigned",
+		"excluded",
+		"Learned by Support Triage",
+		"run r_8f21",
+		"20 Nov 2026",
+		// A row with no author/run metadata still says what the date means.
+		"Learned 25 Nov 2026",
+		// The master switch lives with the learned skills, and accepting a
+		// capture is what turns it on — no second configuration step.
+		`data-testid="learned-autoload"`,
+		"Available on every run",
+		`name="learnedManaged" value="1"`,
+		// Another agent's capture is pickable here and names its author.
+		"learned by coding",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("learned section missing %q", want)
+		}
+	}
+	if strings.Contains(body, `value="support-triage.legacy-macros" class="checkbox checkbox-sm" checked`) {
+		t.Error("an excluded learned skill must render switched off")
+	}
+	// Another agent's skill is neither learned nor assigned here.
+	if strings.Contains(body, `name="learnedKnown" value="coding.migration-notes"`) {
+		t.Error("another agent's learned skill must not appear in this agent's learned set")
+	}
+}
+
+// TestSkillLoadSummaryIsLoadingAware pins the two counts the summary must not
+// overstate: an excluded learned skill is not "on every run", and with the
+// master switch off a learned-but-unassigned skill does not load at all.
+func TestSkillLoadSummaryIsLoadingAware(t *testing.T) {
+	on, off := true, false
+	all := []Skill{
+		{Name: "support-triage.triage-playbook"},
+		{Name: "support-triage.refund-policy"},
+		{Name: "support-triage.legacy-macros"},
+	}
+	withExclusion := &AgentDefinition{
+		Name:           "Support Triage",
+		AutoLoadSkills: &on,
+		Skills:         []string{"support-triage.triage-playbook"},
+		SkillCapture:   &AgentSkillCapture{ExcludedSkills: []string{"support-triage.legacy-macros"}},
+	}
+	total, assigned, learned, both, excluded, union := skillLoadSummary(all, withExclusion)
+	if total != 2 || assigned != 1 || learned != 3 || both != 1 || excluded != 1 {
+		t.Errorf("with-exclusion = total %d, assigned %d, learned %d, both %d, excluded %d; want 2,1,3,1,1", total, assigned, learned, both, excluded)
+	}
+	if len(union) != 2 {
+		t.Errorf("union = %v; want the assigned skill and the one learned skill left on", union)
+	}
+
+	loadingOff := &AgentDefinition{
+		Name:           "Support Triage",
+		AutoLoadSkills: &off,
+		Skills:         []string{"support-triage.triage-playbook"},
+	}
+	total, assigned, learned, _, _, union = skillLoadSummary(all, loadingOff)
+	if total != 1 || assigned != 1 || learned != 3 {
+		t.Errorf("loading-off = total %d, assigned %d, learned %d; want 1,1,3", total, assigned, learned)
+	}
+	if len(union) != 1 || union[0] != "support-triage.triage-playbook" {
+		t.Errorf("loading-off union = %v; want only the assigned skill", union)
+	}
+}
+
+// TestAgentSkillPrefixMatchesServerTruncation pins the 40-character cap the
+// server applies in skills.SlugifyAgentName. Without it, every learned row for
+// a long-named agent hides and its switches become unreachable.
+func TestAgentSkillPrefixMatchesServerTruncation(t *testing.T) {
+	long := strings.Repeat("a", 46)
+	if got := agentSkillPrefix(long); got != strings.Repeat("a", 40)+"." {
+		t.Errorf("prefix = %q (len %d); want the first 40 characters and a dot", got, len(got))
+	}
+	// A separator landing on the cut is trimmed, matching the server.
+	withDash := strings.Repeat("a", 39) + "-" + strings.Repeat("b", 10)
+	if got := agentSkillPrefix(withDash); got != strings.Repeat("a", 39)+"." {
+		t.Errorf("prefix = %q; want the trailing dash trimmed at the cut", got)
+	}
+}
+
+// TestUIAgentUpdateSkillsLearnedExclusions pins the exclusion diff: the form
+// posts what it rendered and what is still switched on, and the difference is
+// stored. A form without the management marker leaves the stored list alone.
+func TestUIAgentUpdateSkillsLearnedExclusions(t *testing.T) {
+	f := &fakeMemory{
+		defs: map[string]*AgentDefinition{
+			"a1": {ID: "a1", Name: "Support Triage", SkillCapture: &AgentSkillCapture{ExcludedSkills: []string{"stale.one"}}},
+		},
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.POST("/agents/:id/settings/skills", s.uiAgentUpdateSkills)
+
+	post := func(body string) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/agents/a1/settings/skills", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		e.ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303 (%s)", rec.Code, rec.Body.String())
+		}
+	}
+
+	post("learnedManaged=1&learnedKnown=stale.one&learnedKnown=stale.two&learnedSkill=stale.one&autoLoadSkills=false&skillCaptureMode=")
+	if f.updatedAgent == nil || f.updatedAgent.SkillCapture == nil {
+		t.Fatal("skills save did not reach the definition")
+	}
+	if got, want := f.updatedAgent.SkillCapture.ExcludedSkills, []string{"stale.two"}; !slices.Equal(got, want) {
+		t.Errorf("ExcludedSkills = %v, want %v", got, want)
+	}
+
+	// A partial caller (no learnedManaged) must not wipe the stored list.
+	f.updatedAgent.SkillCapture.ExcludedSkills = []string{"keep.me"}
+	post("autoLoadSkills=false&skillCaptureMode=")
+	if got, want := f.updatedAgent.SkillCapture.ExcludedSkills, []string{"keep.me"}; !slices.Equal(got, want) {
+		t.Errorf("ExcludedSkills after unmanaged save = %v, want %v", got, want)
+	}
+}
+
+// TestRenderAgentSkillsLoadsAndProposals pins the three reads the Skills page
+// adds on top of the union: per-skill load numbers (project window), the
+// pending-capture banner for this agent only, and the picker's "learned by
+// this agent" badge. A failed insights read must render a dash, never a claim
+// that the skill never loaded.
+func TestRenderAgentSkillsLoadsAndProposals(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+	f := &fakeMemory{
+		defs: map[string]*AgentDefinition{
+			"a1": {
+				ID: "a1", Name: "Support Triage", AutoLoadSkills: boolPtr(true),
+				Skills:       []string{"support-triage.triage-playbook"},
+				SkillCapture: &AgentSkillCapture{Mode: sp("suggest")},
+			},
+		},
+		skills: []Skill{
+			{Name: "support-triage.triage-playbook"},
+			{Name: "support-triage.refund-policy"},
+			{Name: "support-triage.legacy-macros"},
+			{Name: "summarize-email"},
+		},
+		skillInsights: &SkillInsights{BySkill: []SkillLoadBySkill{
+			{Name: "support-triage.triage-playbook", Loads: 12, LastLoadedAt: "2026-12-02T09:00:00Z"},
+			{Name: "summarize-email", Loads: 4, LastLoadedAt: "2026-12-03T09:00:00Z"},
+		}},
+		skillProposals: []SkillCaptureProposal{
+			{ID: "p1", AgentID: "a1", Name: "support-triage.refund-exception", Status: "pending"},
+			// Another agent's capture must not appear on this page.
+			{ID: "p2", AgentID: "a2", Name: "coding.migration-notes", Status: "pending"},
+		},
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/agents/:id/settings/:section", s.uiAgentSettingsSection)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/settings/skills", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+
+	for _, want := range []string{
+		// 1 of the union's 3 skills (the assigned one) loaded in the window.
+		`data-testid="skills-loaded-30d">1 loaded in the last 30 days`,
+		// Per-row numbers, and the excluded-but-never-loaded row as a claim.
+		"12 loads · last",
+		"not loaded in 30 days",
+		// The banner names this agent's capture and none of the other agent's.
+		`data-testid="skills-proposals"`,
+		"1 proposal waiting",
+		"support-triage.refund-exception",
+		`href="/skills?status=pending"`,
+		// The picker labels the captures so a prefixed library row is explained.
+		"learned by this agent",
+		// The assigned header carries the library ratio.
+		"1 of 4",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("skills page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "coding.migration-notes") {
+		t.Error("another agent's pending proposal must not appear on this agent's page")
+	}
+}
+
+// TestRenderAgentSkillsInsightsUnavailable pins the dash: a failed insights
+// read says nothing about a skill's loads, and the window chip is omitted
+// rather than shown as zero.
+func TestRenderAgentSkillsInsightsUnavailable(t *testing.T) {
+	f := &fakeMemory{
+		defs: map[string]*AgentDefinition{
+			"a1": {ID: "a1", Name: "diane", Skills: []string{"recall-memory"}},
+		},
+		skills:      []Skill{{Name: "recall-memory"}, {Name: "diane.refund-policy"}},
+		insightsErr: errors.New("insights down"),
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.GET("/agents/:id/settings/:section", s.uiAgentSettingsSection)
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/a1/settings/skills", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+
+	if strings.Contains(body, `data-testid="skills-loaded-30d"`) {
+		t.Error("a failed insights read must not render the window chip")
+	}
+	if strings.Contains(body, "not loaded in 30 days") || strings.Contains(body, "never loaded") {
+		t.Error("a failed insights read must not claim a skill never loaded")
+	}
+	if !strings.Contains(body, `data-testid="skill-loads">—`) {
+		t.Error("a failed insights read must render a dash for the load cell")
+	}
+}
+
+// TestUIAgentUpdateSkillsWithNoCaptureBlob is the regression for the nil
+// dereference that made the Skills page 500 for the most common agent: one that
+// inherits the project capture policy and so has no per-agent capture blob. The
+// learned section posts an exclusion list on the same save, which used to write
+// through the nil pointer before it was initialised.
+func TestUIAgentUpdateSkillsWithNoCaptureBlob(t *testing.T) {
+	f := &fakeMemory{
+		defs: map[string]*AgentDefinition{
+			"a1": {ID: "a1", Name: "Support Triage"},
+		},
+	}
+	s := &Server{cfg: Config{DefaultAgent: "memory"}, memory: f}
+	e := echo.New()
+	e.POST("/agents/:id/settings/skills", s.uiAgentUpdateSkills)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/agents/a1/settings/skills",
+		strings.NewReader("learnedManaged=1&learnedKnown=support-triage.refund-policy&autoLoadSkills=true&skillCaptureMode="))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303 (%s)", rec.Code, rec.Body.String())
+	}
+	if f.updatedAgent == nil || f.updatedAgent.SkillCapture == nil {
+		t.Fatal("saving the skills page must create the capture blob")
+	}
+	if got, want := f.updatedAgent.SkillCapture.ExcludedSkills, []string{"support-triage.refund-policy"}; !slices.Equal(got, want) {
+		t.Errorf("ExcludedSkills = %v, want %v", got, want)
+	}
+	if f.updatedAgent.AutoLoadSkills == nil || !*f.updatedAgent.AutoLoadSkills {
+		t.Error("the header switch must post autoLoadSkills")
+	}
+}
+
+// TestAgentSkillsFormKeepsAutoloadSwitchWhenLibraryUnreadable pins that the
+// master switch belongs to the agent, not the skill list: a failed /skills read
+// must still render and save it, and must not post the learnedManaged marker
+// (which would rebuild — and so wipe — an exclusion list it never saw).
+func TestAgentSkillsFormKeepsAutoloadSwitchWhenLibraryUnreadable(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+	html := renderHTML(t, agentSkillsSettingsForm(agentSettingsData{
+		Section:     sectionSkills,
+		Agent:       &AgentDefinition{ID: "a1", Name: "diane", AutoLoadSkills: boolPtr(true)},
+		SkillsKnown: false,
+	}))
+	for _, want := range []string{`data-testid="learned-autoload"`, "Available on every run", "The skill library could not be read"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("skills form missing %q when the library read failed", want)
+		}
+	}
+	if !inputIsChecked(html, "agent-settings-autoload-skills") {
+		t.Error("the switch must still render its stored state")
+	}
+	if strings.Contains(html, `name="learnedManaged"`) {
+		t.Error("a failed library read must not post the exclusion-management marker")
+	}
+}
+
+// TestSkillCapturedBadgeNamesTheAuthor pins the cross-agent half of the promise:
+// a capture stays in the library, another agent can pick it, and the row says
+// who learned it instead of leaving an unexplained prefix.
+func TestSkillCapturedBadgeNamesTheAuthor(t *testing.T) {
+	agent := &AgentDefinition{ID: "a1", Name: "Support Triage"}
+	cases := []struct {
+		name string
+		sk   Skill
+		want string
+	}{
+		{"own capture", Skill{Name: "support-triage.refund-policy"}, "learned by this agent"},
+		{"own capture with author", Skill{Name: "support-triage.refund-policy", Metadata: &SkillMetadata{CreatedBy: "agent", Author: "Support Triage"}}, "learned by this agent"},
+		{"another agent's capture", Skill{Name: "coding.migration-notes", Metadata: &SkillMetadata{CreatedBy: "agent", Author: "coding"}}, "learned by coding"},
+		{"captured without an author", Skill{Name: "imported.thing", Metadata: &SkillMetadata{CreatedBy: "agent"}}, "learned skill"},
+		{"hand-written skill", Skill{Name: "summarize-email"}, ""},
+	}
+	for _, tc := range cases {
+		if got := skillCapturedBadge(agent, tc.sk); got != tc.want {
+			t.Errorf("%s: skillCapturedBadge = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := skillCapturedBadge(nil, Skill{Name: "support-triage.x", Metadata: &SkillMetadata{CreatedBy: "agent", Author: "x"}}); got != "learned by x" {
+		t.Errorf("nil agent: badge = %q, want the author", got)
 	}
 }
