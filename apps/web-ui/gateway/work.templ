@@ -199,11 +199,16 @@ templ workBoardTypeIdentity(data workData) {
 // The header grid is a separate row from the lane grid so the status headers stay
 // put while each lane is its own vertical scroll region (data-board-scroll-key is
 // what app.js uses to restore the offset across a live morph).
+//
+// Both grids use the same one-track-per-column template and grid-flow-col
+// (grid-auto-flow: column) so a column can only ever extend the row sideways,
+// never wrap onto a second row under the first column (#1987). The matrix's
+// overflow-x-auto then scrolls the row once the 280px floors no longer fit.
 templ workMatrixView(m workMatrix, data workData) {
 	{{ cols := m.Columns
 	columns := "repeat(" + strconv.Itoa(len(cols)) + ", minmax(17.5rem, 1fr))" }}
 	<div class="hidden min-h-0 flex-1 flex-col overflow-x-auto overscroll-x-contain rounded-box border border-base-content/10 md:flex" data-work-matrix data-work-columns={ workColumnStatusList(cols) }>
-		<div class="grid shrink-0 gap-px bg-base-200" data-work-board-grid style={ "grid-template-columns: " + columns }>
+		<div class="grid shrink-0 grid-flow-col gap-px bg-base-200" data-work-board-grid style={ "grid-template-columns: " + columns }>
 			for _, col := range cols {
 				<div class="relative flex items-center gap-1.5 bg-base-200 px-3 py-2">
 					<span class={ "size-2 shrink-0 rounded-full " + workStatusDotClass(col.Status) } aria-hidden="true"></span>
@@ -213,7 +218,7 @@ templ workMatrixView(m workMatrix, data workData) {
 				</div>
 			}
 		</div>
-		<div class="grid min-h-0 flex-1 gap-px bg-base-200" data-work-board-grid style={ "grid-template-columns: " + columns + "; grid-template-rows: minmax(0, 1fr);" }>
+		<div class="grid min-h-0 flex-1 grid-flow-col gap-px bg-base-200" data-work-board-grid style={ "grid-template-columns: " + columns + "; grid-template-rows: minmax(0, 1fr);" }>
 			for _, col := range cols {
 				<div class="memory-board__lane min-h-0 overflow-y-auto bg-base-100 px-2 py-2 align-top" data-board-column={ col.Status } data-board-scroll-key={ col.Status }>
 					for _, it := range col.Items {
@@ -235,7 +240,7 @@ templ workMatrixView(m workMatrix, data workData) {
 templ workColumnResizeGrip(col workColumn) {
 	<div
 		class="memory-board__col-resize"
-		data-work-col-resize={ col.Status }
+		data-work-col-resize={ workColumnResizeKey(col.Status) }
 		role="separator"
 		aria-orientation="vertical"
 		aria-label={ "Resize " + col.Label + " column" }
