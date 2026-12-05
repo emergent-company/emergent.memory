@@ -387,6 +387,7 @@ type fakeMemory struct {
 	// Work items (object-driven work / Kanban board).
 	workItems                 []WorkItem             // returned by ListWorkItems
 	workItemsErr              error                  // ListWorkItems failure
+	lastWorkItemsLimit        int                    // limit of the last ListWorkItems call
 	lastWorkItemsIncludeProps bool                   // includeProperties of the last ListWorkItems call
 	workingItems              []WorkItem             // returned by ListWorkItemsWorkingOn
 	workingItemsErr           error                  // ListWorkItemsWorkingOn failure
@@ -1910,6 +1911,7 @@ func (f *fakeMemory) CreateRelationship(ctx context.Context, req *CreateRelation
 }
 
 func (f *fakeMemory) ListWorkItems(ctx context.Context, status, typeName string, limit int, includeProperties bool) ([]WorkItem, error) {
+	f.lastWorkItemsLimit = limit
 	f.lastWorkItemsIncludeProps = includeProperties
 	if f.workItemsErr != nil {
 		return nil, f.workItemsErr

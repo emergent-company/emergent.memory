@@ -256,7 +256,10 @@ type workStreamState struct {
 // push renders one frame set from the newest state: the matrices, then the count
 // and the health readout when their signature changed.
 func (st *workStreamState) push() error {
-	items, itemsErr := st.s.memory.ListWorkItems(st.ctx, "", "", boardItemLimit, true)
+	// The connection carries the board's fetch window in its query: a frame
+	// re-rendered with the initial window would drop the older cards a reader
+	// loaded by scrolling a lane to its end (#2004).
+	items, itemsErr := st.s.memory.ListWorkItems(st.ctx, "", "", workBoardLimit(st.query.Get("limit")), true)
 	errMsg := ""
 	if itemsErr != nil {
 		captureError(itemsErr)

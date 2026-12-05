@@ -19,7 +19,15 @@ import (
 // error notice inside it: that is how a failed drawer action reports itself,
 // since the drawer closes on success and has no other place to put the failure.
 templ WorkBoardFrame(data workData, errMsg string) {
-	<div id="work-board" data-testid="work-board" tabindex="-1" data-work-board class="flex min-h-0 flex-1 flex-col" data-board-query={ data.Query.Encode() } data-board-status-map={ data.StatusMap.statusMapJSON() }>
+	{{ // data-board-more-url is what app.js's lane scroll watcher follows when a
+	// reader reaches the end of a lane: it names the next fetch window and is
+	// empty when the selected type's window is not full (or the API cap is
+	// reached), so there is nothing left to load.
+	moreURL := ""
+	if workBoardHasMore(data) {
+		moreURL = workBoardMoreURL(data)
+	} }}
+	<div id="work-board" data-testid="work-board" tabindex="-1" data-work-board class="flex min-h-0 flex-1 flex-col" data-board-query={ data.Query.Encode() } data-board-status-map={ data.StatusMap.statusMapJSON() } data-board-more-url={ moreURL }>
 		if errMsg != "" {
 			@components.AlertWithClass(components.AlertWithClassProps{
 				AlertProps: ui.AlertProps{
@@ -32,20 +40,18 @@ templ WorkBoardFrame(data workData, errMsg string) {
 				Class: "mb-4",
 			})
 		}
-		if workBoardCapReached(data) {
-			@components.AlertWithClass(components.AlertWithClassProps{
-				AlertProps: ui.AlertProps{
-					Type:    ui.AlertInfo,
-					Style:   ui.AlertStyleSoft,
-					Icon:    "lucide--list-filter",
-					Message: "Showing the newest " + strconv.Itoa(boardItemLimit) + " work items of each type — older items are not listed. Review them from the object list.",
-					Attrs:   templ.Attributes{"data-testid": "work-board-cap-notice"},
-				},
-				Class: "mb-4",
-			})
-		}
 		@workBoardMatrices(data)
 	</div>
+}
+
+// WorkBoardMoreFrame is the load-more response: the board frame with the next
+// window plus an out-of-band replacement of the live-stream element. The stream
+// keeps its own query for the connection's life, so a stream still pointed at the
+// old window would morph the older cards away on its next event; re-pointing it
+// makes the live refresh and the frame agree (#2004).
+templ WorkBoardMoreFrame(data workData, errMsg string) {
+	@WorkBoardFrame(data, errMsg)
+	<div id="work-board-live" hx-sse:connect={ workBoardStreamURL(data) } aria-hidden="true" hx-swap-oob="true"></div>
 }
 
 // workBoardMatrices renders the selected type's board, or the notice that

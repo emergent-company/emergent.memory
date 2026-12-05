@@ -423,20 +423,74 @@ func TestWorkCardShowsOneAssignee(t *testing.T) {
 	}
 }
 
-// TestWorkBoardCapReached pins the per-type cap notice: the board fetches the
-// newest boardItemLimit items of EACH type, so the notice belongs to a type that
-// filled its own window — not to the page's total, which two types can exceed
-// without anything being hidden. The counts are unfiltered, so a narrowing
-// execution filter cannot hide the notice.
-func TestWorkBoardCapReached(t *testing.T) {
-	if workBoardCapReached(workData{TypeCounts: map[string]int{"GitHubIssue": 3, "GitHubReviewLane": 7}}) {
-		t.Error("a board below the per-type limit must not claim it is capped")
+// TestWorkBoardLimit pins the fetch-window arithmetic behind scrolling (#2004):
+// the board starts at one page, grows by whole pages, and never asks for more than
+// the work-items API accepts. A value that is not a page multiple is rounded up,
+// so a load-more always advances instead of re-reading the same rows.
+func TestWorkBoardLimit(t *testing.T) {
+	tests := []struct {
+		in   string
+		want int
+	}{
+		{"", boardItemLimit},
+		{"abc", boardItemLimit},
+		{"0", boardItemLimit},
+		{"-400", boardItemLimit},
+		{"200", boardItemLimit},
+		{"201", 400},
+		{"250", 400},
+		{"400", 400},
+		{"401", 600},
+		{"999", boardItemMaxLimit},
+		{"1000", boardItemMaxLimit},
+		{"99999", boardItemMaxLimit},
 	}
-	if !workBoardCapReached(workData{TypeCounts: map[string]int{"GitHubIssue": boardItemLimit, "GitHubReviewLane": 1}}) {
-		t.Error("a type at the per-type limit must raise the notice")
+	for _, tt := range tests {
+		if got := workBoardLimit(tt.in); got != tt.want {
+			t.Errorf("workBoardLimit(%q) = %d, want %d", tt.in, got, tt.want)
+		}
 	}
-	if workBoardCapReached(workData{}) {
-		t.Error("an empty board is not capped")
+}
+
+// TestWorkBoardLoadMore pins when the board offers the next window and what the
+// request asks for. Only the selected type's own count matters — another type
+// filling its window does not mean the drawn lanes are incomplete — and a count
+// that merely reaches the API cap offers nothing, because the API will not return
+// more. The URL carries the board's view state, so a load-more keeps the filter
+// the reader chose.
+func TestWorkBoardLoadMore(t *testing.T) {
+	if workBoardHasMore(workData{}) {
+		t.Error("a board with no selected type must not offer a load")
+	}
+	if workBoardHasMore(workData{SelectedType: "Task", ItemLimit: boardItemLimit, TypeCounts: map[string]int{"Task": boardItemLimit - 1}}) {
+		t.Error("a type below the fetch window has nothing older to load")
+	}
+	if workBoardHasMore(workData{SelectedType: "Task", ItemLimit: boardItemLimit, TypeCounts: map[string]int{"Task": 1, "Other": boardItemLimit}}) {
+		t.Error("another type's full window must not offer more of the selected type")
+	}
+	if workBoardHasMore(workData{SelectedType: "Task", ItemLimit: boardItemMaxLimit, TypeCounts: map[string]int{"Task": boardItemMaxLimit}}) {
+		t.Error("a window at the API cap cannot grow, so no load is offered")
+	}
+
+	full := workData{
+		SelectedType: "Task",
+		ItemLimit:    boardItemLimit,
+		TypeCounts:   map[string]int{"Task": boardItemLimit},
+		Query:        url.Values{"type": {"Task"}},
+	}
+	if !workBoardHasMore(full) {
+		t.Fatal("a type that filled the window must offer the next one")
+	}
+	if got, want := workBoardMoreURL(full), "/work/board/more?limit=400&type=Task"; got != want {
+		t.Errorf("workBoardMoreURL = %q, want %q", got, want)
+	}
+
+	filtered := full
+	filtered.ItemLimit = 400
+	filtered.TypeCounts = map[string]int{"Task": 400}
+	filtered.Query = url.Values{"type": {"Task"}, "execFilter": {"1"}, "exec": {"idle"}}
+	if got, want := workBoardMoreURL(filtered), "/work/board/more?exec=idle&execFilter=1&limit=600&type=Task"; got != want {
+		t.Errorf("filtered workBoardMoreURL = %q, want %q", got, want)
 	}
 }
 
