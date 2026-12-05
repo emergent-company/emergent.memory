@@ -1275,6 +1275,14 @@ func (r *Repository) UpdateAssignment(ctx context.Context, projectID, assignment
 // registry writer takes, so it cannot race an install or a tree reconciliation.
 func (r *Repository) DeleteAssignment(ctx context.Context, projectID, assignmentID string) error {
 	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// Take the type-tree lock BEFORE touching project_schemas. Every other
+		// registry writer takes it first and updates the assignment row second
+		// (AssignPackWithTypes), so the reverse order here let a concurrent
+		// uninstall and install of the same pack deadlock on the same row.
+		if err := LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
+		}
+
 		var schemaID string
 		err := tx.NewRaw(`
 			UPDATE kb.project_schemas
@@ -1282,15 +1290,15 @@ func (r *Repository) DeleteAssignment(ctx context.Context, projectID, assignment
 			WHERE id = ? AND project_id = ? AND removed_at IS NULL
 			RETURNING schema_id::text
 		`, assignmentID, projectID).Scan(ctx, &schemaID)
-		if errors.Is(err, sql.ErrNoRows) {
+		// bun's Scan leaves the destination untouched when the UPDATE matched no
+		// row, so an already-retired (or foreign) assignment id arrives here as
+		// no error and an empty string. Retirement is terminal: report not found
+		// instead of a successful no-op.
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && schemaID == "") {
 			return apperror.ErrNotFound.WithMessage("assignment not found")
 		}
 		if err != nil {
 			return apperror.ErrDatabase.WithInternal(err)
-		}
-
-		if err := LockTypeTree(ctx, tx, projectID); err != nil {
-			return err
 		}
 		// A row is deleted only when no live assignment still installs the pack
 		// for this project: the update above retired this one, but the guard
