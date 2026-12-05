@@ -1260,31 +1260,71 @@ func (r *Repository) UpdateAssignment(ctx context.Context, projectID, assignment
 	return nil
 }
 
-// DeleteAssignment soft-deletes a pack assignment from a project by setting removed_at.
-// active is cleared in the same write: retired rows must not stay visible to the
-// reads that still filter active alone (the invariant is documented on
-// ProjectMemorySchema).
+// DeleteAssignment soft-deletes a pack assignment from a project by setting
+// removed_at. active is cleared in the same write: retired rows must not stay
+// visible to the reads that still filter active alone (the invariant is
+// documented on ProjectMemorySchema).
+//
+// The pack's live registry rows are removed in the same transaction. An
+// uninstall must stop offering the types the pack contributed, not merely hide
+// the assignment: leaving the rows made an uninstalled pack's types look like
+// types the project already tracks to the next discovery run and kept the pack's
+// definitions alive in every registry read (issue #1792). Only rows this pack
+// contributes go — a project-authored row (schema_id NULL) and another pack's
+// rows are untouched. The write takes the per-project type-tree lock every
+// registry writer takes, so it cannot race an install or a tree reconciliation.
 func (r *Repository) DeleteAssignment(ctx context.Context, projectID, assignmentID string) error {
-	result, err := r.db.NewUpdate().
-		Model((*ProjectMemorySchema)(nil)).
-		Set("removed_at = ?", time.Now()).
-		Set("active = ?", false).
-		Set("updated_at = ?", time.Now()).
-		Where("id = ?", assignmentID).
-		Where("project_id = ?", projectID).
-		Where("removed_at IS NULL").
-		Exec(ctx)
+	err := r.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		// Take the type-tree lock BEFORE touching project_schemas. Every other
+		// registry writer takes it first and updates the assignment row second
+		// (AssignPackWithTypes), so the reverse order here let a concurrent
+		// uninstall and install of the same pack deadlock on the same row.
+		if err := LockTypeTree(ctx, tx, projectID); err != nil {
+			return err
+		}
+
+		var schemaID string
+		err := tx.NewRaw(`
+			UPDATE kb.project_schemas
+			SET removed_at = NOW(), active = false, updated_at = NOW()
+			WHERE id = ? AND project_id = ? AND removed_at IS NULL
+			RETURNING schema_id::text
+		`, assignmentID, projectID).Scan(ctx, &schemaID)
+		// bun's Scan leaves the destination untouched when the UPDATE matched no
+		// row, so an already-retired (or foreign) assignment id arrives here as
+		// no error and an empty string. Retirement is terminal: report not found
+		// instead of a successful no-op.
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && schemaID == "") {
+			return apperror.ErrNotFound.WithMessage("assignment not found")
+		}
+		if err != nil {
+			return apperror.ErrDatabase.WithInternal(err)
+		}
+		// A row is deleted only when no live assignment still installs the pack
+		// for this project: the update above retired this one, but the guard
+		// keeps a second live assignment (were one ever possible) from losing
+		// its own contribution.
+		if _, err := tx.NewRaw(`
+			DELETE FROM kb.project_object_schema_registry r
+			WHERE r.project_id = ?
+			  AND r.schema_id = ?
+			  AND r.superseded_at IS NULL
+			  AND NOT EXISTS (
+			      SELECT 1 FROM kb.project_schemas ps
+			      WHERE ps.project_id = r.project_id
+			        AND ps.schema_id = r.schema_id
+			        AND ps.removed_at IS NULL
+			        AND ps.active = true
+			  )
+		`, projectID, schemaID).Exec(ctx); err != nil {
+			return apperror.NewDatabase("remove the uninstalled pack's types", err)
+		}
+		return nil
+	})
 	if err != nil {
-		r.log.Error("failed to soft-delete assignment", logger.Error(err))
-		return apperror.ErrDatabase.WithInternal(err)
+		r.log.Error("failed to delete assignment", logger.Error(err))
 	}
-
-	rowsAffected, _ := result.RowsAffected()
-	if rowsAffected == 0 {
-		return apperror.ErrNotFound.WithMessage("assignment not found")
-	}
-
-	return nil
+	return err
 }
 
 // GetActiveAssignment returns the active (non-removed) pack assignment for a

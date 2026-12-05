@@ -262,10 +262,12 @@ func WireWorkInvocationResolver(ts *agents.TriggerService, rc *agents.WorkReconc
 func provideSourceWorkObjectStore(svc *graph.Service) SourceWorkObjectStore { return svc }
 
 // WireReviewToolWorkObjectStore lets the review tool finalize a board lane from
-// the submitted verdict.
+// the submitted verdict and store the verdict itself as a fact on the
+// pull-request object.
 func WireReviewToolWorkObjectStore(h *ReviewToolHandler, svc *graph.Service) {
 	if h != nil && svc != nil {
 		h.SetWorkItemStatusWriter(svc)
+		h.SetWorkItemFactWriter(svc)
 	}
 }
 

@@ -25,22 +25,78 @@ import (
 // moment a worker picks the item up.
 var boardStatusOrder = []string{"ready", "review", "revision", "blocked", "cancelled", "done"}
 
-// boardItemLimit caps how many work items the board fetches per object type.
-// There is no pagination yet, so a capped board renders an explicit notice
-// (work_board_live.templ) rather than silently hiding older items.
-const boardItemLimit = 200
+// The board's fetch window. The page starts at boardItemLimit items per type and
+// grows by boardPageSize each time the reader scrolls a lane to its end, up to the
+// work-items API's own cap (boardItemMaxLimit). There is no separate notice that
+// older items exist: the missing cards are loaded on demand instead (#2004).
+const (
+	boardItemLimit    = 200
+	boardItemMaxLimit = 1000
+	boardPageSize     = 200
+)
 
-// workBoardCapReached reports whether any type filled the per-type fetch window,
-// so the board is showing only that type's newest boardItemLimit items and owes
-// the reader a notice. It reads the unfiltered counts: the cap is about what the
-// fetch window held, not about how many items the execution filter shows.
-func workBoardCapReached(data workData) bool {
-	for _, n := range data.FetchCounts {
-		if n >= boardItemLimit {
-			return true
-		}
+// workBoardMorePath is the load-more endpoint: it re-renders the board frame with
+// the next window and re-points the live stream at it.
+const workBoardMorePath = "/work/board/more"
+
+// workBoardLimit resolves the ?limit= view value to the fetch window the board
+// uses. A missing, malformed or below-default value is the initial window; a
+// larger one is rounded up to a whole page (so every load-more advances) and
+// clamped to the API's per-type maximum.
+func workBoardLimit(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= boardItemLimit {
+		return boardItemLimit
 	}
-	return false
+	if n >= boardItemMaxLimit {
+		return boardItemMaxLimit
+	}
+	n = ((n + boardPageSize - 1) / boardPageSize) * boardPageSize
+	if n > boardItemMaxLimit {
+		return boardItemMaxLimit
+	}
+	return n
+}
+
+// workBoardItemLimit is the fetch window a frame is rendering, falling back to
+// the initial window for a zero workData (the preview and tests build one).
+func workBoardItemLimit(data workData) int {
+	if data.ItemLimit <= 0 {
+		return boardItemLimit
+	}
+	return data.ItemLimit
+}
+
+// workBoardHasMore reports whether the selected type filled the current fetch
+// window, so older items of that type may exist beyond it. Only the selected
+// type matters: the board draws one type, and the other types' tab counts say
+// nothing about whether the drawn lanes are complete. At the API's maximum window
+// there is nothing left to ask for, so no further load is offered.
+//
+// The count is the unfiltered per-type count: the window is about which rows the
+// fetch returned, not about how many the execution filter then draws.
+func workBoardHasMore(data workData) bool {
+	if data.SelectedType == "" {
+		return false
+	}
+	limit := workBoardItemLimit(data)
+	if limit >= boardItemMaxLimit {
+		return false
+	}
+	return data.TypeCounts[data.SelectedType] >= limit
+}
+
+// workBoardMoreURL is the next window's URL, carrying the board's view state
+// (selected type, execution filter) and the increased limit. The endpoint reads
+// it from the request query exactly as the page does.
+func workBoardMoreURL(data workData) string {
+	q := url.Values{}
+	for k, vs := range data.Query {
+		q[k] = append([]string(nil), vs...)
+	}
+	next := workBoardItemLimit(data) + boardPageSize
+	q.Set("limit", strconv.Itoa(workBoardLimit(strconv.Itoa(next))))
+	return workBoardMorePath + "?" + q.Encode()
 }
 
 // boardStatusLabel humanises a work status for the column header.
@@ -216,19 +272,20 @@ func boardTypesFromCompiled(compiled *CompiledSchemaTypes) []CompiledType {
 	return out
 }
 
-// boardTabsSignature identifies the rendered tab strip: the selected type, the
-// execution checklist and each type's filtered count. A per-type count change (or
-// a view-state change) re-sends the tabs; anything else does not.
+// boardTabsSignature identifies the rendered tab strip: the selected type and the
+// set of board types. A selected-type change, an added type or a removed type
+// re-sends the tabs. The per-type counts are deliberately absent (#2000): the
+// strip prints no counter, so a count change cannot alter it. The execution
+// checklist is absent for the same reason: each tab's href carries the current
+// filter, but the strip's own rendered content does not depend on it, and st.query
+// is fixed for the connection's life — a filter change is a new page load that
+// re-renders the strip from scratch.
 func boardTabsSignature(data workData) string {
 	var b strings.Builder
 	b.WriteString(data.SelectedType)
 	b.WriteByte('\x00')
-	b.WriteString(strings.Join(data.ExecFilters, ","))
-	b.WriteByte('\x00')
 	for _, t := range data.BoardTypes {
 		b.WriteString(t.Name)
-		b.WriteByte('=')
-		b.WriteString(strconv.Itoa(data.TypeCounts[t.Name]))
 		b.WriteByte('\x00')
 	}
 	return b.String()
@@ -432,6 +489,21 @@ func (s *Server) uiWorkBoardPartial(c echo.Context) error {
 		errMsg = userFacingError(err).Error()
 	}
 	renderPartial(c.Response().Writer, c.Request(), WorkBoardFrame(data, errMsg))
+	return nil
+}
+
+// uiWorkBoardMore renders the next fetch window after the reader scrolls a lane
+// to its end. It is the board frame plus an out-of-band replacement of the live
+// stream element: the stream connected with the previous window and would morph
+// the newly loaded items away on its next event, so it is re-pointed at the same
+// window the frame now shows (#2004).
+func (s *Server) uiWorkBoardMore(c echo.Context) error {
+	data := workData{Section: workBoardSection}
+	errMsg := ""
+	if err := s.loadWorkBoard(c.Request().Context(), c, &data); err != nil {
+		errMsg = userFacingError(err).Error()
+	}
+	renderPartial(c.Response().Writer, c.Request(), WorkBoardMoreFrame(data, errMsg))
 	return nil
 }
 

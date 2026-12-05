@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -157,7 +156,7 @@ func (s *Server) workBoardStream(c echo.Context) error {
 				// item), so the idle tick is where the readout gets re-checked.
 				// Otherwise the banner that exists to warn about a disabled
 				// agent stays stale until some unrelated work-item change
-				// happens to arrive (#2466). The matrices are left alone: there
+				// happens to arrive (#2011). The matrices are left alone: there
 				// is nothing new to draw, and a re-morph mid-drag is the very
 				// disturbance this stream avoids.
 				if err := st.pushHealth(); err != nil {
@@ -238,6 +237,14 @@ type workStreamState struct {
 	healthSent bool
 	lastHealth string
 
+	// healthFetchKey and healthRuns cache the per-agent run histories the health
+	// rows are resolved from. The idle tick re-checks the readout every 250 ms;
+	// re-reading every unhealthy agent's history each time would be a permanent
+	// N+1 against the scheduling API. The histories are re-read only when an
+	// agent fact moves (see boardHealthFetchKey).
+	healthFetchKey string
+	healthRuns     map[string][]ScheduledAgentRun
+
 	// lastQueues is the last queue readout that succeeded. A failed re-read
 	// reuses it rather than rendering an empty strip, which would assert that no
 	// queue holds work — and clear a true stall warning.
@@ -256,7 +263,10 @@ type workStreamState struct {
 // push renders one frame set from the newest state: the matrices, then the count
 // and the health readout when their signature changed.
 func (st *workStreamState) push() error {
-	items, itemsErr := st.s.memory.ListWorkItems(st.ctx, "", "", boardItemLimit, true)
+	// The connection carries the board's fetch window in its query: a frame
+	// re-rendered with the initial window would drop the older cards a reader
+	// loaded by scrolling a lane to its end (#2004).
+	items, itemsErr := st.s.memory.ListWorkItems(st.ctx, "", "", workBoardLimit(st.query.Get("limit")), true)
 	errMsg := ""
 	if itemsErr != nil {
 		captureError(itemsErr)
@@ -286,11 +296,11 @@ func (st *workStreamState) push() error {
 	return st.pushHealth()
 }
 
-// pushTabs sends the tab strip when a per-type count (or the selected type / the
-// execution filter) changed since the last frame. It is separate from push()
-// because the matrix is re-rendered on every change while the counts rarely move
-// — and a frame for an unchanged readout is a morph of identical content on every
-// event.
+// pushTabs sends the tab strip when the rendered strip changed since the last
+// frame — the selected type or the set of board types, since it carries no
+// counts (#2000). It is separate from push() because the matrix is re-rendered on
+// every change while the strip is stable — and a frame for an unchanged readout is
+// a morph of identical content on every event.
 func (st *workStreamState) pushTabs() error {
 	sig := boardTabsSignature(st.data)
 	if st.tabsSent && sig == st.lastTabs {
@@ -308,7 +318,7 @@ func (st *workStreamState) pushTabs() error {
 // pushHealth sends the agent-health readout when its signature changed since the
 // last frame. It is separate from push() so the stream can re-check the readout
 // without re-rendering the matrices: agent-health changes publish no event
-// (#2466), so the idle tick is the only thing that can notice them.
+// (#2011), so the idle tick is the only thing that can notice them.
 func (st *workStreamState) pushHealth() error {
 	agents, err := st.s.memory.ListScheduledAgents(st.ctx)
 	if err != nil {
@@ -334,13 +344,22 @@ func (st *workStreamState) pushHealth() error {
 	} else {
 		st.lastQueues = queues
 	}
-	sig := boardHealthSignature(agents) + "\x00" + boardQueueSignature(queues)
+	unhealthy := boardUnhealthyAgents(agents)
+	if fetchKey := boardHealthFetchKey(agents); st.healthRuns == nil || fetchKey != st.healthFetchKey {
+		st.healthRuns = st.s.loadAgentHealthRuns(st.ctx, unhealthy)
+		st.healthFetchKey = fetchKey
+	}
+	// The item join is resolved from the newest board projection the stream has
+	// rendered, so an item moving to blocked updates its row's action without a
+	// new run read.
+	rows := boardAgentHealthRows(unhealthy, st.healthRuns, workItemsByID(st.data.Items))
+	sig := boardAgentHealthSignature(rows) + "\x00" + boardQueueSignature(queues)
 	if st.healthSent && sig == st.lastHealth {
 		return nil
 	}
 	st.healthSent = true
 	st.lastHealth = sig
-	healthHTML, herr := st.render(workBoardHealthRegion(boardUnhealthyAgents(agents), queues))
+	healthHTML, herr := st.render(workBoardHealthRegion(rows, queues, workBoardSelfPath(st.query)))
 	if herr != nil {
 		return herr
 	}
@@ -356,29 +375,6 @@ func (st *workStreamState) render(comp templ.Component) (string, error) {
 		return "", err
 	}
 	return rewriteScopedHTML(buf.String(), st.base), nil
-}
-
-// boardHealthSignature identifies the rendered state of the health readout, so
-// an unchanged readout is not re-sent on every event. The empty string means
-// "every reaction agent is healthy"; a failed fetch must never be passed here,
-// because nil agents produce exactly that signature and "unknown" and "healthy"
-// are not the same state (pushHealth keeps the last good signature instead).
-func boardHealthSignature(agents []ScheduledAgent) string {
-	var b strings.Builder
-	for _, a := range boardUnhealthyAgents(agents) {
-		b.WriteString(a.Name)
-		b.WriteByte('\x00')
-		if a.Enabled {
-			b.WriteByte('1')
-		} else {
-			b.WriteByte('0')
-		}
-		// The exact count, not a saturated digit: the badge prints the number, so
-		// capping the signature at 9 makes the tenth failure render nowhere.
-		b.WriteString(strconv.Itoa(a.ConsecutiveFailures))
-		b.WriteByte('\x00')
-	}
-	return b.String()
 }
 
 // writeSSEPartial writes one <hx-partial> directive as an SSE frame. The SSE

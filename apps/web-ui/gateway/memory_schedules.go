@@ -25,9 +25,13 @@ type ScheduledAgent struct {
 	LastRunAt           *string `json:"lastRunAt"`
 	LastRunStatus       *string `json:"lastRunStatus"`
 	ConsecutiveFailures int     `json:"consecutiveFailures"`
-	AgentDefinitionID   *string `json:"agentDefinitionId,omitempty"`
-	CreatedAt           string  `json:"createdAt"`
-	UpdatedAt           string  `json:"updatedAt"`
+	// DisabledReason is the breaker's own note on why an agent was disabled
+	// ("consecutive failures: …", a quota or budget diagnosis). Empty when the
+	// agent is enabled or was disabled by hand without a note.
+	DisabledReason    *string `json:"disabledReason,omitempty"`
+	AgentDefinitionID *string `json:"agentDefinitionId,omitempty"`
+	CreatedAt         string  `json:"createdAt"`
+	UpdatedAt         string  `json:"updatedAt"`
 }
 
 // ScheduledAgentRun mirrors memory's AgentRunDTO (table kb.agent_runs) for one
@@ -43,6 +47,11 @@ type ScheduledAgentRun struct {
 	ErrorMessage  *string        `json:"errorMessage"`
 	FailureClass  *string        `json:"failureClass,omitempty"`
 	TriggerSource *string        `json:"triggerSource"`
+	// SubjectObjectID links the run to the board/work object it was dispatched
+	// for. Nil for a run that was not object-driven. The health readout joins it
+	// to the board's item projection so a failing agent's row can name the work
+	// it is failing on.
+	SubjectObjectID *string `json:"subjectObjectId,omitempty"`
 }
 
 // TriggerResult is the bare (unwrapped) response of POST /agents/:id/trigger:

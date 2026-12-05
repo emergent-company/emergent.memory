@@ -387,6 +387,7 @@ type fakeMemory struct {
 	// Work items (object-driven work / Kanban board).
 	workItems                 []WorkItem             // returned by ListWorkItems
 	workItemsErr              error                  // ListWorkItems failure
+	lastWorkItemsLimit        int                    // limit of the last ListWorkItems call
 	lastWorkItemsIncludeProps bool                   // includeProperties of the last ListWorkItems call
 	workingItems              []WorkItem             // returned by ListWorkItemsWorkingOn
 	workingItemsErr           error                  // ListWorkItemsWorkingOn failure
@@ -528,6 +529,7 @@ type fakeMemory struct {
 	updatedSchemaPackID   string                  // last pack id passed to UpdateSchemaPack
 	updatedSchemaPackEdit *ObjectTypeEdit         // last edit passed to UpdateSchemaPack
 	assignedSchemaPacks   []string                // ids passed to AssignSchemaPack
+	deletedSchemaPacks    []string                // ids passed to DeleteSchemaPack
 	schemaPackErr         error                   // failure for any pack mutation
 
 	// blueprint derivation.
@@ -1910,6 +1912,7 @@ func (f *fakeMemory) CreateRelationship(ctx context.Context, req *CreateRelation
 }
 
 func (f *fakeMemory) ListWorkItems(ctx context.Context, status, typeName string, limit int, includeProperties bool) ([]WorkItem, error) {
+	f.lastWorkItemsLimit = limit
 	f.lastWorkItemsIncludeProps = includeProperties
 	if f.workItemsErr != nil {
 		return nil, f.workItemsErr
@@ -2458,6 +2461,14 @@ func (f *fakeMemory) AssignSchemaPack(ctx context.Context, schemaID string) erro
 		return f.schemaPackErr
 	}
 	f.assignedSchemaPacks = append(f.assignedSchemaPacks, schemaID)
+	return nil
+}
+
+func (f *fakeMemory) DeleteSchemaPack(ctx context.Context, packID string) error {
+	if f.schemaPackErr != nil {
+		return f.schemaPackErr
+	}
+	f.deletedSchemaPacks = append(f.deletedSchemaPacks, packID)
 	return nil
 }
 

@@ -136,6 +136,99 @@ func TestObjectPreviewContentIdentity(t *testing.T) {
 	}
 }
 
+// TestObjectPreviewFoldsEmptyProperties pins the drawer's empty-property rule:
+// it reuses the app's established pattern (the object page's key facts and the
+// schema editor) rather than inventing a second one. A panel that mixes filled
+// and empty rows folds the empty rows with the `hidden` utility class and offers
+// the shared eye control; an all-filled panel offers no control; and an all-empty
+// panel stays unfolded so the type's declared shape is still visible.
+func TestObjectPreviewFoldsEmptyProperties(t *testing.T) {
+	const typeScope = `data-empties-toggle="object-preview-type-properties"`
+
+	t.Run("mixed panel folds the empty rows and offers the eye", func(t *testing.T) {
+		obj := &GraphObject{
+			ID:        "11111111-1111-1111-1111-111111111111",
+			Type:      "Note",
+			Key:       "n-1",
+			CreatedAt: "2026-01-01T00:00:00Z",
+			Properties: map[string]any{
+				"summary": "A note",
+				"extra":   "",
+			},
+		}
+		html := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{
+			TypeLabel:  "Note",
+			Properties: []objectPropertyDef{{Name: "summary"}, {Name: "extra"}},
+		}, nil))
+
+		for _, want := range []string{
+			typeScope,
+			`aria-controls="object-preview-type-properties"`,
+			`data-label-show="Show all"`,
+			`data-label-hide="Hide empty"`,
+			`id="object-preview-type-properties"`,
+			`data-empty`,
+			`gap-0.5 py-2 hidden`,
+		} {
+			if !strings.Contains(html, want) {
+				t.Errorf("folded preview missing %q\n%s", want, html)
+			}
+		}
+		// Every built-in row carries a value here, so that panel has nothing to
+		// fold and must not offer a control.
+		if strings.Contains(html, `data-empties-toggle="object-preview-builtin-properties"`) {
+			t.Errorf("all-filled built-in panel must not offer a fold control\n%s", html)
+		}
+	})
+
+	t.Run("all-filled panel offers no control", func(t *testing.T) {
+		obj := &GraphObject{
+			ID:        "11111111-1111-1111-1111-111111111111",
+			Type:      "Note",
+			Key:       "n-1",
+			CreatedAt: "2026-01-01T00:00:00Z",
+			Properties: map[string]any{
+				"summary": "A note",
+			},
+		}
+		html := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{
+			TypeLabel:  "Note",
+			Properties: []objectPropertyDef{{Name: "summary"}},
+		}, nil))
+		if strings.Contains(html, "data-empties-toggle") {
+			t.Errorf("all-filled preview must not offer a fold control\n%s", html)
+		}
+	})
+
+	t.Run("all-empty panel stays unfolded", func(t *testing.T) {
+		obj := &GraphObject{
+			ID:         "11111111-1111-1111-1111-111111111111",
+			Type:       "Note",
+			Key:        "n-1",
+			CreatedAt:  "2026-01-01T00:00:00Z",
+			Properties: map[string]any{"body": ""},
+		}
+		html := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{
+			TypeLabel:  "Note",
+			Properties: []objectPropertyDef{{Name: "body"}},
+		}, nil))
+		if strings.Contains(html, typeScope) {
+			t.Errorf("all-empty type panel must not offer a fold control\n%s", html)
+		}
+		start := strings.Index(html, `id="object-preview-type-properties"`)
+		if start < 0 {
+			t.Fatalf("type property panel missing\n%s", html)
+		}
+		scope := html[start:]
+		if end := strings.Index(scope, "</dl>"); end >= 0 {
+			scope = scope[:end]
+		}
+		if strings.Contains(scope, "gap-0.5 py-2 hidden") {
+			t.Errorf("all-empty panel must render its declared rows unfolded\n%s", html)
+		}
+	})
+}
+
 // TestObjectPreviewStatusPlacement pins where an object's status is read: a
 // type that declares a workflow shows the editable top-strip status picker, and
 // a `status` property is ordinary data that renders in the type panel beside it
@@ -889,6 +982,54 @@ func TestObjectPreviewBodyRendersMarkdown(t *testing.T) {
 	}
 }
 
+// TestObjectPreviewProseRowOffersFullTextModal is the captured feedback from
+// #1995: the preview's Body field was clamped with no way to read the rest of
+// the document. Every markdown row now carries a "Full text" action that opens
+// a modal rendering the full, uncapped value, while a plain row offers none.
+func TestObjectPreviewProseRowOffersFullTextModal(t *testing.T) {
+	tail := "TAIL-MARKER-1995"
+	// Past maxTextPreviewChars so the inline preview is capped and the tail
+	// only survives in the modal's uncapped render.
+	huge := strings.Repeat("a ", maxTextPreviewChars/2+10) + tail
+	obj := &GraphObject{
+		ID:   "11111111-1111-1111-1111-111111111111",
+		Type: "GitHubIssue",
+		Key:  "issue-1995",
+		Properties: map[string]any{
+			"body":  huge,
+			"title": "A short title",
+		},
+	}
+	html := renderHTML(t, objectPreviewContent(obj, nil, "", objectPreviewSchema{
+		TypeLabel:  "GitHub issue",
+		Properties: []objectPropertyDef{{Name: "body"}, {Name: "title"}},
+	}, nil))
+
+	for _, want := range []string{
+		`data-testid="object-preview-field-expand"`,
+		`data-dialog-open="object-preview-type-0"`,
+		`id="object-preview-type-0"`,
+		`data-testid="object-preview-field-full"`,
+		`>Full text<`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("prose row missing full-text control %q\n%s", want, html)
+		}
+	}
+	// The modal carries the stored value past the inline cap, so "full text"
+	// really is full; the inline preview stays truncated.
+	if !strings.Contains(html, tail) {
+		t.Errorf("full-text modal must render the uncapped value (missing %q)", tail)
+	}
+	if !strings.Contains(html, "data-preview-truncated") {
+		t.Errorf("inline preview should still report truncation\n%s", html)
+	}
+	// Only the prose row opens a modal; the plain title row must not.
+	if n := strings.Count(html, `data-testid="object-preview-field-expand"`); n != 1 {
+		t.Errorf("expected exactly one full-text action (the body row), got %d\n%s", n, html)
+	}
+}
+
 // TestObjectPreviewEmptyBodyStaysPlain pins the empty-row rule: an empty prose
 // value shows the muted em dash, and no markdown wrapper is emitted for it.
 func TestObjectPreviewEmptyBodyStaysPlain(t *testing.T) {
@@ -1144,5 +1285,55 @@ func TestObjectWorkControlMenusUnfoldRightInDrawer(t *testing.T) {
 	))
 	if got := strings.Count(page, `class="dropdown dropdown-end"`); got != 2 {
 		t.Errorf("object page rail should keep the end alignment, got %d:\n%s", got, page)
+	}
+}
+
+// TestObjectWorkOutcomePanelPinsActionOnTheRight is the captured feedback from
+// #1994: the attention box stacked its explanation above the action button, so
+// the reader saw a lone button on its own line under the text. The box must be
+// one row — the class badge and its explanation leading, the action button
+// trailing.
+//
+// The assertion walks the DOM rather than matching a class string: the action
+// form must sit in the row's trailing child and the content block must be the
+// row's leading child. That is also the shape the captured anchor
+// [data-testid="object-work-attention"] > div:nth-of-type(2) depends on, so the
+// element stays findable (stable anchor) after the layout change. Moving the
+// button above the text, unwrapping the row, or folding the button into the
+// content block fails here.
+func TestObjectWorkOutcomePanelPinsActionOnTheRight(t *testing.T) {
+	obj := &GraphObject{ID: "o1", CanonicalID: "o1", Type: "Task", Key: "t1", Status: "in_progress"}
+	work := &WorkItem{CanonicalID: "o1", Status: "in_progress", LatestRunStatus: "failed", LatestRunFailureClass: "step_watchdog"}
+	dom := parseDOM(t, renderHTML(t, objectWorkOutcomePanel(obj, work, objectWorkControlTarget{ObjectID: obj.ID, Preview: true})))
+
+	box := findElementByAttrValue(dom, "data-testid", "object-work-attention")
+	if box == nil || box.Data != "section" {
+		t.Fatalf("attention box not found (got %s)", nodeDesc(box))
+	}
+	if !hasClasses(box, "flex", "flex-wrap", "items-center", "justify-between", "gap-2") {
+		t.Fatalf("attention box must be the one-row flex container, got %s", nodeDesc(box))
+	}
+
+	leading := firstElementChild(box)
+	if leading == nil || !hasClasses(leading, "flex", "items-center", "gap-2") {
+		t.Fatalf("attention box's leading child must be the class + explanation block, got %s", nodeDesc(leading))
+	}
+	if text := elementText(leading); !strings.Contains(text, workAttentionText(work.LatestRunFailureClass)) {
+		t.Errorf("leading block lost the explanation %q, got %q", workAttentionText(work.LatestRunFailureClass), text)
+	}
+
+	form := findElementByAttrValue(box, "action", "/work/items/o1/retry")
+	if form == nil || form.Data != "form" {
+		t.Fatalf("retry form not found in the attention box (got %s)", nodeDesc(form))
+	}
+	trailing := form.Parent
+	if trailing == nil || trailing.Parent != box {
+		t.Fatalf("retry form must sit in the row's trailing wrapper, got %s", nodeDesc(trailing))
+	}
+	if last := lastElementChild(box); last != trailing {
+		t.Errorf("the button's wrapper must be the row's trailing child (justify-between right-aligns it); trailing child is %s", nodeDesc(last))
+	}
+	if btn := findElementByTag(form, "button"); btn == nil || !strings.Contains(elementText(btn), "Retry") {
+		t.Errorf("retry form must contain the Retry button, got %s", nodeDesc(btn))
 	}
 }

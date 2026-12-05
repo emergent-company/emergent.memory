@@ -77,7 +77,7 @@ func TestApplyWorkBoardItemsPerType(t *testing.T) {
 	if len(data.Matrix.Columns) != 3 || data.Matrix.Columns[0].Status != "open" || data.Matrix.Columns[0].Count != 2 {
 		t.Fatalf("Bug columns = %#v", data.Matrix.Columns)
 	}
-	// The tab counts cover every board type; the matrix covers the one selected.
+	// The per-type counts cover every board type; the matrix covers the one selected.
 	if data.TypeCounts["Bug"] != 2 || data.TypeCounts["Task"] != 1 || data.TypeCounts["Empty"] != 0 {
 		t.Fatalf("type counts = %#v", data.TypeCounts)
 	}
@@ -95,18 +95,19 @@ func TestApplyWorkBoardItemsPerType(t *testing.T) {
 		t.Errorf("Empty matrix = %+v, want 2 empty lanes", filtered.Matrix)
 	}
 
-	// The execution filter is applied before the matrix and the counts: the
-	// blocked-only view drops every card and the tab count moves with it.
+	// The execution filter narrows the matrix, not the per-type counts: load-more
+	// reads them against the fetch window, so a filter that hides every Bug card
+	// must not make Bug look exhausted.
 	blocked := workData{
 		ObjectTypes: types,
 		BoardTypes:  data.BoardTypes,
 	}
 	applyWorkBoardItems(&blocked, items, url.Values{"type": {"Bug"}, "execFilter": {"1"}, "exec": {"blocked"}})
-	if blocked.Matrix.Total != 0 || blocked.TypeCounts["Bug"] != 0 {
-		t.Fatalf("blocked-only view = matrix %+v counts %#v, want empty", blocked.Matrix, blocked.TypeCounts)
+	if blocked.Matrix.Total != 0 {
+		t.Fatalf("blocked-only matrix = %+v, want empty", blocked.Matrix)
 	}
-	if blocked.FetchCounts["Bug"] != 2 {
-		t.Fatalf("fetch counts = %#v, want the unfiltered Bug count", blocked.FetchCounts)
+	if blocked.TypeCounts["Bug"] != 2 || blocked.TypeCounts["Task"] != 1 {
+		t.Fatalf("per-type counts = %#v, want the unfiltered counts", blocked.TypeCounts)
 	}
 }
 

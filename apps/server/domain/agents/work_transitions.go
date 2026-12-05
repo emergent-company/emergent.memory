@@ -297,6 +297,20 @@ func (p *WorkerPool) finishWorkRun(ctx context.Context, log *slog.Logger, job *A
 	}
 
 	// failure — classify and route.
+	//
+	// A cancellation that surfaced as an error is not a work failure. The
+	// executor records cancellations as a result status, but a run unwinding
+	// through an error can still arrive here with the context's error; routing
+	// that through classifyRunFailure would block the item as poison and count
+	// it against the agent (issue #2010).
+	if execErr != nil && errors.Is(execErr, context.Canceled) && !errors.Is(execErr, context.DeadlineExceeded) {
+		if err := p.repo.PauseJob(ctx, job.ID); err != nil {
+			log.Warn("failed to retire cancelled work job", slog.String("error", err.Error()))
+		}
+		p.transitionToReady(ctx, log, canonicalID, projectID, subjectType, agentDef)
+		return
+	}
+
 	cls := classifyRunFailure(execErr, result)
 	errMsg := failureMessage(execErr, result)
 

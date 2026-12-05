@@ -14,8 +14,11 @@ func TestWorkItemStalled(t *testing.T) {
 	now := time.Date(2026, 11, 29, 20, 0, 0, 0, time.UTC)
 	stale := now.Add(-workItemStallThreshold - time.Minute)
 	fresh := now.Add(-time.Minute)
+	// LatestRunStatus mirrors the run's canonical status: 00113 renamed the
+	// retired 'error' spelling to 'failed', so bind the constant instead of a
+	// literal the projection can no longer produce.
 	base := func() *graph.WorkItem {
-		return &graph.WorkItem{Status: "ready", UpdatedAt: stale, RunCount: 1, LatestRunStatus: "error"}
+		return &graph.WorkItem{Status: "ready", UpdatedAt: stale, RunCount: 1, LatestRunStatus: string(RunStatusError)}
 	}
 
 	if !workItemStalled(base(), now) {
@@ -49,9 +52,9 @@ func TestWorkItemStalled(t *testing.T) {
 }
 
 func TestWorkItemStallReasonCarriesLastDiagnostic(t *testing.T) {
-	it := &graph.WorkItem{Status: "ready", UpdatedAt: time.Now(), RunCount: 2, LatestRunStatus: "error", LatestRunFailureClass: "model_error"}
+	it := &graph.WorkItem{Status: "ready", UpdatedAt: time.Now(), RunCount: 2, LatestRunStatus: string(RunStatusError), LatestRunFailureClass: "model_error"}
 	reason := workItemStallReason(it)
-	if want := "ready with no live run and no pending job; last run error (failure_class: model_error)"; reason != want {
+	if want := "ready with no live run and no pending job; last run failed (failure_class: model_error)"; reason != want {
 		t.Fatalf("reason = %q, want %q", reason, want)
 	}
 

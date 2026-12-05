@@ -230,10 +230,16 @@ func (s *Server) uiScheduleTrigger(c echo.Context) error {
 func (s *Server) uiScheduleToggle(c echo.Context) error {
 	id := c.Param("id")
 	enabled := c.FormValue("enabled") == "on"
-	if _, err := s.memory.SetScheduledAgentEnabled(c.Request().Context(), id, enabled); err != nil {
-		return redirectWithError(c, "/schedules", err)
+	// return_to is how the board's health row comes back to the board after
+	// enabling an agent; the schedules page (the default) is unchanged.
+	returnTo := safeLocalPath(c.FormValue("return_to"))
+	if returnTo == "" {
+		returnTo = "/schedules"
 	}
-	return c.Redirect(http.StatusSeeOther, "/schedules")
+	if _, err := s.memory.SetScheduledAgentEnabled(c.Request().Context(), id, enabled); err != nil {
+		return redirectWithError(c, returnTo, err)
+	}
+	return c.Redirect(http.StatusSeeOther, returnTo)
 }
 
 // --- schedules display helpers (used by SchedulesPage) ---

@@ -46,11 +46,19 @@ type workData struct {
 	// ?type=, or the first board type when it is absent or unknown. The tab strip
 	// switches between types, so the page never stacks several matrices.
 	SelectedType string
-	// TypeCounts is the per-type count of items that pass the execution filter —
-	// the tab counts. FetchCounts is the same count over the unfiltered fetch, so
-	// the cap notice still reports what the 200-item window actually held.
-	TypeCounts  map[string]int
-	FetchCounts map[string]int
+	// TypeCounts is the per-type count over the whole fetch. The load-more
+	// predicate reads it against ItemLimit: a type that filled the fetch window may
+	// have older items beyond it (#2004). It deliberately ignores the execution
+	// filter — the window is about which rows the fetch returned, not about how
+	// many of them the filter then draws. The tab strip no longer prints it
+	// (#2000): the fetch window caps it, so it could not name the workload.
+	TypeCounts map[string]int
+	// ItemLimit is the per-type fetch window this frame was loaded with. The
+	// board starts at boardItemLimit and grows it by boardPageSize as the reader
+	// scrolls a lane to its end; the live stream and every action response carry
+	// it in Query so they re-render the same window instead of dropping the
+	// older cards that were loaded on demand.
+	ItemLimit int
 	// Matrix is the selected type's status columns. Execution is a filter here,
 	// not a second dimension: each card appears once in its status column.
 	Matrix workMatrix
@@ -80,9 +88,10 @@ type workData struct {
 	// handler reads the allowed moves from — without it a custom-mapped project
 	// falls back to the built-in statuses.
 	StatusMap boardStatusMap
-	// Unhealthy is the agent circuit-breaker readout: reaction agents that are
-	// disabled or repeatedly failing. Empty means all healthy.
-	Unhealthy []ScheduledAgent
+	// Health is the agent circuit-breaker readout: agents that are disabled or
+	// carrying consecutive failures, resolved with the run that explains the
+	// count and the work item it was bound to. Empty means all healthy.
+	Health []boardAgentHealth
 	// Queues is the dispatch-queue depth readout. Nil when the read failed, so
 	// the board renders the health it does know instead of asserting an empty
 	// queue (the same "unknown is not healthy" rule the banner already follows
@@ -218,17 +227,25 @@ func (s *Server) loadWorkSettings(ctx context.Context, c echo.Context, data *wor
 	return nil
 }
 
-// loadWorkBoard loads the board: the schema-derived frame inputs, the health
-// readout and the work items themselves.
+// loadWorkBoard loads the board: the schema-derived frame inputs, the work items
+// and the health readout. Items are read before health because the readout joins
+// each failing agent's bound run to the item projection for its title, status and
+// action. A failed item read returns before the health reads: the board's body
+// cannot render, so resolving the banner would only spend backend calls on a page
+// that shows the error state.
 func (s *Server) loadWorkBoard(ctx context.Context, c echo.Context, data *workData) error {
 	s.loadWorkSchema(ctx, c, data)
-	s.loadWorkHealth(ctx, data)
-	items, err := s.memory.ListWorkItems(ctx, "", "", boardItemLimit, true)
+	// The view state is resolved before the read: it carries the fetch window a
+	// load-more request asked for, and the frame has to publish the same window
+	// it drew so the stream and the action URLs keep it.
+	view := boardViewQuery(c.Request().URL.Query(), data.BoardTypes)
+	data.Query = view
+	data.ItemLimit = workBoardLimit(view.Get("limit"))
+	items, err := s.memory.ListWorkItems(ctx, "", "", data.ItemLimit, true)
 	if err != nil {
 		return err
 	}
-	view := boardViewQuery(c.Request().URL.Query(), data.BoardTypes)
-	data.Query = view
+	s.loadWorkHealth(ctx, data, items)
 	applyWorkBoardItems(data, items, view)
 	return nil
 }
@@ -261,11 +278,16 @@ func (s *Server) loadWorkSchema(ctx context.Context, c echo.Context, data *workD
 // the error captured, exactly as the live stream treats it (see
 // workStreamState.pushHealth). The two reads are independent — a queue readout
 // that fails must not hide an unhealthy agent.
-func (s *Server) loadWorkHealth(ctx context.Context, data *workData) {
+//
+// Each unhealthy agent's run history is read to resolve *why* it is unhealthy;
+// items is the board projection the newest failed run's subject is joined
+// against for its title, status and action.
+func (s *Server) loadWorkHealth(ctx context.Context, data *workData, items []WorkItem) {
 	if agents, err := s.memory.ListScheduledAgents(ctx); err != nil {
 		captureError(err)
 	} else {
-		data.Unhealthy = boardUnhealthyAgents(agents)
+		unhealthy := boardUnhealthyAgents(agents)
+		data.Health = boardAgentHealthRows(unhealthy, s.loadAgentHealthRuns(ctx, unhealthy), workItemsByID(items))
 	}
 	if queues, err := s.memory.QueueStats(ctx); err != nil {
 		captureError(err)
@@ -280,25 +302,24 @@ func (s *Server) loadWorkHealth(ctx context.Context, data *workData) {
 // again per frame while keeping the schema-derived inputs it loaded at connect
 // time.
 //
-// The execution filter is applied before the counts and the matrix, so the tab
-// counts, the column header counts and the cards on screen always describe the
-// same set. FetchCounts is taken from the unfiltered slice: the cap notice is
-// about what the per-type fetch window held, not about what the filter shows.
+// The execution filter is applied to the matrix, so its column header counts and
+// the cards on screen describe the filtered set. TypeCounts is taken from the
+// unfiltered slice, because the tab strip is a "which type has work?" signal and
+// must not go empty when the filter hides a type's items. The load-more predicate
+// reads the same unfiltered count against the fetch window: it is about what the
+// per-type fetch returned, not about what the filter shows.
 func applyWorkBoardItems(data *workData, items []WorkItem, q url.Values) {
 	compiled := &CompiledSchemaTypes{ObjectTypes: data.ObjectTypes}
 	data.Items = items
+	data.ItemLimit = workBoardLimit(q.Get("limit"))
 	data.SelectedType = resolveBoardType(data.BoardTypes, q.Get("type"))
 	data.ExecFilterExplicit = q.Get("execFilter") == "1"
 	data.ExecFilters = resolveWorkExecFilter(q["exec"], data.ExecFilterExplicit)
-	data.FetchCounts = map[string]int{}
-	for _, it := range items {
-		data.FetchCounts[it.Type]++
-	}
-	filtered := workItemsForExec(items, data.ExecFilters)
 	data.TypeCounts = map[string]int{}
-	for _, it := range filtered {
+	for _, it := range items {
 		data.TypeCounts[it.Type]++
 	}
+	filtered := workItemsForExec(items, data.ExecFilters)
 	data.Matrix = workMatrix{}
 	if data.SelectedType != "" {
 		data.Matrix = buildWorkMatrix(data.SelectedType, filtered, compiled, data.StatusMap.Cancelled)
@@ -414,16 +435,37 @@ type workColumn struct {
 	Items  []WorkItem
 }
 
-// workColumnStatusList publishes a matrix's status order to the column-resize
-// client (#1484) as the comma-separated value of data-work-columns. Statuses
-// are schema keys (letters, digits, underscores), so a comma separator is
-// unambiguous without HTML-escaped JSON.
+// workNoStatusColumnKey is the resize key for the "No status" lane. That lane's
+// schema status is the empty string, which cannot be published as an entry of a
+// comma-separated list (an empty entry reads as a missing column) nor used as a
+// non-empty localStorage/map key. A dash is outside the schema-key alphabet the
+// workColumnStatusList comment documents (letters, digits, underscores), so it
+// cannot collide with a real column (#1987).
+const workNoStatusColumnKey = "-"
+
+// workColumnResizeKey maps a column's schema status to the token the column
+// resize contract publishes on the grip (data-work-col-resize) and in
+// data-work-columns.
+func workColumnResizeKey(status string) string {
+	if status == "" {
+		return workNoStatusColumnKey
+	}
+	return status
+}
+
+// workColumnStatusList publishes a matrix's column order to the column-resize
+// client (#1484) as the comma-separated value of data-work-columns. Every
+// rendered column must appear, including the "No status" lane: the client
+// builds one grid track per published entry, and a count short of the rendered
+// cells makes CSS Grid wrap the surplus column onto a second row (the done lane
+// dropping under "No status" in #1987). Statuses are schema keys (letters,
+// digits, underscores), so a comma separator is unambiguous without
+// HTML-escaped JSON; the unstatused lane is published as
+// workNoStatusColumnKey.
 func workColumnStatusList(cols []workColumn) string {
 	names := make([]string, 0, len(cols))
 	for _, c := range cols {
-		if c.Status != "" {
-			names = append(names, c.Status)
-		}
+		names = append(names, workColumnResizeKey(c.Status))
 	}
 	return strings.Join(names, ",")
 }
@@ -567,12 +609,14 @@ func workExecChecked(data workData, key string) bool {
 }
 
 // boardViewQuery reduces a request's query to the board's own view state: the
-// selected type and the execution checklist. That state has to survive the three
-// surfaces that re-render the board without the user's filter form: the live
-// stream (which renders from the query it connected with), the deferred partial
-// refresh, and a drawer action's response. Each carries this query forward, so a
-// filtered board cannot silently reset to the defaults while the controls still
-// show the selected subset. Everything else in the request's query is dropped.
+// selected type, the execution checklist and the fetch window. That state has to
+// survive the surfaces that re-render the board without the user's filter form:
+// the live stream (which renders from the query it connected with), the deferred
+// partial refresh, a drawer action's response and a load-more request. Each
+// carries this query forward, so a filtered board cannot silently reset to the
+// defaults while the controls still show the selected subset, and a board that
+// loaded older cards on scroll does not lose them on the next live frame.
+// Everything else in the request's query is dropped.
 //
 // The type is resolved through the same validation the board renders with, and
 // the execution keys through the same bucket set the checklist draws. A stale
@@ -600,6 +644,12 @@ func boardViewQuery(q url.Values, boardTypes []CompiledType) url.Values {
 		for _, key := range resolveWorkExecFilter(q["exec"], true) {
 			out.Add("exec", key)
 		}
+	}
+	// Only a window beyond the default is published: the initial board's URLs stay
+	// free of a limit param, and an invalid one cannot ride into the stream and
+	// every action URL. workBoardLimit normalizes and clamps it.
+	if limit := workBoardLimit(q.Get("limit")); limit > boardItemLimit {
+		out.Set("limit", strconv.Itoa(limit))
 	}
 	return out
 }
@@ -988,6 +1038,17 @@ func workBoardReturnPath(types []string) string {
 		}
 	}
 	return "/work/" + workBoardSection
+}
+
+// workBoardSelfPath is the board's own URL with the current view state. Health
+// rows post it as return_to so an action's PRG lands on the same board view
+// instead of widening a filtered board to the defaults.
+func workBoardSelfPath(q url.Values) string {
+	path := "/work/" + workBoardSection
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	return path
 }
 
 // parseRuleRow reads one rule's fields from the form.

@@ -60,8 +60,8 @@ func workContainerAttrs(data workData) templ.Attributes {
 //
 // Only the board itself is the board swap region; the tabs and filter are
 // deliberately outside it, because a live morph must not close an open dropdown.
-// The tab strip is its own swap region (#work-board-tabs) so per-type counts stay
-// live without re-rendering the matrix. The health readout is a third region
+// The tab strip is its own swap region (#work-board-tabs) so it can be re-sent on
+// its own without re-rendering the matrix. The health readout is a third region
 // (#work-board-health) — see web-board-live-refresh.
 templ workBoardView(data workData) {
 	if len(data.BoardTypes) == 0 {
@@ -77,7 +77,7 @@ templ workBoardView(data workData) {
 			@workBoardTabs(data)
 			@workExecFilter(data)
 		</div>
-		@workBoardHealthRegion(data.Unhealthy, data.Queues)
+		@workBoardHealthRegion(data.Health, data.Queues, workBoardSelfPath(data.Query))
 		<!-- Live refresh: htmx's hx-sse extension (loaded by the page shell,
 		     after htmx) holds /work/board/stream open and the server pushes
 		     rendered <hx-partial> frames for #work-board, #work-board-tabs and
@@ -88,30 +88,40 @@ templ workBoardView(data workData) {
 	}
 }
 
-// workBoardTabs is the one-type-per-page switcher: nav.TabMenu with one tab per
-// board-enabled type, carrying its filtered item count. It is a swap region of its
-// own so the live stream can refresh the counts without morphing the matrix.
+// workBoardTabs is the one-type-per-page switcher: one pill per board-enabled
+// type, each carrying the type's own icon and label. The strip prints no item
+// count (#2000): the board fetches a capped window per type, so the number
+// stopped at the cap (200) instead of naming the workload. The tabs stay ordinary
+// links so the page shell's boosted navigation carries the whole view state to
+// the new type. It is a swap region of its own so the live stream can re-send the
+// strip without morphing the matrix.
 templ workBoardTabs(data workData) {
 	<div id="work-board-tabs" data-testid="work-board-tabs" class="min-w-0 overflow-x-auto">
-		@nav.TabMenu(workBoardTabItems(data), templ.Attributes{"data-testid": "work-board-type-tabs"}, "-")
+		<div role="tablist" aria-label="Work type" data-testid="work-board-type-tabs" class="flex items-center gap-1.5">
+			for _, t := range data.BoardTypes {
+				@workBoardTypeTab(data, t)
+			}
+		</div>
 	</div>
 }
 
-// workBoardTabItems builds the type tabs. The count rides in the label rather
-// than nav.Tab.Count: the non-HTMX (plain-anchor) TabMenu variant renders the
-// label only, and these tabs must be ordinary links so the page shell's boosted
-// navigation carries the whole view state to the new type.
-func workBoardTabItems(data workData) []nav.Tab {
-	tabs := make([]nav.Tab, 0, len(data.BoardTypes))
-	for _, t := range data.BoardTypes {
-		tabs = append(tabs, nav.Tab{
-			Label:  workTypeLabel(t, t.Name) + " · " + strconv.Itoa(data.TypeCounts[t.Name]),
-			Href:   workBoardTypeHref(data, t.Name),
-			Active: t.Name == data.SelectedType,
-			Attrs:  templ.Attributes{"data-testid": "work-type-tab-" + t.Name},
-		})
-	}
-	return tabs
+// workBoardTypeTab renders one type as a pill-shaped tab: an outline in the
+// resting state, tinted in the selected state, with the type's declared icon tile
+// so the strip reads as object types rather than generic labels.
+templ workBoardTypeTab(data workData, t CompiledType) {
+	{{ active := t.Name == data.SelectedType }}
+	<a
+		role="tab"
+		href={ templ.URL(workBoardTypeHref(data, t.Name)) }
+		aria-selected={ strconv.FormatBool(active) }
+		data-testid={ "work-type-tab-" + t.Name }
+		class={ "inline-flex shrink-0 items-center gap-1.5 rounded-full border py-1 pr-3 pl-1 text-xs font-medium transition-colors",
+			templ.KV("border-primary/40 bg-primary/10 text-primary", active),
+			templ.KV("border-line bg-base-100/50 text-muted hover:border-line-strong hover:text-base-content", !active) }
+	>
+		@typeIconTile(compiledTypeIcon(t), compiledTypeColor(t), typeIconTileCompact)
+		<span class="whitespace-nowrap">{ workTypeLabel(t, t.Name) }</span>
+	</a>
 }
 
 // workExecFilter is the multi-select execution checklist beside the type
@@ -175,14 +185,14 @@ templ workExecFilterTrigger(data workData) {
 }
 
 // workBoardTypeIdentity folds the per-type block header into one compact identity
-// line: the type tile, its label and its filtered item count. The page draws one
-// type, so there is no block header to repeat per matrix.
+// line: the type tile and its label. The page draws one type, so the tab above
+// already names it and carries its workload count; printing a second number here
+// repeated the same figure (#2001).
 templ workBoardTypeIdentity(data workData) {
 	{{ t := workTypeByName(data.BoardTypes, data.SelectedType) }}
 	<header class="mb-2 flex shrink-0 items-center gap-2" data-testid={ "work-type-" + data.SelectedType }>
 		@typeIconTile(compiledTypeIcon(t), compiledTypeColor(t), typeIconTileCompact)
 		<span class="text-sm font-semibold">{ workTypeLabel(t, data.SelectedType) }</span>
-		<span class="font-mono text-[11px] text-muted-faint">{ strconv.Itoa(data.Matrix.Total) }</span>
 	</header>
 }
 
@@ -197,11 +207,16 @@ templ workBoardTypeIdentity(data workData) {
 // The header grid is a separate row from the lane grid so the status headers stay
 // put while each lane is its own vertical scroll region (data-board-scroll-key is
 // what app.js uses to restore the offset across a live morph).
+//
+// Both grids use the same one-track-per-column template and grid-flow-col
+// (grid-auto-flow: column) so a column can only ever extend the row sideways,
+// never wrap onto a second row under the first column (#1987). The matrix's
+// overflow-x-auto then scrolls the row once the 280px floors no longer fit.
 templ workMatrixView(m workMatrix, data workData) {
 	{{ cols := m.Columns
 	columns := "repeat(" + strconv.Itoa(len(cols)) + ", minmax(17.5rem, 1fr))" }}
 	<div class="hidden min-h-0 flex-1 flex-col overflow-x-auto overscroll-x-contain rounded-box border border-base-content/10 md:flex" data-work-matrix data-work-columns={ workColumnStatusList(cols) }>
-		<div class="grid shrink-0 gap-px bg-base-200" data-work-board-grid style={ "grid-template-columns: " + columns }>
+		<div class="grid shrink-0 grid-flow-col gap-px bg-base-200" data-work-board-grid style={ "grid-template-columns: " + columns }>
 			for _, col := range cols {
 				<div class="relative flex items-center gap-1.5 bg-base-200 px-3 py-2">
 					<span class={ "size-2 shrink-0 rounded-full " + workStatusDotClass(col.Status) } aria-hidden="true"></span>
@@ -211,7 +226,7 @@ templ workMatrixView(m workMatrix, data workData) {
 				</div>
 			}
 		</div>
-		<div class="grid min-h-0 flex-1 gap-px bg-base-200" data-work-board-grid style={ "grid-template-columns: " + columns + "; grid-template-rows: minmax(0, 1fr);" }>
+		<div class="grid min-h-0 flex-1 grid-flow-col gap-px bg-base-200" data-work-board-grid style={ "grid-template-columns: " + columns + "; grid-template-rows: minmax(0, 1fr);" }>
 			for _, col := range cols {
 				<div class="memory-board__lane min-h-0 overflow-y-auto bg-base-100 px-2 py-2 align-top" data-board-column={ col.Status } data-board-scroll-key={ col.Status }>
 					for _, it := range col.Items {
@@ -233,7 +248,7 @@ templ workMatrixView(m workMatrix, data workData) {
 templ workColumnResizeGrip(col workColumn) {
 	<div
 		class="memory-board__col-resize"
-		data-work-col-resize={ col.Status }
+		data-work-col-resize={ workColumnResizeKey(col.Status) }
 		role="separator"
 		aria-orientation="vertical"
 		aria-label={ "Resize " + col.Label + " column" }
@@ -314,38 +329,72 @@ templ workCard(it WorkItem, data workData) {
 			}
 		</div>
 		@workAttentionStrip(it)
-		<div class="mt-1.5 flex flex-wrap items-center gap-2">
-			// Liveness: the column already says where the item is; this says an
-			// agent is executing it right now. The agent chip beside it names
-			// who, so the spinner itself is decorative.
-			if it.IsWorking {
-				<span class="inline-flex shrink-0 items-center" title="An agent is working on this" aria-hidden="true" data-testid={ "work-card-busy-" + it.CanonicalID }>
-					@ui.IconSpan("lucide--loader-circle", "size-3 animate-spin")
-				</span>
-			}
-			if runAgent != "" {
-				@workPersonChip(runAgent)
-			}
-			// The run chip is state, not progress: it renders whenever a run is
-			// live, including a paused one, so "needs input" is visible even when
-			// IsWorking has not caught up with the run row. The label is humanised
-			// (the wire values are "input-required" / "submitted") and the card
-			// says "paused" where the preview spells out "needs input".
-			if showRunStatus {
-				@ui.Badge(ui.BadgeProps{Label: workCardRunLabel(it), Variant: workRunStatusIntent(it.LatestRunStatus), Size: ui.BadgeSizeXS, Dot: true})
-			}
-			if it.Assignee != "" && it.Assignee != runAgent {
-				@workPersonChip(it.Assignee)
-			}
-			if it.Assignee == "" {
-				@workUnassignedChip()
-			}
-			if it.NextRunAt != "" && it.LatestRunStatus == runStatusSubmitted {
-				@ui.Badge(ui.BadgeProps{Label: "retry scheduled", Variant: ui.BadgeWarning, Size: ui.BadgeSizeXS})
-			}
-		</div>
+		@workCardFooter(it, runAgent, showRunStatus)
 	</div>
 }
+
+
+// workCardFooter is the card's bottom strip. It is divided from the identity
+// and attention content by a rule that spans the full card width — the negative
+// inline margins cancel the card's p-2 — so the card reads as "what this is"
+// above, "who is on it and where the run is" below (#2003).
+templ workCardFooter(it WorkItem, runAgent string, showRunStatus bool) {
+	<div class="-mx-2 -mb-2 mt-2 flex flex-wrap items-center gap-2 rounded-b-field border-t border-base-content/10 px-2 pb-2 pt-1.5" data-testid={ "work-card-footer-" + it.CanonicalID }>
+		if runAgent != "" {
+			@workPersonChip(runAgent)
+		}
+		// The run chip is state, not progress: it renders whenever a run is
+		// live, including a paused one, so "needs input" is visible even when
+		// IsWorking has not caught up with the run row. The label is humanised
+		// (the wire values are "input-required" / "submitted") and the card
+		// says "paused" where the preview spells out "needs input".
+		if showRunStatus {
+			@workCardRunBadge(it)
+		}
+		if it.Assignee != "" && it.Assignee != runAgent {
+			@workPersonChip(it.Assignee)
+		}
+		// The agent chip in this slot is the effective assignee while a run
+		// owns the item: trigger-dispatched work leaves the object's own
+		// Assignee empty, so rendering the empty state beside the agent read
+		// as "assigned to agent" and "Unassigned" at the same time.
+		if it.Assignee == "" && runAgent == "" {
+			@workUnassignedChip()
+		}
+	</div>
+}
+
+// workCardRunBadge renders the footer's run state. It is an outline badge so the
+// footer reads as state rather than a filled chip, and a live run's status dot
+// is given the glowing treatment instead of a separate spinner: the dot is the
+// state, so animating it keeps one signal per fact. Extra run status the short
+// label cannot spell out (who is running it, why it paused, a scheduled retry)
+// rides on the badge as a hover tooltip (#2003).
+templ workCardRunBadge(it WorkItem) {
+	{{ attrs := templ.Attributes{"data-testid": "work-card-run-" + it.CanonicalID}
+	if it.IsWorking {
+		attrs["data-testid"] = "work-card-busy-" + it.CanonicalID
+	}
+	if tip := workCardRunTooltip(it); tip != "" {
+		attrs["title"] = tip
+	}
+	class := ""
+	if it.IsWorking {
+		class = "work-run-badge"
+	} }}
+	@components.BadgeWithClass(components.BadgeWithClassProps{
+		BadgeProps: ui.BadgeProps{
+			Label:   workCardRunLabel(it),
+			Variant: workRunStatusIntent(it.LatestRunStatus),
+			Style:   ui.BadgeStyleOutline,
+			Size:    ui.BadgeSizeXS,
+			Dot:     true,
+			Attrs:   attrs,
+		},
+		Class: class,
+	})
+}
+
 
 // workAttentionStrip is the card-level "this stopped and nobody is on it"
 // state. It is rendered from the existing latest-run failure class — no new
