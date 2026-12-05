@@ -368,8 +368,26 @@ var (
 	searchFlag string
 )
 
+// configFilePath returns the CLI config file path for cmd. `agents create` and
+// `agents update` define a local --config carrying an agent config JSON object
+// (issue #1952), which shadows the global persistent --config. Those flags are
+// annotated so this helper can read the global value from the root command
+// instead; every other command, including the `config` group's own --config
+// path flag, keeps reading its local/inherited flag.
+func configFilePath(cmd *cobra.Command) string {
+	if f := cmd.Flags().Lookup("config"); f != nil && len(f.Annotations["memory_agent_config"]) > 0 {
+		if root := cmd.Root(); root != nil && root != cmd {
+			path, _ := root.PersistentFlags().GetString("config")
+			return path
+		}
+		return ""
+	}
+	path, _ := cmd.Flags().GetString("config")
+	return path
+}
+
 func getClient(cmd *cobra.Command) (*client.Client, error) {
-	configPath, _ := cmd.Flags().GetString("config")
+	configPath := configFilePath(cmd)
 	if configPath == "" {
 		configPath = config.DiscoverPath("")
 	}

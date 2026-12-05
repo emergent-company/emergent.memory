@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -53,16 +56,33 @@ var createAgentCmd = &cobra.Command{
 Examples:
   memory agents create --name "my-agent" --project <id>
   memory agents create --name "cron-agent" --trigger-type schedule --cron "0 2 * * *"
-  memory agents create --name "reaction-agent" --trigger-type reaction --reaction-events created,updated --reaction-object-types document`,
+  memory agents create --name "reaction-agent" --trigger-type reaction --reaction-events created,updated --reaction-object-types document
+  memory agents create --name "queue-drainer" --config '{"triggerCondition":{"mode":"all","checks":[{"type":"pending_work_min","params":{"source":"consolidation_pairs","min":1}}]},"concurrency":{"maxConcurrentRuns":1,"onOverlap":"skip"}}'
+
+--config (or --config-file) carries the agent config object validated by the
+server: triggerCondition, concurrency, and other runtime settings. On update
+--config REPLACES the stored config object rather than merging into it. Note
+that the global --config flag selects the CLI config file and must appear
+before the subcommand; the local --config on this command carries agent JSON.`,
 	RunE: runCreateAgent,
 }
 
 var updateAgentCmd = &cobra.Command{
 	Use:   "update [id]",
 	Short: "Update an agent",
-	Long:  "Update an existing agent (partial update)",
-	Args:  cobra.MaximumNArgs(1),
-	RunE:  runUpdateAgent,
+	Long: `Update an existing agent.
+
+Other fields are a partial update: only the flags you pass are sent. --config
+and --config-file are the exception — the server stores config as one JSON
+object, so a config update REPLACES the whole stored config rather than
+merging into it. Resubmit every section (e.g. triggerCondition and
+concurrency) you want to keep.
+
+When the server rejects a config write (HTTP 400 names the offending check),
+the command prints the agent's current stored config so you can rebuild a
+valid replacement.`,
+	Args: cobra.MaximumNArgs(1),
+	RunE: runUpdateAgent,
 }
 
 var deleteAgentCmd = &cobra.Command{
@@ -141,6 +161,8 @@ var (
 	triggerInputFlag      string
 	triggerModelFlag      string
 	triggerEnvVarsFlag    []string
+	agentConfig           string
+	agentConfigFile       string
 )
 
 // resolveAgentArgOrPick resolves an agent ID from args[0], or, when args is
@@ -308,8 +330,7 @@ func runGetAgent(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(cmd.OutOrStdout(), "  Updated At:     %s\n", fmtTime(a.UpdatedAt))
 
 	if len(a.Config) > 0 {
-		configJSON, _ := json.MarshalIndent(a.Config, "  ", "  ")
-		fmt.Fprintf(cmd.OutOrStdout(), "  Config:         %s\n", string(configJSON))
+		printAgentConfig(cmd.OutOrStdout(), a.Config)
 	}
 
 	return nil
@@ -367,9 +388,17 @@ func runCreateAgent(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	config, err := parseAgentConfig(agentConfig, agentConfigFile)
+	if err != nil {
+		return err
+	}
+	if config != nil {
+		createReq.Config = config
+	}
+
 	result, err := c.SDK.Agents.Create(context.Background(), createReq)
 	if err != nil {
-		return fmt.Errorf("failed to create agent: %w", err)
+		return annotateAgentConfigError("create", err, config, nil)
 	}
 
 	a := result.Data
@@ -423,13 +452,29 @@ func runUpdateAgent(cmd *cobra.Command, args []string) error {
 		updateReq.Enabled = &val
 		hasUpdate = true
 	}
+	var submittedConfig map[string]any
+	if cmd.Flags().Changed("config") || cmd.Flags().Changed("config-file") {
+		config, cfgErr := parseAgentConfig(agentConfig, agentConfigFile)
+		if cfgErr != nil {
+			return cfgErr
+		}
+		updateReq.Config = config
+		submittedConfig = config
+		hasUpdate = true
+	}
 
 	if !hasUpdate {
-		return fmt.Errorf("no update flags specified. Use --name, --enabled, --cron, --trigger-type, etc.")
+		return fmt.Errorf("no update flags specified. Use --name, --enabled, --cron, --trigger-type, --config, etc.")
 	}
 
 	result, err := c.SDK.Agents.Update(context.Background(), agentID, updateReq)
 	if err != nil {
+		if submittedConfig != nil {
+			currentConfig, getErr := currentAgentConfig(c, agentID)
+			if getErr == nil {
+				return annotateAgentConfigError("update", err, submittedConfig, currentConfig)
+			}
+		}
 		return fmt.Errorf("failed to update agent: %w", err)
 	}
 
@@ -440,6 +485,124 @@ func runUpdateAgent(cmd *cobra.Command, args []string) error {
 	fmt.Fprintf(cmd.OutOrStdout(), "  Enabled: %v\n", a.Enabled)
 
 	return nil
+}
+
+// parseAgentConfig resolves the agent config object from --config or
+// --config-file. A nil result with a nil error means neither flag was given.
+// The top level must be a JSON object: the server stores config as a map and
+// rejects anything else.
+func parseAgentConfig(inline, file string) (map[string]any, error) {
+	if inline != "" && file != "" {
+		return nil, fmt.Errorf("--config and --config-file are mutually exclusive")
+	}
+
+	raw := inline
+	source := "--config"
+	if file != "" {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read --config-file %s: %w", file, err)
+		}
+		raw = string(data)
+		source = "--config-file " + file
+	}
+	if strings.TrimSpace(raw) == "" {
+		if file != "" {
+			return nil, fmt.Errorf("--config-file %s is empty", file)
+		}
+		if inline != "" {
+			return nil, fmt.Errorf("--config is empty; pass a JSON object")
+		}
+		return nil, nil
+	}
+
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", source, err)
+	}
+	if cfg == nil {
+		return nil, fmt.Errorf("%s must be a JSON object", source)
+	}
+	return cfg, nil
+}
+
+// currentAgentConfig fetches the stored config of an agent. Used only on the
+// error path of a rejected config write, so a single extra GET is acceptable.
+func currentAgentConfig(c *client.Client, agentID string) (map[string]any, error) {
+	result, err := c.SDK.Agents.Get(context.Background(), agentID)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, fmt.Errorf("empty response")
+	}
+	return result.Data.Config, nil
+}
+
+// annotateAgentConfigError adds the relevant config objects to a rejected
+// config write. The server's 400 names the offending check; because an update
+// replaces the whole config object, the operator also needs the current config
+// to rebuild a valid replacement.
+func annotateAgentConfigError(action string, cause error, submitted, current map[string]any) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "failed to %s agent: %v", action, cause)
+	if current != nil {
+		b.WriteString("\ncurrent stored config:")
+		b.WriteString(indentJSON(current))
+	}
+	if submitted != nil {
+		b.WriteString("\nsubmitted config:")
+		b.WriteString(indentJSON(submitted))
+	}
+	if action == "update" {
+		b.WriteString("\nconfig updates replace the whole object; resubmit every section you want to keep.")
+	}
+	return fmt.Errorf("%s", b.String())
+}
+
+func indentJSON(v any) string {
+	b, err := json.MarshalIndent(v, "  ", "  ")
+	if err != nil {
+		return fmt.Sprintf(" %v", v)
+	}
+	return "\n  " + string(b)
+}
+
+// printAgentConfig renders the stored config under a Config: heading, one key
+// per line. Sorting keeps output stable; each value stays on one line so
+// triggerCondition and concurrency are readable.
+func printAgentConfig(w io.Writer, cfg map[string]any) {
+	fmt.Fprintln(w, "  Config:")
+	keys := make([]string, 0, len(cfg))
+	for k := range cfg {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		val, err := json.Marshal(cfg[k])
+		if err != nil {
+			fmt.Fprintf(w, "    %s: %v\n", k, cfg[k])
+			continue
+		}
+		fmt.Fprintf(w, "    %s: %s\n", k, val)
+	}
+}
+
+// registerAgentConfigFlags binds the agent config flags. The local --config
+// shadows the global --config (CLI config file) on these subcommands;
+// configFilePath() reads the config file path from the root persistent flag so
+// discovery still works.
+func registerAgentConfigFlags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&agentConfig, "config", "", "Agent config JSON object (triggerCondition, concurrency, ...); REPLACES the stored config on update")
+	cmd.Flags().StringVar(&agentConfigFile, "config-file", "", "Path to an agent config JSON object; REPLACES the stored config on update")
+	// Mark the local flag so configFilePath() keeps reading the global --config
+	// (CLI config file) instead of treating this JSON as a path.
+	if f := cmd.Flags().Lookup("config"); f != nil {
+		if f.Annotations == nil {
+			f.Annotations = map[string][]string{}
+		}
+		f.Annotations["memory_agent_config"] = []string{"true"}
+	}
 }
 
 func runDeleteAgent(cmd *cobra.Command, args []string) error {
@@ -1050,6 +1213,7 @@ func init() {
 	createAgentCmd.Flags().StringVar(&agentDescription, "description", "", "Agent description")
 	createAgentCmd.Flags().StringVar(&agentReactionEvents, "reaction-events", "", "Comma-separated reaction event types (e.g., created,updated)")
 	createAgentCmd.Flags().StringVar(&agentReactionObjTypes, "reaction-object-types", "", "Comma-separated reaction object types (e.g., document,chunk)")
+	registerAgentConfigFlags(createAgentCmd)
 	_ = createAgentCmd.MarkFlagRequired("name")
 
 	// Update agent flags
@@ -1060,6 +1224,7 @@ func init() {
 	updateAgentCmd.Flags().StringVar(&agentTriggerType, "trigger-type", "", "New trigger type")
 	updateAgentCmd.Flags().StringVar(&agentExecutionMode, "execution-mode", "", "New execution mode")
 	updateAgentCmd.Flags().StringVar(&agentDescription, "description", "", "New description")
+	registerAgentConfigFlags(updateAgentCmd)
 
 	// List pagination flags
 	listAgentsCmd.Flags().IntVar(&agentListLimit, "limit", 0, "Maximum number of agents to show (0 = all)")
