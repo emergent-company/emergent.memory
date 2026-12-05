@@ -119,7 +119,9 @@ func (r *Repository) hasRunTerminalListeners() bool {
 // finalizeRunSideEffects is the bookkeeping every first-time terminal run
 // transition owes: the run-outcome class, the terminal listener notification,
 // and the release of any work lease the run held. All are best effort; the
-// terminal write already succeeded, and the lease expiry is the crash backstop.
+// terminal write already succeeded, and the next acquire sweeps a claim left by
+// a holder that finalized without releasing it (expiry remains the backstop for
+// the agent-run slot scope).
 func (r *Repository) finalizeRunSideEffects(ctx context.Context, runID string) {
 	r.releaseWorkLeaseBestEffort(ctx, runID)
 	r.terminalRunOutcome(ctx, runID)

@@ -114,6 +114,16 @@ type WorkItem struct {
 	NextRunAt *time.Time
 	RunCount  int
 
+	// ClaimedByRunID names the run holding the object's work claim; empty when
+	// no run holds it. A claim is execution ownership and is distinct from the
+	// assignee, which is the routing lane: the assignee says who should pick
+	// the item up, the claim says who has it right now. A fix run therefore
+	// takes an item whose assignee still names the reviewer that just finished.
+	ClaimedByRunID     string
+	ClaimedByAgentName string
+	ClaimedAt          *time.Time
+	ClaimExpiresAt     *time.Time
+
 	// Blocked is a durable execution state; the workflow status is preserved.
 	Blocked     bool
 	BlockReason string
@@ -810,6 +820,10 @@ func (s *Service) workItemsFromObjects(ctx context.Context, objs []*GraphObject)
 	if err != nil {
 		return nil, err
 	}
+	claims, err := s.repo.listWorkObjectClaimsForSubjects(ctx, canonicalIDs)
+	if err != nil {
+		return nil, err
+	}
 
 	items := make([]*WorkItem, 0, len(objs))
 	for _, o := range objs {
@@ -862,6 +876,14 @@ func (s *Service) workItemsFromObjects(ctx context.Context, objs []*GraphObject)
 				item.BlockFailureClass = *block.FailureClass
 			}
 			item.BlockedAt = block.BlockedAt
+		}
+		if claim := claims[o.CanonicalID]; claim != nil {
+			item.ClaimedByRunID = claim.RunID
+			item.ClaimedByAgentName = claim.AgentName
+			acquiredAt := claim.AcquiredAt
+			expiresAt := claim.ExpiresAt
+			item.ClaimedAt = &acquiredAt
+			item.ClaimExpiresAt = &expiresAt
 		}
 		items = append(items, item)
 	}

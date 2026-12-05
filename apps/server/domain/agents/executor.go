@@ -2524,6 +2524,20 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 	// The prior paused run is already terminal: the claim above finalized it
 	// before the child existed, which is what serialises concurrent resumes
 	// (issue #887).
+	//
+	// The object claim moves with the execution: the prior holder is terminal,
+	// so the child is now the run working the object. Best effort, because the
+	// run row already exists and a bookkeeping miss must not abort a resume; the
+	// live-run invariant still prevents a second executor.
+	if newRun.SubjectObjectID != nil {
+		if claimErr := ae.repo.EnsureWorkObjectClaim(dbCtx, req.ProjectID, *newRun.SubjectObjectID, newRun.ID); claimErr != nil {
+			ae.log.Warn("failed to claim resumed work object",
+				slog.String("run_id", newRun.ID),
+				slog.String("subject_object_id", *newRun.SubjectObjectID),
+				slog.String("error", claimErr.Error()),
+			)
+		}
+	}
 
 	// Copy session_id from prior run so the resumed run stays linked to the same session.
 	if priorRun.SessionID != nil {

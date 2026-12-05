@@ -2225,6 +2225,52 @@ func (r *Repository) listWorkBlocksForSubjects(ctx context.Context, canonicalIDs
 	return out, nil
 }
 
+// workObjectClaimProjection is the live work claim on a subject object: the run
+// holding it and the agent that run belongs to, so a board card can name the
+// owner without a second read.
+type workObjectClaimProjection struct {
+	CanonicalID uuid.UUID `bun:"canonical_id"`
+	RunID       string    `bun:"run_id"`
+	AgentName   string    `bun:"agent_name"`
+	AcquiredAt  time.Time `bun:"acquired_at"`
+	ExpiresAt   time.Time `bun:"expires_at"`
+}
+
+// listWorkObjectClaimsForSubjects returns the work-object claim record for each
+// subject, keyed by canonical id. The claim is the holder's row in
+// kb.work_leases (scope work_object). Expiry is written to the projection
+// rather than filtered out: the row exists only while its holder run exists
+// (the foreign key cascades on delete), so a lapsed lease still names who holds
+// the object, and hiding it would report a locked object as free. Whether a
+// lapsed claim can be displaced is decided by the acquire path, never by a
+// board read.
+func (r *Repository) listWorkObjectClaimsForSubjects(ctx context.Context, canonicalIDs []uuid.UUID) (map[uuid.UUID]*workObjectClaimProjection, error) {
+	out := make(map[uuid.UUID]*workObjectClaimProjection)
+	if len(canonicalIDs) == 0 {
+		return out, nil
+	}
+	var rows []*workObjectClaimProjection
+	if err := r.db.NewRaw(`
+		SELECT l.target_id AS canonical_id,
+		       l.holder_run_id AS run_id,
+		       COALESCE(ag.name, '') AS agent_name,
+		       l.acquired_at,
+		       l.expires_at
+		FROM kb.work_leases l
+		JOIN kb.agent_runs ar ON ar.id = l.holder_run_id
+		LEFT JOIN kb.agents ag ON ag.id = ar.agent_id
+		WHERE l.scope = 'work_object'
+		  AND l.target_id IN (?)`,
+		bun.In(canonicalIDs),
+	).Scan(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("list work object claims: %w", err)
+	}
+	for _, row := range rows {
+		out[row.CanonicalID] = row
+	}
+	return out, nil
+}
+
 // AcquireObjectUpsertLock acquires an advisory lock for an object upsert by (project_id, type, key).
 // The lock is released when the transaction commits or rolls back.
 func (r *Repository) AcquireObjectUpsertLock(ctx context.Context, tx bun.Tx, projectID uuid.UUID, objType string, key string) error {
