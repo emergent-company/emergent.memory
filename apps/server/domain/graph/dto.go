@@ -25,6 +25,14 @@ type CreateGraphObjectRequest struct {
 	// extraction worker. It is excluded from JSON binding (json:"-") so clients
 	// cannot attach arbitrary provenance that the deletion resolver would trust.
 	ExtractionJobID *uuid.UUID `json:"-"`
+
+	// LenientProperties makes property-schema validation advisory for this write
+	// (#1802). A value the declared type, enum or format cannot accept is dropped
+	// and recorded under SchemaViolationsProperty instead of rejecting the whole
+	// object, and a missing declared `required` field is recorded rather than
+	// enforced. Internal-only and set by the extraction worker: the model's answer
+	// is best-effort, so one malformed property must not delete the entity.
+	LenientProperties bool `json:"-"`
 }
 
 // PatchGraphObjectRequest is the request body for patching a graph object.
