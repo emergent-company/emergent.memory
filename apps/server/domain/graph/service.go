@@ -413,7 +413,13 @@ func sameOptionalString(a, b *string) bool {
 // for the given project and type. If the schema provider is nil or has no schema for
 // the type, the original properties are returned unchanged (unknown types are allowed).
 // Returns the validated/coerced properties, or an error if validation fails.
-func (s *Service) validateObjectProperties(ctx context.Context, projectID uuid.UUID, objType string, props map[string]any) (map[string]any, error) {
+//
+// lenient is the extraction contract (#1802): a declared type/enum/format that
+// cannot accept the model's value withholds that one property and records the
+// violation under SchemaViolationsProperty, and a missing required field is
+// recorded rather than enforced, so one malformed property cannot delete the
+// entity. Strict writes (API, patch, reclassify) keep rejecting.
+func (s *Service) validateObjectProperties(ctx context.Context, projectID uuid.UUID, objType string, props map[string]any, lenient bool) (map[string]any, error) {
 	if s.schemaProvider == nil {
 		return props, nil
 	}
@@ -434,6 +440,27 @@ func (s *Service) validateObjectProperties(ctx context.Context, projectID uuid.U
 		return props, nil
 	}
 	start := time.Now()
+	if lenient {
+		// Apply declared defaults before validating so a required field with a
+		// default is not reported as missing. The caller's map is not mutated:
+		// the seeded copy is what gets coerced and returned.
+		seeded := make(map[string]any, len(props)+len(schema.Properties))
+		for k, v := range props {
+			seeded[k] = v
+		}
+		applySchemaDefaults(seeded, schema)
+		validated, violations := validatePropertiesLenient(seeded, schema)
+		if len(violations) > 0 {
+			validated[SchemaViolationsProperty] = violations
+			s.log.Warn("property schema violations recorded, object kept",
+				slog.String("project_id", projectID.String()),
+				slog.String("type", objType),
+				slog.Int("violations", len(violations)),
+				slog.String("first_violation", violations[0]))
+		}
+		s.incrementValidationSuccess(time.Since(start))
+		return validated, nil
+	}
 	validated, err := validateProperties(props, schema)
 	duration := time.Since(start)
 	if err != nil {
@@ -1387,7 +1414,7 @@ func (s *Service) Create(ctx context.Context, projectID uuid.UUID, req *CreateGr
 		return nil, err
 	}
 
-	validatedProps, err := s.validateObjectProperties(ctx, projectID, req.Type, req.Properties)
+	validatedProps, err := s.validateObjectProperties(ctx, projectID, req.Type, req.Properties, req.LenientProperties)
 	if err != nil {
 		return nil, err
 	}
@@ -1537,7 +1564,7 @@ type upsertIdentity struct {
 // existing HEAD is updated and which advisory lock serializes the write.
 func (s *Service) upsertObject(ctx context.Context, projectID uuid.UUID, req *CreateGraphObjectRequest, actorID *uuid.UUID, ident upsertIdentity) (*GraphObjectResponse, bool, error) {
 	// Validate properties against schema
-	validatedProps, err := s.validateObjectProperties(ctx, projectID, req.Type, req.Properties)
+	validatedProps, err := s.validateObjectProperties(ctx, projectID, req.Type, req.Properties, req.LenientProperties)
 	if err != nil {
 		return nil, false, err
 	}

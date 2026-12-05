@@ -88,16 +88,23 @@ type WorkItemDTO struct {
 	// the difference between "queued · 49m" (a backlog draining) and a stuck
 	// item; the card cannot infer either from LatestRunStatus, which reads
 	// "submitted" for both.
-	LatestRunQueued     bool   `json:"latestRunQueued"`
-	LatestRunAgeSeconds int    `json:"latestRunAgeSeconds"`
-	IsWorking           bool   `json:"isWorking"`
-	NextRunAt           string `json:"nextRunAt,omitempty"`
-	RunCount            int    `json:"runCount"`
-	Blocked             bool   `json:"blocked"`
-	BlockReason         string `json:"blockReason,omitempty"`
-	BlockFailureClass   string `json:"blockFailureClass,omitempty"`
-	BlockedAt           string `json:"blockedAt,omitempty"`
-	Unroutable          bool   `json:"unroutable"`
+	LatestRunQueued     bool `json:"latestRunQueued"`
+	LatestRunAgeSeconds int  `json:"latestRunAgeSeconds"`
+	IsWorking           bool `json:"isWorking"`
+	// ClaimedByRunID/ClaimedByAgentName name the run and agent holding the
+	// item's work claim. A claim is execution ownership, not the routing lane:
+	// Assignee says who should pick the item up, these say who has it now.
+	ClaimedByRunID     string `json:"claimedByRunId,omitempty"`
+	ClaimedByAgentName string `json:"claimedByAgentName,omitempty"`
+	ClaimedAt          string `json:"claimedAt,omitempty"`
+	ClaimExpiresAt     string `json:"claimExpiresAt,omitempty"`
+	NextRunAt          string `json:"nextRunAt,omitempty"`
+	RunCount           int    `json:"runCount"`
+	Blocked            bool   `json:"blocked"`
+	BlockReason        string `json:"blockReason,omitempty"`
+	BlockFailureClass  string `json:"blockFailureClass,omitempty"`
+	BlockedAt          string `json:"blockedAt,omitempty"`
+	Unroutable         bool   `json:"unroutable"`
 	// Stalled marks a ready item with no live run and no pending job for longer
 	// than the stall threshold; StalledReason carries the last diagnostic
 	// (issue #1438).
@@ -133,6 +140,10 @@ func toWorkItemDTO(it *graph.WorkItem, includeProperties bool) *WorkItemDTO {
 		LatestRunQueued:       it.LatestRunQueued,
 		LatestRunAgeSeconds:   it.LatestRunAgeSeconds,
 		IsWorking:             it.IsWorking,
+		ClaimedByRunID:        it.ClaimedByRunID,
+		ClaimedByAgentName:    it.ClaimedByAgentName,
+		ClaimedAt:             formatTimePtr(it.ClaimedAt),
+		ClaimExpiresAt:        formatTimePtr(it.ClaimExpiresAt),
 		RunCount:              it.RunCount,
 		Blocked:               it.Blocked,
 		BlockReason:           it.BlockReason,

@@ -1751,8 +1751,11 @@ func (r *Repository) planTypeActions(
 		// uniqueness does (uq_object_schema_registry_project_type_lower): a pack
 		// declaring "Person" must see the row a project already holds as
 		// "person", or the insert below would fail the unique index and abort
-		// the whole install. Retired rows are excluded, so a preserved history
-		// row can never be mistaken for a live type.
+		// the whole install. Retired rows are excluded: a preserved history row
+		// is not a live type, so it never wins the ownership decision. The
+		// uniqueness index is partial on the same predicate (00352), which is
+		// what lets a re-install write a fresh live row beside the archived one
+		// instead of failing the way #1803 reported.
 		var existingRow struct {
 			JSONSchema     json.RawMessage `bun:"json_schema"`
 			SchemaID       *string         `bun:"schema_id"`
@@ -2449,11 +2452,12 @@ func (r *Repository) assignPackWithTypesTx(
 			// action was computed from may spell the name differently, and an
 			// exact-case UPDATE would then affect nothing while the install
 			// still reported success. The liveness predicate mirrors the read
-			// that planned the action (#1259): `uq_object_schema_registry_
-			// project_type_lower` is whole-table, so a preserved row cannot
-			// share a declared spelling and this predicate cannot skip a write
-			// the plan expected — it is the defensive half of the planning
-			// read, held here so the write and the plan agree by construction.
+			// that planned the action (#1259): a preserved row may share the
+			// declared spelling (the uniqueness index is partial on the same
+			// predicate, 00352), so without it this UPDATE could rewrite the
+			// archived history row rather than the live one the plan named. It
+			// is the defensive half of the planning read, held here so the
+			// write and the plan agree by construction.
 			if _, err := tx.NewRaw(`
 				UPDATE kb.project_object_schema_registry
 				SET `+set+`
