@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -136,19 +137,37 @@ func TestWorkBoardReturnPath(t *testing.T) {
 	}
 }
 
-func TestWorkBoardTabsRenderCountsAndActiveType(t *testing.T) {
+// TestWorkBoardTabsRenderTypePillsWithIcons pins the strip's shape (#2000): one
+// pill per type, carrying the type's own icon and label. The item counter is gone
+// — the board fetches a capped window per type, so the number stopped at the cap
+// instead of naming the workload.
+func TestWorkBoardTabsRenderTypePillsWithIcons(t *testing.T) {
 	data := workData{
 		BoardTypes: []CompiledType{
-			{Name: "Task", Label: "Task"},
+			{Name: "Task", Label: "Task", UI: json.RawMessage(`{"icon":"lucide--file-text","color":"#4F46E5"}`)},
 			{Name: "Bug"},
 		},
 		SelectedType: "Task",
-		TypeCounts:   map[string]int{"Task": 2, "Bug": 1},
+		TypeCounts:   map[string]int{"Task": 200, "Bug": 1},
 	}
 	html := renderHTML(t, workBoardTabs(data))
-	for _, want := range []string{"Task · 2", "Bug · 1", `data-testid="work-type-tab-Task"`, `tab tab-active`, `href="/work/board?type=Bug"`} {
+	for _, want := range []string{
+		`role="tablist"`,
+		`data-testid="work-type-tab-Task"`,
+		`data-testid="work-type-tab-Bug"`,
+		`aria-selected="true"`,
+		`aria-selected="false"`,
+		`lucide--file-text`, // the type's declared icon rides in its pill
+		`rounded-full`,      // the pill outline
+		`href="/work/board?type=Bug"`,
+	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("tabs missing %q:\n%s", want, html)
+		}
+	}
+	for _, unwanted := range []string{"Task · 200", "Bug · 1", "· 200"} {
+		if strings.Contains(html, unwanted) {
+			t.Errorf("tab strip still prints an item count %q:\n%s", unwanted, html)
 		}
 	}
 }

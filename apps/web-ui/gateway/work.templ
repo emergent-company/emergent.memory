@@ -60,8 +60,8 @@ func workContainerAttrs(data workData) templ.Attributes {
 //
 // Only the board itself is the board swap region; the tabs and filter are
 // deliberately outside it, because a live morph must not close an open dropdown.
-// The tab strip is its own swap region (#work-board-tabs) so per-type counts stay
-// live without re-rendering the matrix. The health readout is a third region
+// The tab strip is its own swap region (#work-board-tabs) so it can be re-sent on
+// its own without re-rendering the matrix. The health readout is a third region
 // (#work-board-health) — see web-board-live-refresh.
 templ workBoardView(data workData) {
 	if len(data.BoardTypes) == 0 {
@@ -88,32 +88,40 @@ templ workBoardView(data workData) {
 	}
 }
 
-// workBoardTabs is the one-type-per-page switcher: nav.TabMenu with one tab per
-// board-enabled type, carrying the type's unfiltered item count (the execution
-// filter narrows the board, not the "which type has work?" signal). It is a swap
-// region of its own so the live stream can refresh the counts without morphing
-// the matrix.
+// workBoardTabs is the one-type-per-page switcher: one pill per board-enabled
+// type, each carrying the type's own icon and label. The strip prints no item
+// count (#2000): the board fetches a capped window per type, so the number
+// stopped at the cap (200) instead of naming the workload. The tabs stay ordinary
+// links so the page shell's boosted navigation carries the whole view state to
+// the new type. It is a swap region of its own so the live stream can re-send the
+// strip without morphing the matrix.
 templ workBoardTabs(data workData) {
 	<div id="work-board-tabs" data-testid="work-board-tabs" class="min-w-0 overflow-x-auto">
-		@nav.TabMenu(workBoardTabItems(data), templ.Attributes{"data-testid": "work-board-type-tabs"}, "-")
+		<div role="tablist" aria-label="Work type" data-testid="work-board-type-tabs" class="flex items-center gap-1.5">
+			for _, t := range data.BoardTypes {
+				@workBoardTypeTab(data, t)
+			}
+		</div>
 	</div>
 }
 
-// workBoardTabItems builds the type tabs. The count rides in the label rather
-// than nav.Tab.Count: the non-HTMX (plain-anchor) TabMenu variant renders the
-// label only, and these tabs must be ordinary links so the page shell's boosted
-// navigation carries the whole view state to the new type.
-func workBoardTabItems(data workData) []nav.Tab {
-	tabs := make([]nav.Tab, 0, len(data.BoardTypes))
-	for _, t := range data.BoardTypes {
-		tabs = append(tabs, nav.Tab{
-			Label:  workTypeLabel(t, t.Name) + " · " + strconv.Itoa(data.TypeCounts[t.Name]),
-			Href:   workBoardTypeHref(data, t.Name),
-			Active: t.Name == data.SelectedType,
-			Attrs:  templ.Attributes{"data-testid": "work-type-tab-" + t.Name},
-		})
-	}
-	return tabs
+// workBoardTypeTab renders one type as a pill-shaped tab: an outline in the
+// resting state, tinted in the selected state, with the type's declared icon tile
+// so the strip reads as object types rather than generic labels.
+templ workBoardTypeTab(data workData, t CompiledType) {
+	{{ active := t.Name == data.SelectedType }}
+	<a
+		role="tab"
+		href={ templ.URL(workBoardTypeHref(data, t.Name)) }
+		aria-selected={ strconv.FormatBool(active) }
+		data-testid={ "work-type-tab-" + t.Name }
+		class={ "inline-flex shrink-0 items-center gap-1.5 rounded-full border py-1 pr-3 pl-1 text-xs font-medium transition-colors",
+			templ.KV("border-primary/40 bg-primary/10 text-primary", active),
+			templ.KV("border-line bg-base-100/50 text-muted hover:border-line-strong hover:text-base-content", !active) }
+	>
+		@typeIconTile(compiledTypeIcon(t), compiledTypeColor(t), typeIconTileCompact)
+		<span class="whitespace-nowrap">{ workTypeLabel(t, t.Name) }</span>
+	</a>
 }
 
 // workExecFilter is the multi-select execution checklist beside the type

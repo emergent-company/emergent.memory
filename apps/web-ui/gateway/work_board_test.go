@@ -320,7 +320,7 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 }
 
 // TestWorkBoardTabsReadout pins the tab strip as its own swap region: the live
-// stream refreshes the per-type counts without touching the matrix.
+// stream can re-send it without touching the matrix.
 func TestWorkBoardTabsReadout(t *testing.T) {
 	data := workData{
 		BoardTypes:   []CompiledType{{Name: "Bug"}, {Name: "Task"}, {Name: "Note"}},
@@ -331,7 +331,7 @@ func TestWorkBoardTabsReadout(t *testing.T) {
 	if !strings.Contains(body, `id="work-board-tabs"`) {
 		t.Errorf("tab strip is not a swap region:\n%s", body)
 	}
-	for _, want := range []string{`data-testid="work-type-tab-Bug"`, `data-testid="work-type-tab-Task"`, `data-testid="work-type-tab-Note"`, "Bug · 2", "Task · 3", "Note · 0"} {
+	for _, want := range []string{`data-testid="work-board-type-tabs"`, `data-testid="work-type-tab-Bug"`, `data-testid="work-type-tab-Task"`, `data-testid="work-type-tab-Note"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("tab strip missing %q:\n%s", want, body)
 		}
@@ -360,11 +360,12 @@ func TestWorkBoardTypeIdentityOmitsTheItemCount(t *testing.T) {
 	}
 }
 
-// TestWorkBoardTabsCountIgnoresExecutionFilter pins the tab strip's count
-// semantics end to end: applying an execution filter narrows the matrix, but the
-// tab still carries the type's whole workload, so a filter that hides every item
-// of a type does not make that type look empty.
-func TestWorkBoardTabsCountIgnoresExecutionFilter(t *testing.T) {
+// TestWorkBoardTabsOmitTheItemCount is the regression for #2000: the type tabs
+// carry the type's icon and label, never a counter. The per-type count is capped
+// by the fetch window, so it read as a workload total while it was only "at least
+// this many" — the count still exists for load-more (workBoardHasMore), it just
+// no longer rides in the strip.
+func TestWorkBoardTabsOmitTheItemCount(t *testing.T) {
 	types := []CompiledType{
 		{Name: "Bug", BoardEnabled: true, AllowedStatuses: []string{"open", "closed"}},
 		{Name: "Task", BoardEnabled: true, AllowedStatuses: []string{"ready", "done"}},
@@ -379,17 +380,19 @@ func TestWorkBoardTabsCountIgnoresExecutionFilter(t *testing.T) {
 		{Type: "Task", Status: "ready", CanonicalID: "t1"},
 	}
 	applyWorkBoardItems(&data, items, url.Values{"type": {"Bug"}, "execFilter": {"1"}, "exec": {"blocked"}})
-	if data.Matrix.Total != 0 {
-		t.Fatalf("filtered matrix total = %d, want 0", data.Matrix.Total)
+	if data.TypeCounts["Bug"] != 2 || data.TypeCounts["Task"] != 1 {
+		t.Fatalf("per-type counts = %#v, want the unfiltered counts", data.TypeCounts)
 	}
 	body := renderHTML(t, workBoardTabs(data))
-	for _, want := range []string{"Bug · 2", "Task · 1"} {
+	for _, want := range []string{">Bug<", ">Task<"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("tab strip missing unfiltered count %q:\n%s", want, body)
+			t.Errorf("tab strip missing type label %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, "Bug · 0") {
-		t.Errorf("tab strip must not narrow a type count to the execution filter:\n%s", body)
+	for _, unwanted := range []string{"Bug · 2", "Task · 1", "· 2", "· 1"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("tab strip still prints an item count %q:\n%s", unwanted, body)
+		}
 	}
 }
 
