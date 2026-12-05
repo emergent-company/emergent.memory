@@ -492,12 +492,25 @@ func (h *Handler) CreateAgent(c *echo.Context) error {
 		triggerType = dto.TriggerType
 	}
 
-	// Validate cron interval when trigger type is schedule.
+	config := dto.Config
+	if config == nil {
+		config = make(map[string]any)
+	}
+
+	// Reject a malformed trigger condition or concurrency block before the row
+	// exists: a condition that can never fire is invisible from the outside.
+	if err := ValidateAgentConfig(config); err != nil {
+		return apperror.NewBadRequest(err.Error())
+	}
+
+	// Validate cron interval when trigger type is schedule. A conditional agent
+	// gets the lower floor because its idle tick is nearly free.
 	if triggerType == TriggerTypeSchedule && dto.CronSchedule != "" {
-		minMinutes := DefaultMinCronIntervalMinutes
-		if h.executor != nil && h.executor.safeguards.MinCronIntervalMinutes > 0 {
-			minMinutes = h.executor.safeguards.MinCronIntervalMinutes
+		configuredFloor := 0
+		if h.executor != nil {
+			configuredFloor = h.executor.safeguards.MinCronIntervalMinutes
 		}
+		minMinutes := MinCronIntervalForConfig(config, configuredFloor)
 		if err := ValidateCronInterval(dto.CronSchedule, minMinutes); err != nil {
 			return apperror.NewBadRequest(fmt.Sprintf("invalid cron schedule: %s", err.Error()))
 		}
@@ -512,11 +525,6 @@ func (h *Handler) CreateAgent(c *echo.Context) error {
 	executionMode := ExecutionModeExecute
 	if dto.ExecutionMode != "" {
 		executionMode = dto.ExecutionMode
-	}
-
-	config := dto.Config
-	if config == nil {
-		config = make(map[string]any)
 	}
 
 	agent := &Agent{
@@ -654,13 +662,22 @@ func (h *Handler) UpdateAgent(c *echo.Context) error {
 		return apperror.NewBadRequest(err.Error())
 	}
 
-	// Validate cron interval if cron schedule is being changed or trigger type is schedule.
+	// Trigger-condition and concurrency validation runs against the merged config,
+	// so a malformed edit is rejected before the row is written.
+	if err := ValidateAgentConfig(agent.Config); err != nil {
+		return apperror.NewBadRequest(err.Error())
+	}
+
+	// Validate cron interval when the cadence, trigger type or config changes.
+	// The last case matters: removing a triggerCondition from a */10 agent must
+	// be rejected, because its cadence is now below the unconditional floor.
 	if agent.TriggerType == TriggerTypeSchedule && agent.CronSchedule != "" {
-		if dto.CronSchedule != nil || dto.TriggerType != nil {
-			minMinutes := DefaultMinCronIntervalMinutes
-			if h.executor != nil && h.executor.safeguards.MinCronIntervalMinutes > 0 {
-				minMinutes = h.executor.safeguards.MinCronIntervalMinutes
+		if dto.CronSchedule != nil || dto.TriggerType != nil || dto.Config != nil {
+			configuredFloor := 0
+			if h.executor != nil {
+				configuredFloor = h.executor.safeguards.MinCronIntervalMinutes
 			}
+			minMinutes := MinCronIntervalForAgent(agent, configuredFloor)
 			if err := ValidateCronInterval(agent.CronSchedule, minMinutes); err != nil {
 				return apperror.NewBadRequest(fmt.Sprintf("invalid cron schedule: %s", err.Error()))
 			}
@@ -846,6 +863,29 @@ func (h *Handler) TriggerAgent(c *echo.Context) error {
 	// Parse optional request body for dynamic prompt
 	var triggerReq TriggerRequestDTO
 	_ = c.Bind(&triggerReq) // Ignore bind errors — body is optional
+
+	// A manual trigger bypasses the unattended gates by default: an operator
+	// asking for a run is the decision. force:false opts into the declared
+	// triggerCondition and the single-flight guard, recording a skipped run when
+	// they block.
+	force := true
+	if triggerReq.Force != nil {
+		force = *triggerReq.Force
+	}
+	if !force {
+		if out := gateTrigger(c.Request().Context(), h.repo, agent, agent.ProjectID, "manual", true, nil); out.Suppressed {
+			msg := "Agent trigger skipped: " + out.Reason
+			var runID *string
+			if out.RunID != "" {
+				runID = &out.RunID
+			}
+			return c.JSON(http.StatusOK, TriggerResponseDTO{
+				Success: true,
+				RunID:   runID,
+				Message: &msg,
+			})
+		}
+	}
 
 	// Build the user message: request body prompt > agent stored prompt > fallback
 	userMessage := "Execute agent tasks"
