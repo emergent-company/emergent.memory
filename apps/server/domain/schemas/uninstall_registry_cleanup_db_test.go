@@ -81,7 +81,14 @@ func TestDeleteAssignmentRemovesThePacksRegistryRows(t *testing.T) {
 	require.NotEmpty(t, again.AssignmentID)
 	require.Equal(t, 1, registryRowCount("Person"))
 
-	// Retirement is terminal for the retired assignment id.
-	require.Error(t, repo.DeleteAssignment(ctx, projectID, assignedA.AssignmentID),
+	// The re-install revives the retired assignment row in place (one row per
+	// project+schema), so the id from the first install is live again.
+	require.Equal(t, assignedA.AssignmentID, again.AssignmentID,
+		"re-installing a pack revives its retired assignment row")
+
+	// Retirement is terminal for an assignment id that is not revived: uninstall
+	// B, whose id stays retired, and deleting it again must not report success.
+	require.NoError(t, repo.DeleteAssignment(ctx, projectID, assignedB.AssignmentID))
+	require.Error(t, repo.DeleteAssignment(ctx, projectID, assignedB.AssignmentID),
 		"deleting an already-retired assignment must not report success")
 }
