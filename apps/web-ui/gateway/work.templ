@@ -77,7 +77,7 @@ templ workBoardView(data workData) {
 			@workBoardTabs(data)
 			@workExecFilter(data)
 		</div>
-		@workBoardHealthRegion(data.Unhealthy, data.Queues)
+		@workBoardHealthRegion(data.Health, data.Queues, workBoardSelfPath(data.Query))
 		<!-- Live refresh: htmx's hx-sse extension (loaded by the page shell,
 		     after htmx) holds /work/board/stream open and the server pushes
 		     rendered <hx-partial> frames for #work-board, #work-board-tabs and

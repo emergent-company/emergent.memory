@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/url"
 	"strconv"
 
 	components "github.com/emergent-company/emergent.memory/apps/web-ui/components"
@@ -97,9 +98,14 @@ templ workBoardMatrices(data workData) {
 // stable swap target. workBoardHealth and workBoardQueues render nothing when
 // everything is healthy, so the wrapper is what keeps the frame non-empty and
 // lets a later frame clear a stale alert.
-templ workBoardHealthRegion(unhealthy []ScheduledAgent, queues []AgentQueueStat) {
+//
+// returnTo is the board's own URL (view state included). The rows' action forms
+// are plain PRG posts — the readout sits outside #work-board, so an htmx swap
+// here would target the wrong region — and post return_to so the refreshed page
+// lands on the same board view.
+templ workBoardHealthRegion(health []boardAgentHealth, queues []AgentQueueStat, returnTo string) {
 	<div id="work-board-health" data-testid="work-board-health">
-		@workBoardHealth(unhealthy)
+		@workBoardHealth(health, returnTo)
 		@workBoardQueues(queues)
 	</div>
 }
@@ -136,34 +142,113 @@ templ workBoardQueues(queues []AgentQueueStat) {
 }
 
 // workBoardHealth renders the agent circuit-breaker readout: a warning listing
-// the agents that are disabled or repeatedly failing, whichever trigger type they
-// use — a scheduled agent fails with nobody watching, which is exactly the case
-// the readout missed (#1279). Renders nothing when healthy.
-templ workBoardHealth(unhealthy []ScheduledAgent) {
-	if len(unhealthy) > 0 {
+// the agents that are disabled or carrying consecutive failures, whichever
+// trigger type they use — a scheduled agent fails with nobody watching, which is
+// exactly the case the readout missed (#1279). Renders nothing when healthy.
+//
+// Each row is a dead end no longer: it names the failure, links the run that
+// produced it, links the work item the run was bound to, and offers the one verb
+// that moves it along (enable a disabled agent, retry or continue a stopped
+// item).
+templ workBoardHealth(health []boardAgentHealth, returnTo string) {
+	if len(health) > 0 {
 		<div class="mb-6" data-testid="board-agent-health">
 			@ui.Alert(ui.AlertProps{
 				Type:    ui.AlertWarning,
 				Style:   ui.AlertStyleOutline,
 				Icon:    "lucide--heart-pulse",
-				Message: "Some agents are unhealthy and their work is not running.",
+				Message: boardHealthAlertMessage(health),
 			})
-			<div class="mt-2 flex flex-wrap gap-2">
-				for _, a := range unhealthy {
-					{{ // The two facts are reported as two facts. "disabled after N
-					// failures" looked like a diagnosis but was inferred from
-					// !Enabled && failures > 0, which is also an operator
-					// disabling an agent that happened to have failed before.
-					label := a.Name + " · disabled"
-					if a.ConsecutiveFailures > 0 {
-						label = a.Name + " · " + strconv.Itoa(a.ConsecutiveFailures) + " failure" + plural(a.ConsecutiveFailures)
-						if !a.Enabled {
-							label = label + " · disabled"
-						}
-					} }}
-					@ui.Badge(ui.BadgeProps{Label: label, Variant: ui.BadgeError, Size: ui.BadgeSizeXS, Dot: true})
+			<div class="mt-3 flex flex-col gap-3">
+				for _, row := range health {
+					@workBoardHealthRow(row, returnTo)
 				}
 			</div>
 		</div>
+	}
+}
+
+// workBoardHealthRow is one agent's diagnosis. The badges state the two facts
+// separately ("N failures", "disabled") rather than inferring "disabled after N
+// failures": an operator can disable an agent that happens to carry old failures,
+// so the inferred cause claimed something the readout cannot know.
+templ workBoardHealthRow(row boardAgentHealth, returnTo string) {
+	<div class="flex flex-col gap-1" data-testid="board-agent-health-row" data-agent-id={ row.ID }>
+		<div class="flex flex-wrap items-center gap-2">
+			<a class="link link-primary text-sm font-medium" href={ templ.URL("/schedules/" + url.PathEscape(row.ID)) } data-testid="board-agent-health-agent">{ row.Name }</a>
+			if row.Failures > 0 {
+				@ui.Badge(ui.BadgeProps{Label: strconv.Itoa(row.Failures) + " failure" + plural(row.Failures), Variant: ui.BadgeError, Size: ui.BadgeSizeXS, Dot: true})
+			}
+			if !row.Enabled {
+				@ui.Badge(ui.BadgeProps{Label: "disabled", Variant: ui.BadgeWarning, Size: ui.BadgeSizeXS})
+			}
+		</div>
+		if row.DisabledReason != "" {
+			@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Attrs: templ.Attributes{"data-testid": "board-agent-health-disabled-reason"}}) {
+				{ row.DisabledReason }
+			}
+		}
+		@workBoardHealthEvidence(row)
+		<div class="flex flex-wrap items-center gap-3">
+			if row.SubjectID != "" {
+				<a class="link text-xs" href={ templ.URL("/objects/" + url.PathEscape(row.SubjectID)) } data-testid="board-agent-health-item">
+					On work item: { row.SubjectLabel }
+					if row.SubjectStatus != "" {
+						<span class="text-muted-faint">· { row.SubjectStatus }</span>
+					}
+				</a>
+			}
+			if row.Action != "" {
+				@workBoardHealthAction(row, returnTo)
+			}
+		</div>
+	</div>
+}
+
+// workBoardHealthEvidence renders the one-line cause: the newest failed run's
+// redacted error text, or an honest cancellation, or an honest "unavailable"
+// when the history read failed. The run id links to the transcript, which holds
+// the full message the row bounds.
+//
+// Only a failure line gets the "Last run failed:" prefix: a cancellation line is
+// already a full sentence ("Run was cancelled — …") and would repeat the verb.
+templ workBoardHealthEvidence(row boardAgentHealth) {
+	if !row.RunsKnown {
+		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Attrs: templ.Attributes{"data-testid": "board-agent-health-history"}}) {
+			Run history unavailable — open the agent to inspect its runs.
+		}
+	} else if row.RunID != "" {
+		<p class="text-xs" data-testid="board-agent-health-failure">
+			if !row.Cancelled {
+				<span>Last run failed: </span>
+			}
+			<a class="link" href={ templ.URL("/runs/" + url.PathEscape(row.RunID)) }>{ row.Failure }</a>
+		</p>
+	} else {
+		@ui.EmptyNote(ui.EmptyNoteProps{Size: ui.EmptyNoteSizeXS, Tone: ui.EmptyNoteToneQuiet, Attrs: templ.Attributes{"data-testid": "board-agent-health-history"}}) {
+			No failed run in the recent history — open the agent for older runs.
+		}
+	}
+}
+
+// workBoardHealthAction renders the row's verb as a plain form post. The board's
+// own handlers already implement each action; the form only carries the return
+// target.
+templ workBoardHealthAction(row boardAgentHealth, returnTo string) {
+	if row.Action == "enable" {
+		<form method="post" action={ templ.URL("/schedules/" + url.PathEscape(row.ID) + "/toggle") }>
+			<input type="hidden" name="enabled" value="on"/>
+			<input type="hidden" name="return_to" value={ returnTo }/>
+			@ui.Button(ui.ButtonProps{Type: ui.ButtonTypeSubmit, Variant: ui.ButtonSecondary, Size: ui.ButtonSM, Icon: "lucide--power"}) {
+				Enable agent
+			}
+		</form>
+	} else if row.SubjectID != "" {
+		<form method="post" action={ templ.URL("/work/items/" + url.PathEscape(row.SubjectID) + "/" + row.Action) }>
+			<input type="hidden" name="return_to" value={ returnTo }/>
+			@ui.Button(ui.ButtonProps{Type: ui.ButtonTypeSubmit, Variant: ui.ButtonSecondary, Size: ui.ButtonSM, Icon: "lucide--rotate-cw"}) {
+				{ workActionLabel(row.Action) }
+			}
+		</form>
 	}
 }

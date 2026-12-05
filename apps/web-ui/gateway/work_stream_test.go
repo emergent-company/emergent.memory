@@ -122,12 +122,15 @@ func (r *streamRecorder) body() string {
 // unsynchronised, which the race detector rightly flags).
 type workStreamMemory struct {
 	*fakeMemory
-	mu        sync.Mutex
-	items     []WorkItem
-	agents    []ScheduledAgent
-	agentsErr error
-	queues    []AgentQueueStat
-	queuesErr error
+	mu          sync.Mutex
+	items       []WorkItem
+	agents      []ScheduledAgent
+	agentsErr   error
+	queues      []AgentQueueStat
+	queuesErr   error
+	runsByAgent map[string][]ScheduledAgentRun
+	runsErr     error
+	runFetches  int
 }
 
 func (m *workStreamMemory) ListWorkItems(context.Context, string, string, int, bool) ([]WorkItem, error) {
@@ -152,6 +155,40 @@ func (m *workStreamMemory) QueueStats(context.Context) ([]AgentQueueStat, error)
 		return nil, m.queuesErr
 	}
 	return m.queues, nil
+}
+
+// ListScheduledAgentRuns overrides the embedded fake so the test can count how
+// often the stream re-reads an agent's history (the idle tick fires every
+// coalesce interval; a fetch per tick would be a permanent N+1).
+func (m *workStreamMemory) ListScheduledAgentRuns(_ context.Context, id string) ([]ScheduledAgentRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runFetches++
+	if m.runsErr != nil {
+		return nil, m.runsErr
+	}
+	return m.runsByAgent[id], nil
+}
+
+func (m *workStreamMemory) setRuns(id string, runs ...ScheduledAgentRun) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runsByAgent == nil {
+		m.runsByAgent = map[string][]ScheduledAgentRun{}
+	}
+	m.runsByAgent[id] = runs
+}
+
+func (m *workStreamMemory) setRunsErr(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runsErr = err
+}
+
+func (m *workStreamMemory) runFetchCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runFetches
 }
 
 func (m *workStreamMemory) setQueues(queues ...AgentQueueStat) {
@@ -558,7 +595,7 @@ func TestWorkBoardStreamRefreshesTheTabsWhenCountsChange(t *testing.T) {
 // only logs, and toggling an agent emits nothing. Refreshing the banner on the
 // next unrelated work-item event is backwards — it must catch up by itself,
 // because the situations it warns about are exactly the ones that produce no work
-// item. The idle tick re-checks it (#2466).
+// item. The idle tick re-checks it (#2011).
 func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
 	setWorkStreamTiming(t, 10*time.Millisecond, 40*time.Millisecond)
 
@@ -583,7 +620,7 @@ func TestWorkBoardStreamRefreshesAHealthChangeOnItsOwn(t *testing.T) {
 
 	waitForFrames(t, rec, "#work-board-health", 2, 3*time.Second)
 	body := rec.body()
-	if !strings.Contains(body, "worker · 3 failures · disabled") {
+	if !containsAll(body, "worker", "3 failures", "disabled") {
 		t.Fatalf("the health frame does not name the disabled agent:\n%s", body)
 	}
 	// Only the readout moves: a health change must not re-morph the matrices,
@@ -625,7 +662,7 @@ func TestWorkBoardStreamKeepsLastHealthWhenListAgentsFails(t *testing.T) {
 
 	// Catch-up renders the warning from a successful fetch.
 	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
-	if body := rec.body(); !strings.Contains(body, "worker · 3 failures · disabled") {
+	if body := rec.body(); !containsAll(body, "worker", "3 failures", "disabled") {
 		t.Fatalf("catch-up readout does not name the disabled agent:\n%s", body)
 	}
 
@@ -642,8 +679,109 @@ func TestWorkBoardStreamKeepsLastHealthWhenListAgentsFails(t *testing.T) {
 		t.Fatalf("a failed ListScheduledAgents emitted a health frame (%d frames, want the catch-up only); an empty frame clears the warning banner:\n%s", got, body)
 	}
 	// The last good warning is still what the client holds.
-	if !strings.Contains(body, "worker · 3 failures · disabled") {
+	if !containsAll(body, "worker", "3 failures", "disabled") {
 		t.Errorf("the warning banner was cleared from the readout while the fetch was failing:\n%s", body)
+	}
+}
+
+// containsAll reports whether body holds every fact. The health row renders the
+// agent name, its badges and its evidence as separate elements, so a contiguous
+// "name · N failures · disabled" string is no longer the contract.
+func containsAll(body string, facts ...string) bool {
+	for _, f := range facts {
+		if !strings.Contains(body, f) {
+			return false
+		}
+	}
+	return true
+}
+
+// The readout resolves each unhealthy agent's run history, which is one backend
+// read per agent. The idle tick fires every coalesce interval, so those reads
+// must be gated on an agent fact moving — not repeated per tick. A fact that
+// cannot move without a new run (LastRunAt/LastRunStatus) is part of the key, so
+// a cancelled run, which does not increment the failure counter, still refreshes
+// the readout.
+func TestWorkBoardStreamCachesAgentRunHistoryUntilAnAgentFactMoves(t *testing.T) {
+	setWorkStreamTiming(t, 10*time.Millisecond, 30*time.Millisecond)
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	f := workStreamTestMemory(pr)
+	firstRunAt := "2026-12-01T11:00:00Z"
+	firstErr := "agent stopped: step watchdog timeout — no progress within 10m0s"
+	f.setAgents(ScheduledAgent{
+		ID: "a1", Name: "worker", TriggerType: "reaction", Enabled: true,
+		ConsecutiveFailures: 1, LastRunAt: &firstRunAt, LastRunStatus: strPtr("failed"),
+	})
+	f.setRuns("a1", ScheduledAgentRun{
+		ID: "r1", AgentID: "a1", Status: "failed", StartedAt: firstRunAt, ErrorMessage: &firstErr,
+	})
+	rec, stop := startWorkBoardStream(t, f)
+	defer stop()
+
+	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
+	body := rec.body()
+	if !containsAll(body, "worker", "1 failure", "Last run failed:", "/runs/r1", "step watchdog") {
+		t.Fatalf("catch-up readout does not resolve the failing run:\n%s", body)
+	}
+	fetches := f.runFetchCount()
+	if fetches != 1 {
+		t.Fatalf("catch-up read the run history %d times, want 1", fetches)
+	}
+
+	// Several idle ticks with nothing changed: no new read, no new frame.
+	time.Sleep(8 * 30 * time.Millisecond)
+	if got := f.runFetchCount(); got != fetches {
+		t.Errorf("the idle tick re-read the run history (%d reads, want %d)", got, fetches)
+	}
+	if got := frameCount(rec.body(), "#work-board-health"); got != 1 {
+		t.Errorf("an unchanged readout was re-sent over idle ticks (%d frames, want 1)", got)
+	}
+
+	// The agent's own projection moves — a second failure — so exactly one new
+	// read resolves the newer run.
+	secondRunAt := "2026-12-01T11:10:00Z"
+	secondErr := "agent stopped: doom loop detected"
+	f.setAgents(ScheduledAgent{
+		ID: "a1", Name: "worker", TriggerType: "reaction", Enabled: true,
+		ConsecutiveFailures: 2, LastRunAt: &secondRunAt, LastRunStatus: strPtr("failed"),
+	})
+	f.setRuns("a1",
+		ScheduledAgentRun{ID: "r1", AgentID: "a1", Status: "failed", StartedAt: firstRunAt, ErrorMessage: &firstErr},
+		ScheduledAgentRun{ID: "r2", AgentID: "a1", Status: "failed", StartedAt: secondRunAt, ErrorMessage: &secondErr},
+	)
+	waitForFrames(t, rec, "#work-board-health", 2, 3*time.Second)
+	body = rec.body()
+	if !containsAll(body, "2 failures", "/runs/r2", "doom loop") {
+		t.Fatalf("the refreshed readout does not show the newest failed run:\n%s", body)
+	}
+	if got := f.runFetchCount(); got != fetches+1 {
+		t.Errorf("one agent-fact change read the run history %d extra times, want 1", got-fetches)
+	}
+}
+
+// A failed run-history read is "unknown", never "no failures": the row must say
+// so instead of rendering the counter without a cause, and the banner must still
+// name the agent.
+func TestWorkBoardStreamHealthHistoryFailureIsUnknown(t *testing.T) {
+	setWorkStreamTiming(t, 10*time.Millisecond, time.Hour)
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	f := workStreamTestMemory(pr)
+	f.setAgents(ScheduledAgent{ID: "a1", Name: "worker", TriggerType: "reaction", Enabled: true, ConsecutiveFailures: 2})
+	f.setRunsErr(errors.New("memory 502 bad gateway"))
+	rec, stop := startWorkBoardStream(t, f)
+	defer stop()
+
+	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
+	body := rec.body()
+	if !containsAll(body, "worker", "2 failures", "Run history unavailable") {
+		t.Fatalf("a failed history read must be reported as unknown:\n%s", body)
+	}
+	if strings.Contains(body, "No failed run in the recent history") {
+		t.Errorf("a failed read must not assert there is no failed run:\n%s", body)
 	}
 }
 

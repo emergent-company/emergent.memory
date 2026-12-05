@@ -89,9 +89,10 @@ type workData struct {
 	// handler reads the allowed moves from — without it a custom-mapped project
 	// falls back to the built-in statuses.
 	StatusMap boardStatusMap
-	// Unhealthy is the agent circuit-breaker readout: reaction agents that are
-	// disabled or repeatedly failing. Empty means all healthy.
-	Unhealthy []ScheduledAgent
+	// Health is the agent circuit-breaker readout: agents that are disabled or
+	// carrying consecutive failures, resolved with the run that explains the
+	// count and the work item it was bound to. Empty means all healthy.
+	Health []boardAgentHealth
 	// Queues is the dispatch-queue depth readout. Nil when the read failed, so
 	// the board renders the health it does know instead of asserting an empty
 	// queue (the same "unknown is not healthy" rule the banner already follows
@@ -227,11 +228,14 @@ func (s *Server) loadWorkSettings(ctx context.Context, c echo.Context, data *wor
 	return nil
 }
 
-// loadWorkBoard loads the board: the schema-derived frame inputs, the health
-// readout and the work items themselves.
+// loadWorkBoard loads the board: the schema-derived frame inputs, the work items
+// and the health readout. Items are read before health because the readout joins
+// each failing agent's bound run to the item projection for its title, status and
+// action. A failed item read returns before the health reads: the board's body
+// cannot render, so resolving the banner would only spend backend calls on a page
+// that shows the error state.
 func (s *Server) loadWorkBoard(ctx context.Context, c echo.Context, data *workData) error {
 	s.loadWorkSchema(ctx, c, data)
-	s.loadWorkHealth(ctx, data)
 	// The view state is resolved before the read: it carries the fetch window a
 	// load-more request asked for, and the frame has to publish the same window
 	// it drew so the stream and the action URLs keep it.
@@ -242,6 +246,7 @@ func (s *Server) loadWorkBoard(ctx context.Context, c echo.Context, data *workDa
 	if err != nil {
 		return err
 	}
+	s.loadWorkHealth(ctx, data, items)
 	applyWorkBoardItems(data, items, view)
 	return nil
 }
@@ -274,11 +279,16 @@ func (s *Server) loadWorkSchema(ctx context.Context, c echo.Context, data *workD
 // the error captured, exactly as the live stream treats it (see
 // workStreamState.pushHealth). The two reads are independent — a queue readout
 // that fails must not hide an unhealthy agent.
-func (s *Server) loadWorkHealth(ctx context.Context, data *workData) {
+//
+// Each unhealthy agent's run history is read to resolve *why* it is unhealthy;
+// items is the board projection the newest failed run's subject is joined
+// against for its title, status and action.
+func (s *Server) loadWorkHealth(ctx context.Context, data *workData, items []WorkItem) {
 	if agents, err := s.memory.ListScheduledAgents(ctx); err != nil {
 		captureError(err)
 	} else {
-		data.Unhealthy = boardUnhealthyAgents(agents)
+		unhealthy := boardUnhealthyAgents(agents)
+		data.Health = boardAgentHealthRows(unhealthy, s.loadAgentHealthRuns(ctx, unhealthy), workItemsByID(items))
 	}
 	if queues, err := s.memory.QueueStats(ctx); err != nil {
 		captureError(err)
@@ -1029,6 +1039,17 @@ func workBoardReturnPath(types []string) string {
 		}
 	}
 	return "/work/" + workBoardSection
+}
+
+// workBoardSelfPath is the board's own URL with the current view state. Health
+// rows post it as return_to so an action's PRG lands on the same board view
+// instead of widening a filtered board to the defaults.
+func workBoardSelfPath(q url.Values) string {
+	path := "/work/" + workBoardSection
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	return path
 }
 
 // parseRuleRow reads one rule's fields from the form.
