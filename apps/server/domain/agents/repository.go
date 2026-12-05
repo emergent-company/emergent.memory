@@ -4123,7 +4123,16 @@ func (r *Repository) CreateRunQueued(ctx context.Context, agentID string, maxAtt
 	})
 	if err != nil {
 		if isLiveRunConflict(err) {
-			return nil, ErrWorkItemBusy
+			// The live-subject index is the invariant that actually arbitrates
+			// two concurrent dispatches; the object claim records the winner.
+			// Name the holder from the claim so the loser learns who holds it.
+			return nil, r.busyError(ctx, projectID, derefString(o.SubjectObjectID))
+		}
+		if errors.Is(err, ErrWorkItemBusy) {
+			// The object claim lost to a live holder. Return the wrapped error
+			// rather than the bare sentinel so the message names the holding
+			// run; errors.Is still matches ErrWorkItemBusy for every caller.
+			return nil, err
 		}
 		// Unwrap QueueFullError from the transaction wrapper so callers can type-assert it.
 		if qfe, ok := errors.AsType[*QueueFullError](err); ok {
@@ -4194,6 +4203,23 @@ func (r *Repository) enqueueWorkRunInTx(ctx context.Context, tx bun.Tx, agentID 
 	if _, err := tx.NewInsert().Model(run).Returning("*").Exec(ctx); err != nil {
 		return nil, fmt.Errorf("insert agent_runs: %w", err)
 	}
+	// A work run records its object claim in the same transaction that makes
+	// the run visible. The live-subject unique index is the gate that arbitrates
+	// two concurrent dispatches — a queued run is live, so this insert is where
+	// the loser fails — and the claim is the record of who won, read by the
+	// board and by rule actions. Taking it here means no agent has to remember a
+	// claim tool, and a non-work run (no subject) takes no claim at all.
+	if lease := WorkObjectLease(projectID, derefString(o.SubjectObjectID)); lease != nil {
+		if err := acquireWorkLeaseTx(ctx, tx, *lease, run.ID); err != nil {
+			if IsWorkLeaseHeld(err) {
+				// Keep the concrete lease error in the chain as well as the
+				// busy sentinel: callers assert errors.Is(ErrWorkItemBusy) and
+				// some also inspect the holder via IsWorkLeaseHeld.
+				return nil, fmt.Errorf("%w: %w", ErrWorkItemBusy, err)
+			}
+			return nil, fmt.Errorf("claim work object: %w", err)
+		}
+	}
 	job := &AgentRunJob{
 		RunID:       run.ID,
 		Status:      JobStatusPending,
@@ -4247,6 +4273,14 @@ func (r *Repository) EnqueueWorkRunDeduped(ctx context.Context, logEntry *AgentP
 	})
 	if err != nil {
 		if isLiveRunConflict(err) {
+			return nil, false, nil
+		}
+		if errors.Is(err, ErrWorkItemBusy) {
+			// A live run already owns the object. The dispatch-log row was
+			// inserted in the same transaction, so the rollback leaves no
+			// suppression behind: a later delivery can retry once the holder
+			// releases. Report "not claimed" rather than an error, exactly as
+			// the live-subject conflict above does.
 			return nil, false, nil
 		}
 		if qfe, ok := errors.AsType[*QueueFullError](err); ok {

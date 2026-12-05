@@ -494,3 +494,88 @@ func TestListWorkItemVersions_NarrowProjection(t *testing.T) {
 	require.NotNil(t, versions[1].Status)
 	require.Equal(t, inProgress, *versions[1].Status)
 }
+
+// TestListWorkItems_ProjectsWorkObjectClaim verifies the board reads the
+// execution claim (kb.work_leases, scope work_object) instead of inferring the
+// owner from the latest run: the holder and its expiry ride on the card, and a
+// lapsed lease is still named with its past expiry rather than dropped, because
+// the holder run outlives the lease.
+func TestListWorkItems_ProjectsWorkObjectClaim(t *testing.T) {
+	ctx, svc, projectID, _, db := setupTwoProjectService(t)
+
+	schemaID := uuid.NewString()
+	_, err := db.NewRaw(`
+		INSERT INTO kb.graph_schemas (id, name, version, object_type_schemas, relationship_type_schemas, created_at, updated_at)
+		VALUES (?::uuid, 'claim-pack', '1.0.0', ?::jsonb, '{}'::jsonb, NOW(), NOW())
+	`, schemaID, `[{"name":"BoardTask","boardEnabled":true}]`).Exec(ctx)
+	require.NoError(t, err)
+
+	assignmentID := uuid.NewString()
+	_, err = db.NewRaw(`
+		INSERT INTO kb.project_schemas (id, project_id, schema_id, active, installed_at, created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?::uuid, true, NOW(), NOW(), NOW())
+	`, assignmentID, projectID, schemaID).Exec(ctx)
+	require.NoError(t, err)
+
+	ready := "ready"
+	mkObject := func(key string) *graph.GraphObjectResponse {
+		name := "Item " + key
+		obj, err := svc.Create(ctx, projectID, &graph.CreateGraphObjectRequest{
+			Type: "BoardTask", Key: strPtr(key), Name: &name, Status: &ready,
+		}, nil)
+		require.NoError(t, err)
+		return obj
+	}
+	held := mkObject("claim-held")
+	expired := mkObject("claim-expired")
+
+	agentID := uuid.NewString()
+	_, err = db.NewRaw(`INSERT INTO kb.agents (id, name, strategy_type, cron_schedule, project_id)
+		VALUES (?,?,?,?,?)`, agentID, "claim-agent", "graph", "", projectID.String()).Exec(ctx)
+	require.NoError(t, err)
+
+	insertRun := func(subjectCanonical string) string {
+		runID := uuid.NewString()
+		_, err := db.NewRaw(`
+			INSERT INTO kb.agent_runs (id, agent_id, status, subject_object_id, started_at, created_at)
+			VALUES (?, ?, 'working', ?::uuid, NOW(), NOW())`,
+			runID, agentID, subjectCanonical).Exec(ctx)
+		require.NoError(t, err)
+		return runID
+	}
+	insertLease := func(subjectCanonical, runID, expiry string) {
+		_, err := db.NewRaw(`
+			INSERT INTO kb.work_leases (project_id, scope, target_id, slot, holder_run_id, expires_at)
+			VALUES (?::uuid, 'work_object', ?::uuid, 0, ?::uuid, `+expiry+`)`,
+			projectID, subjectCanonical, runID).Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	heldRun := insertRun(held.CanonicalID.String())
+	insertLease(held.CanonicalID.String(), heldRun, "now() + interval '1 hour'")
+	expiredRun := insertRun(expired.CanonicalID.String())
+	insertLease(expired.CanonicalID.String(), expiredRun, "now() - interval '1 hour'")
+
+	items, err := svc.ListWorkItems(ctx, projectID.String(), "", "", 100)
+	require.NoError(t, err)
+
+	byCanonical := map[string]*graph.WorkItem{}
+	for _, it := range items {
+		byCanonical[it.CanonicalID] = it
+	}
+
+	got := byCanonical[held.CanonicalID.String()]
+	require.NotNil(t, got)
+	require.Equal(t, heldRun, got.ClaimedByRunID)
+	require.Equal(t, "claim-agent", got.ClaimedByAgentName)
+	require.NotNil(t, got.ClaimedAt)
+	require.NotNil(t, got.ClaimExpiresAt)
+
+	dead := byCanonical[expired.CanonicalID.String()]
+	require.NotNil(t, dead)
+	require.Equal(t, expiredRun, dead.ClaimedByRunID,
+		"a lapsed lease still names its holder; the board must not call a locked object free")
+	require.NotNil(t, dead.ClaimExpiresAt)
+	require.True(t, dead.ClaimExpiresAt.Before(time.Now()),
+		"the lapsed lease is reported with its past expiry, not hidden")
+}

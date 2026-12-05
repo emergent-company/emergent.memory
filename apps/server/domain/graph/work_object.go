@@ -114,6 +114,16 @@ type WorkItem struct {
 	NextRunAt *time.Time
 	RunCount  int
 
+	// ClaimedByRunID names the run holding the object's work claim; empty when
+	// no run holds it. A claim is execution ownership and is distinct from the
+	// assignee, which is the routing lane: the assignee says who should pick
+	// the item up, the claim says who has it right now. A fix run therefore
+	// takes an item whose assignee still names the reviewer that just finished.
+	ClaimedByRunID     string
+	ClaimedByAgentName string
+	ClaimedAt          *time.Time
+	ClaimExpiresAt     *time.Time
+
 	// Blocked is a durable execution state; the workflow status is preserved.
 	Blocked     bool
 	BlockReason string
@@ -799,14 +809,24 @@ func (s *Service) ListWorkItemsWorkingOn(ctx context.Context, projectID, agentDe
 // block, both keyed by canonical id so the join costs one query each.
 func (s *Service) workItemsFromObjects(ctx context.Context, objs []*GraphObject) ([]*WorkItem, error) {
 	canonicalIDs := make([]uuid.UUID, 0, len(objs))
+	projectIDs := make([]uuid.UUID, 0, 1)
+	seenProject := make(map[uuid.UUID]struct{}, 1)
 	for _, o := range objs {
 		canonicalIDs = append(canonicalIDs, o.CanonicalID)
+		if _, ok := seenProject[o.ProjectID]; !ok {
+			seenProject[o.ProjectID] = struct{}{}
+			projectIDs = append(projectIDs, o.ProjectID)
+		}
 	}
 	runs, err := s.repo.listLatestRunsForSubjects(ctx, canonicalIDs)
 	if err != nil {
 		return nil, err
 	}
 	blocks, err := s.repo.listWorkBlocksForSubjects(ctx, canonicalIDs)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := s.repo.listWorkObjectClaimsForSubjects(ctx, projectIDs, canonicalIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -862,6 +882,14 @@ func (s *Service) workItemsFromObjects(ctx context.Context, objs []*GraphObject)
 				item.BlockFailureClass = *block.FailureClass
 			}
 			item.BlockedAt = block.BlockedAt
+		}
+		if claim := claims[o.CanonicalID]; claim != nil {
+			item.ClaimedByRunID = claim.RunID
+			item.ClaimedByAgentName = claim.AgentName
+			acquiredAt := claim.AcquiredAt
+			expiresAt := claim.ExpiresAt
+			item.ClaimedAt = &acquiredAt
+			item.ClaimExpiresAt = &expiresAt
 		}
 		items = append(items, item)
 	}
