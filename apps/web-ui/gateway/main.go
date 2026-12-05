@@ -568,6 +568,7 @@ func main() {
 	e.POST("/schema/catalog/install", s.uiSchemaCatalogInstall, s.requireSchemaWrite)
 	e.GET("/schema/packs/:id", s.uiSchemaPack)
 	e.POST("/schema/packs/:id/install", s.uiSchemaPackInstall, s.requireSchemaWrite)
+	e.POST("/schema/packs/:id/discard", s.uiSchemaPackDiscard, s.requireSchemaWrite)
 	e.GET("/schema/object-types/:name", s.uiSchemaObjectType)
 	e.GET("/schema/object-types/:name/edit", s.uiSchemaObjectTypeEdit)
 	e.POST("/schema/object-types/:name", s.uiSchemaObjectTypeUpdate, s.requireSchemaWrite)
