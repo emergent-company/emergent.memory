@@ -154,21 +154,26 @@ func acquireWorkLeaseTx(ctx context.Context, db bun.IDB, req WorkLeaseRequest, h
 	// before the count below without a separate background job.
 	//
 	// The two scopes are swept by different rules on purpose. An object claim
-	// whose holder run has finalized is dead by fact (a crash between the
-	// terminal write and the release hook), so it is swept immediately: a
-	// leaked claim must not pin an object for a whole TTL. Liveness is read
-	// from the runstatus vocabulary rather than respelled here, so a rename
-	// cannot make this sweep delete live holders. Expiry is NOT applied to
-	// object claims — that claim is the record of who holds the object, and a
-	// run parked on a human can outlive any TTL.
+	// whose holder run has reached a TERMINAL status is dead by fact (a crash
+	// between the terminal write and the release hook), so it is swept
+	// immediately: a leaked claim must not pin an object for a whole TTL. The
+	// test is "holder is terminal", never "holder is not live": `cancelling` is
+	// absent from runstatus.Live() but is still executing while the stop is
+	// acknowledged, and the live-subject index does not cover it, so the claim
+	// is the only gate for a cancelling holder — sweeping it would let a second
+	// run execute the same object. Terminality comes from the runstatus
+	// vocabulary rather than respelled here, and it fails safe: a status the
+	// vocabulary does not call terminal keeps its claim.
+	//
+	// Expiry is NOT applied to object claims — that claim is the record of who
+	// holds the object, and a run parked on a human can outlive any TTL.
 	//
 	// The agent-run slot keeps exactly the expiry rule it had: a killed process
 	// can leave a run row live for ever, so the TTL is the backstop. A status
-	// based sweep must not be added there — `cancelling` is a live run (it is
-	// still executing while the stop is acknowledged) but is deliberately not
-	// in runstatus.Live(), so sweeping by status would free its slot while it
-	// still runs and let maxConcurrentRuns be exceeded.
-	live := bun.In(runstatus.LiveStrings())
+	// based sweep must not be added there — `cancelling` still owns its slot
+	// while the stop is acknowledged, so sweeping by status would free it and
+	// let maxConcurrentRuns be exceeded.
+	terminal := bun.In(runstatus.TerminalStrings())
 	var sweepErr error
 	if req.Scope == WorkLeaseScopeWorkObject {
 		_, sweepErr = db.NewRaw(`
@@ -178,8 +183,8 @@ func acquireWorkLeaseTx(ctx context.Context, db bun.IDB, req WorkLeaseRequest, h
 			   AND l.project_id = ?::uuid
 			   AND l.scope = ?
 			   AND l.target_id IS NOT DISTINCT FROM ?::uuid
-			   AND ar.status NOT IN (?)`,
-			req.ProjectID, req.Scope, target, live).Exec(ctx)
+			   AND ar.status IN (?)`,
+			req.ProjectID, req.Scope, target, terminal).Exec(ctx)
 	} else {
 		_, sweepErr = db.NewRaw(`
 			DELETE FROM kb.work_leases
@@ -287,9 +292,10 @@ func (r *Repository) busyError(ctx context.Context, projectID, canonicalID strin
 // EnsureWorkObjectClaim makes runID the holder of the object's work claim. It
 // exists for a resume, where the successor run is created by a different path
 // than a queued dispatch and the prior holder has already been finalized: the
-// claim is inherited if it is still there or acquired if it is free. A claim
-// held by another live run is left alone — the resumed run must not displace a
-// live holder, and the live-run invariant should already have refused it.
+// claim is inherited if its predecessor is terminal, or acquired if it is free.
+// A claim held by a run that may still execute is left alone — including
+// `cancelling`, which is not in runstatus.Live() but is still running, and is
+// not covered by the live-subject index. The resumed run must not displace it.
 func (r *Repository) EnsureWorkObjectClaim(ctx context.Context, projectID, canonicalID, runID string) error {
 	lease := WorkObjectLease(projectID, canonicalID)
 	if lease == nil || runID == "" {
@@ -304,9 +310,9 @@ func (r *Repository) EnsureWorkObjectClaim(ctx context.Context, projectID, canon
 		   AND l.project_id = ?::uuid
 		   AND l.scope = ?
 		   AND l.target_id = ?::uuid
-		   AND ar.status NOT IN (?)`,
+		   AND ar.status IN (?)`,
 		runID, time.Now().Add(DefaultWorkLeaseTTL), runID, projectID, WorkLeaseScopeWorkObject, canonicalID,
-		bun.In(runstatus.LiveStrings())).Exec(ctx)
+		bun.In(runstatus.TerminalStrings())).Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("inherit work object claim: %w", err)
 	}

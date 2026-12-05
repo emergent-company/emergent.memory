@@ -160,6 +160,35 @@ func TestWorkObjectClaimAtEnqueueDB(t *testing.T) {
 		WHERE project_id = ?::uuid AND scope = 'work_object' AND target_id = ?::uuid`,
 		projectID, objectID).Scan(&leaseCount))
 	require.Equal(t, 1, leaseCount, "a live holder's claim must survive its TTL")
+
+	// A `cancelling` holder is still executing while the stop is acknowledged.
+	// It is deliberately not in runstatus.Live(), so the live-subject index does
+	// NOT cover it — the claim is the only gate. Treating "not live" as "dead"
+	// would sweep this claim and let a second run execute the same object.
+	cancelObject := uuid.NewString()
+	cancellingHolder, err := repo.CreateRunQueued(ctx, agentID, 1, workOpts(cancelObject))
+	require.NoError(t, err)
+	require.NotNil(t, cancellingHolder)
+	_, err = tdb.DB.ExecContext(ctx,
+		`UPDATE kb.agent_runs SET status = 'cancelling' WHERE id = ?`, cancellingHolder.ID)
+	require.NoError(t, err)
+	_, err = tdb.DB.ExecContext(ctx, `
+		UPDATE kb.work_leases SET expires_at = now() - interval '1 second'
+		WHERE project_id = ?::uuid AND scope = 'work_object' AND target_id = ?::uuid`,
+		projectID, cancelObject)
+	require.NoError(t, err)
+
+	blocked, err := repo.CreateRunQueued(ctx, agentID, 1, workOpts(cancelObject))
+	require.Nil(t, blocked)
+	require.ErrorIs(t, err, ErrWorkItemBusy)
+	require.Contains(t, err.Error(), cancellingHolder.ID)
+	var cancelHolderID string
+	require.NoError(t, tdb.DB.QueryRowContext(ctx, `
+		SELECT holder_run_id::text FROM kb.work_leases
+		WHERE project_id = ?::uuid AND scope = 'work_object' AND target_id = ?::uuid`,
+		projectID, cancelObject).Scan(&cancelHolderID))
+	require.Equal(t, cancellingHolder.ID, cancelHolderID,
+		"a cancelling holder still executing must keep its claim")
 }
 
 // TestEnsureWorkObjectClaimDB covers the resume hook: a successor run inherits
@@ -231,12 +260,13 @@ func TestEnsureWorkObjectClaimDB(t *testing.T) {
 	require.NoError(t, repo.EnsureWorkObjectClaim(ctx, projectID, objectB, successor))
 	require.Equal(t, successor, holderOf(objectB))
 
-	// A live holder's claim is left alone and the caller learns it was refused.
-	// The lease is seeded already expired: for an object claim expiry is not a
-	// release path, so a live holder must survive it and the acquire must not
-	// sweep the row out from under it.
+	// A holder that may still execute is left alone and the caller learns it
+	// was refused. `cancelling` is the adversarial case: it is absent from
+	// runstatus.Live() and the live-subject index does not cover it, so only
+	// this claim keeps a second run off the object. The lease is seeded already
+	// expired: for an object claim expiry is not a release path.
 	objectC := uuid.NewString()
-	liveHolder := insertRun("working")
+	liveHolder := insertRun("cancelling")
 	_, err = tdb.DB.ExecContext(ctx,
 		`INSERT INTO kb.work_leases (project_id, scope, target_id, slot, holder_run_id, expires_at)
 		 VALUES (?::uuid, 'work_object', ?::uuid, 0, ?::uuid, now() - interval '1 hour')`,

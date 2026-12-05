@@ -2244,9 +2244,9 @@ type workObjectClaimProjection struct {
 // the object, and hiding it would report a locked object as free. Whether a
 // lapsed claim can be displaced is decided by the acquire path, never by a
 // board read.
-func (r *Repository) listWorkObjectClaimsForSubjects(ctx context.Context, projectID uuid.UUID, canonicalIDs []uuid.UUID) (map[uuid.UUID]*workObjectClaimProjection, error) {
+func (r *Repository) listWorkObjectClaimsForSubjects(ctx context.Context, projectIDs []uuid.UUID, canonicalIDs []uuid.UUID) (map[uuid.UUID]*workObjectClaimProjection, error) {
 	out := make(map[uuid.UUID]*workObjectClaimProjection)
-	if len(canonicalIDs) == 0 {
+	if len(canonicalIDs) == 0 || len(projectIDs) == 0 {
 		return out, nil
 	}
 	var rows []*workObjectClaimProjection
@@ -2259,10 +2259,10 @@ func (r *Repository) listWorkObjectClaimsForSubjects(ctx context.Context, projec
 		FROM kb.work_leases l
 		JOIN kb.agent_runs ar ON ar.id = l.holder_run_id
 		LEFT JOIN kb.agents ag ON ag.id = ar.agent_id
-		WHERE l.project_id = ?::uuid
+		WHERE l.project_id IN (?)
 		  AND l.scope = 'work_object'
 		  AND l.target_id IN (?)`,
-		projectID, bun.In(canonicalIDs),
+		bun.In(projectIDs), bun.In(canonicalIDs),
 	).Scan(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("list work object claims: %w", err)
 	}

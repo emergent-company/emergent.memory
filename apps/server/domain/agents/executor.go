@@ -2517,11 +2517,22 @@ func (ae *AgentExecutor) Resume(ctx context.Context, priorRun *AgentRun, req Exe
 
 	// The object claim moves with the execution: the prior holder is terminal
 	// by now, so the child is the run working the object. Take it before the
-	// caller is told the run exists, so a failure aborts the resume with both
-	// rows retired by the caller's error path rather than leaving a live run
-	// that holds no claim (and an object that reads free while it is worked).
+	// caller is told the run exists. A failure retires the child before it is
+	// returned as an error: the caller cannot be relied on to do it (A2A,
+	// coordination and parent-wake resumes never pre-create the child), and a
+	// live run that holds no claim would pin the object through the live-run
+	// invariant while the board read it as free. FailRunWithSteps is a guarded
+	// terminal transition, so a caller that also fails the run is a no-op.
 	if newRun.SubjectObjectID != nil {
 		if claimErr := ae.repo.EnsureWorkObjectClaim(dbCtx, req.ProjectID, *newRun.SubjectObjectID, newRun.ID); claimErr != nil {
+			if failErr := ae.repo.FailRunWithSteps(dbCtx, newRun.ID,
+				fmt.Sprintf("could not claim work object %s: %v", *newRun.SubjectObjectID, claimErr),
+				newRun.StepCount); failErr != nil {
+				ae.log.Error("failed to retire resumed run after claim failure",
+					slog.String("run_id", newRun.ID),
+					slog.String("error", failErr.Error()),
+				)
+			}
 			return nil, fmt.Errorf("claim resumed work object %s for run %s: %w",
 				*newRun.SubjectObjectID, newRun.ID, claimErr)
 		}

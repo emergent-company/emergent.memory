@@ -809,10 +809,14 @@ func (s *Service) ListWorkItemsWorkingOn(ctx context.Context, projectID, agentDe
 // block, both keyed by canonical id so the join costs one query each.
 func (s *Service) workItemsFromObjects(ctx context.Context, objs []*GraphObject) ([]*WorkItem, error) {
 	canonicalIDs := make([]uuid.UUID, 0, len(objs))
-	var projectID uuid.UUID
+	projectIDs := make([]uuid.UUID, 0, 1)
+	seenProject := make(map[uuid.UUID]struct{}, 1)
 	for _, o := range objs {
 		canonicalIDs = append(canonicalIDs, o.CanonicalID)
-		projectID = o.ProjectID // a board page is always one project
+		if _, ok := seenProject[o.ProjectID]; !ok {
+			seenProject[o.ProjectID] = struct{}{}
+			projectIDs = append(projectIDs, o.ProjectID)
+		}
 	}
 	runs, err := s.repo.listLatestRunsForSubjects(ctx, canonicalIDs)
 	if err != nil {
@@ -822,7 +826,7 @@ func (s *Service) workItemsFromObjects(ctx context.Context, objs []*GraphObject)
 	if err != nil {
 		return nil, err
 	}
-	claims, err := s.repo.listWorkObjectClaimsForSubjects(ctx, projectID, canonicalIDs)
+	claims, err := s.repo.listWorkObjectClaimsForSubjects(ctx, projectIDs, canonicalIDs)
 	if err != nil {
 		return nil, err
 	}
