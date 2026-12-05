@@ -94,10 +94,12 @@ func (r *Repository) RetireType(ctx context.Context, projectID, typeName string)
 			}
 		}
 
-		// Every spelling the project holds, retired rows included. The unique
-		// index folds lower(type_name) over the whole table, so a candidate that
-		// matches a retired spelling is a real collision even though no live type
-		// carries it.
+		// Every spelling the project holds, retired rows included. The
+		// uniqueness index now folds lower(type_name) over live rows only
+		// (00352), so a candidate matching a retired spelling is not a database
+		// collision. It is still avoided: alreadyRetiredSpelling recognises an
+		// archive by its prefix, and two retired rows sharing one folded
+		// spelling would make that lookup ambiguous.
 		spellings, err := loadRegistrySpellings(ctx, tx, projectID)
 		if err != nil {
 			return err
