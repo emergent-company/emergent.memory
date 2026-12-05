@@ -273,6 +273,37 @@ func TestValidateManifest_UsesConfiguredMinCronInterval(t *testing.T) {
 	}))
 }
 
+// TestValidateManifest_ConditionalFloorWhenUnset pins the sibling of the
+// configured-floor test: with no safeguard set (0, the default) apply must
+// resolve the same adaptive floors as the agents API — 15 minutes, or 5 for an
+// agent that declares a triggerCondition — so a */10 conditional blueprint agent
+// is accepted and a */10 unconditional one is refused. Resolving the 15-minute
+// constant in minCronInterval instead made every blueprint look explicitly
+// configured and overrode the conditional floor.
+func TestValidateManifest_ConditionalFloorWhenUnset(t *testing.T) {
+	svc := &Service{skillsRepo: skills.NewRepository(nil, testLogger())}
+
+	conditional := map[string]any{
+		"triggerCondition": map[string]any{
+			"checks": []any{map[string]any{
+				"type":   "time_window",
+				"params": map[string]any{"from": "00:00", "to": "00:01"},
+			}},
+		},
+	}
+	require.NoError(t, svc.validateManifest(&BlueprintManifest{
+		Agents: []AgentManifest{{
+			Name: "conditional", TriggerType: "schedule", CronSchedule: "*/10 * * * *", Config: conditional,
+		}},
+	}))
+
+	err := svc.validateManifest(&BlueprintManifest{
+		Agents: []AgentManifest{{Name: "unconditional", TriggerType: "schedule", CronSchedule: "*/10 * * * *"}},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "below minimum")
+}
+
 func derefString(s *string) string {
 	if s == nil {
 		return ""

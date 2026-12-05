@@ -77,7 +77,9 @@ The server rejects a schedule that fires more often than every 15 minutes
 (its default safeguard). An agent that declares a
 [trigger condition](#trigger-conditions-and-single-flight) may run as often as
 every 5 minutes, because an idle conditional tick costs one count query rather
-than a full run.
+than a full run. A deployment can raise both floors with
+`AGENT_MIN_CRON_INTERVAL_MINUTES`: a positive value applies to every agent, and
+the adaptive 15/5 defaults apply only while it is unset.
 
 </TabItem>
 <TabItem label="Reaction (graph events)">

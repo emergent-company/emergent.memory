@@ -1133,9 +1133,18 @@ type AgentSafeguardsConfig struct {
 	// The agent is set to enabled=false after this many failures in a row. Default: 5.
 	ConsecutiveFailureThreshold int `env:"AGENT_CONSECUTIVE_FAILURE_THRESHOLD" envDefault:"5"`
 
-	// MinCronIntervalMinutes is the minimum allowed interval in minutes for cron-scheduled agents.
-	// Cron expressions that fire more frequently than this are rejected. Default: 15.
-	MinCronIntervalMinutes int `env:"AGENT_MIN_CRON_INTERVAL_MINUTES" envDefault:"15"`
+	// MinCronIntervalMinutes is the minimum allowed interval in minutes for
+	// cron-scheduled agents. A positive value raises the floor for every agent
+	// and overrides the built-in floors. Left at 0 (the default) the floors are
+	// the built-in ones: 15 minutes, or 5 minutes for an agent that declares a
+	// config.triggerCondition, because an idle conditional tick costs one count
+	// query rather than a run.
+	//
+	// The default here is deliberately 0 rather than an effective 15: a
+	// pre-defaulted value would be indistinguishable from an operator setting
+	// the same number, and the conditional floor would then never apply —
+	// exactly the bug that shipped with the conditional triggers (#1958).
+	MinCronIntervalMinutes int `env:"AGENT_MIN_CRON_INTERVAL_MINUTES" envDefault:"0"`
 
 	// BudgetEnforcementEnabled controls whether budget limits block agent execution.
 	// When false, budget checks still run but won't block runs. Default: true.
