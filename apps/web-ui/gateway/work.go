@@ -46,13 +46,12 @@ type workData struct {
 	// ?type=, or the first board type when it is absent or unknown. The tab strip
 	// switches between types, so the page never stacks several matrices.
 	SelectedType string
-	// TypeCounts is the per-type count over the whole fetch — the tab counts. The
-	// tab strip answers "which type has work?", so it deliberately ignores the
-	// execution filter: a filter that draws none of a type's items must not make
-	// the type look empty. The filtered set is what the matrix, its column headers
-	// and the item readout draw. The load-more predicate reads this same
-	// unfiltered count against ItemLimit: a type that filled the fetch window may
-	// have older items beyond it (#2004).
+	// TypeCounts is the per-type count over the whole fetch. The load-more
+	// predicate reads it against ItemLimit: a type that filled the fetch window may
+	// have older items beyond it (#2004). It deliberately ignores the execution
+	// filter — the window is about which rows the fetch returned, not about how
+	// many of them the filter then draws. The tab strip no longer prints it
+	// (#2000): the fetch window caps it, so it could not name the workload.
 	TypeCounts map[string]int
 	// ItemLimit is the per-type fetch window this frame was loaded with. The
 	// board starts at boardItemLimit and grows it by boardPageSize as the reader

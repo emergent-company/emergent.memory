@@ -204,8 +204,7 @@ func workStreamTestMemory(pr io.ReadCloser) *workStreamMemory {
 // workStreamOneOfEachType is workStreamTestMemory with a Bug beside the Task, so
 // every board type carries an item: a filtered board can be compared against a
 // selected type that is not the default, and a "the frame did not widen to every
-// type" assertion over it can actually fail (#878). The tabs test keeps the
-// one-Task fixture on purpose: its premise is a type whose count changes from 0.
+// type" assertion over it can actually fail (#878).
 func workStreamOneOfEachType(pr io.ReadCloser) *workStreamMemory {
 	f := workStreamTestMemory(pr)
 	f.items = append(f.items, WorkItem{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"})
@@ -479,9 +478,9 @@ func TestWorkBoardStreamHeartbeatsAnIdleStream(t *testing.T) {
 // A board-relevant event that changes nothing the matrices render must not morph
 // them. Every frame is the whole matrix region, and re-morphing identical HTML
 // still costs the client a full-region diff — with agent-run events arriving
-// continuously that is what made the board appear to jump on its own. The count
-// and health readouts already suppress themselves; this pins the matrices to the
-// same rule, and pins that a real change still lands.
+// continuously that is what made the board appear to jump on its own. The tab
+// strip and health readouts already suppress themselves; this pins the matrices to
+// the same rule, and pins that a real change still lands.
 func TestWorkBoardStreamSkipsAnUnchangedBoardAndSendsAChangedOne(t *testing.T) {
 	setWorkStreamTiming(t, 20*time.Millisecond, time.Hour)
 
@@ -511,10 +510,11 @@ func TestWorkBoardStreamSkipsAnUnchangedBoardAndSendsAChangedOne(t *testing.T) {
 	waitForOccurrences(t, rec, "work-card-w1", 2, 2*time.Second)
 }
 
-// The tab strip is a readout of its own: it is re-sent when a per-type count (or
-// the view state) changes, and only then. The default fixture holds one Task and
-// no Bug, so the Bug tab's count starts at zero and the first Bug moves it.
-func TestWorkBoardStreamRefreshesTheTabsWhenCountsChange(t *testing.T) {
+// The tab strip is a readout of its own: the catch-up frame sends it once so the
+// connection starts from the page's strip. It carries no per-type counter since
+// #2000, so a work-item change cannot alter what it renders — re-sending it would
+// morph identical HTML on every event.
+func TestWorkBoardStreamSendsTheStripOnceAndLeavesItAlone(t *testing.T) {
 	setWorkStreamTiming(t, 20*time.Millisecond, time.Hour)
 
 	pr, pw := io.Pipe()
@@ -528,28 +528,22 @@ func TestWorkBoardStreamRefreshesTheTabsWhenCountsChange(t *testing.T) {
 		t.Fatalf("catch-up tabs do not carry the Task tab:\n%s", body)
 	}
 
-	// A Bug appears: its count changes from 0 to 1 and the tabs must be re-sent.
-	f.setItems(
-		WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "ready"},
-		WorkItem{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"},
-	)
-	writeUpstreamEvents(t, pw, "entity.created", `{"entity":"graph_object","id":"b1"}`)
-	waitForFrames(t, rec, "#work-board-tabs", 2, 2*time.Second)
+	// A status move lands as a board frame; the strip does not change.
+	f.setItems(WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "done"})
+	writeUpstreamEvents(t, pw, "entity.status_changed", `{"entity":"graph_object","id":"w1"}`)
+	waitForFrames(t, rec, "#work-board", 2, 2*time.Second)
 
-	// Another Task changes the Task tab's count too: a third tabs frame.
+	// A second Task used to change the Task tab's count and re-send the strip.
 	f.setItems(
-		WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "ready"},
+		WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "done"},
 		WorkItem{CanonicalID: "w2", Type: "Task", Key: "ship-2", Status: "ready"},
-		WorkItem{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"},
 	)
 	writeUpstreamEvents(t, pw, "entity.created", `{"entity":"graph_object","id":"w2"}`)
-	waitForFrames(t, rec, "#work-board-tabs", 3, 2*time.Second)
+	waitForFrames(t, rec, "#work-board", 3, 2*time.Second)
 
-	// An event that changes neither the matrix nor a count sends no tabs frame.
-	writeUpstreamEvents(t, pw, "entity.assigned", `{"entity":"graph_object","id":"w2"}`)
 	time.Sleep(150 * time.Millisecond)
-	if got := frameCount(rec.body(), "#work-board-tabs"); got != 3 {
-		t.Errorf("an unchanged tab strip was re-sent (%d frames, want 3)", got)
+	if got := frameCount(rec.body(), "#work-board-tabs"); got != 1 {
+		t.Errorf("the countless tab strip was re-sent (%d frames, want the catch-up only)", got)
 	}
 }
 
