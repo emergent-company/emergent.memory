@@ -72,12 +72,16 @@ func objectsTargetURL(data objectsPageData) string {
 }
 
 // objectsFilterSelectClass is the chrome every control in the objects filter row
-// shares. The branch and type <select>s use it directly; the actor picker's
-// closed trigger wears it too (see objectsActorFilter), so the picker is the
-// menu variant of the same control rather than an input that happens to sit next
-// to two selects — same height, border, horizontal padding and chevron.
+// shares. The scope, cap, branch and type <select>s use it directly; the actor
+// picker's closed trigger wears it too (see objectsActorFilter), so the picker is
+// the menu variant of the same control rather than an input that happens to sit
+// next to four selects — same height, border, horizontal padding and chevron.
 //
-// The width is fixed rather than content-derived: three controls that each size
+// The scope (Everything / Documents / Objects) and cap selects used to carry
+// daisyUI's `select-sm`, which made them a head shorter than their neighbours in
+// the same row — the lone small controls in a line of default-size ones (#1787).
+//
+// The width is fixed rather than content-derived: controls that each size
 // to their own longest option make the row jump as filters change, and a long
 // branch name ("extraction/1413e4cf/20fa1f14") would otherwise push everything
 // after it around. The fixed box truncates instead, and the actor picker's menu
@@ -156,7 +160,7 @@ templ objectsFilterControls(data objectsPageData) {
 	// Neither means anything on the agent-scoped view, which has no query form.
 	if !scoped {
 		@fm.FormControl("objects-filter-in", "Search in", fm.LabelAbove, "", "", nil) {
-			<select id="objects-filter-in" name="in" class="select select-sm" aria-label="Search in" data-testid="search-in-filter">
+			<select id="objects-filter-in" name="in" class={ objectsFilterSelectClass } aria-label="Search in" data-testid="search-in-filter">
 				for _, opt := range searchScopeOptions() {
 					<option value={ opt.Value } selected?={ opt.Value == searchScopeOf(data) }>{ opt.Label }</option>
 				}
@@ -167,7 +171,7 @@ templ objectsFilterControls(data objectsPageData) {
 			// fixed page size, so offering it there would be a control that
 			// changes nothing.
 			@fm.FormControl("objects-filter-limit", "Results", fm.LabelAbove, "", "", nil) {
-				<select id="objects-filter-limit" name="limit" class="select select-sm" aria-label="Number of results" data-testid="search-limit-filter">
+				<select id="objects-filter-limit" name="limit" class={ objectsFilterSelectClass } aria-label="Number of results" data-testid="search-limit-filter">
 					for _, opt := range searchLimitOptions() {
 						<option value={ strconv.Itoa(opt.Value) } selected?={ opt.Value == searchLimitOf(data) }>{ opt.Label }</option>
 					}
