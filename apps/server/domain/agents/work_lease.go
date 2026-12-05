@@ -112,7 +112,9 @@ func acquireWorkLeaseTx(ctx context.Context, db bun.IDB, req WorkLeaseRequest, h
 	// Serialise claim-then-insert for this key. hashtext is stable within a
 	// database and the lock is released at commit/rollback, so a losing
 	// transaction never leaves a lock behind.
-	lockKey := req.ProjectID + "\x00" + req.Scope + "\x00" + req.TargetID
+	// A NUL separator would be rejected by PostgreSQL text parameters; "|" is
+	// unambiguous here because the components are uuids and a closed scope name.
+	lockKey := req.ProjectID + "|" + req.Scope + "|" + req.TargetID
 	if _, err := db.NewRaw("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Exec(ctx); err != nil {
 		return fmt.Errorf("lock work lease key: %w", err)
 	}
