@@ -637,6 +637,51 @@ func TestWorkBoardColumnsAreResizable(t *testing.T) {
 	}
 }
 
+// TestWorkBoardNoStatusColumnKeepsTheGridOnOneRow pins #1987: an item with no
+// status renders a "No status" lane, so that lane is a real grid column and must
+// be part of the published status order. When it was filtered out, the client
+// wrote a grid-template-columns one track short of the rendered cells and CSS
+// Grid wrapped the surplus lane onto a second row — the done column appearing
+// under "No status". The grid must also refuse to wrap structurally
+// (grid-flow-col), so any future count drift extends the row sideways under the
+// matrix's horizontal scroll instead of stacking a column.
+func TestWorkBoardNoStatusColumnKeepsTheGridOnOneRow(t *testing.T) {
+	f := workBoardPageMemory()
+	f.workItems = append(f.workItems, WorkItem{CanonicalID: "w2", Type: "Task", Key: "ship-2"})
+	body := renderWorkBoardPage(t, f)
+
+	// The unstatused lane cannot be published as an empty list entry; it gets the
+	// sentinel key, in the same slot the header renders it.
+	matrix := openingTagBefore(t, body, "data-work-matrix")
+	if want := `data-work-columns="-,ready,in_progress,done"`; !strings.Contains(matrix, want) {
+		t.Errorf("matrix wrapper does not publish the No status column (%s): %s", want, matrix)
+	}
+
+	// Every published column has a grip: a short template wraps the remaining
+	// lane onto a second grid row.
+	if got, want := strings.Count(body, "data-work-col-resize="), 4; got != want {
+		t.Errorf("rendered %d column resize grips, want %d (one per rendered column):\n%s", got, want, body)
+	}
+	if strings.Contains(body, `data-work-col-resize=""`) {
+		t.Error("a resize grip still publishes an empty status key, so the client cannot address its track")
+	}
+	if want := "repeat(4, minmax(17.5rem, 1fr))"; !strings.Contains(body, want) {
+		t.Errorf("matrix template is not one track per rendered column (%s)", want)
+	}
+
+	// Both grids must auto-flow in column direction: extra cells become further
+	// columns (scrolled by the matrix) instead of a second row.
+	rest := body
+	for i := 0; i < 2; i++ {
+		grid := openingTagBefore(t, rest, "data-work-board-grid")
+		if !strings.Contains(grid, "grid-flow-col") {
+			t.Errorf("board grid %d does not carry grid-flow-col, so a surplus column wraps under the first (#1987): %s", i, grid)
+		}
+		at := strings.Index(rest, "data-work-board-grid")
+		rest = rest[at+len("data-work-board-grid"):]
+	}
+}
+
 // workBoardPageMemory is a one-type board holding one item, so the page renders a
 // real matrix rather than the no-board-types empty state.
 func workBoardPageMemory() *fakeMemory {
