@@ -34,35 +34,36 @@ func TestBuildWorkMatrixBuckets(t *testing.T) {
 	if m.Columns[1].Status != "draft" || m.Columns[1].Count != 4 {
 		t.Fatalf("draft column = %#v", m.Columns[1])
 	}
-	want := map[string]map[string]int{
-		"working":  {"draft": 1},
-		"queued":   {"draft": 1},
-		"retrying": {"draft": 1},
-		"blocked":  {"draft": 1},
-		"review":   {"review": 1},
-		"idle":     {"done": 1, "": 1},
+	if got := m.Columns[1].Items; len(got) != 4 || got[0].CanonicalID != "t1" || got[3].CanonicalID != "t4" {
+		t.Fatalf("draft column items = %#v", got)
 	}
-	seen := map[string]int{}
-	for _, g := range m.Groups {
-		for _, row := range g.Rows {
-			for status, cell := range row.Cells {
-				seen[row.Key+"/"+status] = len(cell)
-			}
-		}
-	}
-	for row, cells := range want {
-		for status, n := range cells {
-			if seen[row+"/"+status] != n {
-				t.Fatalf("%s/%s = %d, want %d (all=%v)", row, status, seen[row+"/"+status], n, seen)
-			}
-		}
-	}
-	// Every item appears exactly once.
+	// Every item appears exactly once, in its status column.
 	if got := workColumnItems(m, "draft"); len(got) != 4 {
 		t.Fatalf("draft column = %d items, want 4", len(got))
 	}
 	if got := workColumnItems(m, ""); len(got) != 1 || got[0].Status != "suggested" {
 		t.Fatalf("no-status column = %#v", got)
+	}
+}
+
+// TestBucketFor pins the six execution buckets the filter is built from.
+func TestBucketFor(t *testing.T) {
+	cases := []struct {
+		name string
+		item WorkItem
+		want string
+	}{
+		{"blocked", WorkItem{Blocked: true}, "blocked"},
+		{"retrying", WorkItem{IsWorking: true, LatestRunStatus: runStatusSubmitted, NextRunAt: "2026-01-01T00:00:00Z"}, "retrying"},
+		{"queued", WorkItem{IsWorking: true, LatestRunStatus: runStatusSubmitted}, "queued"},
+		{"working", WorkItem{IsWorking: true, LatestRunStatus: "working"}, "working"},
+		{"needs review", WorkItem{NeedsReview: true}, "review"},
+		{"idle", WorkItem{}, "idle"},
+	}
+	for _, tc := range cases {
+		if got := bucketFor(tc.item); got != tc.want {
+			t.Errorf("%s: bucketFor = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -110,43 +111,44 @@ func TestWorkPageHasNoInPageTabs(t *testing.T) {
 	}
 }
 
-func TestResolveWorkTypeFilter(t *testing.T) {
+func TestResolveBoardType(t *testing.T) {
 	board := []CompiledType{{Name: "Bug"}, {Name: "Task"}}
-	if got := resolveWorkTypeFilter(board, nil, false); len(got) != 2 || got[0] != "Bug" || got[1] != "Task" {
-		t.Fatalf("all-types filter = %#v", got)
+	if got := resolveBoardType(board, "Task"); got != "Task" {
+		t.Fatalf("explicit type = %q, want Task", got)
 	}
-	if got := resolveWorkTypeFilter(board, []string{"Task", "Task", "Nope"}, true); len(got) != 1 || got[0] != "Task" {
-		t.Fatalf("explicit filter = %#v", got)
+	if got := resolveBoardType(board, " Nope "); got != "Bug" {
+		t.Fatalf("unknown type = %q, want the first type Bug", got)
 	}
-	if got := resolveWorkTypeFilter(board, nil, true); len(got) != 0 {
-		t.Fatalf("empty explicit filter = %#v", got)
+	if got := resolveBoardType(board, ""); got != "Bug" {
+		t.Fatalf("blank type = %q, want the first type Bug", got)
+	}
+	if got := resolveBoardType(nil, "Task"); got != "" {
+		t.Fatalf("no board types = %q, want empty", got)
 	}
 }
 
 func TestWorkBoardReturnPath(t *testing.T) {
 	if got := workBoardReturnPath(nil); got != "/work/board" {
-		t.Fatalf("all types path = %q", got)
+		t.Fatalf("default path = %q", got)
 	}
-	got := workBoardReturnPath([]string{"Task", "Bug"})
-	if !strings.Contains(got, "filter=1") || !strings.Contains(got, "type=Task") || !strings.Contains(got, "type=Bug") {
-		t.Fatalf("filtered path = %q", got)
+	if got := workBoardReturnPath([]string{"Task", "Bug"}); got != "/work/board?type=Task" {
+		t.Fatalf("type path = %q, want /work/board?type=Task", got)
 	}
 }
 
-func TestWorkTypeFilterRendersIconsAndColors(t *testing.T) {
-	uiJSON := []byte(`{"icon":"lucide--file-text","color":"#ff0000"}`)
+func TestWorkBoardTabsRenderCountsAndActiveType(t *testing.T) {
 	data := workData{
 		BoardTypes: []CompiledType{
-			{Name: "Task", Label: "Task", UI: uiJSON},
+			{Name: "Task", Label: "Task"},
 			{Name: "Bug"},
 		},
-		TypeCounts:    map[string]int{"Task": 2},
-		SelectedTypes: []string{"Task", "Bug"},
+		SelectedType: "Task",
+		TypeCounts:   map[string]int{"Task": 2, "Bug": 1},
 	}
-	html := renderHTML(t, workTypeFilter(data))
-	for _, want := range []string{"Task", "Bug", "file-text", "#ff0000", "lucide--box", "All types"} {
+	html := renderHTML(t, workBoardTabs(data))
+	for _, want := range []string{"Task · 2", "Bug · 1", `data-testid="work-type-tab-Task"`, `tab tab-active`, `href="/work/board?type=Bug"`} {
 		if !strings.Contains(html, want) {
-			t.Errorf("filter missing %q", want)
+			t.Errorf("tabs missing %q:\n%s", want, html)
 		}
 	}
 }
@@ -173,7 +175,7 @@ func TestWorkCardIsInteractive(t *testing.T) {
 		IsWorking:          true,
 		LatestRunStatus:    "working",
 		LatestRunAgentName: "editor-agent",
-	}, workData{FilterExplicit: true, SelectedTypes: []string{"Article"}}))
+	}, workData{}))
 	for _, want := range []string{
 		`data-board-open-preview`,
 		`data-board-card`,
@@ -199,9 +201,7 @@ func TestWorkCardIsInteractive(t *testing.T) {
 func TestWorkCardRendersObjectHeader(t *testing.T) {
 	const name = "Add rate limiting to the public API"
 	data := workData{
-		FilterExplicit: true,
-		SelectedTypes:  []string{"Task"},
-		TypeUI:         map[string]typeUI{"Task": {Icon: "lucide--file-text", Color: "#ff0000"}},
+		TypeUI: map[string]typeUI{"Task": {Icon: "lucide--file-text", Color: "#ff0000"}},
 	}
 	html := renderHTML(t, workCard(WorkItem{
 		CanonicalID: "9cc039e3-8ea3-42f0-a43d-2dda1a9f7ae9",
@@ -251,23 +251,38 @@ func TestWorkItemLabelFallsBack(t *testing.T) {
 	}
 }
 
-func TestWorkLanePrefs(t *testing.T) {
-	data := workData{ScopeBase: "/o/o1/p/p1", LaneOpen: map[string]bool{"/o/o1/p/p1|Task|idle": true, "/o/o1/p/p1|Task|active": false}}
-	if !workLaneOpen(data, "Task", "idle") {
-		t.Fatal("stored open idle lane ignored")
+func TestResolveWorkExecFilter(t *testing.T) {
+	// Default: every bucket is selected.
+	all := resolveWorkExecFilter(nil, false)
+	if len(all) != len(workExecBuckets) {
+		t.Fatalf("default filter = %#v, want all six buckets", all)
 	}
-	if workLaneOpen(data, "Task", "active") {
-		t.Fatal("stored closed active lane ignored")
+	// Explicit subset: validated and returned in canonical order.
+	got := resolveWorkExecFilter([]string{"idle", "working", "idle", "Nope"}, true)
+	if len(got) != 2 || got[0] != "working" || got[1] != "idle" {
+		t.Fatalf("explicit filter = %#v, want [working idle]", got)
 	}
-	if !workLaneOpen(data, "Task", "attention") {
-		t.Fatal("default attention lane should be open")
+	// Explicit nothing selects nothing.
+	if got := resolveWorkExecFilter(nil, true); len(got) != 0 {
+		t.Fatalf("empty explicit filter = %#v, want none", got)
 	}
-	if workLaneOpen(data, "Task", "idle") == workLaneOpen(workData{ScopeBase: "/o/o1/p/p1"}, "Task", "idle") {
-		t.Fatal("a different scope must not inherit another project's prefs")
+}
+
+// TestWorkItemsForExec pins that the filter runs before the matrix: only the
+// selected buckets' items survive.
+func TestWorkItemsForExec(t *testing.T) {
+	items := []WorkItem{
+		{CanonicalID: "w1", IsWorking: true, LatestRunStatus: "working"},
+		{CanonicalID: "q1", IsWorking: true, LatestRunStatus: runStatusSubmitted},
+		{CanonicalID: "b1", Blocked: true},
+		{CanonicalID: "i1"},
 	}
-	key := workLaneKey(data, "Task", "idle")
-	if key != "/o/o1/p/p1|Task|idle" {
-		t.Fatalf("lane key = %q", key)
+	got := workItemsForExec(items, []string{"working", "idle"})
+	if len(got) != 2 || got[0].CanonicalID != "w1" || got[1].CanonicalID != "i1" {
+		t.Fatalf("filtered items = %#v, want working + idle", got)
+	}
+	if got := workItemsForExec(items, workExecBuckets); len(got) != len(items) {
+		t.Fatalf("all buckets dropped items: %#v", got)
 	}
 }
 
@@ -374,10 +389,10 @@ func TestWorkCardBusySpinner(t *testing.T) {
 // filled its own window — not to the page's total, which two types can exceed
 // without anything being hidden.
 func TestWorkBoardCapReached(t *testing.T) {
-	if workBoardCapReached(workData{TypeCounts: map[string]int{"GitHubIssue": 3, "GitHubReviewLane": 7}}) {
+	if workBoardCapReached(workData{FetchCounts: map[string]int{"GitHubIssue": 3, "GitHubReviewLane": 7}}) {
 		t.Error("a board below the per-type limit must not claim it is capped")
 	}
-	if !workBoardCapReached(workData{TypeCounts: map[string]int{"GitHubIssue": boardItemLimit, "GitHubReviewLane": 1}}) {
+	if !workBoardCapReached(workData{FetchCounts: map[string]int{"GitHubIssue": boardItemLimit, "GitHubReviewLane": 1}}) {
 		t.Error("a type at the per-type limit must raise the notice")
 	}
 	if workBoardCapReached(workData{}) {
@@ -396,7 +411,7 @@ func TestWorkCardAttentionStrip(t *testing.T) {
 		LatestRunStatus:       "completed",
 		LatestRunFailureClass: "no_artifact",
 	}
-	html := renderHTML(t, workCard(finished, workData{FilterExplicit: true, SelectedTypes: []string{"Task"}}))
+	html := renderHTML(t, workCard(finished, workData{}))
 	for _, want := range []string{"work-card-attention-c1", "no artifact", "finished without producing a change"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("completed-with-nothing card missing %q:\n%s", want, html)
@@ -406,13 +421,13 @@ func TestWorkCardAttentionStrip(t *testing.T) {
 	live := finished
 	live.IsWorking = true
 	live.LatestRunStatus = "working"
-	if html := renderHTML(t, workCard(live, workData{FilterExplicit: true, SelectedTypes: []string{"Task"}})); strings.Contains(html, "work-card-attention-c1") {
+	if html := renderHTML(t, workCard(live, workData{})); strings.Contains(html, "work-card-attention-c1") {
 		t.Errorf("a live run must not render the attention strip:\n%s", html)
 	}
 
 	blocked := finished
 	blocked.Blocked = true
-	if html := renderHTML(t, workCard(blocked, workData{FilterExplicit: true, SelectedTypes: []string{"Task"}})); strings.Contains(html, "work-card-attention-c1") {
+	if html := renderHTML(t, workCard(blocked, workData{})); strings.Contains(html, "work-card-attention-c1") {
 		t.Errorf("a blocked item keeps its block panel, not the attention strip:\n%s", html)
 	}
 }

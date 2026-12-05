@@ -19,7 +19,7 @@ import (
 // error notice inside it: that is how a failed drawer action reports itself,
 // since the drawer closes on success and has no other place to put the failure.
 templ WorkBoardFrame(data workData, errMsg string) {
-	<div id="work-board" data-testid="work-board" tabindex="-1" data-work-board data-board-query={ data.Query.Encode() } data-board-status-map={ data.StatusMap.statusMapJSON() }>
+	<div id="work-board" data-testid="work-board" tabindex="-1" data-work-board class="flex min-h-0 flex-1 flex-col" data-board-query={ data.Query.Encode() } data-board-status-map={ data.StatusMap.statusMapJSON() }>
 		if errMsg != "" {
 			@components.AlertWithClass(components.AlertWithClassProps{
 				AlertProps: ui.AlertProps{
@@ -48,44 +48,43 @@ templ WorkBoardFrame(data workData, errMsg string) {
 	</div>
 }
 
-// workBoardMatrices renders one matrix per selected type, or the notice that
+// workBoardMatrices renders the selected type's board, or the notice that
 // explains why there is nothing to draw. The empty states live *inside* the swap
 // region so the region exists even when the board is empty — otherwise the first
 // item to arrive live would have no element to morph into, and the board would
 // stay empty until a reload.
 templ workBoardMatrices(data workData) {
-	if len(data.SelectedTypes) == 0 && data.FilterExplicit {
+	if data.SelectedType == "" {
 		@ui.EmptyState(ui.EmptyStateProps{
-			Icon:        "lucide--filter-x",
-			Title:       "No types selected",
-			Description: "Pick one or more object types in the filter, or reset to all types.",
+			Icon:        "lucide--kanban-square",
+			Title:       "No board-enabled types",
+			Description: "Install or enable a board-enabled object type to use Work.",
 			Bordered:    true,
 			Class:       "py-12",
 		})
-	} else if len(data.Matrices) == 0 {
-		@ui.EmptyState(ui.EmptyStateProps{
-			Icon:        "lucide--inbox",
-			Title:       "No items",
-			Description: "Work items of the selected types will appear here.",
-			Bordered:    true,
-			Class:       "py-12",
-		})
+	} else if data.Matrix.Total == 0 {
+		if len(data.ExecFilters) < len(workExecBuckets) {
+			@ui.EmptyState(ui.EmptyStateProps{
+				Icon:        "lucide--filter-x",
+				Title:       "No items match the execution filter",
+				Description: "Re-select execution states in the filter to bring cards back.",
+				Bordered:    true,
+				Class:       "py-12",
+			})
+		} else {
+			@ui.EmptyState(ui.EmptyStateProps{
+				Icon:        "lucide--inbox",
+				Title:       "No items",
+				Description: "Work items of this type will appear here.",
+				Bordered:    true,
+				Class:       "py-12",
+			})
+		}
 	} else {
-		<div class="flex flex-col gap-8">
-			for _, m := range data.Matrices {
-				@workTypeBlock(m, data)
-			}
-		</div>
+		@workBoardTypeIdentity(data)
+		@workMatrixView(data.Matrix, data)
+		@workSimpleLanes(data.Matrix, data)
 	}
-}
-
-// workBoardCount is the "N of M types" readout above the board. It is its own
-// swap region so the live stream can refresh it without re-rendering the
-// matrices, and so an unchanged count costs no frame.
-templ workBoardCount(data workData) {
-	<span id="work-board-count" data-testid="work-board-count" class="text-[11px] font-semibold tracking-wide text-muted-faint uppercase">
-		{ strconv.Itoa(len(data.Matrices)) } of { strconv.Itoa(len(data.BoardTypes)) } types
-	</span>
 }
 
 // workBoardHealthRegion wraps the circuit-breaker and queue-depth readouts in a

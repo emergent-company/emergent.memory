@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -41,23 +40,35 @@ type workData struct {
 	RelationshipTypes []CompiledType
 	// TypeUI indexes the compiled types' declared icon/colour by type name, so a
 	// card renders the same tile the objects page does.
-	TypeUI         map[string]typeUI
-	BoardTypes     []CompiledType
-	SelectedTypes  []string
-	TypeCounts     map[string]int
-	Matrices       []workMatrix
-	FilterExplicit bool
-	// Query is the board's view state (the type filter) as it arrived, reduced to
-	// the board's own parameters. Every surface that re-renders the board — the
-	// live stream, the deferred partial refresh, a drawer action's response — has
-	// to name the same view: the filter control deliberately sits outside the swap
-	// region, so a frame that fell back to "all types" would widen the board under
-	// a control that still shows the selected subset. The frame republishes it as
-	// data-board-query, the stream connects with it, and every board request
-	// carries it forward.
+	TypeUI     map[string]typeUI
+	BoardTypes []CompiledType
+	// SelectedType is the one board-enabled type this page draws: the validated
+	// ?type=, or the first board type when it is absent or unknown. The tab strip
+	// switches between types, so the page never stacks several matrices.
+	SelectedType string
+	// TypeCounts is the per-type count of items that pass the execution filter —
+	// the tab counts. FetchCounts is the same count over the unfiltered fetch, so
+	// the cap notice still reports what the 200-item window actually held.
+	TypeCounts  map[string]int
+	FetchCounts map[string]int
+	// Matrix is the selected type's status columns. Execution is a filter here,
+	// not a second dimension: each card appears once in its status column.
+	Matrix workMatrix
+	// ExecFilters is the selected execution buckets (bucketFor's six), in
+	// canonical order. All six by default; ExecFilterExplicit records that the
+	// reader narrowed the checklist.
+	ExecFilters        []string
+	ExecFilterExplicit bool
+	// Query is the board's view state (the selected type and the execution
+	// filter) as it arrived, reduced to the board's own parameters. Every surface
+	// that re-renders the board — the live stream, the deferred partial refresh, a
+	// drawer action's response — has to name the same view: the filter control
+	// deliberately sits outside the swap region, so a frame that fell back to the
+	// defaults would widen the board under a control that still shows the selected
+	// subset. The frame republishes it as data-board-query, the stream connects
+	// with it, and every board request carries it forward.
 	Query      url.Values
 	ScopeBase  string
-	LaneOpen   map[string]bool
 	Items      []WorkItem
 	Allowances boardAllowances
 	Rules      []workRuleRow
@@ -223,10 +234,10 @@ func (s *Server) loadWorkBoard(ctx context.Context, c echo.Context, data *workDa
 }
 
 // loadWorkSchema fills the compiled-type inputs a board frame renders from:
-// board types, their declared icons/colours, the per-type status allowances and
-// the persisted lane preferences. A compiled-types failure is tolerated — the
-// matrices fall back to the built-in status order — because a schema hiccup must
-// not take the board away; it is captured and the page still renders.
+// board types, their declared icons/colours and the per-type status allowances.
+// A compiled-types failure is tolerated — the matrix falls back to the built-in
+// status order — because a schema hiccup must not take the board away; it is
+// captured and the page still renders.
 func (s *Server) loadWorkSchema(ctx context.Context, c echo.Context, data *workData) {
 	var compiled *CompiledSchemaTypes
 	if c, err := s.memory.GetCompiledTypes(ctx); err != nil {
@@ -243,7 +254,6 @@ func (s *Server) loadWorkSchema(ctx context.Context, c echo.Context, data *workD
 	data.Allowances = boardAllowancesFromCompiled(compiled)
 	data.StatusMap = s.boardStatusMap(ctx)
 	data.ScopeBase = linkBaseFromContext(ctx)
-	data.LaneOpen = workLanePrefs(c, data.ScopeBase)
 }
 
 // loadWorkHealth loads the agent circuit-breaker readout and the dispatch-queue
@@ -264,32 +274,34 @@ func (s *Server) loadWorkHealth(ctx context.Context, data *workData) {
 	}
 }
 
-// applyWorkBoardItems fills the projection a board frame renders: the type
-// counts, the selected types and one matrix per selected type. It is the half of
-// the board that changes when an item moves, so the live stream calls it again
-// per frame while keeping the schema-derived inputs it loaded at connect time.
+// applyWorkBoardItems fills the projection a board frame renders: the selected
+// type, the execution filter, the counts and the one status matrix. It is the
+// half of the board that changes when an item moves, so the live stream calls it
+// again per frame while keeping the schema-derived inputs it loaded at connect
+// time.
+//
+// The execution filter is applied before the counts and the matrix, so the tab
+// counts, the column header counts and the cards on screen always describe the
+// same set. FetchCounts is taken from the unfiltered slice: the cap notice is
+// about what the per-type fetch window held, not about what the filter shows.
 func applyWorkBoardItems(data *workData, items []WorkItem, q url.Values) {
 	compiled := &CompiledSchemaTypes{ObjectTypes: data.ObjectTypes}
 	data.Items = items
-	data.FilterExplicit = q.Get("filter") == "1"
-	data.SelectedTypes = resolveWorkTypeFilter(data.BoardTypes, q["type"], data.FilterExplicit)
-	data.TypeCounts = map[string]int{}
-	data.Matrices = nil
+	data.SelectedType = resolveBoardType(data.BoardTypes, q.Get("type"))
+	data.ExecFilterExplicit = q.Get("execFilter") == "1"
+	data.ExecFilters = resolveWorkExecFilter(q["exec"], data.ExecFilterExplicit)
+	data.FetchCounts = map[string]int{}
 	for _, it := range items {
+		data.FetchCounts[it.Type]++
+	}
+	filtered := workItemsForExec(items, data.ExecFilters)
+	data.TypeCounts = map[string]int{}
+	for _, it := range filtered {
 		data.TypeCounts[it.Type]++
 	}
-	selected := map[string]bool{}
-	for _, name := range data.SelectedTypes {
-		selected[name] = true
-	}
-	for _, t := range data.BoardTypes {
-		if !selected[t.Name] {
-			continue
-		}
-		if !data.FilterExplicit && data.TypeCounts[t.Name] == 0 {
-			continue // default view hides empty types
-		}
-		data.Matrices = append(data.Matrices, buildWorkMatrix(t.Name, items, compiled, data.StatusMap.Cancelled))
+	data.Matrix = workMatrix{}
+	if data.SelectedType != "" {
+		data.Matrix = buildWorkMatrix(data.SelectedType, filtered, compiled, data.StatusMap.Cancelled)
 	}
 }
 
@@ -305,30 +317,84 @@ func rulesForDefinition(d *AgentDefinition) []workRuleRow {
 	return out
 }
 
-// resolveWorkTypeFilter resolves the board's type selection from the query.
-// With no explicit filter the board shows every board type (checked in the
-// dropdown); an explicit filter is the validated, de-duplicated subset. An
-// explicit filter with no type params selects nothing.
-func resolveWorkTypeFilter(boardTypes []CompiledType, raw []string, explicit bool) []string {
-	if !explicit {
-		out := make([]string, 0, len(boardTypes))
-		for _, t := range boardTypes {
-			out = append(out, t.Name)
-		}
-		return out
-	}
-	known := make(map[string]bool, len(boardTypes))
+// resolveBoardType resolves the board's one selected type. An unknown or blank
+// ?type= falls back to the first board type, so the page always has a type to
+// draw while a stale bookmark still lands on something real. With no board types
+// at all it is the empty string (the page renders its empty state).
+func resolveBoardType(boardTypes []CompiledType, raw string) string {
+	name := strings.TrimSpace(raw)
 	for _, t := range boardTypes {
-		known[t.Name] = true
-	}
-	seen := make(map[string]bool, len(raw))
-	var out []string
-	for _, name := range raw {
-		if name == "" || !known[name] || seen[name] {
-			continue
+		if t.Name == name {
+			return t.Name
 		}
-		seen[name] = true
-		out = append(out, name)
+	}
+	if len(boardTypes) > 0 {
+		return boardTypes[0].Name
+	}
+	return ""
+}
+
+// workExecBuckets is the execution checklist, in bucketFor's canonical display
+// order. Execution is a property of the item, not a matrix dimension: filtering
+// on these buckets only removes cards from their status columns.
+var workExecBuckets = []string{"working", "queued", "retrying", "blocked", "review", "idle"}
+
+// workExecBucketLabel is the human label for a bucketFor value.
+func workExecBucketLabel(key string) string {
+	switch key {
+	case "working":
+		return "Working"
+	case "queued":
+		return "Queued"
+	case "retrying":
+		return "Retrying"
+	case "blocked":
+		return "Blocked"
+	case "review":
+		return "Needs review"
+	case "idle":
+		return "Idle"
+	default:
+		return key
+	}
+}
+
+// resolveWorkExecFilter resolves the execution checklist from the query. With no
+// explicit execFilter every bucket is selected; an explicit filter is the
+// validated subset (an explicit filter with no values selects nothing). Values
+// are returned in canonical bucket order so the rendered checklist and the
+// published query agree.
+func resolveWorkExecFilter(raw []string, explicit bool) []string {
+	if !explicit {
+		return append([]string(nil), workExecBuckets...)
+	}
+	selected := make(map[string]bool, len(raw))
+	for _, key := range raw {
+		selected[strings.TrimSpace(key)] = true
+	}
+	out := make([]string, 0, len(workExecBuckets))
+	for _, key := range workExecBuckets {
+		if selected[key] {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// workItemsForExec keeps the items whose execution bucket is selected.
+func workItemsForExec(items []WorkItem, selected []string) []WorkItem {
+	if len(selected) == len(workExecBuckets) {
+		return items
+	}
+	keep := make(map[string]bool, len(selected))
+	for _, key := range selected {
+		keep[key] = true
+	}
+	out := make([]WorkItem, 0, len(items))
+	for _, it := range items {
+		if keep[bucketFor(it)] {
+			out = append(out, it)
+		}
 	}
 	return out
 }
@@ -338,7 +404,6 @@ func resolveWorkTypeFilter(boardTypes []CompiledType, raw []string, explicit boo
 type workMatrix struct {
 	Type    string
 	Columns []workColumn
-	Groups  []workGroup
 	Total   int
 }
 
@@ -346,6 +411,7 @@ type workColumn struct {
 	Status string
 	Label  string
 	Count  int
+	Items  []WorkItem
 }
 
 // workColumnStatusList publishes a matrix's status order to the column-resize
@@ -362,20 +428,6 @@ func workColumnStatusList(cols []workColumn) string {
 	return strings.Join(names, ",")
 }
 
-type workGroup struct {
-	Key   string // active | attention | idle
-	Label string
-	Rows  []workRow
-}
-
-type workRow struct {
-	Key   string // working | queued | retrying | blocked | review
-	Label string
-	// Cells is keyed by status.
-	Cells map[string][]WorkItem
-	Count int
-}
-
 // workItemsHaveStatus reports whether any item of typeName carries status. It is
 // used to add a lane for a status a type's declared vocabulary omits (the
 // cancelled terminal status, issue #1816) only when an item actually needs it.
@@ -388,8 +440,9 @@ func workItemsHaveStatus(items []WorkItem, typeName, status string) bool {
 	return false
 }
 
-// buildWorkMatrix buckets one type's items into status columns and
-// active/attention/idle rows. Every item appears once.
+// buildWorkMatrix buckets one type's items into status columns. Every item
+// appears exactly once, in the column for its status; execution is not a row
+// dimension any more (the board filters on it before the matrix is built).
 //
 // cancelledStatus is the project's configured cancelled phase. A type whose
 // declared allowedStatuses omit it would otherwise collapse a cancelled item
@@ -422,10 +475,7 @@ func buildWorkMatrix(typeName string, items []WorkItem, compiled *CompiledSchema
 	for _, s := range statuses {
 		known[s] = true
 	}
-	byStatus := map[string]int{}
-	rows := map[string]map[string][]WorkItem{
-		"working": {}, "queued": {}, "retrying": {}, "blocked": {}, "review": {}, "idle": {},
-	}
+	byStatus := map[string][]WorkItem{}
 	for _, it := range items {
 		if it.Type != typeName {
 			continue
@@ -438,81 +488,16 @@ func buildWorkMatrix(typeName string, items []WorkItem, compiled *CompiledSchema
 			key = ""
 		}
 		m.Total++
-		byStatus[key]++
-		rows[bucketFor(it)][key] = append(rows[bucketFor(it)][key], it)
+		byStatus[key] = append(byStatus[key], it)
 	}
-	if byStatus[""] > 0 {
-		m.Columns = append(m.Columns, workColumn{Status: "", Label: "No status", Count: byStatus[""]})
+	if len(byStatus[""]) > 0 {
+		m.Columns = append(m.Columns, workColumn{Status: "", Label: "No status", Count: len(byStatus[""]), Items: byStatus[""]})
 	}
-	for _, s := range statuses {
-		m.Columns = append(m.Columns, workColumn{Status: s, Label: s, Count: byStatus[s]})
-	}
-	m.Groups = []workGroup{
-		{Key: "active", Label: "Active", Rows: []workRow{
-			{Key: "working", Label: "Working", Cells: rows["working"]},
-			{Key: "queued", Label: "Queued", Cells: rows["queued"]},
-			{Key: "retrying", Label: "Retrying", Cells: rows["retrying"]},
-		}},
-		{Key: "attention", Label: "Attention", Rows: []workRow{
-			{Key: "blocked", Label: "Blocked", Cells: rows["blocked"]},
-			{Key: "review", Label: "Needs review", Cells: rows["review"]},
-		}},
-		{Key: "idle", Label: "Idle", Rows: []workRow{
-			{Key: "idle", Label: "Idle", Cells: rows["idle"]},
-		}},
-	}
-	for gi := range m.Groups {
-		for ri := range m.Groups[gi].Rows {
-			r := &m.Groups[gi].Rows[ri]
-			for _, cell := range r.Cells {
-				r.Count += len(cell)
-			}
-		}
+	for _, status := range statuses {
+		m.Columns = append(m.Columns, workColumn{Status: status, Label: status, Count: len(byStatus[status]), Items: byStatus[status]})
 	}
 	return m
 }
-
-// workLanePrefs reads the persisted open/closed matrix lane preferences from
-// the work_lanes cookie. Keys are "<scope>|<type>|<group>"; a missing key uses
-// the default (Active/Attention open, Idle closed).
-func workLanePrefs(c echo.Context, scope string) map[string]bool {
-	out := map[string]bool{}
-	ck, err := c.Cookie(workLanesCookie)
-	if err != nil || ck.Value == "" {
-		return out
-	}
-	raw, err := url.QueryUnescape(ck.Value)
-	if err != nil {
-		return out
-	}
-	var stored map[string]bool
-	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
-		return out
-	}
-	prefix := scope + "|"
-	for k, v := range stored {
-		if strings.HasPrefix(k, prefix) {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-// workLaneKey is the stable preference key for one type's execution group.
-func workLaneKey(data workData, objectType, group string) string {
-	return data.ScopeBase + "|" + objectType + "|" + group
-}
-
-// workLaneOpen reports whether one matrix group should render expanded.
-func workLaneOpen(data workData, objectType, group string) bool {
-	if v, ok := data.LaneOpen[workLaneKey(data, objectType, group)]; ok {
-		return v
-	}
-	return group != "idle"
-}
-
-// workLanesCookie persists per-user matrix lane open/closed preferences.
-const workLanesCookie = "memory_work_lanes"
 
 // workStatusAccentClass is the card's left-border color for a workflow status.
 func workStatusAccentClass(status string) string {
@@ -575,65 +560,46 @@ func workTypeLabel(t CompiledType, fallback string) string {
 	return fallback
 }
 
-// workTypeChecked reports whether a type is selected in the filter. With no
-// explicit filter the dropdown shows every type checked.
-func workTypeChecked(data workData, name string) bool {
-	if !data.FilterExplicit {
-		return true
-	}
-	return slices.Contains(data.SelectedTypes, name)
+// workExecChecked reports whether an execution bucket is selected. With no
+// explicit filter every bucket is checked.
+func workExecChecked(data workData, key string) bool {
+	return slices.Contains(data.ExecFilters, key)
 }
 
-// boardViewQuery reduces a request's query to the board's own view state. The
-// type filter is that state, and it has to survive the three surfaces that
-// re-render the board without the user's filter form: the live stream (which
-// renders from the query it connected with), the deferred partial refresh, and a
-// drawer action's response. Each carries this query forward, so a filtered board
-// cannot silently widen to every type while the filter control still shows the
-// subset. Everything else in the request's query is dropped.
+// boardViewQuery reduces a request's query to the board's own view state: the
+// selected type and the execution checklist. That state has to survive the three
+// surfaces that re-render the board without the user's filter form: the live
+// stream (which renders from the query it connected with), the deferred partial
+// refresh, and a drawer action's response. Each carries this query forward, so a
+// filtered board cannot silently reset to the defaults while the controls still
+// show the selected subset. Everything else in the request's query is dropped.
 //
-// The type values are resolved through the same validation the board renders
-// with, rather than copied verbatim (#878): a repeated or non-board-enabled type
-// would otherwise ride into the stream URL, data-board-query and every action
-// URL, and the published query would then name types the rendered matrices do not
-// contain — the exact drift this field exists to prevent.
+// The type is resolved through the same validation the board renders with, and
+// the execution keys through the same bucket set the checklist draws. A stale
+// type therefore cannot ride into the stream URL, data-board-query and every
+// action URL and name a type the page does not draw — the exact drift this field
+// exists to prevent (#878).
 //
 // boardTypes is the board's own type set (boardTypesFromCompiled). Empty means
 // the schema is unknown — the object preview renders even when GetCompiledTypes
-// fails — and then only values that cannot mean anything (blank, repeated) are
-// dropped, because validating against an empty set would strip a real filter.
+// fails — and then the request's own type value is kept (only blank/duplicates
+// dropped), because validating against an empty set would strip a real filter.
 func boardViewQuery(q url.Values, boardTypes []CompiledType) url.Values {
 	out := url.Values{}
-	if q.Get("filter") == "1" {
-		out.Set("filter", "1")
-	}
-	for _, t := range boardViewTypes(boardTypes, q["type"]) {
-		out.Add("type", t)
-	}
-	return out
-}
-
-// boardViewTypes validates and de-dupes the requested types. With a known board
-// type set it is resolveWorkTypeFilter's explicit selection — the same call the
-// matrices are built from — so the published query and the rendered board come
-// from one set. Without one it keeps the request's order and drops only blanks
-// and repeats.
-func boardViewTypes(boardTypes []CompiledType, raw []string) []string {
-	trimmed := make([]string, 0, len(raw))
-	for _, t := range raw {
-		trimmed = append(trimmed, strings.TrimSpace(t))
-	}
-	if len(boardTypes) > 0 {
-		return resolveWorkTypeFilter(boardTypes, trimmed, true)
-	}
-	seen := make(map[string]bool, len(trimmed))
-	var out []string
-	for _, t := range trimmed {
-		if t == "" || seen[t] {
-			continue
+	if raw := strings.TrimSpace(q.Get("type")); raw != "" {
+		if len(boardTypes) > 0 {
+			if name := resolveBoardType(boardTypes, raw); name == raw {
+				out.Set("type", name)
+			}
+		} else {
+			out.Set("type", raw)
 		}
-		seen[t] = true
-		out = append(out, t)
+	}
+	if q.Get("execFilter") == "1" {
+		out.Set("execFilter", "1")
+		for _, key := range resolveWorkExecFilter(q["exec"], true) {
+			out.Add("exec", key)
+		}
 	}
 	return out
 }
@@ -667,25 +633,14 @@ func workAgentNameByID(agents []AgentDefinitionSummary, id string) string {
 	return id
 }
 
-// workGroupCount sums a group's row counts for its header.
-func workGroupCount(g workGroup) int {
-	n := 0
-	for _, r := range g.Rows {
-		n += r.Count
-	}
-	return n
-}
-
-// workColumnItems flattens one status column across the matrix rows, preserving
-// group/row order.
+// workColumnItems returns the cards drawn in one status column.
 func workColumnItems(m workMatrix, status string) []WorkItem {
-	var out []WorkItem
-	for _, g := range m.Groups {
-		for _, row := range g.Rows {
-			out = append(out, row.Cells[status]...)
+	for _, col := range m.Columns {
+		if col.Status == status {
+			return col.Items
 		}
 	}
-	return out
+	return nil
 }
 
 // bucketFor assigns an item to exactly one execution/attention row.
@@ -1009,23 +964,30 @@ func (s *Server) uiWorkSetStatus(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]any{"ok": true})
 }
 
-// workBoardReturnPath builds the board URL for a set of selected type names,
-// preserving an explicit filter; no types means the all-types board.
-func workBoardReturnPath(types []string) string {
-	var kept []string
-	for _, t := range types {
-		if t = strings.TrimSpace(t); t != "" {
-			kept = append(kept, t)
+// workBoardTypeHref is a tab's destination: the same board view (execution
+// checklist included) with this type selected. Switching types must not reset
+// the execution filter the reader chose.
+func workBoardTypeHref(data workData, name string) string {
+	q := url.Values{}
+	for k, vs := range data.Query {
+		for _, v := range vs {
+			q.Add(k, v)
 		}
 	}
-	if len(kept) == 0 {
-		return "/work/" + workBoardSection
-	}
-	q := url.Values{"filter": {"1"}}
-	for _, t := range kept {
-		q.Add("type", t)
-	}
+	q.Set("type", name)
 	return "/work/" + workBoardSection + "?" + q.Encode()
+}
+
+// workBoardReturnPath builds the board URL for a posted type; no type means the
+// board's default (first) type.
+func workBoardReturnPath(types []string) string {
+	for _, t := range types {
+		if t = strings.TrimSpace(t); t != "" {
+			q := url.Values{"type": {t}}
+			return "/work/" + workBoardSection + "?" + q.Encode()
+		}
+	}
+	return "/work/" + workBoardSection
 }
 
 // parseRuleRow reads one rule's fields from the form.

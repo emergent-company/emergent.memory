@@ -202,11 +202,10 @@ func workStreamTestMemory(pr io.ReadCloser) *workStreamMemory {
 }
 
 // workStreamOneOfEachType is workStreamTestMemory with a Bug beside the Task, so
-// every board type carries an item. The default view hides a type with no items
-// (applyWorkBoardItems), so a fixture holding only a Task cannot render a Bug
-// matrix even with the filter dropped — and a "the frame did not widen"
-// assertion over it passes whatever the stream does (#878). The count test keeps
-// the one-Task fixture on purpose: "the empty Bug type appears" is its premise.
+// every board type carries an item: a filtered board can be compared against a
+// selected type that is not the default, and a "the frame did not widen to every
+// type" assertion over it can actually fail (#878). The tabs test keeps the
+// one-Task fixture on purpose: its premise is a type whose count changes from 0.
 func workStreamOneOfEachType(pr io.ReadCloser) *workStreamMemory {
 	f := workStreamTestMemory(pr)
 	f.items = append(f.items, WorkItem{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"})
@@ -214,11 +213,14 @@ func workStreamOneOfEachType(pr io.ReadCloser) *workStreamMemory {
 }
 
 // startWorkBoardStream runs GET /work/board/stream on the work-board routes and
-// returns the recording writer plus a stop func. The request context is the
-// stream's only exit, so cancel is what ends it.
+// returns the recording writer plus a stop func. It selects the Task type
+// explicitly because the default page draws the first board type (Bug, which
+// sorts first) while most fixtures hold Task items; a test about the default
+// selection uses startWorkBoardStreamAt with a bare stream URL. The request
+// context is the stream's only exit, so cancel is what ends it.
 func startWorkBoardStream(t *testing.T, f MemoryBackend) (*streamRecorder, func()) {
 	t.Helper()
-	return startWorkBoardStreamAt(t, f, "/work/board/stream")
+	return startWorkBoardStreamAt(t, f, "/work/board/stream?type=Task")
 }
 
 // startWorkBoardStreamAt is startWorkBoardStream with an explicit target, which
@@ -309,7 +311,7 @@ func TestWorkBoardStreamPushesFrames(t *testing.T) {
 	srv := httptest.NewServer(e)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/work/board/stream")
+	resp, err := http.Get(srv.URL + "/work/board/stream?type=Task")
 	if err != nil {
 		t.Fatalf("GET /work/board/stream: %v", err)
 	}
@@ -349,28 +351,30 @@ func TestWorkBoardStreamPushesFrames(t *testing.T) {
 }
 
 // The stream renders from the connecting request's query, so a filtered board
-// must not be widened by the mandatory catch-up frame: the filter control sits
-// outside the swap region and would still show the subset. This is the live half
-// of the review finding (the page half is TestWorkBoardViewConnectsTheStreamWithItsView).
+// must not be widened by the mandatory catch-up frame: the controls sit outside
+// the swap region and would still show the subset. This is the live half of the
+// review finding (the page half is TestWorkBoardViewConnectsTheStreamWithItsView).
 func TestWorkBoardStreamRendersTheConnectingView(t *testing.T) {
-	// The unfiltered board is this test's control: it must render both matrices.
-	// Without that, the "no Bug matrix" assertion below would pass on a fixture
-	// that could never render a Bug at all — the defect #878 reported.
+	// The default board is this test's control: with no ?type= it must draw the
+	// first board type (Bug sorts before Task). Without that, the "Task selected"
+	// assertion below could pass on a fixture that never drew Bug at all — the
+	// defect #878 reported.
 	prWide, pwWide := io.Pipe()
 	t.Cleanup(func() { _ = pwWide.Close() })
-	wide, stopWide := startWorkBoardStream(t, workStreamOneOfEachType(prWide))
+	wide, stopWide := startWorkBoardStreamAt(t, workStreamOneOfEachType(prWide), "/work/board/stream")
 	defer stopWide()
 	waitForFrames(t, wide, "#work-board", 1, 2*time.Second)
-	for _, want := range []string{`data-testid="work-type-Task"`, `data-testid="work-type-Bug"`} {
-		if !strings.Contains(wide.body(), want) {
-			t.Fatalf("the unfiltered board is missing %q, so the narrowing assertion below could not fail:\n%s", want, wide.body())
-		}
+	if !strings.Contains(wide.body(), `data-testid="work-type-Bug"`) {
+		t.Fatalf("the default board did not draw the first type, so the narrowing assertion below could not fail:\n%s", wide.body())
+	}
+	if strings.Contains(wide.body(), `data-testid="work-type-Task"`) {
+		t.Fatalf("the one-type board drew two type identities:\n%s", wide.body())
 	}
 
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pw.Close() })
 
-	rec, stop := startWorkBoardStreamAt(t, workStreamOneOfEachType(pr), "/work/board/stream?filter=1&type=Task")
+	rec, stop := startWorkBoardStreamAt(t, workStreamOneOfEachType(pr), "/work/board/stream?type=Task&execFilter=1&exec=idle")
 	defer stop()
 
 	waitForFrames(t, rec, "#work-board", 1, 2*time.Second)
@@ -381,7 +385,7 @@ func TestWorkBoardStreamRendersTheConnectingView(t *testing.T) {
 	if strings.Contains(body, `data-testid="work-type-Bug"`) {
 		t.Errorf("catch-up frame widened a filtered board to every type:\n%s", body)
 	}
-	if !strings.Contains(body, `data-board-query="filter=1&amp;type=Task"`) {
+	if !strings.Contains(body, `data-board-query="exec=idle&amp;execFilter=1&amp;type=Task"`) {
 		t.Errorf("catch-up frame lost the view state it has to republish:\n%s", body)
 	}
 }
@@ -489,7 +493,7 @@ func TestWorkBoardStreamSkipsAnUnchangedBoardAndSendsAChangedOne(t *testing.T) {
 
 	// Catch-up sends the matrices, the count and the (empty) health readout once.
 	waitForFrames(t, rec, "#work-board", 1, 2*time.Second)
-	waitForFrames(t, rec, "#work-board-count", 1, 2*time.Second)
+	waitForFrames(t, rec, "#work-board-tabs", 1, 2*time.Second)
 	waitForFrames(t, rec, "#work-board-health", 1, 2*time.Second)
 
 	// An event that leaves the rendered board identical is coalesced but sends
@@ -507,10 +511,10 @@ func TestWorkBoardStreamSkipsAnUnchangedBoardAndSendsAChangedOne(t *testing.T) {
 	waitForOccurrences(t, rec, "work-card-w1", 2, 2*time.Second)
 }
 
-// The count is a readout of its own: it is re-sent when the number of rendered
-// matrices changes (an item of a previously-empty type appears, or the last one
-// disappears), and only then.
-func TestWorkBoardStreamRefreshesTheCountWhenItChanges(t *testing.T) {
+// The tab strip is a readout of its own: it is re-sent when a per-type count (or
+// the view state) changes, and only then. The default fixture holds one Task and
+// no Bug, so the Bug tab's count starts at zero and the first Bug moves it.
+func TestWorkBoardStreamRefreshesTheTabsWhenCountsChange(t *testing.T) {
 	setWorkStreamTiming(t, 20*time.Millisecond, time.Hour)
 
 	pr, pw := io.Pipe()
@@ -519,33 +523,33 @@ func TestWorkBoardStreamRefreshesTheCountWhenItChanges(t *testing.T) {
 	rec, stop := startWorkBoardStream(t, f)
 	defer stop()
 
-	// One Task of two board types: the default view hides the empty Bug type.
-	waitForFrames(t, rec, "#work-board-count", 1, 2*time.Second)
-	if body := rec.body(); !strings.Contains(body, "1 of 2 types") {
-		t.Fatalf("catch-up count does not read \"1 of 2 types\":\n%s", body)
+	waitForFrames(t, rec, "#work-board-tabs", 1, 2*time.Second)
+	if body := rec.body(); !strings.Contains(body, `data-testid="work-type-tab-Task"`) {
+		t.Fatalf("catch-up tabs do not carry the Task tab:\n%s", body)
 	}
 
-	// A Bug appears: the count changes and must be re-sent.
+	// A Bug appears: its count changes from 0 to 1 and the tabs must be re-sent.
 	f.setItems(
 		WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "ready"},
 		WorkItem{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"},
 	)
 	writeUpstreamEvents(t, pw, "entity.created", `{"entity":"graph_object","id":"b1"}`)
-	waitForFrames(t, rec, "#work-board-count", 2, 2*time.Second)
-	if body := rec.body(); !strings.Contains(body, "2 of 2 types") {
-		t.Errorf("count frame does not read \"2 of 2 types\":\n%s", body)
-	}
+	waitForFrames(t, rec, "#work-board-tabs", 2, 2*time.Second)
 
-	// Another Task keeps the count: no third count frame.
+	// Another Task changes the Task tab's count too: a third tabs frame.
 	f.setItems(
 		WorkItem{CanonicalID: "w1", Type: "Task", Key: "ship-1", Status: "ready"},
 		WorkItem{CanonicalID: "w2", Type: "Task", Key: "ship-2", Status: "ready"},
 		WorkItem{CanonicalID: "b1", Type: "Bug", Key: "crash-1", Status: "open"},
 	)
 	writeUpstreamEvents(t, pw, "entity.created", `{"entity":"graph_object","id":"w2"}`)
-	waitForFrames(t, rec, "#work-board", 3, 2*time.Second)
-	if got := frameCount(rec.body(), "#work-board-count"); got != 2 {
-		t.Errorf("an unchanged count was re-sent (%d frames, want 2)", got)
+	waitForFrames(t, rec, "#work-board-tabs", 3, 2*time.Second)
+
+	// An event that changes neither the matrix nor a count sends no tabs frame.
+	writeUpstreamEvents(t, pw, "entity.assigned", `{"entity":"graph_object","id":"w2"}`)
+	time.Sleep(150 * time.Millisecond)
+	if got := frameCount(rec.body(), "#work-board-tabs"); got != 3 {
+		t.Errorf("an unchanged tab strip was re-sent (%d frames, want 3)", got)
 	}
 }
 

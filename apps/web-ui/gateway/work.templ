@@ -20,7 +20,7 @@ templ WorkPage(data workData) {
 			@pageError("Work unavailable", data.LoadErr)
 		}
 	} else {
-		@layout.Container(layout.ContainerFull, nil) {
+		@layout.Container(layout.ContainerFull, workContainerAttrs(data)) {
 			// The group must be a literal (header_contract_test): the sidebar
 			// owns the label, and a stale one renders a crumb with no
 			// destination.
@@ -31,7 +31,9 @@ templ WorkPage(data workData) {
 			}
 			@flashToasts(data.FlashMsg, data.FlashErr)
 			if data.Section == workBoardSection {
-				@workBoardView(data)
+				<div class="flex min-h-0 flex-1 flex-col">
+					@workBoardView(data)
+				</div>
 			} else if data.Section == workInsightsSection {
 				@workInsightsRegion(data)
 			} else {
@@ -41,15 +43,26 @@ templ WorkPage(data workData) {
 	}
 }
 
-// workBoardView renders the type filter, the agent-health readout and the live
-// board (one status × execution matrix per selected type, plus a status-lane
-// fallback for narrow screens).
+// workContainerAttrs makes the board page a full-height flex column so the
+// matrix — not the page — owns the vertical scroll: the tabs and the execution
+// checklist stay put, the status columns take the remaining viewport height, and
+// each column scrolls on its own. Other Work sections keep the ordinary flow
+// layout.
+func workContainerAttrs(data workData) templ.Attributes {
+	if data.Section != workBoardSection {
+		return nil
+	}
+	return templ.Attributes{"style": "height: 100%; display: flex; flex-direction: column;"}
+}
+
+// workBoardView renders the type tabs, the execution checklist, the
+// agent-health readout and the live board for the one selected type.
 //
-// Only the board itself is the swap region; the filter is deliberately outside
-// it, because a live morph of the board must not close an open dropdown. The
-// count and the health readout are their own regions (#work-board-count,
-// #work-board-health) so a change to one does not re-render the matrices — see
-// web-board-live-refresh.
+// Only the board itself is the board swap region; the tabs and filter are
+// deliberately outside it, because a live morph must not close an open dropdown.
+// The tab strip is its own swap region (#work-board-tabs) so per-type counts stay
+// live without re-rendering the matrix. The health readout is a third region
+// (#work-board-health) — see web-board-live-refresh.
 templ workBoardView(data workData) {
 	if len(data.BoardTypes) == 0 {
 		@ui.EmptyState(ui.EmptyStateProps{
@@ -60,14 +73,14 @@ templ workBoardView(data workData) {
 			Class:       "py-12",
 		})
 	} else {
-		<div class="mb-4 flex items-center justify-between gap-2">
-			@workBoardCount(data)
-			@workTypeFilter(data)
+		<div class="mb-2 flex shrink-0 items-center justify-between gap-2">
+			@workBoardTabs(data)
+			@workExecFilter(data)
 		</div>
 		@workBoardHealthRegion(data.Unhealthy, data.Queues)
 		<!-- Live refresh: htmx's hx-sse extension (loaded by the page shell,
 		     after htmx) holds /work/board/stream open and the server pushes
-		     rendered <hx-partial> frames for #work-board, #work-board-count and
+		     rendered <hx-partial> frames for #work-board, #work-board-tabs and
 		     #work-board-health whenever a work item or an agent run changes — so
 		     an agent-driven transition appears without a reload. -->
 		<div id="work-board-live" hx-sse:connect={ workBoardStreamURL(data) } aria-hidden="true"></div>
@@ -75,44 +88,71 @@ templ workBoardView(data workData) {
 	}
 }
 
-// workTypeFilter is the multi-select object-type filter. Each checkbox change
-// submits the GET form (auto-apply), so the board reloads with the new set.
-templ workTypeFilter(data workData) {
-	@ui.Dropdown(ui.DropdownEnd, templ.Attributes{"data-testid": "work-type-filter"}) {
+// workBoardTabs is the one-type-per-page switcher: nav.TabMenu with one tab per
+// board-enabled type, carrying its filtered item count. It is a swap region of its
+// own so the live stream can refresh the counts without morphing the matrix.
+templ workBoardTabs(data workData) {
+	<div id="work-board-tabs" data-testid="work-board-tabs" class="min-w-0 overflow-x-auto">
+		@nav.TabMenu(workBoardTabItems(data), templ.Attributes{"data-testid": "work-board-type-tabs"}, "-")
+	</div>
+}
+
+// workBoardTabItems builds the type tabs. The count rides in the label rather
+// than nav.Tab.Count: the non-HTMX (plain-anchor) TabMenu variant renders the
+// label only, and these tabs must be ordinary links so the page shell's boosted
+// navigation carries the whole view state to the new type.
+func workBoardTabItems(data workData) []nav.Tab {
+	tabs := make([]nav.Tab, 0, len(data.BoardTypes))
+	for _, t := range data.BoardTypes {
+		tabs = append(tabs, nav.Tab{
+			Label:  workTypeLabel(t, t.Name) + " · " + strconv.Itoa(data.TypeCounts[t.Name]),
+			Href:   workBoardTypeHref(data, t.Name),
+			Active: t.Name == data.SelectedType,
+			Attrs:  templ.Attributes{"data-testid": "work-type-tab-" + t.Name},
+		})
+	}
+	return tabs
+}
+
+// workExecFilter is the multi-select execution checklist beside the type
+// switcher. Execution is a filter over bucketFor's six buckets, all selected by
+// default; each checkbox submits the GET form (auto-apply), carrying the current
+// type so switching the checklist never switches the type.
+templ workExecFilter(data workData) {
+	@ui.Dropdown(ui.DropdownEnd, templ.Attributes{"data-testid": "work-exec-filter"}) {
 		<div
 			tabindex="0"
 			role="button"
 			data-gd-menu-trigger
-			class="input input-sm flex min-w-44 cursor-pointer items-center gap-2"
+			class="input input-sm flex min-w-40 cursor-pointer items-center gap-2"
 			aria-haspopup="menu"
-			aria-label="Filter object types"
+			aria-label="Filter execution"
 		>
-			@workTypeFilterTrigger(data)
+			@workExecFilterTrigger(data)
 			@ui.IconSpan("lucide--chevron-down", "ml-auto size-3.5 shrink-0 opacity-60")
 		</div>
-		@ui.DropdownMenu(templ.Attributes{"aria-label": "Filter object types", "class": "w-72"}) {
+		@ui.DropdownMenu(templ.Attributes{"aria-label": "Filter execution", "class": "w-64"}) {
 			<li role="none">
 				<form method="get" action="/work/board" class="flex flex-col">
-					<input type="hidden" name="filter" value="1"/>
+					<input type="hidden" name="type" value={ data.SelectedType }/>
+					<input type="hidden" name="execFilter" value="1"/>
 					<div class="max-h-80 overflow-y-auto">
-						for _, t := range data.BoardTypes {
+						for _, key := range workExecBuckets {
 							<label class="flex cursor-pointer items-center gap-2 rounded-field px-2 py-1.5 hover:bg-base-200">
 								<input
 									type="checkbox"
-									name="type"
-									value={ t.Name }
-									checked?={ workTypeChecked(data, t.Name) }
+									name="exec"
+									value={ key }
+									checked?={ workExecChecked(data, key) }
 									onchange="this.form.requestSubmit()"
 									class="checkbox checkbox-xs"
 								/>
-								@typeIconTile(compiledTypeIcon(t), compiledTypeColor(t), typeIconTileCompact)
-								<span class="min-w-0 grow truncate text-sm">{ workTypeLabel(t, t.Name) }</span>
-								<span class="font-mono text-[10px] text-muted-faint">{ strconv.Itoa(data.TypeCounts[t.Name]) }</span>
+								<span class="min-w-0 grow truncate text-sm">{ workExecBucketLabel(key) }</span>
 							</label>
 						}
 					</div>
 					<div class="mt-2 border-t border-base-content/10 pt-2">
-						@ui.Button(ui.ButtonProps{Type: ui.ButtonTypeLink, Href: "/work/board", Variant: ui.ButtonGhost, Size: ui.ButtonSM, ExtraClass: "w-full justify-start"}) { All types }
+						@ui.Button(ui.ButtonProps{Type: ui.ButtonTypeLink, Href: "/work/board?type=" + url.QueryEscape(data.SelectedType), Variant: ui.ButtonGhost, Size: ui.ButtonSM, ExtraClass: "w-full justify-start"}) { All execution }
 					</div>
 				</form>
 			</li>
@@ -120,54 +160,48 @@ templ workTypeFilter(data workData) {
 	}
 }
 
-// workTypeFilterTrigger summarises the current selection.
-templ workTypeFilterTrigger(data workData) {
-	if len(data.SelectedTypes) == 0 && data.FilterExplicit {
-		@ui.IconSpan("lucide--filter-x", "size-4 shrink-0")
-		<span class="truncate">No types</span>
-	} else if !data.FilterExplicit || len(data.SelectedTypes) == len(data.BoardTypes) {
+// workExecFilterTrigger summarises the execution selection.
+templ workExecFilterTrigger(data workData) {
+	if !data.ExecFilterExplicit || len(data.ExecFilters) == len(workExecBuckets) {
 		@ui.IconSpan("lucide--filter", "size-4 shrink-0")
-		<span class="truncate">All types</span>
-	} else if len(data.SelectedTypes) == 1 {
-		{{ t := workTypeByName(data.BoardTypes, data.SelectedTypes[0]) }}
-		@typeIconTile(compiledTypeIcon(t), compiledTypeColor(t), typeIconTileCompact)
-		<span class="truncate">{ workTypeLabel(t, data.SelectedTypes[0]) }</span>
+		<span class="truncate">All execution</span>
+	} else if len(data.ExecFilters) == 0 {
+		@ui.IconSpan("lucide--filter-x", "size-4 shrink-0")
+		<span class="truncate">No execution</span>
 	} else {
-		{{ t := workTypeByName(data.BoardTypes, data.SelectedTypes[0]) }}
-		@typeIconTile(compiledTypeIcon(t), compiledTypeColor(t), typeIconTileCompact)
-		<span class="truncate">{ strconv.Itoa(len(data.SelectedTypes)) } types</span>
+		@ui.IconSpan("lucide--filter", "size-4 shrink-0")
+		<span class="truncate">{ strconv.Itoa(len(data.ExecFilters)) } of { strconv.Itoa(len(workExecBuckets)) } execution</span>
 	}
 }
 
-// workTypeBlock renders one type's matrix with a coloured type header.
-templ workTypeBlock(m workMatrix, data workData) {
-	{{ t := workTypeByName(data.BoardTypes, m.Type) }}
-	<section data-testid={ "work-type-" + m.Type }>
-		<header class="mb-2 flex items-center gap-2">
-			@typeIconTile(compiledTypeIcon(t), compiledTypeColor(t), typeIconTileCompact)
-			<span class="text-sm font-semibold">{ workTypeLabel(t, m.Type) }</span>
-			<span class="font-mono text-[11px] text-muted-faint">{ strconv.Itoa(m.Total) }</span>
-		</header>
-		@workMatrixView(m, data)
-		<div class="md:hidden">
-			@workSimpleLanes(m, data)
-		</div>
-	</section>
+// workBoardTypeIdentity folds the per-type block header into one compact identity
+// line: the type tile, its label and its filtered item count. The page draws one
+// type, so there is no block header to repeat per matrix.
+templ workBoardTypeIdentity(data workData) {
+	{{ t := workTypeByName(data.BoardTypes, data.SelectedType) }}
+	<header class="mb-2 flex shrink-0 items-center gap-2" data-testid={ "work-type-" + data.SelectedType }>
+		@typeIconTile(compiledTypeIcon(t), compiledTypeColor(t), typeIconTileCompact)
+		<span class="text-sm font-semibold">{ workTypeLabel(t, data.SelectedType) }</span>
+		<span class="font-mono text-[11px] text-muted-faint">{ strconv.Itoa(data.Matrix.Total) }</span>
+	</header>
 }
 
-// workMatrixView is the desktop status × execution matrix for one type.
+// workMatrixView is the desktop status board for one type.
 //
 // Column widths are resizable (#1484): data-work-columns publishes the status
 // order and every row grid carries data-work-board-grid, so app.js can rewrite
 // the template to explicit pixel widths (280px floor) and persist them. The
 // server-rendered template is the no-JS default and its 17.5rem minimum is the
 // same 280px floor the client clamps to.
+//
+// The header grid is a separate row from the lane grid so the status headers stay
+// put while each lane is its own vertical scroll region (data-board-scroll-key is
+// what app.js uses to restore the offset across a live morph).
 templ workMatrixView(m workMatrix, data workData) {
-	{{ cols := m.Columns }}
-	{{ template := "grid gap-px" }}
-	<div class="hidden overflow-x-auto overflow-y-visible overscroll-x-contain rounded-box border border-base-content/10 md:block" data-work-matrix data-work-columns={ workColumnStatusList(cols) }>
-		<div class={ template } data-work-board-grid style={ "grid-template-columns: 12rem repeat(" + strconv.Itoa(len(cols)) + ", minmax(17.5rem, 1fr))" }>
-			<div class="sticky left-0 z-10 bg-base-200 px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-muted">Execution</div>
+	{{ cols := m.Columns
+	columns := "repeat(" + strconv.Itoa(len(cols)) + ", minmax(17.5rem, 1fr))" }}
+	<div class="hidden min-h-0 flex-1 flex-col overflow-x-auto overscroll-x-contain rounded-box border border-base-content/10 md:flex" data-work-matrix data-work-columns={ workColumnStatusList(cols) }>
+		<div class="grid shrink-0 gap-px bg-base-200" data-work-board-grid style={ "grid-template-columns: " + columns }>
 			for _, col := range cols {
 				<div class="relative flex items-center gap-1.5 bg-base-200 px-3 py-2">
 					<span class={ "size-2 shrink-0 rounded-full " + workStatusDotClass(col.Status) } aria-hidden="true"></span>
@@ -177,31 +211,18 @@ templ workMatrixView(m workMatrix, data workData) {
 				</div>
 			}
 		</div>
-		for _, g := range m.Groups {
-			<details open?={ workLaneOpen(data, m.Type, g.Key) } data-work-lane-key={ workLaneKey(data, m.Type, g.Key) } class="border-t border-base-content/10">
-				<summary class="cursor-pointer bg-base-200 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted">
-					{ g.Label }
-					<span class="ml-1 font-mono text-[10px] text-muted-faint">{ strconv.Itoa(workGroupCount(g)) }</span>
-				</summary>
-				for _, row := range g.Rows {
-					if row.Count > 0 || row.Key == "working" || row.Key == "blocked" || row.Key == "review" {
-						<div class={ template } data-work-board-grid style={ "grid-template-columns: 12rem repeat(" + strconv.Itoa(len(cols)) + ", minmax(17.5rem, 1fr))" }>
-							<div class="sticky left-0 z-10 flex items-center gap-1.5 bg-base-100 px-3 py-2">
-								<span class="text-[11px] font-medium text-muted">{ row.Label }</span>
-								<span class="font-mono text-[10px] text-muted-faint">{ strconv.Itoa(row.Count) }</span>
-							</div>
-							for _, col := range cols {
-								<div class="memory-board__lane min-h-12 bg-base-100 px-2 py-2 align-top" data-board-column={ col.Status }>
-									for _, it := range row.Cells[col.Status] {
-										@workCard(it, data)
-									}
-								</div>
-							}
-						</div>
+		<div class="grid min-h-0 flex-1 gap-px bg-base-200" data-work-board-grid style={ "grid-template-columns: " + columns + "; grid-template-rows: minmax(0, 1fr);" }>
+			for _, col := range cols {
+				<div class="memory-board__lane min-h-0 overflow-y-auto bg-base-100 px-2 py-2 align-top" data-board-column={ col.Status } data-board-scroll-key={ col.Status }>
+					for _, it := range col.Items {
+						@workCard(it, data)
 					}
-				}
-			</details>
-		}
+					if len(col.Items) == 0 {
+						<div class="grid place-items-center rounded-field border border-dashed border-base-content/10 py-6 text-[11px] text-muted-faint">Empty</div>
+					}
+				</div>
+			}
+		</div>
 	</div>
 }
 
@@ -222,28 +243,29 @@ templ workColumnResizeGrip(col workColumn) {
 }
 
 // workSimpleLanes is the narrow-screen fallback: status lanes only, with the
-// schema status name verbatim.
+// schema status name verbatim. Each lane scrolls vertically on its own, exactly
+// like a desktop column.
 templ workSimpleLanes(m workMatrix, data workData) {
-	<div class="grid grid-flow-col auto-cols-[minmax(14rem,1fr)] gap-3 overflow-x-auto pb-3">
+	<div class="grid min-h-0 flex-1 grid-flow-col auto-cols-[minmax(14rem,1fr)] gap-3 overflow-x-auto pb-3 [grid-template-rows:minmax(0,1fr)] md:hidden">
 		for _, col := range m.Columns {
-			@workLaneView(col, workColumnItems(m, col.Status), data)
+			@workLaneView(col, data)
 		}
 	</div>
 }
 
 // workLaneView is the mobile status lane: raw status name + colored dot.
-templ workLaneView(col workColumn, items []WorkItem, data workData) {
-	<section class="memory-board__lane flex min-w-0 flex-col rounded-box border border-base-content/10 bg-base-200" data-board-column={ col.Status } aria-label={ col.Label }>
-		<header class="flex items-center gap-2 border-base-content/10 border-b px-3 py-2.5">
+templ workLaneView(col workColumn, data workData) {
+	<section class="memory-board__lane flex min-h-0 min-w-0 flex-col rounded-box border border-base-content/10 bg-base-200" data-board-column={ col.Status } aria-label={ col.Label }>
+		<header class="flex shrink-0 items-center gap-2 border-base-content/10 border-b px-3 py-2.5">
 			<span class={ "size-2 shrink-0 rounded-full " + workStatusDotClass(col.Status) } aria-hidden="true"></span>
 			<span class="text-[10px] font-semibold tracking-wide text-muted">{ col.Label }</span>
-			<span class="ml-auto font-mono text-[11px] text-muted-faint">{ strconv.Itoa(len(items)) }</span>
+			<span class="ml-auto font-mono text-[11px] text-muted-faint">{ strconv.Itoa(col.Count) }</span>
 		</header>
-		<div class="flex min-h-12 grow flex-col gap-2 p-2">
-			for _, it := range items {
+		<div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2" data-board-scroll-key={ col.Status }>
+			for _, it := range col.Items {
 				@workCard(it, data)
 			}
-			if len(items) == 0 {
+			if len(col.Items) == 0 {
 				<div class="grid place-items-center rounded-field border border-dashed border-base-content/10 py-6 text-[11px] text-muted-faint">Empty</div>
 			}
 		</div>
