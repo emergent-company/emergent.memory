@@ -218,6 +218,12 @@ type TriggerRequestDTO struct {
 	// accumulating all prior turns as conversation history for the agent.
 	// When empty, each trigger starts a fresh session (current behavior).
 	ConversationKey string `json:"conversationKey,omitempty"`
+
+	// Force runs the trigger even when the agent's triggerCondition or
+	// single-flight guard would suppress it. Defaults to true: a manual trigger
+	// is an explicit decision. force:false honours the unattended gates and
+	// records a skipped run when they block.
+	Force *bool `json:"force,omitempty"`
 }
 
 // TriggerResponseDTO is the response for triggering an agent

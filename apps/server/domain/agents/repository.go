@@ -515,6 +515,51 @@ func (r *Repository) CompleteRun(ctx context.Context, runID string, summary map[
 	return nil
 }
 
+// RecordSkippedRun inserts a run row that is already terminal, recording that a
+// trigger was suppressed before any model work started. Unlike CreateRun
+// followed by SkipRun this never leaves a non-terminal row behind for an
+// executor to pick up, which would defeat the suppression it is recording.
+func (r *Repository) RecordSkippedRun(ctx context.Context, agentID, triggerSource, reason string) (*AgentRun, error) {
+	now := time.Now()
+	run := &AgentRun{
+		AgentID:       agentID,
+		Status:        RunStatusSkipped,
+		StartedAt:     now,
+		CompletedAt:   &now,
+		SkipReason:    &reason,
+		Summary:       map[string]any{"skipped": true, "reason": reason},
+		TriggerSource: nilIfEmpty(&triggerSource),
+		Tools:         []string{},
+	}
+	if _, err := r.db.NewInsert().Model(run).Returning("*").Exec(ctx); err != nil {
+		return nil, fmt.Errorf("record skipped run: %w", err)
+	}
+	return run, nil
+}
+
+// ActiveRunIDsForAgent returns up to limit non-terminal run ids for the agent,
+// newest first. Used by the single-flight guard: a scheduled agent may start a
+// run only while fewer than maxConcurrentRuns are active, and the id names the
+// run that caused a skip. The status set matches ConcurrencyStrategy=skip so the
+// two guards cannot disagree about what "active" means.
+func (r *Repository) ActiveRunIDsForAgent(ctx context.Context, agentID string, limit int) ([]string, error) {
+	if limit < 1 {
+		limit = 1
+	}
+	var ids []string
+	if err := r.db.NewSelect().
+		TableExpr("kb.agent_runs AS ar").
+		Column("ar.id").
+		Where("ar.agent_id = ?", agentID).
+		Where("ar.status IN (?)", bun.In(nonTerminalRunStatuses())).
+		Order("ar.started_at DESC").
+		Limit(limit).
+		Scan(ctx, &ids); err != nil {
+		return nil, fmt.Errorf("list active runs for agent: %w", err)
+	}
+	return ids, nil
+}
+
 // SkipRun marks a run as skipped. A durable cancel committed while the run was
 // in flight wins: the run finalizes as cancelled instead (issue #1166).
 func (r *Repository) SkipRun(ctx context.Context, runID string, reason string) error {

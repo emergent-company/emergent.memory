@@ -277,11 +277,13 @@ func (ts *TriggerService) syncCronTriggers(cronAgents []*Agent) (int, []string) 
 func (ts *TriggerService) registerCronTrigger(agent *Agent) error {
 	taskName := triggerTaskName(agent.ID)
 
-	// Validate minimum cron interval before registering.
-	minMinutes := DefaultMinCronIntervalMinutes
-	if ts.executor != nil && ts.executor.safeguards.MinCronIntervalMinutes > 0 {
-		minMinutes = ts.executor.safeguards.MinCronIntervalMinutes
+	// Validate minimum cron interval before registering. A conditional agent gets
+	// the lower floor because its idle tick is nearly free.
+	configuredFloor := 0
+	if ts.executor != nil {
+		configuredFloor = ts.executor.safeguards.MinCronIntervalMinutes
 	}
+	minMinutes := MinCronIntervalForAgent(agent, configuredFloor)
 	if err := ValidateCronInterval(agent.CronSchedule, minMinutes); err != nil {
 		return fmt.Errorf("cron validation failed for agent %q: %w", agent.Name, err)
 	}
@@ -1171,6 +1173,21 @@ func (ts *TriggerService) executeTriggeredAgent(ctx context.Context, agentID str
 			slog.String("agent_id", agent.ID),
 			slog.String("trigger_type", string(agent.TriggerType)),
 		)
+		return nil
+	}
+
+	// Trigger guards, before any model work. A scheduled tick is single-flight by
+	// default (a previous run of the same agent is still active), and an agent may
+	// declare a precondition that must hold. A suppression here costs one DB
+	// query and leaves a skipped run row; today it costs a full model run that
+	// discovers it has nothing to do.
+	triggerSource := string(TriggerTypeReaction)
+	scheduled := objectID == ""
+	if scheduled {
+		triggerSource = string(TriggerTypeSchedule)
+	}
+	if out := gateTrigger(ctx, ts.repo, agent, projectID, triggerSource,
+		scheduled && agent.TriggerType == TriggerTypeSchedule, ts.log); out.Suppressed {
 		return nil
 	}
 

@@ -2,12 +2,15 @@ package agents
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 	"time"
 
 	"go.uber.org/fx"
+
+	"github.com/google/uuid"
 
 	"github.com/emergent-company/emergent.memory/domain/apitoken"
 	"github.com/emergent-company/emergent.memory/domain/events"
@@ -79,6 +82,7 @@ var Module = fx.Module("agents",
 		registerWorkObjectStore,
 		registerWorkStatusReaper,
 		registerWorkReconciler,
+		registerConsolidationWorkSource,
 		registerHandlerWorkActions,
 		registerHandlerTriggerService,
 		registerCitationSchemaRepo,
@@ -674,4 +678,22 @@ func provideADKTestLLMChecker(c *TestLLMFlagChecker) adk.TestLLMChecker {
 // provideEmbeddingsTestLLMChecker exposes the test-LLM flag checker to pkg/embeddings.
 func provideEmbeddingsTestLLMChecker(c *TestLLMFlagChecker) embeddings.TestLLMChecker {
 	return c
+}
+
+// registerConsolidationWorkSource exposes the consolidation queue as a named
+// pending-work source, so a scheduled decider can declare
+// triggerCondition.pending_work_min("consolidation_pairs") and skip a tick with
+// an empty queue. This is the composition point (it has both the graph service
+// and the agents registry); a new queue is one more RegisterWorkSource call.
+func registerConsolidationWorkSource(svc *graph.Service) {
+	if svc == nil {
+		return
+	}
+	RegisterWorkSource("consolidation_pairs", func(ctx context.Context, projectID string) (int, error) {
+		id, err := uuid.Parse(projectID)
+		if err != nil {
+			return 0, fmt.Errorf("parse project id: %w", err)
+		}
+		return svc.SuggestedPairCount(ctx, id)
+	})
 }
