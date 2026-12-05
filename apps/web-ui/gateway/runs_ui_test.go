@@ -339,3 +339,23 @@ func TestRunViewTraceTargetRendersTheRun(t *testing.T) {
 		t.Errorf("the View trace target must render the run, not an empty page:\n%s", body)
 	}
 }
+
+// TestRenderRunPageWorkItemLink pins the other direction of the board's health
+// link: a run dispatched for a board object names it, so a failure read from the
+// board's health row can be inspected next to the work it was running.
+func TestRenderRunPageWorkItemLink(t *testing.T) {
+	subject := "4b03eb6f-8e70-41b6-b4da-db7cba1d8826"
+	full := sampleRunFull()
+	full.Run.SubjectObjectID = &subject
+	html := renderHTML(t, RunPage(runPageData{Run: full}))
+	if !strings.Contains(html, `href="/objects/`+subject+`"`) || !strings.Contains(html, "Work item") {
+		t.Errorf("run page must link the work item it was dispatched for:\n%s", html)
+	}
+
+	// A conversation run (no subject) must not gain an empty link.
+	full.Run.SubjectObjectID = nil
+	html = renderHTML(t, RunPage(runPageData{Run: full}))
+	if strings.Contains(html, "Work item") {
+		t.Errorf("a run with no subject must not render the work-item link:\n%s", html)
+	}
+}

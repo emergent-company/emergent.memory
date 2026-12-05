@@ -233,37 +233,74 @@ func TestWorkBoardPartialEmitsStatusMap(t *testing.T) {
 	}
 }
 
-// TestWorkBoardHealthReadout pins the circuit-breaker banner that moved off the
-// retired board page: an unhealthy reaction agent is listed, a healthy one is
-// not, and the region renders even when every agent is fine (so a live frame can
-// clear a stale alert).
+// renderHealthRegion renders the health readout with the board's own return path,
+// which is what the page and the live stream pass.
+func renderHealthRegion(t *testing.T, rows []boardAgentHealth, queues []AgentQueueStat) string {
+	t.Helper()
+	return renderHTML(t, workBoardHealthRegion(rows, queues, "/work/board"))
+}
+
+// TestWorkBoardHealthReadout pins the circuit-breaker banner: an unhealthy agent
+// is listed, a healthy one is not, and the region renders even when every agent
+// is fine (so a live frame can clear a stale alert). A row is not a dead end: it
+// links the run that failed, the work item the run was bound to, and the verb
+// that moves it along.
 func TestWorkBoardHealthReadout(t *testing.T) {
+	subject := "4b03eb6f-8e70-41b6-b4da-db7cba1d8826"
+	errText := "agent stopped: step watchdog timeout — no progress within 10m0s"
 	agents := []ScheduledAgent{
-		{Name: "researcher", TriggerType: "reaction", Enabled: true, ConsecutiveFailures: 3},
-		{Name: "coder", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 0},
+		{ID: "a-researcher", Name: "researcher", TriggerType: "reaction", Enabled: true, ConsecutiveFailures: 3},
+		{ID: "a-coder", Name: "coder", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 0},
 		// A scheduled agent that is failing belongs here too: it fires with
 		// nobody asking, so it is the shape most likely to fail unseen (#1279).
-		{Name: "hourly-monitor", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 4},
+		{ID: "a-monitor", Name: "hourly-monitor", TriggerType: "schedule", Enabled: true, ConsecutiveFailures: 4},
 		// A breaker-disabled agent shows why it stopped, not just that it did.
-		{Name: "triage", TriggerType: "reaction", Enabled: false, ConsecutiveFailures: 5},
+		{ID: "a-triage", Name: "triage", TriggerType: "reaction", Enabled: false, ConsecutiveFailures: 5,
+			DisabledReason: strPtr("disabled after 5 consecutive failures")},
 		// A deliberately disabled manual agent is operator intent, not a fault.
-		{Name: "scratch", TriggerType: "manual", Enabled: false, ConsecutiveFailures: 0},
+		{ID: "a-scratch", Name: "scratch", TriggerType: "manual", Enabled: false, ConsecutiveFailures: 0},
 	}
-	body := renderHTML(t, workBoardHealthRegion(boardUnhealthyAgents(agents), nil))
+	runs := map[string][]ScheduledAgentRun{
+		"a-researcher": {
+			{ID: "r-old", AgentID: "a-researcher", Status: "completed", StartedAt: "2026-12-01T10:00:00Z", ErrorMessage: &errText},
+			{ID: "r-failed", AgentID: "a-researcher", Status: "failed", StartedAt: "2026-12-01T11:00:00Z", SubjectObjectID: &subject, ErrorMessage: &errText},
+		},
+		"a-monitor": {},
+		"a-triage":  {},
+	}
+	items := workItemsByID([]WorkItem{{CanonicalID: subject, Name: "Feedback on h4", Status: "in_progress", Blocked: true, LatestRunStatus: "failed", LatestRunFailureClass: "step_watchdog"}})
+
+	body := renderHealthRegion(t, boardAgentHealthRows(boardUnhealthyAgents(agents), runs, items), nil)
 	if !strings.Contains(body, `data-testid="work-board-health"`) {
 		t.Errorf("health region missing:\n%s", body)
 	}
 	if !strings.Contains(body, "board-agent-health") || !strings.Contains(body, "researcher") {
 		t.Errorf("unhealthy agent not listed:\n%s", body)
 	}
-	if !strings.Contains(body, "hourly-monitor · 4 failures") {
+	if !strings.Contains(body, "hourly-monitor") || !strings.Contains(body, "4 failures") {
 		t.Errorf("a failing schedule agent must be listed with its failure count:\n%s", body)
 	}
 	// Both facts, neither inferred from the other: an operator can disable an
 	// agent that happens to be carrying old failures, so "disabled after N
 	// failures" claimed a cause the readout cannot know.
-	if !strings.Contains(body, "triage · 5 failures · disabled") {
+	if !strings.Contains(body, "triage") || !strings.Contains(body, "5 failures") || !strings.Contains(body, "disabled") {
 		t.Errorf("a disabled agent must show its failure count too:\n%s", body)
+	}
+	if !strings.Contains(body, "disabled after 5 consecutive failures") {
+		t.Errorf("the breaker's own reason must be shown:\n%s", body)
+	}
+	// The failure line links the run transcript.
+	if !strings.Contains(body, "Last run failed:") || !strings.Contains(body, "/runs/r-failed") {
+		t.Errorf("the newest failed run must be linked:\n%s", body)
+	}
+	// The bound work item is named and linked.
+	if !strings.Contains(body, "Feedback on h4") || !strings.Contains(body, "/objects/"+subject) {
+		t.Errorf("the bound work item must be named and linked:\n%s", body)
+	}
+	// A blocked item with a terminal failure offers its action as a plain post,
+	// with the board as the return target.
+	if !strings.Contains(body, "/work/items/"+subject+"/retry") || !strings.Contains(body, `name="return_to" value="/work/board"`) {
+		t.Errorf("the row must offer the item action:\n%s", body)
 	}
 	if strings.Contains(body, "coder") {
 		t.Errorf("healthy schedule agent must not be listed as unhealthy:\n%s", body)
@@ -273,7 +310,7 @@ func TestWorkBoardHealthReadout(t *testing.T) {
 	}
 
 	// All healthy: the region exists, the alert does not.
-	healthy := renderHTML(t, workBoardHealthRegion(nil, nil))
+	healthy := renderHealthRegion(t, nil, nil)
 	if !strings.Contains(healthy, `id="work-board-health"`) {
 		t.Errorf("healthy readout has no swap region:\n%s", healthy)
 	}
@@ -1386,7 +1423,7 @@ func TestWorkBoardQueueReadout(t *testing.T) {
 		{Queue: "coding", Pending: 3, Processing: 1, OldestPendingSeconds: 49 * 60},
 		{Queue: "review", Pending: 0, Processing: 0},
 	}
-	body := renderHTML(t, workBoardHealthRegion(nil, queues))
+	body := renderHealthRegion(t, nil, queues)
 	if !strings.Contains(body, `data-testid="board-agent-queues"`) {
 		t.Fatalf("queue strip missing:\n%s", body)
 	}
@@ -1403,9 +1440,9 @@ func TestWorkBoardQueueReadout(t *testing.T) {
 	// Nothing processing and work waiting, as the server reports it: stalled.
 	// The board renders the server's verdict rather than re-deriving it, because
 	// the counters cannot express a retry in backoff or a disabled queue.
-	stalled := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+	stalled := renderHealthRegion(t, nil, []AgentQueueStat{
 		{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60, Stalled: true},
-	}))
+	})
 	if !strings.Contains(stalled, "nothing is processing it") {
 		t.Errorf("stalled queue not warned about:\n%s", stalled)
 	}
@@ -1413,19 +1450,19 @@ func TestWorkBoardQueueReadout(t *testing.T) {
 	// The same counters without the verdict do not warn: pending work with
 	// nothing processing is also what a retry in backoff and a disabled queue's
 	// backlog look like, and neither is a dead consumer.
-	quiet := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+	quiet := renderHealthRegion(t, nil, []AgentQueueStat{
 		{Queue: "coding", Pending: 3, OldestPendingSeconds: 49 * 60},
-	}))
+	})
 	if strings.Contains(quiet, "nothing is processing it") {
 		t.Errorf("the board must not invent a stall the server did not report:\n%s", quiet)
 	}
 
 	// A queue with no work at all is idle, not "0 waiting" — and a queue with a
 	// job in flight but nothing queued must not be labelled idle.
-	idle := renderHTML(t, workBoardHealthRegion(nil, []AgentQueueStat{
+	idle := renderHealthRegion(t, nil, []AgentQueueStat{
 		{Queue: "review", Processing: 0},
 		{Queue: "coding", Processing: 1},
-	}))
+	})
 	if !strings.Contains(idle, "review · idle") {
 		t.Errorf("an empty queue must render idle:\n%s", idle)
 	}
@@ -1435,7 +1472,7 @@ func TestWorkBoardQueueReadout(t *testing.T) {
 
 	// A failed read renders no strip: nil is "unknown", and an empty strip would
 	// assert that no queue has work.
-	unknown := renderHTML(t, workBoardHealthRegion(nil, nil))
+	unknown := renderHealthRegion(t, nil, nil)
 	if strings.Contains(unknown, `data-testid="board-agent-queues"`) {
 		t.Errorf("an unknown queue read must not render a strip:\n%s", unknown)
 	}
