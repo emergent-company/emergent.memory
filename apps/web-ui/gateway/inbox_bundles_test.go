@@ -107,15 +107,16 @@ func TestInboxDisplayRowsNone(t *testing.T) {
 	}
 }
 
-// TestInboxPeriod pins the date-header boundaries: Today, Yesterday, and the
-// month+year for anything older, across a month and a year boundary.
+// TestInboxPeriod pins the section-header boundaries: Today, Yesterday, and the
+// specific day for anything older, across a month and a year boundary, with the
+// year omitted inside the current year (matching the row date).
 func TestInboxPeriod(t *testing.T) {
 	now := time.Date(2026, 1, 1, 15, 0, 0, 0, time.UTC)
 	cases := []struct{ ts, want string }{
 		{"2026-01-01T09:00:00Z", "Today"},
 		{"2025-12-31T23:00:00Z", "Yesterday"},
-		{"2025-12-30T09:00:00Z", "December 2025"},
-		{"2025-11-15T09:00:00Z", "November 2025"},
+		{"2025-12-30T09:00:00Z", "30 Dec 2025"},
+		{"2025-11-15T09:00:00Z", "15 Nov 2025"},
 		{"", ""},
 		{"not-a-date", ""},
 	}
@@ -123,6 +124,12 @@ func TestInboxPeriod(t *testing.T) {
 		if got := inboxPeriod(tc.ts, now); got != tc.want {
 			t.Errorf("inboxPeriod(%q) = %q, want %q", tc.ts, got, tc.want)
 		}
+	}
+
+	// The same day inside the year of `now` omits the year.
+	later := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	if got := inboxPeriod("2026-01-20T09:00:00Z", later); got != "20 Jan" {
+		t.Errorf("inboxPeriod(current-year day) = %q, want \"20 Jan\"", got)
 	}
 }
 
@@ -136,8 +143,37 @@ func TestStampPeriods(t *testing.T) {
 		{Key: "c", Members: []Notification{n("c", "", "2026-01-03T00:00:00Z")}},
 	}
 	got := stampPeriods(rows, now)
-	if got[0].Header != "Today" || got[1].Header != "" || got[2].Header != "January 2026" {
-		t.Errorf("headers = %q/%q/%q, want Today//January 2026", got[0].Header, got[1].Header, got[2].Header)
+	if got[0].Header != "Today" || got[1].Header != "" || got[2].Header != "3 Jan" {
+		t.Errorf("headers = %q/%q/%q, want Today//3 Jan", got[0].Header, got[1].Header, got[2].Header)
+	}
+}
+
+// TestInboxSections pins the fold from stamped rows into date sections: a header
+// opens a section, rows without one join the current section, and every row lands
+// in exactly one section (so the rendered list loses nothing). A leading row
+// without a header still gets a section, untitled.
+func TestInboxSections(t *testing.T) {
+	rows := []inboxDisplayRow{
+		{Key: "a", Header: "Today"},
+		{Key: "b"},
+		{Key: "c", Header: "3 Jan 2026"},
+		{Key: "d"},
+		{Key: "e"},
+	}
+	got := inboxSections(rows)
+	if len(got) != 2 {
+		t.Fatalf("got %d sections, want 2", len(got))
+	}
+	if got[0].Header != "Today" || len(got[0].Rows) != 2 || got[0].Rows[0].Key != "a" || got[0].Rows[1].Key != "b" {
+		t.Errorf("first section = %+v, want Today:[a b]", got[0])
+	}
+	if got[1].Header != "3 Jan 2026" || len(got[1].Rows) != 3 || got[1].Rows[2].Key != "e" {
+		t.Errorf("second section = %+v, want 3 Jan 2026:[c d e]", got[1])
+	}
+
+	leading := inboxSections([]inboxDisplayRow{{Key: "x"}, {Key: "y", Header: "Today"}})
+	if len(leading) != 2 || leading[0].Header != "" || len(leading[0].Rows) != 1 {
+		t.Errorf("leading untitled row = %+v, want one untitled section then Today", leading)
 	}
 }
 

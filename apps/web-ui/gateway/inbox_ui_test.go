@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a-h/templ"
 	"github.com/emergent-company/go-daisy/components/layout"
@@ -13,6 +14,38 @@ import (
 )
 
 // --- Inbox page render tests (task 9.x) ---
+
+// TestInboxRendersTitledDateSections pins the date grouping end to end: rows on
+// two different days render as two data-inbox-section sections, each one opening
+// with an <h2> that carries that period's header before the rows under it, so a
+// regression that drops the header cannot pass on structure alone.
+func TestInboxRendersTitledDateSections(t *testing.T) {
+	now := time.Now()
+	today := now.UTC().Format(time.RFC3339)
+	older := now.AddDate(0, 0, -2).UTC().Format(time.RFC3339)
+	html := renderHTML(t, InboxPage(inboxView{
+		Scope: inboxScopeAll, Tab: inboxTabAll,
+		Notifications: []Notification{
+			{ID: "n-today", Title: "Today row", CreatedAt: today, Read: true},
+			{ID: "n-older", Title: "Older row", CreatedAt: older, Read: true},
+		},
+	}))
+
+	if got := strings.Count(html, "data-inbox-section"); got != 2 {
+		t.Fatalf("got %d date sections, want 2", got)
+	}
+	todayHeader := ">" + inboxPeriod(today, time.Now()) + "<"
+	olderHeader := ">" + inboxPeriod(older, time.Now()) + "<"
+	if !strings.Contains(html, todayHeader) {
+		t.Errorf("section header %q missing from the rendered inbox", todayHeader)
+	}
+	if !strings.Contains(html, olderHeader) {
+		t.Errorf("section header %q missing from the rendered inbox", olderHeader)
+	}
+	if at, row := strings.Index(html, todayHeader), strings.Index(html, `id="notification-n-today"`); at < 0 || row < 0 || at > row {
+		t.Errorf("the Today header must render before its rows (header at %d, row at %d)", at, row)
+	}
+}
 
 func TestInboxPageAccountEmpty(t *testing.T) {
 	html := renderHTML(t, InboxPage(inboxView{Scope: "account", Tab: "all", Notifications: []Notification{}}))
