@@ -22,10 +22,17 @@ import (
 )
 
 // TestCreateTypeReportsACaseFoldedDuplicateAs409 is #1259's coverage for the
-// create path. The 409 was pinned at the helper (`isDuplicateTypeName`) only;
-// nothing drove CreateType's own folded pre-check, and nothing provoked the
-// real 23505 the mapping exists for. Both now go through the HTTP handler, so a
+// create path: the folded pre-check goes through the HTTP handler, so a
 // duplicate name is a 409 and never a 500.
+//
+// Its second arm asserts the uniqueness predicate 00352 (#1974) established.
+// The type-name index is live-rows-only, so a retired row that kept its declared
+// spelling is history, not a claim on it: re-creating the type writes a fresh
+// live row beside the archived one instead of failing with the whole-table
+// index's 23505 (#1803). The mapping that turns a real index conflict into a
+// 409 stays unit-covered by TestIsDuplicateTypeName; with the pre-check and the
+// index now reading the same live rows, a create that holds the tree lock no
+// longer reaches it, and the window left is a writer that does not take the lock.
 func TestCreateTypeReportsACaseFoldedDuplicateAs409(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
@@ -84,9 +91,12 @@ func TestCreateTypeReportsACaseFoldedDuplicateAs409(t *testing.T) {
 		t.Fatalf("folded pre-check status = %d, want %d: %s", apErr.HTTPStatus, http.StatusConflict, apErr.Message)
 	}
 
-	// The real 23505: a retired row that (unlike a normally retired row) still
-	// holds the spelling. The live-row pre-check cannot see it, so the insert
-	// reaches the unique index; the handler must still answer 409, not 500.
+	// A retired spelling is history, not a claim on it (00352 / #1974). A row
+	// that was soft-deleted while keeping its declared spelling is invisible to
+	// the live-row pre-check *and* to the live-rows-only unique index, so the
+	// create recovers: it writes a fresh live row beside the archived one. Under
+	// the whole-table index this replaced, the same INSERT reached the index and
+	// answered 23505 (#1803).
 	if _, err := db.NewRaw(`
 		INSERT INTO kb.project_object_schema_registry
 			(project_id, type_name, source, schema_version, json_schema, enabled, superseded_at)
@@ -94,13 +104,29 @@ func TestCreateTypeReportsACaseFoldedDuplicateAs409(t *testing.T) {
 	`, projectID).Exec(ctx); err != nil {
 		t.Fatalf("seed retired row: %v", err)
 	}
-	raceErr := create("widget")
-	apErr, ok = errors.AsType[*apperror.Error](raceErr)
-	if !ok {
-		t.Fatalf("expected *apperror.Error from the index conflict, got %T: %v", raceErr, raceErr)
+	if err := create("widget"); err != nil {
+		t.Fatalf("re-creating a retired spelling must recover, got %v", err)
 	}
-	if apErr.HTTPStatus != http.StatusConflict {
-		t.Fatalf("index-conflict status = %d, want %d: %s", apErr.HTTPStatus, http.StatusConflict, apErr.Message)
+	countRows := func(live bool) int {
+		predicate := "superseded_at IS NULL"
+		if !live {
+			predicate = "superseded_at IS NOT NULL"
+		}
+		var n int
+		if err := db.NewRaw(`
+			SELECT count(*)
+			FROM kb.project_object_schema_registry
+			WHERE project_id = ? AND lower(type_name) = lower('widget') AND `+predicate,
+			projectID).Scan(ctx, &n); err != nil {
+			t.Fatalf("count registry rows: %v", err)
+		}
+		return n
+	}
+	if live := countRows(true); live != 1 {
+		t.Fatalf("live rows for widget after recovery = %d, want 1", live)
+	}
+	if retired := countRows(false); retired != 1 {
+		t.Fatalf("retired rows for widget after recovery = %d, want 1 (the archived spelling must stay)", retired)
 	}
 }
 
