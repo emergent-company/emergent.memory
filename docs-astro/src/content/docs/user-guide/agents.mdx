@@ -182,11 +182,13 @@ open and logs a warning, so a transient problem cannot stall the agent. Set
 
 ### One run at a time
 
-Scheduled agents are single-flight by default: a tick does not start while a
+Scheduled agents are single-flight by default: a tick does not start when a
 previous run of the same agent is still `queued`, `running`, `paused` or
 `cancelling`. The overlapping tick is recorded as `skipped` with a reason naming
-the run that blocked it. The guard is enforced in the database, so it holds
-across server replicas.
+the run that blocked it. The check reads the run table rather than process
+memory, so a replica sees a run another replica started. It is not a mutual
+exclusion lock: two ticks that land in the same instant can both start. Work that
+must never overlap should also be guarded by its own row locks.
 
 To allow overlap, opt out explicitly:
 

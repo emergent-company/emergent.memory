@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -76,8 +77,10 @@ func TestSingleFlightGuardDB(t *testing.T) {
 	require.False(t, blocked)
 }
 
-// TestGateTriggerConditionRecordsSkipDB verifies the condition path records a
-// skipped run, and that a manual force bypass does not consult it.
+// TestGateTriggerConditionRecordsSkipDB verifies the condition path records an
+// already-terminal skipped run, that the same condition gates a non-scheduled
+// (reaction) fire, and that a manual trigger with force:false is suppressed
+// instead of starting a run.
 func TestGateTriggerConditionRecordsSkipDB(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
@@ -95,7 +98,9 @@ func TestGateTriggerConditionRecordsSkipDB(t *testing.T) {
 		projectID, orgID, "cond-project-"+projectID)
 	require.NoError(t, err)
 
-	RegisterWorkSource("test_gate_empty_queue", func(context.Context, string) (int, error) { return 0, nil })
+	if _, ok := LookupWorkSource("test_gate_empty_queue"); !ok {
+		RegisterWorkSource("test_gate_empty_queue", func(context.Context, string) (int, error) { return 0, nil })
+	}
 
 	agentID := uuid.NewString()
 	_, err = tdb.DB.ExecContext(ctx,
@@ -119,4 +124,28 @@ func TestGateTriggerConditionRecordsSkipDB(t *testing.T) {
 	row := tdb.DB.QueryRowContext(ctx, `SELECT status FROM kb.agent_runs WHERE id = ?`, outcome.RunID)
 	require.NoError(t, row.Scan(&status))
 	require.Equal(t, "skipped", status)
+
+	// The condition is not a schedule-only rule: a reaction dispatch that reaches
+	// executeTriggeredAgent is gated the same way, with single-flight off because
+	// reactions carry their own per-target ConcurrencyStrategy.
+	outcome = gateTrigger(ctx, repo, agent, projectID, "reaction", false, testLogger())
+	require.True(t, outcome.Suppressed)
+	require.Contains(t, outcome.Reason, "pending_work_min")
+
+	// A manual trigger bypasses the gates by default; force:false opts into them.
+	// Assert the MCP path, because that is the surface an operator reaches when
+	// the REST route is not in front of them.
+	mcpHandler := NewMCPToolHandler(repo, nil, testLogger(), nil, nil)
+	res, err := mcpHandler.ExecuteTriggerAgent(ctx, projectID, map[string]any{
+		"agent_id": agentID,
+		"force":    false,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.False(t, res.IsError)
+	require.NotEmpty(t, res.Content)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(res.Content[0].Text), &payload))
+	require.Equal(t, true, payload["skipped"])
+	require.Contains(t, payload["reason"], "pending_work_min")
 }

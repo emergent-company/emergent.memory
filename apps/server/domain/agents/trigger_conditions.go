@@ -306,11 +306,19 @@ func (timeWindowCheck) ValidateParams(raw json.RawMessage) error {
 	if err := strictDecode(raw, &p); err != nil {
 		return err
 	}
-	if _, err := parseHourMinute(p.From); err != nil {
+	from, err := parseHourMinute(p.From)
+	if err != nil {
 		return fmt.Errorf("from: %w", err)
 	}
-	if _, err := parseHourMinute(p.To); err != nil {
+	to, err := parseHourMinute(p.To)
+	if err != nil {
 		return fmt.Errorf("to: %w", err)
+	}
+	if from == to {
+		// A zero-length window never fires, which is exactly the silent
+		// dead-condition failure this validator exists to prevent. A caller who
+		// wants "always" should omit the check.
+		return fmt.Errorf("from and to must differ (a zero-length window never fires)")
 	}
 	if _, err := loadLocation(p.TZ); err != nil {
 		return err

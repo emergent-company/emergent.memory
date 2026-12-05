@@ -108,6 +108,13 @@ func TestValidateTriggerCondition(t *testing.T) {
 			},
 			wantErr: "unknown time zone",
 		},
+		{
+			name: "zero-length time window",
+			value: map[string]any{
+				"checks": []any{map[string]any{"type": "time_window", "params": map[string]any{"from": "09:00", "to": "09:00"}}},
+			},
+			wantErr: "must differ",
+		},
 	}
 
 	for _, tc := range cases {
