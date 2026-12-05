@@ -162,12 +162,14 @@ func TestRenderObjectsProvenanceFilter(t *testing.T) {
 		t.Errorf("checked provenance segments = %d, want exactly 1", got)
 	}
 
-	// Branch, type and actor are one control family: the actor picker's closed
-	// trigger wears the same select chrome as the two <select>s instead of its
-	// own input box and hand-rolled chevron (#123).
+	// The scope, branch, type and actor controls are one family: the actor
+	// picker's closed trigger wears the same select chrome as the three
+	// <select>s instead of its own input box and hand-rolled chevron (#123),
+	// and the scope select wears it too rather than daisyUI's smaller
+	// `select-sm` (#1787).
 	filterForm := formBlock(t, html, "objects-filters-form")
-	if got := strings.Count(filterForm, `class="select w-56`); got != 3 {
-		t.Errorf("filter controls sharing the select chrome = %d, want 3 (branch, type, actor):\n%s", got, filterForm)
+	if got := strings.Count(filterForm, `class="select w-56`); got != 4 {
+		t.Errorf("filter controls sharing the select chrome = %d, want 4 (scope, branch, type, actor):\n%s", got, filterForm)
 	}
 	if strings.Contains(filterForm, "input input-bordered input-sm") {
 		t.Error("actor trigger should wear the select chrome, not the input chrome")
@@ -190,6 +192,33 @@ func TestRenderObjectsProvenanceFilter(t *testing.T) {
 	}
 	if !strings.Contains(noActor, `aria-checked="true"`) {
 		t.Error("Any actor must render as the checked row when no actor is active")
+	}
+}
+
+// TestObjectsFilterRowSharesOneSelectSize pins the filter row to one control
+// size. The scope ("Search in") and cap ("Results") selects carried daisyUI's
+// `select-sm` while every other control in the row wore the default `.select`
+// chrome, so those two sat a head shorter than their neighbours (#1787). They
+// now wear objectsFilterSelectClass like the rest of the row — same height,
+// border, padding and fixed width — so no filter control is visibly smaller.
+func TestObjectsFilterRowSharesOneSelectSize(t *testing.T) {
+	html := renderHTML(t, ObjectsPage(objectsPageData{
+		Query:    "wind",
+		Types:    []string{"note"},
+		Branches: []Branch{{ID: "b1", Name: "plan/next-gen"}},
+	}))
+	form := formBlock(t, html, "objects-filters-form")
+
+	if strings.Contains(form, "select-sm") {
+		t.Errorf("no filter-row control may be smaller than its neighbours (#1787):\n%s", form)
+	}
+	for _, want := range []string{
+		`class="select w-56" aria-label="Search in" data-testid="search-in-filter"`,
+		`class="select w-56" aria-label="Number of results" data-testid="search-limit-filter"`,
+	} {
+		if !strings.Contains(form, want) {
+			t.Errorf("filter-row control missing the shared select chrome %q:\n%s", want, form)
+		}
 	}
 }
 
