@@ -101,18 +101,18 @@ func (s *Server) workBoardStream(c echo.Context) error {
 	if sc, ok := scopeFromContext(ctx); ok {
 		base = sc.base()
 	}
-	// The schema-derived frame inputs (board types, their status allowances, the
-	// lane preferences and the status map) change with a page reload, not with an
-	// event, so they are resolved once per connection rather than per frame. The
-	// type filter and lane prefs come from the connecting request's query and
-	// cookies for the same reason.
+	// The schema-derived frame inputs (board types, their status allowances and
+	// the status map) change with a page reload, not with an event, so they are
+	// resolved once per connection rather than per frame. The view state (selected
+	// type and execution filter) comes from the connecting request's query for the
+	// same reason.
 	data := workData{Section: workBoardSection}
 	s.loadWorkSchema(ctx, c, &data)
 	// The view state is the reduced query, not the raw one: the board publishes it
 	// as data-board-query on every frame it renders, and app.js appends that to the
 	// refresh and action requests. Keeping the raw query here would republish the
-	// whole request (lane prefs, unrelated params) and keeping nothing would drop
-	// the filter after the first live frame.
+	// whole request (unrelated params) and keeping nothing would drop the filters
+	// after the first live frame.
 	query := boardViewQuery(c.Request().URL.Query(), data.BoardTypes)
 	data.Query = query
 
@@ -224,9 +224,9 @@ func workStreamDrain(r io.Reader, dirty chan<- struct{}) {
 }
 
 // workStreamState carries per-connection render inputs: data holds the
-// schema-derived half of the board (board types, allowances, lane prefs, status
-// map) plus the connecting request's filter, so a frame re-renders exactly what
-// the page would.
+// schema-derived half of the board (board types, allowances, status map) plus the
+// connecting request's view state, so a frame re-renders exactly what the page
+// would.
 type workStreamState struct {
 	s     *Server
 	ctx   context.Context
@@ -243,8 +243,8 @@ type workStreamState struct {
 	// queue holds work — and clear a true stall warning.
 	lastQueues []AgentQueueStat
 
-	countSent bool
-	lastCount string
+	tabsSent bool
+	lastTabs string
 
 	// boardSent/lastBoard suppress a repeated morph of matrices that did not
 	// change. A hash, not the rendered HTML: a frame is hundreds of KB and this
@@ -280,28 +280,29 @@ func (st *workStreamState) push() error {
 		st.boardSent = true
 		st.lastBoard = sum
 	}
-	if err := st.pushCount(); err != nil {
+	if err := st.pushTabs(); err != nil {
 		return err
 	}
 	return st.pushHealth()
 }
 
-// pushCount sends the "N of M types" readout when it changed since the last
-// frame. It is separate from push() because the matrices are re-rendered on every
-// change while the count rarely moves — and a frame for an unchanged readout is
-// a morph of identical content on every event.
-func (st *workStreamState) pushCount() error {
-	sig := strconv.Itoa(len(st.data.Matrices)) + "/" + strconv.Itoa(len(st.data.BoardTypes))
-	if st.countSent && sig == st.lastCount {
+// pushTabs sends the tab strip when a per-type count (or the selected type / the
+// execution filter) changed since the last frame. It is separate from push()
+// because the matrix is re-rendered on every change while the counts rarely move
+// — and a frame for an unchanged readout is a morph of identical content on every
+// event.
+func (st *workStreamState) pushTabs() error {
+	sig := boardTabsSignature(st.data)
+	if st.tabsSent && sig == st.lastTabs {
 		return nil
 	}
-	st.countSent = true
-	st.lastCount = sig
-	countHTML, err := st.render(workBoardCount(st.data))
+	st.tabsSent = true
+	st.lastTabs = sig
+	tabsHTML, err := st.render(workBoardTabs(st.data))
 	if err != nil {
 		return err
 	}
-	return writeSSEPartial(st.w, "#work-board-count", "outerMorph", countHTML)
+	return writeSSEPartial(st.w, "#work-board-tabs", "outerMorph", tabsHTML)
 }
 
 // pushHealth sends the agent-health readout when its signature changed since the

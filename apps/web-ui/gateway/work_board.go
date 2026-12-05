@@ -32,9 +32,10 @@ const boardItemLimit = 200
 
 // workBoardCapReached reports whether any type filled the per-type fetch window,
 // so the board is showing only that type's newest boardItemLimit items and owes
-// the reader a notice.
+// the reader a notice. It reads the unfiltered counts: the cap is about what the
+// fetch window held, not about how many items the execution filter shows.
 func workBoardCapReached(data workData) bool {
-	for _, n := range data.TypeCounts {
+	for _, n := range data.FetchCounts {
 		if n >= boardItemLimit {
 			return true
 		}
@@ -213,6 +214,24 @@ func boardTypesFromCompiled(compiled *CompiledSchemaTypes) []CompiledType {
 	}
 	sortCompiledTypesByName(out)
 	return out
+}
+
+// boardTabsSignature identifies the rendered tab strip: the selected type, the
+// execution checklist and each type's filtered count. A per-type count change (or
+// a view-state change) re-sends the tabs; anything else does not.
+func boardTabsSignature(data workData) string {
+	var b strings.Builder
+	b.WriteString(data.SelectedType)
+	b.WriteByte('\x00')
+	b.WriteString(strings.Join(data.ExecFilters, ","))
+	b.WriteByte('\x00')
+	for _, t := range data.BoardTypes {
+		b.WriteString(t.Name)
+		b.WriteByte('=')
+		b.WriteString(strconv.Itoa(data.TypeCounts[t.Name]))
+		b.WriteByte('\x00')
+	}
+	return b.String()
 }
 
 // boardLanesForType returns one type's lane order: its declared allowedStatuses
