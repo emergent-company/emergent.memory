@@ -684,13 +684,13 @@
 
   /* ---------- fold/unfold the empty property rows ---------- */
   /* [data-empties-toggle="<id>"] unfolds every [data-empty] row inside #<id>
-     (the Key facts table, the rail's property list). The server ships those
-     rows folded with an inline display:none, so the default state needs no
-     script and cannot flash, and the inline style out-specifies any daisy table
-     rule; the control only ever adds rows. The label, the glyph and
-     aria-pressed all come from the button's data-* attributes, so the markup
-     stays the single source of the copy. Delegated on document so it survives
-     HTMX swaps. */
+     (the Key facts table, the rail's property list, the object preview's
+     property panels). The server ships those rows folded — with the `hidden`
+     utility class where a class can carry it, or an inline display:none in the
+     shared table row — so the default state needs no script and cannot flash;
+     the control only ever adds rows. The label, the glyph and aria-pressed all
+     come from the button's data-* attributes, so the markup stays the single
+     source of the copy. Delegated on document so it survives HTMX swaps. */
   document.addEventListener("click", function (ev) {
     var btn = ev.target && ev.target.closest ? ev.target.closest("[data-empties-toggle]") : null;
     if (!btn) return;
@@ -711,6 +711,7 @@
     var text = btn.querySelector("[data-empties-label]");
     if (text && label) text.textContent = label;
     scope.querySelectorAll("[data-empty]").forEach(function (row) {
+      row.classList.toggle("hidden", !show);
       row.style.display = show ? "" : "none";
     });
   });
