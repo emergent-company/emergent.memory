@@ -259,6 +259,28 @@ func TestWorkBoardTabsReadout(t *testing.T) {
 	}
 }
 
+// TestWorkBoardTypeIdentityOmitsTheItemCount is the regression for #2001: the
+// selected type's identity line shows the tile and the label only. The type tab
+// above the board already carries the type's workload count, so the identity line
+// repeated the same number directly under it.
+func TestWorkBoardTypeIdentityOmitsTheItemCount(t *testing.T) {
+	data := workData{
+		BoardTypes:   []CompiledType{{Name: "GitHubIssue", Label: "GitHub issue"}},
+		SelectedType: "GitHubIssue",
+	}
+	data.Matrix.Total = 200
+	body := renderHTML(t, workBoardTypeIdentity(data))
+	if !strings.Contains(body, `data-testid="work-type-GitHubIssue"`) {
+		t.Fatalf("identity line lost its anchor:\n%s", body)
+	}
+	if !strings.Contains(body, "GitHub issue") {
+		t.Errorf("identity line missing the type label:\n%s", body)
+	}
+	if strings.Contains(body, ">200<") {
+		t.Errorf("identity line still prints the duplicate item count:\n%s", body)
+	}
+}
+
 // TestWorkBoardTabsCountIgnoresExecutionFilter pins the tab strip's count
 // semantics end to end: applying an execution filter narrows the matrix, but the
 // tab still carries the type's whole workload, so a filter that hides every item
