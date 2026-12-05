@@ -344,7 +344,11 @@ templ workCard(it WorkItem, data workData) {
 			if it.Assignee != "" && it.Assignee != runAgent {
 				@workPersonChip(it.Assignee)
 			}
-			if it.Assignee == "" {
+			// The agent chip in this slot is the effective assignee while a run
+			// owns the item: trigger-dispatched work leaves the object's own
+			// Assignee empty, so rendering the empty state beside the agent read
+			// as "assigned to agent" and "Unassigned" at the same time.
+			if it.Assignee == "" && runAgent == "" {
 				@workUnassignedChip()
 			}
 			if it.NextRunAt != "" && it.LatestRunStatus == runStatusSubmitted {
