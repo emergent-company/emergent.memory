@@ -644,6 +644,11 @@ type AgentObjectRule struct {
 	Review *AgentObjectRuleReview `json:"review,omitempty"`
 	// ClearAssigneeOnComplete nulls the assignee when the item completes.
 	ClearAssigneeOnComplete bool `json:"clearAssigneeOnComplete,omitempty"`
+	// ClaimActions lists the object-claim actions this rule grants its runs:
+	// take (only when free), hold (keep it) and hand_off (release it, optionally
+	// routing it on). Empty grants none. The automatic claim taken at dispatch
+	// and released by the run lifecycle is independent of this list.
+	ClaimActions []WorkClaimAction `json:"claimActions,omitempty"`
 }
 
 // AllowsCreate/AllowsUpdate/AllowsDelete resolve the tri-state action flags:
