@@ -36,6 +36,14 @@ func TestClassifyRunFailure(t *testing.T) {
 		{"provider budget code", errString("provider refused: budget_exceeded"), nil, FailureClassBudget},
 		{"timeout", nil, &ExecuteResult{Status: RunStatusError, Summary: map[string]any{"reason": "timeout"}}, FailureClassTimeout},
 		{"error deterministic", nil, &ExecuteResult{Status: RunStatusError, Summary: map[string]any{"error": "boom"}}, FailureClassDeterministic},
+		// A no-progress watchdog stop carries its cancel reason as the error and
+		// a generic `cancelled` reason; classifying it as deterministic blocked
+		// the item as poison on every watchdog stop (#2013).
+		{"step watchdog result", nil, &ExecuteResult{Status: RunStatusError, Summary: map[string]any{
+			"reason": "cancelled",
+			"error":  "agent stopped: step watchdog timeout — no progress within 10m0s",
+		}}, FailureClassStepWatchdog},
+		{"step watchdog error", errString("agent stopped: step watchdog timeout — no progress within 10m0s"), nil, FailureClassStepWatchdog},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -241,6 +249,53 @@ func TestFinishWorkRun_Poison(t *testing.T) {
 		canonicalID,
 	).Scan(ctx, &taskCount))
 	require.Equal(t, 1, taskCount)
+}
+
+// TestFinishWorkRun_StepWatchdogRetriesInsteadOfBlocking is the issue #2013
+// regression: a run stopped by the no-progress watchdog used to classify as
+// deterministic, so the item got a poison block and stayed blocked until an
+// operator cleared it. The watchdog stop must be retried on the item budget
+// (like a timeout) and must not write a block before that budget is spent.
+func TestFinishWorkRun_StepWatchdogRetriesInsteadOfBlocking(t *testing.T) {
+	ctx, repo, pool, projectID, canonicalID, job, run := setupFinishWork(t)
+
+	agent, err := repo.FindByID(ctx, run.AgentID, nil)
+	require.NoError(t, err)
+	def, err := repo.ResolveDefinitionForAgent(ctx, agent)
+	require.NoError(t, err)
+
+	pool.finishWorkRun(ctx, testAgentLogger(), job, run, agent, def, &ExecuteResult{
+		Status: RunStatusError,
+		Summary: map[string]any{
+			"reason": "cancelled",
+			"error":  "agent stopped: step watchdog timeout — no progress within 10m0s",
+		},
+	}, nil)
+
+	st := mustState(t, ctx, repo, projectID, canonicalID)
+	require.NotNil(t, st)
+	require.Equal(t, 1, st.FailureCount, "the watchdog stop spends one item retry")
+	require.Equal(t, string(FailureClassStepWatchdog), st.LastFailureClass,
+		"the item ledger must name the watchdog stop, not deterministic poison")
+
+	block, err := repo.GetWorkBlock(ctx, canonicalID)
+	require.NoError(t, err)
+	require.Nil(t, block, "a retryable watchdog stop must not write a durable block")
+
+	var taskCount int
+	require.NoError(t, repo.db.NewRaw(
+		`SELECT COUNT(*) FROM kb.tasks WHERE source_id = ? AND type = 'work-escalation'`,
+		canonicalID,
+	).Scan(ctx, &taskCount))
+	require.Zero(t, taskCount, "no human escalation before the retry budget is spent")
+
+	var requeued int
+	require.NoError(t, repo.db.NewRaw(
+		`SELECT COUNT(*) FROM kb.agent_runs WHERE agent_id = ? AND subject_object_id = ?::uuid AND status = ?`,
+		run.AgentID, canonicalID, string(RunStatusQueued),
+	).Scan(ctx, &requeued))
+	require.Equal(t, 1, requeued,
+		"the item is re-dispatched after backoff instead of parked for a manual clear")
 }
 
 func TestFinishWorkRun_QuotaDoesNotConsumeBudget(t *testing.T) {
