@@ -691,6 +691,9 @@ type AgentObjectRule struct {
 	Review *AgentObjectRuleReview `json:"review,omitempty"`
 	// ClearAssigneeOnComplete nulls the assignee when the item completes.
 	ClearAssigneeOnComplete bool `json:"clearAssigneeOnComplete,omitempty"`
+	// ClaimActions grants this rule's runs the object-claim actions take, hold
+	// and hand_off. Empty grants none.
+	ClaimActions []string `json:"claimActions,omitempty"`
 }
 
 // AgentWorkConfig mirrors the server's full agent workConfig. The board consumes

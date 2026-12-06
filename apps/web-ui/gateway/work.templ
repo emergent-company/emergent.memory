@@ -699,6 +699,9 @@ templ WorkRulePage(data workRuleFormData) {
 				@form.FormControl("work-rule-fields", "Writable fields", form.LabelAbove, "Comma-separated property names. Empty allows every field.", "", nil) {
 					<input id="work-rule-fields" name="ruleFields" type="text" value={ ruleFieldsText(data.Rule) } placeholder="title, description" class="input w-full"/>
 				}
+				@form.FormControl("work-rule-claim-actions", "Claim actions", form.LabelAbove, "Comma-separated: take (only when free), hold (keep it), hand_off (release and route it on). Empty grants none; the automatic claim is unaffected.", "", nil) {
+					<input id="work-rule-claim-actions" name="ruleClaimActions" type="text" value={ ruleClaimActionsText(data.Rule) } placeholder="take, hold, hand_off" class="input w-full"/>
+				}
 				@form.FormControl("work-rule-triggers", "Triggers", form.LabelAbove, "One per line: status | prompt. The prompt becomes the run's user message.", "", nil) {
 					<textarea id="work-rule-triggers" name="ruleTriggers" rows="4" placeholder="ready | Claim this item and do the work." class="textarea w-full">{ ruleTriggersText(data.Rule) }</textarea>
 				}
