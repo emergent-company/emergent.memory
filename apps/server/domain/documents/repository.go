@@ -1225,7 +1225,20 @@ func (r *Repository) DeleteWithCascade(ctx context.Context, projectID, documentI
 			}
 		}
 
-		// 7. Delete chunks (should cascade via FK, but explicit for count)
+		// 7. Capture the image storage keys inside the transaction, then let the
+		// rows cascade with the document. The caller deletes the objects after
+		// commit; reading them outside the transaction could miss an image
+		// written between the read and the delete, orphaning its bytes.
+		if err := tx.NewSelect().
+			TableExpr("kb.document_images").
+			Column("storage_key").
+			Where("document_id = ?", documentID).
+			Where("project_id = ?", projectID).
+			Scan(ctx, &summary.ImageKeys); err != nil {
+			return fmt.Errorf("list document image keys: %w", err)
+		}
+
+		// 8. Delete chunks (should cascade via FK, but explicit for count)
 		result, err = tx.NewDelete().
 			TableExpr("kb.chunks").
 			Where("document_id = ?", documentID).
@@ -1399,6 +1412,18 @@ func (r *Repository) BulkDeleteWithCascade(ctx context.Context, projectID string
 		}
 
 		// 7. Delete chunks
+		// 7. Capture image storage keys inside the transaction, then let the
+		// image rows cascade with their documents. Objects are deleted after
+		// commit by the caller.
+		if err := tx.NewSelect().
+			TableExpr("kb.document_images").
+			Column("storage_key").
+			Where("document_id IN (?)", bun.In(existingIDs)).
+			Where("project_id = ?", projectID).
+			Scan(ctx, &summary.ImageKeys); err != nil {
+			return fmt.Errorf("list document image keys: %w", err)
+		}
+
 		result, err = tx.NewDelete().
 			TableExpr("kb.chunks").
 			Where("document_id IN (?)", bun.In(existingIDs)).

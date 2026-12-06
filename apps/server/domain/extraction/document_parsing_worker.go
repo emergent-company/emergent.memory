@@ -368,32 +368,41 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 
 	// Persist the images the parser extracted before deciding whether the job is
 	// complete. Image storage is best-effort: a storage outage logs and skips,
-	// it never fails a parse that produced text.
-	persistedImages := 0
+	// it never fails a parse that produced text. The service returns how many of
+	// the document's images are available afterwards, so a retried parse that
+	// finds every hash already stored still reports them present.
+	presentImages := 0
 	if len(extractedImages) > 0 && w.imageService != nil && job.DocumentID != nil {
 		orgID := ""
 		if job.OrganizationID != nil {
 			orgID = *job.OrganizationID
 		}
 		n, imgErr := w.imageService.PersistExtracted(ctx, orgID, job.ProjectID, *job.DocumentID, extractedImages)
-		persistedImages = n
+		presentImages = n
 		if imgErr != nil {
 			jobLog.Warn("failed to persist some extracted images",
-				slog.Int("persisted", n),
+				slog.Int("available", n),
 				logger.Error(imgErr))
 		}
 	}
 
+	// The document is visual content in its own right (a photo/scan upload), not
+	// a text document that merely happens to carry a decorative figure. Only
+	// that case may complete without text: a DOCX whose only image is a logo is
+	// still an empty parse (#243). Page rasters, when requested later, join this
+	// predicate.
+	visualSource := xberg.IsImageFile(mimeType, filename)
+
 	// An empty parse is not transient: retrying a parser cannot turn a file
-	// with no text into one with text. An image-only document (a scan, a photo,
-	// a diagram with no OCR-able text) is the exception: when at least one image
-	// was persisted the document is useful to visual retrieval, so it completes
+	// with no text into one with text. An image-only document is the exception:
+	// when it is itself an image and the bytes were persisted, it completes
 	// Ready with zero chunks rather than failing permanently (#2002, #243).
 	hasText := strings.TrimSpace(parsedContent) != ""
-	if emptyParseIsFatal(parsedContent, persistedImages) {
+	if emptyParseIsFatal(parsedContent, presentImages, visualSource) {
 		err = fmt.Errorf("document has no extractable text content")
 		jobLog.Error("document extraction returned empty content",
 			slog.String("method", extractionMethod),
+			slog.Int("images", presentImages),
 		)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -401,8 +410,8 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 		return
 	}
 	if !hasText {
-		jobLog.Info("document has no text but images were persisted; completing without chunks",
-			slog.Int("images", persistedImages))
+		jobLog.Info("document has no text but its image was persisted; completing without chunks",
+			slog.Int("images", presentImages))
 	}
 
 	// Mark job as completed
@@ -412,7 +421,7 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 		Metadata: map[string]interface{}{
 			"extractionMethod": extractionMethod,
 			"processingTimeMs": time.Since(startTime).Milliseconds(),
-			"imageCount":       persistedImages,
+			"imageCount":       presentImages,
 		},
 	}
 
@@ -432,10 +441,20 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 		// An image-only document has no text to extract graph objects from, so the
 		// trigger and chunking are skipped.
 		if !hasText {
+			// The previous version may have had chunks. RecreateChunks refuses
+			// empty content before deleting anything, so drop them explicitly:
+			// they describe text this version no longer has.
+			if w.chunkingService != nil {
+				if n, chunkErr := w.chunkingService.DeleteForDocument(ctx, job.ProjectID, *job.DocumentID); chunkErr != nil {
+					jobLog.Error("failed to delete stale chunks for image-only document", logger.Error(chunkErr))
+				} else if n > 0 {
+					jobLog.Info("deleted stale chunks for image-only document", slog.Int("chunks", n))
+				}
+			}
 			span.SetStatus(codes.Ok, "")
 			jobLog.Info("document parsing completed",
 				slog.String("method", extractionMethod),
-				slog.Int("images", persistedImages),
+				slog.Int("images", presentImages),
 				slog.Duration("duration", time.Since(startTime)),
 			)
 			return
@@ -484,6 +503,10 @@ func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey
 		OCRBackend:  "tesseract",
 		OCRLanguage: "eng",
 		ForceOCR:    false, // Let Xberg auto-detect when OCR is needed
+		// Image extraction is off by default in Xberg; without this flag the
+		// response carries no images at all, and the request config below asks
+		// for base64 so the bytes survive JSON.
+		ExtractImages: true,
 	}
 	result, err := w.xbergClient.ExtractText(ctx, content, filename, mimeType, opts)
 	if err != nil {
@@ -512,11 +535,19 @@ func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey
 }
 
 // emptyParseIsFatal decides whether a parse that produced no text fails the
-// document permanently. A parse that persisted at least one image is not fatal:
-// the document has content, just not text (#2002).
-func emptyParseIsFatal(content string, persistedImages int) bool {
-	return strings.TrimSpace(content) == "" && persistedImages == 0
+// document permanently. A parse is not fatal when the document is itself visual
+// content (an image upload) and its bytes were persisted: it has content, just
+// not text (#2002). A text document carrying only a decorative image still
+// fails, so a logo-only DOCX keeps the #243 behaviour.
+func emptyParseIsFatal(content string, presentImages int, visualSource bool) bool {
+	return strings.TrimSpace(content) == "" && (!visualSource || presentImages == 0)
 }
+
+// maxImagesPerParse bounds how many base64 payloads are decoded for one parse.
+// Xberg's per-page cap does not bound the total, and a catalogue PDF can carry
+// thousands of raster fragments; decoding all of them buys nothing because the
+// persist path stores at most 200.
+const maxImagesPerParse = 200
 
 // decodeExtractedImages converts Xberg's base64 image payloads into the bytes
 // the persist path stores. A payload that does not decode is skipped and logged,
@@ -527,10 +558,27 @@ func decodeExtractedImages(images []xberg.ExtractedImage, log *slog.Logger) []do
 	}
 	out := make([]documents.ImageInput, 0, len(images))
 	for i, img := range images {
-		if strings.TrimSpace(img.Data) == "" {
+		if len(out) >= maxImagesPerParse {
+			log.Info("image decode limit reached for one parse",
+				slog.Int("limit", maxImagesPerParse),
+				slog.Int("returned", len(images)))
+			break
+		}
+		if strings.TrimSpace(img.DataBase64) == "" {
+			// Xberg returns only an integer-array `data` unless the request asks
+			// for base64; that array is deliberately not decoded here.
 			continue
 		}
-		data, err := base64.StdEncoding.DecodeString(img.Data)
+		if !xberg.IsStorableImageFormat(img.Format) {
+			// SVG and anything unknown: not stored, because a parser-supplied
+			// format becomes the object's Content-Type and is served back
+			// through a signed URL.
+			log.Debug("skipping extracted image with non-raster format",
+				slog.Int("index", i),
+				slog.String("format", img.Format))
+			continue
+		}
+		data, err := base64.StdEncoding.DecodeString(img.DataBase64)
 		if err != nil {
 			log.Warn("skipping extracted image with invalid base64 payload",
 				slog.Int("index", i),
@@ -538,8 +586,8 @@ func decodeExtractedImages(images []xberg.ExtractedImage, log *slog.Logger) []do
 			continue
 		}
 		out = append(out, documents.ImageInput{
-			Page:     img.Page,
-			MIMEType: img.MimeType,
+			Page:     img.PageNumber,
+			MIMEType: xberg.ImageMIMEForFormat(img.Format),
 			Data:     data,
 		})
 	}

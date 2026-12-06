@@ -90,11 +90,20 @@ type ExtractedTable struct {
 	PageNumber int        `json:"page_number"`
 }
 
-// ExtractedImage represents an image extracted from a document
+// ExtractedImage represents one image extracted from a document. The field
+// names mirror Xberg 1.3.0's JSON: `data_base64` carries the bytes (present
+// only when the request sets images.include_data_base64), `format` is a bare
+// format name ("png", "jpeg", ...), and the page is `page_number`. The default
+// `data` field is an integer array and is intentionally not decoded.
 type ExtractedImage struct {
-	Page     int    `json:"page,omitempty"`
-	Data     string `json:"data"`      // Base64-encoded image data
-	MimeType string `json:"mime_type"` // e.g., 'image/png', 'image/jpeg'
+	DataBase64 string `json:"data_base64,omitempty"`
+	Format     string `json:"format,omitempty"`
+	ImageIndex int    `json:"image_index,omitempty"`
+	PageNumber int    `json:"page_number,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	ImageKind  string `json:"image_kind,omitempty"`
+	Caption    string `json:"caption,omitempty"`
 }
 
 // OCRConfig contains OCR-specific configuration for Xberg
@@ -108,10 +117,28 @@ type OCRConfig struct {
 	Language string `json:"language,omitempty"`
 }
 
+// ImageExtractionConfig is Xberg's `config.images` block. The block must be
+// present for any image to be returned: Xberg treats a missing `images` as
+// "image extraction disabled", and a per-request config replaces the server's
+// default config wholesale (`ExtractionConfig.images: Option<...>` in xberg
+// 1.3.0). `include_data_base64` is what makes the bytes usable from JSON —
+// `data` is serialised as an integer array.
+type ImageExtractionConfig struct {
+	ExtractImages     bool `json:"extract_images"`
+	IncludeDataBase64 bool `json:"include_data_base64"`
+	// MaxImageDimension bounds an image's long edge. Xberg downscales larger
+	// images before returning them, which caps the response and the stored bytes.
+	MaxImageDimension int `json:"max_image_dimension,omitempty"`
+	// MaxImagesPerPage stops a dense page (thousands of raster fragments) from
+	// producing an enormous response.
+	MaxImagesPerPage int `json:"max_images_per_page,omitempty"`
+}
+
 // ExtractConfig is the JSON configuration sent to Xberg's /extract endpoint
 type ExtractConfig struct {
-	OCR      *OCRConfig `json:"ocr,omitempty"`
-	ForceOCR bool       `json:"force_ocr,omitempty"`
+	OCR      *OCRConfig             `json:"ocr,omitempty"`
+	ForceOCR bool                   `json:"force_ocr,omitempty"`
+	Images   *ImageExtractionConfig `json:"images,omitempty"`
 }
 
 // ExtractOptions contains options for extraction requests
@@ -230,7 +257,7 @@ func (c *Client) ExtractText(ctx context.Context, content []byte, filename, mime
 		return nil, fmt.Errorf("write file content: %w", err)
 	}
 
-	if opts != nil && (opts.OCRLanguage != "" || opts.OCRBackend != "" || opts.ForceOCR) {
+	if opts != nil && (opts.OCRLanguage != "" || opts.OCRBackend != "" || opts.ForceOCR || opts.ExtractImages) {
 		config := ExtractConfig{
 			ForceOCR: opts.ForceOCR,
 		}
@@ -246,14 +273,24 @@ func (c *Client) ExtractText(ctx context.Context, content []byte, filename, mime
 				config.OCR.Language = opts.OCRLanguage
 			}
 		}
+		if opts.ExtractImages {
+			// Xberg enables image extraction only when this block is present,
+			// and a per-request config replaces the server default entirely.
+			config.Images = &ImageExtractionConfig{
+				ExtractImages:     true,
+				IncludeDataBase64: true,
+				MaxImageDimension: 1600,
+				MaxImagesPerPage:  20,
+			}
+		}
 		configJSON, err := json.Marshal(config)
 		if err != nil {
-			return nil, fmt.Errorf("marshal OCR config: %w", err)
+			return nil, fmt.Errorf("marshal extraction config: %w", err)
 		}
 		if err := writer.WriteField("config", string(configJSON)); err != nil {
 			return nil, fmt.Errorf("write config field: %w", err)
 		}
-		c.log.Debug("OCR config added to request",
+		c.log.Debug("extraction config added to request",
 			slog.String("config", string(configJSON)),
 		)
 	}
@@ -599,6 +636,38 @@ func IsImageFile(mimeType, filename string) bool {
 		return false
 	}
 	return imageExtensions[strings.ToLower(filepath.Ext(filename))]
+}
+
+// imageFormats maps Xberg's bare `format` names to MIME types. Xberg reports
+// "jpeg"/"png"/... without a media type, so the persist path needs this to set
+// the object's Content-Type. An unknown format returns "" and the caller falls
+// back to sniffing the bytes.
+var imageFormats = map[string]string{
+	"png":  "image/png",
+	"jpeg": "image/jpeg",
+	"jpg":  "image/jpeg",
+	"gif":  "image/gif",
+	"bmp":  "image/bmp",
+	"tiff": "image/tiff",
+	"tif":  "image/tiff",
+	"webp": "image/webp",
+	"jp2":  "image/jp2",
+	"jpx":  "image/jpx",
+	"heic": "image/heic",
+	"avif": "image/avif",
+}
+
+// IsStorableImageFormat reports whether a parser-reported format may be stored
+// and served back. SVG is deliberately excluded: it is active content served
+// through a signed URL, and visual retrieval only wants rasters.
+func IsStorableImageFormat(format string) bool {
+	_, ok := imageFormats[strings.ToLower(strings.TrimSpace(format))]
+	return ok
+}
+
+// ImageMIMEForFormat converts an Xberg image `format` name to a MIME type.
+func ImageMIMEForFormat(format string) string {
+	return imageFormats[strings.ToLower(strings.TrimSpace(format))]
 }
 
 // normalizeMIMEType strips media-type parameters and lowercases the result.

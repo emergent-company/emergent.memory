@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -109,6 +108,17 @@ func (r *ImageRepository) ExistsByHash(ctx context.Context, documentID, sha stri
 		Exists(ctx)
 }
 
+// DocumentBelongsToProject reports whether the document exists in the project.
+// Every image read filters on both, so the persist path refuses a mismatched
+// (document, project) pair rather than writing a row no read could safely use.
+func (r *ImageRepository) DocumentBelongsToProject(ctx context.Context, projectID, documentID string) (bool, error) {
+	return r.db.NewSelect().
+		TableExpr("kb.documents").
+		Where("id = ?", documentID).
+		Where("project_id = ?", projectID).
+		Exists(ctx)
+}
+
 // Insert writes a row and reports whether it was inserted (false on a
 // unique-key conflict, which is dedupe, not an error).
 func (r *ImageRepository) Insert(ctx context.Context, img *DocumentImage) (bool, error) {
@@ -157,26 +167,6 @@ func (r *ImageRepository) GetByID(ctx context.Context, projectID, documentID, im
 	return img, nil
 }
 
-// KeysForDocuments returns the storage keys for a set of documents, so the
-// delete path can remove the bytes before the rows cascade away.
-func (r *ImageRepository) KeysForDocuments(ctx context.Context, projectID string, documentIDs []string) ([]string, error) {
-	if len(documentIDs) == 0 {
-		return nil, nil
-	}
-	keys := make([]string, 0)
-	err := r.db.NewSelect().
-		TableExpr("kb.document_images").
-		Column("storage_key").
-		Where("project_id = ?", projectID).
-		Where("document_id IN (?)", bun.In(documentIDs)).
-		Scan(ctx, &keys)
-	if err != nil {
-		return nil, fmt.Errorf("list document image keys: %w", err)
-	}
-	sort.Strings(keys)
-	return keys, nil
-}
-
 // ImageService persists extracted images and serves their signed URLs.
 type ImageService struct {
 	repo    *ImageRepository
@@ -190,8 +180,11 @@ func NewImageService(repo *ImageRepository, storageSvc ImageStorage, log *slog.L
 }
 
 // PersistExtracted stores the images a parser extracted for one document and
-// returns how many new rows were created. It is best-effort: one bad image is
-// skipped, not fatal, and the text pipeline is never failed by image storage.
+// returns how many of that document's images are available afterwards — newly
+// stored or already present. The count is what the caller uses to decide
+// whether an image-only document has content, so a retried parse, where every
+// hash already exists, must still report them. It is best-effort: one bad image
+// is skipped, not fatal, and the text pipeline is never failed by image storage.
 func (s *ImageService) PersistExtracted(ctx context.Context, orgID, projectID, documentID string, inputs []ImageInput) (int, error) {
 	if s == nil || s.repo == nil || s.storage == nil {
 		return 0, nil
@@ -200,12 +193,21 @@ func (s *ImageService) PersistExtracted(ctx context.Context, orgID, projectID, d
 		return 0, fmt.Errorf("storage service is not enabled")
 	}
 
+	owned, err := s.repo.DocumentBelongsToProject(ctx, projectID, documentID)
+	if err != nil {
+		return 0, err
+	}
+	if !owned {
+		return 0, fmt.Errorf("document %s does not belong to project %s", documentID, projectID)
+	}
+
 	var orgPtr *string
 	if orgID != "" {
 		orgPtr = &orgID
 	}
 
-	persisted := 0
+	present := 0
+	seen := make(map[string]bool, len(inputs))
 	var errs []error
 	for i, in := range inputs {
 		if i >= maxImagesPerDocument {
@@ -231,6 +233,11 @@ func (s *ImageService) PersistExtracted(ctx context.Context, orgID, projectID, d
 		}
 		sum := sha256.Sum256(in.Data)
 		sha := hex.EncodeToString(sum[:])
+		if seen[sha] {
+			// The same bytes appear twice in one parse; count the image once.
+			continue
+		}
+		seen[sha] = true
 
 		exists, err := s.repo.ExistsByHash(ctx, documentID, sha)
 		if err != nil {
@@ -238,6 +245,7 @@ func (s *ImageService) PersistExtracted(ctx context.Context, orgID, projectID, d
 			continue
 		}
 		if exists {
+			present++
 			continue
 		}
 
@@ -273,8 +281,15 @@ func (s *ImageService) PersistExtracted(ctx context.Context, orgID, projectID, d
 		}
 		inserted, err := s.repo.Insert(ctx, img)
 		if err != nil {
-			// The row could not be recorded; drop the object rather than leave
-			// an orphan the database will never reference.
+			// If a concurrent parse inserted the same hash between our check and
+			// our insert, the object is now referenced by that row: keep it and
+			// count the image rather than deleting a live object.
+			if again, checkErr := s.repo.ExistsByHash(ctx, documentID, sha); checkErr == nil && again {
+				present++
+				continue
+			}
+			// Otherwise the row could not be recorded; drop the object rather
+			// than leave an orphan the database will never reference.
 			_ = s.storage.Delete(ctx, key)
 			errs = append(errs, err)
 			continue
@@ -282,15 +297,16 @@ func (s *ImageService) PersistExtracted(ctx context.Context, orgID, projectID, d
 		if !inserted {
 			// Lost a race with a concurrent parse; the object key is stable, so
 			// the existing row points at the same bytes. Do not delete it.
+			present++
 			continue
 		}
-		persisted++
+		present++
 	}
 
 	if len(errs) > 0 {
-		return persisted, errors.Join(errs...)
+		return present, errors.Join(errs...)
 	}
-	return persisted, nil
+	return present, nil
 }
 
 // ListByDocument returns a document's images.
@@ -312,14 +328,6 @@ func (s *ImageService) SignedURL(ctx context.Context, projectID, documentID, ima
 		return "", apperror.NewInternal("failed to generate image URL", err)
 	}
 	return url, nil
-}
-
-// KeysForDocuments exposes the storage keys for the delete path.
-func (s *ImageService) KeysForDocuments(ctx context.Context, projectID string, documentIDs []string) ([]string, error) {
-	if s == nil || s.repo == nil {
-		return nil, nil
-	}
-	return s.repo.KeysForDocuments(ctx, projectID, documentIDs)
 }
 
 // DeleteObjects removes image bytes from the object store. Rows are removed by
