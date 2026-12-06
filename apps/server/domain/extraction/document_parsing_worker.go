@@ -2,6 +2,7 @@ package extraction
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"log/slog"
@@ -52,6 +53,11 @@ type DocumentParsingWorker struct {
 	// announces itself to the project's members (#document lifecycle). Nil in
 	// tests and CLI-built workers, where notifications are simply skipped.
 	notificationsSvc projectNotifier
+
+	// imageService is optional; when set, images the parser extracted are
+	// persisted to object storage alongside the text. Nil disables image
+	// persistence without affecting the text pipeline.
+	imageService *documents.ImageService
 
 	// Polling configuration
 	interval    time.Duration
@@ -131,6 +137,13 @@ func (w *DocumentParsingWorker) WithNotifications(svc *notifications.Service) *D
 		return w
 	}
 	w.notificationsSvc = svc
+	return w
+}
+
+// WithImageService installs the service that persists images extracted by a
+// parser. A nil service disables image persistence.
+func (w *DocumentParsingWorker) WithImageService(svc *documents.ImageService) *DocumentParsingWorker {
+	w.imageService = svc
 	return w
 }
 
@@ -290,6 +303,7 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 	var parsedContent string
 	var extractionMethod string
 	var err error
+	var extractedImages []documents.ImageInput
 
 	var fileSizeBytes int64
 	if job.FileSizeBytes != nil {
@@ -331,8 +345,9 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 			extractionMethod = "whisper"
 		}
 	} else if useXberg {
-		// Binary document - use Xberg for extraction
-		parsedContent, err = w.extractWithXberg(ctx, storageKey, filename, mimeType)
+		// Binary document - use Xberg for extraction. The parser also returns
+		// the page images it found; they are persisted below, best-effort.
+		parsedContent, extractedImages, err = w.extractWithXberg(ctx, storageKey, filename, mimeType)
 		extractionMethod = "xberg"
 	} else {
 		// Plain text - read directly from storage
@@ -351,12 +366,31 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 		return
 	}
 
+	// Persist the images the parser extracted before deciding whether the job is
+	// complete. Image storage is best-effort: a storage outage logs and skips,
+	// it never fails a parse that produced text.
+	persistedImages := 0
+	if len(extractedImages) > 0 && w.imageService != nil && job.DocumentID != nil {
+		orgID := ""
+		if job.OrganizationID != nil {
+			orgID = *job.OrganizationID
+		}
+		n, imgErr := w.imageService.PersistExtracted(ctx, orgID, job.ProjectID, *job.DocumentID, extractedImages)
+		persistedImages = n
+		if imgErr != nil {
+			jobLog.Warn("failed to persist some extracted images",
+				slog.Int("persisted", n),
+				logger.Error(imgErr))
+		}
+	}
+
 	// An empty parse is not transient: retrying a parser cannot turn a file
-	// with no text into one with text. Completing the job here stores empty
-	// content, chunking then fails (logged only), and the document renders
-	// Ready with zero chunks until extraction fails permanently (#243). Fail
-	// the document now, immediately, with a message the user can act on.
-	if strings.TrimSpace(parsedContent) == "" {
+	// with no text into one with text. An image-only document (a scan, a photo,
+	// a diagram with no OCR-able text) is the exception: when at least one image
+	// was persisted the document is useful to visual retrieval, so it completes
+	// Ready with zero chunks rather than failing permanently (#2002, #243).
+	hasText := strings.TrimSpace(parsedContent) != ""
+	if emptyParseIsFatal(parsedContent, persistedImages) {
 		err = fmt.Errorf("document has no extractable text content")
 		jobLog.Error("document extraction returned empty content",
 			slog.String("method", extractionMethod),
@@ -366,6 +400,10 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 		w.markFailedPermanent(ctx, job, err)
 		return
 	}
+	if !hasText {
+		jobLog.Info("document has no text but images were persisted; completing without chunks",
+			slog.Int("images", persistedImages))
+	}
 
 	// Mark job as completed
 	result := MarkCompletedResult{
@@ -374,6 +412,7 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 		Metadata: map[string]interface{}{
 			"extractionMethod": extractionMethod,
 			"processingTimeMs": time.Since(startTime).Milliseconds(),
+			"imageCount":       persistedImages,
 		},
 	}
 
@@ -390,6 +429,17 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 		// If the parsing job was created with auto_extract=true in its metadata,
 		// trigger object extraction now that content is guaranteed to be stored.
 		// This avoids the race condition where extraction starts before content is written.
+		// An image-only document has no text to extract graph objects from, so the
+		// trigger and chunking are skipped.
+		if !hasText {
+			span.SetStatus(codes.Ok, "")
+			jobLog.Info("document parsing completed",
+				slog.String("method", extractionMethod),
+				slog.Int("images", persistedImages),
+				slog.Duration("duration", time.Since(startTime)),
+			)
+			return
+		}
 		if w.extractionJobsSvc != nil {
 			if autoExtract, _ := job.Metadata["auto_extract"].(bool); autoExtract {
 				if err := w.extractionJobsSvc.TriggerForDocument(ctx, job.ProjectID, *job.DocumentID); err != nil {
@@ -418,11 +468,13 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 	)
 }
 
-// extractWithXberg downloads a file and sends it to Xberg for extraction
-func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey, filename, mimeType string) (string, error) {
+// extractWithXberg downloads a file and sends it to Xberg for extraction. It
+// returns the composed text plus the images the parser extracted (decoded from
+// base64), which the caller persists best-effort.
+func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey, filename, mimeType string) (string, []documents.ImageInput, error) {
 	content, err := w.downloadFile(ctx, storageKey)
 	if err != nil {
-		return "", fmt.Errorf("download file: %w", err)
+		return "", nil, fmt.Errorf("download file: %w", err)
 	}
 
 	// Enable OCR with auto-detection: Xberg will analyze text quality
@@ -435,7 +487,7 @@ func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey
 	}
 	result, err := w.xbergClient.ExtractText(ctx, content, filename, mimeType, opts)
 	if err != nil {
-		return "", fmt.Errorf("xberg extraction: %w", err)
+		return "", nil, fmt.Errorf("xberg extraction: %w", err)
 	}
 
 	// Merge the plain content with the structured table renders. Xberg returns
@@ -443,7 +495,55 @@ func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey
 	// lost) and once as Tables[].Markdown (proper pipe rows). Concatenating
 	// both duplicates every row, so the same row appears once run together and
 	// once as a pipe row (issue #241).
-	return composeXbergContent(result.Content, result.Tables), nil
+	composed := composeXbergContent(result.Content, result.Tables)
+
+	images := decodeExtractedImages(result.Images, w.log)
+	if xberg.IsImageFile(mimeType, filename) {
+		// The upload is itself an image: persist the original bytes, and drop the
+		// parser-derived images, which are renders of that same source.
+		images = []documents.ImageInput{{
+			Page:     1,
+			MIMEType: mimeType,
+			Data:     content,
+			Kind:     documents.ImageKindUpload,
+		}}
+	}
+	return composed, images, nil
+}
+
+// emptyParseIsFatal decides whether a parse that produced no text fails the
+// document permanently. A parse that persisted at least one image is not fatal:
+// the document has content, just not text (#2002).
+func emptyParseIsFatal(content string, persistedImages int) bool {
+	return strings.TrimSpace(content) == "" && persistedImages == 0
+}
+
+// decodeExtractedImages converts Xberg's base64 image payloads into the bytes
+// the persist path stores. A payload that does not decode is skipped and logged,
+// never fatal: one malformed figure must not lose the document's text.
+func decodeExtractedImages(images []xberg.ExtractedImage, log *slog.Logger) []documents.ImageInput {
+	if len(images) == 0 {
+		return nil
+	}
+	out := make([]documents.ImageInput, 0, len(images))
+	for i, img := range images {
+		if strings.TrimSpace(img.Data) == "" {
+			continue
+		}
+		data, err := base64.StdEncoding.DecodeString(img.Data)
+		if err != nil {
+			log.Warn("skipping extracted image with invalid base64 payload",
+				slog.Int("index", i),
+				logger.Error(err))
+			continue
+		}
+		out = append(out, documents.ImageInput{
+			Page:     img.Page,
+			MIMEType: img.MimeType,
+			Data:     data,
+		})
+	}
+	return out
 }
 
 // composeXbergContent merges Xberg's plain-text Content with its extracted

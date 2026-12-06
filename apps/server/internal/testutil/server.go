@@ -415,7 +415,9 @@ func newTestServerWithDB(testDB *TestDB, db bun.IDB) *TestServer {
 	// Register documents routes
 	docsRepo := documents.NewRepository(db, log)
 	docsSvc := documents.NewService(docsRepo, log)
-	docsHandler := documents.NewHandler(docsSvc, storageSvc, nil, nil, nil, nil, log)
+	imagesSvc := documents.NewImageService(documents.NewImageRepository(db, log), storageSvc, log)
+	docsSvc.WithImageService(imagesSvc)
+	docsHandler := documents.NewHandler(docsSvc, storageSvc, nil, nil, nil, nil, imagesSvc, log)
 	uploadHandler := documents.NewUploadHandler(docsSvc, storageSvc, nil, nil, nil, &config.Config{}, log)
 	documents.RegisterRoutes(e, docsHandler, uploadHandler, authMiddleware)
 

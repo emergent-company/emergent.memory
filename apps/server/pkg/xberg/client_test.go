@@ -390,6 +390,32 @@ func TestIsAudioFile(t *testing.T) {
 	}
 }
 
+func TestIsImageFile(t *testing.T) {
+	tests := []struct {
+		name     string
+		mimeType string
+		filename string
+		want     bool
+	}{
+		{"image by mime", "image/png", "figure.bin", true},
+		{"image by mime with parameter", "image/jpeg; charset=binary", "figure.bin", true},
+		{"svg is an image", "image/svg+xml", "diagram.svg", true},
+		// A client that sends a photo as a generic type still names the extension.
+		{"photo on a generic sniff", "application/octet-stream", "scan.JPG", true},
+		{"tiff extension", "application/octet-stream", "page.tif", true},
+		{"document is not an image", "application/pdf", "report.pdf", false},
+		{"unknown binary", "application/octet-stream", "data.bin", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsImageFile(tt.mimeType, tt.filename); got != tt.want {
+				t.Errorf("IsImageFile(%q, %q) = %v, want %v", tt.mimeType, tt.filename, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestNormalizeMIMEType(t *testing.T) {
 	tests := map[string]string{
 		"":                            "",
