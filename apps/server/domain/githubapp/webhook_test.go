@@ -137,3 +137,46 @@ func TestIssueWebhookSkipsPullRequest(t *testing.T) {
 	p := &WebhookPayload{Issue: WebhookIssue{Number: 7, PullRequest: &struct{}{}}}
 	require.False(t, p.IsIssue())
 }
+
+// TestParsePushWebhook pins the push payload the review gate needs: a base
+// branch move arrives as a push delivery, and the previous/next tip are what
+// identify an ancestry-only approval that no longer holds (#1929).
+func TestParsePushWebhook(t *testing.T) {
+	body := []byte(`{
+		"ref": "refs/heads/dev",
+		"before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"after": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"forced": true,
+		"deleted": false,
+		"installation": {"id": 42},
+		"repository": {"full_name": "owner/repo"},
+		"sender": {"login": "mkucharz", "type": "User"}
+	}`)
+	p, err := ParseWebhook(body)
+	require.NoError(t, err)
+	require.Equal(t, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", p.Before)
+	require.Equal(t, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", p.After)
+	require.True(t, p.Forced)
+	branch, ok := p.PushedBranch()
+	require.True(t, ok)
+	require.Equal(t, "dev", branch)
+	require.Equal(t, int64(42), p.Installation.ID)
+	require.Equal(t, "owner/repo", p.Repository.FullName)
+}
+
+// TestPushedBranchRejectsNonBranchRefs pins the cases a push delivery must not
+// treat as a pull request base.
+func TestPushedBranchRejectsNonBranchRefs(t *testing.T) {
+	cases := map[string]*WebhookPayload{
+		"tag":     {Ref: "refs/tags/v1.0.0"},
+		"other":   {Ref: "refs/notes/commits"},
+		"empty":   {Ref: "refs/heads/"},
+		"deleted": {Ref: "refs/heads/dev", Deleted: true},
+		"nil":     nil,
+	}
+	for name, p := range cases {
+		if _, ok := p.PushedBranch(); ok {
+			t.Errorf("%s: must not be treated as a pushed branch", name)
+		}
+	}
+}
