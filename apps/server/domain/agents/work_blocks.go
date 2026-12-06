@@ -412,7 +412,7 @@ func (r *Repository) EscalateStepLimitExhausted(ctx context.Context, projectID, 
 // ignored once the subject's head moves: a new head is new work (#1822).
 func headScopedFailureClass(class FailureClass) bool {
 	switch class {
-	case FailureClassProtocol, FailureClassNoArtifact, FailureClassRetryable, FailureClassTimeout:
+	case FailureClassProtocol, FailureClassNoArtifact, FailureClassRetryable, FailureClassTimeout, FailureClassStepWatchdog:
 		return true
 	default:
 		return false
