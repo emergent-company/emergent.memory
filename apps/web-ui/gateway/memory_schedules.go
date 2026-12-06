@@ -52,6 +52,11 @@ type ScheduledAgentRun struct {
 	// to the board's item projection so a failing agent's row can name the work
 	// it is failing on.
 	SubjectObjectID *string `json:"subjectObjectId,omitempty"`
+	// SessionID is the thread identity a chat/session run belongs to. Nil for a
+	// run with no thread (a scheduled, manual, webhook or extraction run). The
+	// run page reads it to route the reader back to the session instead of the
+	// schedules list.
+	SessionID *string `json:"sessionId,omitempty"`
 }
 
 // TriggerResult is the bare (unwrapped) response of POST /agents/:id/trigger:

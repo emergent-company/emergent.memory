@@ -73,30 +73,66 @@ func TestOrgCrumbs(t *testing.T) {
 	}
 }
 
-// TestRunCrumbTrailEndsAtSchedule pins the run page's object-origin shape: the
-// trail stops at the parent schedule, the run identity stays in the page
-// header/metadata, and no crumb claims the current page.
-func TestRunCrumbTrailEndsAtSchedule(t *testing.T) {
-	got := runCrumbTrail(&ScheduledAgentRun{AgentName: "nightly digest", AgentID: "sched_1"})
-	if len(got) != 2 {
-		t.Fatalf("crumb count = %d, want 2", len(got))
-	}
-	if got[0].Label != "Schedules" || got[0].Href != "/schedules" {
-		t.Errorf("root = %+v, want Schedules -> /schedules", got[0])
-	}
-	if got[1].Label != "nightly digest" || got[1].Href != "/schedules/sched_1" {
-		t.Errorf("schedule = %+v, want linked schedule", got[1])
-	}
-	for i, c := range got {
-		if c.Active {
-			t.Errorf("crumb %d (%q) is active; the run is the current page and is not a crumb", i, c.Label)
-		}
-	}
+// TestRunCrumbTrailFollowsOrigin pins the run page's breadcrumb origin: a run
+// is filed under the work object it ran for, the chat session it belongs to, or
+// the agent that scheduled/triggered it — never unconditionally Schedules.
+//
+// The run identity stays in the page header/metadata, so no crumb claims the
+// current page: every crumb is a navigable ancestor.
+func TestRunCrumbTrailFollowsOrigin(t *testing.T) {
+	subject := "4b03eb6f-8e70-41b6-b4da-db7cba1d8826"
+	session := "1f2e3d4c-5b6a-4978-8899-aabbccddeeff"
 
-	// Without a schedule name the trail still stops at the schedules index.
-	got = runCrumbTrail(&ScheduledAgentRun{})
-	if len(got) != 1 || got[0].Label != "Schedules" {
-		t.Fatalf("empty run trail = %+v, want just Schedules", got)
+	cases := []struct {
+		name string
+		run  *ScheduledAgentRun
+		want []nav.BreadcrumbItem
+	}{
+		{
+			name: "object-driven run goes to the work object",
+			run:  &ScheduledAgentRun{ID: "run-1", SubjectObjectID: &subject, SessionID: &session, AgentName: "nightly digest", AgentID: "sched_1"},
+			want: []nav.BreadcrumbItem{
+				{Label: "Work", Href: "/work/board"},
+				{Label: "#" + shortID(subject), Href: "/objects/" + subject},
+			},
+		},
+		{
+			name: "chat run goes to its session",
+			run:  &ScheduledAgentRun{ID: "run-1", SessionID: &session, AgentName: "chat agent", AgentID: "a1"},
+			want: []nav.BreadcrumbItem{
+				{Label: "Chat", Href: "/chat"},
+				{Label: "Session", Href: "/sessions/run-1"},
+			},
+		},
+		{
+			name: "scheduled or manual run goes to its agent",
+			run:  &ScheduledAgentRun{ID: "run-1", AgentName: "nightly digest", AgentID: "sched_1"},
+			want: []nav.BreadcrumbItem{
+				{Label: "Agents", Href: "/agents"},
+				{Label: "nightly digest", Href: "/agents/sched_1"},
+			},
+		},
+		{
+			name: "empty run still names the agents destination",
+			run:  &ScheduledAgentRun{},
+			want: []nav.BreadcrumbItem{{Label: "Agents", Href: "/agents"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runCrumbTrail(tc.run)
+			if len(got) != len(tc.want) {
+				t.Fatalf("crumb count = %d, want %d: %+v", len(got), len(tc.want), got)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Errorf("crumb %d = %+v, want %+v", i, got[i], tc.want[i])
+				}
+				if got[i].Active {
+					t.Errorf("crumb %d (%q) is active; the run is the current page and is not a crumb", i, got[i].Label)
+				}
+			}
+		})
 	}
 }
 
