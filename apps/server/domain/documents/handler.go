@@ -84,6 +84,7 @@ type Handler struct {
 	chunking           ChunkingService
 	extractionJobs     ExtractionJobCreator
 	projectAutoExtract ProjectAutoExtractReader
+	images             *ImageService
 	log                *slog.Logger
 }
 
@@ -95,6 +96,7 @@ func NewHandler(
 	chunkingSvc ChunkingService,
 	extractionJobsSvc ExtractionJobCreator,
 	projectAutoExtract ProjectAutoExtractReader,
+	images *ImageService,
 	log *slog.Logger,
 ) *Handler {
 	return &Handler{
@@ -104,6 +106,7 @@ func NewHandler(
 		chunking:           chunkingSvc,
 		extractionJobs:     extractionJobsSvc,
 		projectAutoExtract: projectAutoExtract,
+		images:             images,
 		log:                log.With(logger.Scope("documents.handler")),
 	}
 }

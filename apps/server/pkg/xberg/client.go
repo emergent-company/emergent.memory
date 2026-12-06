@@ -571,6 +571,36 @@ func IsAudioFile(mimeType, filename string) bool {
 	return audioExtensions[strings.ToLower(filepath.Ext(filename))]
 }
 
+// imageExtensions are the extensions whose upload is itself an image. A client
+// sometimes sends application/octet-stream for a photo, so the extension is the
+// fallback, mirroring audio.
+var imageExtensions = map[string]bool{
+	".png":  true,
+	".jpg":  true,
+	".jpeg": true,
+	".gif":  true,
+	".bmp":  true,
+	".tif":  true,
+	".tiff": true,
+	".webp": true,
+	".jp2":  true,
+	".jpx":  true,
+	".svg":  true,
+}
+
+// IsImageFile reports whether an upload is itself an image. The parsing worker
+// uses it to persist the original bytes as a document image, so a photo or scan
+// is retrievable visually even when its OCR text is thin or absent.
+func IsImageFile(mimeType, filename string) bool {
+	if strings.HasPrefix(normalizeMIMEType(mimeType), "image/") {
+		return true
+	}
+	if filename == "" {
+		return false
+	}
+	return imageExtensions[strings.ToLower(filepath.Ext(filename))]
+}
+
 // normalizeMIMEType strips media-type parameters and lowercases the result.
 // Sniffing and browsers attach parameters routinely ("text/plain; charset=utf-8"),
 // and every MIME set in this package keys on the bare type.

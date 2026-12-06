@@ -717,6 +717,7 @@ func provideDocumentParsingWorker(
 	monitor syshealth.Monitor,
 	extractionJobsSvc *ObjectExtractionJobsService,
 	notificationsSvc *notifications.Service,
+	imagesSvc *documents.ImageService,
 ) *DocumentParsingWorker {
 	workerConfig := &DocumentParsingWorkerConfig{
 		Interval:    time.Duration(cfg.DocumentParsing.WorkerIntervalMs) * time.Millisecond,
@@ -734,7 +735,8 @@ func provideDocumentParsingWorker(
 	// in-house Whisper client as the audio transcription path.
 	vendorASRTranscriber := vendorTranscriberFromEnv(registry, log)
 	return NewDocumentParsingWorker(jobs, documentsRepo, projectsRepo, chunkingService, xbergClient, whisperClient, vendorASRTranscriber, storageService, workerConfig, log, scaler, extractionJobsSvc).
-		WithNotifications(notificationsSvc)
+		WithNotifications(notificationsSvc).
+		WithImageService(imagesSvc)
 }
 
 // RegisterDocumentParsingWorkerLifecycle registers the document parsing worker with fx lifecycle
