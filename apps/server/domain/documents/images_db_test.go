@@ -74,10 +74,12 @@ func TestImageServicePersistDedupesByContentHash(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, n, "repeated bytes in one parse must collapse to one row")
 
-	// A retried parse sees the existing hash and uploads nothing.
+	// A retried parse sees the existing hash and uploads nothing, but must still
+	// report the image as present: the worker uses this count to decide that an
+	// image-only document is not an empty parse (#2002).
 	n, err = svc.PersistExtracted(ctx, "", projectID, docID, inputs)
 	require.NoError(t, err)
-	require.Equal(t, 0, n)
+	require.Equal(t, 1, n, "a retried parse must still report the image as available")
 	require.Len(t, fake.uploads, 1, "dedupe must prevent a second object upload")
 
 	images, err := svc.ListByDocument(ctx, projectID, docID)
@@ -128,6 +130,39 @@ func TestImageServiceSignedURL(t *testing.T) {
 
 	_, err = svc.SignedURL(ctx, otherProjectID, docID, images[0].ID)
 	require.Error(t, err, "a project must not read another project's image")
+
+	otherImages, err := svc.ListByDocument(ctx, otherProjectID, docID)
+	require.NoError(t, err)
+	require.Empty(t, otherImages, "listing another project's document must return nothing")
+
+	_, err = svc.PersistExtracted(ctx, "", otherProjectID, docID, []ImageInput{{Data: []byte("other-bytes")}})
+	require.Error(t, err, "a mismatched (project, document) pair must be refused")
+}
+
+// TestImageServiceRequiresStorage pins the failure mode when object storage is
+// not configured: no row is written and the caller gets an error it can log.
+func TestImageServiceRequiresStorage(t *testing.T) {
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "documents_images_storage_disabled")
+	defer tdb.Close()
+	db := tdb.GetDB()
+
+	projectID := seedUploaderProject(t, ctx, db)
+	docID := uuid.NewString()
+	_, err := db.NewRaw(`INSERT INTO kb.documents (id, project_id, filename, created_at, updated_at)
+		VALUES (?, ?, 'figure.png', now(), now())`, docID, projectID).Exec(ctx)
+	require.NoError(t, err)
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := NewImageService(NewImageRepository(db, log), &fakeImageStorage{enabled: false}, log)
+
+	n, err := svc.PersistExtracted(ctx, "", projectID, docID, []ImageInput{{Data: []byte("bytes")}})
+	require.Error(t, err)
+	require.Zero(t, n)
+
+	images, err := svc.ListByDocument(ctx, projectID, docID)
+	require.NoError(t, err)
+	require.Empty(t, images)
 }
 
 // TestImageServicePersistsUploadKind covers an image upload: when the document

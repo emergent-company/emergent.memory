@@ -242,17 +242,16 @@ func (s *Service) Delete(ctx context.Context, projectID, documentID string) (*De
 	}
 
 	// Reap image bytes before the rows cascade away: once the rows are gone the
-	// storage keys are unrecoverable. Best-effort; a failed object delete is
-	// logged and does not fail the document delete.
-	imageKeys := s.imageKeys(ctx, projectID, []string{documentID})
-
+	// storage keys are unrecoverable. The repository captures the keys inside
+	// the delete transaction, so an image written concurrently is not missed.
+	// Best-effort; a failed object delete is logged, not fatal.
 	summary, err := s.repo.DeleteWithCascade(ctx, projectID, documentID)
 	if err != nil {
 		return nil, err
 	}
 
 	if s.images != nil {
-		s.images.DeleteObjects(ctx, imageKeys)
+		s.images.DeleteObjects(ctx, summary.ImageKeys)
 	}
 
 	s.log.Info("document deleted",
@@ -276,15 +275,13 @@ func (s *Service) BulkDelete(ctx context.Context, projectID string, documentIDs 
 		}
 	}
 
-	imageKeys := s.imageKeys(ctx, projectID, documentIDs)
-
 	summary, notFound, err := s.repo.BulkDeleteWithCascade(ctx, projectID, documentIDs)
 	if err != nil {
 		return nil, err
 	}
 
 	if s.images != nil {
-		s.images.DeleteObjects(ctx, imageKeys)
+		s.images.DeleteObjects(ctx, summary.ImageKeys)
 	}
 
 	deleted := len(documentIDs) - len(notFound)
@@ -310,20 +307,6 @@ func (s *Service) BulkDelete(ctx context.Context, projectID string, documentIDs 
 	}
 
 	return response, nil
-}
-
-// imageKeys returns the storage keys of a set of documents' images, for object
-// reaping on delete. Nil when no image service is wired.
-func (s *Service) imageKeys(ctx context.Context, projectID string, documentIDs []string) []string {
-	if s.images == nil {
-		return nil
-	}
-	keys, err := s.images.KeysForDocuments(ctx, projectID, documentIDs)
-	if err != nil {
-		s.log.Warn("failed to list document image keys for delete", logger.Error(err))
-		return nil
-	}
-	return keys
 }
 
 // findExistingUploadByHash returns the document an identical upload already
