@@ -30,8 +30,20 @@ type ScheduledAgent struct {
 	// agent is enabled or was disabled by hand without a note.
 	DisabledReason    *string `json:"disabledReason,omitempty"`
 	AgentDefinitionID *string `json:"agentDefinitionId,omitempty"`
-	CreatedAt         string  `json:"createdAt"`
-	UpdatedAt         string  `json:"updatedAt"`
+	// Config is the agent's free-form config JSONB. The scheduling-relevant keys
+	// are "triggerCondition" (declared preconditions an unattended tick must
+	// satisfy) and "concurrency" (overlap policy); everything else in it — a
+	// consolidation lane's source/merge_cap/queue_limit, for example — is
+	// carried through untouched.
+	//
+	// No omitempty on purpose: memory's UpdateAgent replaces config wholesale
+	// when the field is present (`if dto.Config != nil`), and a nil map marshals
+	// as JSON null, which memory reads as absent and preserves. An intentionally
+	// empty config marshals as {} and does replace. That distinction is what
+	// makes "clear every key" expressible; see scheduleTriggerForm.applyTo.
+	Config    map[string]any `json:"config"`
+	CreatedAt string         `json:"createdAt"`
+	UpdatedAt string         `json:"updatedAt"`
 }
 
 // ScheduledAgentRun mirrors memory's AgentRunDTO (table kb.agent_runs) for one
@@ -47,6 +59,12 @@ type ScheduledAgentRun struct {
 	ErrorMessage  *string        `json:"errorMessage"`
 	FailureClass  *string        `json:"failureClass,omitempty"`
 	TriggerSource *string        `json:"triggerSource"`
+	// SkipReason explains why a run was skipped (status "skipped") — e.g.
+	// "pending_work_min(consolidation_pairs)=0 (min 1)" for a tick whose trigger
+	// condition did not hold. Nil for a run that actually executed. Memory's
+	// AgentRunDTO already carries it (dto.go SkipReason); the gateway used to
+	// drop it, which left a skipped tick with no explanation.
+	SkipReason *string `json:"skipReason,omitempty"`
 	// SubjectObjectID links the run to the board/work object it was dispatched
 	// for. Nil for a run that was not object-driven. The health readout joins it
 	// to the board's item projection so a failing agent's row can name the work
