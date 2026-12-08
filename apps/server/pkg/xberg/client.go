@@ -95,15 +95,25 @@ type ExtractedTable struct {
 // only when the request sets images.include_data_base64), `format` is a bare
 // format name ("png", "jpeg", ...), and the page is `page_number`. The default
 // `data` field is an integer array and is intentionally not decoded.
+//
+// Classification fields (`image_kind`, `kind_confidence`, `cluster_id`) are
+// populated only when the request sets images.classify; they are a closed
+// vocabulary plus the grouping key for tiles that form one logical figure.
+// `caption` comes from Xberg's VLM captioning post-processor, a deployment-level
+// plugin, so it is present only where that is enabled. `description` is
+// deliberately not decoded: Xberg 1.3.0's types carry it but nothing populates
+// it — captioning writes `caption`.
 type ExtractedImage struct {
-	DataBase64 string `json:"data_base64,omitempty"`
-	Format     string `json:"format,omitempty"`
-	ImageIndex int    `json:"image_index,omitempty"`
-	PageNumber int    `json:"page_number,omitempty"`
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
-	ImageKind  string `json:"image_kind,omitempty"`
-	Caption    string `json:"caption,omitempty"`
+	DataBase64     string  `json:"data_base64,omitempty"`
+	Format         string  `json:"format,omitempty"`
+	ImageIndex     int     `json:"image_index,omitempty"`
+	PageNumber     int     `json:"page_number,omitempty"`
+	Width          int     `json:"width,omitempty"`
+	Height         int     `json:"height,omitempty"`
+	Caption        string  `json:"caption,omitempty"`
+	ImageKind      string  `json:"image_kind,omitempty"`
+	KindConfidence float32 `json:"kind_confidence,omitempty"`
+	ClusterID      *int    `json:"cluster_id,omitempty"`
 }
 
 // OCRConfig contains OCR-specific configuration for Xberg
@@ -132,6 +142,10 @@ type ImageExtractionConfig struct {
 	// MaxImagesPerPage stops a dense page (thousands of raster fragments) from
 	// producing an enormous response.
 	MaxImagesPerPage int `json:"max_images_per_page,omitempty"`
+	// Classify asks Xberg to classify each extracted image by kind and to group
+	// images that form one logical figure (cluster_id). It runs a local
+	// classifier per image and the default is off in Xberg.
+	Classify bool `json:"classify,omitempty"`
 }
 
 // ExtractConfig is the JSON configuration sent to Xberg's /extract endpoint
@@ -157,6 +171,10 @@ type ExtractOptions struct {
 	OCRBackend string
 	// ForceOCR forces OCR on all pages, even if text layer exists
 	ForceOCR bool
+	// ClassifyImages asks Xberg to classify each extracted image (image_kind,
+	// kind_confidence, cluster_id). It costs a local classifier run per image, so
+	// only the ingest path sets it.
+	ClassifyImages bool
 }
 
 // HealthResponse is the health check response from Xberg
@@ -281,6 +299,7 @@ func (c *Client) ExtractText(ctx context.Context, content []byte, filename, mime
 				IncludeDataBase64: true,
 				MaxImageDimension: 1600,
 				MaxImagesPerPage:  20,
+				Classify:          opts.ClassifyImages,
 			}
 		}
 		configJSON, err := json.Marshal(config)

@@ -329,6 +329,7 @@ var Module = fx.Module("extraction",
 		RegisterDocumentParsingWorkerLifecycle,
 		RegisterObjectExtractionWorkerLifecycle,
 		RegisterEmbeddingSweepWorkerLifecycle,
+		attachSweepImageStore,
 		RegisterBranchSweepWorkerLifecycle,
 		RegisterGovernorModeWatcherLifecycle,
 		RegisterSchemaParitySweepLifecycle,
@@ -765,6 +766,23 @@ func provideEmbeddingSweepWorker(
 	gov *governor.Governor,
 ) *EmbeddingSweepWorker {
 	return NewEmbeddingSweepWorker(jobs, embeds, db, cfg.EmbeddingSweep, log, usageSvc, usageSvc, appCfg.AgentSafeguards.BudgetEnforcementEnabled).WithGovernor(gov)
+}
+
+// attachSweepImageStore gives the embedding sweep worker the object store the
+// image leg reads from. The dependency is optional (fx.In with optional:"true")
+// so hosts that wire no storage — including module tests — still build, with the
+// image leg inert.
+func attachSweepImageStore(worker *EmbeddingSweepWorker, p sweepImageStoreParams) {
+	if p.Store != nil {
+		worker.WithImageSource(p.Store)
+	}
+}
+
+// sweepImageStoreParams makes the object store optional for the sweep worker.
+type sweepImageStoreParams struct {
+	fx.In
+
+	Store *storage.Service `optional:"true"`
 }
 
 // RegisterEmbeddingSweepWorkerLifecycle registers the sweep worker with fx lifecycle.

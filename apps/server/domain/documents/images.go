@@ -42,7 +42,20 @@ type DocumentImage struct {
 	SHA256         string         `bun:"sha256,notnull" json:"sha256"`
 	BBox           map[string]any `bun:"bbox,type:jsonb" json:"bbox,omitempty"`
 	Metadata       map[string]any `bun:"metadata,type:jsonb,notnull,default:'{}'" json:"metadata,omitempty"`
-	CreatedAt      time.Time      `bun:"created_at,notnull,default:current_timestamp" json:"createdAt"`
+	// Parser classification (migration 00355). Caption is populated only where
+	// the Xberg deployment runs its VLM captioning plugin; the kind fields only
+	// where the request asked Xberg to classify.
+	Caption        string     `bun:"caption,nullzero" json:"caption,omitempty"`
+	ImageKind      string     `bun:"image_kind,nullzero" json:"imageKind,omitempty"`
+	KindConfidence *float32   `bun:"kind_confidence" json:"kindConfidence,omitempty"`
+	ClusterID      *int       `bun:"cluster_id" json:"clusterId,omitempty"`
+	EmbeddingModel string     `bun:"embedding_model,nullzero" json:"embeddingModel,omitempty"`
+	EmbeddedAt     *time.Time `bun:"embedded_at" json:"embeddingAt,omitempty"`
+	CreatedAt      time.Time  `bun:"created_at,notnull,default:current_timestamp" json:"createdAt"`
+	// The pgvector `embedding` column is deliberately absent from this model:
+	// no handler returns a vector, and a 768-float column in every list response
+	// would be pure payload weight. The embedding writers and readers use raw
+	// SQL (domain/extraction image sweep).
 }
 
 // Image kinds.
@@ -51,6 +64,37 @@ const (
 	ImageKindPageRender = "page_render"
 	ImageKindUpload     = "upload"
 )
+
+// parserImageKinds is Xberg's closed ImageKind vocabulary in its snake_case JSON
+// form. It mirrors the document_images_image_kind_check constraint from
+// migration 00355: a value outside the set would fail the insert, so a value
+// this build does not know is dropped rather than allowed to cost the document
+// its image. A parser upgrade that adds a kind must update this set and the
+// constraint together.
+var parserImageKinds = map[string]struct{}{
+	"photograph":    {},
+	"diagram":       {},
+	"chart":         {},
+	"drawing":       {},
+	"text_block":    {},
+	"decoration":    {},
+	"logo":          {},
+	"icon":          {},
+	"tile_fragment": {},
+	"mask":          {},
+	"page_raster":   {},
+	"unknown":       {},
+}
+
+// sanitizeParserImageKind returns the kind when it is part of the closed
+// vocabulary, and "" otherwise.
+func sanitizeParserImageKind(kind string) string {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if _, ok := parserImageKinds[k]; ok {
+		return k
+	}
+	return ""
+}
 
 const (
 	// maxImageBytes caps a single persisted image. Scanned page renders can be
@@ -71,11 +115,19 @@ const (
 // ImageInput is one image handed to the persist path. Data is the decoded
 // bytes, never base64; Page is 1-based and may be 0 when the extractor did not
 // report one. Kind defaults to ImageKindFigure.
+//
+// The classification fields are all optional and all empty when the parser ran
+// without images.classify: Caption needs Xberg's captioning plugin, and
+// ImageKind/KindConfidence/ClusterID come from its per-image classifier.
 type ImageInput struct {
-	Page     int
-	MIMEType string
-	Data     []byte
-	Kind     string
+	Page           int
+	MIMEType       string
+	Data           []byte
+	Kind           string
+	Caption        string
+	ImageKind      string
+	KindConfidence float32
+	ClusterID      *int
 }
 
 // ImageStorage is the subset of the object-store service used here. Defined as
@@ -278,6 +330,15 @@ func (s *ImageService) PersistExtracted(ctx context.Context, orgID, projectID, d
 			ByteSize:       int64(len(in.Data)),
 			SHA256:         sha,
 			Metadata:       map[string]any{},
+			Caption:        strings.TrimSpace(in.Caption),
+			ImageKind:      sanitizeParserImageKind(in.ImageKind),
+		}
+		// Confidence without a kind is meaningless, and a zero float would read
+		// as "0% sure" rather than "not classified"; store NULL in both cases.
+		if img.ImageKind != "" {
+			confidence := in.KindConfidence
+			img.KindConfidence = &confidence
+			img.ClusterID = in.ClusterID
 		}
 		inserted, err := s.repo.Insert(ctx, img)
 		if err != nil {

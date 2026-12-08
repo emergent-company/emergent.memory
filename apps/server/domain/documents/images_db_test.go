@@ -238,3 +238,68 @@ func TestDocumentDeleteReapsImageObjects(t *testing.T) {
 		Scan(ctx, &remaining))
 	require.Zero(t, remaining, "image rows must cascade with the document")
 }
+
+// TestImageServicePersistStoresClassification covers the parser's image facets
+// (migration 00355): a classified image keeps its kind, confidence, figure
+// cluster and caption, and a kind outside the closed vocabulary is dropped
+// rather than allowed to fail the insert and cost the document its image.
+func TestImageServicePersistStoresClassification(t *testing.T) {
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "documents_images_classification")
+	defer tdb.Close()
+	db := tdb.GetDB()
+
+	projectID := seedUploaderProject(t, ctx, db)
+	docID := uuid.NewString()
+	_, err := db.NewRaw(`INSERT INTO kb.documents (id, project_id, filename, created_at, updated_at)
+		VALUES (?, ?, 'diagrams.pdf', now(), now())`, docID, projectID).Exec(ctx)
+	require.NoError(t, err)
+
+	fake := &fakeImageStorage{enabled: true}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := NewImageService(NewImageRepository(db, log), fake, log)
+
+	cluster := 7
+	n, err := svc.PersistExtracted(ctx, "", projectID, docID, []ImageInput{{
+		Page:           4,
+		MIMEType:       "image/png",
+		Data:           []byte("classified-bytes"),
+		ImageKind:      "diagram",
+		KindConfidence: 0.87,
+		ClusterID:      &cluster,
+		Caption:        "A billing service calling a payment gateway",
+	}})
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	images, err := svc.ListByDocument(ctx, projectID, docID)
+	require.NoError(t, err)
+	require.Len(t, images, 1)
+	img := images[0]
+	require.Equal(t, "diagram", img.ImageKind)
+	require.NotNil(t, img.KindConfidence)
+	require.InDelta(t, 0.87, float64(*img.KindConfidence), 1e-6)
+	require.NotNil(t, img.ClusterID)
+	require.Equal(t, cluster, *img.ClusterID)
+	require.Equal(t, "A billing service calling a payment gateway", img.Caption)
+	require.Nil(t, img.EmbeddedAt, "the parser stores the image; the embedding sweep fills the vector later")
+
+	// A parser that reports a kind this build does not know must not lose the
+	// image to the CHECK constraint.
+	n, err = svc.PersistExtracted(ctx, "", projectID, docID, []ImageInput{{
+		Page:      5,
+		MIMEType:  "image/png",
+		Data:      []byte("unknown-kind-bytes"),
+		ImageKind: "hologram",
+	}})
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "the call reports the images in this parse, not the document total")
+
+	images, err = svc.ListByDocument(ctx, projectID, docID)
+	require.NoError(t, err)
+	require.Len(t, images, 2)
+	stored := images[1]
+	require.Empty(t, stored.ImageKind, "an unrecognised kind is dropped, not stored")
+	require.Nil(t, stored.KindConfidence, "confidence without a kind is meaningless")
+	require.Nil(t, stored.ClusterID)
+}
