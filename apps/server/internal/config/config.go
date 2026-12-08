@@ -1077,6 +1077,16 @@ type GitHubSourceConfig struct {
 	// setting only: source configs can never override it, so a source cannot
 	// point the server at an arbitrary host.
 	APIBaseURL string `env:"GITHUB_API_BASE_URL" envDefault:""`
+	// CodeloadBaseURL overrides the origin repository tarballs are downloaded
+	// from. Empty means https://codeload.github.com. It completes the hermetic
+	// seam APIBaseURL starts: a test wrapper that answers ref resolution must
+	// also serve the tarball hop, or the fetch still reaches GitHub. The
+	// fetcher's redirect allowlist is derived from this URL's host, so the two
+	// cannot be widened independently. A value that is not an absolute http(s)
+	// URL fails closed: no tarball fetch reaches any host. This is a deployment
+	// setting only: source configs can never override it, so a source cannot
+	// point the server at an arbitrary host.
+	CodeloadBaseURL string `env:"GITHUB_CODELOAD_BASE_URL" envDefault:""`
 }
 
 // GmailSourceConfig holds the deployment-level settings for the Gmail
