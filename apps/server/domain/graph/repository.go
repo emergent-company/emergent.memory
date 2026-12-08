@@ -2688,6 +2688,16 @@ func (r *Repository) GetRelationshipByID(ctx context.Context, projectID, id uuid
 }
 
 // GetRelationshipHead returns the HEAD version of a relationship by type, src, dst.
+//
+// Since 00354 the head indexes exempt tombstoned rows, so one key can hold both a
+// live HEAD and a tombstoned HEAD: the fold in RepairRelationshipEndpoints retires
+// the head that occupied the destination key as a tombstone version of its own
+// chain, and the repointed duplicate becomes the live head on that key. Two
+// chains never share a canonical id, so this is two HEAD rows on one key, not one
+// chain with two heads. Return the live row deterministically instead of whatever
+// the heap hands back. When every HEAD on the key is a tombstone the newest one
+// wins, which keeps the pre-00354 "the tombstone is the head" contract the
+// restore path depends on.
 func (r *Repository) GetRelationshipHead(ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, relType string, srcID, dstID uuid.UUID) (*GraphRelationship, error) {
 	var rel GraphRelationship
 	q := db.NewSelect().
@@ -2696,7 +2706,9 @@ func (r *Repository) GetRelationshipHead(ctx context.Context, db bun.IDB, projec
 		Where("type = ?", relType).
 		Where("src_id = ?", srcID).
 		Where("dst_id = ?", dstID).
-		Where("supersedes_id IS NULL")
+		Where("supersedes_id IS NULL").
+		OrderExpr("(deleted_at IS NULL) DESC, version DESC, id ASC").
+		Limit(1)
 
 	if branchID != nil {
 		q = q.Where("branch_id = ?", *branchID)
@@ -2715,11 +2727,46 @@ func (r *Repository) GetRelationshipHead(ctx context.Context, db bun.IDB, projec
 	return &rel, nil
 }
 
+// relationshipHeadExists reports whether any HEAD version — live or tombstoned —
+// already occupies the (project, branch, type, src, dst) relationship key.
+//
+// The two HEAD indexes treat a key as occupied by a live row only (00354), but
+// every writer of the version chains wants the older contract: a soft-deleted
+// edge is still the current version of its chain, and a create over it must
+// restore that chain rather than start a second one beside the tombstone.
+func (r *Repository) relationshipHeadExists(ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, relType string, srcID, dstID uuid.UUID) (bool, error) {
+	q := db.NewSelect().
+		Model((*GraphRelationship)(nil)).
+		ColumnExpr("1").
+		Where("project_id = ?", projectID).
+		Where("type = ?", relType).
+		Where("src_id = ?", srcID).
+		Where("dst_id = ?", dstID).
+		Where("supersedes_id IS NULL")
+
+	if branchID != nil {
+		q = q.Where("branch_id = ?", *branchID)
+	} else {
+		q = q.Where("branch_id IS NULL")
+	}
+
+	return q.Exists(ctx)
+}
+
 // CreateRelationship inserts a new relationship (version 1).
-// Uses INSERT ... ON CONFLICT DO NOTHING to avoid advisory lock contention.
-// Returns (created=true) if a new row was inserted, (created=false) if the HEAD
-// already existed (conflict on the partial unique index). The caller must
-// re-fetch HEAD when created=false to get the existing relationship.
+// Returns (created=true) if a new row was inserted, (created=false) if a HEAD
+// already occupied the key. The caller must re-fetch HEAD when created=false to
+// get the existing relationship.
+//
+// The insert keeps INSERT ... ON CONFLICT DO NOTHING, which arbitrates a
+// concurrent live insert without an advisory lock. Since 00354 the partial unique
+// indexes exempt tombstoned HEADs, so a conflict alone no longer proves a head
+// exists: a create over a soft-deleted edge would silently start a second version
+// chain beside the tombstone and the caller's restore path (which expects
+// created=false and versions the tombstone) would never run. The explicit
+// occupancy probe below restores that contract — one version chain per key, live
+// or not — while the relaxed index keeps the one state app writes never produce
+// (a tombstone next to a live head) available to the repair fold.
 func (r *Repository) CreateRelationship(ctx context.Context, tx bun.Tx, rel *GraphRelationship) (created bool, err error) {
 	// Set defaults
 	if rel.ID == uuid.Nil {
@@ -2736,13 +2783,25 @@ func (r *Repository) CreateRelationship(ctx context.Context, tx bun.Tx, rel *Gra
 		rel.Properties = make(map[string]any)
 	}
 
-	// ON CONFLICT DO NOTHING uses the partial unique indexes:
-	//   uq_graph_relationships_head_main   (project_id, type, src_id, dst_id)       WHERE supersedes_id IS NULL AND branch_id IS NULL
-	//   uq_graph_relationships_head_branch (project_id, branch_id, type, src_id, dst_id) WHERE supersedes_id IS NULL AND branch_id IS NOT NULL
-	// No advisory lock needed — the unique index makes the insert atomic.
+	// ON CONFLICT DO NOTHING uses the partial unique indexes (00354):
+	//   uq_graph_relationships_head_main   (project_id, type, src_id, dst_id)       WHERE supersedes_id IS NULL AND branch_id IS NULL AND deleted_at IS NULL
+	//   uq_graph_relationships_head_branch (project_id, branch_id, type, src_id, dst_id) WHERE supersedes_id IS NULL AND branch_id IS NOT NULL AND deleted_at IS NULL
+	// No advisory lock needed — a concurrent live insert conflicts and is handled
+	// by the caller's re-fetch.
 	// Use Returning("") to suppress bun's auto-generated RETURNING clause so that
 	// when ON CONFLICT DO NOTHING fires (0 rows returned), bun uses exec() path
 	// and returns rowsAffected=0 without error.
+	// A HEAD — live or tombstoned — owns the key. The relaxed indexes no longer
+	// make the tombstone a conflict, so probe for it explicitly (see the method
+	// comment); ON CONFLICT still arbitrates a concurrent live insert below.
+	occupied, err := r.relationshipHeadExists(ctx, tx, rel.ProjectID, rel.BranchID, rel.Type, rel.SrcID, rel.DstID)
+	if err != nil {
+		return false, fmt.Errorf("check relationship head: %w", err)
+	}
+	if occupied {
+		return false, nil
+	}
+
 	applyRelationshipWriteStampFromContext(ctx, rel)
 	res, insertErr := tx.NewInsert().Model(rel).On("CONFLICT DO NOTHING").Returning("").Exec(ctx)
 	if insertErr != nil {
