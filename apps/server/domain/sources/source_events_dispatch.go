@@ -574,27 +574,16 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 			}
 		}
 		assignee := reviewer.Name
-		// reporter is the pull request's author, so a lane carries whose work it
-		// reviews without a join back to the parent. The upsert replaces the
-		// property bag, so a delivery that cannot see the author must not erase
-		// the reporter an earlier delivery recorded.
-		reporter, reporterType := pullRequestAuthorIdentity(p, state)
-		if reporter == "" && existing != nil {
-			reporter, _ = existing.Properties["reporter"].(string)
-			reporterType, _ = existing.Properties["reporter_type"].(string)
-		}
 		props := map[string]any{
 			"repo": repoName, "pr_number": p.PullNumber(), "head_sha": headSHA,
 			"base_sha": p.PullRequest.Base.SHA, "title": title, "state": p.PullRequest.State,
 			"status": status, "lane": reviewer.Name, "agent": reviewer.Name,
 			"source_id": src.ID.String(),
 		}
-		if reporter != "" {
-			props["reporter"] = reporter
-			if reporterType != "" {
-				props["reporter_type"] = reporterType
-			}
-		}
+		// reporter is the pull request's author, so a lane carries whose work it
+		// reviews without a join back to the parent.
+		login, typ := pullRequestAuthorIdentity(p, state)
+		withReporter(props, objectProperties(existing), login, typ)
 		if changed := pullRequestChangedFiles(p, state); changed > 0 {
 			props["changed_files"] = changed
 		}
@@ -625,6 +614,40 @@ func pullRequestAuthorIdentity(p *githubapp.WebhookPayload, state *githubapp.Pul
 		}
 	}
 	return login, typ
+}
+
+// withReporter records who filed the object in a freshly built property bag,
+// keeping the identity an earlier delivery recorded when this one cannot see it.
+// The upsert replaces the property bag, so an absent login — a relayed or
+// synthetic payload, or a response GitHub returns without a user — must not
+// erase a recorded reporter. Each value is carried independently, so a login
+// without an account type does not drop the type already on the object.
+func withReporter(props, existing map[string]any, login, typ string) {
+	login, typ = strings.TrimSpace(login), strings.TrimSpace(typ)
+	if existing != nil {
+		if login == "" {
+			login, _ = existing["reporter"].(string)
+		}
+		if typ == "" {
+			typ, _ = existing["reporter_type"].(string)
+		}
+	}
+	if login == "" {
+		return
+	}
+	props["reporter"] = login
+	if typ != "" {
+		props["reporter_type"] = typ
+	}
+}
+
+// objectProperties returns an object's property bag, or nil for a missing object
+// so a caller that has never seen the item can pass the result straight through.
+func objectProperties(obj *graph.GraphObject) map[string]any {
+	if obj == nil {
+		return nil
+	}
+	return obj.Properties
 }
 
 // pullRequestChangedFiles returns the changed-file count that sizes a review
@@ -1565,20 +1588,8 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		"labels": boardLabels, "url": issue.HTMLURL, "source_id": src.ID.String(), "status": status,
 	}
 	// reporter is who opened the issue on GitHub, distinct from the agent
-	// assignee the board carries. The upsert replaces the property bag, so a
-	// delivery that cannot see the author must not erase the reporter an earlier
-	// delivery recorded.
-	reporter, reporterType := strings.TrimSpace(issue.User.Login), strings.TrimSpace(issue.User.Type)
-	if reporter == "" && existing != nil {
-		reporter, _ = existing.Properties["reporter"].(string)
-		reporterType, _ = existing.Properties["reporter_type"].(string)
-	}
-	if reporter != "" {
-		props["reporter"] = reporter
-		if reporterType != "" {
-			props["reporter_type"] = reporterType
-		}
-	}
+	// assignee the board carries.
+	withReporter(props, objectProperties(existing), issue.User.Login, issue.User.Type)
 	if claim.foreign {
 		props["claim_conflict"] = true
 	}
@@ -2137,20 +2148,9 @@ func (d *SourceEventDispatcher) processWorkflowEvent(ctx context.Context, src *S
 			"head_sha": state.HeadSHA, "base_sha": p.PullRequest.Base.SHA, "title": title,
 			"state": p.PullRequest.State, "status": status,
 		}
-		// reporter is the pull request's author; the upsert replaces the property
-		// bag, so a delivery that cannot see the author must not erase a reporter
-		// an earlier delivery recorded.
-		reporter, reporterType := pullRequestAuthorIdentity(p, state)
-		if reporter == "" && existing != nil {
-			reporter, _ = existing.Properties["reporter"].(string)
-			reporterType, _ = existing.Properties["reporter_type"].(string)
-		}
-		if reporter != "" {
-			laneProps["reporter"] = reporter
-			if reporterType != "" {
-				laneProps["reporter_type"] = reporterType
-			}
-		}
+		// reporter is the pull request's author.
+		login, typ := pullRequestAuthorIdentity(p, state)
+		withReporter(laneProps, objectProperties(existing), login, typ)
 		assignee := reviewer.Agent
 		if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
 			Type: "GitHubReviewLane", Name: &laneName, Status: &status,
