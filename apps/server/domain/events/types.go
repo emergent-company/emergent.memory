@@ -15,6 +15,13 @@ const (
 	EventTypeStatusChanged EntityEventType = "entity.status_changed"
 	EventTypeAssigned      EntityEventType = "entity.assigned"
 	EventTypeBatch         EntityEventType = "entity.batch"
+
+	// EventTypeAgentUpdated announces that a runtime agent's health facts —
+	// enabled, consecutive_failures, disabled_reason — changed. It is a type of
+	// its own, not entity.updated, because the facts it carries are not a graph
+	// object mutation: a wildcard reaction agent listening for entity.updated
+	// must not be dispatched by an agent being auto-disabled (#2011).
+	EventTypeAgentUpdated EntityEventType = "agent.updated"
 )
 
 // EntityType represents supported entity types for real-time events
@@ -28,6 +35,9 @@ const (
 	EntityNotification  EntityType = "notification"
 	EntitySyncJob       EntityType = "sync_job"
 	EntityAgentRun      EntityType = "agent_run"
+	// EntityAgent is a runtime agent row (kb.agents): the scheduling surface's
+	// own entity, distinct from the agent runs it executes.
+	EntityAgent EntityType = "agent"
 )
 
 // ActorType represents the type of actor making a change
