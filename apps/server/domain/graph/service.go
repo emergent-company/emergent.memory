@@ -1257,10 +1257,33 @@ func (s *Service) List(ctx context.Context, params ListParams) (*SearchGraphObje
 		nextCursor = &cursor
 	}
 
+	// An include_merged ids lookup also reports which requested id each survivor
+	// stands in for. The repository already expanded the filter to the survivors;
+	// this names the mapping so a caller holding the old id (a relationship row
+	// written before merge-time endpoint resolution) can resolve the id it asked
+	// about instead of guessing by elimination.
+	var mergedFrom map[string]string
+	if params.IncludeMerged && len(params.IDs) > 0 {
+		resolved, err := s.repo.ResolveCanonicalIDs(ctx, params.ProjectID, params.BranchID, params.IDs)
+		if err != nil {
+			return nil, err
+		}
+		for from, to := range resolved {
+			if from == to {
+				continue
+			}
+			if mergedFrom == nil {
+				mergedFrom = make(map[string]string, len(resolved))
+			}
+			mergedFrom[from.String()] = to.String()
+		}
+	}
+
 	return &SearchGraphObjectsResponse{
 		Items:      items,
 		NextCursor: nextCursor,
 		Total:      total,
+		MergedFrom: mergedFrom,
 	}, nil
 }
 
@@ -6107,6 +6130,17 @@ func (s *Service) applyMerge(
 				}
 			}
 
+		case "merged":
+			// A prior merge pass of this branch already cloned the object onto the
+			// target and stamped the ledger pointer on the source row, so there is
+			// nothing to write here. Record the mapping anyway: a relationship
+			// cloned in THIS pass still carries the source row's branch-local
+			// endpoint, and without a mapping it would land on the target pointing
+			// at a canonical that branch cannot read (#2037).
+			if src := sourceObjects[cid]; src != nil && src.MergedToCanonicalID != nil {
+				canonicalIDMap[cid] = *src.MergedToCanonicalID
+			}
+
 		case "fast_forward":
 			src := sourceObjects[cid]
 			if src == nil {
@@ -6559,6 +6593,49 @@ func (s *Service) applyMerge(
 	}
 
 	// ── Relationships ─────────────────────────────────────────────────────────
+	//
+	// Endpoints are canonical ids, and a re-merge of the same branch can carry an
+	// endpoint a previous pass already absorbed into a target canonical — that
+	// source object's status is then "merged", which writes no object, so
+	// canonicalIDMap only covers this pass's own decisions. Resolve every
+	// endpoint of a relationship this pass will clone against the target
+	// branch's live canonicals, so the clone never lands pointing at an entity
+	// the target cannot read (#2037).
+	endpointIDs := make(map[uuid.UUID]struct{}, 2*len(relSummaries))
+	addEndpoint := func(id uuid.UUID) {
+		if id != uuid.Nil {
+			endpointIDs[id] = struct{}{}
+		}
+	}
+	for _, summary := range relSummaries {
+		if summary.Status != "added" {
+			continue
+		}
+		if src := sourceRels[summary.CanonicalID]; src != nil {
+			addEndpoint(src.SrcID)
+			addEndpoint(src.DstID)
+		}
+	}
+	for _, mapped := range canonicalIDMap {
+		addEndpoint(mapped)
+	}
+	endpointIDsList := make([]uuid.UUID, 0, len(endpointIDs))
+	for id := range endpointIDs {
+		endpointIDsList = append(endpointIDsList, id)
+	}
+	resolvedEndpoints, err := s.repo.ResolveCanonicalIDsOnBranch(ctx, tx.Tx, projectID, targetBranchID, endpointIDsList)
+	if err != nil {
+		return 0, fmt.Errorf("resolve relationship endpoints: %w", err)
+	}
+	resolveEndpoint := func(id uuid.UUID) uuid.UUID {
+		if mapped, ok := canonicalIDMap[id]; ok {
+			id = mapped
+		}
+		if resolved, ok := resolvedEndpoints[id]; ok {
+			id = resolved
+		}
+		return id
+	}
 
 	for _, summary := range relSummaries {
 		cid := summary.CanonicalID
@@ -6573,15 +6650,12 @@ func (s *Service) applyMerge(
 			if props == nil {
 				props = map[string]any{}
 			}
-			// Remap src/dst canonical IDs if they were added or absorbed in this merge.
-			srcID := src.SrcID
-			if mapped, ok := canonicalIDMap[srcID]; ok {
-				srcID = mapped
-			}
-			dstID := src.DstID
-			if mapped, ok := canonicalIDMap[dstID]; ok {
-				dstID = mapped
-			}
+			// Remap src/dst canonical IDs if they were added or absorbed in this
+			// merge, then follow the merge ledger for an endpoint that has no live
+			// HEAD on the target branch (a prior merge pass of this branch, or a
+			// later consolidation, may already have absorbed it).
+			srcID := resolveEndpoint(src.SrcID)
+			dstID := resolveEndpoint(src.DstID)
 
 			// Similarity probe for relationships (when similarity is enabled).
 			// After endpoint remapping, check if an equivalent relationship already

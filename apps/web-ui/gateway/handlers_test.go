@@ -241,14 +241,19 @@ type fakeMemory struct {
 	lastLookupType    string              // last typeFilter passed to LookupGraphObjectByKey
 	lastLookupKey     string              // last key passed to LookupGraphObjectByKey
 	relns             []GraphRelationship // returned by ListRelationships
-	edgesErr          error               // GetObjectEdges failure, with the object still readable
-	branches          []Branch            // returned by ListBranches
-	extractionJobs    []ExtractionJob     // returned by ListExtractionJobs
-	extractionJobsErr error               // ListProjectExtractionJobs failure
-	extractionJob     *ExtractionJob      // returned by GetExtractionJob (rich DTO with spans/cost/error details)
-	downloadDocBody   []byte              // raw bytes returned by DownloadDocument
-	downloadDocCT     string              // Content-Type returned by DownloadDocument
-	downloadDocErr    error               // DownloadDocument failure
+	// mergeRedirect maps a canonical id a merge absorbed to the canonical that
+	// survives, so ListGraphObjectsIncludingMerged can stand in for the server's
+	// include_merged=true ledger walk. ListGraphObjects ignores it, exactly like
+	// the real endpoint does without the flag.
+	mergeRedirect     map[string]string
+	edgesErr          error           // GetObjectEdges failure, with the object still readable
+	branches          []Branch        // returned by ListBranches
+	extractionJobs    []ExtractionJob // returned by ListExtractionJobs
+	extractionJobsErr error           // ListProjectExtractionJobs failure
+	extractionJob     *ExtractionJob  // returned by GetExtractionJob (rich DTO with spans/cost/error details)
+	downloadDocBody   []byte          // raw bytes returned by DownloadDocument
+	downloadDocCT     string          // Content-Type returned by DownloadDocument
+	downloadDocErr    error           // DownloadDocument failure
 	// Document version history (GET /api/documents/:id/versions).
 	documentVersions    []DocumentVersion
 	documentVersionsErr error
@@ -1817,6 +1822,57 @@ func (f *fakeMemory) ListGraphObjects(ctx context.Context, branchID, typeFilter 
 		out = append(out, o)
 	}
 	return out, nil
+}
+
+func (f *fakeMemory) ListGraphObjectsIncludingMerged(ctx context.Context, branchID string, ids []string) ([]GraphObject, error) {
+	all, err := f.ListGraphObjects(ctx, branchID, "", ids)
+	if err != nil {
+		return nil, err
+	}
+	// ListGraphObjects ignores ids (the fake has always returned its whole
+	// slice); this method is an ids lookup, so filter to the requested ones.
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	var objects []GraphObject
+	for _, o := range all {
+		if wanted[o.ID] || wanted[o.CanonicalID] {
+			objects = append(objects, o)
+		}
+	}
+	// The real endpoint also resolves an unmatched id through the merge ledger
+	// (include_merged=true) and reports merged_from[old]=survivor; the client then
+	// adds an alias entry keyed by the requested id. Stand in for that with the
+	// fixture's redirect map so a dangling endpoint resolves to its survivor.
+	for _, id := range ids {
+		if id == "" || graphObjectsContainID(objects, id) {
+			continue
+		}
+		target, ok := f.mergeRedirect[id]
+		if !ok {
+			continue
+		}
+		for _, o := range all {
+			if (o.ID == target || o.CanonicalID == target) && !graphObjectsContainID(objects, o.ID) {
+				alias := o
+				alias.ID = id
+				objects = append(objects, alias)
+			}
+		}
+	}
+	return objects, nil
+}
+
+// graphObjectsContainID reports whether any object is identified by id, by its
+// physical id or its canonical id.
+func graphObjectsContainID(objects []GraphObject, id string) bool {
+	for _, o := range objects {
+		if o.ID == id || o.CanonicalID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeMemory) ListGraphRelationships(ctx context.Context, branchID string) ([]GraphRelationship, error) {
