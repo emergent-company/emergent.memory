@@ -194,6 +194,12 @@ func onErrorOrDefault(v string) string {
 // object is written explicitly rather than omitted: the toggle's state is then
 // visible in the stored config, and a future change to the server's default
 // cannot silently flip an agent the operator chose to keep single-flight.
+//
+// maxConcurrentRuns is carried over from the stored config: only onOverlap is
+// modelled here, so writing a fixed 1 would silently reset an agent that memory
+// honours at a higher number (trigger_conditions.go resolves the stored value,
+// not the default). 1 — memory's single-flight default — is written only when
+// the stored value is absent or non-positive.
 func (f scheduleTriggerForm) applyTo(base map[string]any) map[string]any {
 	out := make(map[string]any, len(base)+2)
 	for k, v := range base {
@@ -205,10 +211,28 @@ func (f scheduleTriggerForm) applyTo(base map[string]any) map[string]any {
 		delete(out, scheduleConfigTriggerConditionKey)
 	}
 	out[scheduleConfigConcurrencyKey] = map[string]any{
-		"maxConcurrentRuns": 1,
+		"maxConcurrentRuns": storedMaxConcurrentRuns(base),
 		"onOverlap":         f.overlapOrDefault(),
 	}
 	return out
+}
+
+// storedMaxConcurrentRuns returns the agent's stored concurrency.maxConcurrentRuns
+// when it is present and positive, else 1 (memory's single-flight default). The
+// value is decoded rather than type-asserted so a JSONB number arrives as
+// float64, a hand-built map as int, and both resolve.
+func storedMaxConcurrentRuns(base map[string]any) int {
+	var c struct {
+		MaxConcurrentRuns int `json:"maxConcurrentRuns"`
+	}
+	if raw, ok := base[scheduleConfigConcurrencyKey]; ok && raw != nil {
+		if b, err := json.Marshal(raw); err == nil {
+			if json.Unmarshal(b, &c) == nil && c.MaxConcurrentRuns > 0 {
+				return c.MaxConcurrentRuns
+			}
+		}
+	}
+	return 1
 }
 
 // scheduleTriggerFromConfig reads the agent's stored config back into the form
@@ -248,10 +272,10 @@ func scheduleTriggerFromConfig(a *ScheduledAgent) scheduleTriggerForm {
 						if s := strings.TrimSpace(p.Source); s != "" {
 							f.WorkSource = s
 						}
+						// A stored 0 is the form's own default, so only a positive
+						// value needs to move the field.
 						if p.Min > 0 {
 							f.WorkMin = p.Min
-						} else if p.Min == 0 {
-							f.WorkMin = 0
 						}
 					}
 				case scheduleCheckTimeWindow:
@@ -294,15 +318,22 @@ func scheduleTriggerFromForm(c echo.Context) (scheduleTriggerForm, error) {
 	if s := strings.TrimSpace(c.FormValue("workCheckSource")); s != "" {
 		f.WorkSource = s
 	}
-	if raw := strings.TrimSpace(c.FormValue("workCheckMin")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil {
-			return f, fmt.Errorf("minimum pending work must be a whole number")
+	// The minimum is only meaningful while the check is on. A disabled row keeps
+	// whatever text the operator last typed (it is not cleared client-side), and
+	// rejecting that stale text would block a save the user did not intend to
+	// depend on it — the same reason the window's fields are not validated when
+	// its check is off.
+	if f.WorkEnabled {
+		if raw := strings.TrimSpace(c.FormValue("workCheckMin")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil {
+				return f, fmt.Errorf("minimum pending work must be a whole number")
+			}
+			if n < 0 {
+				return f, fmt.Errorf("minimum pending work must be zero or more")
+			}
+			f.WorkMin = n
 		}
-		if n < 0 {
-			return f, fmt.Errorf("minimum pending work must be zero or more")
-		}
-		f.WorkMin = n
 	}
 	f.WorkOnError = onErrorOrDefault(c.FormValue("workCheckOnError"))
 

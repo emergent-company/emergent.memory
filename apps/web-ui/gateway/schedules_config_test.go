@@ -504,8 +504,9 @@ func TestCreateScheduledAgentForwardsConfigAndSurfacesValidation(t *testing.T) {
 		t.Errorf("config not forwarded: %v", f.createdScheduled[0].Config)
 	}
 
-	// A 4xx from memory keeps its message (agentMemoryError), unlike the old
-	// generic "memory service unavailable".
+	// A 4xx from memory keeps its message and its status (agentMemoryError),
+	// unlike the old generic 502 "memory service unavailable": a caller has to be
+	// able to tell "your request was wrong" from "the service failed".
 	f2 := &fakeMemory{schedErr: &memoryHTTPError{Status: http.StatusBadRequest, Message: "cron interval 5m is below minimum 15m"}}
 	_, e2 := newSchedulesEcho(f2)
 	req2 := httptest.NewRequest(http.MethodPost, "/api/schedules", strings.NewReader(body))
@@ -517,5 +518,73 @@ func TestCreateScheduledAgentForwardsConfigAndSurfacesValidation(t *testing.T) {
 	}
 	if strings.Contains(rec2.Body.String(), "memory service unavailable") {
 		t.Error("generic body used for a validation rejection")
+	}
+	if rec2.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 (memory's own status), body=%s", rec2.Code, rec2.Body.String())
+	}
+
+	// A 5xx is still an outage: 502, not the backend's status.
+	f3 := &fakeMemory{schedErr: &memoryHTTPError{Status: http.StatusServiceUnavailable, Message: "boom"}}
+	_, e3 := newSchedulesEcho(f3)
+	req3 := httptest.NewRequest(http.MethodPost, "/api/schedules", strings.NewReader(body))
+	req3.Header.Set("Content-Type", "application/json")
+	rec3 := httptest.NewRecorder()
+	e3.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusBadGateway {
+		t.Errorf("5xx status = %d, want 502", rec3.Code)
+	}
+}
+
+// TestScheduleTriggerApplyToPreservesMaxConcurrentRuns: only onOverlap is
+// modelled by the form, so a stored maxConcurrentRuns above 1 (honoured
+// server-side) must survive an edit instead of being reset to 1.
+func TestScheduleTriggerApplyToPreservesMaxConcurrentRuns(t *testing.T) {
+	base := map[string]any{"concurrency": map[string]any{"maxConcurrentRuns": 4, "onOverlap": "skip"}}
+	f := defaultScheduleTriggerForm()
+	got := f.applyTo(base)
+	conc, _ := got["concurrency"].(map[string]any)
+	if conc == nil || conc["maxConcurrentRuns"] != 4 {
+		t.Errorf("stored maxConcurrentRuns clobbered: %v", got["concurrency"])
+	}
+
+	// The overwrite branch: turning overlap on must not touch the stored max.
+	f.AllowOverlap = true
+	conc, _ = f.applyTo(base)["concurrency"].(map[string]any)
+	if conc["maxConcurrentRuns"] != 4 || conc["onOverlap"] != scheduleOnOverlapParallel {
+		t.Errorf("overlap-on clobbered the stored max: %v", conc)
+	}
+
+	// Absent, zero and unreadable all fall back to single-flight.
+	for name, b := range map[string]map[string]any{
+		"absent":     {},
+		"nil value":  {"concurrency": nil},
+		"zero":       {"concurrency": map[string]any{"maxConcurrentRuns": 0}},
+		"unreadable": {"concurrency": "nope"},
+	} {
+		conc, _ := f.applyTo(b)["concurrency"].(map[string]any)
+		if conc == nil || conc["maxConcurrentRuns"] != 1 {
+			t.Errorf("%s: maxConcurrentRuns = %v, want 1", name, conc["maxConcurrentRuns"])
+		}
+	}
+}
+
+// TestScheduleTriggerFromFormIgnoresDisabledCheck: text left in a disabled
+// check's fields must not block the save — the check is off, so nothing is sent.
+func TestScheduleTriggerFromFormIgnoresDisabledCheck(t *testing.T) {
+	e := echo.New()
+	// workCheckEnabled absent (off) with stale, non-numeric text in the min field.
+	form := url.Values{"workCheckMin": {"lots"}, "conditionMode": {"all"}}
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	f, err := scheduleTriggerFromForm(e.NewContext(req, httptest.NewRecorder()))
+	if err != nil {
+		t.Fatalf("disabled check blocked the save: %v", err)
+	}
+	if f.hasCondition() {
+		t.Errorf("disabled check produced a condition: %+v", f)
+	}
+	got := f.applyTo(nil)
+	if _, ok := got["triggerCondition"]; ok {
+		t.Errorf("triggerCondition written for a disabled check: %v", got["triggerCondition"])
 	}
 }

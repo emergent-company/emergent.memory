@@ -217,11 +217,22 @@ func (s *Server) setAgentEnabled(c echo.Context, enabled bool) error {
 }
 
 // agentMemoryError maps memory API errors onto gateway status codes: unknown
-// agent ids (404/not_found) are 404, everything else is 502.
+// agent ids (404/not_found) are 404, a client-class rejection keeps memory's own
+// status (a 400 "cron interval 5m is below minimum 15m" is the caller's mistake,
+// not an outage), and everything else — 5xx, transport failure, a locally
+// authored error — is 502.
 func agentMemoryError(c echo.Context, err error) error {
 	msg := err.Error()
 	if isMemoryNotFound(err) || strings.Contains(msg, "invalid conversation id") {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": msg})
+	}
+	if status := memoryStatus(err); status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+		// Prefer memory's own copy without the internal "memory <status> <code>:"
+		// prefix, which is what an API client can act on.
+		if m := memoryHTTPErrorMessage(err); m != "" {
+			msg = m
+		}
+		return c.JSON(status, map[string]string{"error": msg})
 	}
 	return c.JSON(http.StatusBadGateway, map[string]string{"error": msg})
 }
