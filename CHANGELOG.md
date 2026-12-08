@@ -123,6 +123,15 @@
 
 ### Fixed
 
+- A GitHub issue re-import no longer drops the reporter it already recorded. The
+  backfill rebuilt the property bag without falling back to the earlier value, so
+  a response GitHub returns without a `user` (a deleted or withheld account)
+  erased `reporter`/`reporter_type`; a login that arrived without an account type
+  also erased the recorded `reporter_type`. All four writers (issue ingest, the
+  open-issue import, and both reviewer-lane paths) now go through one
+  `withReporter` helper that reads the earlier bag and carries each value the
+  delivery cannot supply.
+
 - A run-scoped durable work block now actually records the head it was written
   against. `UpsertWorkBlockForHead` stamps `head_sha` for a
   protocol/no_artifact/retryable/timeout park, but the upsert underneath it used

@@ -101,7 +101,13 @@ func (s *Service) upsertBackfilledIssue(ctx context.Context, projectID, sourceID
 	// land in the pack's initial `backlog` lane and start only on a human board
 	// move (applyIssueSource).
 	status := "ready"
-	if existing, err := s.graph.FindHeadObjectByExternalRef(ctx, projectID.String(), "GitHubIssue", ref); err == nil && existing != nil && existing.Status != nil {
+	existing, findErr := s.graph.FindHeadObjectByExternalRef(ctx, projectID.String(), "GitHubIssue", ref)
+	if findErr != nil {
+		// A read failure is not an absent item: the upsert below still creates or
+		// updates, and the reporter an earlier import wrote must survive it.
+		existing = nil
+	}
+	if existing != nil && existing.Status != nil {
 		status = *existing.Status
 	}
 	labels := make([]any, 0, len(issue.Labels))
@@ -118,13 +124,9 @@ func (s *Service) upsertBackfilledIssue(ctx context.Context, projectID, sourceID
 	}
 	// reporter is who opened the issue on GitHub, distinct from the agent
 	// assignee a board move adds. The import reads the full issue, so the author
-	// is always in the response; report it even for an item that already exists.
-	if reporter := strings.TrimSpace(issue.User.Login); reporter != "" {
-		props["reporter"] = reporter
-		if reporterType := strings.TrimSpace(issue.User.Type); reporterType != "" {
-			props["reporter_type"] = reporterType
-		}
-	}
+	// is normally in the response; withReporter keeps a recorded identity when
+	// GitHub returns the issue without one (a deleted or withheld account).
+	withReporter(props, objectProperties(existing), issue.User.Login, issue.User.Type)
 	_, _, err := s.graph.CreateOrUpdateByExternalRef(ctx, projectID, &graph.CreateGraphObjectRequest{
 		Type: "GitHubIssue", Name: &title, Status: &status, Properties: props,
 	}, nil, ref)
