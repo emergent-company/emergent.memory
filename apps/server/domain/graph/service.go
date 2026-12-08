@@ -6795,13 +6795,27 @@ func (s *Service) applyMerge(
 			// here; every other merge path writes through the repository helpers.
 			applyRelationshipWriteStampFromContext(ctx, rel)
 
+			// A HEAD on the destination key — live or tombstoned — means the target
+			// already has this edge and the clone must not be inserted. The relaxed
+			// head indexes (00354) no longer make a tombstoned HEAD a conflict, so
+			// without this probe the clone would resurrect an edge the target
+			// deliberately deleted as a second version chain.
+			occupied, err := s.repo.relationshipHeadExists(ctx, tx.Tx, projectID, targetBranchID, rel.Type, rel.SrcID, rel.DstID)
+			if err != nil {
+				return 0, fmt.Errorf("clone relationship %s: check head: %w", cid, err)
+			}
+			if occupied {
+				continue
+			}
+
 			res, err := tx.NewInsert().Model(rel).On("CONFLICT DO NOTHING").Returning("").Exec(ctx)
 			if err != nil {
 				return 0, fmt.Errorf("clone relationship %s: %w", cid, err)
 			}
 			// As on the object path: a conflict means the relationship already
-			// exists on the target and nothing was inserted, so there is no new
-			// version row to attribute a contribution to.
+			// exists on the target (a concurrent insert won the race) and nothing
+			// was inserted, so there is no new version row to attribute a
+			// contribution to.
 			if n, _ := res.RowsAffected(); n == 0 {
 				continue
 			}

@@ -3,6 +3,7 @@ package graph_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -229,19 +230,21 @@ func TestListIncludeMergedResolvesAbsorbedIDs(t *testing.T) {
 	assert.Nil(t, plain.MergedFrom, "the mapping is opt-in with include_merged")
 }
 
-// TestRepairRelationshipEndpointsRepointsAndSkipsCollisions pins the one-shot
-// repair: a dangling endpoint is repointed to the live canonical, a repoint that
-// would duplicate an existing live edge is counted and left alone (the unique
-// head index does not exempt tombstones, so the duplicate cannot be retired by
-// versioning), an endpoint with no ledger target is counted unresolved, and a dry
-// run reports the same plan without writing.
+// TestRepairRelationshipEndpointsRepointsAndFoldsDuplicates pins the one-shot
+// repair under the tombstone-exempt head index (00354): a dangling endpoint is
+// repointed to the live canonical, a repoint that would land on a key another
+// live head already holds is folded — the head on the destination key is retired
+// with a tombstone and the dangling row is repointed onto it, so the duplicate
+// pair becomes one live edge — an endpoint with no ledger target is counted
+// unresolved, and a dry run reports the same plan without writing.
 //
-// The fixture is paged two rows at a time and the last page's duplicate targets a
-// key the FIRST page claimed, so the collision bookkeeping has to carry across
+// The fixture is paged two rows at a time, and a later page's duplicate targets a
+// key the FIRST page claimed, so the fold bookkeeping has to carry across
 // batches: were an earlier repoint forgotten, that page would issue an UPDATE
-// onto a key a live head already holds and abort on
-// uq_graph_relationships_head_main instead of counting it.
-func TestRepairRelationshipEndpointsRepointsAndSkipsCollisions(t *testing.T) {
+// onto a key a live head already holds. The fold also has to retire a row this
+// run repointed itself on an earlier page, which is the case a "skip the
+// incumbent" shortcut would miss.
+func TestRepairRelationshipEndpointsRepointsAndFoldsDuplicates(t *testing.T) {
 	ctx, db, repo, svc, projectID := setupProvenanceTest(t)
 
 	srcBranch := &graph.Branch{ID: uuid.New(), ProjectID: projectID, Name: "rel-endpoint-repair"}
@@ -256,7 +259,7 @@ func TestRepairRelationshipEndpointsRepointsAndSkipsCollisions(t *testing.T) {
 	absorbedB := seedAbsorbedBranchObject(t, ctx, db, projectID, srcBranch.ID,
 		"Organization", "repair-b", "Repair B", collidingTarget)
 	// A second branch-local duplicate of Repair A, so two dangling rows target the
-	// same live key: the first repoint claims it, the second is a collision.
+	// same live key: the first repoint claims it, the second is a fold.
 	absorbedD := seedAbsorbedBranchObject(t, ctx, db, projectID, srcBranch.ID,
 		"Organization", "repair-d", "Repair A again", repointedTarget)
 	// No object and no ledger pointer anywhere: the ledger cannot repair this one.
@@ -271,24 +274,25 @@ func TestRepairRelationshipEndpointsRepointsAndSkipsCollisions(t *testing.T) {
 		uuid.MustParse("00000000-0000-4000-8000-000000000004"),
 		uuid.MustParse("00000000-0000-4000-8000-000000000005"),
 	}
-	// 1: repointable. 2: already-correct head the duplicate would collide with.
-	// 3: collides with row 2. 4: collides with the key row 1 claims. 5: orphan.
-	seedRelHead(t, ctx, db, projectID, edgeIDs[0], uuid.New(), subject, absorbedA,
+	canonIDs := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}
+	// 1: repointable. 2: already-correct head row 3 duplicates. 3: folds into row
+	// 2. 4: duplicates the key row 1 claimed. 5: orphan.
+	seedRelHead(t, ctx, db, projectID, edgeIDs[0], canonIDs[0], subject, absorbedA,
 		nil, "made_by", `{}`, []byte("repair-a"))
-	seedRelHead(t, ctx, db, projectID, edgeIDs[1], uuid.New(), subject, collidingTarget,
+	seedRelHead(t, ctx, db, projectID, edgeIDs[1], canonIDs[1], subject, collidingTarget,
 		nil, "made_by", `{}`, []byte("repair-correct"))
-	seedRelHead(t, ctx, db, projectID, edgeIDs[2], uuid.New(), subject, absorbedB,
+	seedRelHead(t, ctx, db, projectID, edgeIDs[2], canonIDs[2], subject, absorbedB,
 		nil, "made_by", `{}`, []byte("repair-b"))
-	seedRelHead(t, ctx, db, projectID, edgeIDs[3], uuid.New(), subject, absorbedD,
+	seedRelHead(t, ctx, db, projectID, edgeIDs[3], canonIDs[3], subject, absorbedD,
 		nil, "made_by", `{}`, []byte("repair-d"))
-	seedRelHead(t, ctx, db, projectID, edgeIDs[4], uuid.New(), subject, orphan,
+	seedRelHead(t, ctx, db, projectID, edgeIDs[4], canonIDs[4], subject, orphan,
 		nil, "mentions", `{}`, []byte("repair-orphan"))
 
 	dry, err := repo.RepairRelationshipEndpoints(ctx, projectID, true, 2)
 	require.NoError(t, err)
 	assert.Equal(t, int64(5), dry.Scanned)
 	assert.Equal(t, int64(1), dry.Repointed)
-	assert.Equal(t, int64(2), dry.Collisions)
+	assert.Equal(t, int64(2), dry.Folded)
 	assert.Equal(t, int64(1), dry.Unresolved, "an endpoint with no ledger target is reported, not hidden")
 
 	// A dry run writes nothing.
@@ -303,14 +307,10 @@ func TestRepairRelationshipEndpointsRepointsAndSkipsCollisions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, dry.Scanned, applied.Scanned)
 	assert.Equal(t, dry.Repointed, applied.Repointed)
-	assert.Equal(t, dry.Collisions, applied.Collisions)
+	assert.Equal(t, dry.Folded, applied.Folded)
 	assert.Equal(t, dry.Unresolved, applied.Unresolved)
 
-	var repointed, colliding, crossBatch, orphanDst uuid.UUID
-	require.NoError(t, db.NewRaw(`
-		SELECT dst_id FROM kb.graph_relationships
-		WHERE project_id = ? AND id = ?`,
-		projectID, edgeIDs[0]).Scan(ctx, &repointed))
+	var colliding, crossBatch, orphanDst, retiredRepoint uuid.UUID
 	require.NoError(t, db.NewRaw(`
 		SELECT dst_id FROM kb.graph_relationships
 		WHERE project_id = ? AND id = ?`,
@@ -323,8 +323,51 @@ func TestRepairRelationshipEndpointsRepointsAndSkipsCollisions(t *testing.T) {
 		SELECT dst_id FROM kb.graph_relationships
 		WHERE project_id = ? AND id = ?`,
 		projectID, edgeIDs[4]).Scan(ctx, &orphanDst))
-	assert.Equal(t, repointedTarget, repointed, "the safe dangling edge is repointed")
-	assert.Equal(t, absorbedB, colliding, "the colliding edge is left for the follow-up")
-	assert.Equal(t, absorbedD, crossBatch, "a key claimed on an earlier page is not taken twice")
+	require.NoError(t, db.NewRaw(`
+		SELECT dst_id FROM kb.graph_relationships
+		WHERE project_id = ? AND canonical_id = ? AND supersedes_id IS NULL`,
+		projectID, canonIDs[0]).Scan(ctx, &retiredRepoint))
+	assert.Equal(t, repointedTarget, retiredRepoint,
+		"the retired head keeps the endpoint it had on the key the fold freed")
+	assert.Equal(t, collidingTarget, colliding, "the folding duplicate takes the destination key")
+	assert.Equal(t, repointedTarget, crossBatch,
+		"a key claimed on an earlier page is folded, not taken twice")
 	assert.Equal(t, orphan, orphanDst, "an unresolvable edge is left exactly as it was")
+
+	// The rows that held the two destination keys are retired with a tombstone
+	// version of their own chain, marked with the fold reason.
+	for _, canon := range []uuid.UUID{canonIDs[0], canonIDs[1]} {
+		var head struct {
+			DeletedAt *time.Time
+			Reason    *string
+		}
+		require.NoError(t, db.NewRaw(`
+			SELECT deleted_at, delete_reason FROM kb.graph_relationships
+			WHERE project_id = ? AND canonical_id = ? AND supersedes_id IS NULL`,
+			projectID, canon).Scan(ctx, &head.DeletedAt, &head.Reason))
+		assert.NotNil(t, head.DeletedAt, "the retired duplicate must end its chain in a tombstone")
+		require.NotNil(t, head.Reason)
+		assert.Contains(t, *head.Reason, "folded", "the fold is auditable from the tombstone")
+	}
+
+	// One live head per destination key, and the lost row is not live anywhere.
+	for _, dst := range []uuid.UUID{collidingTarget, repointedTarget} {
+		var live int
+		require.NoError(t, db.NewRaw(`
+			SELECT count(*) FROM kb.graph_relationships
+			WHERE project_id = ? AND branch_id IS NULL AND type = 'made_by'
+			  AND src_id = ? AND dst_id = ? AND supersedes_id IS NULL
+			  AND deleted_at IS NULL`,
+			projectID, subject, dst).Scan(ctx, &live))
+		assert.Equal(t, 1, live, "a fold must leave exactly one live head on the key")
+	}
+
+	// Re-running is safe and idempotent: the repointed rows resolve to themselves
+	// and the fold leaves no live duplicate behind.
+	again, err := repo.RepairRelationshipEndpoints(ctx, projectID, false, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), again.Scanned)
+	assert.Zero(t, again.Repointed)
+	assert.Zero(t, again.Folded)
+	assert.Equal(t, int64(1), again.Unresolved)
 }
