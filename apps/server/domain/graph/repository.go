@@ -236,20 +236,25 @@ func validActorType(t string) bool {
 
 // ListParams contains parameters for listing graph objects.
 type ListParams struct {
-	ProjectID       uuid.UUID
-	BranchID        *uuid.UUID
-	Type            *string  // Single type filter
-	Types           []string // Multiple types
-	Label           *string  // Single label filter
-	Labels          []string // Multiple labels
-	Status          *string
-	Key             *string
-	IncludeDeleted  bool
-	Limit           int
-	Cursor          *string
-	Order           string             // "asc" or "desc" (default: "desc")
-	RelatedToID     *uuid.UUID         // Filter by related object
-	IDs             []uuid.UUID        // Filter by specific IDs
+	ProjectID      uuid.UUID
+	BranchID       *uuid.UUID
+	Type           *string  // Single type filter
+	Types          []string // Multiple types
+	Label          *string  // Single label filter
+	Labels         []string // Multiple labels
+	Status         *string
+	Key            *string
+	IncludeDeleted bool
+	Limit          int
+	Cursor         *string
+	Order          string      // "asc" or "desc" (default: "desc")
+	RelatedToID    *uuid.UUID  // Filter by related object
+	IDs            []uuid.UUID // Filter by specific IDs
+	// IncludeMerged lets an ids lookup also return the canonical an id was
+	// absorbed into, when the id itself has no live HEAD on the branch. It is
+	// opt-in because a caller that is deliberately probing for an id's absence
+	// must not suddenly see the survivor; the label-resolution reads set it.
+	IncludeMerged   bool
 	Keys            []string           // Filter by specific keys (comma-separated `keys` query param)
 	ExtractionJobID *uuid.UUID         // Filter by extraction job
 	PropertyFilters []PropertyFilter   // JSONB property filters
@@ -430,9 +435,34 @@ func (r *Repository) buildObjectBaseQueryWith(ctx context.Context, db bun.IDB, p
 		q = q.Where(predicate, args...)
 	}
 
-	// Filter by specific IDs (accepts both physical id and canonical_id)
+	// Filter by specific IDs (accepts both physical id and canonical_id). With
+	// IncludeMerged an id that was absorbed into another canonical also matches
+	// the survivor, so a relationship row that still carries a branch-local
+	// endpoint renders with the entity's name and type instead of a bare id.
 	if len(params.IDs) > 0 {
-		q = q.Where("(id IN (?) OR canonical_id IN (?))", bun.In(params.IDs), bun.In(params.IDs))
+		ids := params.IDs
+		if params.IncludeMerged {
+			resolved, err := r.ResolveCanonicalIDsOnBranch(ctx, db, params.ProjectID, params.BranchID, ids)
+			if err != nil {
+				return nil, err
+			}
+			seen := make(map[uuid.UUID]bool, len(ids)+len(resolved))
+			merged := make([]uuid.UUID, 0, len(ids)+len(resolved))
+			for _, id := range ids {
+				if !seen[id] {
+					seen[id] = true
+					merged = append(merged, id)
+				}
+			}
+			for _, id := range resolved {
+				if !seen[id] {
+					seen[id] = true
+					merged = append(merged, id)
+				}
+			}
+			ids = merged
+		}
+		q = q.Where("(id IN (?) OR canonical_id IN (?))", bun.In(ids), bun.In(ids))
 	}
 
 	// Support both single type and multiple types
@@ -1010,6 +1040,106 @@ func (r *Repository) ResolveMergeTarget(ctx context.Context, db bun.IDB, project
 	}
 	return uuid.Nil, apperror.NewInternal(fmt.Sprintf(
 		"merge ledger chain from canonical %s exceeds %d hops", canonicalID, maxMergeTargetHops), nil)
+}
+
+// ledgerResolution is one row of ResolveCanonicalIDsOnBranch's result set.
+type ledgerResolution struct {
+	FromID uuid.UUID `bun:"from_id"`
+	Cur    uuid.UUID `bun:"cur"`
+	Depth  int       `bun:"depth"`
+}
+
+// ResolveCanonicalIDsOnBranch maps each requested canonical id to the canonical
+// that has a live HEAD on branchID (nil = main), following
+// kb.graph_objects.merged_to_canonical_id when the id itself has none.
+//
+// A requested id that already has a live HEAD on the branch resolves to itself.
+// An id with no live HEAD and no ledger pointer — or a ledger chain that ends on
+// a tombstone — is absent from the result, so the caller keeps the original id
+// exactly as it did before this helper existed. A pointer cycle, or a chain
+// longer than maxMergeTargetHops, never resolves (and is not an error here: the
+// caller is repairing or reading, not repairing a corrupt ledger).
+//
+// The live-HEAD check is scoped to branchID; the ledger walk is not. A merge
+// stamps merged_to_canonical_id on the SOURCE row, which lives on the source
+// branch, so limiting the walk to the target branch would miss exactly the
+// pointer this helper exists to follow. Scoping the live check (rather than the
+// walk) is also what makes a branch→branch merge safe: an endpoint that is still
+// live on the target resolves to itself at depth 0 and the walk never runs.
+//
+// It is the batch sibling of ResolveMergeTarget. A branch merge that clones an
+// entity mints a new canonical on the target and stamps the ledger on the source
+// row; a relationship that still carries the source's branch-local canonical (a
+// re-merge of the same branch, or an endpoint moved by a later consolidation)
+// has to be repointed at that clone, or the target branch holds an edge whose
+// endpoint it cannot read.
+func (r *Repository) ResolveCanonicalIDsOnBranch(ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	seed := make([]string, len(ids))
+	for i, id := range ids {
+		seed[i] = id.String()
+	}
+	var rows []ledgerResolution
+	err := db.NewRaw(`
+		WITH RECURSIVE walk AS (
+			SELECT s.cid AS from_id, s.cid AS cur, 0 AS depth,
+			       NULL::uuid AS branch_id, NULL::uuid AS row_id,
+			       NULL::uuid AS root_branch, NULL::uuid AS root_id
+			FROM unnest(string_to_array(?, ',')::uuid[]) AS s(cid)
+			UNION ALL
+			SELECT w.from_id, g.merged_to_canonical_id, w.depth + 1, g.branch_id, g.id,
+			       CASE WHEN w.depth = 0 THEN g.branch_id ELSE w.root_branch END,
+			       CASE WHEN w.depth = 0 THEN g.id ELSE w.root_id END
+			FROM walk w
+			JOIN kb.graph_objects g
+			  ON g.project_id = ?
+			 AND g.canonical_id = w.cur
+			 AND g.supersedes_id IS NULL
+			 AND g.merged_to_canonical_id IS NOT NULL
+			WHERE w.depth < ?
+		)
+		SELECT w.from_id, w.cur, w.depth
+		FROM walk w
+		WHERE EXISTS (
+			SELECT 1 FROM kb.graph_objects h
+			WHERE h.project_id = ?
+			  AND h.canonical_id = w.cur
+			  AND h.supersedes_id IS NULL
+			  AND h.deleted_at IS NULL
+			  AND h.branch_id IS NOT DISTINCT FROM ?
+		)
+		-- One canonical can hold pointer rows on more than one branch: a nested
+		-- branch forks object rows preserving canonical_id, and each branch's
+		-- rows can be merged separately, so the walk fans out. Break that tie the
+		-- way ResolveMergeTarget does -- main (NULL) first, then row id, decided
+		-- by the FIRST hop -- so the batch form cannot pick a different survivor
+		-- than the single-id form.
+		ORDER BY w.from_id, w.depth, w.root_branch ASC NULLS FIRST, w.root_id ASC,
+		         w.branch_id ASC NULLS FIRST, w.row_id ASC`,
+		strings.Join(seed, ","), projectID, maxMergeTargetHops, projectID, branchID,
+	).Scan(ctx, &rows)
+	if err != nil {
+		r.log.Error("failed to resolve canonical ids through the merge ledger",
+			logger.Error(err), slog.String("project_id", projectID.String()))
+		return nil, apperror.NewInternal("failed to resolve canonical ids through the merge ledger", err)
+	}
+	out := make(map[uuid.UUID]uuid.UUID, len(rows))
+	for _, row := range rows {
+		if _, ok := out[row.FromID]; ok {
+			continue // ordered by depth: the shallowest live canonical wins
+		}
+		out[row.FromID] = row.Cur
+	}
+	return out, nil
+}
+
+// ResolveCanonicalIDs is ResolveCanonicalIDsOnBranch against the repository's own
+// connection: the read path's entry point (a write path inside a transaction
+// calls the OnBranch form with its tx).
+func (r *Repository) ResolveCanonicalIDs(ctx context.Context, projectID uuid.UUID, branchID *uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	return r.ResolveCanonicalIDsOnBranch(ctx, r.db, projectID, branchID, ids)
 }
 
 // initGraphObject sets default fields on a new (version 1) GraphObject.

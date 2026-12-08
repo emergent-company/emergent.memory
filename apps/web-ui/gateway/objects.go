@@ -2576,7 +2576,7 @@ func (s *Server) loadRelatedObjects(ctx context.Context, obj *GraphObject, edges
 	if len(ids) == 0 {
 		return nil
 	}
-	objects, err := s.memory.ListGraphObjects(ctx, obj.BranchID, "", ids)
+	objects, err := s.memory.ListGraphObjectsIncludingMerged(ctx, obj.BranchID, ids)
 	captureError(err)
 	return objects
 }

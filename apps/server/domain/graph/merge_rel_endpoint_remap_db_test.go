@@ -1,0 +1,330 @@
+package graph_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
+
+	"github.com/emergent-company/emergent.memory/domain/graph"
+)
+
+// seedBranchObject inserts an object that exists only on srcBranch, so a merge
+// fixture holds a branch-created canonical distinct from the main entity's.
+func seedBranchObject(t *testing.T, ctx context.Context, db bun.IDB, projectID, srcBranch uuid.UUID, typ, key, name string) uuid.UUID {
+	t.Helper()
+	canonicalID := uuid.New()
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO kb.graph_objects
+			(id, project_id, branch_id, canonical_id, supersedes_id, version, type, name, key,
+			 properties, content_hash, created_at, updated_at)
+		VALUES (?, ?, ?, ?, NULL, 1, ?, ?, ?, '{}'::jsonb, ?, NOW(), NOW())`,
+		uuid.New(), projectID, srcBranch, canonicalID, typ, name, key, []byte(key))
+	require.NoError(t, err)
+	return canonicalID
+}
+
+// seedAbsorbedBranchObject creates an object on srcBranch and stamps the merge
+// ledger on it, so it looks exactly like an object a previous merge pass already
+// cloned to the target under targetCanonical.
+func seedAbsorbedBranchObject(t *testing.T, ctx context.Context, db bun.IDB, projectID, srcBranch uuid.UUID, typ, key, name string, targetCanonical uuid.UUID) uuid.UUID {
+	t.Helper()
+	canonicalID := seedBranchObject(t, ctx, db, projectID, srcBranch, typ, key, name)
+	_, err := db.ExecContext(ctx, `
+		UPDATE kb.graph_objects SET merged_to_canonical_id = ?
+		WHERE canonical_id = ? AND branch_id = ? AND supersedes_id IS NULL`,
+		targetCanonical, canonicalID, srcBranch)
+	require.NoError(t, err)
+	return canonicalID
+}
+
+// seedMainCanonicalRow inserts a live main-branch object whose canonical id is
+// fixed by the fixture, so a test can control the order in which the merge ledger
+// tie-break has to choose.
+func seedMainCanonicalRow(t *testing.T, ctx context.Context, db bun.IDB, projectID, canonical uuid.UUID, key string) uuid.UUID {
+	t.Helper()
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO kb.graph_objects
+			(id, project_id, branch_id, canonical_id, supersedes_id, version, type, name, key,
+			 properties, content_hash, created_at, updated_at)
+		VALUES (?, ?, NULL, ?, NULL, 1, 'Organization', ?, ?, '{}'::jsonb, ?, NOW(), NOW())`,
+		canonical, projectID, canonical, key, key, []byte(key))
+	require.NoError(t, err)
+	return canonical
+}
+
+// seedLedgerPointerRow inserts a HEAD row for canonicalID on branchID (nil =
+// main) carrying only the merge ledger pointer to target. A nested branch forks
+// object rows preserving canonical_id, so one canonical can hold the pointer on
+// more than one branch — the fan-out the tie-break has to resolve.
+func seedLedgerPointerRow(t *testing.T, ctx context.Context, db bun.IDB, projectID uuid.UUID, branchID *uuid.UUID, canonicalID, target uuid.UUID, key string) {
+	t.Helper()
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO kb.graph_objects
+			(id, project_id, branch_id, canonical_id, supersedes_id, version, type, name, key,
+			 properties, content_hash, created_at, updated_at, deleted_at, merged_to_canonical_id)
+		VALUES (?, ?, ?, ?, NULL, 1, 'Organization', ?, ?, '{}'::jsonb, ?, NOW(), NOW(), NOW(), ?)`,
+		uuid.New(), projectID, branchID, canonicalID, key, key, []byte(key), target)
+	require.NoError(t, err)
+}
+
+// TestMergeRelationshipEndpointsFollowTheMergeLedger is the regression test for
+// a re-merge of the same branch cloning a relationship whose endpoint a prior
+// pass had already absorbed.
+//
+// Before the fix, applyMerge's canonicalIDMap only covered decisions taken in the
+// current pass: an object already stamped by the merge ledger classifies as
+// "merged" (no object write, no mapping), so the relationship clone copied the
+// source's branch-local canonical verbatim into a main-branch row. Main could not
+// read that canonical, and the object page rendered the endpoint as a bare "#id"
+// with no name or type.
+func TestMergeRelationshipEndpointsFollowTheMergeLedger(t *testing.T) {
+	ctx, db, repo, svc, projectID := setupProvenanceTest(t)
+
+	srcBranch := &graph.Branch{ID: uuid.New(), ProjectID: projectID, Name: "rel-endpoint-src"}
+	require.NoError(t, repo.CreateBranch(ctx, srcBranch))
+
+	// Main carries the live entities the page is about.
+	reki := seedObject(t, ctx, svc, projectID, "Product", "reki", "Reki", nil)
+	huma := seedObject(t, ctx, svc, projectID, "Organization", "huma", "Huma", nil)
+
+	// The branch has a second, branch-local Huma that a previous merge pass
+	// already absorbed into the main canonical.
+	branchHuma := seedAbsorbedBranchObject(t, ctx, db, projectID, srcBranch.ID,
+		"Organization", "huma", "Huma", huma)
+
+	// A relationship the branch created against its local Huma.
+	seedRelHead(t, ctx, db, projectID, uuid.New(), uuid.New(), reki, branchHuma,
+		&srcBranch.ID, "made_by", `{}`, []byte("rel-endpoint-branch-hash"))
+
+	_, err := svc.MergeBranch(ctx, projectID, nil, &graph.BranchMergeRequest{
+		SourceBranchID: srcBranch.ID,
+		Execute:        true,
+		Policy:         "enrich_no_sim",
+	})
+	require.NoError(t, err)
+
+	var dangling int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.graph_relationships
+		WHERE project_id = ? AND branch_id IS NULL AND supersedes_id IS NULL
+		  AND (src_id = ? OR dst_id = ?)`,
+		projectID, branchHuma, branchHuma).Scan(ctx, &dangling))
+	assert.Zero(t, dangling,
+		"a re-merge must not clone an absorbed branch-local endpoint onto main")
+
+	var cloned int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.graph_relationships
+		WHERE project_id = ? AND branch_id IS NULL AND supersedes_id IS NULL
+		  AND type = 'made_by' AND src_id = ? AND dst_id = ?`,
+		projectID, reki, huma).Scan(ctx, &cloned))
+	assert.Equal(t, 1, cloned,
+		"the cloned relationship must point at the canonical that is live on main")
+}
+
+// TestResolveCanonicalIDsOnBranchFollowsChains pins the resolver the merge write
+// path and the repair command share: it walks a multi-hop ledger (a survivor that
+// was itself absorbed later), scopes only the live-HEAD check to the branch, and
+// leaves an id with no live head and no pointer unresolved.
+func TestResolveCanonicalIDsOnBranchFollowsChains(t *testing.T) {
+	ctx, db, repo, svc, projectID := setupProvenanceTest(t)
+
+	srcBranch := &graph.Branch{ID: uuid.New(), ProjectID: projectID, Name: "rel-endpoint-chain"}
+	require.NoError(t, repo.CreateBranch(ctx, srcBranch))
+
+	// Only the end of the chain is live on main.
+	survivor := seedObject(t, ctx, svc, projectID, "Organization", "survivor", "Survivor", nil)
+	// P was absorbed into B, and B was itself absorbed into the survivor.
+	intermediate := seedAbsorbedBranchObject(t, ctx, db, projectID, srcBranch.ID,
+		"Organization", "intermediate", "Intermediate", survivor)
+	leaf := seedAbsorbedBranchObject(t, ctx, db, projectID, srcBranch.ID,
+		"Organization", "leaf", "Leaf", intermediate)
+	orphan := uuid.New()
+
+	resolved, err := repo.ResolveCanonicalIDsOnBranch(ctx, db, projectID, nil,
+		[]uuid.UUID{leaf, intermediate, survivor, orphan})
+	require.NoError(t, err)
+
+	assert.Equal(t, survivor, resolved[leaf], "a two-hop ledger must resolve to the live end")
+	assert.Equal(t, survivor, resolved[intermediate])
+	assert.Equal(t, survivor, resolved[survivor], "a live id resolves to itself")
+	_, ok := resolved[orphan]
+	assert.False(t, ok, "an id with no live head and no pointer stays unresolved")
+}
+
+// TestResolveCanonicalIDsOnBranchAgreesWithResolveMergeTarget pins the fan-out
+// tie-break: one canonical can carry the merge pointer on more than one branch,
+// because a nested branch forks object rows preserving canonical_id and each
+// fork's rows are merged separately. The two pointers lead to different live
+// entities, so the choice has to be the one ResolveMergeTarget makes (main first)
+// rather than whichever uuid happens to sort first as text — a batch resolver that
+// disagrees with the single-id form silently links an edge to the wrong object.
+func TestResolveCanonicalIDsOnBranchAgreesWithResolveMergeTarget(t *testing.T) {
+	ctx, db, repo, _, projectID := setupProvenanceTest(t)
+
+	branch := &graph.Branch{ID: uuid.New(), ProjectID: projectID, Name: "rel-endpoint-fanout"}
+	require.NoError(t, repo.CreateBranch(ctx, branch))
+
+	// Fixed ids: the branch-pointer target sorts BEFORE the main-pointer target as
+	// uuid text, so ordering by the pointer's target alone picks the branch
+	// survivor and disagrees with ResolveMergeTarget.
+	absorbed := uuid.MustParse("11111111-1111-4111-8111-111111111111")
+	fromBranch := uuid.MustParse("22222222-2222-4222-8222-222222222222")
+	fromMain := uuid.MustParse("33333333-3333-4333-8333-333333333333")
+
+	seedMainCanonicalRow(t, ctx, db, projectID, fromBranch, "fanout-branch")
+	seedMainCanonicalRow(t, ctx, db, projectID, fromMain, "fanout-main")
+	seedLedgerPointerRow(t, ctx, db, projectID, nil, absorbed, fromMain, "fanout-main-pointer")
+	seedLedgerPointerRow(t, ctx, db, projectID, &branch.ID, absorbed, fromBranch, "fanout-branch-pointer")
+
+	want, err := repo.ResolveMergeTarget(ctx, db, projectID, absorbed)
+	require.NoError(t, err)
+	require.Equal(t, fromMain, want, "the single-id form prefers the pointer on main")
+
+	got, err := repo.ResolveCanonicalIDsOnBranch(ctx, db, projectID, nil,
+		[]uuid.UUID{absorbed, fromMain, fromBranch})
+	require.NoError(t, err)
+	assert.Equal(t, want, got[absorbed],
+		"the batch form must break the fan-out exactly as the single-id form does")
+	assert.Equal(t, fromMain, got[fromMain], "a live id resolves to itself")
+	assert.Equal(t, fromBranch, got[fromBranch], "a live id resolves to itself")
+}
+
+// TestListIncludeMergedResolvesAbsorbedIDs pins the read-side mitigation: an
+// ids lookup that names a canonical absorbed by a merge returns the survivor only
+// when IncludeMerged is set, so a relationship row still carrying a branch-local
+// endpoint resolves to the live entity instead of a bare id.
+func TestListIncludeMergedResolvesAbsorbedIDs(t *testing.T) {
+	ctx, db, repo, svc, projectID := setupProvenanceTest(t)
+
+	srcBranch := &graph.Branch{ID: uuid.New(), ProjectID: projectID, Name: "rel-endpoint-list"}
+	require.NoError(t, repo.CreateBranch(ctx, srcBranch))
+
+	survivor := seedObject(t, ctx, svc, projectID, "Organization", "list-survivor", "Survivor", nil)
+	absorbed := seedAbsorbedBranchObject(t, ctx, db, projectID, srcBranch.ID,
+		"Organization", "list-absorbed", "Absorbed", survivor)
+
+	exact, err := repo.List(ctx, graph.ListParams{ProjectID: projectID, IDs: []uuid.UUID{absorbed}, Limit: 100})
+	require.NoError(t, err)
+	assert.Empty(t, exact, "without include_merged an absorbed id must not match")
+
+	merged, err := repo.List(ctx, graph.ListParams{ProjectID: projectID, IDs: []uuid.UUID{absorbed}, Limit: 100, IncludeMerged: true})
+	require.NoError(t, err)
+	require.Len(t, merged, 1)
+	assert.Equal(t, survivor, merged[0].CanonicalID)
+
+	// The service names the mapping, so a caller holding the old id (a
+	// relationship row written before the merge fix) can resolve the id it asked
+	// about rather than guessing by elimination.
+	resp, err := svc.List(ctx, graph.ListParams{ProjectID: projectID, IDs: []uuid.UUID{absorbed}, Limit: 100, IncludeMerged: true})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{absorbed.String(): survivor.String()}, resp.MergedFrom)
+
+	plain, err := svc.List(ctx, graph.ListParams{ProjectID: projectID, IDs: []uuid.UUID{absorbed}, Limit: 100})
+	require.NoError(t, err)
+	assert.Nil(t, plain.MergedFrom, "the mapping is opt-in with include_merged")
+}
+
+// TestRepairRelationshipEndpointsRepointsAndSkipsCollisions pins the one-shot
+// repair: a dangling endpoint is repointed to the live canonical, a repoint that
+// would duplicate an existing live edge is counted and left alone (the unique
+// head index does not exempt tombstones, so the duplicate cannot be retired by
+// versioning), an endpoint with no ledger target is counted unresolved, and a dry
+// run reports the same plan without writing.
+//
+// The fixture is paged two rows at a time and the last page's duplicate targets a
+// key the FIRST page claimed, so the collision bookkeeping has to carry across
+// batches: were an earlier repoint forgotten, that page would issue an UPDATE
+// onto a key a live head already holds and abort on
+// uq_graph_relationships_head_main instead of counting it.
+func TestRepairRelationshipEndpointsRepointsAndSkipsCollisions(t *testing.T) {
+	ctx, db, repo, svc, projectID := setupProvenanceTest(t)
+
+	srcBranch := &graph.Branch{ID: uuid.New(), ProjectID: projectID, Name: "rel-endpoint-repair"}
+	require.NoError(t, repo.CreateBranch(ctx, srcBranch))
+
+	subject := seedObject(t, ctx, svc, projectID, "Product", "repair-subject", "Subject", nil)
+	repointedTarget := seedObject(t, ctx, svc, projectID, "Organization", "repair-a", "Repair A", nil)
+	collidingTarget := seedObject(t, ctx, svc, projectID, "Organization", "repair-b", "Repair B", nil)
+
+	absorbedA := seedAbsorbedBranchObject(t, ctx, db, projectID, srcBranch.ID,
+		"Organization", "repair-a", "Repair A", repointedTarget)
+	absorbedB := seedAbsorbedBranchObject(t, ctx, db, projectID, srcBranch.ID,
+		"Organization", "repair-b", "Repair B", collidingTarget)
+	// A second branch-local duplicate of Repair A, so two dangling rows target the
+	// same live key: the first repoint claims it, the second is a collision.
+	absorbedD := seedAbsorbedBranchObject(t, ctx, db, projectID, srcBranch.ID,
+		"Organization", "repair-d", "Repair A again", repointedTarget)
+	// No object and no ledger pointer anywhere: the ledger cannot repair this one.
+	orphan := uuid.New()
+
+	// Ascending ids fix the page order the counting depends on: rows 1-2 are page
+	// one, rows 3-4 page two, row 5 page three.
+	edgeIDs := []uuid.UUID{
+		uuid.MustParse("00000000-0000-4000-8000-000000000001"),
+		uuid.MustParse("00000000-0000-4000-8000-000000000002"),
+		uuid.MustParse("00000000-0000-4000-8000-000000000003"),
+		uuid.MustParse("00000000-0000-4000-8000-000000000004"),
+		uuid.MustParse("00000000-0000-4000-8000-000000000005"),
+	}
+	// 1: repointable. 2: already-correct head the duplicate would collide with.
+	// 3: collides with row 2. 4: collides with the key row 1 claims. 5: orphan.
+	seedRelHead(t, ctx, db, projectID, edgeIDs[0], uuid.New(), subject, absorbedA,
+		nil, "made_by", `{}`, []byte("repair-a"))
+	seedRelHead(t, ctx, db, projectID, edgeIDs[1], uuid.New(), subject, collidingTarget,
+		nil, "made_by", `{}`, []byte("repair-correct"))
+	seedRelHead(t, ctx, db, projectID, edgeIDs[2], uuid.New(), subject, absorbedB,
+		nil, "made_by", `{}`, []byte("repair-b"))
+	seedRelHead(t, ctx, db, projectID, edgeIDs[3], uuid.New(), subject, absorbedD,
+		nil, "made_by", `{}`, []byte("repair-d"))
+	seedRelHead(t, ctx, db, projectID, edgeIDs[4], uuid.New(), subject, orphan,
+		nil, "mentions", `{}`, []byte("repair-orphan"))
+
+	dry, err := repo.RepairRelationshipEndpoints(ctx, projectID, true, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), dry.Scanned)
+	assert.Equal(t, int64(1), dry.Repointed)
+	assert.Equal(t, int64(2), dry.Collisions)
+	assert.Equal(t, int64(1), dry.Unresolved, "an endpoint with no ledger target is reported, not hidden")
+
+	// A dry run writes nothing.
+	var before uuid.UUID
+	require.NoError(t, db.NewRaw(`
+		SELECT dst_id FROM kb.graph_relationships
+		WHERE project_id = ? AND id = ?`,
+		projectID, edgeIDs[0]).Scan(ctx, &before))
+	assert.Equal(t, absorbedA, before)
+
+	applied, err := repo.RepairRelationshipEndpoints(ctx, projectID, false, 2)
+	require.NoError(t, err)
+	assert.Equal(t, dry.Scanned, applied.Scanned)
+	assert.Equal(t, dry.Repointed, applied.Repointed)
+	assert.Equal(t, dry.Collisions, applied.Collisions)
+	assert.Equal(t, dry.Unresolved, applied.Unresolved)
+
+	var repointed, colliding, crossBatch, orphanDst uuid.UUID
+	require.NoError(t, db.NewRaw(`
+		SELECT dst_id FROM kb.graph_relationships
+		WHERE project_id = ? AND id = ?`,
+		projectID, edgeIDs[0]).Scan(ctx, &repointed))
+	require.NoError(t, db.NewRaw(`
+		SELECT dst_id FROM kb.graph_relationships
+		WHERE project_id = ? AND id = ?`,
+		projectID, edgeIDs[2]).Scan(ctx, &colliding))
+	require.NoError(t, db.NewRaw(`
+		SELECT dst_id FROM kb.graph_relationships
+		WHERE project_id = ? AND id = ?`,
+		projectID, edgeIDs[3]).Scan(ctx, &crossBatch))
+	require.NoError(t, db.NewRaw(`
+		SELECT dst_id FROM kb.graph_relationships
+		WHERE project_id = ? AND id = ?`,
+		projectID, edgeIDs[4]).Scan(ctx, &orphanDst))
+	assert.Equal(t, repointedTarget, repointed, "the safe dangling edge is repointed")
+	assert.Equal(t, absorbedB, colliding, "the colliding edge is left for the follow-up")
+	assert.Equal(t, absorbedD, crossBatch, "a key claimed on an earlier page is not taken twice")
+	assert.Equal(t, orphan, orphanDst, "an unresolvable edge is left exactly as it was")
+}

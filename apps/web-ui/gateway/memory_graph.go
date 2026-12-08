@@ -208,6 +208,20 @@ func (m *MemoryClient) LookupGraphObjectByKey(ctx context.Context, typeFilter, k
 // filtered by type or ids. Empty branchID omits the branch filter (main
 // branch); empty typeFilter omits the type filter; ids may be empty.
 func (m *MemoryClient) ListGraphObjects(ctx context.Context, branchID, typeFilter string, ids []string) ([]GraphObject, error) {
+	return m.listGraphObjects(ctx, branchID, typeFilter, ids, false)
+}
+
+// ListGraphObjectsIncludingMerged lists the objects named by ids, and also the
+// canonical an id was absorbed into when the id itself has no object on the
+// branch. It sets include_merged=true, which makes the server follow
+// kb.graph_objects.merged_to_canonical_id for an unmatched id, so a relationship
+// row still carrying a branch-local endpoint from a pre-fix merge resolves to
+// the live entity rather than rendering as a bare "#id".
+func (m *MemoryClient) ListGraphObjectsIncludingMerged(ctx context.Context, branchID string, ids []string) ([]GraphObject, error) {
+	return m.listGraphObjects(ctx, branchID, "", ids, true)
+}
+
+func (m *MemoryClient) listGraphObjects(ctx context.Context, branchID, typeFilter string, ids []string, includeMerged bool) ([]GraphObject, error) {
 	q := url.Values{}
 	q.Set("limit", "100")
 	// The total is never read here (only Items is), and the exact COUNT(*) is
@@ -223,17 +237,53 @@ func (m *MemoryClient) ListGraphObjects(ctx context.Context, branchID, typeFilte
 	if len(ids) > 0 {
 		q.Set("ids", strings.Join(ids, ","))
 	}
+	if includeMerged {
+		q.Set("include_merged", "true")
+	}
 	if branchID != "" {
 		q.Set("branch_id", branchID)
 	}
 	var out struct {
-		Items []GraphObject `json:"items"`
-		Total int           `json:"total"`
+		Items      []GraphObject     `json:"items"`
+		Total      int               `json:"total"`
+		MergedFrom map[string]string `json:"merged_from"`
 	}
 	if err := m.doH(ctx, http.MethodGet, "/api/graph/objects/search?"+q.Encode(), nil, m.documentHeaders(ctx), &out); err != nil {
 		return nil, err
 	}
-	return out.Items, nil
+	if !includeMerged || len(out.MergedFrom) == 0 {
+		return out.Items, nil
+	}
+	// A requested id the server resolved through the merge ledger comes back as
+	// merged_from[old]=survivor, while items holds the survivor under its own id.
+	// Add an alias entry keyed by the old id (same entity, surviving canonical) so
+	// relationshipEndpointObject matches the id the edge actually carries, and
+	// links to the survivor's canonical.
+	items := out.Items
+	for from, to := range out.MergedFrom {
+		if from == to || graphObjectIndexByID(items, from) >= 0 {
+			continue
+		}
+		idx := graphObjectIndexByID(items, to)
+		if idx < 0 {
+			continue
+		}
+		alias := items[idx]
+		alias.ID = from
+		items = append(items, alias)
+	}
+	return items, nil
+}
+
+// graphObjectIndexByID returns the index of the object identified by id (its
+// physical id or its canonical id), or -1.
+func graphObjectIndexByID(objects []GraphObject, id string) int {
+	for i, o := range objects {
+		if o.ID == id || o.CanonicalID == id {
+			return i
+		}
+	}
+	return -1
 }
 
 // ObjectListParams narrows one page of graph objects. The zero value is the

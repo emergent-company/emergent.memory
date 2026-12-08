@@ -293,6 +293,12 @@ type SearchGraphObjectsResponse struct {
 	Items      []*GraphObjectResponse `json:"items"`
 	NextCursor *string                `json:"next_cursor,omitempty"`
 	Total      *int                   `json:"total,omitempty"`
+	// MergedFrom is set only by an ids lookup with include_merged=true: it maps
+	// each requested id that has no live HEAD on the branch to the canonical it
+	// was absorbed into, so a caller holding the old id can render the entity
+	// that is actually live (a relationship row written before merge-time
+	// endpoint resolution still carries the old id). Live ids are omitted.
+	MergedFrom map[string]string `json:"merged_from,omitempty"`
 }
 
 // CreateGraphRelationshipRequest is the request body for creating a relationship.
