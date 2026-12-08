@@ -1,0 +1,369 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/labstack/echo/v4"
+)
+
+// --- schedule trigger condition + concurrency (config JSONB) ---
+//
+// Memory stores the scheduling-relevant behaviour of a runtime agent in the
+// agent's free-form config JSONB (apps/server/domain/agents/trigger_conditions.go):
+//
+//	"config": {
+//	  "triggerCondition": {"mode": "all", "checks": [
+//	    {"type": "pending_work_min", "params": {"source": "consolidation_pairs", "min": 1}, "onError": "proceed"},
+//	    {"type": "time_window", "params": {"from": "08:00", "to": "18:00", "tz": "UTC"}}
+//	  ]},
+//	  "concurrency": {"maxConcurrentRuns": 1, "onOverlap": "skip"}
+//	}
+//
+// The check set is a CLOSED registry in v1 — pending_work_min and time_window
+// (RegisterTriggerCheck / RegisteredTriggerCheckNames in
+// apps/server/domain/agents/trigger_conditions.go). This form models exactly
+// those two, so rebuilding the condition from the form is not lossy for a valid
+// stored config.
+//
+// The constants below are the one UI copy of the wire vocabulary. A registry
+// read endpoint (GET /api/projects/:id/agent-trigger-metadata, built from
+// RegisteredTriggerCheckNames and the work-source registry) would let the form
+// enumerate checks and work sources instead; it is a new server route + DTO +
+// client and is filed as emergent.memory#2039 (referenced from the PR that
+// added this form). Until then this list is the only place the gateway names
+// them, and it drifts only when the server registers a new check or work source.
+const (
+	scheduleConfigTriggerConditionKey = "triggerCondition"
+	scheduleConfigConcurrencyKey      = "concurrency"
+
+	scheduleConditionModeAll = "all"
+	scheduleConditionModeAny = "any"
+
+	scheduleOnErrorProceed = "proceed"
+	scheduleOnErrorSkip    = "skip"
+
+	scheduleOnOverlapSkip     = "skip"
+	scheduleOnOverlapParallel = "parallel"
+
+	scheduleCheckPendingWorkMin = "pending_work_min"
+	scheduleCheckTimeWindow     = "time_window"
+
+	// scheduleDefaultWorkMin is the form's default minimum pending count: "at
+	// least one piece of work", the useful default for a conditional tick.
+	scheduleDefaultWorkMin = 1
+	// scheduleDefaultTZ is the time_window default; an absent tz means UTC
+	// server-side, so the form says it rather than leaving it blank.
+	scheduleDefaultTZ = "UTC"
+)
+
+// scheduleWorkSourceOption is one entry of the pending-work source picker.
+type scheduleWorkSourceOption struct {
+	Name  string // the server's registered work source name
+	Label string // what the picker shows
+}
+
+// scheduleWorkSources is the closed v1 set of pending-work counters the
+// pending_work_min check can read. Server side each is one RegisterWorkSource
+// call (apps/server/domain/agents/module.go); "consolidation_pairs" is the one
+// registered today. Keep this list in step with it — the follow-up read endpoint
+// is what removes the duplication.
+var scheduleWorkSources = []scheduleWorkSourceOption{
+	{Name: "consolidation_pairs", Label: "Consolidation pairs — proposed duplicate objects waiting for review"},
+}
+
+// scheduleTriggerForm is the state of the "Run only when there is work" section:
+// either what the operator submitted, or what the agent's stored config says
+// (the edit form prefills from it).
+type scheduleTriggerForm struct {
+	WorkEnabled   bool
+	WorkSource    string
+	WorkMin       int
+	WorkOnError   string
+	WindowEnabled bool
+	WindowFrom    string
+	WindowTo      string
+	WindowTZ      string
+	WindowOnError string
+	Mode          string
+	AllowOverlap  bool
+}
+
+// defaultScheduleTriggerForm is the empty form: no condition, single-flight
+// (the server's default for a scheduled agent), "all" mode.
+func defaultScheduleTriggerForm() scheduleTriggerForm {
+	return scheduleTriggerForm{
+		WorkSource:    scheduleWorkSources[0].Name,
+		WorkMin:       scheduleDefaultWorkMin,
+		WorkOnError:   scheduleOnErrorProceed,
+		WindowTZ:      scheduleDefaultTZ,
+		WindowOnError: scheduleOnErrorProceed,
+		Mode:          scheduleConditionModeAll,
+	}
+}
+
+// hasCondition reports whether the form declares a condition at all. Both
+// checks unticked means "run every tick", i.e. no triggerCondition key.
+func (f scheduleTriggerForm) hasCondition() bool {
+	return f.WorkEnabled || f.WindowEnabled
+}
+
+// modeOrDefault normalises mode for the wire: absent/unknown is "all", the
+// server's default.
+func (f scheduleTriggerForm) modeOrDefault() string {
+	if f.Mode == scheduleConditionModeAny {
+		return scheduleConditionModeAny
+	}
+	return scheduleConditionModeAll
+}
+
+// overlapOrDefault maps the "allow overlapping runs" toggle onto the concurrency
+// policy: off (the default) is single-flight, on is parallel.
+func (f scheduleTriggerForm) overlapOrDefault() string {
+	if f.AllowOverlap {
+		return scheduleOnOverlapParallel
+	}
+	return scheduleOnOverlapSkip
+}
+
+// conditionValue builds the triggerCondition object for the wire, or nil when
+// no check is enabled.
+func (f scheduleTriggerForm) conditionValue() map[string]any {
+	if !f.hasCondition() {
+		return nil
+	}
+	checks := make([]map[string]any, 0, 2)
+	if f.WorkEnabled {
+		checks = append(checks, map[string]any{
+			"type":    scheduleCheckPendingWorkMin,
+			"params":  map[string]any{"source": f.workSourceOrDefault(), "min": f.WorkMin},
+			"onError": onErrorOrDefault(f.WorkOnError),
+		})
+	}
+	if f.WindowEnabled {
+		checks = append(checks, map[string]any{
+			"type": scheduleCheckTimeWindow,
+			"params": map[string]any{
+				"from": f.WindowFrom,
+				"to":   f.WindowTo,
+				"tz":   f.tzOrDefault(),
+			},
+			"onError": onErrorOrDefault(f.WindowOnError),
+		})
+	}
+	return map[string]any{"mode": f.modeOrDefault(), "checks": checks}
+}
+
+func (f scheduleTriggerForm) workSourceOrDefault() string {
+	if s := strings.TrimSpace(f.WorkSource); s != "" {
+		return s
+	}
+	return scheduleWorkSources[0].Name
+}
+
+func (f scheduleTriggerForm) tzOrDefault() string {
+	if s := strings.TrimSpace(f.WindowTZ); s != "" {
+		return s
+	}
+	return scheduleDefaultTZ
+}
+
+func onErrorOrDefault(v string) string {
+	if v == scheduleOnErrorSkip {
+		return scheduleOnErrorSkip
+	}
+	return scheduleOnErrorProceed
+}
+
+// applyTo returns the config to send with a create/update: base with the two
+// scheduling keys replaced and every other key preserved.
+//
+// This is the load-bearing rule for updates. Memory's UpdateAgent REPLACES
+// config wholesale when the field is present (`if dto.Config != nil {
+// agent.Config = dto.Config }` — apps/server/domain/agents/handler.go), so a
+// freshly-built minimal object would silently drop every key this form does not
+// model: a consolidation lane's source, merge_cap and queue_limit, an agent's
+// profiles, objectTypes, branchScope, … The form therefore merges its two keys
+// into the config it fetched and sends the union.
+//
+// Clearing works because the two keys are deleted rather than set to a zero
+// value, and the result is always non-nil (concurrency is always written), so
+// the field is always present on the wire and always replaces. The concurrency
+// object is written explicitly rather than omitted: the toggle's state is then
+// visible in the stored config, and a future change to the server's default
+// cannot silently flip an agent the operator chose to keep single-flight.
+func (f scheduleTriggerForm) applyTo(base map[string]any) map[string]any {
+	out := make(map[string]any, len(base)+2)
+	for k, v := range base {
+		out[k] = v
+	}
+	if cond := f.conditionValue(); cond != nil {
+		out[scheduleConfigTriggerConditionKey] = cond
+	} else {
+		delete(out, scheduleConfigTriggerConditionKey)
+	}
+	out[scheduleConfigConcurrencyKey] = map[string]any{
+		"maxConcurrentRuns": 1,
+		"onOverlap":         f.overlapOrDefault(),
+	}
+	return out
+}
+
+// scheduleTriggerFromConfig reads the agent's stored config back into the form
+// so the edit form prefills what is actually set. A config that does not parse
+// (written by an older binary, or by hand) degrades to the defaults rather than
+// failing the page — memory fails open on such a condition too.
+func scheduleTriggerFromConfig(a *ScheduledAgent) scheduleTriggerForm {
+	f := defaultScheduleTriggerForm()
+	if a == nil || a.Config == nil {
+		return f
+	}
+	// A key that is present but unreadable (e.g. a hand-edited string) leaves the
+	// defaults in place.
+	var cond struct {
+		Mode   string `json:"mode"`
+		Checks []struct {
+			Type    string          `json:"type"`
+			Params  json.RawMessage `json:"params"`
+			OnError string          `json:"onError"`
+		} `json:"checks"`
+	}
+	if raw, err := json.Marshal(a.Config[scheduleConfigTriggerConditionKey]); err == nil {
+		if json.Unmarshal(raw, &cond) == nil {
+			if cond.Mode == scheduleConditionModeAny {
+				f.Mode = scheduleConditionModeAny
+			}
+			for _, c := range cond.Checks {
+				switch c.Type {
+				case scheduleCheckPendingWorkMin:
+					f.WorkEnabled = true
+					f.WorkOnError = onErrorOrDefault(c.OnError)
+					var p struct {
+						Source string `json:"source"`
+						Min    int    `json:"min"`
+					}
+					if json.Unmarshal(c.Params, &p) == nil {
+						if s := strings.TrimSpace(p.Source); s != "" {
+							f.WorkSource = s
+						}
+						if p.Min > 0 {
+							f.WorkMin = p.Min
+						} else if p.Min == 0 {
+							f.WorkMin = 0
+						}
+					}
+				case scheduleCheckTimeWindow:
+					f.WindowEnabled = true
+					f.WindowOnError = onErrorOrDefault(c.OnError)
+					var p struct {
+						From string `json:"from"`
+						To   string `json:"to"`
+						TZ   string `json:"tz"`
+					}
+					if json.Unmarshal(c.Params, &p) == nil {
+						f.WindowFrom = p.From
+						f.WindowTo = p.To
+						if s := strings.TrimSpace(p.TZ); s != "" {
+							f.WindowTZ = s
+						}
+					}
+				}
+			}
+		}
+	}
+	var conc struct {
+		MaxConcurrentRuns int    `json:"maxConcurrentRuns"`
+		OnOverlap         string `json:"onOverlap"`
+	}
+	if raw, err := json.Marshal(a.Config[scheduleConfigConcurrencyKey]); err == nil {
+		if json.Unmarshal(raw, &conc) == nil && conc.OnOverlap == scheduleOnOverlapParallel {
+			f.AllowOverlap = true
+		}
+	}
+	return f
+}
+
+// scheduleTriggerFromForm parses the section's submitted fields. Values are
+// assigned before validation so a rejected submission can be re-rendered with
+// exactly what the operator typed.
+func scheduleTriggerFromForm(c echo.Context) (scheduleTriggerForm, error) {
+	f := defaultScheduleTriggerForm()
+	f.WorkEnabled = c.FormValue("workCheckEnabled") == "on"
+	if s := strings.TrimSpace(c.FormValue("workCheckSource")); s != "" {
+		f.WorkSource = s
+	}
+	if raw := strings.TrimSpace(c.FormValue("workCheckMin")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return f, fmt.Errorf("minimum pending work must be a whole number")
+		}
+		if n < 0 {
+			return f, fmt.Errorf("minimum pending work must be zero or more")
+		}
+		f.WorkMin = n
+	}
+	f.WorkOnError = onErrorOrDefault(c.FormValue("workCheckOnError"))
+
+	f.WindowEnabled = c.FormValue("windowCheckEnabled") == "on"
+	f.WindowFrom = strings.TrimSpace(c.FormValue("windowCheckFrom"))
+	f.WindowTo = strings.TrimSpace(c.FormValue("windowCheckTo"))
+	if s := strings.TrimSpace(c.FormValue("windowCheckTZ")); s != "" {
+		f.WindowTZ = s
+	}
+	f.WindowOnError = onErrorOrDefault(c.FormValue("windowCheckOnError"))
+
+	f.Mode = c.FormValue("conditionMode")
+	if f.Mode != scheduleConditionModeAny {
+		f.Mode = scheduleConditionModeAll
+	}
+	f.AllowOverlap = c.FormValue("allowOverlap") == "on"
+
+	if f.WorkEnabled && !scheduleWorkSourceKnown(f.WorkSource) {
+		return f, fmt.Errorf("unknown pending-work source %q", f.WorkSource)
+	}
+	if f.WindowEnabled {
+		if !isHourMinute(f.WindowFrom) {
+			return f, fmt.Errorf("time window start must be HH:MM")
+		}
+		if !isHourMinute(f.WindowTo) {
+			return f, fmt.Errorf("time window end must be HH:MM")
+		}
+		if f.WindowFrom == f.WindowTo {
+			return f, fmt.Errorf("time window start and end must differ — a zero-length window never fires")
+		}
+	}
+	return f, nil
+}
+
+// scheduleWorkSourceKnown reports whether name is one of the v1 registered work
+// sources the picker offers.
+func scheduleWorkSourceKnown(name string) bool {
+	for _, s := range scheduleWorkSources {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// isHourMinute validates an "HH:MM" clock value (the shape the time_window
+// check accepts server-side).
+func isHourMinute(s string) bool {
+	if len(s) != 5 || s[2] != ':' {
+		return false
+	}
+	hm := func(v string) (int, bool) {
+		if len(v) != 2 || v[0] < '0' || v[0] > '9' || v[1] < '0' || v[1] > '9' {
+			return 0, false
+		}
+		return int(v[0]-'0')*10 + int(v[1]-'0'), true
+	}
+	h, ok := hm(s[0:2])
+	if !ok || h > 23 {
+		return false
+	}
+	m, ok := hm(s[3:5])
+	return ok && m <= 59
+}
