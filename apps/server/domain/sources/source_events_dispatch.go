@@ -624,13 +624,17 @@ func pullRequestAuthorIdentity(p *githubapp.WebhookPayload, state *githubapp.Pul
 // without an account type does not drop the type already on the object.
 func withReporter(props, existing map[string]any, login, typ string) {
 	login, typ = strings.TrimSpace(login), strings.TrimSpace(typ)
-	if existing != nil {
-		if login == "" {
+	switch {
+	case login == "":
+		// This delivery cannot see the author; a type on its own describes no
+		// one, so take the pair the earlier delivery recorded as-is.
+		if existing != nil {
 			login, _ = existing["reporter"].(string)
-		}
-		if typ == "" {
 			typ, _ = existing["reporter_type"].(string)
 		}
+	case typ == "" && existing != nil:
+		// A login without an account type keeps the type already recorded.
+		typ, _ = existing["reporter_type"].(string)
 	}
 	if login == "" {
 		return
