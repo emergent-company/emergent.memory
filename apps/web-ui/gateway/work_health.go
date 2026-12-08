@@ -349,10 +349,11 @@ func boardAgentHealthSignature(rows []boardAgentHealth) string {
 }
 
 // boardHealthFetchKey is the cheap invalidation key for an agent's cached run
-// history: the facts the agent projection already holds. The idle tick fires
-// every 250 ms, so re-reading every unhealthy agent's runs on each one would be
-// a permanent N+1 against the scheduling API; the history is re-read only when
-// one of these facts moves. LastRunAt/LastRunStatus are part of the key because
+// history: the facts the agent projection already holds. The readout is
+// re-checked on every agent.updated event and on the idle heartbeat, so
+// re-reading every unhealthy agent's runs each time would be a permanent N+1
+// against the scheduling API; the history is re-read only when one of these
+// facts moves. LastRunAt/LastRunStatus are part of the key because
 // a cancelled run does not increment the failure counter (it is not a failure),
 // yet it is the only evidence a counter can be explained by — without them a
 // new cancellation would stay invisible until some unrelated change.

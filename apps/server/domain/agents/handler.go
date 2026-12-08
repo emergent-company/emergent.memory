@@ -691,6 +691,15 @@ func (h *Handler) UpdateAgent(c *echo.Context) error {
 		return apperror.NewInternal("failed to update agent", err)
 	}
 
+	// An enable/disable edit changes the facts the work board's health readout
+	// resolves, and this is the only place that knows the PATCH touched them:
+	// the repository's Update writes every column, so it cannot tell. Publishing
+	// here keeps an operator disabling an agent from waiting for a heartbeat or
+	// an unrelated work-item event (#2011).
+	if dto.Enabled != nil {
+		h.repo.NotifyAgentHealthChanged(c.Request().Context(), agent.ID)
+	}
+
 	// Re-sync the trigger after the row changes: an enabled→disabled flip tears
 	// the registration down, a disabled→enabled flip re-registers it, and a
 	// reaction/schedule config edit re-registers the updated config (issue #2388).
