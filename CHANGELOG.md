@@ -4,6 +4,19 @@
 
 ### Added
 
+- GitHub issues and review lanes now record who reported them. The
+  `github-app-workflow` pack (now 1.9.0) declares `reporter` and `reporter_type`
+  on `GitHubIssue` and `GitHubReviewLane`: `reporter` is the GitHub login of the
+  issue author (the delivery's `issue.user`) or, for a review lane, the pull
+  request's author (`pull_request.user`), and `reporter_type` is GitHub's
+  `User`/`Bot`. They are distinct from `assignee`, which is the agent the claim
+  or board move assigned. The change is data-only and the provider pack
+  reconciles in place, so no migration or rule edit is needed; an existing object
+  picks the values up on its next delivery, and re-running **Import open issues**
+  fills them for imported issues. Historical lanes and issues that receive no
+  further delivery keep no reporter — the login cannot be recovered without
+  reading GitHub.
+
 - `emergent-type-tree -project <uuid> -apply -cut <type>` cuts one object type's
   parent edge and reparents it to the reserved root `Thing`, reporting the edge it
   cut and any violation that remains. The startup reconciliation keeps refusing to
