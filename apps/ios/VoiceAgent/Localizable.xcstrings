@@ -320,6 +320,17 @@
         }
       }
     },
+    "agents.badge.default": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "default"
+          }
+        }
+      }
+    },
     "agents.empty.readonly": {
       "extractionState": "manual",
       "localizations": {
