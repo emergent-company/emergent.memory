@@ -423,15 +423,7 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 	// The author identity is part of the review subject: a bot author marks a
 	// source-trigger run, and the gate needs a second independent reviewer agent
 	// before it may approve (#1005).
-	authorLogin, authorType := strings.TrimSpace(p.PullRequest.User.Login), strings.TrimSpace(p.PullRequest.User.Type)
-	if state != nil {
-		if login := strings.TrimSpace(state.UserLogin); login != "" {
-			authorLogin = login
-		}
-		if typ := strings.TrimSpace(state.UserType); typ != "" {
-			authorType = typ
-		}
-	}
+	authorLogin, authorType := pullRequestAuthorIdentity(p, state)
 	// The live base tip comes from the fetched pull request, not the webhook
 	// payload: a replayed delivery carries the base as it was at delivery time,
 	// and the gate must compare against the current base.
@@ -582,11 +574,26 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 			}
 		}
 		assignee := reviewer.Name
+		// reporter is the pull request's author, so a lane carries whose work it
+		// reviews without a join back to the parent. The upsert replaces the
+		// property bag, so a delivery that cannot see the author must not erase
+		// the reporter an earlier delivery recorded.
+		reporter, reporterType := pullRequestAuthorIdentity(p, state)
+		if reporter == "" && existing != nil {
+			reporter, _ = existing.Properties["reporter"].(string)
+			reporterType, _ = existing.Properties["reporter_type"].(string)
+		}
 		props := map[string]any{
 			"repo": repoName, "pr_number": p.PullNumber(), "head_sha": headSHA,
 			"base_sha": p.PullRequest.Base.SHA, "title": title, "state": p.PullRequest.State,
 			"status": status, "lane": reviewer.Name, "agent": reviewer.Name,
 			"source_id": src.ID.String(),
+		}
+		if reporter != "" {
+			props["reporter"] = reporter
+			if reporterType != "" {
+				props["reporter_type"] = reporterType
+			}
 		}
 		if changed := pullRequestChangedFiles(p, state); changed > 0 {
 			props["changed_files"] = changed
@@ -599,6 +606,25 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 		}
 	}
 	return nil
+}
+
+// pullRequestAuthorIdentity returns the pull request author's login and GitHub
+// account type. A live state read wins over the delivery payload: a relayed or
+// synthetic payload can omit the user, and the review gate's bot quorum and the
+// board's reporter must agree on one identity.
+func pullRequestAuthorIdentity(p *githubapp.WebhookPayload, state *githubapp.PullRequestState) (login, typ string) {
+	if p != nil {
+		login, typ = strings.TrimSpace(p.PullRequest.User.Login), strings.TrimSpace(p.PullRequest.User.Type)
+	}
+	if state != nil {
+		if v := strings.TrimSpace(state.UserLogin); v != "" {
+			login = v
+		}
+		if v := strings.TrimSpace(state.UserType); v != "" {
+			typ = v
+		}
+	}
+	return login, typ
 }
 
 // pullRequestChangedFiles returns the changed-file count that sizes a review
@@ -1538,6 +1564,21 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 		"body": truncateUTF8(issue.Body, 16000), "state": issue.State,
 		"labels": boardLabels, "url": issue.HTMLURL, "source_id": src.ID.String(), "status": status,
 	}
+	// reporter is who opened the issue on GitHub, distinct from the agent
+	// assignee the board carries. The upsert replaces the property bag, so a
+	// delivery that cannot see the author must not erase the reporter an earlier
+	// delivery recorded.
+	reporter, reporterType := strings.TrimSpace(issue.User.Login), strings.TrimSpace(issue.User.Type)
+	if reporter == "" && existing != nil {
+		reporter, _ = existing.Properties["reporter"].(string)
+		reporterType, _ = existing.Properties["reporter_type"].(string)
+	}
+	if reporter != "" {
+		props["reporter"] = reporter
+		if reporterType != "" {
+			props["reporter_type"] = reporterType
+		}
+	}
 	if claim.foreign {
 		props["claim_conflict"] = true
 	}
@@ -2095,6 +2136,20 @@ func (d *SourceEventDispatcher) processWorkflowEvent(ctx context.Context, src *S
 			"lane": reviewer.Lane, "agent": reviewer.Agent, "source_id": src.ID.String(), "repo": repoName, "pr_number": p.PullNumber(),
 			"head_sha": state.HeadSHA, "base_sha": p.PullRequest.Base.SHA, "title": title,
 			"state": p.PullRequest.State, "status": status,
+		}
+		// reporter is the pull request's author; the upsert replaces the property
+		// bag, so a delivery that cannot see the author must not erase a reporter
+		// an earlier delivery recorded.
+		reporter, reporterType := pullRequestAuthorIdentity(p, state)
+		if reporter == "" && existing != nil {
+			reporter, _ = existing.Properties["reporter"].(string)
+			reporterType, _ = existing.Properties["reporter_type"].(string)
+		}
+		if reporter != "" {
+			laneProps["reporter"] = reporter
+			if reporterType != "" {
+				laneProps["reporter_type"] = reporterType
+			}
 		}
 		assignee := reviewer.Agent
 		if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{

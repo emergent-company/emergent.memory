@@ -116,6 +116,15 @@ func (s *Service) upsertBackfilledIssue(ctx context.Context, projectID, sourceID
 		"labels": labels, "url": issue.HTMLURL, "source_id": sourceID.String(),
 		"status": status,
 	}
+	// reporter is who opened the issue on GitHub, distinct from the agent
+	// assignee a board move adds. The import reads the full issue, so the author
+	// is always in the response; report it even for an item that already exists.
+	if reporter := strings.TrimSpace(issue.User.Login); reporter != "" {
+		props["reporter"] = reporter
+		if reporterType := strings.TrimSpace(issue.User.Type); reporterType != "" {
+			props["reporter_type"] = reporterType
+		}
+	}
 	_, _, err := s.graph.CreateOrUpdateByExternalRef(ctx, projectID, &graph.CreateGraphObjectRequest{
 		Type: "GitHubIssue", Name: &title, Status: &status, Properties: props,
 	}, nil, ref)
