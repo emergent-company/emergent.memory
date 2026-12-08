@@ -125,7 +125,7 @@ func TestRenderSchedulesPageEmpty(t *testing.T) {
 
 func TestRenderSchedulesNewPage(t *testing.T) {
 	defs := []AgentDefinitionSummary{{ID: "def-1", Name: "memory"}, {ID: "def-2", Name: "diane"}}
-	html := renderHTML(t, SchedulesNewPage(defs, nil))
+	html := renderHTML(t, SchedulesNewPage(defs, nil, nil))
 	for _, want := range []string{
 		`action="/schedules"`,
 		`name="name"`,

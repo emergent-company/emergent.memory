@@ -643,6 +643,9 @@ type fakeMemory struct {
 
 	scheduledAgents          []ScheduledAgent               // returned by ListScheduledAgents
 	listScheduledAgentsCalls int                            // number of ListScheduledAgents invocations
+	triggerMetadata          *AgentTriggerMetadata          // returned by GetAgentTriggerMetadata
+	triggerMetadataErr       error                          // failure for GetAgentTriggerMetadata
+	triggerMetadataCalls     int                            // number of GetAgentTriggerMetadata invocations
 	queues                   []AgentQueueStat               // returned by QueueStats
 	queueStatsCalls          int                            // number of QueueStats invocations
 	queuesErr                error                          // failure for QueueStats
@@ -942,6 +945,17 @@ func (f *fakeMemory) ListScheduledAgents(ctx context.Context) ([]ScheduledAgent,
 		return nil, f.schedErr
 	}
 	return f.scheduledAgents, nil
+}
+
+func (f *fakeMemory) GetAgentTriggerMetadata(ctx context.Context) (*AgentTriggerMetadata, error) {
+	f.triggerMetadataCalls++
+	if f.triggerMetadataErr != nil {
+		return nil, f.triggerMetadataErr
+	}
+	if f.triggerMetadata == nil {
+		return &AgentTriggerMetadata{}, nil
+	}
+	return f.triggerMetadata, nil
 }
 
 func (f *fakeMemory) QueueStats(ctx context.Context) ([]AgentQueueStat, error) {

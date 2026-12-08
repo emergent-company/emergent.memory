@@ -60,12 +60,15 @@ func (s *Server) uiSchedules(c echo.Context) error {
 // selector, and PRG feedback. A failed agent fetch renders the whole-page
 // error state.
 type scheduleDetailData struct {
-	Agent    *ScheduledAgent
-	Runs     []ScheduledAgentRun
-	Defs     []AgentDefinitionSummary
-	LoadErr  error
-	FlashMsg string
-	FlashErr error
+	Agent *ScheduledAgent
+	Runs  []ScheduledAgentRun
+	Defs  []AgentDefinitionSummary
+	// WorkSources is the pending-work picker, resolved from the server's
+	// trigger registry; empty falls back to the v1 list in the template.
+	WorkSources []scheduleWorkSourceOption
+	LoadErr     error
+	FlashMsg    string
+	FlashErr    error
 }
 
 // uiSchedule renders the per-schedule detail/edit page: breadcrumbs, run-now,
@@ -87,6 +90,7 @@ func (s *Server) uiSchedule(c echo.Context) error {
 		return s.page(c, pageTitle("Schedule"), ScheduleDetailPage(data))
 	}
 	data.Agent = agent
+	data.WorkSources = s.scheduleWorkSourcesForPage(ctx)
 	defs, err := s.memory.ListAgentDefinitions(ctx)
 	captureError(err)
 	data.Defs = defs
@@ -101,9 +105,10 @@ func (s *Server) uiSchedule(c echo.Context) error {
 
 // uiSchedulesNew renders the create form for a new schedule.
 func (s *Server) uiSchedulesNew(c echo.Context) error {
-	defs, err := s.memory.ListAgentDefinitions(c.Request().Context())
+	ctx := c.Request().Context()
+	defs, err := s.memory.ListAgentDefinitions(ctx)
 	captureError(err)
-	return s.page(c, pageTitle("New schedule"), SchedulesNewPage(defs, nil))
+	return s.page(c, pageTitle("New schedule"), SchedulesNewPage(defs, nil, s.scheduleWorkSourcesForPage(ctx)))
 }
 
 // scheduleFromForm parses the schedule create/edit form. strategyType is
@@ -115,7 +120,7 @@ func (s *Server) uiSchedulesNew(c echo.Context) error {
 // trigger-condition and concurrency fields are MERGED into it: memory's
 // UpdateAgent replaces config wholesale when the field is present, so sending a
 // freshly-built minimal object would drop every key the form does not model.
-func scheduleFromForm(c echo.Context, base map[string]any) (*ScheduledAgent, error) {
+func scheduleFromForm(c echo.Context, base map[string]any, workSources []scheduleWorkSourceOption) (*ScheduledAgent, error) {
 	name := strings.TrimSpace(c.FormValue("name"))
 	cron := strings.TrimSpace(c.FormValue("cronSchedule"))
 	defID := strings.TrimSpace(c.FormValue("agentDefinitionId"))
@@ -131,7 +136,7 @@ func scheduleFromForm(c echo.Context, base map[string]any) (*ScheduledAgent, err
 	if defID == "" {
 		return nil, fmt.Errorf("pick an agent definition — the schedule runs that agent")
 	}
-	trigger, err := scheduleTriggerFromForm(c)
+	trigger, err := scheduleTriggerFromForm(c, workSources)
 	if err != nil {
 		return nil, err
 	}
@@ -156,12 +161,14 @@ func scheduleFromForm(c echo.Context, base map[string]any) (*ScheduledAgent, err
 // to memory and redirects back to the list, or re-renders the form with the
 // submitted values and the error when validation or memory rejects the write.
 func (s *Server) uiScheduleCreate(c echo.Context) error {
-	in, err := scheduleFromForm(c, nil)
+	ctx := c.Request().Context()
+	workSources := s.scheduleWorkSourcesForPage(ctx)
+	in, err := scheduleFromForm(c, nil, workSources)
 	if err != nil {
-		return s.renderScheduleCreate(c, scheduleDraftFromForm(c), err)
+		return s.renderScheduleCreate(c, scheduleDraftFromForm(c, workSources), err)
 	}
-	if _, err := s.memory.CreateScheduledAgent(c.Request().Context(), in); err != nil {
-		return s.renderScheduleCreate(c, scheduleDraftFromForm(c), scheduleWriteError(err))
+	if _, err := s.memory.CreateScheduledAgent(ctx, in); err != nil {
+		return s.renderScheduleCreate(c, scheduleDraftFromForm(c, workSources), scheduleWriteError(err))
 	}
 	return c.Redirect(http.StatusSeeOther, "/schedules?created=1")
 }
@@ -182,8 +189,8 @@ type scheduleDraft struct {
 // the re-rendered form keeps exactly what the user typed. The trigger section is
 // parsed leniently: when it is itself what failed validation, the partial result
 // (values assigned before the failing check) is what gets re-rendered.
-func scheduleDraftFromForm(c echo.Context) scheduleDraft {
-	trigger, _ := scheduleTriggerFromForm(c)
+func scheduleDraftFromForm(c echo.Context, workSources []scheduleWorkSourceOption) scheduleDraft {
+	trigger, _ := scheduleTriggerFromForm(c, workSources)
 	return scheduleDraft{
 		Name:              strings.TrimSpace(c.FormValue("name")),
 		Prompt:            c.FormValue("prompt"),
@@ -198,10 +205,11 @@ func scheduleDraftFromForm(c echo.Context) scheduleDraft {
 // values and the error, so a rejected save never blanks the fields the user
 // already filled in.
 func (s *Server) renderScheduleCreate(c echo.Context, draft scheduleDraft, err error) error {
+	ctx := c.Request().Context()
 	draft.Error = err.Error()
-	defs, derr := s.memory.ListAgentDefinitions(c.Request().Context())
+	defs, derr := s.memory.ListAgentDefinitions(ctx)
 	captureError(derr)
-	return s.page(c, pageTitle("New schedule"), SchedulesNewPage(defs, &draft))
+	return s.page(c, pageTitle("New schedule"), SchedulesNewPage(defs, &draft, s.scheduleWorkSourcesForPage(ctx)))
 }
 
 // uiScheduleUpdate handles the edit form on the detail page (PRG). All form
@@ -218,7 +226,7 @@ func (s *Server) uiScheduleUpdate(c echo.Context) error {
 	if err != nil {
 		return redirectWithError(c, "/schedules", scheduleWriteError(err))
 	}
-	in, err := scheduleFromForm(c, existing.Config)
+	in, err := scheduleFromForm(c, existing.Config, s.scheduleWorkSourcesForPage(ctx))
 	if err != nil {
 		return redirectWithError(c, "/schedules", err)
 	}

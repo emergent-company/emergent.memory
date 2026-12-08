@@ -78,6 +78,19 @@ func RegisterRoutes(e *echo.Echo, h *Handler, authMiddleware *auth.Middleware) {
 	queuesWrite.DELETE("/:name", h.DeleteQueue)
 	queuesWrite.POST("/:name/enqueue", h.EnqueueWorkItem)
 
+	// --- Project-scoped trigger metadata (read-only registries) ---
+	// The check types and pending-work sources an agent triggerCondition may
+	// name. A sibling resource rather than a /agents/ sub-route so it cannot
+	// collide with the GET /agents/:id param route. Built from the registries,
+	// so a new RegisterTriggerCheck / RegisterWorkSource is visible to the UI
+	// without a gateway change.
+	triggerMetadata := e.Group("/api/projects/:projectId/agent-trigger-metadata")
+	triggerMetadata.Use(authMiddleware.RequireAuth())
+	triggerMetadata.Use(authMiddleware.RequireProjectTokenScope())
+	triggerMetadata.Use(authMiddleware.RequireProjectMember())
+	triggerMetadata.Use(authMiddleware.RequireAPITokenScopes("agents:read"))
+	triggerMetadata.GET("", h.GetTriggerMetadata)
+
 	// --- Project-scoped work-item human actions ---
 	// Approve / request-changes / retry / reassign / cancel for object-driven
 	// work items (graph objects). Project-member tier, mirroring /agent-queues.
