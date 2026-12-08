@@ -62,6 +62,15 @@ func TestWithReporter(t *testing.T) {
 			want: map[string]any{},
 		},
 		{
+			// The helper records a type only alongside a login, so an incoherent
+			// type-without-login delivery leaves the recorded pair intact instead
+			// of pairing the old login with the new type.
+			name:     "a type without a login keeps the recorded pair",
+			existing: map[string]any{"reporter": "octocat", "reporter_type": "User"},
+			typ:      "Bot",
+			want:     map[string]any{"reporter": "octocat", "reporter_type": "User"},
+		},
+		{
 			name:     "an identity-less delivery leaves a fresh bag untouched",
 			existing: map[string]any{"repo": "acme/repo"},
 			want:     map[string]any{},
@@ -95,6 +104,7 @@ func TestWithReporterDoesNotMutateExisting(t *testing.T) {
 	withReporter(props, existing, "", "")
 
 	require.Equal(t, "octocat", props["reporter"])
+	require.Equal(t, "User", props["reporter_type"])
 	require.Equal(t, "octocat", existing["reporter"])
 	require.Equal(t, "User", existing["reporter_type"])
 }

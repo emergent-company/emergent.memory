@@ -103,8 +103,9 @@ func (s *Service) upsertBackfilledIssue(ctx context.Context, projectID, sourceID
 	status := "ready"
 	existing, findErr := s.graph.FindHeadObjectByExternalRef(ctx, projectID.String(), "GitHubIssue", ref)
 	if findErr != nil {
-		// A read failure is not an absent item: the upsert below still creates or
-		// updates, and the reporter an earlier import wrote must survive it.
+		// A read failure is not an absent item: this import still writes, and it
+		// keeps the status it would have taken anyway. Without the read it has no
+		// recorded reporter to carry, so it writes none for this pass.
 		existing = nil
 	}
 	if existing != nil && existing.Status != nil {
