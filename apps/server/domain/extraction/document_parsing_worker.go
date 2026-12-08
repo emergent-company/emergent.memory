@@ -507,6 +507,10 @@ func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey
 		// response carries no images at all, and the request config below asks
 		// for base64 so the bytes survive JSON.
 		ExtractImages: true,
+		// Classification gives each image a closed-vocabulary kind and groups
+		// tiles that form one figure. It is a local heuristic pass (no provider
+		// call) and is the only source of image facets for search.
+		ClassifyImages: true,
 	}
 	result, err := w.xbergClient.ExtractText(ctx, content, filename, mimeType, opts)
 	if err != nil {
@@ -586,9 +590,13 @@ func decodeExtractedImages(images []xberg.ExtractedImage, log *slog.Logger) []do
 			continue
 		}
 		out = append(out, documents.ImageInput{
-			Page:     img.PageNumber,
-			MIMEType: xberg.ImageMIMEForFormat(img.Format),
-			Data:     data,
+			Page:           img.PageNumber,
+			MIMEType:       xberg.ImageMIMEForFormat(img.Format),
+			Data:           data,
+			Caption:        img.Caption,
+			ImageKind:      img.ImageKind,
+			KindConfidence: img.KindConfidence,
+			ClusterID:      img.ClusterID,
 		})
 	}
 	return out
