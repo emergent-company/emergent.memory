@@ -6,8 +6,10 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/caarlos0/env/v11"
+	"github.com/google/uuid"
 	"go.uber.org/fx"
 
 	"github.com/emergent-company/emergent.memory/internal/outbound"
@@ -696,6 +698,63 @@ type MCPConfig struct {
 	// Reads remain available, and `project` action=list/use are always allowed.
 	// Default: false (preserves existing clients).
 	RequireProjectSwitch bool `env:"MCP_REQUIRE_PROJECT_SWITCH" envDefault:"false"`
+
+	// ProjectAllowlist is an optional comma- or whitespace-separated list of
+	// project UUIDs an MCP session may address (issue #2035). When set,
+	// `project` action=use, an initialize project_id and the per-request
+	// re-check refuse every project outside the list even for a member of the
+	// owning organization; `project` action=list advertises only listed
+	// projects. Empty (the default) leaves organization membership as the only
+	// gate, preserving existing behaviour. Normalize validates and canonicalizes
+	// the entries at startup so a typo is a boot error instead of a silently
+	// different boundary.
+	ProjectAllowlist string `env:"MCP_PROJECT_ALLOWLIST" envDefault:""`
+}
+
+// Normalize validates and canonicalizes the optional MCP project allowlist.
+// A malformed entry fails startup: silently dropping it would either lock a
+// deployment out of a project it meant to allow or leave it open.
+func (m *MCPConfig) Normalize() error {
+	ids, err := normalizeProjectAllowlist(m.ProjectAllowlist)
+	if err != nil {
+		return err
+	}
+	m.ProjectAllowlist = strings.Join(ids, ",")
+	return nil
+}
+
+// AllowedProjectIDs returns the canonical allowlist entries, or nil when the
+// deployment does not restrict MCP projects. NewConfig has already validated
+// the field; an unparseable value here is treated as no restriction because a
+// failed parse can only come from a hand-built Config.
+func (m MCPConfig) AllowedProjectIDs() []string {
+	ids, err := normalizeProjectAllowlist(m.ProjectAllowlist)
+	if err != nil {
+		return nil
+	}
+	return ids
+}
+
+// normalizeProjectAllowlist splits a comma- or whitespace-separated list of
+// project UUIDs, canonicalizes each entry and drops duplicates while preserving
+// order. Empty input yields nil.
+func normalizeProjectAllowlist(raw string) ([]string, error) {
+	var out []string
+	seen := make(map[string]struct{})
+	fields := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	for _, field := range fields {
+		id, err := uuid.Parse(field)
+		if err != nil {
+			return nil, fmt.Errorf("invalid MCP_PROJECT_ALLOWLIST entry %q: must be a project UUID", field)
+		}
+		canonical := id.String()
+		if _, ok := seen[canonical]; ok {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		out = append(out, canonical)
+	}
+	return out, nil
 }
 
 // StandaloneConfig holds configuration for standalone minimal deployment mode
@@ -1315,6 +1374,9 @@ func NewConfig(log *slog.Logger) (*Config, error) {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
 	}
 	if err := cfg.Market.Normalize(); err != nil {
+		return nil, err
+	}
+	if err := cfg.MCP.Normalize(); err != nil {
 		return nil, err
 	}
 	// Reject a malformed TRUSTED_PROXY_CIDRS entry at startup instead of

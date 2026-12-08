@@ -69,6 +69,30 @@ func TestIsWriteScope(t *testing.T) {
 	}
 }
 
+// TestProjectAllowed pins the optional deployment allowlist gate (#2035): an
+// unset list is unrestricted (existing behaviour) and a configured one is fail
+// closed — including for a bound token's own project.
+func TestProjectAllowed(t *testing.T) {
+	unrestricted := &Service{}
+	require.True(t, unrestricted.projectAllowed("proj-a"), "no allowlist = organization membership decides")
+	require.False(t, unrestricted.MCPProjectAllowlistActive())
+
+	restricted := &Service{allowedProjects: projectAllowlistSet([]string{"proj-a", "proj-b"})}
+	require.True(t, restricted.MCPProjectAllowlistActive())
+	require.True(t, restricted.projectAllowed("proj-a"))
+	require.False(t, restricted.projectAllowed("proj-c"))
+	require.False(t, restricted.projectAllowed(""))
+
+	var nilSvc *Service
+	require.True(t, nilSvc.projectAllowed("proj-a"), "a nil service has no policy to enforce")
+}
+
+func TestProjectAllowlistSet(t *testing.T) {
+	require.Nil(t, projectAllowlistSet(nil))
+	require.Nil(t, projectAllowlistSet([]string{}))
+	require.Equal(t, map[string]struct{}{"proj-a": {}}, projectAllowlistSet([]string{"proj-a"}))
+}
+
 func TestProjectSwitchRequired(t *testing.T) {
 	svc := &Service{requireProjectSwitch: true}
 	// The catalog is built lazily by GetToolByName.
@@ -159,6 +183,27 @@ func TestListMemberProjectsOAuthTokenSeesEveryMembership(t *testing.T) {
 	require.True(t, projects[0].Active)
 	require.Equal(t, "org-2", projects[1].OrganizationID)
 	require.False(t, projects[1].Active)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestListMemberProjectsHonoursProjectAllowlist proves `project` action=list
+// advertises exactly what `project` action=use will accept: a deployment
+// allowlist (#2035) filters the membership result instead of showing projects
+// the session can never switch into.
+func TestListMemberProjectsHonoursProjectAllowlist(t *testing.T) {
+	db, mock := newAuthzMockDB(t)
+	svc := &Service{db: db, allowedProjects: projectAllowlistSet([]string{"proj-b"})}
+	expectMemberProjectRows(t, mock,
+		[]string{"proj-a", "Alpha", "org-1", "Org One", "org_admin"},
+		[]string{"proj-b", "Beta", "org-1", "Org One", "org_member"},
+	)
+
+	user := &auth.AuthUser{ID: "u1"}
+	projects, err := svc.ListMemberProjects(context.Background(), user, "proj-b")
+	require.NoError(t, err)
+	require.Len(t, projects, 1, "a project outside the allowlist must not be advertised")
+	require.Equal(t, "proj-b", projects[0].ID)
+	require.True(t, projects[0].Active)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
