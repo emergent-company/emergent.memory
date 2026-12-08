@@ -1,0 +1,609 @@
+name: schemaorg
+objectTypeSchemas:
+- name: AutoPartsStore
+  label: Auto Parts Store
+  description: A store that sells new or used parts and accessories for motor vehicles.
+  category: commerce
+  parent: Store
+  labels:
+  - auto parts store
+  - car parts store
+  - auto parts shop
+  - car parts
+  ui:
+    icon: tabler--tools
+    color: '#9A3412'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    parts_categories:
+      type: array
+      title: Parts categories
+      description: Kinds of parts the store carries.
+      items:
+        type: string
+  required:
+  - name
+- name: ComputerStore
+  label: Computer Store
+  description: A store that sells computers, peripherals and related software.
+  category: commerce
+  parent: Store
+  labels:
+  - computer store
+  - computer shop
+  - pc store
+  - computer retailer
+  ui:
+    icon: tabler--device-tv
+    color: '#1D4ED8'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    repairs_computers:
+      type: boolean
+      title: Repairs computers
+      description: Whether the store also repairs computers.
+  required:
+  - name
+- name: GardenStore
+  label: Garden Store
+  description: A store that sells plants, garden supplies and outdoor equipment.
+  category: commerce
+  parent: Store
+  labels:
+  - garden store
+  - garden centre
+  - garden center
+  - plant nursery
+  ui:
+    icon: tabler--palette
+    color: '#15803D'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services_landscaping:
+      type: boolean
+      title: Services landscaping
+      description: Whether the store also offers landscaping services.
+  required:
+  - name
+- name: HobbyShop
+  label: Hobby Shop
+  description: A store that sells supplies for hobbies such as models, crafts and games.
+  category: commerce
+  parent: Store
+  labels:
+  - hobby shop
+  - hobby store
+  - model shop
+  - craft store
+  ui:
+    icon: tabler--tools-kitchen-2
+    color: '#7C3AED'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    specialty:
+      type: string
+      description: Kind of hobby the shop focuses on, e.g. models or crafts.
+  required:
+  - name
+- name: HomeGoodsStore
+  label: Home Goods Store
+  description: A store that sells furniture, furnishings and household goods.
+  category: commerce
+  parent: Store
+  labels:
+  - home goods store
+  - housewares store
+  - home furnishings store
+  - homeware store
+  ui:
+    icon: tabler--building-store
+    color: '#0E7490'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    product_categories:
+      type: array
+      title: Product categories
+      description: Kinds of household goods the store carries.
+      items:
+        type: string
+  required:
+  - name
+- name: MensClothingStore
+  label: Men's Clothing Store
+  description: A store that sells clothing, footwear and accessories for men.
+  category: commerce
+  parent: Store
+  labels:
+  - mens clothing store
+  - menswear
+  - men's clothing store
+  - men's wear
+  ui:
+    icon: tabler--user
+    color: '#6366F1'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    specialty:
+      type: string
+      description: Menswear category the store focuses on, e.g. formal or casual.
+  required:
+  - name
+- name: MobilePhoneStore
+  label: Mobile Phone Store
+  description: A store that sells mobile phones, accessories and service plans.
+  category: commerce
+  parent: Store
+  labels:
+  - mobile phone store
+  - phone store
+  - cell phone store
+  - mobile phone shop
+  ui:
+    icon: tabler--device-mobile
+    color: '#0EA5E9'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    repairs_devices:
+      type: boolean
+      title: Repairs devices
+      description: Whether the store also repairs mobile devices.
+  required:
+  - name
+- name: MovieRentalStore
+  label: Movie Rental Store
+  description: A store that rents films and other video media to customers.
+  category: commerce
+  parent: Store
+  labels:
+  - movie rental store
+  - video rental store
+  - video rental
+  - dvd rental
+  ui:
+    icon: tabler--movie
+    color: '#BE123C'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    rental_formats:
+      type: array
+      title: Rental formats
+      description: Media formats available for rent.
+      items:
+        type: string
+  required:
+  - name
+- name: MusicStore
+  label: Music Store
+  description: A store that sells musical instruments, recordings and related equipment.
+  category: commerce
+  parent: Store
+  labels:
+  - music store
+  - record store
+  - record shop
+  - music shop
+  ui:
+    icon: tabler--music
+    color: '#8B5CF6'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    sells_instruments:
+      type: boolean
+      title: Sells instruments
+      description: Whether the store sells musical instruments as well as recordings.
+  required:
+  - name
+- name: OfficeEquipmentStore
+  label: Office Equipment Store
+  description: A store that sells office equipment, furniture and stationery.
+  category: commerce
+  parent: Store
+  labels:
+  - office equipment store
+  - office supply store
+  - stationery store
+  - office supplies
+  ui:
+    icon: tabler--briefcase
+    color: '#64748B'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    product_categories:
+      type: array
+      title: Product categories
+      description: Kinds of office goods the store carries.
+      items:
+        type: string
+  required:
+  - name
+- name: OutletStore
+  label: Outlet Store
+  description: A store that sells discounted or surplus goods, often manufacturer stock.
+  category: commerce
+  parent: Store
+  labels:
+  - outlet store
+  - outlet mall
+  - factory outlet
+  - discount store
+  ui:
+    icon: tabler--tag
+    color: '#EA580C'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    specialty:
+      type: string
+      description: Kind of goods the outlet specialises in, e.g. apparel or homeware.
+  required:
+  - name
+- name: PawnShop
+  label: Pawn Shop
+  description: A store that lends money against collateral and sells forfeited goods.
+  category: commerce
+  parent: Store
+  labels:
+  - pawn shop
+  - pawnshop
+  - pawnbroker
+  - secondhand dealer
+  ui:
+    icon: tabler--receipt
+    color: '#A16207'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services_loans:
+      type: boolean
+      title: Services loans
+      description: Whether the shop also lends money against collateral.
+  required:
+  - name
+- name: SportingGoodsStore
+  label: Sporting Goods Store
+  description: A store that sells equipment and apparel for sports and outdoor activities.
+  category: commerce
+  parent: Store
+  labels:
+  - sporting goods store
+  - sports store
+  - sports shop
+  - sporting goods
+  ui:
+    icon: tabler--users
+    color: '#16A34A'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    specialties:
+      type: array
+      title: Specialties
+      description: Sports the store specialises in equipping.
+      items:
+        type: string
+  required:
+  - name
+- name: TireShop
+  label: Tire Shop
+  description: A shop that sells and fits tyres for motor vehicles.
+  category: commerce
+  parent: Store
+  labels:
+  - tire shop
+  - tyre shop
+  - tire store
+  - tyre store
+  ui:
+    icon: tabler--car
+    color: '#475569'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    services_installation:
+      type: boolean
+      title: Services installation
+      description: Whether the shop also fits and balances tyres.
+  required:
+  - name
+- name: WholesaleStore
+  label: Wholesale Store
+  description: A store that sells goods in bulk to retailers and business customers.
+  category: commerce
+  parent: Store
+  labels:
+  - wholesale store
+  - wholesaler
+  - wholesale
+  - bulk store
+  ui:
+    icon: tabler--package
+    color: '#57534E'
+  properties:
+    name:
+      type: string
+      description: Store name.
+    address:
+      type: string
+      description: Street address.
+    phone:
+      type: phone
+      description: Contact phone number.
+    url:
+      type: url
+      description: Store website.
+    price_range:
+      type: string
+      title: Price range
+      description: Relative price range, e.g. '$$'.
+    opening_hours:
+      type: string
+      title: Opening hours
+      description: Human-readable opening hours.
+    trade_only:
+      type: boolean
+      title: Trade only
+      description: Whether the store sells only to trade or business customers.
+  required:
+  - name
