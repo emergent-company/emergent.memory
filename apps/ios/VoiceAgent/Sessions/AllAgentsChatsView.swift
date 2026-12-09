@@ -157,6 +157,12 @@ private struct AllAgentsChatRow: View {
         return String(localized: "chats.preview.placeholder")
     }
 
+    /// The preview is a second line only when it is not already the title.
+    private var showsSeparatePreview: Bool {
+        guard let title = summary.title, !title.isEmpty else { return false }
+        return title != summary.preview
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 2 * .grid) {
             AgentAvatar(name: agentName)
@@ -167,11 +173,19 @@ private struct AllAgentsChatRow: View {
                         .foregroundStyle(.fg0)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    if let startedAt = summary.startedAt {
-                        Text(DateFormatting.formatSessionDate(startedAt) ?? startedAt)
+                    if let startedAt = summary.startedAt,
+                       let formatted = DateFormatting.formatSessionRowTime(startedAt)
+                    {
+                        Text(formatted)
                             .font(MemoryFont.meta)
                             .foregroundStyle(.fg3)
                     }
+                }
+                if showsSeparatePreview, let preview = summary.preview, !preview.isEmpty {
+                    Text(preview)
+                        .font(MemoryFont.bodySmall)
+                        .foregroundStyle(.fg2)
+                        .lineLimit(2)
                 }
                 HStack(spacing: 2 * .grid) {
                     Text(agentName.isEmpty ? "—" : agentName)

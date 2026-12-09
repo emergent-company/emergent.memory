@@ -196,11 +196,11 @@ private func sessionRowsSnapshot() -> SnapshotEntry {
         build: {
             page {
                 VStack(alignment: .leading, spacing: 0) {
-                    ChatRow(summary: liveSessionRow())
+                    ChatRow(summary: liveSessionRow(), agentName: "Memory")
                     Divider().overlay(.separator1)
-                    ChatRow(summary: waitingSessionRow())
+                    ChatRow(summary: waitingSessionRow(), agentName: "Memory")
                     Divider().overlay(.separator1)
-                    ChatRow(summary: doneSessionRow())
+                    ChatRow(summary: doneSessionRow(), agentName: "Memory")
                 }
             }
         }
@@ -251,7 +251,7 @@ private func doneSessionRow() -> SessionSummary {
         endedAt: "08:03:20.000",
         turns: 12,
         toolCalls: 9,
-        preview: "Nightly retrieval quality review.",
+        preview: "Twelve turns, one regression in the reranker; nothing else moved.",
         agentDefinitionID: "agent-1",
         title: "Nightly retrieval quality review",
         parentConversationID: nil,
