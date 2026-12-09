@@ -47,6 +47,17 @@ enum DateFormatting {
         return formatter
     }()
 
+    /// Locale-aware short time only, for a legacy `"HH:mm:ss.SSS"` clock string.
+    /// That shape carries no date, so formatting it with a date style would
+    /// invent one: `DateFormatter` anchors an unset date at its reference day,
+    /// which is what produced "Started 1 Jan 2000 at 14:02" in the list.
+    private static let sessionClockDisplay: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
     /// Formats an object `created_at` (RFC 3339) as a locale-aware medium date.
     /// Returns the raw string when it cannot be parsed.
     static func formatObjectDate(_ raw: String?) -> String? {
@@ -70,10 +81,15 @@ enum DateFormatting {
     /// the raw string when neither shape parses.
     static func formatSessionDate(_ raw: String?) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
-        let parsed = isoFormatter.date(from: raw)
-            ?? isoFractionalFormatter.date(from: raw)
-            ?? sessionParser.date(from: raw)
-        guard let parsed else { return raw }
-        return sessionDisplay.string(from: parsed)
+        if let timestamp = isoFormatter.date(from: raw) ?? isoFractionalFormatter.date(from: raw) {
+            return sessionDisplay.string(from: timestamp)
+        }
+        // A legacy clock string has no date component; render only the clock it
+        // actually carries rather than a date the formatter would anchor at its
+        // reference day (1 Jan 2000).
+        if let clock = sessionParser.date(from: raw) {
+            return sessionClockDisplay.string(from: clock)
+        }
+        return raw
     }
 }
