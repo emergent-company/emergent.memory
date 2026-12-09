@@ -22,11 +22,6 @@ struct CopyIntent: Equatable {
         CopyIntent(text: code)
     }
 
-    /// A whole turn's reading text (same rule as an assistant reply).
-    static func turn(_ text: String) -> CopyIntent {
-        CopyIntent(text: markdownPlainText(text.trimmingCharacters(in: .whitespacesAndNewlines)))
-    }
-
     /// An object card's canonical id.
     static func objectID(_ id: String) -> CopyIntent {
         CopyIntent(text: id)

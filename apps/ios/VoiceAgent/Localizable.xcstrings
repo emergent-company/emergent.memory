@@ -4023,17 +4023,6 @@
         }
       }
     },
-    "chat.turn.copy": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy turn"
-          }
-        }
-      }
-    },
     "chat.copy.done": {
       "extractionState": "manual",
       "localizations": {

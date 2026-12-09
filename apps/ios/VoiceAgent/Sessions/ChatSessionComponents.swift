@@ -165,11 +165,10 @@ struct ChatMessageBubble: View {
                         MarkdownRenderer(text: trimmed)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        // The reply's grounded references, collapsed under its
-                        // text as on the web; a row opens the object's card.
-                        SourcesFooter(citations: message.citations, messageID: message.id)
                         // The reply's action row, as on the web: copy the reply
-                        // as plain reading text, never its markdown source.
+                        // as plain reading text, never its markdown source. It
+                        // sits between the reply and its Sources disclosure, the
+                        // order #697 gave the web transcript.
                         HStack(spacing: 2 * .grid) {
                             CopyButton(
                                 intent: { message.copyIntent },
@@ -177,6 +176,9 @@ struct ChatMessageBubble: View {
                             )
                             Spacer(minLength: 0)
                         }
+                        // The reply's grounded references, collapsed under its
+                        // text as on the web; a row opens the object's card.
+                        SourcesFooter(citations: message.citations, messageID: message.id)
                     }
                 }
             }

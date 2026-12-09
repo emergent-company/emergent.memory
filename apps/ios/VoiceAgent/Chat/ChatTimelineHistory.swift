@@ -135,7 +135,7 @@ enum ChatTimelineHistory {
                 id: context.id,
                 runID: context.runID,
                 createdAt: context.createdAt,
-                kind: .userMessage(text: text)
+                kind: .userMessage(text: ChatContinuityPreamble.strip(text))
             ))
         case .reply:
             rows.append(TimelineItem(

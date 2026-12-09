@@ -61,9 +61,9 @@ func assertSeq(t *testing.T, got, want []string) {
 }
 
 func TestMergeConversationUserMessages(t *testing.T) {
-	augmented := conversationHistoryPrefix +
+	augmented := agents.ChatHistoryPrefix +
 		"assistant: hi\n\n" +
-		conversationCurrentMarker +
+		agents.ChatCurrentMarker +
 		"hello"
 
 	tests := []struct {
@@ -118,7 +118,7 @@ func TestMergeConversationUserMessages(t *testing.T) {
 			},
 		},
 		{
-			name: "dedupes history-augmented run user message against raw stored row",
+			name: "dedupes a preamble-carrying run turn against the raw stored row and emits the typed turn",
 			runItems: []*agents.ConversationHistoryItem{
 				historyBoundary("r1", "run_start", 10),
 				historyMessage("r1", RoleUser, augmented, 11),
@@ -129,7 +129,7 @@ func TestMergeConversationUserMessages(t *testing.T) {
 			},
 			want: []string{
 				"run_start::",
-				"message:user:" + augmented,
+				"message:user:hello",
 				"run_end::",
 			},
 		},
@@ -214,41 +214,6 @@ func TestSynthesizeConversationMessageItems(t *testing.T) {
 		if !it.CreatedAt.Equal(msgs[i].CreatedAt) {
 			t.Errorf("[%d] CreatedAt = %v, want %v", i, it.CreatedAt, msgs[i].CreatedAt)
 		}
-	}
-}
-
-func TestConversationRunUserText(t *testing.T) {
-	tests := []struct {
-		name    string
-		content string
-		want    string
-	}{
-		{
-			name:    "raw first turn",
-			content: "hello",
-			want:    "hello",
-		},
-		{
-			name: "history augmented turn",
-			content: conversationHistoryPrefix +
-				"user: earlier\n\n" +
-				conversationCurrentMarker +
-				"current",
-			want: "current",
-		},
-		{
-			name:    "marker without history prefix left untouched",
-			content: conversationCurrentMarker + "not-augmented",
-			want:    conversationCurrentMarker + "not-augmented",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := conversationRunUserText(tt.content); got != tt.want {
-				t.Errorf("conversationRunUserText() = %q, want %q", got, tt.want)
-			}
-		})
 	}
 }
 

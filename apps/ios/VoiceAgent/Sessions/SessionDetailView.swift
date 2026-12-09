@@ -83,7 +83,12 @@ struct SessionDetailView: View {
         for record in records {
             switch record.kind {
             case "turn":
-                guard let role = record.role, let text = record.text, !text.isEmpty else { continue }
+                guard let role = record.role, let recorded = record.text, !recorded.isEmpty else {
+                    continue
+                }
+                // A user turn from an older server may still carry the chat
+                // continuity preamble; the chip shows the person's text only.
+                let text = role == "user" ? ChatContinuityPreamble.strip(recorded) : recorded
                 if case let .turn(previousRole, previousText) = result.last, previousRole == role {
                     result[result.count - 1] = .turn(role: role, text: previousText + "\n" + text)
                 } else {
