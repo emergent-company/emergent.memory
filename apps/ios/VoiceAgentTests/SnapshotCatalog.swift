@@ -21,6 +21,10 @@ struct SnapshotEntry: Identifiable {
 /// the `#Preview` macros in the app are the reference for what a surface needs
 /// — so the view renders exactly as it does on the phone.
 ///
+/// The store-free states live in `SnapshotCatalog+Components.swift` (chat cards,
+/// rows); this file keeps the screen-level entries, which need the app shell's
+/// environment.
+///
 /// The list starts with the two states the `simctl` path already captured,
 /// which is how a rendered frame is verified against a known-good reference.
 @MainActor
@@ -65,7 +69,7 @@ func snapshotCatalog() -> [SnapshotEntry] {
                 AnyView(ChatEndedTurnSnapshot())
             }
         ),
-    ]
+    ] + componentSnapshots()
 }
 
 /// An ended turn as the transcript draws it: the person's bubble, the reply

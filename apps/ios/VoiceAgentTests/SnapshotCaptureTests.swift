@@ -10,6 +10,28 @@ import UIKit
 /// dedicated `ios-snapshots.yml` workflow copies the written PNGs off the
 /// simulator and uploads them as an artifact.
 struct SnapshotCaptureTests {
+    /// The catalogue is addressed by `id` everywhere (the mockups, the review
+    /// sheet, the diff baselines), so a duplicate or a mismatched
+    /// screen/state/file name would silently overwrite a frame or point a
+    /// reviewer at the wrong screen. `captureCatalog` would still pass, so this
+    /// checks the addressing itself.
+    @MainActor
+    @Test func catalogueIdsAreUniqueAndAddressable() {
+        let entries = snapshotCatalog()
+        let ids = entries.map(\.id)
+
+        #expect(Set(ids).count == ids.count, "duplicate catalogue ids: \(ids)")
+        for entry in entries {
+            #expect(entry.id == "\(entry.screen)/\(entry.state)", "id \(entry.id) disagrees with its screen/state")
+            #expect(entry.fileName == "\(entry.screen)-\(entry.state)-dark.png")
+        }
+        // The frames a review leans on. Renaming one of these is fine; dropping
+        // it silently is not.
+        for id in ["chat/turn-ended", "chat/empty", "chat/failure", "sessions/rows", "agents/rows"] {
+            #expect(ids.contains(id), "catalogue lost \(id)")
+        }
+    }
+
     @MainActor
     @Test func captureCatalog() throws {
         let entries = snapshotCatalog()
