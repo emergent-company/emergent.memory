@@ -107,14 +107,42 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO build
 
+      # The chat dev loop's stand-in gateway (apps/ios/tools/chatsim.py). It is
+      # what lets `ChatSimIntegrationTests` exercise real sockets: a stream that
+      # dies mid-reply, a conversation events stream that drops its connection,
+      # a server-reported failure. The suite is skipped unless CHATSIM_BASE is
+      # set, so the next step decides whether these run.
+      - name: Start chatsim
+        working-directory: apps/ios
+        run: |
+          python3 tools/chatsim.py --port 8788 --scenario healthy \
+            > "$RUNNER_TEMP/chatsim.log" 2>&1 &
+          for _ in $(seq 1 40); do
+            curl -fsS --max-time 1 http://127.0.0.1:8788/__health >/dev/null 2>&1 && exit 0
+            sleep 0.25
+          done
+          echo "::error::chatsim did not start"
+          cat "$RUNNER_TEMP/chatsim.log"
+          exit 1
+
       - name: Test (iOS Simulator)
         working-directory: apps/ios
+        env:
+          # Forwards CHATSIM_BASE into the test host, which enables the
+          # socket-level chat suite alongside the hermetic ones.
+          TEST_RUNNER_CHATSIM_BASE: http://127.0.0.1:8788
         run: |
           set -o pipefail
           # Use the device NAME, not a UDID: device ids are not stable across runtimes.
           xcodebuild -project VoiceAgent.xcodeproj -scheme VoiceAgent \
             -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
             CODE_SIGNING_ALLOWED=NO test
+
+      # What the server sent, frame by frame, when a test fails: the app log
+      # says what the client did, this says what it was given.
+      - name: chatsim log
+        if: failure()
+        run: cat "$RUNNER_TEMP/chatsim.log" || true
 
   ios-test-status:
     name: ios-test-status
