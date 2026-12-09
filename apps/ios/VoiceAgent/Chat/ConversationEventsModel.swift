@@ -46,6 +46,7 @@ final class ConversationEventsModel {
         }
         detach()
         self.conversationID = conversationID
+        Log.chat.info("events attach conversation=\(conversationID, privacy: .public)")
         let eventStream = stream
         task = Task { [weak self] in
             do {
@@ -66,6 +67,12 @@ final class ConversationEventsModel {
     /// Stops watching and forgets the run facts: a backgrounded or closed chat
     /// must not keep a stale "working" header.
     func detach() {
+        if task != nil {
+            // Hoisted: the log message is an autoclosure, where `self.` would be
+            // required — and SwiftFormat strips it as redundant.
+            let conversation = conversationID ?? "-"
+            Log.chat.info("events detach conversation=\(conversation, privacy: .public)")
+        }
         task?.cancel()
         task = nil
         conversationID = nil
@@ -82,6 +89,9 @@ final class ConversationEventsModel {
         case let .refresh(next):
             guard !next.isBare else { return }
             state = next
+            Log.chat.info(
+                "run refresh bucket=\(next.bucket ?? "-", privacy: .public) status=\(next.runStatus ?? "-", privacy: .public) approvals=\(next.pendingApprovals, privacy: .public) questions=\(next.pendingQuestions, privacy: .public)"
+            )
             onRefresh?(next)
         case let .replay(events):
             pendingReplay = events

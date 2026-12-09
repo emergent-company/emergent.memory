@@ -164,4 +164,27 @@ extension HTTPChatTransport {
             assistantMessageID
         }
     }
+
+    /// Answers a pending approval or question. The gateway resumes the paused
+    /// run; the caller reloads the transcript to see the continuation.
+    func respond(questionID: String, response: String, message: String) async throws {
+        try await SessionLogClient(config: config, session: urlSession).respondQuestion(
+            questionID: questionID,
+            response: response,
+            message: message
+        )
+    }
+
+    /// A turn's citations (sent once, after the answer) join its reply's Sources
+    /// footer.
+    func attach(
+        _ citations: [ChatCitation],
+        state: inout TurnState,
+        transcript: ChatSessionTranscriptStore
+    ) {
+        state.citations = citations
+        if state.started {
+            upsertAssistant(state, transcript: transcript)
+        }
+    }
 }

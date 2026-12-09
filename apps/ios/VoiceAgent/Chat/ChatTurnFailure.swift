@@ -21,15 +21,35 @@ enum ChatTurnFailure {
 
     /// Whether Memory may still record a reply for this turn end.
     ///
-    /// A reply can only exist if the gateway accepted the turn, and one decoded
-    /// frame proves it did. Without a frame, only a stream that *ended* can be an
-    /// accepted turn whose events were all empty — the reported
-    /// `emergent.memory#445` case. A connection that never opened, a refused
-    /// request or a body that could not be read leaves nothing to wait for: the
-    /// banner is the whole answer, and polling would spend the window on a reply
-    /// that is not coming. A mid-flight drop has necessarily seen a frame.
+    /// A reply can only exist if the gateway accepted the turn. One decoded
+    /// frame proves it did, and so does a stream that got as far as a 2xx and
+    /// then died (``GatewayError/streamInterrupted``) — a phone locking or
+    /// losing Wi-Fi sends nothing that says the run stopped, and Memory is still
+    /// working on it. A connection that never opened, a refused request or a
+    /// body that could not be read leaves nothing to wait for: the banner is the
+    /// whole answer, and polling would spend the window on a reply that is not
+    /// coming.
     static func isWorthWaiting(for error: Error?, sawFrame: Bool) -> Bool {
-        sawFrame || error == nil
+        sawFrame || error == nil || mayHaveBeenAccepted(error)
+    }
+
+    /// The gateway took the turn before the connection died: nothing arrived to
+    /// show, but a reply is being recorded and resending would run it twice.
+    static func mayHaveBeenAccepted(_ error: Error?) -> Bool {
+        if let gateway = error as? GatewayError {
+            if case .streamInterrupted = gateway {
+                return true
+            }
+            return false
+        }
+        // A connection that was established and *then* lost — which is what the
+        // system reports when a socket dies under a request, and what a phone
+        // locking or leaving Wi-Fi produces — may have delivered the turn
+        // first. A host that never answered is a different code and stays out.
+        if let url = error as? URLError {
+            return url.code == .networkConnectionLost
+        }
+        return false
     }
 
     /// Message for a failed turn. A misconfigured deployment is reported as
@@ -48,6 +68,10 @@ enum ChatTurnFailure {
             default:
                 return message ?? "Chat failed with HTTP \(code)."
             }
+        case .streamInterrupted:
+            // The turn is with Memory; the honest message is the wait, not the
+            // socket error that interrupted the stream.
+            return noReply
         case .invalidConfiguration, .transport, .decode:
             return gateway.localizedDescription
         }

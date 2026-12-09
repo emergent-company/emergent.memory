@@ -25,32 +25,45 @@ struct HTTPChatStreamClient: ChatStreaming {
             let task = Task {
                 do {
                     let request = try makeRequest(turn)
+                    Log.chat.info(
+                        "turn stream open conversation=\(turn.conversationID ?? "-", privacy: .public)"
+                    )
                     let (bytes, response) = try await session.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw GatewayError.transport("The chat stream returned no HTTP response.")
-                    }
-                    guard (200 ..< 300).contains(http.statusCode) else {
-                        var body = Data()
-                        for try await line in bytes.lines {
-                            body.append(Data(line.utf8))
-                        }
-                        throw GatewayError.httpStatus(http.statusCode, Self.errorMessage(body, status: http.statusCode))
-                    }
+                    try await requireSuccess(response, bytes)
 
                     var parser = SSEFrameParser()
-                    for try await line in bytes.lines {
-                        if Task.isCancelled {
-                            break
+                    do {
+                        for try await line in SSELineReader.lines(bytes) {
+                            if Task.isCancelled {
+                                break
+                            }
+                            if let payload = parser.consume(line) {
+                                continuation.yield(payload)
+                            }
                         }
-                        if let payload = parser.consume(line) {
-                            continuation.yield(payload)
-                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // The gateway answered 2xx, so it took the turn; the
+                        // socket dying now does not mean the run is gone. Say
+                        // which one it was — the transport decides whether to
+                        // wait for the recorded reply or ask for a resend.
+                        Log.chat.error(
+                            "turn stream interrupted: \(String(describing: error), privacy: .public)"
+                        )
+                        throw GatewayError.streamInterrupted(error.localizedDescription)
                     }
                     if !Task.isCancelled, let payload = parser.finish() {
                         continuation.yield(payload)
                     }
+                    Log.chat.info(
+                        "turn stream eof cancelled=\(Task.isCancelled, privacy: .public)"
+                    )
                     continuation.finish()
                 } catch {
+                    Log.chat.error(
+                        "turn stream failed: \(String(describing: error), privacy: .public)"
+                    )
                     continuation.finish(throwing: error)
                 }
             }
@@ -78,6 +91,30 @@ struct HTTPChatStreamClient: ChatStreaming {
             ],
             timeout: 600
         )
+    }
+
+    /// Requires a 2xx and folds the gateway's error body into the message.
+    ///
+    /// Extracted from ``frames(_:)``: the error path needs its own `await`s, and
+    /// inlining it put the stream body over the lint limit.
+    private func requireSuccess(
+        _ response: URLResponse,
+        _ bytes: URLSession.AsyncBytes
+    ) async throws {
+        guard let http = response as? HTTPURLResponse else {
+            throw GatewayError.transport("The chat stream returned no HTTP response.")
+        }
+        Log.chat.info("turn stream status=\(http.statusCode, privacy: .public)")
+        guard (200 ..< 300).contains(http.statusCode) else {
+            var body = Data()
+            for try await line in bytes.lines {
+                body.append(Data(line.utf8))
+            }
+            throw GatewayError.httpStatus(
+                http.statusCode,
+                Self.errorMessage(body, status: http.statusCode)
+            )
+        }
     }
 
     /// Mirrors the gateway's `{"error": "..."}` body when present.

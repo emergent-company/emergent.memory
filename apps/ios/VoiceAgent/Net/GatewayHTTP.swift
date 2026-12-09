@@ -176,6 +176,11 @@ enum GatewayError: Error, Equatable, Sendable {
     /// A non-2xx status; the associated value is the fully-composed
     /// user-facing message (service prefix + status + server message).
     case httpStatus(Int, String?)
+    /// The gateway accepted the request (a 2xx response, so the work started)
+    /// and the connection died before the stream finished. The difference from
+    /// ``transport`` matters: the server may still be working on this turn, so
+    /// its result is worth waiting for rather than resending.
+    case streamInterrupted(String)
     /// The response body could not be decoded.
     case decode(String)
 }
@@ -186,6 +191,7 @@ extension GatewayError: LocalizedError {
         case let .invalidConfiguration(message): message
         case let .transport(message): message
         case let .httpStatus(code, message): message ?? "HTTP \(code)"
+        case let .streamInterrupted(message): message
         case let .decode(message): message
         }
     }

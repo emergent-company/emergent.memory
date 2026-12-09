@@ -17,4 +17,9 @@ enum Log {
     nonisolated static let agents = Logger(subsystem: "com.emergent.memory", category: "agents")
     nonisolated static let qr = Logger(subsystem: "com.emergent.memory", category: "qr")
     nonisolated static let projects = Logger(subsystem: "com.emergent.memory", category: "projects")
+    /// The chat surface: both the turn stream (`POST /api/chat`) and the
+    /// conversation events stream. The category the dev loop filters on
+    /// (`tools/ios-debug-mac.sh sim`), and the one to ask for when a report says
+    /// "the chat stopped" or "the run failed".
+    nonisolated static let chat = Logger(subsystem: "com.emergent.memory", category: "chat")
 }
