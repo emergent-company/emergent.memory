@@ -5728,13 +5728,18 @@ func (r *Repository) GetConversationFullHistory(ctx context.Context, sessionID s
 		var entries []timelineEntry
 
 		for _, m := range msgsByRun[run.ID] {
+			// A user turn's record may still carry the chat handler's continuity
+			// preamble from before PersistedUserMessage existed; every transcript
+			// surface draws this item's text, so it is normalized at the one read
+			// rather than in each client.
+			content := normalizedChatUserContent(m.Role, m.Content)
 			item := &ConversationHistoryItem{
 				Kind:       "message",
 				RunID:      run.ID,
 				StepNumber: m.StepNumber,
 				CreatedAt:  m.CreatedAt,
 				Role:       m.Role,
-				Content:    m.Content,
+				Content:    content,
 			}
 			if IsAgentReplyRole(m.Role) {
 				item.Citations = deriveMessageCitations(m.Content, candsByRun[run.ID], typeLabels...)

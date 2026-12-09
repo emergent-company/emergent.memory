@@ -552,33 +552,6 @@ func conversationItemText(it *agents.ConversationHistoryItem) string {
 	return text
 }
 
-// conversationHistoryPrefix and conversationCurrentMarker delimit the prompt
-// that streamAgentChat constructs for a multi-turn agent chat: prior turns are
-// summarised under the first marker and the raw current user turn follows the
-// second (see streamAgentChat's "Prior conversation context" builder).
-const (
-	conversationHistoryPrefix = "## Prior conversation context\n"
-	conversationCurrentMarker = "## Current user message\n"
-)
-
-// conversationRunUserText normalizes a run-scoped user message's persisted text
-// back to the raw user turn.
-//
-// The executor persists req.UserMessage verbatim (executor.go persistMessage),
-// while streamAgentChat feeds it a history-augmented prompt on every turn after
-// the first. Matching raw chat rows against the normalized suffix is what makes
-// the transcript dedupe effective; the raw text and the once-augmented text are
-// otherwise never equal.
-func conversationRunUserText(content string) string {
-	if !strings.HasPrefix(content, conversationHistoryPrefix) {
-		return content
-	}
-	if i := strings.LastIndex(content, conversationCurrentMarker); i >= 0 {
-		return content[i+len(conversationCurrentMarker):]
-	}
-	return content
-}
-
 // mergeConversationUserMessages splices a conversation's stored kb.chat_messages
 // user rows into the run-based timeline returned by GetConversationFullHistory.
 //
@@ -586,17 +559,24 @@ func conversationRunUserText(content string) string {
 // calls, run_end, and run_end.CreatedAt is the run's *start* time. Re-sorting the
 // combined slice by CreatedAt would therefore hoist every run_end above its own
 // run's messages, so run items keep their emitted relative order and stored rows
-// are only inserted at run boundaries (see conversationRunUserText's callers).
+// are only inserted at run boundaries.
 //
 // Dedupe rule: an agent turn is written twice — once to kb.chat_messages (raw
-// text, earlier) and once to kb.agent_run_messages (persisted req.UserMessage,
-// later, history-augmented on multi-turn chats). A stored user row is treated as
-// a duplicate only when an unmatched run-scoped user message with the same raw
-// text exists. Matching by nearest-preceding timestamp (the chat row is written
-// before the run starts) keeps counts correct: extra identical rows without a
-// run counterpart are still emitted, and two identical turns each matched by
-// their own run are both suppressed.
+// text, earlier) and once to kb.agent_run_messages (the executor's user turn,
+// later, history-augmented on records written before PersistedUserMessage
+// existed). GetConversationFullHistory already normalizes a run user turn back
+// to the person's text; a stored row is a duplicate only when an unmatched
+// run-scoped user message carries the same text. Matching by nearest-preceding
+// timestamp (the chat row is written before the run starts) keeps counts
+// correct: extra identical rows without a run counterpart are still emitted,
+// and two identical turns each matched by their own run are both suppressed.
 func mergeConversationUserMessages(runItems []*agents.ConversationHistoryItem, msgs []Message) []*agents.ConversationHistoryItem {
+	// A run user turn is compared with a raw stored row, so normalize it once
+	// here: the repository already does so for every read, and this keeps the
+	// dedupe and the emitted item correct for a caller that splices older items.
+	for _, it := range runItems {
+		agents.NormalizeChatUserItem(it)
+	}
 	if len(msgs) == 0 {
 		return runItems
 	}
@@ -630,7 +610,7 @@ func mergeConversationUserMessages(runItems []*agents.ConversationHistoryItem, m
 		if it == nil || it.Kind != "message" || it.Role != RoleUser {
 			continue
 		}
-		runText := conversationRunUserText(conversationItemText(it))
+		runText := conversationItemText(it)
 		best := -1
 		for i := range stored {
 			if stored[i].matched || stored[i].msg.Content != runText {
@@ -1575,7 +1555,7 @@ func (h *Handler) streamAgentChat(ctx context.Context, conv *Conversation, messa
 	}
 	if len(priorHistory) > 0 {
 		var historyBuf strings.Builder
-		historyBuf.WriteString("## Prior conversation context\n")
+		historyBuf.WriteString(agents.ChatHistoryPrefix)
 		for _, msg := range priorHistory {
 			historyBuf.WriteString(msg.Role)
 			historyBuf.WriteString(": ")
@@ -1586,7 +1566,7 @@ func (h *Handler) streamAgentChat(ctx context.Context, conv *Conversation, messa
 			historyBuf.WriteString(content)
 			historyBuf.WriteString("\n\n")
 		}
-		historyBuf.WriteString("## Current user message\n")
+		historyBuf.WriteString(agents.ChatCurrentMarker)
 		historyBuf.WriteString(message)
 		userMessage = historyBuf.String()
 	}
@@ -1720,6 +1700,7 @@ func (h *Handler) streamAgentChat(ctx context.Context, conv *Conversation, messa
 			OrgID:                orgID,
 			UserID:               userID, // propagate for ask_user notifications
 			UserMessage:          userMessage,
+			PersistedUserMessage: message, // the transcript records the typed turn, not the preamble
 			StreamCallback:       streamCallback,
 			AuthToken:            authToken,
 			EphemeralTokenID:     ephemeralTokenID,
@@ -2125,10 +2106,13 @@ func (h *Handler) resumeForAnswer(ctx context.Context, sseWriter *sse.Writer, co
 		ProjectID:       user.ProjectID,
 		OrgID:           user.OrgID,
 		UserMessage:     userMessage,
-		UserID:          user.ID,
-		StreamCallback:  streamCallback,
-		RenderA2UI:      true, // chat SSE resume renders A2UI surfaces (StreamEventA2UI)
-		PreCreatedRun:   preCreated,
+		// The transcript records the person's answer, not the "Previously you
+		// asked …" framing the model reads.
+		PersistedUserMessage: message,
+		UserID:               user.ID,
+		StreamCallback:       streamCallback,
+		RenderA2UI:           true, // chat SSE resume renders A2UI surfaces (StreamEventA2UI)
+		PreCreatedRun:        preCreated,
 	})
 	if err != nil {
 		h.log.Error("failed to resume run after chat answer",

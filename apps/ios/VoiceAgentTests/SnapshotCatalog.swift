@@ -56,7 +56,54 @@ func snapshotCatalog() -> [SnapshotEntry] {
                 )
             }
         ),
+        SnapshotEntry(
+            id: "chat/turn-ended",
+            screen: "chat",
+            state: "turn-ended",
+            colorScheme: .dark,
+            build: {
+                AnyView(ChatEndedTurnSnapshot())
+            }
+        ),
     ]
+}
+
+/// An ended turn as the transcript draws it: the person's bubble, the reply
+/// with its Sources, and the run footer. The reply carries exactly one copy
+/// action (the per-message row, between the text and Sources) — the footer
+/// used to draw a second, identical "Copy turn" beside the model line, which
+/// the web removed in #697.
+private struct ChatEndedTurnSnapshot: View {
+    private let started = Date(timeIntervalSince1970: 1_800_000_000)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2 * .grid) {
+            ChatMessageBubble(message: ChatMessage(
+                id: "u1",
+                role: .user,
+                text: "Who owns Acme Ltd?"
+            ))
+            ChatMessageBubble(message: ChatMessage(
+                id: "a1",
+                role: .assistant,
+                text: "**Acme Ltd** is owned by Dana Reid, who has held it since 2019.",
+                citations: [ChatCitation(
+                    id: "obj-acme",
+                    type: "company",
+                    label: "Acme Ltd",
+                    url: "/objects/obj-acme"
+                )]
+            ))
+            TurnFooterView(run: TurnRunInfo(
+                model: "deepseek-v4-flash",
+                startedAt: started,
+                endedAt: started.addingTimeInterval(12)
+            ))
+        }
+        .padding(4 * .grid)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(.bg1)
+    }
 }
 
 /// A `MemoryProjectStore` with no connections, so the onboarding / no-project

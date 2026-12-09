@@ -285,6 +285,12 @@ case "$cmd" in
 
     TEST_CMD="xcodebuild -project '$MAC_SUBTREE/VoiceAgent.xcodeproj' -scheme '$SCHEME'"
     TEST_CMD="$TEST_CMD -destination 'platform=iOS Simulator,id=$UDID'"
+    # The scheme marks the test action parallelizable, which makes xcodebuild
+    # CLONE the pinned destination and run classes in parallel — so anything a
+    # test writes into the app's data container (the snapshot catalogue's PNGs)
+    # lands in a clone whose container is deleted at the end of the run. The
+    # loop collects from the pinned device, so keep it the one that runs.
+    TEST_CMD="$TEST_CMD -parallel-testing-enabled NO"
     TEST_CMD="$TEST_CMD -derivedDataPath 'build/DerivedData' CODE_SIGNING_ALLOWED=NO"
     if [[ -n "$FILTER" ]]; then TEST_CMD="$TEST_CMD -only-testing:$FILTER"; fi
     if [[ "$DO_BUILD" == 1 ]]; then TEST_CMD="$TEST_CMD test"; else TEST_CMD="$TEST_CMD test-without-building"; fi

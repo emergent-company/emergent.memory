@@ -93,10 +93,10 @@ struct ChatTimelineView: View {
                 text: markdown,
                 citations: citations
             ))
-            // `model · duration · end time` and Copy turn, only once this
-            // run's last reply is known to belong to an ended run.
+            // `model · duration · end time`, only once this run's last reply is
+            // known to belong to an ended run.
             if let run = footers[item.id] {
-                TurnFooterView(run: run, text: { markdown })
+                TurnFooterView(run: run)
             }
         case let .reasoning(text, isLive, _):
             ThinkingBlockView(id: item.id, text: text, isLive: isLive)
