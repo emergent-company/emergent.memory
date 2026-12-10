@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	components "github.com/emergent-company/emergent.memory/apps/web-ui/components"
 	fm "github.com/emergent-company/go-daisy/components/form"
@@ -625,11 +626,33 @@ templ DocumentDetailPage(doc *Document, preview documentPreview, loadErr error, 
 		} else {
 			@documentDetailHeader(doc, "overview")
 			@layout.Rail(documentSubNav(doc, "overview"), nil) {
+				@documentConversionFailureCard(doc)
 				@extractionCard(doc, flashMsg, flashErr, extractionBlocked)
 				@documentDiscoveryCard(doc)
 				@documentPreviewCard(doc, preview)
 			}
 		}
+	}
+}
+
+// documentConversionFailureCard states why a conversion failed, in the parser's
+// own words. A bare "Conversion failed" badge leaves the reader unable to tell a
+// wrong file from a service fault; the recorded reason names the file, its size
+// and what to do next (#2083).
+templ documentConversionFailureCard(doc *Document) {
+	if documentHeaderStatus(doc) == "conversion_failed" {
+		{{ message := "This file could not be converted to text."
+		if detail := strings.TrimSpace(doc.ConversionError); detail != "" {
+			message = detail
+		} }}
+		<div class="mb-6" data-testid="document-conversion-error">
+			@ui.Alert(ui.AlertProps{
+				Type:    ui.AlertError,
+				Style:   ui.AlertStyleSoft,
+				Icon:    "lucide--circle-alert",
+				Message: message,
+			})
+		</div>
 	}
 }
 

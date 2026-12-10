@@ -111,3 +111,27 @@ func TestRememberFileText_NothingToRemember(t *testing.T) {
 	assert.Equal(t, "", text)
 	assert.False(t, fromGuide)
 }
+
+// A failed conversion is recoverable only when the upload is an image and the
+// caller described it. A photo has content even when OCR finds no text (#2083);
+// a failed PDF with a hint has no text to remember, so it must still 422.
+func TestRememberFailedImageFallsBack(t *testing.T) {
+	cases := []struct {
+		name     string
+		mimeType string
+		filename string
+		guide    string
+		want     bool
+	}{
+		{name: "image with a comment", mimeType: "image/png", filename: "photo.png", guide: "whiteboard from standup", want: true},
+		{name: "image type from the extension", mimeType: "", filename: "capture.JPG", guide: "revenue slide", want: true},
+		{name: "image without a comment", mimeType: "image/png", filename: "photo.png", guide: "   ", want: false},
+		{name: "document with a comment", mimeType: "application/pdf", filename: "report.pdf", guide: "quarterly report", want: false},
+		{name: "no type and no comment", mimeType: "", filename: "upload", guide: "", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, rememberFailedImageFallsBack(tc.mimeType, tc.filename, tc.guide))
+		})
+	}
+}

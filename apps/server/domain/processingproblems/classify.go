@@ -178,6 +178,26 @@ func Classify(queue, message string) Failure {
 			Retryable:   false,
 		}
 
+	// A parse that produced nothing now says which kind of source it was, so the
+	// copy can name the fix. An image that yields no text is a capture problem
+	// (too small, too blurry), not a corrupt file: "fix or replace the source"
+	// sent the reader looking for a broken upload (#2083).
+	case containsAny(msg, "no readable text"):
+		return Failure{
+			Class:       ClassInput,
+			Summary:     "The image has no readable text.",
+			Remediation: "Upload a larger, sharper copy — a full-size photo or screenshot where any text is legible. If the image is meant to be described rather than read, add a comment instead.",
+			Retryable:   false,
+		}
+
+	case containsAny(msg, "no extractable text"):
+		return Failure{
+			Class:       ClassInput,
+			Summary:     "The document has no text to extract.",
+			Remediation: "If it is a scan or a photo, upload a sharper copy. If it is a document, add the text you want remembered, then retry.",
+			Retryable:   false,
+		}
+
 	case containsAny(msg, "load document", "unsupported", "no such file", "invalid file", "corrupt",
 		"empty document", "source type requires", "document has no", "missing document", "document not found",
 		"deleted"):
@@ -279,7 +299,7 @@ func emptyFailure(queue string) Failure {
 	case QueueDiscovery:
 		return Failure{Class: ClassInternal, Summary: "Schema discovery stopped before finishing.", Remediation: "Retry discovery from the schema area.", Retryable: true}
 	case QueueDocumentParsing:
-		return Failure{Class: ClassInput, Summary: "The document could not be converted.", Remediation: "Re-upload the document or check its format.", Retryable: false}
+		return Failure{Class: ClassInput, Summary: "The document could not be converted.", Remediation: "Re-upload it; if it is an image or a scan, upload a sharper copy where any text is legible.", Retryable: false}
 	default:
 		return Failure{Class: ClassInternal, Summary: "The run stopped without an error message.", Remediation: "Retry. If it repeats, report it.", Retryable: true}
 	}

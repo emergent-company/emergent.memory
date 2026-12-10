@@ -155,6 +155,12 @@ func (i *UploadIngestor) Ingest(ctx context.Context, p IngestUploadParams) (*Upl
 	if err := ValidateUploadContent(p.MimeType, p.Filename, size); err != nil {
 		return nil, err
 	}
+	// An image the pipeline cannot read is refused here, before a document row
+	// or a parsing job exists, so the caller hears what is wrong with the file
+	// instead of a generic conversion failure later.
+	if err := ValidateImageContent(p.MimeType, p.Filename, p.Data); err != nil {
+		return nil, err
+	}
 
 	autoExtract := resolveAutoExtract(ctx, i.log, i.projectAutoExtract, p.ProjectID, p.RequestedAutoExtract)
 

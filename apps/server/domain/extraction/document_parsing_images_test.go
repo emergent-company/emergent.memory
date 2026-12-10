@@ -2,8 +2,10 @@ package extraction
 
 import (
 	"encoding/base64"
+	"image"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/emergent-company/emergent.memory/pkg/xberg"
@@ -32,6 +34,56 @@ func TestEmptyParseIsFatal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := emptyParseIsFatal(tc.content, tc.images, tc.visualSource); got != tc.wantFatal {
 				t.Fatalf("emptyParseIsFatal(%q, %d, %v) = %v, want %v", tc.content, tc.images, tc.visualSource, got, tc.wantFatal)
+			}
+		})
+	}
+}
+
+// An empty parse that is fatal names the file, its type and size, and what the
+// reader can do. The old bare "document has no extractable text content" read
+// the same for a 1×1 placeholder and a 200-page scan (#2083).
+func TestEmptyParseMessage(t *testing.T) {
+	cases := []struct {
+		name     string
+		filename string
+		mimeType string
+		size     int64
+		dims     image.Point
+		want     []string
+		absent   []string
+	}{
+		{
+			name: "small image with measured dimensions", filename: "share-test.png", mimeType: "image/png", size: 70, dims: image.Pt(1, 1),
+			want: []string{"share-test.png", "1×1 px", "PNG image", "no readable text", "larger, sharper copy"},
+		},
+		{
+			name: "image whose format has no friendly name", filename: "scan.jp2", mimeType: "image/jp2", size: 4021,
+			want: []string{"scan.jp2", "image/jp2", "3.9 KB", "no readable text"}, absent: []string{"image/jp2 image/jp2"},
+		},
+		{
+			name: "document", filename: "report.pdf", mimeType: "application/pdf", size: 1572864,
+			want: []string{"report.pdf", "application/pdf", "1.5 MB", "no extractable text", "sharper or higher-quality copy"},
+		},
+		{
+			name: "unnamed upload", filename: "", mimeType: "text/plain",
+			want: []string{"the upload", "text/plain", "no extractable text"}, absent: []string{", 0 B"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := emptyParseMessage(tc.filename, tc.mimeType, tc.size, tc.dims)
+			if err == nil {
+				t.Fatal("emptyParseMessage() = nil, want an error")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("message = %q, want it to contain %q", err.Error(), want)
+				}
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(err.Error(), absent) {
+					t.Errorf("message = %q, want it not to contain %q", err.Error(), absent)
+				}
 			}
 		})
 	}

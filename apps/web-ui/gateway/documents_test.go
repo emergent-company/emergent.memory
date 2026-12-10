@@ -1071,6 +1071,46 @@ func TestRenderDocumentDetailPage(t *testing.T) {
 	}
 }
 
+// TestDocumentDetailPageShowsConversionError pins that a failed conversion
+// states the recorded reason on the page. The badge alone ("Conversion failed")
+// does not tell the reader whether their file was wrong or the service was
+// (#2083).
+func TestDocumentDetailPageShowsConversionError(t *testing.T) {
+	doc := &Document{
+		ID:               "d1",
+		Filename:         "share-test.png",
+		MimeType:         "image/png",
+		ProcessingStatus: "conversion_failed",
+		ConversionError:  "share-test.png is a 1×1 px PNG image with no readable text. Share a larger, sharper copy.",
+	}
+	html := renderHTML(t, DocumentDetailPage(doc, documentPreview{}, nil, "", nil, false))
+	for _, want := range []string{
+		`data-testid="document-conversion-error"`,
+		"1×1 px",
+		"no readable text",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("failed document page missing %q", want)
+		}
+	}
+
+	// The alert is tied to the failed state: a ready document must not render it,
+	// and an empty recorded reason still gets the fallback sentence rather than a
+	// blank banner.
+	doc.ProcessingStatus = "completed"
+	doc.ConversionError = ""
+	html = renderHTML(t, DocumentDetailPage(doc, documentPreview{}, nil, "", nil, false))
+	if strings.Contains(html, `data-testid="document-conversion-error"`) {
+		t.Error("ready document must not render the conversion failure alert")
+	}
+
+	doc.ProcessingStatus = "conversion_failed"
+	html = renderHTML(t, DocumentDetailPage(doc, documentPreview{}, nil, "", nil, false))
+	if !strings.Contains(html, "This file could not be converted to text.") {
+		t.Error("failed document without a recorded reason should render the fallback sentence")
+	}
+}
+
 // TestDocumentPreviewEscapesHostileContent pins that stored document text is
 // HTML-escaped in the preview: templ renders the string as text, so a document
 // containing script/HTML tags cannot execute in the gateway origin.

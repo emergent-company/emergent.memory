@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"image"
 	"io"
 	"log/slog"
 	"strings"
@@ -304,6 +305,10 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 	var extractionMethod string
 	var err error
 	var extractedImages []documents.ImageInput
+	// sourceDims holds the pixel dimensions when the upload is itself a raster
+	// image this server can measure; zero otherwise. It is used only to make an
+	// empty-parse failure say what the file actually is.
+	var sourceDims image.Point
 
 	var fileSizeBytes int64
 	if job.FileSizeBytes != nil {
@@ -347,7 +352,7 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 	} else if useXberg {
 		// Binary document - use Xberg for extraction. The parser also returns
 		// the page images it found; they are persisted below, best-effort.
-		parsedContent, extractedImages, err = w.extractWithXberg(ctx, storageKey, filename, mimeType)
+		parsedContent, extractedImages, sourceDims, err = w.extractWithXberg(ctx, storageKey, filename, mimeType)
 		extractionMethod = "xberg"
 	} else {
 		// Plain text - read directly from storage
@@ -399,7 +404,7 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 	// Ready with zero chunks rather than failing permanently (#2002, #243).
 	hasText := strings.TrimSpace(parsedContent) != ""
 	if emptyParseIsFatal(parsedContent, presentImages, visualSource) {
-		err = fmt.Errorf("document has no extractable text content")
+		err = emptyParseMessage(filename, mimeType, fileSizeBytes, sourceDims)
 		jobLog.Error("document extraction returned empty content",
 			slog.String("method", extractionMethod),
 			slog.Int("images", presentImages),
@@ -488,12 +493,13 @@ func (w *DocumentParsingWorker) processJob(ctx context.Context, job *DocumentPar
 }
 
 // extractWithXberg downloads a file and sends it to Xberg for extraction. It
-// returns the composed text plus the images the parser extracted (decoded from
-// base64), which the caller persists best-effort.
-func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey, filename, mimeType string) (string, []documents.ImageInput, error) {
+// returns the composed text, the images the parser extracted (decoded from
+// base64), which the caller persists best-effort, and the source raster's pixel
+// dimensions when the upload is itself a measurable image.
+func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey, filename, mimeType string) (string, []documents.ImageInput, image.Point, error) {
 	content, err := w.downloadFile(ctx, storageKey)
 	if err != nil {
-		return "", nil, fmt.Errorf("download file: %w", err)
+		return "", nil, image.Point{}, fmt.Errorf("download file: %w", err)
 	}
 
 	// Enable OCR with auto-detection: Xberg will analyze text quality
@@ -514,7 +520,7 @@ func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey
 	}
 	result, err := w.xbergClient.ExtractText(ctx, content, filename, mimeType, opts)
 	if err != nil {
-		return "", nil, fmt.Errorf("xberg extraction: %w", err)
+		return "", nil, image.Point{}, fmt.Errorf("xberg extraction: %w", err)
 	}
 
 	// Merge the plain content with the structured table renders. Xberg returns
@@ -525,6 +531,7 @@ func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey
 	composed := composeXbergContent(result.Content, result.Tables)
 
 	images := decodeExtractedImages(result.Images, w.log)
+	dims := image.Point{}
 	if xberg.IsImageFile(mimeType, filename) {
 		// The upload is itself a raster image: persist the original bytes, and
 		// drop the parser-derived images, which are renders of that same source.
@@ -536,8 +543,11 @@ func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey
 			Data:     content,
 			Kind:     documents.ImageKindUpload,
 		}}
+		if width, height, ok := documents.MeasureImage(content); ok {
+			dims = image.Pt(width, height)
+		}
 	}
-	return composed, images, nil
+	return composed, images, dims, nil
 }
 
 // emptyParseIsFatal decides whether a parse that produced no text fails the
@@ -547,6 +557,49 @@ func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey
 // fails, so a logo-only DOCX keeps the #243 behaviour.
 func emptyParseIsFatal(content string, presentImages int, visualSource bool) bool {
 	return strings.TrimSpace(content) == "" && (!visualSource || presentImages == 0)
+}
+
+// emptyParseMessage explains why a parse produced nothing, in the terms the
+// uploader used: the file they named, what it is, and what would work instead.
+// The old text ("document has no extractable text content") was the same for a
+// 1×1 placeholder and a 200-page scan, so the reader could not tell whether
+// their file was wrong or the service was (#2083).
+func emptyParseMessage(filename, mimeType string, size int64, dims image.Point) error {
+	name := strings.TrimSpace(filename)
+	if name == "" {
+		name = "the upload"
+	}
+	if xberg.IsImageFile(mimeType, filename) {
+		format := documents.ImageFormatLabel(mimeType)
+		if format == "image" && strings.TrimSpace(mimeType) != "" {
+			// A format with no friendly name (JPEG 2000, Netpbm) is still named
+			// by its media type rather than dropped from the message.
+			format = mimeType
+		}
+		if dims.X > 0 && dims.Y > 0 {
+			return fmt.Errorf("%s is a %d×%d px %s image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", name, dims.X, dims.Y, format)
+		}
+		return fmt.Errorf("%s (%s%s) is an image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", name, format, sizeSuffix(size))
+	}
+	return fmt.Errorf("%s (%s%s) contains no extractable text. If it is a scan or a photo, upload a sharper or higher-quality copy.", name, mimeType, sizeSuffix(size))
+}
+
+// sizeSuffix renders a file size for a message, or "" when unknown.
+func sizeSuffix(size int64) string {
+	if size <= 0 {
+		return ""
+	}
+	units := []string{"B", "KB", "MB", "GB"}
+	value := float64(size)
+	i := 0
+	for value >= 1024 && i < len(units)-1 {
+		value /= 1024
+		i++
+	}
+	if i == 0 {
+		return fmt.Sprintf(", %d %s", size, units[i])
+	}
+	return fmt.Sprintf(", %.1f %s", value, units[i])
 }
 
 // maxImagesPerParse bounds how many base64 payloads are decoded for one parse.
