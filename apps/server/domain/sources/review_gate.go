@@ -209,6 +209,26 @@ type ReviewGateService struct {
 	log    *slog.Logger
 }
 
+// reviewLaneSelectionProperties builds the property bag a review lane for this
+// subject would carry, so a reviewer's ordinary rule is evaluated against the
+// item the agent would actually take rather than against the parent. The lane is
+// minted from the pull request — its identity properties (repo, number, head,
+// base, title, labels, draft) are the subject's — so only the status differs:
+// the lane is offered in its pickup status, or held out of it for a draft head
+// (#1822).
+func reviewLaneSelectionProperties(properties map[string]any) map[string]any {
+	out := make(map[string]any, len(properties)+1)
+	for k, v := range properties {
+		out[k] = v
+	}
+	if draft, _ := properties["draft"].(bool); draft {
+		out["status"] = "draft"
+	} else {
+		out["status"] = "ready"
+	}
+	return out
+}
+
 func NewReviewGateService(repo *Repository, agentsRepo *agents.Repository, log *slog.Logger) *ReviewGateService {
 	return &ReviewGateService{repo: repo, agents: agentsRepo, log: log}
 }
@@ -239,7 +259,7 @@ func (s *ReviewGateService) Ensure(ctx context.Context, projectID uuid.UUID, sub
 	}
 	required := make([]ReviewReviewer, 0)
 	if s.agents != nil {
-		matched, err := s.agents.FindReviewerAgentsForObject(ctx, projectID.String(), subjectType, properties)
+		matched, err := s.agents.FindAgentsForObject(ctx, projectID.String(), agents.ReviewLaneObjectType, reviewLaneSelectionProperties(properties))
 		if err != nil {
 			return nil, err
 		}

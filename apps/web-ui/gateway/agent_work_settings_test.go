@@ -160,12 +160,12 @@ func TestApplyAgentWorkSection(t *testing.T) {
 
 	// The per-type rules are authored on /work/settings/rules; this form only
 	// owns the agent-level guardrails. Replacing the whole work config here
-	// silently erased every rule, including a reviewer registration.
+	// silently erased every rule.
 	t.Run("preserves object rules", func(t *testing.T) {
 		rule := AgentObjectRule{
 			ObjectType: "GitHubReviewLane",
 			Triggers:   []AgentWorkTrigger{{Status: "ready"}},
-			Review:     &AgentObjectRuleReview{SubjectType: "GitHubPullRequest"},
+			Match:      []ReactionPropertyMatch{{Path: "/draft", Operator: "equals", Value: "false"}},
 		}
 		def := &AgentDefinition{
 			ID:         "a1",
@@ -176,10 +176,10 @@ func TestApplyAgentWorkSection(t *testing.T) {
 			t.Fatalf("applyAgentWorkSection: %v", err)
 		}
 		if len(def.WorkConfig.ObjectRules) != 1 {
-			t.Fatalf("object rules = %#v, want the review rule preserved", def.WorkConfig.ObjectRules)
+			t.Fatalf("object rules = %#v, want the rule preserved", def.WorkConfig.ObjectRules)
 		}
-		if def.WorkConfig.ObjectRules[0].Review == nil || def.WorkConfig.ObjectRules[0].Review.SubjectType != "GitHubPullRequest" {
-			t.Fatalf("review block lost: %#v", def.WorkConfig.ObjectRules[0])
+		if len(def.WorkConfig.ObjectRules[0].Match) != 1 {
+			t.Fatalf("rule conditions lost: %#v", def.WorkConfig.ObjectRules[0])
 		}
 		if !def.WorkConfig.RequiresReview {
 			t.Error("guardrail field must still apply")

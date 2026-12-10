@@ -25,8 +25,6 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 		return nil
 	}
 	seenTypes := make(map[string]bool, len(def.WorkConfig.ObjectRules))
-	reviewRules := 0
-	firstReviewType := ""
 	for i := range def.WorkConfig.ObjectRules {
 		r := &def.WorkConfig.ObjectRules[i]
 		if strings.TrimSpace(r.ObjectType) == "" {
@@ -97,25 +95,6 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 			}
 		}
 
-		if r.Review != nil {
-			reviewRules++
-			if reviewRules > 1 {
-				return fmt.Errorf("only one rule may review a parent object (already %q, then %q)", firstReviewType, r.ObjectType)
-			}
-			firstReviewType = r.ObjectType
-			if len(r.Triggers) == 0 {
-				return fmt.Errorf("%s: a review rule requires a pickup trigger, or the reviewer is never woken", r.ObjectType)
-			}
-			if strings.TrimSpace(r.Review.SubjectType) == "" {
-				return fmt.Errorf("%s: a review rule requires the object type it reviews", r.ObjectType)
-			}
-			if r.ObjectType != ReviewLaneObjectType {
-				return fmt.Errorf("%s: a review rule must use the review lane object type (%s), because that is the item the gate gives the reviewer", r.ObjectType, ReviewLaneObjectType)
-			}
-			if err := validatePropertyMatches(r.ObjectType, "review match", r.Review.Match); err != nil {
-				return err
-			}
-		}
 		if err := validatePropertyMatches(r.ObjectType, "match", r.Match); err != nil {
 			return err
 		}
@@ -211,9 +190,12 @@ func ValidateWorkPickup(hasWorkConfig bool, rc *ReactionConfig) error {
 	if rc == nil {
 		return errors.New("work agent requires a reaction config declaring exactly one object type and one pickup signal")
 	}
-	// A reviewer lane is a special work lane: it must be able to wake on both
-	// creation and later head/label updates, so the single-pickup-signal rule
-	// does not apply to it. Its gate still requires concurrencyStrategy skip.
+	// Legacy reviewer registration: a config stored before review became an
+	// ordinary rule carries `reviewer: true` and both pickup signals
+	// (created + updated) because a producer updates a lane in place. No
+	// authoring path writes this shape any more — a rules-driven definition is
+	// validated through its derived config above — but a stored one must still
+	// save without being rejected.
 	if rc.Reviewer {
 		if rc.ConcurrencyStrategy != ConcurrencySkip {
 			return fmt.Errorf("reviewer agent must set concurrencyStrategy: skip (got %q)", rc.ConcurrencyStrategy)
@@ -241,7 +223,7 @@ func ValidateWorkPickup(hasWorkConfig bool, rc *ReactionConfig) error {
 	return nil
 }
 
-// matchValueMissing reports whether a review condition has nothing to compare
+// matchValueMissing reports whether a predicate has nothing to compare
 // against. A numeric or boolean zero is a real value; only nil and a blank
 // string mean the operator was left without one.
 func matchValueMissing(v any) bool {

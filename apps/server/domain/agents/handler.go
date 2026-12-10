@@ -1949,7 +1949,6 @@ func (h *Handler) applyDerivedReactionConfig(ctx context.Context, a *Agent, rc *
 		next.ObjectTypes = append([]string(nil), rc.ObjectTypes...)
 		next.Events = append([]ReactionEventType(nil), rc.Events...)
 		next.Match = append([]ReactionPropertyMatch(nil), rc.Match...)
-		next.ReviewMatch = append([]ReactionPropertyMatch(nil), rc.ReviewMatch...)
 		if a.ReactionConfig != nil {
 			// Loop-safety flags are operator preferences, not derived state.
 			next.IgnoreAgentTriggered = a.ReactionConfig.IgnoreAgentTriggered
