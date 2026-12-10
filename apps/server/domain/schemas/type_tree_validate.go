@@ -126,33 +126,42 @@ func validateTypeTree(existing, catalogue, writes []TypeNode, preserved map[stri
 		if err != nil {
 			return nil, apperror.NewValidationf("type %q cannot be written: %v", w.Name, err)
 		}
-		if preserved[strings.ToLower(w.Name)] {
-			// The caller keeps this row's stored definition (the pack install's
-			// skip writes nothing): its edge is proved above, and its place in the
-			// tree, but the definition is not this call's to re-validate.
-			continue
-		}
-		if len(w.Properties) == 0 || w.Parent == "" {
-			continue
-		}
-		if _, known := set[w.Parent]; !known {
-			// A stored parent that resolves nowhere is a dangling edge: the read path
-			// treats it as a terminal ancestor (D10), so there is nothing to inherit,
-			// and the reconciliation reports the edge. Refusing here would make the
-			// row un-updatable until that pass runs, which is how a property fix and a
-			// repair end up blocked by each other.
-			continue
-		}
-		effective, err := resolver.Effective(w.Parent)
-		if err != nil {
-			return nil, apperror.NewValidationf("type %q cannot be written: %v", w.Name, err)
-		}
-		if err := checkPropertyCompatibility(w, effective.Properties); err != nil {
+		if err := writePropertyConflict(resolver, set, w, preserved); err != nil {
 			return nil, err
 		}
 	}
 
 	return normalised, nil
+}
+
+// writePropertyConflict is check 6 for one write: the refusal when the write's
+// declared properties contradict an inherited one.
+//
+// The resolver is the one built for the write's neighbourhood, so the caller
+// that also proves the neighbourhood's shape (validateTypeTree) builds it once
+// and shares it. A preserved row is skipped even here: the caller keeps its
+// stored definition (the pack install's skip writes nothing), so its definition
+// is not this call's to re-validate.
+func writePropertyConflict(resolver *TypeTreeResolver, set map[string]TypeNode, w TypeNode, preserved map[string]bool) error {
+	if preserved[strings.ToLower(w.Name)] {
+		return nil
+	}
+	if len(w.Properties) == 0 || w.Parent == "" {
+		return nil
+	}
+	if _, known := set[w.Parent]; !known {
+		// A stored parent that resolves nowhere is a dangling edge: the read path
+		// treats it as a terminal ancestor (D10), so there is nothing to inherit,
+		// and the reconciliation reports the edge. Refusing here would make the
+		// row un-updatable until that pass runs, which is how a property fix and a
+		// repair end up blocked by each other.
+		return nil
+	}
+	effective, err := resolver.Effective(w.Parent)
+	if err != nil {
+		return apperror.NewValidationf("type %q cannot be written: %v", w.Name, err)
+	}
+	return checkPropertyCompatibility(w, effective.Properties)
 }
 
 // treeParentForWrite normalises the parent a write proposes and applies check 2

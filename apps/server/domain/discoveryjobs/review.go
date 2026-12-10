@@ -53,8 +53,11 @@ type PackReviewType struct {
 	Action string `json:"action"`
 }
 
-// PackReviewBlocked is one type the install gate refuses, with the gate's own
-// reason.
+// PackReviewBlocked is one type the install gate refuses on its own — a parent
+// that resolves nowhere, or a property it redeclares with a definition an
+// ancestor contradicts — with the gate's own reason. A property conflict is
+// attributed to the declaring type here rather than raised as the whole-set
+// refusal, so a reviewer can see what to fix.
 type PackReviewBlocked struct {
 	TypeName string `json:"typeName"`
 	Reason   string `json:"reason"`
@@ -106,8 +109,9 @@ type PackReview struct {
 	Types       []PackReviewType    `json:"types"`
 	Blocked     []PackReviewBlocked `json:"blocked"`
 	// Refusal is the whole-set refusal the install gate would raise when no one
-	// type is at fault (a cycle, an over-deep chain, an incompatible property
-	// redeclaration, a reserved-root declaration).
+	// type is at fault (a cycle, an over-deep chain, a reserved-root
+	// declaration). A per-type refusal, including a property conflict, travels in
+	// Blocked.
 	Refusal string `json:"refusal,omitempty"`
 	// Retired lists declarations the project has retired, which the install does
 	// not re-materialise.
