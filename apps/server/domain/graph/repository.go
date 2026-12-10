@@ -1142,6 +1142,77 @@ func (r *Repository) ResolveCanonicalIDs(ctx context.Context, projectID uuid.UUI
 	return r.ResolveCanonicalIDsOnBranch(ctx, r.db, projectID, branchID, ids)
 }
 
+// ObjectIDExistence classifies the requested ids by the object rows that carry
+// them: AnyRow names the ids with at least one row in the project — any branch,
+// any version, deleted or not — and LiveHead names the ids a live HEAD on
+// branchID carries.
+//
+// It is the existence half of an include_merged ids lookup (#2050). That lookup
+// is HEAD-only and branch-scoped, so a requested id it does not return is
+// ambiguous: the object may have been deleted (leaving a tombstoned HEAD and/or
+// older versions), may exist only on another branch, or may name no object at
+// all. A relationship endpoint needs the distinction: an edge naming an existing
+// object with no live HEAD is not renderable and the row is hidden, while an id
+// with no row at all is genuinely orphaned and keeps its bare-id fallback — the
+// raw id is the only information such an edge carries.
+//
+// Both an object's physical row id and its canonical id are matched, because an
+// endpoint may be carried as either: a HEAD matched by its own physical id is
+// still live, and must not be classified unrenderable.
+type ObjectIDExistence struct {
+	AnyRow   map[uuid.UUID]bool
+	LiveHead map[uuid.UUID]bool
+}
+
+func (r *Repository) ObjectIDExistence(ctx context.Context, projectID uuid.UUID, branchID *uuid.UUID, ids []uuid.UUID) (*ObjectIDExistence, error) {
+	if len(ids) == 0 {
+		return &ObjectIDExistence{}, nil
+	}
+	type objectIDRow struct {
+		ID          uuid.UUID `bun:"id"`
+		CanonicalID uuid.UUID `bun:"canonical_id"`
+		LiveHead    bool      `bun:"live_head"`
+	}
+	var rows []objectIDRow
+	// branchID IS NOT DISTINCT FROM NULL matches main (branch_id IS NULL), and
+	// an explicit branch matches only that branch — the same live-HEAD scope
+	// ResolveCanonicalIDsOnBranch uses.
+	if err := r.db.NewRaw(`
+		SELECT id, canonical_id,
+		       (supersedes_id IS NULL AND deleted_at IS NULL
+		        AND branch_id IS NOT DISTINCT FROM ?) AS live_head
+		FROM kb.graph_objects
+		WHERE project_id = ? AND (id IN (?) OR canonical_id IN (?))`,
+		branchID, projectID, bun.In(ids), bun.In(ids)).Scan(ctx, &rows); err != nil {
+		r.log.Error("failed to check graph object ids", logger.Error(err),
+			slog.String("project_id", projectID.String()))
+		return nil, apperror.NewInternal("failed to check graph object ids", err)
+	}
+	wanted := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	out := &ObjectIDExistence{}
+	for _, row := range rows {
+		for _, id := range []uuid.UUID{row.ID, row.CanonicalID} {
+			if !wanted[id] {
+				continue
+			}
+			if out.AnyRow == nil {
+				out.AnyRow = make(map[uuid.UUID]bool, len(rows))
+			}
+			out.AnyRow[id] = true
+			if row.LiveHead {
+				if out.LiveHead == nil {
+					out.LiveHead = make(map[uuid.UUID]bool, len(rows))
+				}
+				out.LiveHead[id] = true
+			}
+		}
+	}
+	return out, nil
+}
+
 // initGraphObject sets default fields on a new (version 1) GraphObject.
 // Must be called before inserting a new object.
 func initGraphObject(obj *GraphObject) {

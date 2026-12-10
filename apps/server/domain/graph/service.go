@@ -1257,33 +1257,59 @@ func (s *Service) List(ctx context.Context, params ListParams) (*SearchGraphObje
 		nextCursor = &cursor
 	}
 
-	// An include_merged ids lookup also reports which requested id each survivor
-	// stands in for. The repository already expanded the filter to the survivors;
-	// this names the mapping so a caller holding the old id (a relationship row
-	// written before merge-time endpoint resolution) can resolve the id it asked
-	// about instead of guessing by elimination.
+	// An include_merged ids lookup also classifies every requested id the HEAD
+	// filter did not return. The repository already expanded the filter to the
+	// survivors; this names (a) which survivor each live id resolves to, so a
+	// caller holding an id a merge absorbed — a relationship row written before
+	// merge-time endpoint resolution still carries it — can render the entity
+	// that is actually live, and (b) which requested ids name an object that
+	// exists but has no live HEAD on the branch, so a relationship list can hide
+	// that edge instead of printing a bare "#id" (#2050). An id in neither list
+	// has no object row at all: the edge keeps its bare-id fallback.
 	var mergedFrom map[string]string
+	var unrenderable []string
 	if params.IncludeMerged && len(params.IDs) > 0 {
 		resolved, err := s.repo.ResolveCanonicalIDs(ctx, params.ProjectID, params.BranchID, params.IDs)
 		if err != nil {
 			return nil, err
 		}
-		for from, to := range resolved {
-			if from == to {
+		notLive := make([]uuid.UUID, 0, len(params.IDs))
+		for _, id := range params.IDs {
+			to, ok := resolved[id]
+			if !ok {
+				notLive = append(notLive, id)
+				continue
+			}
+			if id == to {
 				continue
 			}
 			if mergedFrom == nil {
 				mergedFrom = make(map[string]string, len(resolved))
 			}
-			mergedFrom[from.String()] = to.String()
+			mergedFrom[id.String()] = to.String()
+		}
+		if len(notLive) > 0 {
+			existence, err := s.repo.ObjectIDExistence(ctx, params.ProjectID, params.BranchID, notLive)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range notLive {
+				// Rows but no live HEAD: an object that was deleted, or a copy
+				// that exists only elsewhere. A live HEAD matched by the id
+				// itself (a physical version row id) stays renderable.
+				if existence.AnyRow[id] && !existence.LiveHead[id] {
+					unrenderable = append(unrenderable, id.String())
+				}
+			}
 		}
 	}
 
 	return &SearchGraphObjectsResponse{
-		Items:      items,
-		NextCursor: nextCursor,
-		Total:      total,
-		MergedFrom: mergedFrom,
+		Items:           items,
+		NextCursor:      nextCursor,
+		Total:           total,
+		MergedFrom:      mergedFrom,
+		UnrenderableIDs: unrenderable,
 	}, nil
 }
 

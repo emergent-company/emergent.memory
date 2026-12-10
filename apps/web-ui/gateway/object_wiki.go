@@ -186,12 +186,12 @@ func (s *Server) uiObjectWiki(c echo.Context) error {
 		// relationship type (objectWikiRelationSections), so gating on a
 		// declared view would empty the Relationships area on every type that
 		// has not adopted one. The declared view only chooses the grouping.
-		related := s.loadRelatedObjects(ctx, shell.Obj, shell.Edges)
+		related, edges := s.loadRelatedObjects(ctx, shell.Obj, shell.Edges)
 		if viewCfg := typeUIOf(shell.TypeUIByType, shell.Obj.Type).View; viewCfg != nil {
-			data.Sections = resolveObjectViewSections(viewCfg, shell.Obj, shell.Edges, related, shell.TypeUIByType)
+			data.Sections = resolveObjectViewSections(viewCfg, shell.Obj, edges, related, shell.TypeUIByType)
 		}
 		if len(data.Sections) == 0 {
-			data.Sections = objectWikiRelationSections(shell.Obj, shell.Edges, related, shell.TypeUIByType)
+			data.Sections = objectWikiRelationSections(shell.Obj, edges, related, shell.TypeUIByType)
 		}
 	}
 
