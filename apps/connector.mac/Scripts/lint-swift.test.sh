@@ -57,7 +57,7 @@ check_lacks() { # check_lacks <label> <needle> <haystack>
 # from the host (swiftformat/swiftlint/brew) can leak in.
 base_bin="$tmp/base-bin"
 mkdir -p "$base_bin"
-for cmd in git dirname basename bash; do
+for cmd in git dirname basename bash rm; do
   cmd_path=$(command -v "$cmd" || true)
   if [ -z "$cmd_path" ]; then
     echo "lint-swift.test.sh: host is missing '$cmd', cannot run the script under a stripped PATH" >&2
@@ -87,6 +87,28 @@ make_stub "$tools_present/swiftlint"
 tools_partial="$tmp/tools-partial"
 mkdir -p "$tools_partial"
 make_stub "$tools_partial/swiftformat"
+
+# A SwiftLint that reports an internal rule timeout (exit 70, #1779) on its
+# first call and then succeeds: the shared runner must retry exactly that
+# signature, so the whole script still exits 0 after two SwiftLint runs.
+tools_timeout="$tmp/tools-timeout"
+mkdir -p "$tools_timeout"
+make_stub "$tools_timeout/swiftformat"
+cat >"$tools_timeout/swiftlint" <<'STUB'
+#!/usr/bin/env bash
+state=${STUB_STATE:?}
+printf '%s\n' "${0##*/}" >>"$state/calls"
+n=0
+[ -f "$state/swiftlint-calls" ] && n=$(<"$state/swiftlint-calls")
+n=$((n + 1))
+printf '%s' "$n" >"$state/swiftlint-calls"
+if [ "$n" -eq 1 ]; then
+  printf '%s\n' "error: redundantOptionalBinding rule timed out in apps/connector.mac/Some.swift" >&2
+  exit 70
+fi
+exit 0
+STUB
+chmod +x "$tools_timeout/swiftlint"
 
 # run_case <name> <tools-dir> [VAR=VALUE ...]
 #
@@ -195,6 +217,16 @@ check_lacks "the toolchain is not reported missing" \
   "missing Mac connector lint tool(s)" "$(err_of lint_runs)"
 check_lacks "no skip warning when the tools are present" \
   "WARNING" "$(err_of lint_runs)"
+
+# A SwiftLint rule timeout (exit 70) is retried once, then the run is green.
+run_case lint_swiftlint_timeout_retry "$tools_timeout"
+check "a SwiftLint rule timeout is retried, not failed" 0 "$(rc_of lint_swiftlint_timeout_retry)"
+check "the timed-out linter runs twice (plus swiftformat)" 3 \
+  "$(call_count_of lint_swiftlint_timeout_retry)"
+check_contains "the retry is logged" "retrying (attempt 2/2)" \
+  "$(err_of lint_swiftlint_timeout_retry)"
+check_lacks "a single timeout is not reported as an exhausted tool" \
+  "on every attempt" "$(err_of lint_swiftlint_timeout_retry)"
 
 # The opt-out must not disable linting when the tools are installed.
 run_case skip_with_tools "$tools_present" LINT_SWIFT_SKIP=1
