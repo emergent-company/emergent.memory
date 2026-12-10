@@ -559,6 +559,15 @@ func emptyParseIsFatal(content string, presentImages int, visualSource bool) boo
 	return strings.TrimSpace(content) == "" && (!visualSource || presentImages == 0)
 }
 
+// parseFailure is the reason a parse produced nothing. It is stored as the
+// document's conversion_error and rendered to the reader, so Error() is a full
+// sentence with its closing punctuation — the opposite of the convention
+// staticcheck ST1005 enforces for error strings, because an error a person
+// reads is the point here and trimming the stop would only reach the UI.
+type parseFailure string
+
+func (e parseFailure) Error() string { return string(e) }
+
 // emptyParseMessage explains why a parse produced nothing, in the terms the
 // uploader used: the file they named, what it is, and what would work instead.
 // The old text ("document has no extractable text content") was the same for a
@@ -570,7 +579,7 @@ func emptyParseMessage(filename, mimeType string, size int64, dims image.Point) 
 		name = "the upload"
 	}
 	if xberg.IsAudioFile(mimeType, filename) {
-		return fmt.Errorf("%s (%s%s) has no speech that could be transcribed. Check that the recording contains audible speech and try again.", name, mimeType, sizeSuffix(size))
+		return parseFailure(fmt.Sprintf("%s (%s%s) has no speech that could be transcribed. Check that the recording contains audible speech and try again.", name, mimeType, sizeSuffix(size)))
 	}
 	if xberg.IsImageFile(mimeType, filename) {
 		format := documents.ImageFormatLabel(mimeType)
@@ -580,11 +589,11 @@ func emptyParseMessage(filename, mimeType string, size int64, dims image.Point) 
 			format = mimeType
 		}
 		if dims.X > 0 && dims.Y > 0 {
-			return fmt.Errorf("%s is a %d×%d px %s image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", name, dims.X, dims.Y, format)
+			return parseFailure(fmt.Sprintf("%s is a %d×%d px %s image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", name, dims.X, dims.Y, format))
 		}
-		return fmt.Errorf("%s (%s%s) is an image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", name, format, sizeSuffix(size))
+		return parseFailure(fmt.Sprintf("%s (%s%s) is an image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", name, format, sizeSuffix(size)))
 	}
-	return fmt.Errorf("%s (%s%s) contains no extractable text. If it is a scan or a photo, upload a sharper or higher-quality copy.", name, mimeType, sizeSuffix(size))
+	return parseFailure(fmt.Sprintf("%s (%s%s) contains no extractable text. If it is a scan or a photo, upload a sharper or higher-quality copy.", name, mimeType, sizeSuffix(size)))
 }
 
 // sizeSuffix renders a file size for a message, or "" when unknown.
