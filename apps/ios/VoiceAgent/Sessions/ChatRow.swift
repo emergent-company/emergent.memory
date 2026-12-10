@@ -115,7 +115,7 @@ struct ChatRow: View {
     /// A settled session still says where it came from, as the mockup's
     /// "Scheduled · read-only" line does.
     private var showsOrigin: Bool {
-        !runBadge.hasContent && summary.origin != "manual"
+        !runBadge.hasContent && SessionRowStateLine.showsOrigin(summary.origin)
     }
 
     private var hasMeta: Bool {
@@ -141,8 +141,24 @@ struct ChatRow: View {
     }
 }
 
-/// The row's run-state badge. It mirrors the web rail's three states from the
-/// gateway `bucket` field: Working, Waiting on you (with the combined pending
+/// Whether a settled row's state line names where the session came from.
+///
+/// `mockups/app-flows/screens/chats.html` gives a line only to the origins that
+/// are not the default chat: `Scheduled · read-only`, `Board`. A `manual`
+/// session — and one whose origin the record does not carry — is a plain chat
+/// and draws no line, so the row does not grow a "Chat" label nobody asked for.
+enum SessionRowStateLine {
+    static func showsOrigin(_ origin: String?) -> Bool {
+        switch origin {
+        case "scheduled", "board":
+            true
+        default:
+            false
+        }
+    }
+}
+
+/// The row's run-state badge. It mirrors the web rail's three states from the/// gateway `bucket` field: Working, Waiting on you (with the combined pending
 /// decision count), and Failed. A done/absent bucket renders nothing.
 struct SessionRunBadge: View {
     let summary: SessionSummary

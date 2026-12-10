@@ -33,6 +33,18 @@ struct SessionRowStructureTests {
         #expect(!composition.contains("SessionRunBadge"))
     }
 
+    /// The state line is for origins the mockup draws one for. A default chat —
+    /// and a row whose origin the record does not carry — draws none, so the
+    /// row cannot grow a "Chat" label under every settled session.
+    @Test func onlyTheDrawnOriginsGetAStateLine() {
+        #expect(SessionRowStateLine.showsOrigin("scheduled"))
+        #expect(SessionRowStateLine.showsOrigin("board"))
+        #expect(!SessionRowStateLine.showsOrigin("manual"))
+        #expect(!SessionRowStateLine.showsOrigin(nil))
+        #expect(!SessionRowStateLine.showsOrigin(""))
+        #expect(!SessionRowStateLine.showsOrigin("somethingNew"))
+    }
+
     private func runningSession() -> SessionSummary {
         SessionSummary(
             room: "room-running",
