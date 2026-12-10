@@ -86,7 +86,7 @@ func (p *githubAppProvider) Catalog() Provider {
 		// The pack this provider installs, so the Schema UI can group it under
 		// Data Sources and link it to the installed apps.
 		SchemaPack:        "github-app-workflow",
-		SchemaPackVersion: "1.9.0",
+		SchemaPackVersion: "1.10.0",
 	}
 }
 
@@ -284,10 +284,13 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 		"reviewed_sha":   map[string]any{"type": "string"},
 		"reviewed_at":    map[string]any{"type": "string"},
 		"review_summary": map[string]any{"type": "string"},
+		// draft mirrors GitHub's draft flag so a reviewer's ordinary rule can
+		// condition on it (a draft head is bookkept but not reviewed, #1822).
+		"draft": map[string]any{"type": "boolean"},
 	}
 	return &ObjectTypePack{
 		Name:          "github-app-workflow",
-		Version:       "1.9.0",
+		Version:       "1.10.0",
 		Description:   "GitHub App issue and pull-request workflow objects.",
 		Source:        "provider:github_app",
 		SkipDiscovery: true,
@@ -376,6 +379,11 @@ func (p *githubAppProvider) ObjectTypes() *ObjectTypePack {
 					"status":        map[string]any{"type": "string"},
 					"source_id":     map[string]any{"type": "string"},
 					"external_id":   map[string]any{"type": "string"},
+					// labels and draft mirror the pull request so a reviewer's
+					// ordinary rule is evaluated against the lane it takes, with
+					// the same values the gate offers at selection time.
+					"labels": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"draft":  map[string]any{"type": "boolean"},
 				},
 				SkipExtraction: true,
 			},

@@ -662,19 +662,11 @@ type AgentTransition struct {
 }
 
 // ReactionPropertyMatch mirrors the server's value predicate over an object
-// property, used by a review rule's gate selection.
+// property, used by a rule's selection conditions.
 type ReactionPropertyMatch struct {
 	Path     string `json:"path"`
 	Operator string `json:"operator"`
 	Value    any    `json:"value,omitempty"`
-}
-
-// AgentObjectRuleReview marks a rule row as a reviewer registration: the gate
-// matches SubjectType, and each required reviewer becomes a lane of the rule's
-// object type. The server derives the runtime reaction config from it.
-type AgentObjectRuleReview struct {
-	SubjectType string                  `json:"subjectType"`
-	Match       []ReactionPropertyMatch `json:"match,omitempty"`
 }
 
 // AgentObjectRule is the per-object-type work rule.
@@ -692,8 +684,6 @@ type AgentObjectRule struct {
 	// item, independent of how the item came to exist.
 	Match       []ReactionPropertyMatch `json:"match,omitempty"`
 	Transitions []AgentTransition       `json:"transitions,omitempty"`
-	// Review marks this row as a reviewer registration for SubjectType.
-	Review *AgentObjectRuleReview `json:"review,omitempty"`
 	// ClearAssigneeOnComplete nulls the assignee when the item completes.
 	ClearAssigneeOnComplete bool `json:"clearAssigneeOnComplete,omitempty"`
 }

@@ -269,11 +269,6 @@ func parseRuleTransitions(raw string) []AgentTransition {
 	return out
 }
 
-// reviewLaneObjectType is the object type the source review gate mints one lane
-// per required reviewer from (sources.ensureReviewLanes). A review rule works
-// that lane, so it cannot be authored on another type.
-const reviewLaneObjectType = "GitHubReviewLane"
-
 // validateGatewayWorkRules checks rules against the compiled type vocabulary and
 // rejects non-pickup trigger statuses.
 func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaTypes) error {
@@ -286,8 +281,6 @@ func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaType
 			types[t.Name] = t
 		}
 	}
-	reviewRows := 0
-	firstReviewType := ""
 	for _, r := range def.WorkConfig.ObjectRules {
 		if r.ObjectType == "" {
 			return fmt.Errorf("object type is required for every rule row")
@@ -336,25 +329,6 @@ func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaType
 				if len(props) > 0 && !props[f] {
 					return fmt.Errorf("%s: writable field %q is not a declared property of the type", r.ObjectType, f)
 				}
-			}
-		}
-		if r.Review != nil {
-			reviewRows++
-			if reviewRows > 1 {
-				return fmt.Errorf("only one rule may review a parent object (already %q, then %q)", firstReviewType, r.ObjectType)
-			}
-			firstReviewType = r.ObjectType
-			if len(r.Triggers) == 0 {
-				return fmt.Errorf("%s: a review rule requires a pickup trigger, or the reviewer is never woken", r.ObjectType)
-			}
-			if strings.TrimSpace(r.Review.SubjectType) == "" {
-				return fmt.Errorf("%s: a review rule requires the object type it reviews", r.ObjectType)
-			}
-			if r.ObjectType != reviewLaneObjectType {
-				return fmt.Errorf("%s: a review rule must use the review lane object type (%s), because that is the item the gate gives the reviewer", r.ObjectType, reviewLaneObjectType)
-			}
-			if err := validateGatewayPropertyMatches(r.ObjectType, "review condition", r.Review.Match); err != nil {
-				return err
 			}
 		}
 		if err := validateGatewayPropertyMatches(r.ObjectType, "condition", r.Match); err != nil {
@@ -483,19 +457,8 @@ func ruleFieldsText(r AgentObjectRule) string {
 	return strings.Join(r.Fields, ", ")
 }
 
-// reviewMatchText renders a review rule's gate predicates as one
-// "path operator value" line each ("status equals ready"). `exists` takes no
-// value.
-func reviewMatchText(r AgentObjectRule) string {
-	if r.Review == nil {
-		return ""
-	}
-	return matchLinesText(r.Review.Match)
-}
-
-// ruleMatchText renders a rule's own conditions as one "path operator value"
-// line each. It is the same text shape as the review conditions, because it is
-// the same predicate.
+// ruleMatchText renders a rule's conditions as one "path operator value" line
+// each. `exists` takes no value.
 func ruleMatchText(r AgentObjectRule) string {
 	return matchLinesText(r.Match)
 }
@@ -516,11 +479,6 @@ func matchLinesText(matches []ReactionPropertyMatch) string {
 		lines = append(lines, strings.TrimSpace(m.Path+" "+op+" "+fmt.Sprint(m.Value)))
 	}
 	return strings.Join(lines, "\n")
-}
-
-// parseReviewMatchLines reads a review rule's gate predicates from the form.
-func parseReviewMatchLines(raw string) []ReactionPropertyMatch {
-	return parseMatchLines(raw)
 }
 
 // parseMatchLines reads one predicate per line: "path [operator] value".

@@ -125,45 +125,62 @@ integration's own App are ignored, so claiming cannot re-trigger the source.
 
 ## Reviewer agents
 
-Reviewers are normal reaction agents, not a source-level reviewer list. The
-source emits a board object for each pull request; reviewer agents subscribe by
-object type and property predicates.
+Reviewers are ordinary work rules. Review is not a special rule concept: a
+reviewer is an agent whose rule names the `GitHubReviewLane` object type and whose
+conditions match the lanes it should take. The source emits a board object for
+each pull request and mints one `GitHubReviewLane` per required reviewer, so a
+reviewer is selected exactly like any other pickup — by the rule's type,
+pickup trigger and conditions against the lane's own properties.
 
-Example:
+Example `workConfig` on the reviewer's agent definition:
 
 ```json
 {
-  "objectTypes": ["GitHubReviewLane"],
-  "events": ["created", "updated"],
-  "match": [
-    {"path": "/status", "operator": "equals", "value": "ready"}
-  ],
-  "reviewer": true,
-  "reviewSubjectType": "GitHubPullRequest",
-  "reviewMatch": [
-    {"path": "/labels", "operator": "contains", "value": "review:ui"}
-  ],
-  "concurrencyStrategy": "skip"
+  "objectRules": [
+    {
+      "objectType": "GitHubReviewLane",
+      "triggers": [{"status": "ready"}],
+      "match": [
+        {"path": "/reporter", "operator": "equals", "value": "octocat"},
+        {"path": "/labels", "operator": "contains", "value": "review:ui"}
+      ]
+    }
+  ]
 }
 ```
 
-- A reviewer with no `reviewMatch` is the default reviewer.
-- `objectTypes`/`events` drive the reviewer's own lane work item.
-- `match` on `status=ready` prevents a cancelled lane from waking the reviewer.
-- `reviewSubjectType`/`reviewMatch` select the reviewer from the parent review
-  subject.
-- The source creates one lane work item per required reviewer and head;
-  superseded head lanes are cancelled.
+- The lane carries the pull request's identity (`repo`, `pr_number`, `head_sha`,
+  `base_sha`, `title`, `state`, `labels`, `draft`) and the pull request's author
+  as `reporter`/`reporter_type`, plus `lane`/`agent`.
+- The lane's `status` is its own pickup status: `ready`, or `draft` while the
+  head is a draft. It is not the pull request's `state` (`open`/`closed`), so a
+  condition on pickup availability names `status`.
+- A reviewer rule with no `match` is the default reviewer: it is offered for
+  every lane of the type.
+- The conditions are evaluated against the lane, not the pull request. A
+  condition naming a property the lane does not carry (the pull request's
+  `author`, for instance — the lane's field is `reporter`) does not match; the
+  lane is the item the agent takes.
+- A lane that does satisfy them is still subject to the usual work claim, so one
+  run owns it.
+- `triggers` is the pickup status (`ready`). The runtime reaction config that
+  wakes the agent is derived from the rule — `objectTypes: ["GitHubReviewLane"]`,
+  `events: ["created", "updated"]`, `status = ready` — and is not authored by
+  hand. `updated` is what wakes the reviewer for a new head on the same lane.
+- `reviewer`, `reviewSubjectType` and `reviewMatch` no longer exist. A stored
+  definition written before this move has its `objectRules[].review.match` folded
+  into the rule's `match`; re-save it to drop the old key.
+- The source creates one `GitHubReviewLane` work item per required reviewer and
+  head; superseded head lanes are cancelled.
 - Every matching reviewer is required for the current head.
 - Added reviewers are sticky for that head; a new head requires a fresh set.
 - Reviewer verdicts are aggregated server-side; a reviewer cannot set the
   aggregate approval or publish the provider check directly.
 
-The source creates one `GitHubReviewLane` work item per required reviewer so
-parallel reviewers do not contend for the parent subject's work claim. The
-GitHub adapter publishes the aggregate `reviewed` check and the source
-discovers the reviewer agents from the project. Do not add a source workflow
-reviewer list for new review sources.
+The GitHub adapter publishes the aggregate `reviewed` check and the source
+discovers the reviewer agents from the project by asking which rule selects a
+lane for the current head. Do not add a source workflow reviewer list for new
+review sources.
 
 ## Run inside the sandbox
 

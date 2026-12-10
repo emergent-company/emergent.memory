@@ -142,32 +142,73 @@ func valueContains(value, want any) bool {
 	return false
 }
 
-// FindReviewerAgentsForObject returns enabled reviewer agents whose object type
-// matches and whose value predicates accept the supplied HEAD properties.
-// Reviewer agents with no Match are the default reviewers.
-func (r *Repository) FindReviewerAgentsForObject(ctx context.Context, projectID, objectType string, properties map[string]any) ([]*Agent, error) {
+// FindAgentsForObject returns the enabled reaction agents in projectID whose
+// rules select an object of objectType with the given current properties. It is
+// the one query "which agent may work this object", used by the source review
+// gate to find reviewers and by anything else that needs the same answer.
+//
+// A definition with per-type rules selects only through them (type, a declared
+// pickup trigger, and the rule's own conditions). A legacy agent — one with no
+// rules at all — falls back to its reaction config: it must still be a reviewer
+// registration, the object type must be listed (or wildcarded), its value
+// predicates must accept the properties, and its legacy ReviewMatch must hold.
+// Definitions are loaded in one query and indexed by id, so this is not N+1.
+func (r *Repository) FindAgentsForObject(ctx context.Context, projectID, objectType string, properties map[string]any) ([]*Agent, error) {
 	agents, err := r.FindEnabledByTriggerType(ctx, TriggerTypeReaction)
 	if err != nil {
 		return nil, err
 	}
+	defs, err := r.FindAllDefinitions(ctx, projectID, true)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*AgentDefinition, len(defs))
+	for _, def := range defs {
+		if def != nil {
+			byID[def.ID] = def
+		}
+	}
 	out := make([]*Agent, 0)
 	for _, agent := range agents {
-		if agent == nil || agent.ProjectID != projectID || agent.ReactionConfig == nil || !agent.ReactionConfig.Reviewer {
+		if agent == nil || agent.ProjectID != projectID {
 			continue
 		}
-		subjectType := agent.ReactionConfig.ReviewSubjectType
-		if subjectType == "" {
-			subjectType = objectType
+		var def *AgentDefinition
+		if agent.AgentDefinitionID != nil {
+			def = byID[*agent.AgentDefinitionID]
 		}
-		if !strings.EqualFold(subjectType, objectType) {
+		if def != nil && def.HasObjectRules() {
+			if def.SelectsObject(objectType, properties) {
+				out = append(out, agent)
+			}
 			continue
 		}
-		if !reactionMatchList(agent.ReactionConfig.ReviewMatch, properties) {
+		if !legacyReactionConfigSelects(agent.ReactionConfig, objectType, properties) {
 			continue
 		}
 		out = append(out, agent)
 	}
 	return out, nil
+}
+
+// legacyReactionConfigSelects applies the pre-rules selection contract to an
+// agent that authored no rules: the config must still be a reviewer
+// registration, the object type must be listed (empty means wildcard), the
+// config's own value predicates must hold, and the legacy ReviewMatch must
+// accept the object too. Requiring the registration keeps an agent that merely
+// subscribes to the lane type from silently becoming a required reviewer; a
+// reviewer is a rule now, so anything meaningful authors one.
+func legacyReactionConfigSelects(rc *ReactionConfig, objectType string, properties map[string]any) bool {
+	if rc == nil || !rc.Reviewer || !reactionMatchesType(rc, objectType) {
+		return false
+	}
+	if !reactionMatchList(rc.Match, properties) {
+		return false
+	}
+	if !reactionMatchList(rc.ReviewMatch, properties) {
+		return false
+	}
+	return true
 }
 
 // HasWorkRulePickup reports whether an enabled definition declares a pickup
