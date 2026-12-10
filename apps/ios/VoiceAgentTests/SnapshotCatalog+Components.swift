@@ -149,7 +149,7 @@ private func chatStreamingSnapshot() -> SnapshotEntry {
                         id: "a1",
                         role: .assistant,
                         text: "**Acme Ltd** is owned by Dana Reid, who has held it since"
-                    ))
+                    ), isStreaming: true)
                 }
             }
         }
