@@ -63,13 +63,19 @@ templ SkillInstallPage(d skillInstallPageData) {
 // confirm by a short-lived signed cookie, so it appears in no markup and in no
 // URL. A blank field on the second view keeps the held token; a token typed
 // here replaces it.
+//
+// hx-disable disables the submit button for the duration of the plan request
+// (htmx v4 resolves it from the request's source element, the form). A second
+// click on a slow plan would otherwise send a second fetch/tree walk, and both
+// answers race to replace the same region.
 templ skillImportSourceForm(d skillInstallPageData) {
 	@ui.Section("Source", ui.SectionProps{
 		Margin:    "mb-6",
 		BodyClass: "memory-density-comfortable",
 	}) {
 		<form class="flex flex-col gap-4" id="skill-import-form" method="post" action="/skills/install"
-			hx-post="/skills/install" hx-target="#skill-import-review" hx-swap="outerHTML" hx-indicator="#skill-import-review-loading">
+			hx-post="/skills/install" hx-target="#skill-import-review" hx-swap="outerHTML" hx-indicator="#skill-import-review-loading"
+			hx-disable="find button.skill-import-submit">
 			@form.FormControl("skill-import-source", "Source", form.LabelAbove, "github:owner/repo[@ref][#path], https://github.com/owner/repo[/tree/<ref>[/<path>]], or an HTTPS .zip or .tar.gz URL on an allowed host.", "", nil) {
 				<input id="skill-import-source" name="source" type="text" required maxlength="2048" placeholder="github:anthropics/skills#skills/pdf" value={ d.Source } class="input w-full font-mono" autocomplete="off"/>
 			}
@@ -87,10 +93,11 @@ templ skillImportSourceForm(d skillInstallPageData) {
 			<div class="flex items-center justify-end gap-2 pt-2">
 				<span id="skill-import-review-loading" class="htmx-indicator loading loading-spinner loading-xs" aria-hidden="true"></span>
 				@ui.Button(ui.ButtonProps{
-					Type:    ui.ButtonTypeSubmit,
-					Variant: ui.ButtonPrimary,
-					Size:    ui.ButtonSM,
-					Icon:    "lucide--search",
+					Type:       ui.ButtonTypeSubmit,
+					Variant:    ui.ButtonPrimary,
+					Size:       ui.ButtonSM,
+					Icon:       "lucide--search",
+					ExtraClass: "skill-import-submit",
 				}) {
 					Review source
 				}
@@ -318,8 +325,14 @@ templ skillImportFileTable(files []SkillImportFile) {
 //
 // The token is not here: it lives in a short-lived signed cookie the confirm
 // handler reads, so it is in neither the markup nor the URL.
+//
+// hx-disable disables the install button for the duration of the confirm, so a
+// double-click cannot send two installs: the confirm is idempotent (an unchanged
+// candidate writes nothing), but the second request is still latency and log
+// noise the person did not ask for.
 templ skillImportInstallForm(d skillInstallPageData) {
-	<form method="post" action="/skills/install/confirm" class="flex flex-wrap items-center justify-end gap-2">
+	<form method="post" action="/skills/install/confirm" class="flex flex-wrap items-center justify-end gap-2"
+		hx-disable="find button.skill-import-submit">
 		<input type="hidden" name="source" value={ d.Source }/>
 		if d.Plan.Commit != "" {
 			<input type="hidden" name="commit" value={ d.Plan.Commit }/>
@@ -328,10 +341,11 @@ templ skillImportInstallForm(d skillInstallPageData) {
 			<input type="hidden" name="select" value={ cand.Name }/>
 		}
 		@ui.Button(ui.ButtonProps{
-			Type:    ui.ButtonTypeSubmit,
-			Variant: ui.ButtonPrimary,
-			Size:    ui.ButtonSM,
-			Icon:    "lucide--download",
+			Type:       ui.ButtonTypeSubmit,
+			Variant:    ui.ButtonPrimary,
+			Size:       ui.ButtonSM,
+			Icon:       "lucide--download",
+			ExtraClass: "skill-import-submit",
 		}) {
 			{
 			skillImportInstallLabel(d.Plan)
