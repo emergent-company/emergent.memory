@@ -119,38 +119,12 @@ func (r *Repository) RetireType(ctx context.Context, projectID, typeName string)
 			return retireRefusal(target.TypeName, children)
 		}
 
-		taken := make(map[string]struct{}, len(spellings))
-		for _, spelling := range spellings {
-			taken[strings.ToLower(spelling.TypeName)] = struct{}{}
-		}
-		archived, err := archivedTypeName(target.TypeName, target.ID, func(candidate string) bool {
-			_, exists := taken[strings.ToLower(candidate)]
-			return exists
-		})
+		// superseded_by names the row itself: a plain retirement has no
+		// replacement, and the column is the one place a reader looks to answer
+		// "what replaced this type?". A merge overwrites it with the target row.
+		archived, retiredAt, err := archiveTypeRow(ctx, tx, projectID, *target, target.ID, spellings)
 		if err != nil {
 			return err
-		}
-
-		retiredAt := time.Now().UTC()
-		result, err := tx.NewUpdate().
-			Model((*ProjectObjectSchemaRegistry)(nil)).
-			Set("type_name = ?", archived).
-			Set("superseded_by = ?", target.ID).
-			Set("superseded_at = ?", retiredAt).
-			Set("enabled = false").
-			Set("updated_at = ?", retiredAt).
-			Where("project_id = ?", projectID).
-			Where("id = ?", target.ID).
-			Where("superseded_at IS NULL").
-			Exec(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to retire type: %w", err)
-		}
-		if affected, _ := result.RowsAffected(); affected == 0 {
-			// The row was still live when it was read inside this transaction, and
-			// the advisory lock keeps another writer out of the same project, so
-			// this is only reachable if the lock is not doing its job.
-			return fmt.Errorf("type not found: %s", typeName)
 		}
 
 		retired = &RetiredType{
@@ -164,6 +138,55 @@ func (r *Repository) RetireType(ctx context.Context, projectID, typeName string)
 		return nil, err
 	}
 	return retired, nil
+}
+
+// archiveTypeRow takes a live row out of the registry: it renames it to the
+// archived spelling a retirement stores, stamps superseded_at and superseded_by,
+// and disables it. It is the one write both the retirement entry point and a
+// merge use, so the two cannot diverge on the spelling or on the guard.
+//
+// The caller reads the row inside its own transaction and holds the per-project
+// type-tree lock, so the `superseded_at IS NULL` guard can only miss if the lock
+// is not doing its job; that miss is reported rather than ignored.
+func archiveTypeRow(
+	ctx context.Context,
+	q bun.IDB,
+	projectID string,
+	target treeRow,
+	supersededBy string,
+	spellings []registrySpelling,
+) (string, time.Time, error) {
+	taken := make(map[string]struct{}, len(spellings))
+	for _, spelling := range spellings {
+		taken[strings.ToLower(spelling.TypeName)] = struct{}{}
+	}
+	archived, err := archivedTypeName(target.TypeName, target.ID, func(candidate string) bool {
+		_, exists := taken[strings.ToLower(candidate)]
+		return exists
+	})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+
+	retiredAt := time.Now().UTC()
+	result, err := q.NewUpdate().
+		Model((*ProjectObjectSchemaRegistry)(nil)).
+		Set("type_name = ?", archived).
+		Set("superseded_by = ?", supersededBy).
+		Set("superseded_at = ?", retiredAt).
+		Set("enabled = false").
+		Set("updated_at = ?", retiredAt).
+		Where("project_id = ?", projectID).
+		Where("id = ?", target.ID).
+		Where("superseded_at IS NULL").
+		Exec(ctx)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to retire %s: %w", target.TypeName, err)
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return "", time.Time{}, fmt.Errorf("type not found: %s", target.TypeName)
+	}
+	return archived, retiredAt, nil
 }
 
 // registrySpelling is one row's spelling and whether it has been retired. It

@@ -2052,6 +2052,10 @@ routes:
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
     - method: POST
+      path: /api/schema-registry/projects/:projectId/types/:typeName/merge
+      level: project-member
+      note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
+    - method: POST
       path: /api/schema-registry/projects/:projectId/types/:typeName/retire
       level: project-member
       note: RequireAuth, RequireProjectTokenScope, RequireProjectMember, RequireAPITokenScopes(schema:write)
