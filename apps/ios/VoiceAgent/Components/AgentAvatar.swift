@@ -1,12 +1,17 @@
 import SwiftUI
 
-/// A monogram avatar for an agent. The phone's read-only agent list carries no
-/// icon or colour, so the initial is the native way to distinguish one agent
-/// from another where the name is not already on screen (the all-agents list,
-/// the session sheet header).
+/// A monogram avatar for an agent, drawn only when the agent's own record is
+/// not available.
+///
+/// Agents carry an icon and a colour in `uiConfig`, so the surfaces that name a
+/// conversation (`ChatRow`, `AllAgentsChatsView`, `ChatSessionSheet`) draw the
+/// agent's identity tile — the same mark the picker shows. The monogram is the
+/// fallback for a session whose `agentDefinitionID` no longer resolves (the
+/// agent was deleted, or the list has not loaded): the leading slot stays a
+/// square of the right size instead of collapsing and shifting the row.
 struct AgentAvatar: View {
     let name: String
-    var size: CGFloat = 40
+    var size: CGFloat = AgentTileMetrics.side
 
     var body: some View {
         RoundedRectangle(cornerRadius: size / 3, style: .continuous)

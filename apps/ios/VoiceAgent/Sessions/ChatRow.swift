@@ -17,15 +17,20 @@ struct SessionRoute: Hashable {
 /// what the preview already said.
 struct ChatRow: View {
     let summary: SessionSummary
-    /// The agent's display name, for the icon tile. The per-agent Chats screen
-    /// knows it from the agent it was pushed from; the all-agents list passes
-    /// one per row. `nil` draws no tile.
+    /// The agent the conversation belongs to, when the caller could resolve it
+    /// from the store. Its identity tile leads the row, as the mockup's `av`
+    /// does — the same mark the agent picker draws for that agent.
+    var agent: Agent?
+    /// The agent's display name, for the monogram fallback when the record is
+    /// not in the store (or was deleted). `nil` draws no tile at all.
     var agentName: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 2 * .grid) {
-            if let agentName, !agentName.isEmpty {
-                AgentAvatar(name: agentName, size: 36)
+            if let agent {
+                AgentIconTile(icon: agent.icon, color: agent.color)
+            } else if let agentName, !agentName.isEmpty {
+                AgentAvatar(name: agentName, size: AgentTileMetrics.side)
             }
             VStack(alignment: .leading, spacing: 1 * .grid) {
                 HStack(spacing: 2 * .grid) {
@@ -158,7 +163,8 @@ enum SessionRowStateLine {
     }
 }
 
-/// The row's run-state badge. It mirrors the web rail's three states from the/// gateway `bucket` field: Working, Waiting on you (with the combined pending
+/// The row's run-state badge. It mirrors the web rail's three states from the
+/// gateway `bucket` field: Working, Waiting on you (with the combined pending
 /// decision count), and Failed. A done/absent bucket renders nothing.
 struct SessionRunBadge: View {
     let summary: SessionSummary

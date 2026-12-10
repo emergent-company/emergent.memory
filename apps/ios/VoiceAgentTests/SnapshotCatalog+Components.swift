@@ -27,6 +27,7 @@ func componentSnapshots() -> [SnapshotEntry] {
         chatInterruptedSnapshot(),
         sessionRowsSnapshot(),
         agentRowsSnapshot(),
+        agentRowsLargeTextSnapshot(),
     ]
 }
 
@@ -196,11 +197,11 @@ private func sessionRowsSnapshot() -> SnapshotEntry {
         build: {
             page {
                 VStack(alignment: .leading, spacing: 0) {
-                    ChatRow(summary: liveSessionRow(), agentName: "Memory")
+                    ChatRow(summary: liveSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
                     Divider().overlay(.separator1)
-                    ChatRow(summary: waitingSessionRow(), agentName: "Memory")
+                    ChatRow(summary: waitingSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
                     Divider().overlay(.separator1)
-                    ChatRow(summary: doneSessionRow(), agentName: "Memory")
+                    ChatRow(summary: doneSessionRow(), agent: memoryAgentFixture(), agentName: "Memory")
                 }
             }
         }
@@ -279,7 +280,43 @@ private func agentRowsSnapshot() -> SnapshotEntry {
     )
 }
 
+/// The picker at an accessibility text size. The identity tile is a scaled
+/// metric, so the plate grows with its glyph; this frame proves the 36pt tile
+/// and the 19pt glyph scale together instead of the glyph outgrowing the tile.
+@MainActor
+private func agentRowsLargeTextSnapshot() -> SnapshotEntry {
+    SnapshotEntry(
+        id: "agents/rows-large-text",
+        screen: "agents",
+        state: "rows-large-text",
+        colorScheme: .dark,
+        build: {
+            AnyView(
+                page {
+                    VStack(alignment: .leading, spacing: 0) {
+                        AgentRowView(
+                            agent: agent(##"{"id":"1","name":"Memory","isDefault":true,"enabled":true,"description":"Answers with this project's model and tools.","uiConfig":{"icon":"bot"}}"##),
+                            onTap: {}
+                        )
+                        AgentRowView(
+                            agent: agent(##"{"id":"3","name":"designer","isDefault":false,"enabled":true,"description":"Draws architecture, API and UI designs as artifacts.","uiConfig":{"icon":"pen","color":"#7C3AED"}}"##),
+                            onTap: {}
+                        )
+                    }
+                }
+                .environment(\.dynamicTypeSize, .accessibility2)
+            )
+        }
+    )
+}
+
 // MARK: - Fixtures
+
+/// The agent every session row in this catalogue belongs to: Memory with no
+/// declared appearance, so the row draws the default bot head.
+private func memoryAgentFixture() -> Agent {
+    agent(##"{"id":"agent-1","name":"Memory","isDefault":true,"enabled":true,"description":"Answers with this project's model and tools."}"##)
+}
 
 /// A catalogue page: content at the top of the phone, brand background, so a
 /// component renders at the width and margins the app gives it.
