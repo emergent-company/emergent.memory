@@ -442,10 +442,10 @@ func (h *Handler) RetireType(c *echo.Context) error {
 // @Param        typeName path string true "Source object type name"
 // @Param        request body MergeTypeRequest true "Merge request"
 // @Success      200 {object} MergeTypeResult "The conversion (applied, or planned when dry_run)"
-// @Failure      400 {object} apperror.Error "Bad request"
+// @Failure      400 {object} apperror.Error "Bad request, or a mapping that is not a set of independent moves (a duplicate source, two sources onto one destination, to and drop together, or a destination that is itself a source)"
 // @Failure      401 {object} apperror.Error "Unauthorized"
 // @Failure      404 {object} apperror.Error "Source or target type not found"
-// @Failure      409 {object} apperror.Error "Source still has live children, the target is a projected ancestor, or object keys collide"
+// @Failure      409 {object} apperror.Error "The source is already retired, still has live children, the target is a projected ancestor, or object keys collide"
 // @Failure      422 {object} apperror.Error "Unmapped or undeclared properties, or an unresolved property-value conflict"
 // @Failure      500 {object} apperror.Error "Internal server error"
 // @Router       /api/schema-registry/projects/{projectId}/types/{typeName}/merge [post]

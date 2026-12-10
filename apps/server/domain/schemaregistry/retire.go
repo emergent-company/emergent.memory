@@ -29,6 +29,7 @@ package schemaregistry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -140,6 +141,12 @@ func (r *Repository) RetireType(ctx context.Context, projectID, typeName string)
 	return retired, nil
 }
 
+// errTypeRowAlreadyRetired reports that the row archiveTypeRow was told to
+// archive is no longer live: it was retired inside the same window, which the
+// per-project type-tree lock should have made impossible. Callers turn it into
+// the race it is instead of reporting a missing type.
+var errTypeRowAlreadyRetired = errors.New("type row is no longer live")
+
 // archiveTypeRow takes a live row out of the registry: it renames it to the
 // archived spelling a retirement stores, stamps superseded_at and superseded_by,
 // and disables it. It is the one write both the retirement entry point and a
@@ -184,16 +191,21 @@ func archiveTypeRow(
 		return "", time.Time{}, fmt.Errorf("failed to retire %s: %w", target.TypeName, err)
 	}
 	if affected, _ := result.RowsAffected(); affected == 0 {
-		return "", time.Time{}, fmt.Errorf("type not found: %s", target.TypeName)
+		return "", time.Time{}, fmt.Errorf("%w: %s", errTypeRowAlreadyRetired, target.TypeName)
 	}
 	return archived, retiredAt, nil
 }
 
-// registrySpelling is one row's spelling and whether it has been retired. It
-// exists so the retirement can answer both questions with one read.
+// registrySpelling is one row's spelling and whether it has been retired, and
+// what it was retired in favour of. It exists so the retirement can answer all
+// of those questions with one read.
 type registrySpelling struct {
 	TypeName     string     `bun:"type_name"`
 	SupersededAt *time.Time `bun:"superseded_at"`
+	// SupersededBy is the id of the live row that replaced this one. A plain
+	// retirement names the row itself (there is no replacement); a merge names
+	// the target row.
+	SupersededBy *string `bun:"superseded_by"`
 }
 
 // loadRegistrySpellings reads every type spelling a project holds, live and
@@ -207,7 +219,7 @@ type registrySpelling struct {
 func loadRegistrySpellings(ctx context.Context, q bun.IDB, projectID string) ([]registrySpelling, error) {
 	var rows []registrySpelling
 	if err := q.NewRaw(`
-		SELECT type_name, superseded_at
+		SELECT type_name, superseded_at, superseded_by::text AS superseded_by
 		FROM kb.project_object_schema_registry
 		WHERE project_id = ?
 		ORDER BY created_at, id
@@ -225,6 +237,14 @@ func loadRegistrySpellings(ctx context.Context, q bun.IDB, projectID string) ([]
 // The archived spelling the caller passes is recognised as well, so a retry that
 // reads the archived name back does not report an unknown type.
 func alreadyRetiredSpelling(spellings []registrySpelling, typeName string) (string, bool) {
+	row, ok := retiredSpellingRow(spellings, typeName)
+	return row.TypeName, ok
+}
+
+// retiredSpellingRow is alreadyRetiredSpelling with the whole row, so a caller
+// that has to say *what* a retired type became can read superseded_by from the
+// same answer.
+func retiredSpellingRow(spellings []registrySpelling, typeName string) (registrySpelling, bool) {
 	folded := strings.ToLower(typeName)
 	for _, row := range spellings {
 		if row.SupersededAt == nil {
@@ -232,10 +252,10 @@ func alreadyRetiredSpelling(spellings []registrySpelling, typeName string) (stri
 		}
 		archived := strings.ToLower(row.TypeName)
 		if archived == folded || strings.HasPrefix(archived, folded+archiveInfix) {
-			return row.TypeName, true
+			return row, true
 		}
 	}
-	return "", false
+	return registrySpelling{}, false
 }
 
 // archivedTypeName returns the free archived spelling a retirement stores:

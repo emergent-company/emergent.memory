@@ -75,6 +75,45 @@ func seedSupersededMergeObject(t *testing.T, ctx context.Context, db bun.IDB, pr
 	return id
 }
 
+// seedMergeObjectOnBranch is seedMergeObject with an explicit branch, because the
+// key space that decides a collision is per branch.
+func seedMergeObjectOnBranch(t *testing.T, ctx context.Context, db bun.IDB, projectID, objectType, branchID string, key *string, properties string) string {
+	t.Helper()
+	id := uuid.NewString()
+	var keyValue any
+	if key != nil {
+		keyValue = *key
+	}
+	_, err := db.NewRaw(`
+		INSERT INTO kb.graph_objects
+			(id, project_id, canonical_id, type, key, properties, version, branch_id,
+			 created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?::uuid, ?, ?, ?::jsonb, 1, ?::uuid, now(), now())
+	`, id, projectID, id, objectType, keyValue, properties, branchID).Exec(ctx)
+	require.NoError(t, err, "seed object %q on branch %s", objectType, branchID)
+	return id
+}
+
+// seedMergeObjectBatch inserts count objects of one type in a single statement, so
+// a test can exercise the id cursor beyond one page. Each object carries the
+// properties a Company mapping expects.
+func seedMergeObjectBatch(t *testing.T, ctx context.Context, db bun.IDB, projectID, objectType string, count int) {
+	t.Helper()
+	_, err := db.NewRaw(`
+		INSERT INTO kb.graph_objects
+			(id, project_id, canonical_id, type, key, properties, version, created_at, updated_at)
+		SELECT generated.id, ?::uuid, generated.id, ?, 'p' || generated.n,
+		       jsonb_build_object(
+		           'name', 'P' || generated.n,
+		           'vat', 'VAT-' || generated.n,
+		           'legacy_code', 'L' || generated.n
+		       ),
+		       1, now(), now()
+		FROM (SELECT gen_random_uuid() AS id, n FROM generate_series(1, ?) AS n) AS generated
+	`, projectID, objectType, count).Exec(ctx)
+	require.NoError(t, err, "seed %d %q objects", count, objectType)
+}
+
 func readMergeObject(t *testing.T, ctx context.Context, db bun.IDB, id string) mergeObject {
 	t.Helper()
 	var object mergeObject
@@ -667,4 +706,398 @@ func TestMergeTypeRefusesTheReservedRoot(t *testing.T) {
 	var appErr *apperror.Error
 	require.ErrorAs(t, err, &appErr)
 	require.Equal(t, 422, appErr.HTTPStatus)
+}
+
+// --- the request's own shape -------------------------------------------------
+
+// TestMergeTypeRefusesToMergeATypeIntoItself pins the cheapest refusal: a source
+// that is its own target would archive the type it is moving onto.
+func TestMergeTypeRefusesToMergeATypeIntoItself(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Self")
+	seedMergeTypes(t, ctx, db, projectID)
+	repo := mergeRepository(t, db)
+
+	// Compared case-insensitively: the registry folds case, so "company" is the
+	// same type as "Company".
+	_, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target: "company",
+		Force:  true,
+	})
+	require.Error(t, err)
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, 400, appErr.HTTPStatus)
+
+	var live int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND superseded_at IS NULL
+	`, projectID).Scan(ctx, &live))
+	require.Equal(t, 2, live, "a refused request retires nothing")
+}
+
+// TestMergeTypeRefusesAMalformedMapping pins the shape rules the mapping has to
+// satisfy before it is even applied to a project. The last case is the semantic
+// one: a destination that is also a source would make the result depend on the
+// order the entries were listed.
+func TestMergeTypeRefusesAMalformedMapping(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Mapping Shape")
+	seedMergeTypes(t, ctx, db, projectID)
+	repo := mergeRepository(t, db)
+
+	cases := []struct {
+		name       string
+		properties []schemaregistry.MergePropertyMapping
+		wantInMsg  string
+	}{
+		{
+			name: "duplicate source",
+			properties: []schemaregistry.MergePropertyMapping{
+				{From: "vat", To: "tax_id"},
+				{From: "vat", Drop: true},
+			},
+			wantInMsg: "more than once",
+		},
+		{
+			name: "two sources onto one destination",
+			properties: []schemaregistry.MergePropertyMapping{
+				{From: "vat", To: "tax_id"},
+				{From: "legacy_code", To: "tax_id"},
+			},
+			wantInMsg: "cannot share one destination",
+		},
+		{
+			name: "to and drop together",
+			properties: []schemaregistry.MergePropertyMapping{
+				{From: "vat", To: "tax_id", Drop: true},
+			},
+			wantInMsg: "not both",
+		},
+		{
+			name: "neither to nor drop",
+			properties: []schemaregistry.MergePropertyMapping{
+				{From: "vat"},
+			},
+			wantInMsg: "to is required",
+		},
+		{
+			name: "destination that is a mapped source",
+			properties: []schemaregistry.MergePropertyMapping{
+				{From: "vat", To: "legacy_code"},
+				{From: "legacy_code", To: "name"},
+			},
+			wantInMsg: "cannot also be a source",
+		},
+		{
+			name: "destination that is a dropped source",
+			properties: []schemaregistry.MergePropertyMapping{
+				{From: "vat", To: "legacy_code"},
+				{From: "legacy_code", Drop: true},
+			},
+			wantInMsg: "would be deleted",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+				Target:     "Organization",
+				Properties: tc.properties,
+				DryRun:     true,
+			})
+			require.Error(t, err)
+			var appErr *apperror.Error
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, 400, appErr.HTTPStatus)
+			require.Contains(t, appErr.Message, tc.wantInMsg)
+		})
+	}
+}
+
+// TestMergeTypeReportsMappingsTheSourceDoesNotDeclare pins the other direction of
+// the coverage contract: an object may carry a key its type never declared, so a
+// mapping that names one is reported, not refused, and it still moves the value.
+func TestMergeTypeReportsMappingsTheSourceDoesNotDeclare(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Unknown Source Property")
+	seedMergeTypes(t, ctx, db, projectID)
+	objectID := seedMergeObject(t, ctx, db, projectID, "Company", nil,
+		`{"vat":"VAT-1","nickname":"the object's own key"}`)
+	repo := mergeRepository(t, db)
+
+	result, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target: "Organization",
+		Properties: []schemaregistry.MergePropertyMapping{
+			{From: "vat", To: "tax_id"},
+			{From: "legacy_code", Drop: true},
+			{From: "nickname", To: "name"},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"nickname"}, result.UnknownSourceProperties)
+
+	props := readMergeProperties(t, readMergeObject(t, ctx, db, objectID))
+	require.Equal(t, "the object's own key", props["name"], "the undeclared key is still moved")
+	require.Equal(t, "VAT-1", props["tax_id"])
+	require.NotContains(t, props, "nickname")
+}
+
+// --- property value conflicts ------------------------------------------------
+
+// TestMergeTypeDoesNotCallEqualValuesAConflict pins the case that keeps the
+// default policy from rewriting objects that need no decision.
+func TestMergeTypeDoesNotCallEqualValuesAConflict(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Equal Values")
+	seedMergeTypes(t, ctx, db, projectID)
+	objectID := seedMergeObject(t, ctx, db, projectID, "Company", nil,
+		`{"vat":"same-value","tax_id":"same-value"}`)
+	repo := mergeRepository(t, db)
+
+	result, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:          "Organization",
+		Properties:      companyMapping(),
+		OnValueConflict: schemaregistry.MergeValueConflictFail,
+	})
+	require.NoError(t, err)
+	require.Zero(t, result.ValueConflictCount)
+	require.Empty(t, result.ValueConflicts)
+
+	props := readMergeProperties(t, readMergeObject(t, ctx, db, objectID))
+	require.Equal(t, "same-value", props["tax_id"])
+	require.NotContains(t, props, "vat")
+}
+
+// TestMergeTypeComparesNumbersExactly pins that equality is decided on the stored
+// values, not on float64: two distinct 19-digit identifiers are different values,
+// and treating them as equal would let the default policy overwrite one silently.
+func TestMergeTypeComparesNumbersExactly(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Number Equality")
+	seedMergeTypes(t, ctx, db, projectID)
+	objectID := seedMergeObject(t, ctx, db, projectID, "Company", nil,
+		`{"vat":1234567890123456789,"tax_id":1234567890123456790}`)
+	repo := mergeRepository(t, db)
+
+	// fail: the two are different values, so the merge refuses.
+	_, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:          "Organization",
+		Properties:      companyMapping(),
+		OnValueConflict: schemaregistry.MergeValueConflictFail,
+	})
+	require.Error(t, err)
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, 422, appErr.HTTPStatus)
+
+	// keep_target: the destination keeps its own identifier exactly.
+	result, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:     "Organization",
+		Properties: companyMapping(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.ValueConflictCount)
+
+	var props map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(readMergeObject(t, ctx, db, objectID).Properties, &props))
+	require.Equal(t, "1234567890123456790", string(props["tax_id"]))
+}
+
+// --- object keys -------------------------------------------------------------
+
+// TestMergeTypeSuffixLengthensWhenTheFirstCandidateIsTaken pins the `~N` loop: a
+// project that already holds `<key>~<source>` gets the next free nonce rather
+// than a duplicate key.
+func TestMergeTypeSuffixLengthensWhenTheFirstCandidateIsTaken(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Key Suffix Nonce")
+	seedMergeTypes(t, ctx, db, projectID)
+
+	acme := "acme"
+	taken := "acme~Company"
+	// The target already holds both the key and the first candidate spelling.
+	seedMergeObject(t, ctx, db, projectID, "Organization", &acme, `{"name":"Acme Inc"}`)
+	seedMergeObject(t, ctx, db, projectID, "Organization", &taken, `{"name":"Acme Company"}`)
+	sourceID := seedMergeObject(t, ctx, db, projectID, "Company", &acme, `{"name":"Acme","vat":"VAT-1"}`)
+	repo := mergeRepository(t, db)
+
+	result, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:        "Organization",
+		Properties:    companyMapping(),
+		OnKeyConflict: schemaregistry.MergeKeyConflictSuffix,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.KeyRewrites, 1)
+	require.Equal(t, "acme~Company~2", result.KeyRewrites[0].NewKey)
+
+	moved := readMergeObject(t, ctx, db, sourceID)
+	require.NotNil(t, moved.Key)
+	require.Equal(t, "acme~Company~2", *moved.Key)
+}
+
+// TestMergeTypeDoesNotCollideKeysAcrossBranches pins that the key space is per
+// branch: the same spelling held on different branches is two objects, not a
+// collision, and neither key is rewritten.
+func TestMergeTypeDoesNotCollideKeysAcrossBranches(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Branch Keys")
+	seedMergeTypes(t, ctx, db, projectID)
+
+	branchID := uuid.NewString()
+	acme := "acme"
+	// The source holds the key on a branch, the target on the main branch.
+	sourceID := seedMergeObjectOnBranch(t, ctx, db, projectID, "Company", branchID, &acme, `{"name":"Acme","vat":"VAT-1"}`)
+	targetID := seedMergeObject(t, ctx, db, projectID, "Organization", &acme, `{"name":"Acme Inc","tax_id":"T-1"}`)
+	repo := mergeRepository(t, db)
+
+	result, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:     "Organization",
+		Properties: companyMapping(),
+	})
+	require.NoError(t, err)
+	require.Empty(t, result.KeyConflicts)
+	require.Empty(t, result.KeyRewrites)
+
+	moved := readMergeObject(t, ctx, db, sourceID)
+	require.Equal(t, "Organization", moved.Type)
+	require.NotNil(t, moved.Key)
+	require.Equal(t, "acme", *moved.Key, "a branch-scoped key is not rewritten")
+
+	untouched := readMergeObject(t, ctx, db, targetID)
+	require.NotNil(t, untouched.Key)
+	require.Equal(t, "acme", *untouched.Key)
+}
+
+// --- coverage across pages ----------------------------------------------------
+
+// TestMergeTypeRetypesBeyondOnePage pins the id cursor: a type larger than one
+// page is converted completely, and every row is in the ledger.
+func TestMergeTypeRetypesBeyondOnePage(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Paged")
+	seedMergeTypes(t, ctx, db, projectID)
+	const objects = 501
+	seedMergeObjectBatch(t, ctx, db, projectID, "Company", objects)
+	repo := mergeRepository(t, db)
+
+	result, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:     "Organization",
+		Properties: companyMapping(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, objects, result.ObjectCount)
+
+	var left int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.graph_objects
+		WHERE project_id = ? AND lower(type) = 'company'
+	`, projectID).Scan(ctx, &left))
+	require.Zero(t, left)
+
+	require.Len(t, readMergeLedgerMembers(t, ctx, db, result.MergeID), objects)
+}
+
+// TestMergeTypeRollsBackEveryPageWhenALaterOneFails pins the transaction: the
+// pages written before the failing one are undone with it, so a merge either
+// converts the whole type or none of it.
+func TestMergeTypeRollsBackEveryPageWhenALaterOneFails(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Paged Rollback")
+	seedMergeTypes(t, ctx, db, projectID)
+	const objects = 501
+	seedMergeObjectBatch(t, ctx, db, projectID, "Company", objects)
+
+	// The failing row sorts last, so the first page is written before it is read.
+	_, err := db.NewRaw(`
+		UPDATE kb.graph_objects
+		SET properties = properties || '{"tax_id":"held-by-the-target"}'::jsonb
+		WHERE id = (
+			SELECT id FROM kb.graph_objects
+			WHERE project_id = ? AND type = 'Company'
+			ORDER BY id DESC LIMIT 1
+		)
+	`, projectID).Exec(ctx)
+	require.NoError(t, err)
+
+	repo := mergeRepository(t, db)
+	_, err = repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:          "Organization",
+		Properties:      companyMapping(),
+		OnValueConflict: schemaregistry.MergeValueConflictFail,
+	})
+	require.Error(t, err)
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, 422, appErr.HTTPStatus)
+
+	var stillCompany int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.graph_objects
+		WHERE project_id = ? AND type = 'Company'
+	`, projectID).Scan(ctx, &stillCompany))
+	require.Equal(t, objects, stillCompany, "a rolled-back merge retypes no page at all")
+
+	var liveTypes int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.project_object_schema_registry
+		WHERE project_id = ? AND type_name = 'Company' AND superseded_at IS NULL
+	`, projectID).Scan(ctx, &liveTypes))
+	require.Equal(t, 1, liveTypes, "the source type is still live")
+
+	var ledgers int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.object_type_merges WHERE project_id = ?::uuid
+	`, projectID).Scan(ctx, &ledgers))
+	require.Zero(t, ledgers, "a rolled-back merge records nothing")
+}
+
+// TestMergeTypeMovesACaseVariantStoredSpelling pins the lower(type) match: nothing
+// normalises the column, so an object stored as "company" is the same type to the
+// registry and moves with it.
+func TestMergeTypeMovesACaseVariantStoredSpelling(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Case Variant")
+	seedMergeTypes(t, ctx, db, projectID)
+	objectID := seedMergeObject(t, ctx, db, projectID, "company", nil,
+		`{"name":"Acme","vat":"VAT-1"}`)
+	repo := mergeRepository(t, db)
+
+	result, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:     "Organization",
+		Properties: companyMapping(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.ObjectCount)
+	require.Equal(t, "Organization", readMergeObject(t, ctx, db, objectID).Type)
+}
+
+// --- a source that is already gone -------------------------------------------
+
+// TestMergeTypeNamesWhatAnAlreadyMergedSourceBecame pins the answer a retried
+// conversion gets: not a bare 404, but the spelling it was archived as and the
+// live type it became.
+func TestMergeTypeNamesWhatAnAlreadyMergedSourceBecame(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Twice")
+	seedMergeTypes(t, ctx, db, projectID)
+	seedMergeObject(t, ctx, db, projectID, "Company", nil, `{"name":"Acme","vat":"VAT-1"}`)
+	repo := mergeRepository(t, db)
+
+	first, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:     "Organization",
+		Properties: companyMapping(),
+	})
+	require.NoError(t, err)
+
+	_, err = repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:     "Organization",
+		Properties: companyMapping(),
+	})
+	require.Error(t, err)
+	var appErr *apperror.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, 409, appErr.HTTPStatus)
+	require.Contains(t, appErr.Message, first.ArchivedTypeName)
+	require.Contains(t, appErr.Message, "Organization")
 }

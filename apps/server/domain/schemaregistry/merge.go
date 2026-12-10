@@ -35,8 +35,10 @@ package schemaregistry
 // being offered even though the pack cannot be edited.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -256,6 +258,34 @@ func (r *Repository) MergeType(ctx context.Context, projectID, userID, typeName 
 		}
 		source, found := findLiveType(rows, sourceName)
 		if !found {
+			// A type that has already been merged is not live, and a bare 404
+			// would say "unknown type" about a spelling the registry can still
+			// answer for. Name what it became instead.
+			spellings, err := loadRegistrySpellings(ctx, tx, projectID)
+			if err != nil {
+				return err
+			}
+			if retired, ok := retiredSpellingRow(spellings, sourceName); ok {
+				became := ""
+				if retired.SupersededBy != nil {
+					for i := range rows {
+						if rows[i].ID == *retired.SupersededBy {
+							became = rows[i].TypeName
+							break
+						}
+					}
+				}
+				if became != "" {
+					return apperror.NewConflict(fmt.Sprintf(
+						"type %q was already merged into %q and is archived as %q; run the merge against %q instead",
+						sourceName, became, retired.TypeName, became,
+					))
+				}
+				return apperror.NewConflict(fmt.Sprintf(
+					"type %q is already retired and is archived as %q; a merge retires its source once, so there is nothing left to convert",
+					sourceName, retired.TypeName,
+				))
+			}
 			return apperror.NewNotFound("Type", sourceName)
 		}
 		target, found := findLiveType(rows, targetName)
@@ -339,6 +369,14 @@ func (r *Repository) MergeType(ctx context.Context, projectID, userID, typeName 
 			return err
 		}
 
+		// key_rewrites is what a suffix policy would rename. Under the default
+		// policy the conflicts are a refusal and nothing is renamed, so reporting
+		// rewrites there would describe a conversion that will not happen.
+		var keyRewrites []MergeKeyRewrite
+		if keyPolicy == MergeKeyConflictSuffix {
+			keyRewrites = keyPlan.rewrites
+		}
+
 		result = &MergeTypeResult{
 			DryRun:                   req.DryRun,
 			Source:                   source.TypeName,
@@ -353,7 +391,7 @@ func (r *Repository) MergeType(ctx context.Context, projectID, userID, typeName 
 			ObjectCount:              stats.objects,
 			HistoryRowCount:          stats.history,
 			KeyConflicts:             keyPlan.conflicts,
-			KeyRewrites:              keyPlan.rewrites,
+			KeyRewrites:              keyRewrites,
 			ValueConflicts:           stats.conflicts,
 			ValueConflictCount:       stats.conflictCount,
 		}
@@ -372,9 +410,16 @@ func (r *Repository) MergeType(ctx context.Context, projectID, userID, typeName 
 		archived, retiredAt, err := archiveTypeRow(ctx, tx, projectID, source, target.ID, spellings)
 		if err != nil {
 			// A miss here means the row it read inside this transaction was
-			// retired underneath the lock; report it the way a missing type is
-			// reported rather than as an internal failure.
-			return apperror.NewNotFound("Type", source.TypeName)
+			// retired underneath the lock; report that as the race it is rather
+			// than as a missing type. Anything else (spelling exhaustion, a
+			// failed write) is a real failure and must not read as "not found".
+			if errors.Is(err, errTypeRowAlreadyRetired) {
+				return apperror.NewConflict(fmt.Sprintf(
+					"type %q was retired by another request while the merge ran; the merge has been rolled back, retry to see its current state",
+					source.TypeName,
+				))
+			}
+			return fmt.Errorf("archive type %q: %w", source.TypeName, err)
 		}
 		result.ArchivedTypeName = archived
 		result.SupersededAt = &retiredAt
@@ -425,6 +470,13 @@ func (r *Repository) MergeType(ctx context.Context, projectID, userID, typeName 
 				break
 			}
 		}
+	} else if r.enqueuer == nil && len(liveObjectIDs) > 0 {
+		// Silence here would read as "re-embedded", which is wrong: an object's
+		// type is part of its embedding text, so these embeddings are stale.
+		result.Warnings = append(result.Warnings, fmt.Sprintf(
+			"embedding is not wired in this deployment: %d retyped object(s) were not queued for re-embedding",
+			len(liveObjectIDs),
+		))
 	}
 	if r.audit != nil {
 		if err := r.audit.Log(ctx, graph.LogParams{
@@ -518,19 +570,29 @@ func normalizeMergeRequest(req *MergeTypeRequest) ([]mergeMapping, map[string]me
 		mapping = append(mapping, m)
 		bySource[from] = m
 	}
-	// A destination that is itself a moved source would read the value this merge
-	// just wrote (or the one it is about to delete), so the result would depend on
-	// the order the mappings were listed. Refuse it rather than pick one.
+	// A destination that is itself a moved or dropped source would read the value
+	// this merge just wrote (or the one it is about to delete), so the result
+	// would depend on the order the mappings were listed. Refuse it rather than
+	// pick one. An identity entry (`b -> b`) reads and writes nothing, so it does
+	// not make b a source.
 	for _, m := range mapping {
 		if m.drop || m.to == m.from {
 			continue
 		}
-		if other, ok := bySource[m.to]; ok && !other.drop {
+		other, ok := bySource[m.to]
+		if !ok || (!other.drop && other.to == other.from) {
+			continue
+		}
+		if other.drop {
 			return nil, nil, "", "", apperror.NewBadRequest(fmt.Sprintf(
-				"%q maps onto %q, which is itself mapped from %q; a destination cannot also be a source",
-				m.from, m.to, other.from,
+				"%q maps onto %q, which the same request drops; a destination cannot also be a source, because the value written into it would be deleted",
+				m.from, m.to,
 			))
 		}
+		return nil, nil, "", "", apperror.NewBadRequest(fmt.Sprintf(
+			"%q maps onto %q, which is itself mapped from %q; a destination cannot also be a source, because reading it would depend on the order the mappings were listed",
+			m.from, m.to, other.from,
+		))
 	}
 	return mapping, bySource, keyPolicy, valuePolicy, nil
 }
@@ -911,6 +973,15 @@ func retypeObjects(
 ) (*mergeRetypeStats, error) {
 	stats := &mergeRetypeStats{}
 	cursor := "00000000-0000-0000-0000-000000000000"
+	// FOR UPDATE is what makes the pass serialise against an edit of an object
+	// it is about to rewrite: bun's write replaces the whole properties column, so
+	// without the lock a concurrent update between the read and the write is lost.
+	// A dry run takes no locks — it writes nothing, and holding a type's rows for
+	// the length of a preview would block real writes for no gain.
+	lock := ""
+	if !dryRun {
+		lock = " FOR UPDATE"
+	}
 	for {
 		var rows []struct {
 			ID         string          `bun:"id"`
@@ -928,7 +999,7 @@ func retypeObjects(
 			FROM kb.graph_objects
 			WHERE project_id = ? AND lower(type) = lower(?) AND id > ?::uuid
 			ORDER BY id
-			LIMIT ?
+			LIMIT ?`+lock+`
 		`, projectID, sourceName, cursor, mergeObjectPageSize).Scan(ctx, &rows); err != nil {
 			return nil, fmt.Errorf("read %s objects: %w", sourceName, err)
 		}
@@ -978,6 +1049,27 @@ func retypeObjects(
 			return nil, err
 		}
 	}
+
+	if !dryRun {
+		// A row inserted under the source spelling after its page was read is
+		// stranded under a type the merge is about to retire, and nothing would
+		// record it. Refuse instead of committing a conversion that missed a row.
+		var stragglers int
+		if err := tx.NewRaw(`
+			SELECT count(*)
+			FROM kb.graph_objects
+			WHERE project_id = ? AND lower(type) = lower(?)
+			  AND deleted_at IS NULL AND supersedes_id IS NULL
+		`, projectID, sourceName).Scan(ctx, &stragglers); err != nil {
+			return nil, fmt.Errorf("verify %s objects moved: %w", sourceName, err)
+		}
+		if stragglers > 0 {
+			return nil, apperror.NewConflict(fmt.Sprintf(
+				"%d object(s) of type %q were created while the merge ran; the merge has been rolled back, retry it",
+				stragglers, sourceName,
+			))
+		}
+	}
 	return stats, nil
 }
 
@@ -1008,8 +1100,15 @@ func writeMergePage(ctx context.Context, tx bun.Tx, targetName string, updates [
 		args = append(args, update.ID, props, update.Key)
 	}
 	query.WriteString(") AS v(id, props, key) WHERE o.id = v.id")
-	if _, err := tx.NewRaw(query.String(), args...).Exec(ctx); err != nil {
+	result, err := tx.NewRaw(query.String(), args...).Exec(ctx)
+	if err != nil {
 		return fmt.Errorf("retype objects to %s: %w", targetName, err)
+	}
+	// The rows were locked by the read, so every one of them must still be there;
+	// a short count means a row vanished underneath the transaction and the page
+	// no longer describes what was written.
+	if affected, err := result.RowsAffected(); err == nil && affected != int64(len(updates)) {
+		return fmt.Errorf("retype objects to %s: wrote %d of %d rows", targetName, affected, len(updates))
 	}
 	return nil
 }
@@ -1090,14 +1189,29 @@ func remapObjectProperties(
 // jsonValuesEqual compares two raw JSON values semantically, so a reordered
 // object is equal and a differently formatted number is not.
 func jsonValuesEqual(a, b json.RawMessage) bool {
-	var left, right any
-	if err := json.Unmarshal(a, &left); err != nil {
+	left, err := decodeJSONValue(a)
+	if err != nil {
 		return false
 	}
-	if err := json.Unmarshal(b, &right); err != nil {
+	right, err := decodeJSONValue(b)
+	if err != nil {
 		return false
 	}
 	return reflect.DeepEqual(left, right)
+}
+
+// decodeJSONValue decodes without going through float64: a JSON number kept as
+// float64 silently equates 1234567890123456789 with 1234567890123456790, and an
+// integer identifier compared that way would be reported as "the same value"
+// while the merge overwrites it.
+func decodeJSONValue(raw json.RawMessage) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	return value, nil
 }
 
 // --- small helpers -----------------------------------------------------------
