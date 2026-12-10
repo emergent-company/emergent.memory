@@ -1530,7 +1530,8 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	// a label change, an edit or a close can never start work.
 	wantStart := false
 	if trigger != nil && !closed && p.IsRelevantIssueAction() && entering {
-		wantStart = githubIssueStartAllowed(d.agentDefinition(ctx, agent), status)
+		wantStart = githubIssueStartAllowed(d.agentDefinition(ctx, agent), status,
+			githubIssueConditionProperties(src, repoName, issue, title, labels, status))
 	}
 	// A disabled agent cannot run: the executor refuses every run it starts with
 	// "agent is disabled" (agent_run_once.go). It must never claim the issue
@@ -1586,11 +1587,7 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 			boardLabels = append(boardLabels, label)
 		}
 	}
-	props := map[string]any{
-		"repo": repoName, "issue_number": issue.Number, "title": title,
-		"body": truncateUTF8(issue.Body, 16000), "state": issue.State,
-		"labels": boardLabels, "url": issue.HTMLURL, "source_id": src.ID.String(), "status": status,
-	}
+	props := githubIssueConditionProperties(src, repoName, issue, title, boardLabels, status)
 	// reporter is who opened the issue on GitHub, distinct from the agent
 	// assignee the board carries.
 	withReporter(props, objectProperties(existing), issue.User.Login, issue.User.Type)
@@ -1781,11 +1778,30 @@ func (d *SourceEventDispatcher) agentDefinition(ctx context.Context, agent *agen
 // default to the ready lane; that is the same predicate the agents-side
 // created-event pickup applies (matchWorkPickup), so the two cannot disagree
 // about whether a new issue starts work.
-func githubIssueStartAllowed(def *agents.AgentDefinition, status string) bool {
+func githubIssueStartAllowed(def *agents.AgentDefinition, status string, properties map[string]any) bool {
 	if def == nil {
 		return false
 	}
-	return def.TriggerAllowsStatus("GitHubIssue", status)
+	// The lane decides whether the rule picks the item up at all; the rule's own
+	// conditions then decide whether it is *this* item. Applying them here keeps
+	// the ingest claim/assignee/marker decision in step with the reconciler and
+	// the created-event path, which both skip an item a condition rejects — an
+	// item claimed at ingest but never dispatched reads as a stuck board card and
+	// writes a live GitHub claim for a run that cannot start.
+	return def.TriggerAllowsStatus("GitHubIssue", status) &&
+		def.RuleMatchesObject("GitHubIssue", properties)
+}
+
+// githubIssueConditionProperties is the property bag a GitHubIssue rule's
+// conditions are evaluated against: the fields the board item is written with.
+// At the start decision `labels` are the delivery's own, before the claim may add
+// a lane label — the claim is what a failing condition must avoid.
+func githubIssueConditionProperties(src *Source, repoName string, issue githubapp.WebhookIssue, title string, labels []any, status string) map[string]any {
+	return map[string]any{
+		"repo": repoName, "issue_number": issue.Number, "title": title,
+		"body": truncateUTF8(issue.Body, 16000), "state": issue.State,
+		"labels": labels, "url": issue.HTMLURL, "source_id": src.ID.String(), "status": status,
+	}
 }
 
 func (d *SourceEventDispatcher) handleInstallation(ctx context.Context, v *VerifiedSourceEvent) error {
