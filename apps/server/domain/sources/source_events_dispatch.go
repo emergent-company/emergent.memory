@@ -1796,6 +1796,13 @@ func githubIssueStartAllowed(def *agents.AgentDefinition, status string, propert
 // conditions are evaluated against: the fields the board item is written with.
 // At the start decision `labels` are the delivery's own, before the claim may add
 // a lane label — the claim is what a failing condition must avoid.
+//
+// It is the *delivery's* bag, not the stored object's: fields written only by
+// the board upsert that follows (reporter, preserved dispatch markers) are absent
+// here, so a condition on one of those fails closed at ingest even though the
+// reconciler would accept the item once the write has happened. That is the safe
+// direction — no claim, no run — but it is why such a condition belongs on the
+// fields every delivery carries.
 func githubIssueConditionProperties(src *Source, repoName string, issue githubapp.WebhookIssue, title string, labels []any, status string) map[string]any {
 	return map[string]any{
 		"repo": repoName, "issue_number": issue.Number, "title": title,

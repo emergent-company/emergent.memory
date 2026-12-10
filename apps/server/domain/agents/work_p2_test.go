@@ -479,6 +479,7 @@ func TestWorkReconciler_SkipsObjectThatFailsRuleConditions(t *testing.T) {
 		"an item that fails the rule conditions must not be dispatched")
 }
 
+// TestWorkReconciler_IgnoresJobOfTerminalRun pins prod #1208 and the class it
 // belongs to. A dispatch job is created in the same transaction as its run and
 // retired with it, so a live run is the only liveness there is to check. When a
 // run is finalized by any path that does not close its job (a cancel whose
