@@ -61,8 +61,11 @@ func TestDocumentsUpload_RejectsImageTooSmall(t *testing.T) {
 	if details["width"] != float64(1) || details["height"] != float64(1) {
 		t.Errorf("expected measured width/height 1/1 in details, got %v", details)
 	}
-	if details["minDimension"] != float64(64) {
-		t.Errorf("expected minDimension 64 in details, got %v", details["minDimension"])
+	if details["minPixels"] != float64(64*64) {
+		t.Errorf("expected minPixels %d in details, got %v", 64*64, details["minPixels"])
+	}
+	if details["minWidth"] != float64(64) || details["minHeight"] != float64(64) {
+		t.Errorf("expected minWidth/minHeight 64 in details, got %v", details)
 	}
 }
 
@@ -91,8 +94,10 @@ func TestDocumentsUpload_RejectsUnreadableImage(t *testing.T) {
 	}
 }
 
-// The guard is narrow: a full-size image is a valid capture and must still be
-// accepted. This pins that the check did not turn every image into a refusal.
+// The guard is narrow: a readable capture must still be accepted. The floor is
+// pixels in total, not per side, so a full page and a thin banner both pass —
+// only a file with no legible glyphs (a 1×1 placeholder, a one-pixel-tall strip)
+// is refused.
 func TestDocumentsUpload_AcceptsReadableImage(t *testing.T) {
 	rl := newRunLog(t)
 	defer rl.Close()
@@ -100,13 +105,23 @@ func TestDocumentsUpload_AcceptsReadableImage(t *testing.T) {
 
 	projectID, _ := setupProjectLogged(t, rl)
 
-	resp := doMultipartWithFile(t, "/api/documents/upload", e2eTestToken(), projectID, "file", "page.png", solidPNG(t, 1200, 1800))
-	body := mustStatus(t, resp, http.StatusCreated)
+	for _, tc := range []struct {
+		name          string
+		width, height int
+	}{
+		{"page.png", 1200, 1800},
+		{"banner.png", 1200, 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := doMultipartWithFile(t, "/api/documents/upload", e2eTestToken(), projectID, "file", tc.name, solidPNG(t, tc.width, tc.height))
+			body := mustStatus(t, resp, http.StatusCreated)
 
-	var result map[string]any
-	parseBodyJSON(t, body, &result)
-	doc, _ := result["document"].(map[string]any)
-	if id, _ := doc["id"].(string); id == "" {
-		t.Fatalf("expected an uploaded document id, got %s", body)
+			var result map[string]any
+			parseBodyJSON(t, body, &result)
+			doc, _ := result["document"].(map[string]any)
+			if id, _ := doc["id"].(string); id == "" {
+				t.Fatalf("expected an uploaded document id, got %s", body)
+			}
+		})
 	}
 }

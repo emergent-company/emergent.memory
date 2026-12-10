@@ -9,9 +9,16 @@ import (
 	"path/filepath"
 	"strings"
 
-	// Decoders for the raster types Xberg accepts. png/jpeg/gif are stdlib;
-	// bmp/tiff/webp come from golang.org/x/image, already a server dependency
-	// (the avatar normaliser uses its webp decoder).
+	// Decoders for every raster type the guard measures. PNG/JPEG/GIF are
+	// stdlib; BMP/TIFF/WebP come from golang.org/x/image, already a server
+	// dependency. They must be imported here: image.DecodeConfig only knows the
+	// formats whose decoder package was imported, and relying on another package
+	// to link them would make this guard refuse valid files if that package ever
+	// dropped the import.
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
@@ -20,13 +27,20 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/xberg"
 )
 
-// minImageDimension is the smallest width and height an uploaded image may
-// have. OCR reads nothing at that scale, so an image below it can never become
-// text: it is a placeholder (an avatar, a 1×1 tracking pixel, a thumbnail)
-// rather than the capture the user meant to remember. A real page photo or
-// screenshot is thousands of pixels across, so this floor only catches uploads
-// that are wrong before they are parsed (#2083).
+// minImageDimension is the reference side of the smallest image an upload may
+// carry: 64×64 px. OCR reads nothing at that scale, so an image that small is a
+// placeholder (an avatar, a 1×1 tracking pixel, a thumbnail) rather than the
+// capture the user meant to remember. A real page photo or screenshot is
+// thousands of pixels across, so this floor only catches uploads that are wrong
+// before they are parsed (#2083).
 const minImageDimension = 64
+
+// minImagePixels is the smallest area an upload may have: 64×64 px. An area
+// floor, not a per-side one, is what makes the rule match what OCR needs: a
+// 1×1000 strip has a legible 1000-px side but one-pixel-tall glyphs, while a
+// 1200×40 banner is a thin crop of a real capture whose text is legible and
+// must not be refused (#2083).
+const minImagePixels = minImageDimension * minImageDimension
 
 // measurableImageMIMEs are the raster types this server can measure with
 // image.DecodeConfig. Xberg also accepts JPEG 2000 and Netpbm, which have no Go
@@ -104,7 +118,9 @@ func measurableImageMIME(mimeType, filename string) string {
 //
 // It is deliberately narrow. A readable image with no text is NOT rejected
 // here: a photo of a wall is a capture the user meant to keep, and their
-// comment is its text. Only a file no OCR could ever read is refused.
+// comment is its text. Only a file no OCR could ever read is refused — and
+// "small" means too few pixels in total (minImagePixels), so a long thin crop
+// of a real capture still passes.
 func ValidateImageContent(mimeType, filename string, data []byte) error {
 	if len(data) == 0 {
 		// An empty file is ValidateUploadContent's empty_file, not an image
@@ -123,19 +139,28 @@ func ValidateImageContent(mimeType, filename string, data []byte) error {
 
 	width, height, ok := MeasureImage(data)
 	if !ok {
+		if undecodableImageFormat(data) {
+			// A real capture in a container this build has no decoder for, sent
+			// under a type it does not quite match (an iPhone HEIC renamed
+			// .jpg, a JPEG 2000 scan). It is not corrupt, so refusing it would
+			// reject a valid upload on a check the server cannot perform.
+			return nil
+		}
 		return apperror.New(http.StatusUnprocessableEntity, "image_unreadable",
 			fmt.Sprintf("%s could not be read as a %s image — the file may be truncated, corrupt or not the type it claims. Re-export or re-share it.",
 				displayUploadName(filename), ImageFormatLabel(declared))).
 			WithDetails(map[string]any{"mimeType": declared})
 	}
-	if width < minImageDimension || height < minImageDimension {
+	if width*height < minImagePixels {
 		return apperror.New(http.StatusUnprocessableEntity, "image_too_small",
-			fmt.Sprintf("%s is %d×%d px — too small to read text from. Share a full-size photo or screenshot (at least %d×%d px).",
-				displayUploadName(filename), width, height, minImageDimension, minImageDimension)).
+			fmt.Sprintf("%s is %d×%d px (%d pixels) — too small to read text from. Share a full-size photo or screenshot (at least %d×%d px).",
+				displayUploadName(filename), width, height, width*height, minImageDimension, minImageDimension)).
 			WithDetails(map[string]any{
-				"width":        width,
-				"height":       height,
-				"minDimension": minImageDimension,
+				"width":     width,
+				"height":    height,
+				"minPixels": minImagePixels,
+				"minWidth":  minImageDimension,
+				"minHeight": minImageDimension,
 			})
 	}
 	return nil
@@ -150,6 +175,44 @@ func MeasureImage(data []byte) (width, height int, ok bool) {
 		return 0, 0, false
 	}
 	return cfg.Width, cfg.Height, true
+}
+
+// undecodableImageFormat reports whether data is a real image in a container
+// this build has no decoder for: JPEG 2000 (JP2 or a raw codestream), Netpbm,
+// HEIF/HEIC/AVIF, or SVG. Such a file must pass the guard unmeasured — an
+// iPhone photo is frequently a HEIC named .jpg, and refusing it would reject a
+// legitimate capture on a check the server cannot perform.
+func undecodableImageFormat(data []byte) bool {
+	// JPEG 2000: the JP2 signature box, or the raw codestream marker.
+	if bytes.HasPrefix(data, []byte{0x00, 0x00, 0x00, 0x0c, 0x6a, 0x50, 0x20, 0x20, 0x0d, 0x0a, 0x87, 0x0a}) ||
+		bytes.HasPrefix(data, []byte{0xff, 0x4f, 0xff, 0x51}) {
+		return true
+	}
+	// Netpbm: "P1".."P6" followed by whitespace.
+	if len(data) > 2 && data[0] == 'P' && data[1] >= '1' && data[1] <= '6' {
+		switch data[2] {
+		case ' ', '\t', '\r', '\n':
+			return true
+		}
+	}
+	// HEIF family: an ISO base-media file whose major brand is a still-image
+	// brand. image.DecodeConfig has no decoder for any of them.
+	if len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp")) {
+		switch string(data[8:12]) {
+		case "heic", "heix", "hevc", "heim", "heis", "hevm", "hevs", "mif1", "msf1", "avif", "avis":
+			return true
+		}
+	}
+	// SVG: an XML document whose root is <svg (Xberg handles it as text).
+	head := data
+	if len(head) > 512 {
+		head = head[:512]
+	}
+	trimmed := bytes.TrimLeft(head, " \t\r\n")
+	if bytes.HasPrefix(trimmed, []byte("<svg")) || bytes.HasPrefix(trimmed, []byte("<?xml")) {
+		return true
+	}
+	return false
 }
 
 // displayUploadName is the filename as the user will recognise it, with a

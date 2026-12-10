@@ -35,6 +35,12 @@ func TestClassify(t *testing.T) {
 		{"unreadable input", QueueDocumentParsing, "unsupported file format", ClassInput, false},
 		{"image with no readable text", QueueDocumentParsing, "share-test.png is a 1×1 px PNG image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", ClassInput, false},
 		{"text document with no extractable text", QueueDocumentParsing, "report.pdf (application/pdf, 1.5 MB) contains no extractable text. If it is a scan or a photo, upload a sharper or higher-quality copy.", ClassInput, false},
+		// The message carries the file name and byte size, so its digits match
+		// the status-code rules ("401", "503") unless the parse rules run first.
+		{"camera filename with 401 wins over the permission rule", QueueDocumentParsing, "IMG_4012.jpg (image/jpeg, 1.2 MB) is an image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", ClassInput, false},
+		{"byte size with 503 wins over the provider rule", QueueDocumentParsing, "scan.png (image/png, 503 B) is a 64×64 px PNG image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", ClassInput, false},
+		{"camera filename with 500 is not retryable", QueueDocumentParsing, "IMG_5004.jpg (image/jpeg, 2.0 MB) is an image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", ClassInput, false},
+		{"audio with no speech", QueueDocumentParsing, "memo.m4a (audio/mp4, 900 KB) has no speech that could be transcribed. Check that the recording contains audible speech and try again.", ClassInput, false},
 		{"conflict", QueueSchemaMigration, "schema migration conflict on unique constraint", ClassConflict, false},
 		{"unknown", QueueAgentRun, "something completely new happened", ClassUnknown, true},
 		{"empty extraction", QueueObjectExtraction, "", ClassInternal, true},

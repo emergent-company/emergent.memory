@@ -127,7 +127,7 @@ func TestGetDocument(t *testing.T) {
 		gotPath = r.URL.Path
 		gotProject = r.Header.Get("X-Project-ID")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"id":"d1","filename":"Spec.md","mimeType":"text/markdown","chunks":12,"extractionStatus":"completed"}`)
+		_, _ = io.WriteString(w, `{"id":"d1","filename":"Spec.md","mimeType":"text/markdown","chunks":12,"extractionStatus":"completed","conversionStatus":"failed","conversionError":"share-test.png is a 1×1 px PNG image with no readable text."}`)
 	}))
 	defer srv.Close()
 
@@ -144,6 +144,14 @@ func TestGetDocument(t *testing.T) {
 	}
 	if doc.Filename != "Spec.md" || doc.Chunks != 12 {
 		t.Errorf("doc = %+v", doc)
+	}
+	// The failure reason is what the document page renders instead of a bare
+	// badge; it must survive the decode, not just exist on the server (#2083).
+	if doc.ConversionStatus != "failed" {
+		t.Errorf("ConversionStatus = %q, want failed", doc.ConversionStatus)
+	}
+	if !strings.Contains(doc.ConversionError, "1×1 px") {
+		t.Errorf("ConversionError = %q, want the recorded reason", doc.ConversionError)
 	}
 }
 

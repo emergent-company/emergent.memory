@@ -569,6 +569,9 @@ func emptyParseMessage(filename, mimeType string, size int64, dims image.Point) 
 	if name == "" {
 		name = "the upload"
 	}
+	if xberg.IsAudioFile(mimeType, filename) {
+		return fmt.Errorf("%s (%s%s) has no speech that could be transcribed. Check that the recording contains audible speech and try again.", name, mimeType, sizeSuffix(size))
+	}
 	if xberg.IsImageFile(mimeType, filename) {
 		format := documents.ImageFormatLabel(mimeType)
 		if format == "image" && strings.TrimSpace(mimeType) != "" {

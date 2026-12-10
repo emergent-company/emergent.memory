@@ -21,6 +21,37 @@ func Classify(queue, message string) Failure {
 	}
 
 	switch {
+	// A document parse that produced nothing is an input problem, decided before
+	// every other rule: the message carries the file name and byte size, whose
+	// digits ("IMG_4012", "503 B") otherwise match the HTTP-status rules below
+	// and would report a credential or provider failure — retryable, so the
+	// sweeper would re-queue a permanently unreadable file (#2083). The queue
+	// gate keeps an unrelated upload message ("the file has no readable text",
+	// 415) out of this copy.
+	case queue == QueueDocumentParsing && containsAny(msg, "no readable text"):
+		return Failure{
+			Class:       ClassInput,
+			Summary:     "The image has no readable text.",
+			Remediation: "Upload a larger, sharper copy — a full-size photo or screenshot where any text is legible. If the image is meant to be described rather than read, add a comment instead.",
+			Retryable:   false,
+		}
+
+	case queue == QueueDocumentParsing && containsAny(msg, "no speech that could be transcribed"):
+		return Failure{
+			Class:       ClassInput,
+			Summary:     "The recording has no speech to transcribe.",
+			Remediation: "Check that the recording contains audible speech, then upload it again.",
+			Retryable:   false,
+		}
+
+	case queue == QueueDocumentParsing && containsAny(msg, "no extractable text"):
+		return Failure{
+			Class:       ClassInput,
+			Summary:     "The document has no text to extract.",
+			Remediation: "If it is a scan or a photo, upload a sharper copy. If it is a document, add the text you want remembered, then retry.",
+			Retryable:   false,
+		}
+
 	// A rejected OAuth *client* is not a dead grant: the app configuration (or
 	// the client registration) is what the authorization server refused, so
 	// reconnecting does not help — an administrator has to restore or replace it.
@@ -175,26 +206,6 @@ func Classify(queue, message string) Failure {
 			Class:       ClassInput,
 			Summary:     "No entity types were discovered in these documents.",
 			Remediation: "Add documents with substantive entities, or choose a different model, then retry discovery.",
-			Retryable:   false,
-		}
-
-	// A parse that produced nothing now says which kind of source it was, so the
-	// copy can name the fix. An image that yields no text is a capture problem
-	// (too small, too blurry), not a corrupt file: "fix or replace the source"
-	// sent the reader looking for a broken upload (#2083).
-	case containsAny(msg, "no readable text"):
-		return Failure{
-			Class:       ClassInput,
-			Summary:     "The image has no readable text.",
-			Remediation: "Upload a larger, sharper copy — a full-size photo or screenshot where any text is legible. If the image is meant to be described rather than read, add a comment instead.",
-			Retryable:   false,
-		}
-
-	case containsAny(msg, "no extractable text"):
-		return Failure{
-			Class:       ClassInput,
-			Summary:     "The document has no text to extract.",
-			Remediation: "If it is a scan or a photo, upload a sharper copy. If it is a document, add the text you want remembered, then retry.",
 			Retryable:   false,
 		}
 
