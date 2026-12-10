@@ -311,13 +311,33 @@ else
   status=1
 fi
 
+# e2e/scripts/check-server-image.sh is #1786: the compose e2e stack defaults to
+# ghcr.io/emergent-company/memory-server:latest, which only ever names a
+# release (`latest` is aliased only on the default branch, which a tag push is
+# not), so host-run e2e of unreleased API surface silently ran old code -- a
+# route the checkout added answered 404 and read as product breakage across two
+# review rounds. The guard compares the image's OCI revision label with HEAD at
+# `server:start`; its hermetic suite (stub docker, throwaway git repositories)
+# pins the decisions that would otherwise invert -- a proven mismatch is
+# refused unless the documented escape hatch is set, an unlabelled image only
+# warns because CI builds its own that way, and a dirty image-input tree is
+# warned about -- and keeps the guard wired into the e2e Taskfile and this
+# file. It runs here because the required `ci` job runs this file.
+echo "==> e2e/scripts/check-server-image.test.sh"
+if bash "$root/e2e/scripts/check-server-image.test.sh"; then
+  echo "==> e2e/scripts/check-server-image.test.sh PASSED"
+else
+  echo "==> e2e/scripts/check-server-image.test.sh FAILED"
+  status=1
+fi
+
 if [ "$status" -ne 0 ]; then
   echo "preflight: FAILED"
   exit 1
 fi
 
 if [ "$promotion_gate_baselined" -eq 1 ] || [ "$promotion_dev_suite_baselined" -eq 1 ]; then
-  echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests)"
+  echo "preflight: OK (base, base-check tests, version-drift tests, migration numbering, cross-branch Go declaration collisions and their regression suite, gofmt, CLI skill pin, stale docs, skip census, mcp authz, modelref split, runrole guard, schemadrift, gitleaks waivers, gitleaks env files, connector lint self-test, ui guardrails, brand gate tests, brand tokens, gh-pages budget self-tests, server architectural-debt ratchet, cli architectural-debt ratchet, golangci new-from-rev helper and its wiring guard, connector install channel, release tag reconcile/dispatch, release tag drift, fetch hygiene, secret environments, release object writers, sandbox runtime vocabulary, fx graph build/validation, registry-read liveness, package-scoped PR server unit tests, compose e2e server image guard)"
   if [ "$promotion_gate_baselined" -eq 1 ]; then
     echo "preflight: WARN: promotion-gate.sh is BASELINED, so this run did NOT verify the required promotion gate -- the workflow hunk needs workflows: write (#1900)"
   fi
