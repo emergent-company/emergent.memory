@@ -341,10 +341,44 @@ tasks:
 
   # ─── Compose-hosted e2e server ─────────────────────────────
 
+  server:build:
+    desc: Build the compose e2e server image from this checkout (memory-server:local)
+    # #1786: the default image, ghcr.io/emergent-company/memory-server:latest, is
+    # a release snapshot (`latest` is only aliased on the default branch, which a
+    # tag push never is). Any e2e of unreleased API surface needs an image built
+    # from this tree, so this is the task the stale-image error names.
+    # GIT_COMMIT stamps the OCI revision label check-server-image.sh compares
+    # with HEAD; --label sets the same label on trees whose Dockerfile LABEL
+    # has not been rebuilt yet.
+    cmds:
+      - |
+        set -eu
+        image="${MEMORY_LOCAL_SERVER_IMAGE:-memory-server:local}"
+        rev=$(git rev-parse HEAD)
+        echo "  building $image from $rev (this takes a few minutes)..."
+        docker build \
+          -f deploy/self-hosted/Dockerfile.server \
+          --build-arg VERSION="${MEMORY_VERSION:-dev}" \
+          --build-arg GIT_COMMIT="$rev" \
+          --build-arg BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          --label "org.opencontainers.image.revision=$rev" \
+          -t "$image" .
+        echo "  built $image from $rev"
+        echo "  run the compose e2e suite against it with:"
+        echo "    MEMORY_SERVER_IMAGE=$image task -d e2e test:compose"
+    dir: "{{.TASKFILE_DIR}}/.."
+
   server:start:
     desc: Start the compose e2e stack (db + server)
     cmds:
       - |
+        # #1786: refuse a server image that was not built from this checkout.
+        # The default :latest is the last *release*, so a dev checkout would
+        # otherwise run host e2e against old code and read the 404 as a feature
+        # bug. Exit 0 when the revision cannot be established (no docker, no
+        # image yet, no label): the second call below, once compose has pulled,
+        # covers the pull path.
+        bash "{{.TASKFILE_DIR}}/scripts/check-server-image.sh" || exit $?
         echo "  checking Docker server stack..."
         # Ask Compose for the individual fields instead of grepping its JSON:
         # the JSON encoding (spacing, ordering, omitted empty fields) is not a
@@ -383,6 +417,10 @@ tasks:
             exit 1
           fi
         fi
+        # The image may only have become local through the start above, so its
+        # revision is verified now that it can be inspected (#1786).
+        echo "  verifying the server image was built from this checkout..."
+        bash "{{.TASKFILE_DIR}}/scripts/check-server-image.sh" --after-start
     dir: "{{.TASKFILE_DIR}}"
 
   server:stop:
