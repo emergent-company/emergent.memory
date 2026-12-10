@@ -141,6 +141,7 @@ Example `workConfig` on the reviewer's agent definition:
       "objectType": "GitHubReviewLane",
       "triggers": [{"status": "ready"}],
       "match": [
+        {"path": "/reporter", "operator": "equals", "value": "octocat"},
         {"path": "/labels", "operator": "contains", "value": "review:ui"}
       ]
     }
@@ -149,14 +150,17 @@ Example `workConfig` on the reviewer's agent definition:
 ```
 
 - The lane carries the pull request's identity (`repo`, `pr_number`, `head_sha`,
-  `base_sha`, `title`, `state`, `labels`, `draft`) plus `lane`/`agent`,
-  `reporter` and its own `status` (`ready`, or `draft` while the head is a
-  draft), so a condition can name any of them.
+  `base_sha`, `title`, `state`, `labels`, `draft`) and the pull request's author
+  as `reporter`/`reporter_type`, plus `lane`/`agent`.
+- The lane's `status` is its own pickup status: `ready`, or `draft` while the
+  head is a draft. It is not the pull request's `state` (`open`/`closed`), so a
+  condition on pickup availability names `status`.
 - A reviewer rule with no `match` is the default reviewer: it is offered for
   every lane of the type.
 - The conditions are evaluated against the lane, not the pull request. A
   condition naming a property the lane does not carry (the pull request's
-  `author`, for instance) does not match; the lane is the item the agent takes.
+  `author`, for instance — the lane's field is `reporter`) does not match; the
+  lane is the item the agent takes.
 - A lane that does satisfy them is still subject to the usual work claim, so one
   run owns it.
 - `triggers` is the pickup status (`ready`). The runtime reaction config that

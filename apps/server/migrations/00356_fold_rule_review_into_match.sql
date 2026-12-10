@@ -16,10 +16,12 @@
 -- One consequence is not mechanically repairable: a folded condition is now
 -- evaluated against the review lane instead of the parent pull request. The lane
 -- carries the same identity properties (repo, pr_number, head_sha, base_sha,
--- title, state, labels, draft) but its `status` is the lane's own (ready, or
--- draft for a draft head) rather than the pull request's state, and it does not
--- carry `author`/`author_type`. A legacy block conditioned on those was already
--- odd, and the read alias cannot rewrite it; such a rule is corrected by hand.
+-- title, state, labels, draft, changed_files) and records the pull request's
+-- author as `reporter`/`reporter_type`, so an author condition must name
+-- `reporter` rather than the subject's `author`. The lane's `status` is its own
+-- pickup status (ready, or draft for a draft head), not the pull request's
+-- state. The read alias cannot translate those paths, so such a rule is
+-- re-saved (or corrected by hand).
 
 -- +goose Up
 -- +goose StatementBegin

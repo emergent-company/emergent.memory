@@ -1795,11 +1795,10 @@ func normalizeUIConfig(raw json.RawMessage) json.RawMessage {
 // listeners. Without it, trigger edits only take effect after a server restart.
 //
 // The reaction config is a derived cache: DeriveReactionConfig is the single
-// authority, so reviewer registration (reviewer/subject/match), the `updated`
-// signal a review lane needs, and the pickup status match can no longer be
-// dropped by a definition save. A definition whose rules declare no pickup
-// trigger clears the derived subscription, so deleting the last rule actually
-// stops pickup instead of leaving a stale listener behind.
+// authority, so a definition save cannot drop the `updated` signal a review-lane
+// rule needs or the pickup status match. A definition whose rules declare no
+// pickup trigger clears the derived subscription, so deleting the last rule
+// actually stops pickup instead of leaving a stale listener behind.
 func (h *Handler) syncDefinitionWorkTriggers(ctx context.Context, def *AgentDefinition) {
 	if def == nil || h.triggers == nil {
 		return

@@ -417,6 +417,45 @@ func pullRequestIsDraft(p *githubapp.WebhookPayload, state *githubapp.PullReques
 	return p != nil && p.PullRequest.Draft
 }
 
+// reviewSubjectProperties builds the provider-owned review subject's property
+// bag. It is the single source for the subject, and the lane for that subject is
+// projected from it (reviewLaneProperties), so selection and dispatch see the
+// same values.
+func reviewSubjectProperties(p *githubapp.WebhookPayload, state *githubapp.PullRequestState, subject string) map[string]any {
+	headSHA := p.PullRequest.Head.SHA
+	if state != nil && state.HeadSHA != "" {
+		headSHA = state.HeadSHA
+	}
+	title := strings.TrimSpace(p.PullRequest.Title)
+	if title == "" {
+		title = subject
+	}
+	// The live base tip comes from the fetched pull request, not the webhook
+	// payload: a replayed delivery carries the base as it was at delivery time,
+	// and the gate must compare against the current base.
+	baseSHA := strings.TrimSpace(p.PullRequest.Base.SHA)
+	if state != nil {
+		if sha := strings.TrimSpace(state.BaseSHA); sha != "" {
+			baseSHA = sha
+		}
+	}
+	// The author identity is part of the review subject: a bot author marks a
+	// source-trigger run, and the gate needs a second independent reviewer agent
+	// before it may approve (#1005).
+	authorLogin, authorType := pullRequestAuthorIdentity(p, state)
+	props := map[string]any{
+		"repo": p.Repository.FullName, "pr_number": p.PullNumber(), "title": title,
+		"head_sha": headSHA, "base_sha": baseSHA,
+		"state": p.PullRequest.State, "labels": reviewSubjectLabels(reviewSubjectLabelNames(p, state)),
+		"status": "open", "author": authorLogin, "author_type": authorType,
+		"draft": pullRequestIsDraft(p, state),
+	}
+	if changed := pullRequestChangedFiles(p, state); changed > 0 {
+		props["changed_files"] = changed
+	}
+	return props
+}
+
 // ensureReviewSubject emits the provider-owned review subject and snapshots the
 // reviewer agents that match it. Reviewer selection is agent-driven; this
 // function never writes a reviewer list into the source.
@@ -429,8 +468,7 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 	if state != nil && state.HeadSHA != "" {
 		headSHA = state.HeadSHA
 	}
-	labels := reviewSubjectLabelNames(p, state)
-	title := p.PullRequest.Title
+	title := strings.TrimSpace(p.PullRequest.Title)
 	if title == "" {
 		title = subject
 	}
@@ -440,28 +478,7 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 		}
 	}
 	ref := githubRef(src.ID, repoName, p.PullNumber(), "")
-	// The author identity is part of the review subject: a bot author marks a
-	// source-trigger run, and the gate needs a second independent reviewer agent
-	// before it may approve (#1005).
-	authorLogin, authorType := pullRequestAuthorIdentity(p, state)
-	// The live base tip comes from the fetched pull request, not the webhook
-	// payload: a replayed delivery carries the base as it was at delivery time,
-	// and the gate must compare against the current base.
-	baseSHA := strings.TrimSpace(p.PullRequest.Base.SHA)
-	if state != nil {
-		if sha := strings.TrimSpace(state.BaseSHA); sha != "" {
-			baseSHA = sha
-		}
-	}
-	props := map[string]any{
-		"repo": repoName, "pr_number": p.PullNumber(), "title": title,
-		"head_sha": headSHA, "base_sha": baseSHA,
-		"state": p.PullRequest.State, "labels": reviewSubjectLabels(labels), "status": "open",
-		"author": authorLogin, "author_type": authorType, "draft": pullRequestIsDraft(p, state),
-	}
-	if changed := pullRequestChangedFiles(p, state); changed > 0 {
-		props["changed_files"] = changed
-	}
+	props := reviewSubjectProperties(p, state, subject)
 	resp, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
 		Type: "GitHubPullRequest", Name: &title, Properties: props,
 	}, nil, ref)
@@ -544,6 +561,11 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 	if title == "" {
 		title = subject
 	}
+	// The lane's item properties come from the subject through the one
+	// projection; only the mint-time plumbing and the lifecycle status are added
+	// below, so what selection evaluated is what dispatch offers.
+	subjectProps := reviewSubjectProperties(p, state, subject)
+	draft := pullRequestIsDraft(p, state)
 	for _, reviewer := range gate.RequiredReviewers {
 		if strings.TrimSpace(reviewer.AgentID) == "" || strings.TrimSpace(reviewer.Name) == "" {
 			continue
@@ -554,7 +576,6 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 		laneRef := githubRef(src.ID, repoName, p.PullNumber(), reviewer.Name)
 		laneName := title + " · " + reviewer.Name
 		status := "ready"
-		draft := pullRequestIsDraft(p, state)
 		if draft {
 			// A draft head is bookkept but not reviewed. Keep the lane out of
 			// the pickup status so the reconciler does not dispatch a run for
@@ -595,20 +616,15 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 			}
 		}
 		assignee := reviewer.Name
-		props := map[string]any{
-			"repo": repoName, "pr_number": p.PullNumber(), "head_sha": headSHA,
-			"base_sha": p.PullRequest.Base.SHA, "title": title, "state": p.PullRequest.State,
-			"status": status, "lane": reviewer.Name, "agent": reviewer.Name,
-			"labels": reviewSubjectLabels(reviewSubjectLabelNames(p, state)), "draft": draft,
-			"source_id": src.ID.String(),
-		}
+		props := reviewLaneMintProperties(subjectProps, reviewer.Name, src.ID.String())
+		// A fresh lane is offered in the projection's pickup status; an existing
+		// lane keeps the status its lifecycle reached.
+		props["status"] = status
 		// reporter is the pull request's author, so a lane carries whose work it
-		// reviews without a join back to the parent.
+		// reviews without a join back to the parent. withReporter keeps the
+		// identity an earlier delivery recorded when this one cannot see it.
 		login, typ := pullRequestAuthorIdentity(p, state)
 		withReporter(props, objectProperties(existing), login, typ)
-		if changed := pullRequestChangedFiles(p, state); changed > 0 {
-			props["changed_files"] = changed
-		}
 		if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
 			Type: "GitHubReviewLane", Name: &laneName, Status: &status,
 			Assignee: &assignee, Properties: props,

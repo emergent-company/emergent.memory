@@ -4,6 +4,15 @@
 
 ### Added
 
+- The `github-app-workflow` pack (now 1.10.0) declares `draft` on the review
+  subject (`GitHubPullRequest`) and `labels` and `draft` on `GitHubReviewLane`.
+  A review lane is an ordinary work item, so an agent's rule can now condition on
+  the pull request's labels or on whether its head is a draft, evaluated against
+  the lane the reviewer would take. `draft` is the pull request's draft flag and
+  the lane's own `status` stays `ready` or `draft` accordingly. The change is
+  data-only and the provider pack reconciles in place, so no migration or rule
+  edit is needed.
+
 - GitHub issues and review lanes now record who reported them. The
   `github-app-workflow` pack (now 1.9.0) declares `reporter` and `reporter_type`
   on `GitHubIssue` and `GitHubReviewLane`: `reporter` is the GitHub login of the
