@@ -1,3 +1,4 @@
+import Foundation
 @testable import Memory
 import SwiftUI
 import Testing
@@ -9,27 +10,48 @@ import Testing
 /// here instead of only being seen on a phone.
 @MainActor
 struct SessionRowStructureTests {
-    @Test func rowLeadsWithTheAgentTile() {
+    @Test func rowLeadsWithTheAgentTile() throws {
+        let composition = try ChatRow(
+            summary: runningSession(),
+            agent: memoryAgent(),
+            agentName: "Memory"
+        ).composition()
+        #expect(composition.contains("AgentIconTile"))
+        #expect(composition.firstIndex(of: "AgentIconTile") == 0)
+    }
+
+    /// A row whose agent record is not in the store falls back to the name
+    /// monogram: the leading mark is never lost, it only loses its glyph.
+    @Test func rowWithAnUnresolvedAgentDrawsTheMonogram() {
         let composition = ChatRow(summary: runningSession(), agentName: "Memory").composition()
         #expect(composition.contains("AgentAvatar"))
-        #expect(composition.firstIndex(of: "AgentAvatar") == 0)
+        #expect(!composition.contains("AgentIconTile"))
     }
 
     @Test func rowWithoutAnAgentDrawsNoTile() {
         let composition = ChatRow(summary: runningSession()).composition()
+        #expect(!composition.contains("AgentIconTile"))
         #expect(!composition.contains("AgentAvatar"))
     }
 
-    @Test func runningSessionDrawsTheBadgeAfterTheTile() {
-        let composition = ChatRow(summary: runningSession(), agentName: "Memory").composition()
+    @Test func runningSessionDrawsTheBadgeAfterTheTile() throws {
+        let composition = try ChatRow(
+            summary: runningSession(),
+            agent: memoryAgent(),
+            agentName: "Memory"
+        ).composition()
         #expect(composition.contains("SessionRunBadge"))
-        #expect(composition.precedes("AgentAvatar", "SessionRunBadge"))
+        #expect(composition.precedes("AgentIconTile", "SessionRunBadge"))
     }
 
     /// A done session has no run state, so the row must not leave an empty
     /// badge slot under the preview.
-    @Test func doneSessionDrawsNoRunBadge() {
-        let composition = ChatRow(summary: doneSession(), agentName: "Memory").composition()
+    @Test func doneSessionDrawsNoRunBadge() throws {
+        let composition = try ChatRow(
+            summary: doneSession(),
+            agent: memoryAgent(),
+            agentName: "Memory"
+        ).composition()
         #expect(!composition.contains("SessionRunBadge"))
     }
 
@@ -43,6 +65,13 @@ struct SessionRowStructureTests {
         #expect(!SessionRowStateLine.showsOrigin(nil))
         #expect(!SessionRowStateLine.showsOrigin(""))
         #expect(!SessionRowStateLine.showsOrigin("somethingNew"))
+    }
+
+    /// The agent record behind these rows: Memory with no declared appearance,
+    /// so the tile draws the default bot head.
+    private func memoryAgent() throws -> Agent {
+        let json = #"{"id":"agent-1","name":"Memory","isDefault":true,"enabled":true}"#
+        return try JSONDecoder().decode(Agent.self, from: Data(json.utf8))
     }
 
     private func runningSession() -> SessionSummary {

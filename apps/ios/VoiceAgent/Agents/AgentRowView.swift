@@ -57,6 +57,11 @@ struct AgentDefaultBadge: View {
             .font(.caption2.weight(.bold))
             .textCase(.uppercase)
             .foregroundStyle(.fgOnPrimary)
+            .lineLimit(1)
+            // One fixed word: at accessibility text sizes it must not wrap into
+            // "DE-/FAULT" and spill out of its capsule. The agent's name
+            // ellipsises instead — the reversible loss.
+            .fixedSize()
             .padding(.horizontal, 1.5 * .grid)
             .padding(.vertical, 0.5 * .grid)
             .background(.fgAccent, in: Capsule())
