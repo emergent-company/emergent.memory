@@ -198,6 +198,49 @@ func TestImageServicePersistsUploadKind(t *testing.T) {
 	require.Equal(t, ImageKindUpload, images[0].Kind)
 }
 
+// TestImageServiceRejectsActiveContent covers the upload path's choke point: an
+// SVG upload (or any bytes that are markup) must be neither stored nor served,
+// whatever MIME type the client claims. Before this guard an upload-kind image
+// kept the client's Content-Type verbatim and the signed URL served active
+// content from the storage origin.
+func TestImageServiceRejectsActiveContent(t *testing.T) {
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "documents_images_active_content")
+	defer tdb.Close()
+	db := tdb.GetDB()
+
+	projectID := seedUploaderProject(t, ctx, db)
+	docID := uuid.NewString()
+	_, err := db.NewRaw(`INSERT INTO kb.documents (id, project_id, filename, created_at, updated_at)
+		VALUES (?, ?, 'diagram.svg', now(), now())`, docID, projectID).Exec(ctx)
+	require.NoError(t, err)
+
+	fake := &fakeImageStorage{enabled: true}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := NewImageService(NewImageRepository(db, log), fake, log)
+
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	raster := []byte("\x89PNG\r\n\x1a\nsafe-raster-bytes")
+	n, err := svc.PersistExtracted(ctx, "", projectID, docID, []ImageInput{
+		{Page: 1, MIMEType: "image/svg+xml", Data: svg, Kind: ImageKindUpload},
+		{Page: 1, MIMEType: "image/svg+xml; charset=utf-8", Data: svg, Kind: ImageKindUpload},
+		{Page: 1, MIMEType: "image/png", Data: svg, Kind: ImageKindUpload}, // markup behind a raster type
+		{Page: 1, MIMEType: "image/png", Data: raster, Kind: ImageKindUpload},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "only the raster image may be stored")
+	require.Len(t, fake.uploads, 1)
+
+	images, err := svc.ListByDocument(ctx, projectID, docID)
+	require.NoError(t, err)
+	require.Len(t, images, 1)
+	require.Equal(t, "image/png", images[0].MimeType)
+	require.Equal(t, ImageKindUpload, images[0].Kind)
+	for key := range fake.uploads {
+		require.NotContains(t, key, ".svg")
+	}
+}
+
 // TestDocumentDeleteReapsImageObjects covers the object-store half of delete:
 // the rows cascade with the document, but the bytes need an explicit delete and
 // the keys are unrecoverable once the rows are gone.

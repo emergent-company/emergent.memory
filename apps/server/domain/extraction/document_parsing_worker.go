@@ -526,8 +526,10 @@ func (w *DocumentParsingWorker) extractWithXberg(ctx context.Context, storageKey
 
 	images := decodeExtractedImages(result.Images, w.log)
 	if xberg.IsImageFile(mimeType, filename) {
-		// The upload is itself an image: persist the original bytes, and drop the
-		// parser-derived images, which are renders of that same source.
+		// The upload is itself a raster image: persist the original bytes, and
+		// drop the parser-derived images, which are renders of that same source.
+		// IsImageFile is raster-only, so an SVG upload never reaches here: its
+		// bytes are active content and the persist choke point refuses them too.
 		images = []documents.ImageInput{{
 			Page:     1,
 			MIMEType: mimeType,

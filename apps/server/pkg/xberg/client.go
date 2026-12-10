@@ -627,9 +627,11 @@ func IsAudioFile(mimeType, filename string) bool {
 	return audioExtensions[strings.ToLower(filepath.Ext(filename))]
 }
 
-// imageExtensions are the extensions whose upload is itself an image. A client
-// sometimes sends application/octet-stream for a photo, so the extension is the
-// fallback, mirroring audio.
+// imageExtensions are the extensions whose upload is itself a storable image. A
+// client sometimes sends application/octet-stream for a photo, so the extension
+// is the fallback, mirroring audio. SVG is absent deliberately: the bytes are
+// served back through a signed URL, and SVG is active content (see
+// IsStorableImageMIME).
 var imageExtensions = map[string]bool{
 	".png":  true,
 	".jpg":  true,
@@ -641,14 +643,53 @@ var imageExtensions = map[string]bool{
 	".webp": true,
 	".jp2":  true,
 	".jpx":  true,
-	".svg":  true,
 }
 
-// IsImageFile reports whether an upload is itself an image. The parsing worker
-// uses it to persist the original bytes as a document image, so a photo or scan
-// is retrievable visually even when its OCR text is thin or absent.
+// storableImageMIMETypes is the raster allow-list for images this server may
+// store and serve back. The stored MIME type becomes the object's Content-Type
+// and the object is served from the storage origin through a signed URL, so the
+// set is deliberately exhaustive rather than an image/* prefix: image/svg+xml is
+// active content and must never be persisted or served this way.
+var storableImageMIMETypes = map[string]bool{
+	"image/png":  true,
+	"image/jpeg": true,
+	"image/jpg":  true,
+	"image/gif":  true,
+	"image/bmp":  true,
+	"image/tiff": true,
+	"image/webp": true,
+	"image/jp2":  true,
+	"image/jpx":  true,
+	"image/heic": true,
+	"image/avif": true,
+}
+
+// StorableImageMIME returns the canonical media type when mimeType names a raster
+// image this server may store, and "" otherwise. Parameters are stripped, so
+// "image/png; charset=binary" returns "image/png".
+func StorableImageMIME(mimeType string) string {
+	normalized := normalizeMIMEType(mimeType)
+	if storableImageMIMETypes[normalized] {
+		return normalized
+	}
+	return ""
+}
+
+// IsStorableImageMIME reports whether mimeType names a raster image that may be
+// stored and served back. SVG is deliberately excluded: it is active content
+// served through a signed URL, and visual retrieval only wants rasters.
+func IsStorableImageMIME(mimeType string) bool {
+	return StorableImageMIME(mimeType) != ""
+}
+
+// IsImageFile reports whether an upload is itself a storable image. The parsing
+// worker uses it to persist the original bytes as a document image, so a photo or
+// scan is retrievable visually even when its OCR text is thin or absent. It is
+// raster-only for the same reason IsStorableImageMIME is: an upload it accepts
+// becomes an object served through a signed URL. An SVG is still a document the
+// text pipeline may read, but it is not an image upload.
 func IsImageFile(mimeType, filename string) bool {
-	if strings.HasPrefix(normalizeMIMEType(mimeType), "image/") {
+	if IsStorableImageMIME(mimeType) {
 		return true
 	}
 	if filename == "" {

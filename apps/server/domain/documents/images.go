@@ -21,6 +21,7 @@ import (
 	"github.com/emergent-company/emergent.memory/internal/storage"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 	"github.com/emergent-company/emergent.memory/pkg/logger"
+	"github.com/emergent-company/emergent.memory/pkg/xberg"
 )
 
 // DocumentImage is one image extracted from an ingested document. The bytes
@@ -279,9 +280,23 @@ func (s *ImageService) PersistExtracted(ctx context.Context, orgID, projectID, d
 			continue
 		}
 
-		mimeType := strings.TrimSpace(in.MIMEType)
+		// This is the single choke point for image bytes, uploaded or parser
+		// supplied. The stored MIME type becomes the object's Content-Type and
+		// the object is served back through a signed URL, so only a raster the
+		// allow-list names may pass — never SVG or another active content type,
+		// whatever the caller claims. Sniffing the bytes as well catches markup
+		// declared as an image.
+		declaredMIME := strings.TrimSpace(in.MIMEType)
+		if declaredMIME == "" {
+			declaredMIME = http.DetectContentType(in.Data)
+		}
+		mimeType := storableImageMIME(declaredMIME, in.Data)
 		if mimeType == "" {
-			mimeType = http.DetectContentType(in.Data)
+			s.log.Warn("skipping image with non-raster or active content type",
+				slog.String("document_id", documentID),
+				slog.String("mime_type", declaredMIME),
+				slog.String("sniffed", http.DetectContentType(in.Data)))
+			continue
 		}
 		sum := sha256.Sum256(in.Data)
 		sha := hex.EncodeToString(sum[:])
@@ -405,9 +420,57 @@ func (s *ImageService) DeleteObjects(ctx context.Context, keys []string) {
 	}
 }
 
+// markupMIMETypes are the sniffed media types that mean the bytes are markup or
+// script rather than an image. A raster declared type carrying such bytes is
+// refused: the object is served from the storage origin, and a browser that
+// sniffs it would run active content.
+var markupMIMETypes = map[string]bool{
+	"text/html":              true,
+	"text/xml":               true,
+	"application/xhtml+xml":  true,
+	"application/xml":        true,
+	"application/javascript": true,
+	"text/javascript":        true,
+}
+
+// looksLikeMarkup reports whether the bytes begin with a markup delimiter. Real
+// raster formats start with binary magic bytes, so this catches SVG (which
+// net/http sniffs as text/plain) and other markup a raster declaration might
+// smuggle through.
+func looksLikeMarkup(data []byte) bool {
+	data = bytes.TrimLeft(data, " \t\r\n")
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	data = bytes.TrimLeft(data, " \t\r\n")
+	return bytes.HasPrefix(data, []byte("<"))
+}
+
+// storableImageMIME returns the canonical MIME type when the bytes may be stored
+// as a document image, and "" otherwise. Only raster formats from xberg's
+// allow-list pass; SVG and anything unknown are active content or unrenderable,
+// and content that sniffs as markup/script is refused even when the caller
+// declares a raster type.
+func storableImageMIME(mimeType string, data []byte) string {
+	canonical := xberg.StorableImageMIME(mimeType)
+	if canonical == "" {
+		return ""
+	}
+	if looksLikeMarkup(data) {
+		return ""
+	}
+	sniffed, _, err := mime.ParseMediaType(http.DetectContentType(data))
+	if err != nil {
+		return ""
+	}
+	if markupMIMETypes[strings.ToLower(sniffed)] {
+		return ""
+	}
+	return canonical
+}
+
 // extensionForMIME maps the common image types to a storage suffix. The suffix
 // is cosmetic (Content-Type is stored on the object); a stable one keeps keys
-// readable and lets a browser preview by extension.
+// readable and lets a browser preview by extension. SVG has no case because
+// PersistExtracted refuses to store it.
 func extensionForMIME(mimeType string) string {
 	switch strings.ToLower(strings.TrimSpace(mimeType)) {
 	case "image/png":
@@ -422,8 +485,6 @@ func extensionForMIME(mimeType string) string {
 		return ".tiff"
 	case "image/bmp":
 		return ".bmp"
-	case "image/svg+xml":
-		return ".svg"
 	}
 	if exts, err := mime.ExtensionsByType(mimeType); err == nil && len(exts) > 0 {
 		return exts[0]
