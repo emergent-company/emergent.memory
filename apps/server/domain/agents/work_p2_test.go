@@ -445,6 +445,40 @@ func TestWorkReconciler_EnqueuesReadyObject(t *testing.T) {
 	require.Equal(t, 1, countQueuedRuns(t, db, ctx, agentID, canonicalID))
 }
 
+// TestWorkReconciler_SkipsObjectThatFailsRuleConditions pins the reconciler
+// side of the rule's general conditions: an item in a pickup status whose
+// properties fail the rule is not enqueued, and one that satisfies them is.
+// Without the filter the "low" item would start a run, so this test fails when
+// the reconciler stops applying the condition.
+func TestWorkReconciler_SkipsObjectThatFailsRuleConditions(t *testing.T) {
+	ctx, db, repo, projectID := setupWorkObjectDispatch(t)
+	defID := insertWorkDefinition(t, db, ctx, projectID, "triager",
+		`{"objectRules":[{"objectType":"ResearchRequest","triggers":[{"status":"ready"}],"match":[{"path":"severity","operator":"equals","value":"high"}]}]}`)
+	agentID := insertWorkAgent(t, db, ctx, projectID, "triager", defID)
+	_, err := db.ExecContext(ctx,
+		`UPDATE kb.agents SET trigger_type = 'reaction', reaction_config = '{"objectTypes":["ResearchRequest"],"events":["created"]}'::jsonb WHERE id = ?`,
+		agentID)
+	require.NoError(t, err)
+
+	matchingID := uuid.NewString()
+	rejectedID := uuid.NewString()
+	store := &fakeListStore{heads: []*graph.WorkObjectHead{
+		{ProjectID: projectID, CanonicalID: matchingID, Status: "ready", Type: "ResearchRequest",
+			Properties: map[string]any{"severity": "high"}},
+		{ProjectID: projectID, CanonicalID: rejectedID, Status: "ready", Type: "ResearchRequest",
+			Properties: map[string]any{"severity": "low"}},
+	}}
+	rc := NewWorkReconciler(repo, testAgentLogger(), time.Minute)
+	rc.SetWorkObjectStore(store)
+
+	rc.reconcile(ctx)
+
+	require.Equal(t, 1, countQueuedRuns(t, db, ctx, agentID, matchingID),
+		"an item that satisfies the rule conditions must be dispatched")
+	require.Equal(t, 0, countQueuedRuns(t, db, ctx, agentID, rejectedID),
+		"an item that fails the rule conditions must not be dispatched")
+}
+
 // TestWorkReconciler_IgnoresJobOfTerminalRun pins prod #1208 and the class it
 // belongs to. A dispatch job is created in the same transaction as its run and
 // retired with it, so a live run is the only liveness there is to check. When a
