@@ -634,6 +634,13 @@ type AgentObjectRule struct {
 	Fields []string `json:"fields,omitempty"`
 	// Triggers are the (status, prompt) pickup rows for this type.
 	Triggers []AgentWorkTrigger `json:"triggers,omitempty"`
+	// Match narrows which objects of this type the rule selects: every predicate
+	// must accept the object's current properties, and an empty list selects
+	// every object of the type. It is the rule's own condition, evaluated against
+	// the item — there is no second object type and no parent to consult, so the
+	// same predicate works for an item a source minted and for one a person
+	// created.
+	Match []ReactionPropertyMatch `json:"match,omitempty"`
 	// Transitions are the status edges this agent may perform for this type.
 	// Empty means the standard terminal edges (any pickup status → done/review/
 	// blocked) are allowed.
@@ -671,6 +678,16 @@ func (r *AgentObjectRule) MatchTrigger(status string) *AgentWorkTrigger {
 		}
 	}
 	return nil
+}
+
+// MatchesProperties reports whether the rule's conditions accept the object: an
+// empty Match selects every object of the type, and every listed predicate must
+// hold otherwise.
+func (r *AgentObjectRule) MatchesProperties(properties map[string]any) bool {
+	if r == nil || len(r.Match) == 0 {
+		return true
+	}
+	return reactionMatchList(r.Match, properties)
 }
 
 // PermitsTransition reports whether the rule allows from -> to. An empty matrix
@@ -914,6 +931,17 @@ func (d *AgentDefinition) TriggerAllowsStatus(objectType, status string) bool {
 	}
 	r := wc.RuleFor(objectType)
 	return r != nil && r.MatchTrigger(status) != nil
+}
+
+// RuleMatchesObject reports whether the definition's conditions accept the
+// object. It is the narrow filter a dispatch path applies on top of the status
+// check: a definition with no rule for the type, or a rule with no conditions,
+// accepts every object.
+func (d *AgentDefinition) RuleMatchesObject(objectType string, properties map[string]any) bool {
+	if d == nil {
+		return true
+	}
+	return d.WorkConfig.RuleFor(objectType).MatchesProperties(properties)
 }
 
 // allowsLegacyStatus is the legacy pickup predicate: the ready lane is always a

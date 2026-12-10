@@ -702,6 +702,9 @@ templ WorkRulePage(data workRuleFormData) {
 				@form.FormControl("work-rule-triggers", "Triggers", form.LabelAbove, "One per line: status | prompt. The prompt becomes the run's user message.", "", nil) {
 					<textarea id="work-rule-triggers" name="ruleTriggers" rows="4" placeholder="ready | Claim this item and do the work." class="textarea w-full">{ ruleTriggersText(data.Rule) }</textarea>
 				}
+				@form.FormControl("work-rule-match", "Conditions", form.LabelAbove, "Optional. Only objects that satisfy every condition are picked up. One per line: property operator value.", "", nil) {
+					<textarea id="work-rule-match" name="ruleMatch" rows="3" placeholder="severity equals high" class="textarea w-full font-mono text-xs">{ ruleMatchText(data.Rule) }</textarea>
+				}
 
 				<div class="rounded-box border border-base-content/10 p-3" x-data={ reviewToggleData(data.Rule) }>
 					<label class="flex items-start gap-2 text-sm">

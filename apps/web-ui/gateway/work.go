@@ -1063,6 +1063,7 @@ func parseRuleRow(c echo.Context, objectType string) (AgentObjectRule, error) {
 		CanDelete:               &del,
 		Fields:                  splitCSV(c.FormValue("ruleFields")),
 		Triggers:                parseRuleTriggers(c.FormValue("ruleTriggers")),
+		Match:                   parseMatchLines(c.FormValue("ruleMatch")),
 		Transitions:             parseRuleTransitions(c.FormValue("ruleTransitions")),
 		ClearAssigneeOnComplete: lastFormBool(c, "ruleClearAssignee"),
 	}

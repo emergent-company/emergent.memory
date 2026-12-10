@@ -107,27 +107,40 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 				return fmt.Errorf("%s: a review rule requires a pickup trigger, or the reviewer is never woken", r.ObjectType)
 			}
 			if strings.TrimSpace(r.Review.SubjectType) == "" {
-				return fmt.Errorf("%s: a review rule requires the subject object type it reviews", r.ObjectType)
+				return fmt.Errorf("%s: a review rule requires the object type it reviews", r.ObjectType)
 			}
 			if r.ObjectType != ReviewLaneObjectType {
 				return fmt.Errorf("%s: a review rule must use the review lane object type (%s), because that is the item the gate gives the reviewer", r.ObjectType, ReviewLaneObjectType)
 			}
-			for _, m := range r.Review.Match {
-				if strings.TrimSpace(m.Path) == "" {
-					return fmt.Errorf("%s: a review match requires a property path", r.ObjectType)
-				}
-				op := strings.ToLower(strings.TrimSpace(m.Operator))
-				switch op {
-				case "", "equals", "eq", "contains", "exists":
-				default:
-					return fmt.Errorf("%s: review match operator %q must be equals, contains or exists", r.ObjectType, m.Operator)
-				}
-				// equals/contains with nothing to compare against would only ever
-				// match a missing property; `exists` is how that is expressed.
-				if op != "exists" && matchValueMissing(m.Value) {
-					return fmt.Errorf("%s: review match %q needs a value; use exists to test that a property is set", r.ObjectType, m.Path)
-				}
+			if err := validatePropertyMatches(r.ObjectType, "review match", r.Review.Match); err != nil {
+				return err
 			}
+		}
+		if err := validatePropertyMatches(r.ObjectType, "match", r.Match); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validatePropertyMatches checks one rule's property predicates: every predicate
+// needs a property path and a supported operator, and equals/contains need a
+// value to compare against.
+func validatePropertyMatches(objectType, label string, matches []ReactionPropertyMatch) error {
+	for _, m := range matches {
+		if strings.TrimSpace(m.Path) == "" {
+			return fmt.Errorf("%s: a %s condition requires a property path", objectType, label)
+		}
+		op := strings.ToLower(strings.TrimSpace(m.Operator))
+		switch op {
+		case "", "equals", "eq", "contains", "exists":
+		default:
+			return fmt.Errorf("%s: %s condition operator %q must be equals, contains or exists", objectType, label, m.Operator)
+		}
+		// equals/contains with nothing to compare against would only ever
+		// match a missing property; `exists` is how that is expressed.
+		if op != "exists" && matchValueMissing(m.Value) {
+			return fmt.Errorf("%s: %s condition %q needs a value; use exists to test that a property is set", objectType, label, m.Path)
 		}
 	}
 	return nil

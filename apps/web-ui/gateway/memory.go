@@ -679,14 +679,19 @@ type AgentObjectRuleReview struct {
 
 // AgentObjectRule is the per-object-type work rule.
 type AgentObjectRule struct {
-	ObjectType  string                 `json:"objectType"`
-	Status      *AgentWorkStatusConfig `json:"status,omitempty"`
-	CanCreate   *bool                  `json:"canCreate,omitempty"`
-	CanUpdate   *bool                  `json:"canUpdate,omitempty"`
-	CanDelete   *bool                  `json:"canDelete,omitempty"`
-	Fields      []string               `json:"fields,omitempty"`
-	Triggers    []AgentWorkTrigger     `json:"triggers,omitempty"`
-	Transitions []AgentTransition      `json:"transitions,omitempty"`
+	ObjectType string                 `json:"objectType"`
+	Status     *AgentWorkStatusConfig `json:"status,omitempty"`
+	CanCreate  *bool                  `json:"canCreate,omitempty"`
+	CanUpdate  *bool                  `json:"canUpdate,omitempty"`
+	CanDelete  *bool                  `json:"canDelete,omitempty"`
+	Fields     []string               `json:"fields,omitempty"`
+	Triggers   []AgentWorkTrigger     `json:"triggers,omitempty"`
+	// Match narrows which objects of this type the rule selects: every
+	// predicate must accept the object's current properties, and an empty list
+	// selects every object of the type. It is the rule's own condition on the
+	// item, independent of how the item came to exist.
+	Match       []ReactionPropertyMatch `json:"match,omitempty"`
+	Transitions []AgentTransition       `json:"transitions,omitempty"`
 	// Review marks this row as a reviewer registration for SubjectType.
 	Review *AgentObjectRuleReview `json:"review,omitempty"`
 	// ClearAssigneeOnComplete nulls the assignee when the item completes.
