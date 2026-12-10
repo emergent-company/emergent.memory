@@ -12,8 +12,17 @@ struct SnapshotEntry: Identifiable {
     let colorScheme: ColorScheme
     let build: @MainActor () -> AnyView
 
+    /// The file carries the scheme: a state can be catalogued in both, and the
+    /// pair is the point — a token whose light half is missing renders as the
+    /// dark frame with light text and is invisible in a single capture.
     var fileName: String {
-        "\(screen)-\(state)-dark.png"
+        "\(screen)-\(state)-\(colorScheme == .dark ? "dark" : "light").png"
+    }
+
+    /// The same state, rendered in `scheme`. The build closure is the app's own
+    /// view; the scheme is the renderer's, so this needs no second fixture.
+    func inScheme(_ scheme: ColorScheme) -> SnapshotEntry {
+        SnapshotEntry(id: id, screen: screen, state: state, colorScheme: scheme, build: build)
     }
 }
 
@@ -70,6 +79,16 @@ func snapshotCatalog() -> [SnapshotEntry] {
             }
         ),
     ] + componentSnapshots()
+}
+
+/// Every catalogued state in both schemes: the brand's light palette is a
+/// separate resolution of the same tokens (`MemoryBrand.Palette.adaptive`), and
+/// a surface captured only in dark cannot distinguish a correct light value from
+/// a missing one. Ids repeat across the pair — the id names the state — and the
+/// file name carries the scheme.
+@MainActor
+func snapshotCatalogAllSchemes() -> [SnapshotEntry] {
+    snapshotCatalog().flatMap { [$0, $0.inScheme(.light)] }
 }
 
 /// An ended turn as the transcript draws it: the person's bubble, the reply
