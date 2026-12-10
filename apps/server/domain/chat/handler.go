@@ -41,6 +41,7 @@ import (
 	"github.com/emergent-company/emergent.memory/pkg/modelref"
 	"github.com/emergent-company/emergent.memory/pkg/sse"
 	"github.com/emergent-company/emergent.memory/pkg/tracing"
+	"github.com/emergent-company/emergent.memory/pkg/xberg"
 )
 
 // errNoProviderMsg is the user-facing message returned when no LLM provider
@@ -2743,6 +2744,15 @@ func rememberFileText(content *string, guide string) (text string, fromGuide boo
 	return trimmedGuide, trimmedGuide != ""
 }
 
+// rememberFailedImageFallsBack reports whether a failed conversion may still be
+// remembered from the caller's comment. It answers yes only for an image with a
+// non-empty guide: a photo has content even when OCR finds no text, and the
+// comment is that content (#2083). Any other file that failed to convert has
+// nothing to remember, so it keeps its 422.
+func rememberFailedImageFallsBack(mimeType, filename, guide string) bool {
+	return strings.TrimSpace(guide) != "" && xberg.IsImageFile(mimeType, filename)
+}
+
 // rememberForgetRuntimeAgent resolves the kb.agents row a Remember/Forget run
 // executes as. The definition owns at most ONE runtime row — migration 00303's
 // (project_id, agent_definition_id) partial unique index — so every one of the
@@ -3184,9 +3194,9 @@ const (
 // at all) with cancelled=false: completed and failed are terminal, and a spent
 // budget or an unreadable document leaves the caller to decide what a missing
 // conversion means for the request, exactly as before.
-func (h *Handler) awaitConversion(ctx context.Context, projectID, documentID string) (status string, cancelled bool) {
+func (h *Handler) awaitConversion(ctx context.Context, projectID, documentID string) (status, mimeType string, cancelled bool) {
 	if ctx.Err() != nil {
-		return "", true
+		return "", "", true
 	}
 
 	timeout := time.NewTimer(conversionPollTimeout)
@@ -3198,23 +3208,26 @@ func (h *Handler) awaitConversion(ctx context.Context, projectID, documentID str
 		doc, err := h.docSvc.GetByID(ctx, projectID, documentID)
 		if err != nil {
 			if ctx.Err() != nil {
-				return "", true
+				return "", "", true
 			}
 			// Proceed anyway: GetContent below reports whether text is available.
-			return "", false
+			return "", "", false
+		}
+		if doc.MimeType != nil {
+			mimeType = *doc.MimeType
 		}
 		if doc.ConversionStatus != nil {
 			status = *doc.ConversionStatus
 		}
 		if status == conversionStatusCompleted || status == conversionStatusFailed {
-			return status, false
+			return status, mimeType, false
 		}
 
 		select {
 		case <-ctx.Done():
-			return "", true
+			return "", "", true
 		case <-timeout.C:
-			return "", false // budget spent: fall through to the content check
+			return "", "", false // budget spent: fall through to the content check
 		case <-ticker.C:
 		}
 	}
@@ -3353,8 +3366,12 @@ func (h *Handler) RememberFile(c *echo.Context) error {
 
 	// Wait for conversion completion (max 120s, 2s interval).
 	// Duplicate documents are already converted — skip waiting.
+	// documentMimeType is the stored type of the upload, used below to explain a
+	// failure in the terms of the file the caller sent.
+	var documentMimeType string
 	if !uploadResult.IsDuplicate && h.docSvc != nil {
-		conversionStatus, cancelled := h.awaitConversion(ctx, projectID, documentID)
+		conversionStatus, mimeType, cancelled := h.awaitConversion(ctx, projectID, documentID)
+		documentMimeType = mimeType
 		if cancelled {
 			// The client went away (or the server is shutting down) while the
 			// parser was still working. Nobody is left to answer: this is a
@@ -3366,8 +3383,29 @@ func (h *Handler) RememberFile(c *echo.Context) error {
 			return nil
 		}
 		if conversionStatus == conversionStatusFailed {
-			return apperror.New(http.StatusUnprocessableEntity, "conversion_failed",
-				"File could not be converted to text. Check that the file type is supported.")
+			// An image the parser could not read is still a capture the caller
+			// meant to keep, and their comment is its text: a photo of a whiteboard
+			// or a wall has no OCR text to find. Proceeding with the guide keeps
+			// that description instead of answering 422 after the upload was
+			// already stored (#2083). A document with no comment has nothing left
+			// to remember, so it still fails with the real reason.
+			if !rememberFailedImageFallsBack(documentMimeType, fh.Filename, req.Guide) {
+				name := strings.TrimSpace(fh.Filename)
+				if name == "" {
+					name = "The file"
+				}
+				return apperror.New(http.StatusUnprocessableEntity, "conversion_failed",
+					fmt.Sprintf("%s could not be converted to text. Check that the file type is supported.", name))
+			}
+			detail := ""
+			if doc, docErr := h.docSvc.GetByID(ctx, projectID, documentID); docErr == nil && doc.ConversionError != nil {
+				detail = *doc.ConversionError
+			}
+			h.log.Warn("remember/file: conversion failed; remembering the supplied comment instead",
+				slog.String("document_id", documentID),
+				slog.String("filename", fh.Filename),
+				slog.String("error", detail),
+			)
 		}
 	}
 
@@ -3395,6 +3433,14 @@ func (h *Handler) RememberFile(c *echo.Context) error {
 			if contentErr != nil {
 				return apperror.New(http.StatusServiceUnavailable, "conversion_unavailable",
 					"The uploaded file could not be read yet. Retry in a moment.")
+			}
+			if xberg.IsImageFile(documentMimeType, fh.Filename) {
+				name := strings.TrimSpace(fh.Filename)
+				if name == "" {
+					name = "The image"
+				}
+				return apperror.New(http.StatusUnprocessableEntity, "no_content",
+					fmt.Sprintf("%s is an image with no readable text. Add a comment describing what it shows, or upload a larger, clearer copy.", name))
 			}
 			return apperror.New(http.StatusUnprocessableEntity, "no_content",
 				"File was uploaded but no text content could be extracted. "+
