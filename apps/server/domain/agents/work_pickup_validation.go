@@ -53,6 +53,19 @@ func ValidateWorkRules(def *AgentDefinition, types map[string]WorkRuleType) erro
 			phases.Cancelled:  "cancelled",
 			phases.Done:       "done",
 		}
+		seenClaimActions := make(map[WorkClaimAction]bool, len(r.ClaimActions))
+		for j := range r.ClaimActions {
+			action, ok := ParseWorkClaimAction(string(r.ClaimActions[j]))
+			if !ok {
+				return fmt.Errorf("%s: unknown claim action %q (must be take, hold or hand_off)", r.ObjectType, r.ClaimActions[j])
+			}
+			if seenClaimActions[action] {
+				return fmt.Errorf("%s: claim action %q is declared more than once", r.ObjectType, action)
+			}
+			seenClaimActions[action] = true
+			r.ClaimActions[j] = action
+		}
+
 		seenTriggers := make(map[string]bool, len(r.Triggers))
 		for j := range r.Triggers {
 			tr := &r.Triggers[j]

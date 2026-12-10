@@ -181,6 +181,7 @@ func parseObjectRules(c echo.Context) ([]AgentObjectRule, error) {
 				r.Triggers[i].Invocation = invocation
 			}
 		}
+		r.ClaimActions = splitCSV(c.FormValue("rule-" + t + "-claim-actions"))
 		r.Transitions = parseRuleTransitions(c.FormValue("rule-" + t + "-transitions"))
 		if ruleHasConfig(r) {
 			out = append(out, r)
@@ -200,7 +201,7 @@ func ruleHasConfig(r AgentObjectRule) bool {
 			break
 		}
 	}
-	if r.Status != nil || len(r.Fields) > 0 || len(r.Triggers) > 0 || len(r.Transitions) > 0 || hasInvocation {
+	if r.Status != nil || len(r.Fields) > 0 || len(r.Triggers) > 0 || len(r.Transitions) > 0 || len(r.ClaimActions) > 0 || hasInvocation {
 		return true
 	}
 	for _, f := range []*bool{r.CanCreate, r.CanUpdate, r.CanDelete} {
@@ -321,6 +322,19 @@ func validateGatewayWorkRules(def *AgentDefinition, compiled *CompiledSchemaType
 				return fmt.Errorf("%s: trigger status %q is declared more than once", r.ObjectType, tr.Status)
 			}
 			seen[tr.Status] = true
+		}
+		seenClaimActions := map[string]bool{}
+		for _, raw := range r.ClaimActions {
+			action := strings.ToLower(strings.TrimSpace(raw))
+			switch action {
+			case "take", "hold", "hand_off":
+			default:
+				return fmt.Errorf("%s: unknown claim action %q (must be take, hold or hand_off)", r.ObjectType, raw)
+			}
+			if seenClaimActions[action] {
+				return fmt.Errorf("%s: claim action %q is declared more than once", r.ObjectType, action)
+			}
+			seenClaimActions[action] = true
 		}
 		for _, t := range r.Transitions {
 			if t.From == "" || t.To == "" || t.From == t.To {
@@ -455,6 +469,11 @@ func ruleTransitionsText(r AgentObjectRule) string {
 // ruleFieldsText renders the writable-field allowlist as a comma list.
 func ruleFieldsText(r AgentObjectRule) string {
 	return strings.Join(r.Fields, ", ")
+}
+
+// ruleClaimActionsText renders the granted claim actions as a comma list.
+func ruleClaimActionsText(r AgentObjectRule) string {
+	return strings.Join(r.ClaimActions, ", ")
 }
 
 // reviewMatchText renders a review rule's gate predicates as one

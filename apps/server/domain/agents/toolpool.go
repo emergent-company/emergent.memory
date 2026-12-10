@@ -52,6 +52,11 @@ const (
 	// ToolNameWorkComment is the per-run comment tool: it appends a durable note
 	// to the subject work object but does NOT end the run.
 	ToolNameWorkComment = "comment"
+	// ToolNameWorkClaim is the object-claim action tool: take (only when free),
+	// hold (keep this run's claim) and hand_off (release it, optionally routing
+	// the item on). It is available only when the subject type's work rule
+	// grants the specific action.
+	ToolNameWorkClaim = "work_claim"
 )
 
 // ACP tool names that require explicit opt-in at all agent depths.
@@ -175,6 +180,7 @@ var runtimeToolNames = func() map[string]bool {
 		ToolNameWorkBlock:           true,
 		ToolNameWorkTransition:      true,
 		ToolNameWorkComment:         true,
+		ToolNameWorkClaim:           true,
 		ToolNameSpawnAgents:         true,
 		ToolNameListAvailableAgents: true,
 		"set_session_title":         true,

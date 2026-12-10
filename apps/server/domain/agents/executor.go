@@ -6135,6 +6135,16 @@ func (ae *AgentExecutor) buildWorkTools(req ExecuteRequest, run *AgentRun, termi
 			tools = append(tools, t)
 		}
 	}
+	// Claim actions are rule-gated twice: the definition must list the tool and
+	// the subject type's rule must grant at least one action. The automatic
+	// claim at enqueue is independent of this tool.
+	if hasTool(ToolNameWorkClaim) && req.AgentDefinition.WorkConfig.RuleFor(subjectObjectType(run)).HasClaimActions() {
+		if t, err := BuildWorkClaimTool(deps); err != nil {
+			return nil, fmt.Errorf("failed to build work_claim: %w", err)
+		} else {
+			tools = append(tools, t)
+		}
+	}
 	return tools, nil
 }
 
