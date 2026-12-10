@@ -131,7 +131,7 @@ enum DateFormatting {
             }
             return raw
         }
-        if calendar.isDateInToday(timestamp) {
+        if calendar.isDate(timestamp, inSameDayAs: now) {
             return sessionClockDisplay.string(from: timestamp)
         }
         // A date-only value would otherwise pick up the formatter's current
