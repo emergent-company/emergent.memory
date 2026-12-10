@@ -230,6 +230,74 @@ func TestListIncludeMergedResolvesAbsorbedIDs(t *testing.T) {
 	assert.Nil(t, plain.MergedFrom, "the mapping is opt-in with include_merged")
 }
 
+// TestListIncludeMergedClassifiesUnrenderableIDs pins the classification behind
+// the read-side decision in #2050: an edge whose endpoint object exists but has
+// no live HEAD on the branch cannot be rendered, so the lookup names it in
+// unrenderable_ids and the object surfaces hide the edge. An id that resolves
+// through the merge ledger is NOT unrenderable — it has a live survivor — and an
+// id with no object row at all is not unrenderable either: it is genuinely
+// orphaned and keeps its bare-id fallback.
+func TestListIncludeMergedClassifiesUnrenderableIDs(t *testing.T) {
+	ctx, db, repo, svc, projectID := setupProvenanceTest(t)
+
+	srcBranch := &graph.Branch{ID: uuid.New(), ProjectID: projectID, Name: "unrenderable-ids"}
+	require.NoError(t, repo.CreateBranch(ctx, srcBranch))
+
+	live := seedObject(t, ctx, svc, projectID, "Organization", "u-live", "Live", nil)
+	survivor := seedObject(t, ctx, svc, projectID, "Organization", "u-survivor", "Survivor", nil)
+	absorbed := seedAbsorbedBranchObject(t, ctx, db, projectID, srcBranch.ID,
+		"Organization", "u-absorbed", "Absorbed", survivor)
+	// A deleted object: its tombstone HEAD and the version it superseded remain,
+	// so the canonical has rows but no live HEAD.
+	deleted := seedObject(t, ctx, svc, projectID, "Organization", "u-deleted", "Deleted", nil)
+	require.NoError(t, svc.Delete(ctx, projectID, deleted, nil, nil, nil))
+	// An object that exists only on the branch: rows exist, main has no HEAD.
+	branchOnly := seedBranchObject(t, ctx, db, projectID, srcBranch.ID,
+		"Organization", "u-branch-only", "Branch only")
+	// No object row anywhere: the endpoint is orphaned, not hidden.
+	orphan := uuid.New()
+
+	// A second version of a live object has its own physical row id. An edge can
+	// carry that id as its endpoint, and the lookup returns the row (HEAD, live),
+	// so it must not be classified unrenderable.
+	updated, err := svc.Patch(ctx, projectID, live, &graph.PatchGraphObjectRequest{
+		Properties: map[string]any{"note": "v2"},
+	}, nil)
+	require.NoError(t, err)
+	require.NotEqual(t, live, updated.ID, "a second version has its own physical id")
+	physicalHead := updated.ID
+
+	resp, err := svc.List(ctx, graph.ListParams{
+		ProjectID: projectID,
+		IDs:       []uuid.UUID{live, absorbed, deleted, branchOnly, orphan, physicalHead},
+		Limit:     100, IncludeMerged: true,
+	})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{deleted.String(), branchOnly.String()}, resp.UnrenderableIDs,
+		"an id with rows but no live HEAD on the branch is unrenderable; a live, physical-head or orphan id is not")
+	assert.Equal(t, map[string]string{absorbed.String(): survivor.String()}, resp.MergedFrom,
+		"an absorbed id is still reported as a merge mapping, never as unrenderable")
+
+	// The branch-scoped lookup can read the branch-only object, so it is live
+	// there and must not be classified unrenderable.
+	branchResp, err := svc.List(ctx, graph.ListParams{
+		ProjectID: projectID, BranchID: &srcBranch.ID,
+		IDs:   []uuid.UUID{branchOnly},
+		Limit: 100, IncludeMerged: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, branchResp.Items, 1)
+	assert.Empty(t, branchResp.UnrenderableIDs,
+		"an object that is live on the requested branch is renderable there")
+
+	// The classification is opt-in with include_merged, like merged_from.
+	plain, err := svc.List(ctx, graph.ListParams{
+		ProjectID: projectID, IDs: []uuid.UUID{deleted}, Limit: 100,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, plain.UnrenderableIDs)
+}
+
 // TestRepairRelationshipEndpointsRepointsAndFoldsDuplicates pins the one-shot
 // repair under the tombstone-exempt head index (00354): a dangling endpoint is
 // repointed to the live canonical, a repoint that would land on a key another

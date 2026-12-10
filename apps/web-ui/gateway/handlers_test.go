@@ -245,7 +245,12 @@ type fakeMemory struct {
 	// survives, so ListGraphObjectsIncludingMerged can stand in for the server's
 	// include_merged=true ledger walk. ListGraphObjects ignores it, exactly like
 	// the real endpoint does without the flag.
-	mergeRedirect     map[string]string
+	mergeRedirect map[string]string
+	// unrenderable names endpoint ids that exist in the graph but have no live
+	// HEAD on the branch (a deleted object or an older version), so the page
+	// hides an edge naming one (#2050). A redirect in mergeRedirect wins: an
+	// absorbed id resolves to its survivor instead.
+	unrenderable      map[string]bool
 	edgesErr          error           // GetObjectEdges failure, with the object still readable
 	branches          []Branch        // returned by ListBranches
 	extractionJobs    []ExtractionJob // returned by ListExtractionJobs
@@ -1824,7 +1829,7 @@ func (f *fakeMemory) ListGraphObjects(ctx context.Context, branchID, typeFilter 
 	return out, nil
 }
 
-func (f *fakeMemory) ListGraphObjectsIncludingMerged(ctx context.Context, branchID string, ids []string) ([]GraphObject, error) {
+func (f *fakeMemory) ListGraphObjectsIncludingMerged(ctx context.Context, branchID string, ids []string) (*RelatedGraphObjects, error) {
 	all, err := f.ListGraphObjects(ctx, branchID, "", ids)
 	if err != nil {
 		return nil, err
@@ -1861,7 +1866,19 @@ func (f *fakeMemory) ListGraphObjectsIncludingMerged(ctx context.Context, branch
 			}
 		}
 	}
-	return objects, nil
+	lookup := &RelatedGraphObjects{Objects: objects}
+	// The server's unrenderable_ids holds the requested ids it could not resolve
+	// to a live HEAD but knows exist; mirror it for the ids the fixture declares.
+	for _, id := range ids {
+		if id == "" || !f.unrenderable[id] || graphObjectsContainID(objects, id) {
+			continue
+		}
+		if lookup.Unrenderable == nil {
+			lookup.Unrenderable = make(map[string]bool, len(ids))
+		}
+		lookup.Unrenderable[id] = true
+	}
+	return lookup, nil
 }
 
 // graphObjectsContainID reports whether any object is identified by id, by its

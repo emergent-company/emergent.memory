@@ -853,8 +853,8 @@ func (s *Server) objectViewSections(ctx context.Context, data objectDetailShellD
 		return nil
 	}
 	view := typeUIOf(data.TypeUIByType, data.Obj.Type).View
-	related := s.loadRelatedObjects(ctx, data.Obj, data.Edges)
-	return resolveObjectViewSections(view, data.Obj, data.Edges, related, data.TypeUIByType)
+	related, edges := s.loadRelatedObjects(ctx, data.Obj, data.Edges)
+	return resolveObjectViewSections(view, data.Obj, edges, related, data.TypeUIByType)
 }
 
 // uiObject renders the object Overview subpage: the editable record on the left,
@@ -996,8 +996,9 @@ func (s *Server) uiObjectRelationshipsPage(c echo.Context) error {
 		relTypes = data.Compiled.RelationshipTypes
 	}
 	var related []GraphObject
+	edges := data.Edges
 	if data.EdgesErr == nil {
-		related = s.loadRelatedObjects(ctx, data.Obj, data.Edges)
+		related, edges = s.loadRelatedObjects(ctx, data.Obj, data.Edges)
 	}
 	// A type that declares ui.view groups its relationships itself: the page
 	// then renders one card per declared section instead of one flat list, with
@@ -1009,18 +1010,23 @@ func (s *Server) uiObjectRelationshipsPage(c echo.Context) error {
 	// ?all=1 is the reader's escape from a view that shows nothing: it asks for
 	// every edge, so the declared view is deliberately not applied and HasView
 	// stays false — this page is showing the unfiltered list, not a view.
-	if view := typeUIOf(data.TypeUIByType, data.Obj.Type).View; c.QueryParam("all") != "1" && objectViewRenderable(data) {
+	// The view resolves against the edges this page can actually render, so a
+	// type whose every edge points at a deleted object gets the ordinary empty
+	// state instead of an empty card list.
+	visible := data
+	visible.Edges = edges
+	if view := typeUIOf(data.TypeUIByType, data.Obj.Type).View; c.QueryParam("all") != "1" && objectViewRenderable(visible) {
 		data.HasView = true
-		data.ViewSections = resolveObjectViewSections(view, data.Obj, data.Edges, related, data.TypeUIByType)
+		data.ViewSections = resolveObjectViewSections(view, data.Obj, edges, related, data.TypeUIByType)
 		// ?expand=N opens one group to the expanded row budget, so the in-place
 		// swap has a working no-JS fallback (this page's own URL).
 		if index, err := strconv.Atoi(c.QueryParam("expand")); err == nil && index >= 0 && index < len(data.ViewSections) {
-			if expanded, ok := expandedViewSection(view, index, data.Obj, data.Edges, related, data.TypeUIByType); ok {
+			if expanded, ok := expandedViewSection(view, index, data.Obj, edges, related, data.TypeUIByType); ok {
 				data.ViewSections[index] = expanded
 			}
 		}
 	}
-	return s.page(c, pageTitle(graphObjectLabel(*data.Obj)+" · Relationships"), objectRelationshipsPage(data, relTypes, data.Edges, related, data.EdgesErr))
+	return s.page(c, pageTitle(graphObjectLabel(*data.Obj)+" · Relationships"), objectRelationshipsPage(data, relTypes, edges, related, data.EdgesErr))
 }
 
 // objectViewSurface names the page a declared view's section card was rendered
@@ -1095,11 +1101,11 @@ func (s *Server) uiObjectViewSection(c echo.Context) error {
 		return objectViewSectionUnavailable(c)
 	}
 	view := typeUIOf(data.TypeUIByType, data.Obj.Type).View
-	related := s.loadRelatedObjects(ctx, data.Obj, data.Edges)
+	related, edges := s.loadRelatedObjects(ctx, data.Obj, data.Edges)
 	surface := objectViewSurfaceFrom(c.QueryParam("surface"))
 
 	expanded := c.QueryParam("collapsed") != "1"
-	section, ok := viewSectionAt(view, index, data.Obj, data.Edges, related, data.TypeUIByType, expanded)
+	section, ok := viewSectionAt(view, index, data.Obj, edges, related, data.TypeUIByType, expanded)
 	if !ok {
 		return objectViewSectionUnavailable(c)
 	}
@@ -2559,8 +2565,19 @@ func objectChatInstruction(obj *GraphObject) string {
 }
 
 // loadRelatedObjects fetches the objects referenced by the given edges so
-// relationship rows can resolve src/dst labels.
-func (s *Server) loadRelatedObjects(ctx context.Context, obj *GraphObject, edges []GraphRelationship) []GraphObject {
+// relationship rows can resolve src/dst labels, and drops the edges whose far
+// endpoint is not renderable on this page (#2050).
+//
+// An endpoint that exists only as a deleted object or an older version has no
+// page to link to, no type and no name: its edge is hidden rather than printed
+// as a bare "#id". The lookup classifies those ids (RelatedGraphObjects.
+// Unrenderable); an id with no object row at all is absent from it, and its
+// edge is kept with the bare-id fallback because the raw id is all it carries.
+//
+// The related read is one bounded request (100 ids), so an endpoint it did not
+// return but did not classify either is left as it was before this filter
+// existed: an unreturned id is not proof of a deleted object.
+func (s *Server) loadRelatedObjects(ctx context.Context, obj *GraphObject, edges []GraphRelationship) ([]GraphObject, []GraphRelationship) {
 	idSet := map[string]bool{}
 	for _, r := range edges {
 		for _, id := range []string{r.SrcID, r.DstID} {
@@ -2574,11 +2591,32 @@ func (s *Server) loadRelatedObjects(ctx context.Context, obj *GraphObject, edges
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
-		return nil
+		return nil, edges
 	}
-	objects, err := s.memory.ListGraphObjectsIncludingMerged(ctx, obj.BranchID, ids)
+	lookup, err := s.memory.ListGraphObjectsIncludingMerged(ctx, obj.BranchID, ids)
 	captureError(err)
-	return objects
+	if err != nil {
+		return nil, edges
+	}
+	return lookup.Objects, hideUnrenderableEdges(edges, obj, lookup.Unrenderable)
+}
+
+// hideUnrenderableEdges drops every edge whose far endpoint is one of the ids
+// that exist but have no live HEAD on the page's branch (#2050). The stored edge
+// is untouched — no write happens here — so restoring the deleted object brings
+// the row back.
+func hideUnrenderableEdges(edges []GraphRelationship, obj *GraphObject, unrenderable map[string]bool) []GraphRelationship {
+	if len(unrenderable) == 0 {
+		return edges
+	}
+	out := make([]GraphRelationship, 0, len(edges))
+	for _, edge := range edges {
+		if id, _, ok := objectViewNeighbour(edge, obj); ok && unrenderable[id] {
+			continue
+		}
+		out = append(out, edge)
+	}
+	return out
 }
 
 // distinctObjectTypes returns the sorted distinct types of the given objects.
