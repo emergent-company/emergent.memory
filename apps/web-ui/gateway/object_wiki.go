@@ -243,6 +243,18 @@ func objectPropertyDisplay(r objectTypePropertyRow) string {
 	return truncateProseRunes(proseSpaces.ReplaceAllString(strings.Join(parts, ", "), " "), 300)
 }
 
+// objectPropertyRowURL reports the href when a key-facts row's value is one
+// absolute http(s) link, so the object wiki renders a `url` property (or any
+// scalar that names a page) as a clickable anchor with a link icon instead of
+// inert text (#2043). A multi-valued row stays plain: there is no single target
+// to link, and the display value joins the elements anyway.
+func objectPropertyRowURL(r objectTypePropertyRow) (string, bool) {
+	if len(r.Values) != 1 {
+		return "", false
+	}
+	return objectURLHref(r.Values[0])
+}
+
 // objectPropertyRowsSplit partitions property rows by whether they render a
 // value. Both property surfaces on the wiki page (the Key facts table and the
 // rail) fold the second group behind the eye: a field the type declares and
