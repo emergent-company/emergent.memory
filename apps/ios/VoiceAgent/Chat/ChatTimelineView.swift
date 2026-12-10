@@ -47,6 +47,29 @@ enum ChatTimelineRows {
 
 // MARK: - Timeline
 
+/// Which row carries the streaming caret.
+///
+/// The caret belongs to the end of the reply being written, so it is the
+/// **newest** row, and only while that row is a live assistant reply the run
+/// is still producing. A tool call or a card emitted after a partial reply is
+/// newer, and the caret then belongs to that step rather than to text that has
+/// stopped growing; a recorded reply is finished text even if the live run
+/// (another one) is still going.
+enum StreamingReplyCaret {
+    static func itemID(
+        in items: [TimelineItem],
+        isGenerating: Bool,
+        isHistoryItem: (String) -> Bool
+    ) -> String? {
+        guard isGenerating,
+              let last = items.last,
+              case .assistantText = last.kind,
+              !isHistoryItem(last.id)
+        else { return nil }
+        return last.id
+    }
+}
+
 /// The one ordered chat timeline, shared by the text chat and the voice chat:
 /// history and the live turn are the same list, walked in arrival order.
 ///
@@ -62,15 +85,24 @@ struct ChatTimelineView: View {
     /// Recorded approvals are answered through the conversation endpoint, not
     /// the live room. Nil routes every card through `onApproval`.
     var onHistoryApproval: ((ApprovalRequest, ApprovalDecision) -> Void)?
+    /// True while the live run is still producing the current reply. Only the
+    /// newest assistant row then draws the caret, and only that row waits for
+    /// its copy row: every row above it is finished text.
+    var isStreamingReply = false
 
     var body: some View {
         // One footer per ended run, on its last reply. The boundary rows below
         // draw nothing themselves; they only feed this map.
         let footers = TurnFooterPlacement.byAssistant(from: store.items)
+        let caretID = StreamingReplyCaret.itemID(
+            in: store.items,
+            isGenerating: isStreamingReply,
+            isHistoryItem: store.isHistoryItem
+        )
         ForEach(ChatTimelineRows.rows(from: store.items)) { row in
             switch row {
             case let .item(item):
-                itemRow(item, footers: footers)
+                itemRow(item, footers: footers, caretID: caretID)
             case let .tools(id, tools):
                 ToolActivityGroup(tools: tools, groupID: id)
             }
@@ -78,7 +110,11 @@ struct ChatTimelineView: View {
     }
 
     @ViewBuilder
-    private func itemRow(_ item: TimelineItem, footers: [String: TurnRunInfo]) -> some View {
+    private func itemRow(
+        _ item: TimelineItem,
+        footers: [String: TurnRunInfo],
+        caretID: String?
+    ) -> some View {
         switch item.kind {
         case let .userMessage(text):
             ChatMessageBubble(message: ChatMessage(
@@ -92,7 +128,7 @@ struct ChatTimelineView: View {
                 role: .assistant,
                 text: markdown,
                 citations: citations
-            ))
+            ), isStreaming: item.id == caretID)
             // `model · duration · end time`, only once this run's last reply is
             // known to belong to an ended run.
             if let run = footers[item.id] {

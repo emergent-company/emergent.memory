@@ -240,7 +240,7 @@ struct ChatsView: View {
                 // is directly selectable (a DisclosureGroup label cannot be a
                 // selection target).
                 ForEach(store.sessions) { summary in
-                    ChatRow(summary: summary)
+                    ChatRow(summary: summary, agentName: agentName)
                         .tag(summary.id)
                         .listRowBackground(Color.clear)
                 }
@@ -285,7 +285,7 @@ struct ChatsView: View {
                 // simultaneous drag gesture and the row's long-press, so the
                 // room is pushed programmatically instead (the same route the
                 // session sheet's "Open" action takes).
-                ChatRow(summary: summary)
+                ChatRow(summary: summary, agentName: agentName)
                     .contentShape(Rectangle())
                     .onTapGesture { open(summary) }
                     .onLongPressGesture { sheetSummary = summary }

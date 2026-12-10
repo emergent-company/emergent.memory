@@ -132,26 +132,36 @@ struct ApprovalCardView: View {
         }
     }
 
+    /// The call's arguments as `key: value` lines, the shape the mockup draws.
+    /// A payload that is not a flat object keeps its raw text, so nothing the
+    /// tool will act on is hidden.
+    private var argumentsBlock: some View {
+        let lines = ApprovalArguments.lines(from: request.arguments)
+        return VStack(alignment: .leading, spacing: 1 * .grid) {
+            if lines.isEmpty {
+                Text(request.arguments)
+            } else {
+                ForEach(Array(lines.enumerated()), id: \.offset) { entry in
+                    Text(entry.element)
+                }
+            }
+        }
+        .font(MemoryFont.metaMono)
+        .foregroundStyle(.fg2)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(2 * .grid)
+        .background(.bg1, in: RoundedRectangle(cornerRadius: .cornerRadiusSmall))
+    }
+
     @ViewBuilder
     private var controls: some View {
         if !request.arguments.isEmpty {
-            Text(request.arguments)
-                .font(MemoryFont.metaMono)
-                .foregroundStyle(.fg2)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(2 * .grid)
-                .background(.bg1, in: RoundedRectangle(cornerRadius: .cornerRadiusSmall))
+            argumentsBlock
         }
 
         HStack(spacing: 2 * .grid) {
-            Button {
-                approveFeedback += 1
-                onDecide(.approve)
-            } label: {
-                Text("chat.approval.approve")
-            }
-            .buttonStyle(DecisionButtonStyle(tint: .fgSuccess))
+            Spacer(minLength: 0)
 
             Button {
                 withAnimation(.snappy) { showingReason.toggle() }
@@ -159,6 +169,14 @@ struct ApprovalCardView: View {
                 Text("chat.approval.reject")
             }
             .buttonStyle(DecisionButtonStyle(tint: .fgSerious))
+
+            Button {
+                approveFeedback += 1
+                onDecide(.approve)
+            } label: {
+                Text("chat.approval.approve")
+            }
+            .buttonStyle(DecisionButtonStyle(tint: .fgSuccess))
         }
 
         if showingReason {
