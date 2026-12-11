@@ -249,6 +249,7 @@ extension ChatSessionView {
                     onHistoryApproval: decideHistoryApproval,
                     onLiveApproval: decideApproval,
                     onQuestion: answerQuestion,
+                    onHistoryQuestion: answerHistoryQuestion,
                     onSurfaceAction: submitSurfaceAction
                 )
             }

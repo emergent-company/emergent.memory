@@ -85,6 +85,10 @@ struct ChatTimelineView: View {
     /// Recorded approvals are answered through the conversation endpoint, not
     /// the live room. Nil routes every card through `onApproval`.
     var onHistoryApproval: ((ApprovalRequest, ApprovalDecision) -> Void)?
+    /// Recorded questions are answered through the question endpoint for the
+    /// same reason: the run is parked server-side, not attached to this room.
+    /// Nil routes every question through `onQuestion`.
+    var onHistoryQuestion: ((QuestionRequest, String) -> Void)?
     /// True while the live run is still producing the current reply. Only the
     /// newest assistant row then draws the caret, and only that row waits for
     /// its copy row: every row above it is finished text.
@@ -149,7 +153,7 @@ struct ChatTimelineView: View {
             }
         case let .question(request):
             QuestionCardView(request: request) { answer in
-                onQuestion(request, answer)
+                questionHandler(for: item)(request, answer)
             }
         case let .surface(surface):
             surfaceCards(surface)
@@ -158,6 +162,14 @@ struct ChatTimelineView: View {
             // transcript row — the web hides these rows too.
             EmptyView()
         }
+    }
+
+    /// The answer route for one question card: a recorded row belongs to a run
+    /// parked server-side, so it answers over HTTP even in the voice surface
+    /// where the live turn answers through the room.
+    private func questionHandler(for item: TimelineItem) -> (QuestionRequest, String) -> Void {
+        guard store.isHistoryItem(item.id), let onHistoryQuestion else { return onQuestion }
+        return onHistoryQuestion
     }
 
     private func surfaceCards(_ surface: ChatUISurface) -> some View {
