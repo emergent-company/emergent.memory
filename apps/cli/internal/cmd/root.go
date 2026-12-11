@@ -132,7 +132,7 @@ For self-hosted deployments, use 'memory server' to install and manage your serv
 			schemaOutputFlag = "json"
 		}
 
-		configPath, _ := cmd.Flags().GetString("config")
+		configPath := configFilePath(cmd)
 		if configPath == "" {
 			configPath = config.DiscoverPath("")
 		}

@@ -121,7 +121,7 @@ func printProjectIndicator(cmd *cobra.Command, cfg *config.Config) {
 // skipping any project-scoped token. This is for commands that operate at the
 // account or org level (e.g. listing all projects, managing account tokens).
 func getAccountClient(cmd *cobra.Command) (*client.Client, error) {
-	configPath, _ := cmd.Flags().GetString("config")
+	configPath := configFilePath(cmd)
 	if configPath == "" {
 		configPath = config.DiscoverPath("")
 	}
