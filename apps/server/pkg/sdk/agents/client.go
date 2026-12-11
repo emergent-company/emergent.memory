@@ -70,11 +70,10 @@ type Agent struct {
 
 // ReactionConfig contains configuration for reaction triggers.
 //
-// It mirrors the server's agents.ReactionConfig. The review fields are derived
-// server-side from a definition's workConfig.objectRules[*].review; an update
-// that sends a partial ReactionConfig replaces the whole object, so those
-// fields must survive the round trip or the derived reviewer registration is
-// cleared (#1905).
+// It mirrors the server's agents.ReactionConfig. The review fields are legacy:
+// review is an ordinary rule over the review lane object type now, so nothing
+// derives them any more. They survive only so a runtime agent written before the
+// move round-trips without losing stored data (#1905).
 type ReactionConfig struct {
 	ObjectTypes []string `json:"objectTypes"`
 	Events      []string `json:"events"`

@@ -1,7 +1,13 @@
 package skills
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -278,4 +284,54 @@ func TestNewImportSupport_HonoursConfiguredAllowlist(t *testing.T) {
 	assert.Equal(t, []string{"artifacts.example.com"}, support.Policy.AllowedHosts)
 	assert.NotNil(t, support.GitHub)
 	assert.NotNil(t, support.Archive)
+}
+
+// codeloadFixture is a one-file codeload tarball: the wrapper directory a real
+// archive carries plus one file under it, enough to prove the fetch reached an
+// origin and extracted what it served.
+func codeloadFixture(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := "---\nname: hello\n---\n\n# hi\n"
+	require.NoError(t, tw.WriteHeader(&tar.Header{
+		Name: "skills-6d9f/skills/hello/SKILL.md", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg,
+	}))
+	_, err := tw.Write([]byte(body))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	require.NoError(t, gz.Close())
+	return buf.Bytes()
+}
+
+// TestNewImportSupport_HonoursConfiguredCodeloadOrigin proves the tarball hop
+// follows GITHUB_CODELOAD_BASE_URL and that the redirect allowlist follows the
+// same host: the fetch succeeds against an httptest origin, which the production
+// allowlist would refuse before any request (TestFetch_RefusesNonAllowlistedHost
+// in pkg/githubfetch pins that half). A setting that moved only the base URL
+// would fail here, because the request URL's host would not be allowlisted.
+func TestNewImportSupport_HonoursConfiguredCodeloadOrigin(t *testing.T) {
+	t.Parallel()
+
+	var requestedPath string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/gzip")
+		_, _ = w.Write(codeloadFixture(t))
+	}))
+	t.Cleanup(ts.Close)
+
+	cfg := &config.Config{}
+	cfg.GitHubSource.CodeloadBaseURL = ts.URL
+	support := NewImportSupport(cfg)
+
+	const commit = "6d9f7c8a1b2c3d4e5f60718293a4b5c6d7e8f901"
+	root, cleanup, err := support.GitHub.Fetch(context.Background(), "acme", "skills", commit, "", "skills/hello")
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	assert.Contains(t, requestedPath, "/acme/skills/tar.gz/"+commit,
+		"the tarball must be requested from the configured codeload origin")
+	assert.FileExists(t, filepath.Join(root, "SKILL.md"))
 }

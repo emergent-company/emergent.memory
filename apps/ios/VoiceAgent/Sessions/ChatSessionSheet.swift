@@ -10,6 +10,9 @@ import SwiftUI
 struct ChatSessionSheet: View {
     let summary: SessionSummary
     let agentName: String
+    /// The conversation's agent, when the caller resolved it: the sheet's header
+    /// wears the same identity tile as its row. `nil` falls back to the monogram.
+    var agent: Agent?
     /// Sub-chats that would be deleted with this conversation (0 = leaf row).
     let childCount: Int
     let onOpen: () -> Void
@@ -63,7 +66,11 @@ struct ChatSessionSheet: View {
 
     private var header: some View {
         HStack(spacing: 3 * .grid) {
-            AgentAvatar(name: agentName)
+            if let agent {
+                AgentIconTile(icon: agent.icon, color: agent.color)
+            } else {
+                AgentAvatar(name: agentName, size: AgentTileMetrics.side)
+            }
             VStack(alignment: .leading, spacing: 0.5 * .grid) {
                 Text(displayTitle)
                     .font(MemoryFont.cardHeader)

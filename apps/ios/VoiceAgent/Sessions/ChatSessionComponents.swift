@@ -42,7 +42,8 @@ struct ChatTranscriptView: View {
                         onApproval: onLiveApproval,
                         onQuestion: onQuestion,
                         onSurfaceAction: onSurfaceAction,
-                        onHistoryApproval: onHistoryApproval
+                        onHistoryApproval: onHistoryApproval,
+                        isStreamingReply: activity.isGeneratingReply
                     )
 
                     surfaceCards()
@@ -134,6 +135,10 @@ struct ChatTranscriptView: View {
 /// the Paseo-style live chat.
 struct ChatMessageBubble: View {
     let message: ChatMessage
+    /// True while this reply is still arriving. The caret marks where the text
+    /// currently ends, and the copy row and Sources disclosure wait for the
+    /// finished text: copying a half-written answer is copying a fragment.
+    var isStreaming = false
 
     @Environment(\.copyBoard) private var copyBoard
 
@@ -162,20 +167,25 @@ struct ChatMessageBubble: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 2 * .grid) {
-                        MarkdownRenderer(text: trimmed)
+                        MarkdownRenderer(text: trimmed, showsCaret: isStreaming)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        // The reply's grounded references, collapsed under its
-                        // text as on the web; a row opens the object's card.
-                        SourcesFooter(citations: message.citations, messageID: message.id)
-                        // The reply's action row, as on the web: copy the reply
-                        // as plain reading text, never its markdown source.
-                        HStack(spacing: 2 * .grid) {
-                            CopyButton(
-                                intent: { message.copyIntent },
-                                label: "chat.message.copy"
-                            )
-                            Spacer(minLength: 0)
+                        if !isStreaming {
+                            // The reply's action row, as on the web: copy the
+                            // reply as plain reading text, never its markdown
+                            // source. It sits between the reply and its Sources
+                            // disclosure, the order #697 gave the web transcript.
+                            HStack(spacing: 2 * .grid) {
+                                CopyButton(
+                                    intent: { message.copyIntent },
+                                    label: "chat.message.copy"
+                                )
+                                Spacer(minLength: 0)
+                            }
+                            // The reply's grounded references, collapsed under
+                            // its text as on the web; a row opens the object's
+                            // card.
+                            SourcesFooter(citations: message.citations, messageID: message.id)
                         }
                     }
                 }

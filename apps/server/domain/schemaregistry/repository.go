@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/uptrace/bun"
 
+	"github.com/emergent-company/emergent.memory/domain/graph"
 	"github.com/emergent-company/emergent.memory/domain/schemas"
 	"github.com/emergent-company/emergent.memory/pkg/apperror"
 )
@@ -36,16 +37,54 @@ type Repository struct {
 	// registry create projects a catalogue parent's chain through the same code
 	// the reconciliation does instead of a second projection.
 	tree *TreeReconciler
+	// audit records schema mutations in the project journal. Optional: it is
+	// attached by the server's fx graph (journal.Module provides the sink) and
+	// absent in a CLI or a test that builds the repository by hand.
+	audit graph.EventSink
+	// enqueuer re-queues objects for embedding. A merge changes every retyped
+	// object's type, which is part of the embedding text, so the stored vectors
+	// are stale until it runs. Optional for the same reason as audit.
+	enqueuer graph.EmbeddingEnqueuer
+}
+
+// RepositoryOption attaches an optional dependency to a Repository. It exists so
+// the two side-effect sinks a merge needs can be wired by the fx graph without
+// making every caller (a CLI, a test) construct them.
+type RepositoryOption func(*Repository)
+
+// WithEventSink makes the repository record schema mutations through sink.
+func WithEventSink(sink graph.EventSink) RepositoryOption {
+	return func(r *Repository) { r.audit = sink }
+}
+
+// WithEmbeddingEnqueuer makes the repository re-queue retyped objects for
+// embedding.
+func WithEmbeddingEnqueuer(enqueuer graph.EmbeddingEnqueuer) RepositoryOption {
+	return func(r *Repository) { r.enqueuer = enqueuer }
+}
+
+// withOptions attaches optional dependencies to an existing repository. It is
+// the decorator's entry point: fx builds the repository, then the module hands it
+// the sinks the rest of the graph provides.
+func (r *Repository) withOptions(opts ...RepositoryOption) *Repository {
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // NewRepository creates a new schema registry repository
-func NewRepository(db bun.IDB, catalogue Catalogue) *Repository {
-	return &Repository{
+func NewRepository(db bun.IDB, catalogue Catalogue, opts ...RepositoryOption) *Repository {
+	r := &Repository{
 		db:             db,
 		catalogue:      catalogue,
 		catalogueNodes: catalogue.typeNodes(),
 		tree:           NewTreeReconciler(db, catalogue),
 	}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // TypePropertyNames returns, for every object type registered in the project,

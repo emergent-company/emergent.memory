@@ -320,6 +320,17 @@
         }
       }
     },
+    "agents.badge.default": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "default"
+          }
+        }
+      }
+    },
     "agents.empty.readonly": {
       "extractionState": "manual",
       "localizations": {
@@ -4008,17 +4019,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Copy code"
-          }
-        }
-      }
-    },
-    "chat.turn.copy": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Copy turn"
           }
         }
       }

@@ -253,6 +253,7 @@ func parseWriteStampFilters(c *echo.Context, allowDataClass bool) (WriteStampFil
 // @Param        order_by query string false "Order by JSONB property path with optional direction (e.g. 'ds_score:desc'; default direction 'desc')"
 // @Param        related_to_id query string false "Filter objects related to this ID"
 // @Param        ids query string false "Comma-separated object IDs"
+// @Param        include_merged query boolean false "With ids: also return the canonical an absorbed id resolves to, report the mapping in merged_from, and report ids that exist but have no live HEAD in unrenderable_ids (label resolution)"
 // @Param        extraction_job_id query string false "Filter by extraction job"
 // @Param        branch_id query string false "Branch ID (use 'null' for main branch)"
 // @Param        include_deleted query boolean false "Include soft-deleted objects"
@@ -283,7 +284,11 @@ func (h *Handler) ListObjects(c *echo.Context) error {
 	params := ListParams{
 		ProjectID:      projectID,
 		IncludeDeleted: c.QueryParam("include_deleted") == "true",
-		Limit:          h.cfg.DefaultListLimit,
+		// include_merged lets an ids lookup also return the canonical an id was
+		// absorbed into, so a relationship row that still carries a branch-local
+		// endpoint resolves to the live entity instead of a bare id.
+		IncludeMerged: c.QueryParam("include_merged") == "true",
+		Limit:         h.cfg.DefaultListLimit,
 	}
 
 	if limitStr := c.QueryParam("limit"); limitStr != "" {

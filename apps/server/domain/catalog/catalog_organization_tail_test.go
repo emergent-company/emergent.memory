@@ -12,25 +12,33 @@ import (
 
 const (
 	// organizationTailSize is the number of Organization classes the import plan
-	// has left (#1849). Organization already has 53 installed descendants, which
-	// is what makes the tail expensive: parent_organization alone expands to
-	// (53+103)^2 - 53^2 = 21,527 pairs before the other fifteen declarations
-	// that name Organization add anything.
-	organizationTailSize = 103
-	// organizationTailProjectedPairs is the issue's projection for the whole
-	// tail: ~72,700 pairs, taking the pre-dedup tip from 47,686 to ~120,400.
+	// has left (#1849). #1849 measured 103 at pack 1.16.0; the fixture models the
+	// classes that still remain so that it cannot be appended to a base that has
+	// itself grown by installing part of that tail. Batch 24 (the 25 local service
+	// trades) and batch 26 (the 15 retail Store leaves) have since installed 40
+	// of them, leaving 63 (the gap analyzer's own 104 baseline reports 64 — the
+	// documented one-class instrument difference). A later batch that installs
+	// more Organization descendants must lower this together with the base it
+	// grows.
+	organizationTailSize = 63
+	// organizationTailProjectedPairs is #1849's projection for the original
+	// 103-class tail: ~72,700 pairs, taking the pre-dedup tip from 47,686 to
+	// ~120,400. It is the historical figure the cap was sized against, not the
+	// current remaining tail, and it is kept so the headroom assertion still
+	// measures what #1849 measured.
 	organizationTailProjectedPairs = 72_700
 	// organizationTailProjectedTip is the shipped pre-dedup tip plus that
 	// projection. The cap must admit it with margin.
 	organizationTailProjectedTip = 47_686 + organizationTailProjectedPairs
 )
 
-// shippedWithOrganizationTail copies the shipped dataset and appends 103
-// synthetic direct Organization descendants. The class names are stand-ins, not
-// the import list: what the tail costs is its shape -- 103 more leaves under a
-// type sixteen declarations name -- so the fixture reproduces the pair growth
-// without baking an unimported vocabulary into the repo. The fixtures are loaded
-// through loadWithLimit(), which never touches the memoized shipped catalog.
+// shippedWithOrganizationTail copies the shipped dataset and appends
+// organizationTailSize synthetic direct Organization descendants. The class
+// names are stand-ins, not the import list: what the tail costs is its shape --
+// that many more leaves under a type sixteen declarations name -- so the fixture
+// reproduces the pair growth without baking an unimported vocabulary into the
+// repo. The fixtures are loaded through loadWithLimit(), which never touches the
+// memoized shipped catalog.
 func shippedWithOrganizationTail(tb testing.TB) fstest.MapFS {
 	tb.Helper()
 

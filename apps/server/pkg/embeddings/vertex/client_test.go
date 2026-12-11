@@ -2,10 +2,12 @@ package vertex
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -501,5 +503,83 @@ func TestEmbedDocumentsSendDocumentTask(t *testing.T) {
 	inst := body["instances"].([]any)[0].(map[string]any)
 	if got := inst["task_type"]; got != TaskTypeDocument {
 		t.Errorf("document task_type = %v, want %s", got, TaskTypeDocument)
+	}
+}
+
+// recordingEmbedContentSender captures the :embedContent request the client
+// builds, so the image path can be asserted without calling Google.
+type recordingEmbedContentSender struct {
+	urls   []string
+	bodies [][]byte
+	values []float32
+}
+
+func (r *recordingEmbedContentSender) send(_ context.Context, url string, body []byte) (*embedContentResponse, error) {
+	r.urls = append(r.urls, url)
+	r.bodies = append(r.bodies, append([]byte(nil), body...))
+	resp := &embedContentResponse{}
+	resp.Embedding.Values = r.values
+	return resp, nil
+}
+
+// TestEmbedImageWithUsageUsesEmbedContentEndpoint pins that image input goes to
+// :embedContent (the predict instances only carry text), as a base64 inlineData
+// part with the caller's MIME type and no task type, at 768 dimensions (#2002).
+func TestEmbedImageWithUsageUsesEmbedContentEndpoint(t *testing.T) {
+	rec := &recordingEmbedContentSender{values: []float32{0.1, 0.2}}
+	c := newRecordingClient("gemini-embedding-2", &recordingSender{values: []float32{0.1}})
+	c.sendEmbedContent = rec.send
+
+	data := []byte("\x89PNG\r\n\x1a\npixels")
+	result, err := c.EmbedImageWithUsage(context.Background(), data, "image/png")
+	if err != nil {
+		t.Fatalf("EmbedImageWithUsage: %v", err)
+	}
+
+	if len(rec.urls) != 1 {
+		t.Fatalf("requests = %d, want 1", len(rec.urls))
+	}
+	if got, want := rec.urls[0], "models/gemini-embedding-2:embedContent"; !strings.HasSuffix(got, want) {
+		t.Errorf("url = %q, want it to end with %q", got, want)
+	}
+
+	body := decodeBody(t, rec.bodies[0])
+	content, ok := body["content"].(map[string]any)
+	if !ok {
+		t.Fatalf("content = %#v, want an object", body["content"])
+	}
+	parts, ok := content["parts"].([]any)
+	if !ok || len(parts) != 1 {
+		t.Fatalf("parts = %#v, want one part", content["parts"])
+	}
+	part := parts[0].(map[string]any)
+	if _, present := part["text"]; present {
+		t.Errorf("text part present in an image request: %#v", part)
+	}
+	inline, ok := part["inlineData"].(map[string]any)
+	if !ok {
+		t.Fatalf("inlineData = %#v, want an object", part["inlineData"])
+	}
+	if inline["mimeType"] != "image/png" {
+		t.Errorf("mimeType = %v, want image/png", inline["mimeType"])
+	}
+	if got, want := inline["data"], base64.StdEncoding.EncodeToString(data); got != want {
+		t.Errorf("data = %v, want the base64 of the image bytes", got)
+	}
+	if _, present := body["instances"]; present {
+		t.Errorf("instances present: an image must use :embedContent, not :predict")
+	}
+	if got, want := body["outputDimensionality"], float64(DefaultDimension); got != want {
+		t.Errorf("outputDimensionality = %v, want %v (kb vector(768) columns)", got, want)
+	}
+	if _, present := body["taskType"]; present {
+		t.Errorf("taskType present in an image request: %#v", body["taskType"])
+	}
+
+	if len(result.Embedding) != 2 || result.Model != "gemini-embedding-2" || result.Provider != "vertex" {
+		t.Errorf("result = (%v, %q, %q), want the response vector, model and vertex provider", result.Embedding, result.Model, result.Provider)
+	}
+	if result.Usage != nil {
+		t.Errorf("Usage = %+v, want nil: the image API reports no token counts", result.Usage)
 	}
 }

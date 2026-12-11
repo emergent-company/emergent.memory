@@ -33,6 +33,14 @@ func TestClassify(t *testing.T) {
 		{"revoked trale grant", QueueSourceSync, "trale: access token expired and refresh failed (invalid_grant); reconnect the source", ClassPermission, false},
 		{"replaced oauth client", QueueSourceSync, "enumerate source: the OAuth app configured for this Google Drive source is no longer valid, so it cannot refresh access; an administrator must restore or replace the data-source OAuth client in the Google Cloud project, then reconnect the source", ClassPermission, false},
 		{"unreadable input", QueueDocumentParsing, "unsupported file format", ClassInput, false},
+		{"image with no readable text", QueueDocumentParsing, "share-test.png is a 1×1 px PNG image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", ClassInput, false},
+		{"text document with no extractable text", QueueDocumentParsing, "report.pdf (application/pdf, 1.5 MB) contains no extractable text. If it is a scan or a photo, upload a sharper or higher-quality copy.", ClassInput, false},
+		// The message carries the file name and byte size, so its digits match
+		// the status-code rules ("401", "503") unless the parse rules run first.
+		{"camera filename with 401 wins over the permission rule", QueueDocumentParsing, "IMG_4012.jpg (image/jpeg, 1.2 MB) is an image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", ClassInput, false},
+		{"byte size with 503 wins over the provider rule", QueueDocumentParsing, "scan.png (image/png, 503 B) is a 64×64 px PNG image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", ClassInput, false},
+		{"camera filename with 500 is not retryable", QueueDocumentParsing, "IMG_5004.jpg (image/jpeg, 2.0 MB) is an image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.", ClassInput, false},
+		{"audio with no speech", QueueDocumentParsing, "memo.m4a (audio/mp4, 900 KB) has no speech that could be transcribed. Check that the recording contains audible speech and try again.", ClassInput, false},
 		{"conflict", QueueSchemaMigration, "schema migration conflict on unique constraint", ClassConflict, false},
 		{"unknown", QueueAgentRun, "something completely new happened", ClassUnknown, true},
 		{"empty extraction", QueueObjectExtraction, "", ClassInternal, true},
@@ -272,5 +280,26 @@ func TestClassifyDiscoveryNoTypesIsInput(t *testing.T) {
 	}
 	if !strings.Contains(got.Remediation, "documents") {
 		t.Fatalf("remediation should name the documents: %q", got.Remediation)
+	}
+}
+
+// An image that yielded no text is not a corrupt file. The panel used to say
+// "The input could not be read. Fix or replace the source", which sent the
+// reader hunting for a broken upload when the capture was simply too small or
+// too blurry (#2083).
+func TestClassifyUnreadableImageNamesTheCapture(t *testing.T) {
+	got := Classify(QueueDocumentParsing,
+		"share-test.png is a 1×1 px PNG image with no readable text. If it is a photo or screenshot, share a larger, sharper copy — text must be legible at full size.")
+	if got.Class != ClassInput || got.Retryable {
+		t.Fatalf("class/retryable = %q/%v, want %q/false", got.Class, got.Retryable, ClassInput)
+	}
+	if !strings.Contains(got.Summary, "image") {
+		t.Fatalf("summary should name the image: %q", got.Summary)
+	}
+	if !strings.Contains(got.Remediation, "larger, sharper") {
+		t.Fatalf("remediation should tell the reader to capture a better copy: %q", got.Remediation)
+	}
+	if strings.Contains(got.Remediation, "Fix or replace") {
+		t.Fatalf("remediation reused the generic input copy: %q", got.Remediation)
 	}
 }

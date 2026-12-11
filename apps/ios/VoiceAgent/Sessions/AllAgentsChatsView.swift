@@ -103,7 +103,11 @@ struct AllAgentsChatsView: View {
         List {
             ForEach(store.sessions) { summary in
                 NavigationLink(value: route(for: summary)) {
-                    AllAgentsChatRow(summary: summary, agentName: agentName(for: summary))
+                    AllAgentsChatRow(
+                        summary: summary,
+                        agent: agent(for: summary),
+                        agentName: agentName(for: summary)
+                    )
                 }
                 .listRowBackground(Color.clear)
             }
@@ -131,12 +135,14 @@ struct AllAgentsChatsView: View {
     }
 
     private func agentName(for summary: SessionSummary) -> String {
-        if let id = summary.agentDefinitionID,
-           let agent = agentStore.agents.first(where: { $0.id == id })
-        {
-            return agent.name
-        }
-        return summary.agentDefinitionID ?? ""
+        agent(for: summary)?.name ?? summary.agentDefinitionID ?? ""
+    }
+
+    /// The row's agent, when the store has its record: the source of the identity
+    /// tile, so a row and its agent look like the same thing.
+    private func agent(for summary: SessionSummary) -> Agent? {
+        guard let id = summary.agentDefinitionID else { return nil }
+        return agentStore.agents.first { $0.id == id }
     }
 }
 
@@ -145,6 +151,9 @@ struct AllAgentsChatsView: View {
 /// badge.
 private struct AllAgentsChatRow: View {
     let summary: SessionSummary
+    /// The conversation's agent record, when the store has it — the identity tile
+    /// is the only thing distinguishing rows, so it has to be the agent's own mark.
+    var agent: Agent?
     let agentName: String
 
     private var displayTitle: String {
@@ -157,9 +166,19 @@ private struct AllAgentsChatRow: View {
         return String(localized: "chats.preview.placeholder")
     }
 
+    /// The preview is a second line only when it is not already the title.
+    private var showsSeparatePreview: Bool {
+        guard let title = summary.title, !title.isEmpty else { return false }
+        return title != summary.preview
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 2 * .grid) {
-            AgentAvatar(name: agentName)
+            if let agent {
+                AgentIconTile(icon: agent.icon, color: agent.color)
+            } else if !agentName.isEmpty {
+                AgentAvatar(name: agentName, size: AgentTileMetrics.side)
+            }
             VStack(alignment: .leading, spacing: 1 * .grid) {
                 HStack(spacing: 2 * .grid) {
                     Text(displayTitle)
@@ -167,11 +186,19 @@ private struct AllAgentsChatRow: View {
                         .foregroundStyle(.fg0)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    if let startedAt = summary.startedAt {
-                        Text(DateFormatting.formatSessionDate(startedAt) ?? startedAt)
+                    if let startedAt = summary.startedAt,
+                       let formatted = DateFormatting.formatSessionRowTime(startedAt)
+                    {
+                        Text(formatted)
                             .font(MemoryFont.meta)
                             .foregroundStyle(.fg3)
                     }
+                }
+                if showsSeparatePreview, let preview = summary.preview, !preview.isEmpty {
+                    Text(preview)
+                        .font(MemoryFont.bodySmall)
+                        .foregroundStyle(.fg2)
+                        .lineLimit(2)
                 }
                 HStack(spacing: 2 * .grid) {
                     Text(agentName.isEmpty ? "—" : agentName)

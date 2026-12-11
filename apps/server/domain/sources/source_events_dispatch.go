@@ -388,6 +388,74 @@ func reviewSubjectLabels(labels []string) []any {
 	return out
 }
 
+// reviewSubjectLabelNames reads the pull request's labels, preferring a live
+// state read over the delivery payload (the payload of a replayed or synthetic
+// event can omit them).
+func reviewSubjectLabelNames(p *githubapp.WebhookPayload, state *githubapp.PullRequestState) []string {
+	if state != nil && len(state.Labels) > 0 {
+		return append([]string(nil), state.Labels...)
+	}
+	if p == nil {
+		return nil
+	}
+	names := make([]string, 0, len(p.PullRequest.Labels))
+	for _, label := range p.PullRequest.Labels {
+		if name := strings.TrimSpace(label.Name); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// pullRequestIsDraft reports whether the head is a draft, preferring the live
+// state read. The review lane carries it so a reviewer's rule conditions can
+// name it, and the gate's selection bag carries the same value.
+func pullRequestIsDraft(p *githubapp.WebhookPayload, state *githubapp.PullRequestState) bool {
+	if state != nil {
+		return state.Draft
+	}
+	return p != nil && p.PullRequest.Draft
+}
+
+// reviewSubjectProperties builds the provider-owned review subject's property
+// bag. It is the single source for the subject, and the lane for that subject is
+// projected from it (reviewLaneProperties), so selection and dispatch see the
+// same values.
+func reviewSubjectProperties(p *githubapp.WebhookPayload, state *githubapp.PullRequestState, subject string) map[string]any {
+	headSHA := p.PullRequest.Head.SHA
+	if state != nil && state.HeadSHA != "" {
+		headSHA = state.HeadSHA
+	}
+	title := strings.TrimSpace(p.PullRequest.Title)
+	if title == "" {
+		title = subject
+	}
+	// The live base tip comes from the fetched pull request, not the webhook
+	// payload: a replayed delivery carries the base as it was at delivery time,
+	// and the gate must compare against the current base.
+	baseSHA := strings.TrimSpace(p.PullRequest.Base.SHA)
+	if state != nil {
+		if sha := strings.TrimSpace(state.BaseSHA); sha != "" {
+			baseSHA = sha
+		}
+	}
+	// The author identity is part of the review subject: a bot author marks a
+	// source-trigger run, and the gate needs a second independent reviewer agent
+	// before it may approve (#1005).
+	authorLogin, authorType := pullRequestAuthorIdentity(p, state)
+	props := map[string]any{
+		"repo": p.Repository.FullName, "pr_number": p.PullNumber(), "title": title,
+		"head_sha": headSHA, "base_sha": baseSHA,
+		"state": p.PullRequest.State, "labels": reviewSubjectLabels(reviewSubjectLabelNames(p, state)),
+		"status": "open", "author": authorLogin, "author_type": authorType,
+		"draft": pullRequestIsDraft(p, state),
+	}
+	if changed := pullRequestChangedFiles(p, state); changed > 0 {
+		props["changed_files"] = changed
+	}
+	return props
+}
+
 // ensureReviewSubject emits the provider-owned review subject and snapshots the
 // reviewer agents that match it. Reviewer selection is agent-driven; this
 // function never writes a reviewer list into the source.
@@ -400,17 +468,7 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 	if state != nil && state.HeadSHA != "" {
 		headSHA = state.HeadSHA
 	}
-	labels := make([]string, 0)
-	if state != nil && len(state.Labels) > 0 {
-		labels = append(labels, state.Labels...)
-	} else {
-		for _, label := range p.PullRequest.Labels {
-			if name := strings.TrimSpace(label.Name); name != "" {
-				labels = append(labels, name)
-			}
-		}
-	}
-	title := p.PullRequest.Title
+	title := strings.TrimSpace(p.PullRequest.Title)
 	if title == "" {
 		title = subject
 	}
@@ -420,36 +478,7 @@ func (d *SourceEventDispatcher) ensureReviewSubject(ctx context.Context, v *Veri
 		}
 	}
 	ref := githubRef(src.ID, repoName, p.PullNumber(), "")
-	// The author identity is part of the review subject: a bot author marks a
-	// source-trigger run, and the gate needs a second independent reviewer agent
-	// before it may approve (#1005).
-	authorLogin, authorType := strings.TrimSpace(p.PullRequest.User.Login), strings.TrimSpace(p.PullRequest.User.Type)
-	if state != nil {
-		if login := strings.TrimSpace(state.UserLogin); login != "" {
-			authorLogin = login
-		}
-		if typ := strings.TrimSpace(state.UserType); typ != "" {
-			authorType = typ
-		}
-	}
-	// The live base tip comes from the fetched pull request, not the webhook
-	// payload: a replayed delivery carries the base as it was at delivery time,
-	// and the gate must compare against the current base.
-	baseSHA := strings.TrimSpace(p.PullRequest.Base.SHA)
-	if state != nil {
-		if sha := strings.TrimSpace(state.BaseSHA); sha != "" {
-			baseSHA = sha
-		}
-	}
-	props := map[string]any{
-		"repo": repoName, "pr_number": p.PullNumber(), "title": title,
-		"head_sha": headSHA, "base_sha": baseSHA,
-		"state": p.PullRequest.State, "labels": reviewSubjectLabels(labels), "status": "open",
-		"author": authorLogin, "author_type": authorType,
-	}
-	if changed := pullRequestChangedFiles(p, state); changed > 0 {
-		props["changed_files"] = changed
-	}
+	props := reviewSubjectProperties(p, state, subject)
 	resp, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
 		Type: "GitHubPullRequest", Name: &title, Properties: props,
 	}, nil, ref)
@@ -532,6 +561,11 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 	if title == "" {
 		title = subject
 	}
+	// The lane's item properties come from the subject through the one
+	// projection; only the mint-time plumbing and the lifecycle status are added
+	// below, so what selection evaluated is what dispatch offers.
+	subjectProps := reviewSubjectProperties(p, state, subject)
+	draft := pullRequestIsDraft(p, state)
 	for _, reviewer := range gate.RequiredReviewers {
 		if strings.TrimSpace(reviewer.AgentID) == "" || strings.TrimSpace(reviewer.Name) == "" {
 			continue
@@ -542,7 +576,7 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 		laneRef := githubRef(src.ID, repoName, p.PullNumber(), reviewer.Name)
 		laneName := title + " · " + reviewer.Name
 		status := "ready"
-		if state != nil && state.Draft {
+		if draft {
 			// A draft head is bookkept but not reviewed. Keep the lane out of
 			// the pickup status so the reconciler does not dispatch a run for
 			// an unreviewable draft (#1822).
@@ -582,15 +616,15 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 			}
 		}
 		assignee := reviewer.Name
-		props := map[string]any{
-			"repo": repoName, "pr_number": p.PullNumber(), "head_sha": headSHA,
-			"base_sha": p.PullRequest.Base.SHA, "title": title, "state": p.PullRequest.State,
-			"status": status, "lane": reviewer.Name, "agent": reviewer.Name,
-			"source_id": src.ID.String(),
-		}
-		if changed := pullRequestChangedFiles(p, state); changed > 0 {
-			props["changed_files"] = changed
-		}
+		props := reviewLaneMintProperties(subjectProps, reviewer.Name, src.ID.String())
+		// A fresh lane is offered in the projection's pickup status; an existing
+		// lane keeps the status its lifecycle reached.
+		props["status"] = status
+		// reporter is the pull request's author, so a lane carries whose work it
+		// reviews without a join back to the parent. withReporter keeps the
+		// identity an earlier delivery recorded when this one cannot see it.
+		login, typ := pullRequestAuthorIdentity(p, state)
+		withReporter(props, objectProperties(existing), login, typ)
 		if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
 			Type: "GitHubReviewLane", Name: &laneName, Status: &status,
 			Assignee: &assignee, Properties: props,
@@ -599,6 +633,63 @@ func (d *SourceEventDispatcher) ensureReviewLanes(ctx context.Context, src *Sour
 		}
 	}
 	return nil
+}
+
+// pullRequestAuthorIdentity returns the pull request author's login and GitHub
+// account type. A live state read wins over the delivery payload: a relayed or
+// synthetic payload can omit the user, and the review gate's bot quorum and the
+// board's reporter must agree on one identity.
+func pullRequestAuthorIdentity(p *githubapp.WebhookPayload, state *githubapp.PullRequestState) (login, typ string) {
+	if p != nil {
+		login, typ = strings.TrimSpace(p.PullRequest.User.Login), strings.TrimSpace(p.PullRequest.User.Type)
+	}
+	if state != nil {
+		if v := strings.TrimSpace(state.UserLogin); v != "" {
+			login = v
+		}
+		if v := strings.TrimSpace(state.UserType); v != "" {
+			typ = v
+		}
+	}
+	return login, typ
+}
+
+// withReporter records who filed the object in a freshly built property bag,
+// keeping the identity an earlier delivery recorded when this one cannot see it.
+// The upsert replaces the property bag, so an absent login — a relayed or
+// synthetic payload, or a response GitHub returns without a user — must not
+// erase a recorded reporter. Each value is carried independently, so a login
+// without an account type does not drop the type already on the object.
+func withReporter(props, existing map[string]any, login, typ string) {
+	login, typ = strings.TrimSpace(login), strings.TrimSpace(typ)
+	switch {
+	case login == "":
+		// This delivery cannot see the author; a type on its own describes no
+		// one, so take the pair the earlier delivery recorded as-is.
+		if existing != nil {
+			login, _ = existing["reporter"].(string)
+			typ, _ = existing["reporter_type"].(string)
+		}
+	case typ == "" && existing != nil:
+		// A login without an account type keeps the type already recorded.
+		typ, _ = existing["reporter_type"].(string)
+	}
+	if login == "" {
+		return
+	}
+	props["reporter"] = login
+	if typ != "" {
+		props["reporter_type"] = typ
+	}
+}
+
+// objectProperties returns an object's property bag, or nil for a missing object
+// so a caller that has never seen the item can pass the result straight through.
+func objectProperties(obj *graph.GraphObject) map[string]any {
+	if obj == nil {
+		return nil
+	}
+	return obj.Properties
 }
 
 // pullRequestChangedFiles returns the changed-file count that sizes a review
@@ -1477,7 +1568,8 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 	// a label change, an edit or a close can never start work.
 	wantStart := false
 	if trigger != nil && !closed && p.IsRelevantIssueAction() && entering {
-		wantStart = githubIssueStartAllowed(d.agentDefinition(ctx, agent), status)
+		wantStart = githubIssueStartAllowed(d.agentDefinition(ctx, agent), status,
+			githubIssueConditionProperties(src, repoName, issue, title, labels, status))
 	}
 	// A disabled agent cannot run: the executor refuses every run it starts with
 	// "agent is disabled" (agent_run_once.go). It must never claim the issue
@@ -1533,11 +1625,10 @@ func (d *SourceEventDispatcher) applyIssueSource(ctx context.Context, v *Verifie
 			boardLabels = append(boardLabels, label)
 		}
 	}
-	props := map[string]any{
-		"repo": repoName, "issue_number": issue.Number, "title": title,
-		"body": truncateUTF8(issue.Body, 16000), "state": issue.State,
-		"labels": boardLabels, "url": issue.HTMLURL, "source_id": src.ID.String(), "status": status,
-	}
+	props := githubIssueConditionProperties(src, repoName, issue, title, boardLabels, status)
+	// reporter is who opened the issue on GitHub, distinct from the agent
+	// assignee the board carries.
+	withReporter(props, objectProperties(existing), issue.User.Login, issue.User.Type)
 	if claim.foreign {
 		props["claim_conflict"] = true
 	}
@@ -1725,11 +1816,37 @@ func (d *SourceEventDispatcher) agentDefinition(ctx context.Context, agent *agen
 // default to the ready lane; that is the same predicate the agents-side
 // created-event pickup applies (matchWorkPickup), so the two cannot disagree
 // about whether a new issue starts work.
-func githubIssueStartAllowed(def *agents.AgentDefinition, status string) bool {
+func githubIssueStartAllowed(def *agents.AgentDefinition, status string, properties map[string]any) bool {
 	if def == nil {
 		return false
 	}
-	return def.TriggerAllowsStatus("GitHubIssue", status)
+	// The lane decides whether the rule picks the item up at all; the rule's own
+	// conditions then decide whether it is *this* item. Applying them here keeps
+	// the ingest claim/assignee/marker decision in step with the reconciler and
+	// the created-event path, which both skip an item a condition rejects — an
+	// item claimed at ingest but never dispatched reads as a stuck board card and
+	// writes a live GitHub claim for a run that cannot start.
+	return def.TriggerAllowsStatus("GitHubIssue", status) &&
+		def.RuleMatchesObject("GitHubIssue", properties)
+}
+
+// githubIssueConditionProperties is the property bag a GitHubIssue rule's
+// conditions are evaluated against: the fields the board item is written with.
+// At the start decision `labels` are the delivery's own, before the claim may add
+// a lane label — the claim is what a failing condition must avoid.
+//
+// It is the *delivery's* bag, not the stored object's: fields written only by
+// the board upsert that follows (reporter, preserved dispatch markers) are absent
+// here, so a condition on one of those fails closed at ingest even though the
+// reconciler would accept the item once the write has happened. That is the safe
+// direction — no claim, no run — but it is why such a condition belongs on the
+// fields every delivery carries.
+func githubIssueConditionProperties(src *Source, repoName string, issue githubapp.WebhookIssue, title string, labels []any, status string) map[string]any {
+	return map[string]any{
+		"repo": repoName, "issue_number": issue.Number, "title": title,
+		"body": truncateUTF8(issue.Body, 16000), "state": issue.State,
+		"labels": labels, "url": issue.HTMLURL, "source_id": src.ID.String(), "status": status,
+	}
 }
 
 func (d *SourceEventDispatcher) handleInstallation(ctx context.Context, v *VerifiedSourceEvent) error {
@@ -2096,6 +2213,9 @@ func (d *SourceEventDispatcher) processWorkflowEvent(ctx context.Context, src *S
 			"head_sha": state.HeadSHA, "base_sha": p.PullRequest.Base.SHA, "title": title,
 			"state": p.PullRequest.State, "status": status,
 		}
+		// reporter is the pull request's author.
+		login, typ := pullRequestAuthorIdentity(p, state)
+		withReporter(laneProps, objectProperties(existing), login, typ)
 		assignee := reviewer.Agent
 		if _, _, err := d.workObjects.CreateOrUpdateByExternalRef(ctx, src.ProjectID, &graph.CreateGraphObjectRequest{
 			Type: "GitHubReviewLane", Name: &laneName, Status: &status,

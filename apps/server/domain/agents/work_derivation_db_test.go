@@ -36,11 +36,12 @@ func loadDefinition(t *testing.T, ctx context.Context, tdb *testdb.TestDB, defID
 	return def
 }
 
-// TestSyncDefinitionWorkTriggersDerivesReviewerFromRules pins the end-to-end
-// definition save: the authored review rule is what persists on the runtime
-// agent, so the source review gate (which reads the runtime row) selects this
-// agent without any direct edit of reaction_config.
-func TestSyncDefinitionWorkTriggersDerivesReviewerFromRules(t *testing.T) {
+// TestSyncDefinitionWorkTriggersDerivesReviewLaneFromRules pins the end-to-end
+// definition save: the authored lane rule is what persists on the runtime agent.
+// Review is not a field on that config any more — selection is answered from the
+// rule itself (FindAgentsForObject), so the gate no longer needs a reviewer
+// registration on the runtime row.
+func TestSyncDefinitionWorkTriggersDerivesReviewLaneFromRules(t *testing.T) {
 	if testing.Short() {
 		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
 	}
@@ -51,7 +52,7 @@ func TestSyncDefinitionWorkTriggersDerivesReviewerFromRules(t *testing.T) {
 	_, projectID := insertOrgAndProject(t, tdb.DB, ctx)
 	repo := NewRepository(tdb.DB)
 	defID, agentID := insertWorkRuleDefinition(t, ctx, tdb, projectID, "Reviewer",
-		`{"objectRules":[{"objectType":"GitHubReviewLane","triggers":[{"status":"ready"}],"review":{"subjectType":"GitHubPullRequest"}}]}`)
+		`{"objectRules":[{"objectType":"GitHubReviewLane","triggers":[{"status":"ready"}],"match":[{"path":"/draft","operator":"equals","value":"false"}]}]}`)
 
 	syncer := &recordingTriggerSyncer{}
 	h := &Handler{repo: repo, triggers: syncer}
@@ -60,21 +61,19 @@ func TestSyncDefinitionWorkTriggersDerivesReviewerFromRules(t *testing.T) {
 	got := &Agent{}
 	require.NoError(t, tdb.DB.NewSelect().Model(got).Where("id = ?", agentID).Scan(ctx))
 	require.NotNil(t, got.ReactionConfig)
-	require.Equal(t, []string{"GitHubReviewLane"}, got.ReactionConfig.ObjectTypes)
+	require.Equal(t, []string{ReviewLaneObjectType}, got.ReactionConfig.ObjectTypes)
 	require.Equal(t, []ReactionEventType{EventTypeCreated, EventTypeUpdated}, got.ReactionConfig.Events)
-	require.True(t, got.ReactionConfig.Reviewer)
-	require.Equal(t, "GitHubPullRequest", got.ReactionConfig.ReviewSubjectType)
-	require.Len(t, got.ReactionConfig.Match, 1)
-	require.Equal(t, "/status", got.ReactionConfig.Match[0].Path)
-	require.Equal(t, "ready", got.ReactionConfig.Match[0].Value)
+	require.False(t, got.ReactionConfig.Reviewer, "review is not a rule concept any more")
 	require.True(t, ReactionConfigDerivedFromRules(got), "the runtime config must be marked as derived")
 	require.Len(t, syncer.synced, 1)
 
-	// End to end of the claim this PR makes: the gate selects reviewers by
-	// reading the runtime row, so the derived config must be what it sees.
-	reviewers, err := repo.FindReviewerAgentsForObject(ctx, projectID, "GitHubPullRequest", map[string]any{"status": "ready"})
+	// The gate selects a reviewer by asking which agent's rule wants a lane with
+	// these properties. The stored rule's condition is what decides it.
+	reviewers, err := repo.FindAgentsForObject(ctx, projectID, ReviewLaneObjectType, map[string]any{
+		"status": "ready", "draft": false,
+	})
 	require.NoError(t, err)
-	require.Len(t, reviewers, 1, "the derived reviewer must be selected by the gate")
+	require.Len(t, reviewers, 1, "the lane rule must select its reviewer")
 	require.Equal(t, agentID, reviewers[0].ID)
 }
 
@@ -169,4 +168,103 @@ func TestSyncDefinitionWorkTriggersClearsDerivedListenerWhenRulesRemoved(t *test
 		require.Nil(t, got.ReactionConfig)
 		require.False(t, ReactionConfigDerivedFromRules(got))
 	})
+}
+
+// TestFindAgentsForObject pins the one selection query: a definition with rules
+// selects through them (type, a declared pickup trigger, and the rule's own
+// conditions), a definition with no rules falls back to its legacy reaction
+// config, and a property that does not match excludes the agent in both paths.
+func TestFindAgentsForObject(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	tdb := testdb.SetupTestDBOrFail(t, ctx, "find_agents_for_object")
+	t.Cleanup(tdb.Close)
+
+	_, projectID := insertOrgAndProject(t, tdb.DB, ctx)
+	repo := NewRepository(tdb.DB)
+
+	// Rules path: a lane rule whose condition requires a non-draft head.
+	rulesDefID, rulesAgentID := insertWorkRuleDefinition(t, ctx, tdb, projectID, "Rules reviewer",
+		`{"objectRules":[{"objectType":"GitHubReviewLane","triggers":[{"status":"ready"}],"match":[{"path":"/draft","operator":"equals","value":"false"}]}]}`)
+	_ = rulesDefID
+
+	// Legacy path: no rules at all, so the runtime reaction config is the
+	// authority. It is a reviewer registration narrowed by ReviewMatch.
+	legacyDefID, legacyAgentID := insertWorkRuleDefinition(t, ctx, tdb, projectID, "Legacy reviewer", `{}`)
+	_ = legacyDefID
+	_, err := tdb.DB.ExecContext(ctx,
+		`UPDATE kb.agents SET reaction_config = ?::jsonb WHERE id = ?`,
+		`{"objectTypes":["GitHubReviewLane"],"events":["created","updated"],"reviewer":true,"reviewSubjectType":"GitHubPullRequest","reviewMatch":[{"path":"/draft","operator":"equals","value":"false"}],"concurrencyStrategy":"skip"}`,
+		legacyAgentID)
+	require.NoError(t, err)
+
+	t.Run("rules select on type and matching conditions", func(t *testing.T) {
+		got, err := repo.FindAgentsForObject(ctx, projectID, ReviewLaneObjectType, map[string]any{
+			"status": "ready", "draft": false,
+		})
+		require.NoError(t, err)
+		require.Contains(t, ids(got), rulesAgentID)
+	})
+
+	t.Run("rules do not select a non-matching property", func(t *testing.T) {
+		got, err := repo.FindAgentsForObject(ctx, projectID, ReviewLaneObjectType, map[string]any{
+			"status": "ready", "draft": true,
+		})
+		require.NoError(t, err)
+		require.NotContains(t, ids(got), rulesAgentID, "a draft lane must not match a non-draft condition")
+	})
+
+	t.Run("rules do not select a different type", func(t *testing.T) {
+		got, err := repo.FindAgentsForObject(ctx, projectID, "GitHubIssue", map[string]any{
+			"status": "ready", "draft": false,
+		})
+		require.NoError(t, err)
+		require.NotContains(t, ids(got), rulesAgentID)
+	})
+
+	t.Run("legacy config selects without rules", func(t *testing.T) {
+		got, err := repo.FindAgentsForObject(ctx, projectID, ReviewLaneObjectType, map[string]any{
+			"status": "ready", "draft": false,
+		})
+		require.NoError(t, err)
+		require.Contains(t, ids(got), legacyAgentID, "a ruleless definition falls back to its reaction config")
+	})
+
+	t.Run("legacy config rejects a non-matching property", func(t *testing.T) {
+		got, err := repo.FindAgentsForObject(ctx, projectID, ReviewLaneObjectType, map[string]any{
+			"status": "ready", "draft": true,
+		})
+		require.NoError(t, err)
+		require.NotContains(t, ids(got), legacyAgentID, "ReviewMatch must gate the legacy registration")
+	})
+
+	// A ruleless agent that merely subscribes to the lane type is not a
+	// reviewer: the legacy fallback keeps requiring the registration, so moving
+	// review onto rules cannot silently enroll a bystander as a required
+	// reviewer and block every pull request.
+	_, bystanderID := insertWorkRuleDefinition(t, ctx, tdb, projectID, "Lane bystander", `{}`)
+	_, err = tdb.DB.ExecContext(ctx,
+		`UPDATE kb.agents SET reaction_config = ?::jsonb WHERE id = ?`,
+		`{"objectTypes":["GitHubReviewLane"],"events":["created","updated"],"match":[{"path":"/status","operator":"equals","value":"ready"}],"concurrencyStrategy":"skip"}`,
+		bystanderID)
+	require.NoError(t, err)
+	t.Run("legacy config without a reviewer registration is not selected", func(t *testing.T) {
+		got, err := repo.FindAgentsForObject(ctx, projectID, ReviewLaneObjectType, map[string]any{
+			"status": "ready", "draft": false,
+		})
+		require.NoError(t, err)
+		require.NotContains(t, ids(got), bystanderID)
+	})
+}
+
+func ids(agents []*Agent) []string {
+	out := make([]string, 0, len(agents))
+	for _, a := range agents {
+		if a != nil {
+			out = append(out, a.ID)
+		}
+	}
+	return out
 }

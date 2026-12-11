@@ -25,6 +25,11 @@
 #       swiftlint lint --write-baseline apps/ios/.swiftlint.baseline \
 #         --config apps/ios/.swiftlint.yml apps/ios
 #
+# SwiftLint can also exit 70 (EX_SOFTWARE) when one of its own rules exceeds its
+# internal time limit on a contended runner — a tool flake, not a finding
+# (#1779). That case is retried once by scripts/lib/swiftlint-lint.sh; every
+# other non-zero status fails immediately.
+#
 # Current recorded debt (see PR/commit): SwiftFormat 0/63 files require
 # formatting; SwiftLint 35 violations (31 warnings, 4 errors) in 13 files.
 #
@@ -192,7 +197,14 @@ else
   lint_targets=("${ios_dir}")
 fi
 
+# The invocation goes through a shared runner that retries a SwiftLint rule
+# TIMEOUT (exit 70 whose output says `rule timed out`) and never retries a real
+# violation or an internal error — see scripts/lib/swiftlint-lint.sh (#1779).
 echo "— swiftlint (baseline: ${ios_dir}/.swiftlint.baseline)"
-swiftlint lint --strict --config "${ios_dir}/.swiftlint.yml" \
-  --baseline "${ios_dir}/.swiftlint.baseline" \
+# shellcheck source=../../scripts/lib/swiftlint-lint.sh
+# shellcheck disable=SC1091
+. "${repo_root}/scripts/lib/swiftlint-lint.sh"
+swiftlint_lint_retry_on_timeout \
+  "${ios_dir}/.swiftlint.yml" \
+  "${ios_dir}/.swiftlint.baseline" \
   "${lint_targets[@]}"

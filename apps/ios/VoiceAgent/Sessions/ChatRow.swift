@@ -8,43 +8,47 @@ struct SessionRoute: Hashable {
 
 // MARK: - Row
 
-/// One conversation row: where it came from, its title (or first message),
-/// started time, turn/tool-call counts, and the archived/live state.
+/// One conversation row, drawn the way `mockups/app-flows` draws it: the
+/// agent's icon tile, the title with the clock time at the trailing edge, the
+/// last message underneath, and one run-state line.
+///
+/// Turns, tool calls and the started date are facts of the session sheet, not
+/// the row: at row width they pushed the title into an ellipsis and repeated
+/// what the preview already said.
 struct ChatRow: View {
     let summary: SessionSummary
+    /// The agent the conversation belongs to, when the caller could resolve it
+    /// from the store. Its identity tile leads the row, as the mockup's `av`
+    /// does — the same mark the agent picker draws for that agent.
+    var agent: Agent?
+    /// The agent's display name, for the monogram fallback when the record is
+    /// not in the store (or was deleted). `nil` draws no tile at all.
+    var agentName: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2 * .grid) {
-            HStack(spacing: 2 * .grid) {
-                originBadge
-                title
-                if summary.isArchived {
-                    archivedBadge
-                }
-                Spacer(minLength: 0)
-                if summary.endedAt == nil {
-                    liveBadge
-                }
-                SessionRunBadge(summary: summary)
+        HStack(alignment: .top, spacing: 2 * .grid) {
+            if let agent {
+                AgentIconTile(icon: agent.icon, color: agent.color)
+            } else if let agentName, !agentName.isEmpty {
+                AgentAvatar(name: agentName, size: AgentTileMetrics.side)
             }
-
-            if showsSeparatePreview, let preview = summary.preview, !preview.isEmpty {
-                Text(preview)
-                    .font(MemoryFont.bodySmall)
-                    .foregroundStyle(.fg2)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-            }
-
-            HStack(spacing: 2 * .grid) {
-                if let startedAt = summary.startedAt {
-                    Text("sessions.started \(DateFormatting.formatSessionDate(startedAt) ?? startedAt)")
+            VStack(alignment: .leading, spacing: 1 * .grid) {
+                HStack(spacing: 2 * .grid) {
+                    title
+                    Spacer(minLength: 0)
+                    time
                 }
-                Text("sessions.turns.count \(summary.turns)")
-                Text("sessions.toolCalls.count \(summary.toolCalls)")
+                if showsSeparatePreview, let preview = summary.preview, !preview.isEmpty {
+                    Text(preview)
+                        .font(MemoryFont.bodySmall)
+                        .foregroundStyle(.fg2)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                if hasMeta {
+                    metaLine
+                }
             }
-            .font(MemoryFont.meta)
-            .foregroundStyle(.fg3)
         }
         .padding(.vertical, 1 * .grid)
     }
@@ -71,6 +75,20 @@ struct ChatRow: View {
         }
     }
 
+    /// The time at the trailing edge: the clock today, a short date before that,
+    /// so the title keeps the width it needs.
+    @ViewBuilder
+    private var time: some View {
+        if let startedAt = summary.startedAt,
+           let formatted = DateFormatting.formatSessionRowTime(startedAt)
+        {
+            Text(formatted)
+                .font(MemoryFont.meta)
+                .foregroundStyle(.fg3)
+                .lineLimit(1)
+        }
+    }
+
     /// The preview becomes a second line only when the title is not already the
     /// first message.
     private var showsSeparatePreview: Bool {
@@ -78,13 +96,35 @@ struct ChatRow: View {
         return title != summary.preview
     }
 
-    private var originBadge: some View {
-        Text(originKey)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(.fg2)
-            .padding(.horizontal, 2 * .grid)
-            .padding(.vertical, 1)
-            .overlay(Capsule().stroke(.separator1, lineWidth: 1))
+    /// The run-state line under the preview: archived, then the run badge, and
+    /// for a settled scheduled/board session its origin in place of the badge.
+    private var metaLine: some View {
+        HStack(spacing: 1 * .grid) {
+            if summary.isArchived {
+                archivedBadge
+            }
+            if runBadge.hasContent {
+                runBadge
+            } else if showsOrigin {
+                Text(originKey)
+                    .font(MemoryFont.meta)
+                    .foregroundStyle(.fg3)
+            }
+        }
+    }
+
+    private var runBadge: SessionRunBadge {
+        SessionRunBadge(summary: summary)
+    }
+
+    /// A settled session still says where it came from, as the mockup's
+    /// "Scheduled · read-only" line does.
+    private var showsOrigin: Bool {
+        !runBadge.hasContent && SessionRowStateLine.showsOrigin(summary.origin)
+    }
+
+    private var hasMeta: Bool {
+        summary.isArchived || runBadge.hasContent || showsOrigin
     }
 
     private var originKey: LocalizedStringKey {
@@ -104,16 +144,22 @@ struct ChatRow: View {
             .foregroundStyle(.fg3)
             .labelStyle(.titleAndIcon)
     }
+}
 
-    private var liveBadge: some View {
-        HStack(spacing: 1 * .grid) {
-            Circle()
-                .fill(.fgSuccess)
-                .frame(width: 6, height: 6)
-            Text("sessions.live")
+/// Whether a settled row's state line names where the session came from.
+///
+/// `mockups/app-flows/screens/chats.html` gives a line only to the origins that
+/// are not the default chat: `Scheduled · read-only`, `Board`. A `manual`
+/// session — and one whose origin the record does not carry — is a plain chat
+/// and draws no line, so the row does not grow a "Chat" label nobody asked for.
+enum SessionRowStateLine {
+    static func showsOrigin(_ origin: String?) -> Bool {
+        switch origin {
+        case "scheduled", "board":
+            true
+        default:
+            false
         }
-        .font(MemoryFont.meta)
-        .foregroundStyle(.fg3)
     }
 }
 
@@ -125,6 +171,12 @@ struct SessionRunBadge: View {
 
     private var pendingCount: Int {
         summary.pendingApprovals + summary.pendingQuestions
+    }
+
+    /// Whether the badge draws anything, so a row can omit the empty slot
+    /// instead of leaving a gap.
+    var hasContent: Bool {
+        label != nil
     }
 
     var body: some View {
