@@ -156,3 +156,36 @@ func TestRelationshipConflictResolutionLabels(t *testing.T) {
 		assert.Equal(t, tc.resolvable, ok, "strategy %q", tc.strategy)
 	}
 }
+
+// TestResolveRelationshipConflictNonResolvingStrategies pins the two strategies
+// that must never write a relationship version: preserve_target keeps the target
+// head as-is, and block applies nothing at all. It calls the resolver directly,
+// not just the label helper: when the resolver lacked these cases it fell
+// through to the enrich default, so a "partial" merge wrote the source's
+// properties onto the target head and reported the conflict as enriched while
+// the plan had labelled it skipped (#2090).
+func TestResolveRelationshipConflictNonResolvingStrategies(t *testing.T) {
+	svc := &Service{}
+	ctx := context.Background()
+	src := map[string]any{"confidence": "low", "src_only": "s"}
+	tgt := map[string]any{"confidence": "high"}
+
+	cases := []struct {
+		strategy   string
+		resolution string
+	}{
+		{"preserve_target", "skipped"},
+		{"block", ""},
+	}
+	for _, tc := range cases {
+		merged, resolution, ok := svc.resolveRelationshipConflict(ctx, tc.strategy, src, tgt)
+		assert.False(t, ok, "strategy %q must not resolve the conflict", tc.strategy)
+		assert.Nil(t, merged, "strategy %q must not produce properties to write", tc.strategy)
+		assert.Equal(t, tc.resolution, resolution, "strategy %q", tc.strategy)
+
+		// The plan's label and the applied behaviour must not drift apart.
+		label, resolvable := svc.relationshipConflictResolution(ctx, tc.strategy, src, tgt)
+		assert.Equal(t, resolution, label, "label and resolver must agree for %q", tc.strategy)
+		assert.Equal(t, ok, resolvable, "label and resolver must agree for %q", tc.strategy)
+	}
+}
