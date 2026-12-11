@@ -1,8 +1,11 @@
 package extraction
 
 import (
+	"bytes"
 	"context"
 	"iter"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"google.golang.org/adk/v2/model"
@@ -557,6 +560,86 @@ func TestCallLLM_LLMError(t *testing.T) {
 	}
 }
 
+// TestCallLLMJSON_RequestsJSONResponseAndDisablesThinking pins the shared
+// request shape: every schema enrichment call asks for JSON, and a model with
+// the reasoning toggle is asked to stop reasoning before the call (#1801).
+func TestCallLLMJSON_RequestsJSONResponseAndDisablesThinking(t *testing.T) {
+	llm := &recordingLLM{response: `{"key":"value"}`}
+	if _, err := callLLMJSON(context.Background(), llm, "test prompt"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if llm.request == nil {
+		t.Fatal("the model did not receive a request")
+	}
+	if got := llm.request.Config.ResponseMIMEType; got != "application/json" {
+		t.Errorf("ResponseMIMEType = %q, want %q", got, "application/json")
+	}
+	if got := llm.request.Config.MaxOutputTokens; got != 4096 {
+		t.Errorf("MaxOutputTokens = %d, want 4096", got)
+	}
+	if llm.thinking == nil {
+		t.Fatal("the reasoning toggle was not set; want an explicit opt-out")
+	}
+	if *llm.thinking {
+		t.Error("thinking was enabled; the enrichment path wants it off")
+	}
+}
+
+// TestCallLLMJSON_PreservesExplicitThinkingChoice pins the other half of the
+// adk.DisableThinking contract: an operator's explicit setting wins.
+func TestCallLLMJSON_PreservesExplicitThinkingChoice(t *testing.T) {
+	on := true
+	llm := &recordingLLM{response: `{"key":"value"}`, explicitThinking: &on}
+	if _, err := callLLMJSON(context.Background(), llm, "test prompt"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if llm.thinking != nil {
+		t.Errorf("the helper overrode an explicit thinking choice with %v", *llm.thinking)
+	}
+}
+
+// TestCallLLMJSON_EmptyResponseIsLoggedDistinctly pins that a silent empty
+// answer is named as such before the caller turns it into a generic parse
+// warning (#1801).
+func TestCallLLMJSON_EmptyResponseIsLoggedDistinctly(t *testing.T) {
+	logs := captureSlog(t)
+	llm := &stubLLM{response: ""}
+	got, err := callLLMJSON(context.Background(), llm, "test prompt")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "" {
+		t.Errorf("expected an empty response, got %q", got)
+	}
+	if !strings.Contains(logs.String(), "empty response") {
+		t.Errorf("log output %q does not name the empty response", logs.String())
+	}
+}
+
+// TestCallLLMJSON_TruncatedResponseIsLoggedDistinctly pins that an answer cut
+// off at the output limit is distinguished from malformed JSON.
+func TestCallLLMJSON_TruncatedResponseIsLoggedDistinctly(t *testing.T) {
+	logs := captureSlog(t)
+	llm := &recordingLLM{response: `{"types":[`, finishReason: genai.FinishReasonMaxTokens}
+	if _, err := callLLMJSON(context.Background(), llm, "test prompt"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(logs.String(), "truncated at the output limit") {
+		t.Errorf("log output %q does not name the truncated response", logs.String())
+	}
+}
+
+// captureSlog redirects the default logger to a buffer for the duration of a
+// test, so the distinct empty/truncated warnings can be asserted.
+func captureSlog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
@@ -564,6 +647,32 @@ func TestCallLLM_LLMError(t *testing.T) {
 type callCountingLLM struct {
 	responses []string
 	call      int
+}
+
+// recordingLLM captures the request it received and supports the reasoning
+// toggle, so the shared enrichment request shape can be asserted.
+type recordingLLM struct {
+	response         string
+	finishReason     genai.FinishReason
+	explicitThinking *bool
+	request          *model.LLMRequest
+	thinking         *bool
+}
+
+func (m *recordingLLM) Name() string { return "recording" }
+
+func (m *recordingLLM) SetEnableThinking(v *bool) { m.thinking = v }
+
+func (m *recordingLLM) ThinkingEnabled() *bool { return m.explicitThinking }
+
+func (m *recordingLLM) GenerateContent(ctx context.Context, req *model.LLMRequest, streaming bool) iter.Seq2[*model.LLMResponse, error] {
+	m.request = req
+	return func(yield func(*model.LLMResponse, error) bool) {
+		yield(&model.LLMResponse{
+			Content:      genai.NewContentFromText(m.response, "model"),
+			FinishReason: m.finishReason,
+		}, nil)
+	}
 }
 
 func (m *callCountingLLM) Name() string { return "counter" }

@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
+
+	"github.com/emergent-company/emergent.memory/pkg/adk"
 )
 
 // EnrichSchemaProperties fills null/empty property maps in an existing object_type_schemas
@@ -514,31 +517,61 @@ func callLLMJSON(ctx context.Context, llm model.LLM, prompt string) (string, err
 	return callLLMWithConfig(ctx, llm, prompt, 4096)
 }
 
+// callLLMWithConfig is the one request shape all schema enrichment/generation
+// LLM calls go through. It asks for a closed JSON answer rather than an
+// analysis of one: the reasoning opt-out and the JSON MIME type are the same
+// contract the discovery path uses (#1790), applied here so the sibling call
+// sites cannot drift from it (#1801).
 func callLLMWithConfig(ctx context.Context, llm model.LLM, prompt string, maxTokens int32) (string, error) {
+	// A model without the toggle (or one an operator explicitly configured)
+	// is left exactly as it is; see adk.DisableThinking.
+	adk.DisableThinking(llm)
 	req := &model.LLMRequest{
 		Contents: []*genai.Content{
 			{Role: "user", Parts: []*genai.Part{{Text: prompt}}},
 		},
 		Config: &genai.GenerateContentConfig{
-			MaxOutputTokens: maxTokens,
+			MaxOutputTokens:  maxTokens,
+			ResponseMIMEType: "application/json",
 		},
 	}
 	var sb strings.Builder
 	var firstErr error
+	truncated := false
 	for resp, err := range llm.GenerateContent(ctx, req, false) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
-		if resp != nil && resp.Content != nil {
-			for _, part := range resp.Content.Parts {
-				sb.WriteString(part.Text)
+		if resp != nil {
+			if resp.FinishReason == genai.FinishReasonMaxTokens {
+				truncated = true
+			}
+			if resp.Content != nil {
+				for _, part := range resp.Content.Parts {
+					sb.WriteString(part.Text)
+				}
 			}
 		}
 	}
 	if firstErr != nil {
 		return "", firstErr
 	}
-	return sb.String(), nil
+
+	text := sb.String()
+	// An empty or cut-off answer is a budget/model problem, not a malformed
+	// one. Callers treat a parse failure as "the model had nothing to add" and
+	// keep the unenriched schema, so name these cases distinctly here instead
+	// of letting the generic parse warning hide them.
+	switch {
+	case strings.TrimSpace(text) == "":
+		slog.Warn("schema enrichment: model returned an empty response",
+			slog.Int("max_output_tokens", int(maxTokens)))
+	case truncated:
+		slog.Warn("schema enrichment: model response was truncated at the output limit",
+			slog.Int("max_output_tokens", int(maxTokens)),
+			slog.Int("response_length", len(text)))
+	}
+	return text, nil
 }
 
 // extractJSONObject strips markdown fences and prose preamble, returning the first
