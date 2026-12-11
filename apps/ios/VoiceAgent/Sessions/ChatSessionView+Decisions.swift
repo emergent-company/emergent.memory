@@ -159,6 +159,18 @@ extension ChatSessionView {
         Task { await controller.sendDecision(.answer(questionId: request.questionId, value: answer)) }
     }
 
+    /// A recorded question belongs to a run parked server-side, not to this
+    /// room's worker (it may predate the room entirely), so its answer always
+    /// goes through the gateway's question endpoint — the same route a recorded
+    /// approval takes. The resumed run is polled for the continuation because it
+    /// does not stream back over LiveKit.
+    func answerHistoryQuestion(_ request: QuestionRequest, answer: String) {
+        guard !request.isAnswered else { return }
+        activity.submitQuestion(questionId: request.questionId, answer: answer)
+        timeline.submitQuestion(questionId: request.questionId, answer: answer)
+        respondOverHTTP(questionId: request.questionId, response: answer, message: "")
+    }
+
     func submitSurfaceAction(_ surface: ChatUISurface, _ action: ChatUIAction) {
         if activeSession.mode == .text {
             // The action rides the chat turn: the server frames the message the
