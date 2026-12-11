@@ -7014,6 +7014,18 @@ func (s *Service) resolveRelationshipConflict(ctx context.Context, strategy stri
 	case "overwrite":
 		// Source wins every shared key.
 		return mergeProps(tgtProps, srcProps), "overwritten", true
+	case "preserve_target":
+		// Keep the target HEAD as-is: the source's conflicting changes are
+		// discarded and the conflict stays on the source branch for review,
+		// exactly as on the object path. Without this case the switch fell
+		// through to the enrich default, which wrote the source's properties
+		// onto the target head under a "partial" merge (#2090).
+		return nil, "skipped", false
+	case "block":
+		// No strategy is applied. The caller's block guard normally keeps a
+		// conflicted merge out of applyMerge, but the label must match
+		// relationshipConflictResolution's, and neither branch may write.
+		return nil, "", false
 	case "newest":
 		switch s.compareRecency(ctx, srcProps, tgtProps, nil, nil) {
 		case -1: // source newer — source wins, like overwrite
