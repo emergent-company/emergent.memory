@@ -6,6 +6,21 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Memory</title>
         <item>
+            <title>0.116.0</title>
+            <pubDate>Fri, 11 Dec 2026 13:33:24 +0100</pubDate>
+            <sparkle:version>11600099999</sparkle:version>
+            <sparkle:shortVersionString>0.116.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory-0.116.0.dmg" length="24997733" type="application/octet-stream" sparkle:edSignature="Ak54CWyavrf7JmmgHdXUunF23B7negV6yBnYkCO//tyDuh3kH0iNwdxEvz0jyoB6/C9YlycEXSoeSMs7IYr/Aw=="/>
+            <sparkle:deltas>
+                <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory11600099999-10300099999.delta" sparkle:deltaFrom="10300099999" length="4683378" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="E0oYxPh0uZZ5RVOwIoLzGeTlnNjaentVUc4VmKlp8K7BkR66U/qwjEcRd3SVQkv9o88kCPaK5GsQDvMU0wDmAQ=="/>
+                <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory11600099999-10200299999.delta" sparkle:deltaFrom="10200299999" length="4975942" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="vVuf176fuzbQs/dskDtPIa0HJIBAre3wrMkAqHxfypLrVrz1/k9Ivw7XPQ6trdhiBotaewVDmKs60U2x5V+1DA=="/>
+                <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory11600099999-10200199999.delta" sparkle:deltaFrom="10200199999" length="4975842" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="Pjp15JkwR1pf6bU0t786wCPG1vuBxSYoU0wzEtusWnzdhfTaUWKMJi6TOV9M8ieM9uJpCLSC/6qLL6qG9RrzCQ=="/>
+                <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory11600099999-10200099999.delta" sparkle:deltaFrom="10200099999" length="4975226" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="ayP5FkSAQxRpcgP6H549F2sxDN3rjyFIOuKNVgAFeBtFL9O7w9zeVUVNeffCwAFg2eJfFNMXdp/nZgYdjI0eBw=="/>
+                <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory11600099999-10100099999.delta" sparkle:deltaFrom="10100099999" length="4974982" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="OD2aFaf66IZ5jLmOkauJps6JLueRg3M4Jj8r/kQlaB+TwWPpK0N+B01kHNulwhx9yRYFGNhuutakmabKgSaeBA=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>0.103.0</title>
             <pubDate>Wed, 18 Nov 2026 16:43:40 +0100</pubDate>
             <sparkle:version>10300099999</sparkle:version>
@@ -35,24 +50,9 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
                 <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory10200299999-9200099999.delta" sparkle:deltaFrom="9200099999" length="5375658" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="p9y1KE2Jd0KLsUXHedA3xwS6Rz9y2yOthBpa7WKyMbPqXaJ36usXiemzY4CWxYYp0Elhm1KeovGS14buuXTZDg=="/>
             </sparkle:deltas>
         </item>
-        <item>
-            <title>0.102.1</title>
-            <pubDate>Wed, 18 Nov 2026 07:33:52 +0100</pubDate>
-            <sparkle:version>10200199999</sparkle:version>
-            <sparkle:shortVersionString>0.102.1</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory-0.102.1.dmg" length="24924530" type="application/octet-stream" sparkle:edSignature="WTlFzJmS4eTV0C9kobZ3jYWIldzoSJ7FDE++Uu80Q7Lb6k7jkP/48y8Ms88ySBhaSbIgo8Fumo/p3rk63XOyDA=="/>
-            <sparkle:deltas>
-                <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory10200199999-10200099999.delta" sparkle:deltaFrom="10200099999" length="19726" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="CHVSMEE4Lc8vF/RFXjOY5blfoQJq0pRZQ9iHseQqtjybfTEc/EgQYp1et1LUGzNqHvTdRxjC45xJWDNJljVaAw=="/>
-                <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory10200199999-10100099999.delta" sparkle:deltaFrom="10100099999" length="19998" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="DMEPkcJOyZGZq96wtuw/qlVcduKmBd9h+pWiPAzbTcCfO3jNxJZI1nAuXgWIqBHQ43fOT3saJ4vQNpRXo7ScCA=="/>
-                <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory10200199999-9600099999.delta" sparkle:deltaFrom="9600099999" length="5176042" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="2R6u1k8Q/qNG5miwmy6z3Nv5EeQuKYEZk1fHVXQhmM1q6u8/RiUHNJ/segCNs/22qPBRXuUgaVohM2ropYNjAw=="/>
-                <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory10200199999-9200099999.delta" sparkle:deltaFrom="9200099999" length="5377862" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="mCcNefm7iAZXN81+bf2+6Cj1JZeKW6HC9RcGBRk15+pszOBCS/pxtEZf0I/Ah0lIJOp46Qou7ctQEGVAmXHpDw=="/>
-                <enclosure url="https://emergent-company.github.io/emergent.memory/appcast/stable/Memory10200199999-9100299999.delta" sparkle:deltaFrom="9100299999" length="5379570" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="976464" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="aEmXbWAskoFYEOrf/9+Pptc2xdvcQnF4Kkwacn6Jenx6FLS85SmSa04TsjwMZcirhPhLTMzK9dsmHmpUN6BUDQ=="/>
-            </sparkle:deltas>
-        </item>
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: v+ckPEwZT18G0eZ2ctkJxL398Wa2cfaI4YEDFSL3GRDvwId2eqB83aESrz5Ob2RU25w2eA6dAyuziUNAlBDKBQ==
-length: 8925
+edSignature: 5sR0B8H3ArMsYMc8thO5qKDK6CYjuT4VkSBwlHMmOWW348k4ROs6AvBtUrA3n/EiCMy5Er9ttYtmJXZ8Y5YFCg==
+length: 8935
 -->
