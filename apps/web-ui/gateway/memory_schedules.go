@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 )
@@ -75,6 +76,23 @@ type ScheduledAgentRun struct {
 	// run page reads it to route the reader back to the session instead of the
 	// schedules list.
 	SessionID *string `json:"sessionId,omitempty"`
+}
+
+// AgentTriggerCheck mirrors one entry of memory's trigger-metadata response: a
+// registered trigger check type and the JSON Schema its params are validated
+// against (the same schema write-time validation uses).
+type AgentTriggerCheck struct {
+	Type         string          `json:"type"`
+	ParamsSchema json.RawMessage `json:"paramsSchema"`
+}
+
+// AgentTriggerMetadata mirrors GET /api/projects/:id/agent-trigger-metadata —
+// the two open registries an agent's triggerCondition is built from. The
+// endpoint is read-only and needs no DB access; the schedules form renders its
+// pending-work picker from WorkSources.
+type AgentTriggerMetadata struct {
+	Checks      []AgentTriggerCheck `json:"checks"`
+	WorkSources []string            `json:"workSources"`
 }
 
 // TriggerResult is the bare (unwrapped) response of POST /agents/:id/trigger:
@@ -183,6 +201,17 @@ func (m *MemoryClient) TriggerAgent(ctx context.Context, agentID, prompt string,
 		return nil, err
 	}
 	return &out, nil
+}
+
+// GetAgentTriggerMetadata reads the registered trigger checks and pending-work
+// sources. The response is wrapped in the standard success envelope.
+func (m *MemoryClient) GetAgentTriggerMetadata(ctx context.Context) (*AgentTriggerMetadata, error) {
+	var env successEnvelope[AgentTriggerMetadata]
+	path := "/api/projects/" + m.projectIDFor(ctx) + "/agent-trigger-metadata"
+	if err := m.do(ctx, http.MethodGet, path, nil, &env); err != nil {
+		return nil, err
+	}
+	return &env.Data, nil
 }
 
 // ListScheduledAgentRuns lists the execution history of one scheduled agent.
