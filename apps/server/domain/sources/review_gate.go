@@ -402,6 +402,80 @@ func (s *ReviewGateService) Ensure(ctx context.Context, projectID uuid.UUID, sub
 	return result, nil
 }
 
+// ReopenAncestryForBase invalidates ancestry-only approvals for repo that were
+// verified against oldBaseSHA. A push to a pull request's base branch moves the
+// base tip but emits only a push delivery, so Ensure -- which runs on
+// pull_request deliveries -- never re-checks the gate. The evidence row carries
+// the verified base SHA, so the decision is a lookup, not a recomputation: an
+// ancestry-only gate bound to the pushed branch's old tip no longer holds and is
+// reopened as pending (#1929).
+//
+// A gate a previous delivery already reopened (pending with the invalidation
+// sentinel) is returned again without another write, so a redelivery can
+// republish the required check. newBaseSHA is the tip the push installed; it is
+// recorded in the reason and in the red check summary.
+func (s *ReviewGateService) ReopenAncestryForBase(ctx context.Context, projectID uuid.UUID, repo, oldBaseSHA, newBaseSHA string) ([]*ReviewGate, error) {
+	if s == nil || s.repo == nil {
+		return nil, errors.New("sources: review gate service is not configured")
+	}
+	repo = strings.ToLower(strings.TrimSpace(repo))
+	oldBaseSHA = strings.TrimSpace(oldBaseSHA)
+	newBaseSHA = strings.TrimSpace(newBaseSHA)
+	if repo == "" || oldBaseSHA == "" || newBaseSHA == "" || strings.EqualFold(oldBaseSHA, newBaseSHA) {
+		return nil, nil
+	}
+	subjectPrefix := repo + "#"
+	reopened := make([]*ReviewGate, 0)
+	err := s.repo.projectTx(ctx, projectID, func(ctx context.Context, tx bun.Tx) error {
+		var gates []ReviewGate
+		if err := tx.NewSelect().Model(&gates).
+			Where("project_id = ?", projectID).
+			Where("subject_type = ?", "GitHubPullRequest").
+			Where("status IN (?)", bun.In([]string{ReviewGateAncestryOnly, ReviewGatePending})).
+			Where("LOWER(ancestry_base_sha) = LOWER(?)", oldBaseSHA).
+			For("UPDATE").
+			Scan(ctx); err != nil {
+			return fmt.Errorf("sources: read ancestry-only review gates: %w", err)
+		}
+		for i := range gates {
+			gate := &gates[i]
+			if !strings.HasPrefix(strings.ToLower(gate.SubjectRef), subjectPrefix) {
+				continue
+			}
+			if gate.Status == ReviewGatePending {
+				// A previous delivery already invalidated this gate. Return it so
+				// a redelivery republishes the required check; an ordinary
+				// pending gate has no ancestry evidence worth touching.
+				if !strings.HasPrefix(gate.StatusReason, reviewGateAncestryInvalidatedPrefix) {
+					continue
+				}
+				reopened = append(reopened, gate)
+				continue
+			}
+			if _, err := tx.NewRaw(`DELETE FROM kb.review_verdicts WHERE gate_id = ?`, gate.ID).Exec(ctx); err != nil {
+				return fmt.Errorf("sources: clear stale review verdicts: %w", err)
+			}
+			gate.Status = ReviewGatePending
+			gate.StatusReason = fmt.Sprintf("%sapproved against base %q, but the base branch was pushed to %q; the head must be reviewed against the current base",
+				reviewGateAncestryInvalidatedPrefix, gate.AncestryBaseSHA, newBaseSHA)
+			gate.UpdatedAt = time.Now().UTC()
+			if _, err := tx.NewUpdate().Model(gate).
+				Set("status = ?", gate.Status).
+				Set("status_reason = ?", gate.StatusReason).
+				Set("updated_at = ?", gate.UpdatedAt).
+				Where("id = ?", gate.ID).Exec(ctx); err != nil {
+				return fmt.Errorf("sources: reopen ancestry-only review gate: %w", err)
+			}
+			reopened = append(reopened, gate)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return reopened, nil
+}
+
 // reviewGateMinReviewers derives the quorum from the subject's author metadata.
 // A GitHub App bot author is a source-trigger run; a human author keeps the
 // default single-reviewer gate. Unknown author metadata fails closed: an older

@@ -186,3 +186,81 @@ func TestReviewGateAncestryOnlyIsTerminalAndApproving(t *testing.T) {
 	require.Empty(t, gate.AncestryBaseSHA)
 	require.Empty(t, gate.StatusReason)
 }
+
+// TestReopenAncestryForBaseInvalidatesBoundGates is the database half of #1929:
+// a base-branch push is a lookup by the verified base SHA carried on the gate
+// row. Every ancestry-only approval for that repository and base tip reopens,
+// the green check can be republished red for each head, and a repository that
+// shares the project is untouched.
+func TestReopenAncestryForBaseInvalidatesBoundGates(t *testing.T) {
+	if testing.Short() {
+		testdb.SkipOrFatal(t, "skipping database integration test in short mode")
+	}
+	ctx := context.Background()
+	db := testdb.SetupTestDBOrFail(t, ctx, "review_gate_push")
+	defer db.Close()
+	repo := NewRepository(db.DB, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	orgID, projectID := uuid.New(), uuid.New()
+	_, err := db.DB.ExecContext(ctx, `INSERT INTO kb.orgs (id, name) VALUES (?, ?)`, orgID, "review-push-org")
+	require.NoError(t, err)
+	_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.projects (id, organization_id, name) VALUES (?, ?, ?)`, projectID, orgID, "review-push-project")
+	require.NoError(t, err)
+
+	reviewer := uuid.New()
+	required := `[{"agentId":"` + reviewer.String() + `","name":"review"}]`
+	subjects := []struct {
+		ref, head string
+	}{
+		{"owner/repo#7", "head-7"},
+		{"owner/repo#8", "head-8"},
+		// Same project, different repository: a push to owner/repo must not
+		// invalidate a gate bound to owner/repo.v2.
+		{"owner/repo.v2#9", "head-9"},
+	}
+	for _, subject := range subjects {
+		_, err = db.DB.ExecContext(ctx, `INSERT INTO kb.review_gates
+			(project_id, subject_type, subject_ref, head_sha, required_reviewers, status)
+			VALUES (?, 'GitHubPullRequest', ?, ?, ?::jsonb, 'pending')`,
+			projectID, subject.ref, subject.head, required)
+		require.NoError(t, err)
+	}
+
+	svc := NewReviewGateService(repo, nil, log)
+	baseSHA := strings.Repeat("a", 40)
+	nextSHA := strings.Repeat("b", 40)
+	for _, subject := range subjects {
+		_, err = svc.MarkAncestryOnly(ctx, projectID, "GitHubPullRequest", subject.ref, subject.head,
+			ReviewAncestryEvidence{BaseSHA: baseSHA, HeadTreeSHA: "tree-" + subject.head}, "ancestry-only merge-back")
+		require.NoError(t, err)
+	}
+
+	reopened, err := svc.ReopenAncestryForBase(ctx, projectID, "owner/repo", baseSHA, nextSHA)
+	require.NoError(t, err)
+	require.Len(t, reopened, 2, "only gates for the pushed repository reopen")
+	for _, gate := range reopened {
+		require.Equal(t, ReviewGatePending, gate.Status)
+		require.Contains(t, gate.StatusReason, reviewGateAncestryInvalidatedPrefix)
+		require.Contains(t, gate.StatusReason, nextSHA)
+		// The evidence is kept so a replay can still recognise the approval as
+		// invalidated rather than as an ordinary pending gate.
+		require.Equal(t, baseSHA, gate.AncestryBaseSHA)
+	}
+
+	// The gate for the other repository sharing the project still holds.
+	other, err := svc.Get(ctx, projectID, "GitHubPullRequest", "owner/repo.v2#9", "head-9")
+	require.NoError(t, err)
+	require.Equal(t, ReviewGateAncestryOnly, other.Status)
+
+	// A redelivery of the same push republishes the same red checks without
+	// rewriting the already-reopened gates.
+	again, err := svc.ReopenAncestryForBase(ctx, projectID, "owner/repo", baseSHA, nextSHA)
+	require.NoError(t, err)
+	require.Len(t, again, 2)
+
+	// A push of some other branch tip invalidates nothing here.
+	none, err := svc.ReopenAncestryForBase(ctx, projectID, "owner/repo", strings.Repeat("c", 40), nextSHA)
+	require.NoError(t, err)
+	require.Empty(t, none)
+}

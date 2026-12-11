@@ -173,6 +173,8 @@ func (d *SourceEventDispatcher) Process(ctx context.Context, v *VerifiedSourceEv
 	switch v.Event {
 	case "pull_request":
 		return d.handlePullRequest(ctx, v)
+	case "push":
+		return d.handlePush(ctx, v)
 	case "issues":
 		return d.handleIssues(ctx, v)
 	case "check_suite":
@@ -336,6 +338,123 @@ func (d *SourceEventDispatcher) handlePullRequest(ctx context.Context, v *Verifi
 		}
 	}
 	return nil
+}
+
+// handlePush reacts to a push that moves a pull request's base branch. An
+// ancestry-only approval is valid only for the exact base tip it was verified
+// against; a push to that base branch moves the tip but emits no pull_request
+// delivery, so without this path the green `reviewed` check would outlive its
+// evidence and approve content nobody reviewed (#1929).
+//
+// The gate row already carries the verified base SHA, so the decision is a
+// lookup: reopen every ancestry-only approval bound to the branch's previous tip
+// and republish the required check red for its head. The previous tip is also the
+// discriminator for "is this push a PR base": a gate bound to it can only belong
+// to a pull request based on the pushed branch.
+func (d *SourceEventDispatcher) handlePush(ctx context.Context, v *VerifiedSourceEvent) error {
+	p := v.Payload
+	if p == nil || v.App == nil || d.repo == nil || d.reviewGates == nil {
+		return nil
+	}
+	branch, ok := p.PushedBranch()
+	if !ok {
+		return nil
+	}
+	before := strings.TrimSpace(p.Before)
+	after := strings.TrimSpace(p.After)
+	if before == "" || after == "" || strings.EqualFold(before, after) {
+		// No tip moved (or the delivery does not say where it moved): there is
+		// no new base to invalidate an approval against.
+		return nil
+	}
+	if p.AuthoredBySender(v.App.Slug) {
+		return nil
+	}
+	repoName := p.Repository.FullName
+	sources, err := d.repo.ListSourcesByAppAndInstallation(ctx, v.App.ID, strconv.FormatInt(p.Installation.ID, 10))
+	if err != nil {
+		return err
+	}
+	allowed := make([]*Source, 0, len(sources))
+	for _, src := range sources {
+		if repoAllowed(src.Config, repoName) && d.sourceOwnsReviewGate(ctx, src) {
+			allowed = append(allowed, src)
+		}
+	}
+	if len(allowed) == 0 {
+		return nil
+	}
+	token, err := d.mintToken(ctx, v.App, p.Installation.ID, repoName)
+	if err != nil {
+		return err
+	}
+	client := d.newClient(d.apiBaseURL, token)
+	// Two sources can mirror the same repository in one project; the gate is
+	// project-wide, so reopening it once is enough.
+	seen := make(map[uuid.UUID]struct{}, len(allowed))
+	for _, src := range allowed {
+		if _, ok := seen[src.ProjectID]; ok {
+			continue
+		}
+		seen[src.ProjectID] = struct{}{}
+		gates, err := d.reviewGates.ReopenAncestryForBase(ctx, src.ProjectID, repoName, before, after)
+		if err != nil {
+			return err
+		}
+		for _, gate := range gates {
+			if gate == nil || strings.TrimSpace(gate.HeadSHA) == "" {
+				continue
+			}
+			if err := client.CreateReviewedCheck(ctx, repoName, gate.HeadSHA, "failure", "reviewed: unapprovable", reviewGateAncestryInvalidatedSummary(gate, after)); err != nil && d.log != nil {
+				d.log.Warn("sources: failed to republish an invalidated ancestry-only reviewed check",
+					"repo", repoName, "subject", gate.SubjectRef, "head_sha", gate.HeadSHA, "error", err)
+			}
+			d.ensureReopenedAncestryLanes(ctx, src, repoName, branch, after, gate)
+		}
+	}
+	return nil
+}
+
+// ensureReopenedAncestryLanes materializes the reviewer lanes for a head whose
+// ancestry-only approval a base push invalidated, so the head can actually be
+// re-reviewed against the current base. A push delivery carries no pull request
+// body, so the pull request number comes from the gate's subject ref and the
+// lane title falls back to that ref.
+func (d *SourceEventDispatcher) ensureReopenedAncestryLanes(ctx context.Context, src *Source, repoName, branch, baseSHA string, gate *ReviewGate) {
+	if d.workObjects == nil || gate == nil || len(gate.RequiredReviewers) == 0 {
+		return
+	}
+	number := reviewSubjectNumber(gate.SubjectRef)
+	if number <= 0 {
+		return
+	}
+	p := &githubapp.WebhookPayload{
+		Repository: githubapp.WebhookRepo{FullName: repoName},
+		PullRequest: githubapp.WebhookPullRequest{
+			Number: number, State: "open",
+			Base: githubapp.WebhookRef{Ref: branch, SHA: baseSHA},
+			Head: githubapp.WebhookRef{SHA: gate.HeadSHA},
+		},
+	}
+	state := &githubapp.PullRequestState{Number: number, State: "open", HeadSHA: gate.HeadSHA, BaseRef: branch, BaseSHA: baseSHA}
+	if err := d.ensureReviewLanes(ctx, src, p, state, strings.ToLower(gate.SubjectRef), gate.HeadSHA, gate); err != nil && d.log != nil {
+		d.log.Warn("sources: failed to materialize review lanes for an invalidated ancestry-only head",
+			"subject", gate.SubjectRef, "head_sha", gate.HeadSHA, "error", err)
+	}
+}
+
+// reviewSubjectNumber parses the pull request number out of a canonical review
+// subject ref ("owner/repo#123"). It returns 0 when the ref has no number.
+func reviewSubjectNumber(subjectRef string) int {
+	i := strings.LastIndex(subjectRef, "#")
+	if i < 0 || i == len(subjectRef)-1 {
+		return 0
+	}
+	n, err := strconv.Atoi(subjectRef[i+1:])
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 func (d *SourceEventDispatcher) dispatchPullRequestSource(ctx context.Context, v *VerifiedSourceEvent, src *Source, subject string, state *githubapp.PullRequestState) error {
