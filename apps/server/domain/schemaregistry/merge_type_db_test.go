@@ -1101,3 +1101,94 @@ func TestMergeTypeNamesWhatAnAlreadyMergedSourceBecame(t *testing.T) {
 	require.Contains(t, appErr.Message, first.ArchivedTypeName)
 	require.Contains(t, appErr.Message, "Organization")
 }
+
+// --- the rewrite itself -------------------------------------------------------
+
+// TestMergeTypeRewritesInPlaceWithoutANewVersion pins that a conversion is not an
+// edit of the object's content: the row keeps its version, its identity and its
+// (empty) properties object, and no new row appears for it.
+func TestMergeTypeRewritesInPlaceWithoutANewVersion(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge In Place")
+	seedMergeTypes(t, ctx, db, projectID)
+
+	id := uuid.NewString()
+	_, err := db.NewRaw(`
+		INSERT INTO kb.graph_objects
+			(id, project_id, canonical_id, type, properties, version, created_at, updated_at)
+		VALUES (?::uuid, ?::uuid, ?::uuid, 'Company', '{}'::jsonb, 3, now(), now())
+	`, id, projectID, id).Exec(ctx)
+	require.NoError(t, err)
+
+	repo := mergeRepository(t, db)
+	result, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:     "Organization",
+		Properties: companyMapping(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.ObjectCount)
+
+	object := readMergeObject(t, ctx, db, id)
+	require.Equal(t, "Organization", object.Type)
+	props := readMergeProperties(t, object)
+	require.Empty(t, props, "an object with no properties stays an empty object")
+
+	var version int
+	require.NoError(t, db.NewRaw(`SELECT version FROM kb.graph_objects WHERE id = ?::uuid`, id).Scan(ctx, &version))
+	require.Equal(t, 3, version, "retyping creates no new version")
+
+	var rows int
+	require.NoError(t, db.NewRaw(`
+		SELECT count(*) FROM kb.graph_objects WHERE canonical_id = ?::uuid
+	`, id).Scan(ctx, &rows))
+	require.Equal(t, 1, rows, "retyping creates no new object row")
+}
+
+// TestMergeTypeAcceptsAnIdentityEntry pins that `a -> a` is a no-op rather than a
+// refused chain: it moves nothing, so it cannot be order-dependent.
+func TestMergeTypeAcceptsAnIdentityEntry(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge Identity Mapping")
+	seedMergeTypes(t, ctx, db, projectID)
+	objectID := seedMergeObject(t, ctx, db, projectID, "Company", nil, `{"vat":"VAT-1","legacy_code":"L-1"}`)
+	repo := mergeRepository(t, db)
+
+	result, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target: "Organization",
+		Properties: []schemaregistry.MergePropertyMapping{
+			// `name` is declared by both types, so this entry is a no-op and must
+			// not be read as a chain by the guard.
+			{From: "name", To: "name"},
+			{From: "vat", To: "tax_id"},
+			{From: "legacy_code", Drop: true},
+		},
+	})
+	require.NoError(t, err)
+
+	props := readMergeProperties(t, readMergeObject(t, ctx, db, objectID))
+	require.Equal(t, "VAT-1", props["tax_id"])
+	require.NotContains(t, props, "legacy_code")
+	require.Empty(t, result.UnmappedSourceProperties)
+}
+
+// TestMergeTypeWarnsWhenTheSinksAreNotWired pins that a repository built without
+// the embedding enqueuer or the journal says so, instead of reporting a silent
+// `reembedded: 0` as if the objects needed no work.
+func TestMergeTypeWarnsWhenTheSinksAreNotWired(t *testing.T) {
+	db, ctx := requireReconcileDatabase(t)
+	projectID := createReconcileProject(t, ctx, db, "Merge No Sinks")
+	seedMergeTypes(t, ctx, db, projectID)
+	seedMergeObject(t, ctx, db, projectID, "Company", nil, `{"vat":"VAT-1"}`)
+	repo := mergeRepository(t, db)
+
+	result, err := repo.MergeType(ctx, projectID, uuid.NewString(), "Company", &schemaregistry.MergeTypeRequest{
+		Target:     "Organization",
+		Properties: companyMapping(),
+	})
+	require.NoError(t, err)
+	require.Zero(t, result.Reembedded)
+
+	warnings := strings.Join(result.Warnings, "\n")
+	require.Contains(t, warnings, "not queued for re-embedding")
+	require.Contains(t, warnings, "not journalled")
+}

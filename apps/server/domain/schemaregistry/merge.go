@@ -499,6 +499,12 @@ func (r *Repository) MergeType(ctx context.Context, projectID, userID, typeName 
 		}); err != nil {
 			result.Warnings = append(result.Warnings, fmt.Sprintf("write the journal entry: %v", err))
 		}
+	} else {
+		// Same reasoning as the enqueuer above: a merge that nobody journal claims
+		// did not record itself in the project's history, and saying nothing would
+		// read as if it had.
+		result.Warnings = append(result.Warnings,
+			"the journal is not wired in this deployment: the merge was not journalled")
 	}
 	return result, nil
 }
@@ -951,8 +957,9 @@ type mergeLedgerMember struct {
 type mergeObjectUpdate struct {
 	ID  string
 	Key *string
-	// Properties is nil when the row held SQL NULL, so the write preserves that
-	// rather than turning it into an empty object.
+	// Properties is the row's JSON object after the mapping. It is always
+	// present: the column is NOT NULL, so an empty object is `{}` and never SQL
+	// NULL.
 	Properties json.RawMessage
 }
 
@@ -1051,15 +1058,16 @@ func retypeObjects(
 	}
 
 	if !dryRun {
-		// A row inserted under the source spelling after its page was read is
+		// A row created under the source spelling after its page was read is
 		// stranded under a type the merge is about to retire, and nothing would
-		// record it. Refuse instead of committing a conversion that missed a row.
+		// record it. The retype predicate covers every row, so after a complete
+		// pass none may remain — live or not: a tombstone left behind is the same
+		// hole, one snapshot deeper.
 		var stragglers int
 		if err := tx.NewRaw(`
 			SELECT count(*)
 			FROM kb.graph_objects
 			WHERE project_id = ? AND lower(type) = lower(?)
-			  AND deleted_at IS NULL AND supersedes_id IS NULL
 		`, projectID, sourceName).Scan(ctx, &stragglers); err != nil {
 			return nil, fmt.Errorf("verify %s objects moved: %w", sourceName, err)
 		}
@@ -1091,13 +1099,7 @@ func writeMergePage(ctx context.Context, tx bun.Tx, targetName string, updates [
 			query.WriteString(", ")
 		}
 		query.WriteString("(?::uuid, ?::jsonb, ?::text)")
-		// A nil Properties writes SQL NULL: jsonb has no empty-value form that
-		// means "absent", and an empty string is not valid JSON.
-		var props any
-		if len(update.Properties) > 0 {
-			props = string(update.Properties)
-		}
-		args = append(args, update.ID, props, update.Key)
+		args = append(args, update.ID, string(update.Properties), update.Key)
 	}
 	query.WriteString(") AS v(id, props, key) WHERE o.id = v.id")
 	result, err := tx.NewRaw(query.String(), args...).Exec(ctx)
@@ -1106,8 +1108,13 @@ func writeMergePage(ctx context.Context, tx bun.Tx, targetName string, updates [
 	}
 	// The rows were locked by the read, so every one of them must still be there;
 	// a short count means a row vanished underneath the transaction and the page
-	// no longer describes what was written.
-	if affected, err := result.RowsAffected(); err == nil && affected != int64(len(updates)) {
+	// no longer describes what was written. A count that cannot be read at all is
+	// the same problem, so it fails rather than skipping the check.
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("retype objects to %s: read the written row count: %w", targetName, err)
+	}
+	if affected != int64(len(updates)) {
 		return fmt.Errorf("retype objects to %s: wrote %d of %d rows", targetName, affected, len(updates))
 	}
 	return nil
@@ -1125,7 +1132,14 @@ func remapObjectProperties(
 	mapping []mergeMapping,
 	valuePolicy string,
 ) (json.RawMessage, []MergeValueConflict, error) {
-	if len(raw) == 0 || string(raw) == "null" {
+	if len(raw) == 0 {
+		// Unreachable through the column (it is NOT NULL with a '{}' default),
+		// but a nil raw must not become a NULL write, which the constraint would
+		// refuse and fail the whole merge on one odd row.
+		return json.RawMessage(`{}`), nil, nil
+	}
+	if string(raw) == "null" {
+		// JSON null is a value the column permits; there are no keys to move.
 		return raw, nil, nil
 	}
 	var properties map[string]json.RawMessage
