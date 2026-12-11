@@ -408,6 +408,109 @@ func (c *Client) RetireType(ctx context.Context, projectID, typeName string) (*R
 	return &retired, nil
 }
 
+// MergePropertyMapping is one declared source property's destination: To moves it
+// (and its value on every object) to that name, Drop removes it.
+type MergePropertyMapping struct {
+	From string `json:"from"`
+	To   string `json:"to,omitempty"`
+	Drop bool   `json:"drop,omitempty"`
+}
+
+// MergeTypeRequest is the body of a type merge. The source type is the path
+// parameter.
+type MergeTypeRequest struct {
+	Target          string                 `json:"target"`
+	Properties      []MergePropertyMapping `json:"properties,omitempty"`
+	Force           bool                   `json:"force,omitempty"`
+	OnKeyConflict   string                 `json:"on_key_conflict,omitempty"`
+	OnValueConflict string                 `json:"on_value_conflict,omitempty"`
+	DryRun          bool                   `json:"dry_run,omitempty"`
+}
+
+// MergeKeyRewrite is one live source object whose key the merge renames.
+type MergeKeyRewrite struct {
+	Key      string  `json:"key"`
+	NewKey   string  `json:"new_key"`
+	BranchID *string `json:"branch_id,omitempty"`
+}
+
+// MergeKeyConflict is one key held live by both a source and a target object.
+type MergeKeyConflict struct {
+	Key      string  `json:"key"`
+	BranchID *string `json:"branch_id,omitempty"`
+}
+
+// MergeValueConflict is one object that already holds a different value under a
+// destination property.
+type MergeValueConflict struct {
+	ObjectID string  `json:"object_id"`
+	Key      *string `json:"key,omitempty"`
+	From     string  `json:"from"`
+	To       string  `json:"to"`
+}
+
+// MergeTypeResult reports a merge, applied or planned (DryRun).
+type MergeTypeResult struct {
+	DryRun                   bool                   `json:"dry_run"`
+	Source                   string                 `json:"source"`
+	Target                   string                 `json:"target"`
+	SourceRegistryID         string                 `json:"source_registry_id"`
+	TargetRegistryID         string                 `json:"target_registry_id"`
+	Mapping                  []MergePropertyMapping `json:"mapping"`
+	SourceProperties         []string               `json:"source_properties,omitempty"`
+	UnmappedSourceProperties []string               `json:"unmapped_source_properties,omitempty"`
+	UnknownSourceProperties  []string               `json:"unknown_source_properties,omitempty"`
+	UndeclaredOnTarget       []string               `json:"undeclared_on_target,omitempty"`
+	ObjectCount              int                    `json:"object_count"`
+	HistoryRowCount          int                    `json:"history_row_count"`
+	KeyConflicts             []MergeKeyConflict     `json:"key_conflicts,omitempty"`
+	KeyRewrites              []MergeKeyRewrite      `json:"key_rewrites,omitempty"`
+	ValueConflicts           []MergeValueConflict   `json:"value_conflicts,omitempty"`
+	ValueConflictCount       int                    `json:"value_conflict_count,omitempty"`
+	ArchivedTypeName         string                 `json:"archived_type_name,omitempty"`
+	SupersededAt             *time.Time             `json:"superseded_at,omitempty"`
+	MergeID                  string                 `json:"merge_id,omitempty"`
+	Reembedded               int                    `json:"reembedded,omitempty"`
+	Warnings                 []string               `json:"warnings,omitempty"`
+}
+
+// MergeType folds a type into another type the project declares, retyping its
+// objects through an explicit property map and retiring the source type.
+// POST /api/schema-registry/projects/:projectId/types/:typeName/merge
+func (c *Client) MergeType(ctx context.Context, projectID, typeName string, req *MergeTypeRequest) (*MergeTypeResult, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.base+"/api/schema-registry/projects/"+url.PathEscape(projectID)+"/types/"+url.PathEscape(typeName)+"/merge", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	if err := c.setHeaders(httpReq); err != nil {
+		return nil, err
+	}
+
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return nil, sdkerrors.ParseErrorResponse(resp)
+	}
+
+	var result MergeTypeResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+
+	return &result, nil
+}
+
 // CreateRelationshipTypeRequest is the request to create or update a relationship type.
 type CreateRelationshipTypeRequest struct {
 	Name         string `json:"name"`
